@@ -47,6 +47,7 @@ Development docs that support implementation work:
 
 - [`../AGENTS.md`](../AGENTS.md)
 - [`install.md`](./install.md)
+- [Plan for a self-hosted Belltower team installation](./planning/team-installation.md)
 - [`api/README.md`](./api/README.md)
 - [`development/source-of-truth-matrix.md`](./development/source-of-truth-matrix.md)
 - [`development/release-readiness-20260729.md`](./development/release-readiness-20260729.md)
