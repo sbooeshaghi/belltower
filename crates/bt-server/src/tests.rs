@@ -1150,7 +1150,7 @@ async fn model_routes_report_backends_and_recommendations() {
     async fn ollama_models() -> Json<serde_json::Value> {
         Json(serde_json::json!({
             "models": [
-                { "name": "qwen2.5-coder:7b" },
+                { "name": "qwen3:latest" },
                 { "name": "phi4-mini" }
             ]
         }))
@@ -1163,13 +1163,22 @@ async fn model_routes_report_backends_and_recommendations() {
     let handle = tokio::spawn(async move {
         axum::serve(
             listener,
-            Router::new().route("/api/tags", get(ollama_models)),
+            Router::new().route("/api/tags", get(ollama_models)).route(
+                "/v1/models",
+                get(|| async {
+                    Json(json!({"data": [{"id": "qwen3:latest"}, {"id": "phi4-mini"}]}))
+                }),
+            ),
         )
         .await
         .expect("model backend should run");
     });
 
     let mut config = BelltowerConfig::from_embedded().expect("config");
+    config
+        .connections
+        .retain(|entry| entry.id == ConnectionId::new("local"));
+    config.connections[0].base_url = format!("http://{addr}/v1").parse().expect("connection url");
     config.models.backends[0].base_url = format!("http://{addr}").parse().expect("backend url");
     config.models.backends[1].enabled = false;
     config.models.backends[2].enabled = false;
@@ -1191,7 +1200,7 @@ async fn model_routes_report_backends_and_recommendations() {
     ));
     assert_eq!(
         backends.backends[0].available_models,
-        vec!["qwen2.5-coder:7b", "phi4-mini"]
+        vec!["qwen3:latest", "phi4-mini"]
     );
     assert!(matches!(
         backends.backends[1].status,
@@ -1221,19 +1230,13 @@ async fn model_routes_report_backends_and_recommendations() {
         .iter()
         .find(|connection| connection.connection_id == ConnectionId::new("local"))
         .expect("local connection models");
-    assert!(local.probe_ready);
-    assert!(
-        local
-            .models
-            .iter()
-            .any(|model| model.model_id == "gpt-oss:20b")
-    );
-    assert!(
-        local
-            .models
-            .iter()
-            .any(|model| model.model_id == "gpt-oss:20b")
-    );
+    assert!(local.probe_ready, "{}", local.probe_status);
+    let ids: Vec<_> = local
+        .models
+        .iter()
+        .map(|model| model.model_id.as_str())
+        .collect();
+    assert_eq!(ids, ["qwen3:latest", "phi4-mini"]);
 
     let targeted: ConnectionModelsResponse = server
         .request(&client, Method::GET, "models/connections/local")
