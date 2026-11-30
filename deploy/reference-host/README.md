@@ -15,7 +15,7 @@ BT_TEST_DOCKER=1 .venv/bin/python -m unittest discover -v -s deploy/reference-ho
 .venv/bin/python scripts/workspace_assay_acceptance.py --bin-dir target/debug --out "$(mktemp -d)/assay"
 ```
 
-The tests use a temporary identity service, fresh workspace IDs, and a scripted model stream. They open a private chat, deny another member access to its child and export, share a CSV across chats, and open an exported trace. The assay executes real Python and compares the figure and captured model bytes. On a machine without Docker, omit `BT_TEST_DOCKER` to run the sign-in, membership, and asset tests independently.
+The tests use a temporary identity service, fresh workspace IDs, and a scripted model stream. They open a private chat, deny another member access to its child and export, share a CSV across chats, and open an exported trace. The assay executes real Python in both workspaces, compares the figures, imports each trace twice into a fresh journal, and checks the raw chunks against the originals byte for byte. On a machine without Docker, omit `BT_TEST_DOCKER` to run the sign-in, membership, and asset tests independently.
 
 ## Run with the author.link adapter
 

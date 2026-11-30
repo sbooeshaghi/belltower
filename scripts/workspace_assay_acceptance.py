@@ -114,7 +114,7 @@ def check_figure(data):
     assert {"6", "11", "Control", "Treatment"} <= {t.text for t in root.findall(".//s:text", ns)}
 
 
-def verify_archive(package, db, session, backend, figure, responses):
+def verify_archive(package, db, restored, session, backend, figure, responses):
     prefix = f"evidence/{session}/"
     with zipfile.ZipFile(package) as archive, sqlite3.connect(db) as journal:
 
@@ -161,12 +161,10 @@ def verify_archive(package, db, session, backend, figure, responses):
             blob = archive.read(prefix + ref["content"]["path"])
             assert by_ordinal.setdefault(ref["chunk_ordinal"], blob) == blob
         raw = [by_ordinal[index] for index in range(len(by_ordinal))]
-        assert raw == [
-            row[0]
-            for row in journal.execute(
-                "select content from raw_chunks where session_id=? order by chunk_id", (session,)
-            )
-        ]
+        chunks = "select content from raw_chunks where session_id=? order by chunk_id"
+        assert raw == [row[0] for row in journal.execute(chunks, (session,))]
+        with sqlite3.connect(restored) as imported:
+            assert raw == [row[0] for row in imported.execute(chunks, (session,))]
         wire = b"".join(
             bytes(v["bytes"])
             for v in map(json.loads, raw)
@@ -304,8 +302,11 @@ def analyze(root, bins, container=None):
         package = root / "assay.bttrace"
         package.write_bytes(api(f"/sessions/{session}/task.bttrace"))
         run(bins / "bt-record", "ingest", package)
+        restored = root / "restored.sqlite"
+        for _ in range(2):
+            run(bins / "bt-record", "--db", restored, "import", package)
         report = verify_archive(
-            package, db, session, "docker" if container else "local", figure, provider.responses
+            package, db, restored, session, "docker" if container else "local", figure, provider.responses
         )
         if container:
             # The journal cannot resume as local after a restart.
