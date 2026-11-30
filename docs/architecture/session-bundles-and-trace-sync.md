@@ -152,7 +152,7 @@ struct EventRange {
 }
 ```
 
-Remote sync pushes event ranges plus content refs. Diff compares event ranges
+The filesystem remote copies bundles containing event ranges and content refs. Diff compares event ranges
 and branch heads. Validation checks range ordering, continuity, hashes, branch
 refs, and payload refs.
 
@@ -512,6 +512,11 @@ session; those remain explicit `session import` or `session continue` steps.
 This keeps remote transport separate from session semantics while giving the
 future HTTP registry a concrete state model to expose.
 
+An identical bundle is reused by hash. Once a session grows, a push copies the
+whole new bundle, including its earlier events and raw chunks. In the
+two-push test the first turn's raw chunk is stored twice. Event and content
+hashes stay stable across both snapshots. [Push implementation](../../crates/bt-session/src/sync.rs) · [Continuous export tests](../../crates/bt-session/src/store/tests.rs)
+
 Conceptual remote objects:
 
 - `SessionRecord`
@@ -538,12 +543,9 @@ check and race while writing the head file. A future HTTP registry should expose
 the same atomic `advance from A to B` operation instead of relying on client-side
 locking.
 
-Pull semantics:
-
-- download the referenced bundle or event ranges
-- verify hashes and refs
-- import into a local namespace
-- optionally continue from a selected `SessionNodeRef`
+The filesystem pull copies the referenced bundle and verifies its hashes and
+references. The recipient can then import it or continue from a selected
+`SessionNodeRef`.
 
 Pull must not mutate the current session without an explicit continue or fork
 operation.
