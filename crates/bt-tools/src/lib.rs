@@ -7,7 +7,6 @@ mod registry;
 mod shell;
 mod text;
 mod web;
-pub mod workspace;
 
 pub use catalogue::CatalogueTool;
 pub use filesystem::{EditTool, ListTool, ReadTool, SearchTool, WriteTool};

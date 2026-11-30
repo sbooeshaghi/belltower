@@ -1,10 +1,8 @@
 //! One request per invocation. Keeping stdin open leases the operation to its caller.
 #![forbid(unsafe_code)]
 use bt_core::{BelltowerConfig, CancellationSignal, SessionToolMode, ToolContext};
-use bt_tools::{
-    BuiltInToolRegistry,
-    workspace::{CONTAINER_ROOT, PROJECT_TOOLS, WorkspaceRequest},
-};
+use bt_tools::BuiltInToolRegistry;
+use bt_workspace::{CONTAINER_ROOT, PROJECT_TOOLS, WorkspaceRequest};
 use camino::Utf8Path;
 use std::io::{self, BufRead, Read};
 

@@ -44,7 +44,7 @@ impl BelltowerRuntime {
         execution: Option<bt_core::SessionExecutionConfig>,
     ) -> Result<(SessionRecord, BranchRecord)> {
         let project_root = if self.workspace.container_id().is_some() {
-            bt_tools::workspace::CONTAINER_ROOT.into()
+            bt_workspace::CONTAINER_ROOT.into()
         } else {
             project_root
         };

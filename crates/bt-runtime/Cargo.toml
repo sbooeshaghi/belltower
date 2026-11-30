@@ -19,6 +19,7 @@ bt-mcp = { version = "0.1.0", path = "../bt-mcp" }
 bt-models = { version = "0.1.0", path = "../bt-models" }
 bt-otel = { version = "0.1.0", path = "../bt-otel" }
 bt-session = { version = "0.1.0", path = "../bt-session" }
+bt-workspace = { path = "../bt-workspace" }
 bt-tools = { version = "0.1.0", path = "../bt-tools" }
 camino.workspace = true
 futures-util.workspace = true

@@ -66,7 +66,7 @@ pub use types::{
 pub(super) use types::{PendingToolCallContext, ResumableToolCallKind, TurnBudgetWindow};
 
 pub struct BelltowerRuntime {
-    workspace: bt_tools::workspace::Workspace,
+    workspace: bt_workspace::Workspace,
     config: BelltowerConfig,
     store: Mutex<SqliteSessionStore>,
     #[cfg(any(test, feature = "test-support"))]

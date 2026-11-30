@@ -11,14 +11,14 @@ impl BelltowerRuntime {
         Self::open_with_workspace(config, database_path, Default::default())
     }
 
-    pub fn workspace(&self) -> &bt_tools::workspace::Workspace {
+    pub fn workspace(&self) -> &bt_workspace::Workspace {
         &self.workspace
     }
 
     pub fn open_with_workspace(
         config: BelltowerConfig,
         database_path: impl AsRef<std::path::Path>,
-        workspace: bt_tools::workspace::Workspace,
+        workspace: bt_workspace::Workspace,
     ) -> Result<Self> {
         if workspace.container_id().is_some() && config.mcp.servers.iter().any(|s| s.enabled) {
             return Err(bt_core::BelltowerError::Config(

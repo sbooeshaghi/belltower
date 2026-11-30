@@ -9,6 +9,7 @@ members = [
     "crates/bt-agent",
     "crates/bt-providers",
     "crates/bt-tools",
+    "crates/bt-workspace",
     "crates/bt-context",
     "crates/bt-auth",
     "crates/bt-mcp",

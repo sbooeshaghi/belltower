@@ -1,9 +1,11 @@
 //! Only project operations cross this boundary. The server retains the journal and credentials.
-use crate::BuiltInToolRegistry;
+#![forbid(unsafe_code)]
+
 use bt_core::{
     ApprovalRequirement, BelltowerError, CancellationSignal, InstructionDocument, Result,
     ToolContext, ToolExecutor, ToolSpec,
 };
+use bt_tools::BuiltInToolRegistry;
 use camino::Utf8Path;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -14,7 +16,6 @@ use tokio::{
     sync::Mutex,
 };
 
-#[path = "workspace_files.rs"]
 mod files;
 pub use files::{FILE_LIMIT, FilePreview};
 
@@ -112,7 +113,7 @@ impl Workspace {
             serde_json::json!({"path": ".", "max_entries": 201, "call_id": "workspace-files"});
         let result: bt_core::ToolResultEnvelope = match self {
             Self::Local => {
-                crate::ListTool
+                bt_tools::ListTool
                     .execute(arguments, ToolContext::new(root.to_owned()))
                     .await?
             }

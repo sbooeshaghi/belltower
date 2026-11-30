@@ -464,6 +464,7 @@ dependencies = [
  "bt-otel",
  "bt-session",
  "bt-tools",
+ "bt-workspace",
  "camino",
  "futures-util",
  "rusqlite",
@@ -495,6 +496,7 @@ dependencies = [
  "bt-runtime",
  "bt-tools",
  "bt-web",
+ "bt-workspace",
  "camino",
  "clap",
  "futures-util",
@@ -531,15 +533,12 @@ dependencies = [
 name = "bt-tools"
 version = "0.1.0"
 dependencies = [
- "bt-context",
  "bt-core",
  "camino",
- "cap-std",
  "ignore",
  "processkit",
  "regex",
  "reqwest",
- "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -569,6 +568,21 @@ name = "bt-web"
 version = "0.1.0"
 dependencies = [
  "axum",
+]
+
+[[package]]
+name = "bt-workspace"
+version = "0.1.0"
+dependencies = [
+ "bt-context",
+ "bt-core",
+ "bt-tools",
+ "camino",
+ "cap-std",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

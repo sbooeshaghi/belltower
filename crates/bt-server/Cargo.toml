@@ -24,6 +24,7 @@ bt-providers = { version = "0.1.0", path = "../bt-providers" }
 bt-protocol = { version = "0.1.0", path = "../bt-protocol" }
 bt-readiness = { version = "0.1.0", path = "../bt-readiness" }
 bt-runtime = { version = "0.1.0", path = "../bt-runtime" }
+bt-workspace = { path = "../bt-workspace" }
 bt-tools = { version = "0.1.0", path = "../bt-tools" }
 bt-recorder = { path = "../bt-recorder" }
 tempfile.workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "bt-workspace"
+description = "Local and container execution for shared Belltower project files."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[dependencies]
+bt-context = { path = "../bt-context" }
+bt-core = { path = "../bt-core" }
+bt-tools = { path = "../bt-tools" }
+camino.workspace = true
+cap-std = "3"
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true

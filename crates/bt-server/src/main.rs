@@ -167,7 +167,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     trace.mark("listener.bind.done");
     trace.mark("runtime.open.start");
     let workspace = match args.workspace_container {
-        Some(name) => bt_tools::workspace::Workspace::attach(&name).await?,
+        Some(name) => bt_workspace::Workspace::attach(&name).await?,
         None => Default::default(),
     };
     let database_path = args.database.unwrap_or_else(|| {
@@ -216,7 +216,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .runtime
         .workspace()
         .container_id()
-        .map(|_| bt_tools::workspace::CONTAINER_ROOT);
+        .map(|_| bt_workspace::CONTAINER_ROOT);
     let mut app = build_app(state.clone());
     if args.web {
         eprintln!("Workspace: {}", server_url.join("workspace")?);
@@ -272,7 +272,7 @@ fn build_app(state: AppState) -> Router {
             get(workspace_files::preview)
                 .post(workspace_files::upload)
                 .layer(axum::extract::DefaultBodyLimit::max(
-                    bt_tools::workspace::FILE_LIMIT,
+                    bt_workspace::FILE_LIMIT,
                 )),
         )
         .route("/sessions/{session_id}/budget", post(update_session_budget))

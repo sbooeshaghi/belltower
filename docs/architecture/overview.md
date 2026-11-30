@@ -18,6 +18,8 @@ Everything else builds on top of that contract.
 
 ## Collaborative execution
 
+The `bt-workspace` crate owns the local and container execution adapters and the worker binary. It uses the tool registry and project discovery code. The agent loop depends on the tool registry independently of workspace placement.
+
 Collaborators attach to one server and branch. The server commits each turn to
 its SQLite journal. Local execution uses the session's project directory. A
 container-backed server runs project tools and project discovery inside one
