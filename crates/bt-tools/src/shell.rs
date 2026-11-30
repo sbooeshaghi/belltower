@@ -181,18 +181,20 @@ fn prepare_shell_command(
 ) -> Result<PreparedShellCommand> {
     #[cfg(windows)]
     {
-        // cmd.exe's /S /C quote rules are not CommandLineToArgvW rules. Keeping
-        // user syntax in a script makes nested quotes and metacharacters reach
-        // cmd unchanged while processkit can safely quote the script path.
+        // cmd strips outer quotes from a /C command line. Expand an already
+        // quoted path inside cmd so even a temporary directory with spaces works.
         let script_dir = tempfile::Builder::new()
             .prefix("belltower shell ")
             .tempdir()
             .map_err(io_error)?;
         let script_path = script_dir.path().join("command.cmd");
         std::fs::write(&script_path, format!("@echo off\r\n{command}\r\n")).map_err(io_error)?;
+        let mut quoted_script = std::ffi::OsString::from("\"");
+        quoted_script.push(&script_path);
+        quoted_script.push("\"");
         let shell = processkit::Command::new("cmd.exe")
-            .args(["/D", "/S", "/C"])
-            .arg(&script_path)
+            .args(["/D", "/V:OFF", "/C", "%BELLTOWER_CMD_SCRIPT%"])
+            .env("BELLTOWER_CMD_SCRIPT", quoted_script)
             .current_dir(project_root)
             .timeout(timeout)
             .output_buffer(output_buffer_policy());
@@ -380,7 +382,7 @@ mod tests {
             .await
             .expect("cmd.exe shell result");
 
-        assert!(!result.is_error);
+        assert!(!result.is_error, "{}", result.output);
         assert!(
             result.output["stdout"]
                 .as_str()
