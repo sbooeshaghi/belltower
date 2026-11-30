@@ -227,7 +227,7 @@ For native traces the only payloads with a storage-specific representation today
 
 The server also offers convenience views such as session and turn inspection. These combine facts into counts, status, or summaries. Some of their OpenAPI components still describe only a generic object. Clients that need the full typed history can read the event endpoints directly. [Protocol schemas](../crates/bt-protocol/src/openapi.rs)
 
-Remote sync reuses an identical bundle by hash. Pushing a growing session to the filesystem remote stores a full snapshot at each new bundle hash, including raw chunks shared with earlier snapshots. [Remote storage behavior](architecture/session-bundles-and-trace-sync.md#remote-sync)
+Each push freezes an independently retrievable snapshot. The filesystem remote shares identical content across turns, sessions and tasks. Use the archive’s existing `snapshot_hash` to pull a whole multiplayer task, including its child sessions, into the offline viewer. [Remote storage behavior](architecture/session-bundles-and-trace-sync.md#remote-sync)
 
 **Other contracts have their own inputs.** Attached Codex and Claude Code sessions start with the original harness log. The recorder adapts its captured bytes into the task view. OpenTelemetry spans select and aggregate journal facts. An evaluation score, submission summary or human review adds a judgment or narrative bound to a frozen trace. Hosting supplies authentication, workspace membership and mutable files. The journal records names, actions and tool output as observed in a session. [External log formats](../schema/spokes/) · [Telemetry exports](subsystems/telemetry-and-exports.md) · [Evaluation](../crates/bt-eval/) · [Submission sidecar](../examples/recording/README.md)
 

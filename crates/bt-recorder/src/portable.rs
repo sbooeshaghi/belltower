@@ -3,8 +3,11 @@ use crate::{
     FileDigest, Recorder, Result, TaskDocument, Verification, contract::evidence_path, digest,
     package,
 };
-use bt_core::SessionId;
-use bt_session::{PortableSessionBundleExporter, PortableSessionBundleImporter};
+use bt_core::{PortableHash, SessionId};
+use bt_session::{
+    PortableSessionBundleExporter, PortableSessionBundleImporter, RemoteContent,
+    RemoteSnapshotScope, RemoteStorageReport,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -391,7 +394,6 @@ fn write_archive(
     out: &Path,
     verify: impl FnOnce(&Path, &ArchiveManifest) -> Result<Verification>,
 ) -> Result<Verification> {
-    let parent = package::parent(out)?;
     fs::write(
         stage.join("task.json"),
         serde_json::to_vec_pretty(&document)?,
@@ -405,10 +407,31 @@ fn write_archive(
         files,
     };
     manifest.snapshot_hash = manifest.hash()?;
-    fs::write(
-        stage.join("manifest.json"),
-        serde_json::to_vec_pretty(&manifest)?,
-    )?;
+    let header = serde_json::to_vec_pretty(&manifest)?;
+    write_zip(
+        out,
+        &manifest,
+        &header,
+        |name, _, dst| Ok(std::io::copy(&mut File::open(stage.join(name))?, dst)?),
+        verify,
+    )
+}
+
+fn write_zip(
+    out: &Path,
+    manifest: &ArchiveManifest,
+    header: &[u8],
+    mut copy: impl FnMut(&str, &FileDigest, &mut dyn Write) -> Result<u64>,
+    verify: impl FnOnce(&Path, &ArchiveManifest) -> Result<Verification>,
+) -> Result<Verification> {
+    if out.try_exists()? {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("output already exists: {}", out.display()),
+        )
+        .into());
+    }
+    let parent = package::parent(out)?;
     let mut archive_file = tempfile::NamedTempFile::new_in(parent)?;
     {
         let mut writer = ZipWriter::new(archive_file.as_file_mut());
@@ -420,25 +443,71 @@ fn write_archive(
         if manifest.files.len() + 1 > MAX_FILES {
             return Err("too many archive files".into());
         }
-        for name in
-            std::iter::once("manifest.json").chain(manifest.files.keys().map(String::as_str))
-        {
-            if !safe_name(name) {
+        check_size("manifest.json", header.len() as u64, &mut total)?;
+        writer.start_file("manifest.json", options)?;
+        writer.write_all(header)?;
+        for (name, entry) in &manifest.files {
+            if !safe_name(name) || name == "manifest.json" {
                 return Err("unsupported bundle path".into());
             }
-            let mut input = File::open(stage.join(name))?;
-            check_size(name, input.metadata()?.len(), &mut total)?;
+            check_size(name, entry.bytes, &mut total)?;
             writer.start_file(name, options)?;
-            std::io::copy(&mut input, &mut writer)?;
+            if copy(name, entry, &mut writer)? != entry.bytes {
+                return Err("entry size differs from frozen inventory".into());
+            }
         }
         writer.finish()?;
     }
     archive_file.flush()?;
     archive_file.as_file().sync_all()?;
-    let report = verify(archive_file.path(), &manifest)?;
+    let report = verify(archive_file.path(), manifest)?;
     archive_file.persist_noclobber(out)?;
     package::sync_directory(parent)?;
     Ok(report)
+}
+/// Store all members of one verified portable archive under its existing snapshot hash.
+pub fn push_archive(path: &Path, remote: &Path) -> Result<(PortableHash, RemoteStorageReport)> {
+    let verified = prepare(path, |_| {})?;
+    let header = fs::read(verified.incoming.join("manifest.json"))?;
+    let manifest: ArchiveManifest = serde_json::from_slice(&header)?;
+    let snapshot = PortableHash::new(manifest.snapshot_hash)?;
+    let files = manifest
+        .files
+        .into_iter()
+        .map(|(name, f)| Ok((name, PortableHash::new(f.hash)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let mut store = RemoteContent::open(remote)?;
+    for member in &verified.document.task.members {
+        store.index_legacy_session(member.session_id)?;
+    }
+    let report = store.publish(
+        RemoteSnapshotScope::Task,
+        &snapshot,
+        &verified.incoming,
+        &header,
+        files.iter().map(|(n, h)| (n.as_str(), h)),
+    )?;
+    Ok((snapshot, report))
+}
+
+/// Publish a verified, deterministic ZIP from just the named remote snapshot.
+pub fn pull_archive(remote: &Path, snapshot: &PortableHash, out: &Path) -> Result<Verification> {
+    let store = RemoteContent::read_only(remote)?;
+    let header = store.manifest(RemoteSnapshotScope::Task, snapshot)?;
+    let manifest: ArchiveManifest = serde_json::from_slice(&header)?;
+    if manifest.version != 1
+        || manifest.snapshot_hash != snapshot.as_str()
+        || manifest.hash()? != snapshot.as_str()
+    {
+        return Err("remote manifest differs from requested archive snapshot".into());
+    }
+    write_zip(
+        out,
+        &manifest,
+        &header,
+        |_, entry, dst| Ok(store.copy_file(&PortableHash::new(&entry.hash)?, dst)?),
+        |path, _| verify_archive(path),
+    )
 }
 impl Recorder {
     pub(crate) fn import_archive(&mut self, path: &Path) -> Result<Verification> {

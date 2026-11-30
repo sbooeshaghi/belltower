@@ -2798,7 +2798,7 @@ fn collect_bundle_files(
     Ok(())
 }
 
-fn validate_bundle_relative_path(path: &str) -> Result<()> {
+pub(crate) fn validate_bundle_relative_path(path: &str) -> Result<()> {
     let path = Path::new(path);
     if path.as_os_str().is_empty() || path.is_absolute() {
         return Err(invalid_bundle(format!(
@@ -2820,7 +2820,7 @@ fn validate_bundle_relative_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-fn hash_bytes(bytes: &[u8]) -> PortableHash {
+pub(crate) fn hash_bytes(bytes: &[u8]) -> PortableHash {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     PortableHash::from_sha256_hex(to_lower_hex(&hasher.finalize()))

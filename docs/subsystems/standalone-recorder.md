@@ -110,6 +110,26 @@ Exports use a staging directory and publish only the completed result. Existing
 output destinations are rejected, except a matching live view explicitly updated
 by `attach --view`.
 
+## Keep successive task snapshots
+
+Push a verified `.bttrace` to a directory on disk and save the returned
+`snapshot_hash`. Push again after a turn to get a second receipt.
+
+```sh
+bt-record push examples/recording/multiplayer-plate-reader.bttrace --remote ./trace-store
+bt-record pull sha256:49364c7e1c74966af428b230770f06d750e9bc284c4ba7f7ea31a4e1824f2ff0 \
+  --remote ./trace-store --out assay.bttrace
+bt-record verify assay.bttrace
+```
+
+The receipt reports `new_objects` and `new_bytes` for unique content added,
+including manifest records. SQLite also uses space for indexes and file
+references. Repeating the same push adds zero content. Pull reconstructs
+the original archive entries in Belltower’s deterministic ZIP layout and
+validates the whole task before publishing the file. Archives produced with
+the same native packing settings also match byte for byte as ZIP files.
+Open the restored file with `bt-record serve` to inspect it offline.
+
 ## Evidence model and boundaries
 
 `session.started.attributes["belltower.recorder.source"]` identifies version,

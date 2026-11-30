@@ -7301,15 +7301,6 @@ fn continuous_export_incremental_push_advances_remote_and_pull_round_trips() {
     assert_eq!(first_push.previous_head, None);
     assert_eq!(first_push.new_head, head_a);
 
-    let remote_session_dir = remote_dir
-        .path()
-        .join("sessions")
-        .join(session.session_id.to_string());
-    let remote_bundle_a = remote_session_dir
-        .join("bundles")
-        .join(first_push.bundle_hash.sha256_hex());
-    let remote_bundle_a_before = continuous_export_dir_bytes(&remote_bundle_a);
-
     let mut store = SqliteSessionStore::open(file.path()).expect("reopen for growth");
     continuous_export_append_turn(
         &mut store,
@@ -7338,17 +7329,25 @@ fn continuous_export_incremental_push_advances_remote_and_pull_round_trips() {
     assert_eq!(second_push.new_head, head_b);
     assert_ne!(second_push.bundle_hash, first_push.bundle_hash);
 
-    // The previously pushed bundle is immutable: not rewritten, not deleted.
-    assert_eq!(
-        continuous_export_dir_bytes(&remote_bundle_a),
-        remote_bundle_a_before,
-        "an already-pushed bundle must never be rewritten by a later push"
-    );
-    validate_session_bundle_directory(&remote_bundle_a).expect("old remote bundle still validates");
-    let remote_bundle_b = remote_session_dir
-        .join("bundles")
-        .join(second_push.bundle_hash.sha256_hex());
-    validate_session_bundle_directory(&remote_bundle_b).expect("new remote bundle validates");
+    // After the head advances both immutable snapshots still restore every original file.
+    for (pushed, source) in [
+        (&first_push, bundle_a.path()),
+        (&second_push, bundle_b.path()),
+    ] {
+        let restored = tempdir().unwrap();
+        crate::pull_session_bundle_snapshot(
+            remote_dir.path(),
+            session.session_id,
+            restored.path(),
+            None,
+            Some(&pushed.bundle_hash),
+        )
+        .unwrap();
+        assert_eq!(
+            continuous_export_dir_bytes(restored.path()),
+            continuous_export_dir_bytes(source)
+        );
+    }
 
     // Pull reproduces the grown head bundle; it validates and imports.
     let pulled_dir = tempdir().expect("pull dir");
@@ -7441,19 +7440,18 @@ fn continuous_export_repush_of_grown_session_requires_expected_head() {
     assert_eq!(pulled.bundle_hash, first.bundle_hash);
     assert_eq!(pulled.head_event_hash, head_a);
 
-    // The bundle copy happens only after every integrity check passes, so a
-    // rejected push leaves no orphaned bundle directory on the remote.
-    let orphan = remote_dir
-        .path()
-        .join("sessions")
-        .join(session.session_id.to_string())
-        .join("bundles")
-        .join(
-            continuous_export_manifest(bundle_b.path())
-                .bundle_hash
-                .sha256_hex(),
-        );
-    assert!(!orphan.is_dir(), "rejected push must not land bundle bytes");
+    let destination = tempdir().unwrap();
+    assert!(
+        crate::pull_session_bundle_snapshot(
+            remote_dir.path(),
+            session.session_id,
+            destination.path(),
+            None,
+            Some(&continuous_export_manifest(bundle_b.path()).bundle_hash)
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read_dir(destination.path()).unwrap().count(), 0);
 }
 
 #[test]
@@ -7550,7 +7548,6 @@ fn continuous_export_push_rejects_divergent_history_rebinding_head() {
 }
 
 #[test]
-#[ignore = "pins gap: push transports the whole grown bundle into a new content-addressed directory; the remote stores the shared prefix (events and raw chunk blobs) once per pushed bundle, so continuous push costs O(session size) per push instead of O(delta) and nothing dedups content across bundles"]
 fn continuous_export_push_transports_only_new_content() {
     let (file, session, branch) = continuous_export_growing_store();
     let bundle_a = continuous_export_bundle(file.path(), session.session_id);
@@ -7578,17 +7575,32 @@ fn continuous_export_push_transports_only_new_content() {
     )
     .expect("second push");
 
-    // The turn-1 raw chunk was already pushed at t1; an append-only remote
-    // should store that content exactly once.
-    let chunk_file_name = format!("{}.bin", test_hash_bytes(b"raw-turn-1").sha256_hex());
-    let remote_files = continuous_export_dir_bytes(remote_dir.path());
-    let occurrences = remote_files
-        .keys()
-        .filter(|path| path.ends_with(&chunk_file_name))
-        .count();
+    // Inspect physical stored payloads independently of the push receipt. One object
+    // per distinct record/file, including every old and new byte of both ledgers.
+    let db = rusqlite::Connection::open(remote_dir.path().join("content.sqlite")).unwrap();
+    let actual: Vec<Vec<u8>> = db
+        .prepare("SELECT bytes FROM objects")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<std::result::Result<_, _>>()
+        .unwrap();
+    let mut expected = std::collections::BTreeSet::new();
+    for dir in [bundle_a.path(), bundle_b.path()] {
+        for (name, bytes) in continuous_export_dir_bytes(dir) {
+            if name.ends_with(".jsonl") || name.ends_with(".json") {
+                expected.extend(bytes.split_inclusive(|b| *b == b'\n').map(<[u8]>::to_vec));
+            } else {
+                expected.insert(bytes);
+            }
+        }
+    }
+    assert_eq!(actual.len(), expected.len(), "duplicate physical content");
     assert_eq!(
-        occurrences, 1,
-        "already-pushed content must not be stored again by later pushes"
+        actual
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>(),
+        expected
     );
 }
 

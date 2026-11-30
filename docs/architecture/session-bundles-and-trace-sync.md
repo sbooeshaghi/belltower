@@ -152,7 +152,7 @@ struct EventRange {
 }
 ```
 
-The filesystem remote copies bundles containing event ranges and content refs. Diff compares event ranges
+The filesystem remote stores the content referenced by each bundle. Diff compares event ranges
 and branch heads. Validation checks range ordering, continuity, hashes, branch
 refs, and payload refs.
 
@@ -502,20 +502,28 @@ not masquerade as distinct content blobs.
 
 Remote sync is append-only replication of verified session evidence.
 
-The first private implementation is intentionally filesystem-backed:
-`belltower session push <bundle> --remote <dir>` validates a local bundle, copies
-it into a content-addressed remote directory, and advances the selected branch
-head only if the compare-and-swap check passes. `belltower session pull --remote
-<dir> --session <id> --out <dir>` copies the selected remote bundle back to a
-local directory and validates it offline. Pull does not import or continue the
-session; those remain explicit `session import` or `session continue` steps.
-This keeps remote transport separate from session semantics while giving the
-future HTTP registry a concrete state model to expose.
+The filesystem remote stores immutable snapshots in a shared SQLite content store.
+`belltower session push` validates the bundle and advances its branch head with
+compare-and-swap. `belltower session pull` restores the current head, or an
+older snapshot selected with `--bundle-hash`. Previously published directory
+bundles remain readable. When that session is next published, the remote indexes
+its existing immutable file ranges in place. Keep those directories with the
+SQLite database when moving a remote. A pull stages and validates the result
+before publishing it.
 
-An identical bundle is reused by hash. Once a session grows, a push copies the
-whole new bundle, including its earlier events and raw chunks. In the
-two-push test the first turn's raw chunk is stored twice. Event and content
-hashes stay stable across both snapshots. [Push implementation](../../crates/bt-session/src/sync.rs) · [Continuous export tests](../../crates/bt-session/src/store/tests.rs)
+`bt-record push <task.bttrace> --remote <dir>` validates a whole task and returns
+its existing archive snapshot hash. `bt-record pull <snapshot-hash> --remote
+<dir> --out <task.bttrace>` restores every member from that one receipt. Task
+snapshots are immutable checkpoints and can be published in any order. Only
+`belltower session push` advances a branch head.
+
+Both commands share content by SHA-256. Binary files retain their exact bytes.
+JSON and JSONL are split on original line endings so extending a journal stores
+only new records. Each distinct file has one ordered list of content references.
+The snapshot receipt points to the original manifest, whose inventory supplies
+the paths and file hashes for reconstruction. SQLite commits the new content
+and its snapshot together. Input validation still reads the full export.
+The existing journal and portable formats supply all evidence for this operation.
 
 Conceptual remote objects:
 
@@ -543,7 +551,7 @@ check and race while writing the head file. A future HTTP registry should expose
 the same atomic `advance from A to B` operation instead of relying on client-side
 locking.
 
-The filesystem pull copies the referenced bundle and verifies its hashes and
+The filesystem pull reassembles the referenced bundle and verifies its hashes and
 references. The recipient can then import it or continue from a selected
 `SessionNodeRef`.
 
@@ -714,11 +722,9 @@ Rules a hosted implementation must add on top of these shapes:
 - **Privacy normalization before hosted publication**: manifests carry
   `project_root` (an absolute local path) and `connection_id` verbatim;
   a hosted flow must normalize or redact these.
-- **Known efficiency gap (pinned by an ignored test)**: push transports the
-  whole bundle per push, O(session) not O(delta), and prefix content is
-  stored once per bundle. The fix direction is a remote-level
-  content-addressed blob store plus a per-branch rolling chain hash in the
-  manifest so servers verify extension in O(delta).
+- **Incremental storage**: advancing a snapshot stores new content and file
+  references. Full source validation and append-only prefix checking still
+  scale with session length.
 - **Compaction writers must populate message-id refs** (`summary_message_id`
   etc.), not only seq ids — seq ids are stripped from portable records, so a
   seq-only compaction boundary is unreconstructable after import.

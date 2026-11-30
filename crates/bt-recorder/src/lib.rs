@@ -23,6 +23,7 @@ pub use package::FileDigest;
 pub use package::{Verification, verify};
 pub use portable::{
     ArchiveFormat, ArchiveManifest, archive_schema, ingest, pack_native_evidence, pack_native_task,
+    pull_archive, push_archive,
 };
 pub use task::{Task, TaskMember, TaskReceipt};
 pub use view::render;

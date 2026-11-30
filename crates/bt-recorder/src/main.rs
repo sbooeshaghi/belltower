@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use bt_core::SessionId;
+use bt_core::{PortableHash, SessionId};
 use bt_recorder::{Format, Recorder, Result};
 use clap::{Parser, Subcommand};
 use std::{io::Write, path::PathBuf};
@@ -9,7 +9,7 @@ use std::{io::Write, path::PathBuf};
     name = "bt-record",
     version,
     about = "Capture, review and share agent session evidence locally.",
-    long_about = "A standalone native recorder for Codex and Claude JSONL sessions. Evidence stays local. Exports and shares preserve the exact source by default; share --redact-secrets creates a separate common-secret-scrubbed derivative. Review before distributing."
+    long_about = "A native recorder for Codex and Claude JSONL sessions and Belltower task snapshots. Push writes verified evidence to the selected filesystem remote. Exports and shares preserve the exact source by default; share --redact-secrets creates a separate common-secret-scrubbed derivative. Review before distributing."
 )]
 struct Cli {
     #[arg(long, global = true, default_value = ".belltower/recordings.sqlite")]
@@ -102,6 +102,20 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Store a verified whole-task snapshot in a filesystem remote.
+    Push {
+        path: PathBuf,
+        #[arg(long)]
+        remote: PathBuf,
+    },
+    /// Restore one immutable whole-task snapshot as a .bttrace.
+    Pull {
+        snapshot: PortableHash,
+        #[arg(long)]
+        remote: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Verify a .bttrace archive and print the versioned task document for a reader.
     Ingest { path: PathBuf },
     /// Print the current JSON Schema for the task document or archive manifest.
@@ -128,6 +142,18 @@ fn run() -> Result<()> {
     if let Command::Serve { port, workspace } = cli.command {
         return tokio::runtime::Runtime::new()?
             .block_on(bt_recorder::serve_workspace(port, workspace.as_deref()));
+    }
+    if let Command::Push { path, remote } = cli.command {
+        let (snapshot, storage) = bt_recorder::push_archive(&path, &remote)?;
+        return print(&serde_json::json!({"snapshot_hash":snapshot, "storage":storage}));
+    }
+    if let Command::Pull {
+        snapshot,
+        remote,
+        out,
+    } = cli.command
+    {
+        return print(&bt_recorder::pull_archive(&remote, &snapshot, &out)?);
     }
     if let Command::Ingest { ref path } = cli.command {
         return print(&bt_recorder::ingest(path)?);
@@ -261,6 +287,8 @@ fn run() -> Result<()> {
         Command::Pack { session, out } => print(&recorder.pack(session, &out)?),
         Command::Import { path } => print(&recorder.import(&path)?),
         Command::Attach { .. }
+        | Command::Push { .. }
+        | Command::Pull { .. }
         | Command::Verify { .. }
         | Command::Ingest { .. }
         | Command::Schema { .. } => unreachable!(),

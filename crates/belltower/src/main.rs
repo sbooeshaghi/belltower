@@ -24,7 +24,7 @@ use bt_readiness::{
 use bt_session::{
     PortableSessionBundleExporter, PortableSessionBundleImporter, SessionBundleArtifactInput,
     SessionBundleExportOptions, SqliteSessionStore, continue_session_bundle_directory,
-    diff_session_bundle_directories, pull_session_bundle_directory, push_session_bundle_directory,
+    diff_session_bundle_directories, pull_session_bundle_snapshot, push_session_bundle_directory,
     validate_session_bundle_directory,
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -231,6 +231,9 @@ struct SessionPullArgs {
     out: PathBuf,
     #[arg(long, value_name = "ID")]
     branch: Option<BranchId>,
+    /// Pull this immutable snapshot instead of the current branch head.
+    #[arg(long, value_name = "HASH")]
+    bundle_hash: Option<PortableHash>,
 }
 
 #[derive(Args, Debug, Clone, Default)]
@@ -581,7 +584,7 @@ fn run_session_push(args: SessionPushArgs) -> Result<()> {
     )?;
     println!("Pushed session bundle {}", args.bundle.display());
     println!(
-        "remote={} session={} branch={} previous_head={} new_head={} bundle_hash={} copied_bundle={} changed_remote_head={}",
+        "remote={} session={} branch={} previous_head={} new_head={} bundle_hash={} copied_bundle={} changed_remote_head={} new_objects={} new_bytes={}",
         args.remote.display(),
         report.session_id,
         report.branch_id,
@@ -593,13 +596,21 @@ fn run_session_push(args: SessionPushArgs) -> Result<()> {
         report.new_head,
         report.bundle_hash,
         report.copied_bundle,
-        report.changed_remote_head
+        report.changed_remote_head,
+        report.new_objects,
+        report.new_bytes
     );
     Ok(())
 }
 
 fn run_session_pull(args: SessionPullArgs) -> Result<()> {
-    let report = pull_session_bundle_directory(&args.remote, args.session, &args.out, args.branch)?;
+    let report = pull_session_bundle_snapshot(
+        &args.remote,
+        args.session,
+        &args.out,
+        args.branch,
+        args.bundle_hash.as_ref(),
+    )?;
     println!("Pulled session bundle to {}", report.output_dir.display());
     println!(
         "remote={} session={} branch={} head={} bundle_hash={}",
