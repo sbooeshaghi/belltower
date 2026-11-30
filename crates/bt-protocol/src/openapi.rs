@@ -5,32 +5,54 @@ pub type OpenApiSchemaMap = BTreeMap<String, Value>;
 
 #[must_use]
 pub fn openapi_schema_components() -> OpenApiSchemaMap {
-    let mut schemas = BTreeMap::new();
+    let mut settings = schemars::generate::SchemaSettings::draft2020_12();
+    settings.definitions_path = "/components/schemas".into();
+    let mut generator = settings.into_generator();
+    generator.subschema_for::<crate::CreateSessionRequest>();
+    generator.subschema_for::<crate::CreateSessionResponse>();
+    generator.subschema_for::<crate::SpawnSessionRequest>();
+    generator.subschema_for::<crate::SpawnSessionResponse>();
+    generator.subschema_for::<crate::PostChatRequest>();
+    generator.subschema_for::<crate::PostChatResponse>();
+    generator.subschema_for::<crate::SendMessageRequest>();
+    generator.subschema_for::<crate::SendMessageOutcome>();
+    generator.subschema_for::<crate::SendMessageResponse>();
+    generator.subschema_for::<crate::ApproveToolRequest>();
+    generator.subschema_for::<crate::ChatHistoryResponse>();
+    generator.subschema_for::<crate::SessionEventsResponse>();
+    generator.subschema_for::<crate::BranchOperatorCommandsResponse>();
+    generator.subschema_for::<crate::BranchMessagesPageResponse>();
+    generator.subschema_for::<crate::BranchOperatorCommandsPageResponse>();
+    generator.subschema_for::<crate::SessionMessagesResponse>();
+    generator.subschema_for::<crate::SessionRawChunksResponse>();
+    generator.subschema_for::<crate::TurnRawChunksPageResponse>();
+    generator.subschema_for::<crate::ErrorEnvelope>();
+    generator.subschema_for::<crate::RawSseEnvelope>();
+    let mut schemas: OpenApiSchemaMap = generator.take_definitions(true).into_iter().collect();
+
+    // An SSE error is a transport failure. All ordinary frames carry a journal event.
+    let stream = schemas
+        .get_mut("RawSseEnvelope")
+        .expect("registered SSE envelope");
+    stream["if"] = json!({"properties": {"event": {"const": "error"}}});
+    stream["then"] = json!({"properties": {"data": ref_schema("ErrorEnvelope")}});
+    stream["else"] = json!({"properties": {"data": ref_schema("EventEnvelope")}});
 
     for name in [
-        "ApprovalDecision",
-        "ApprovalScope",
         "BranchInspection",
-        "BranchRecord",
-        "BudgetConfig",
         "ConnectionDescriptor",
         "ConnectionModelInventory",
-        "EventEnvelope",
         "McpServerDescriptor",
         "McpToolDescriptor",
-        "Message",
         "ModelBackendDescriptor",
         "ModelRecommendationsReport",
         "QueuedMessageInspection",
-        "RawSseEnvelope",
         "SessionExecutionInspection",
         "SessionInspection",
         "SessionLineageInspection",
         "SessionQueueInspection",
-        "SessionRecord",
         "SessionSearchMatch",
         "SessionToolCallInspection",
-        "SessionToolMode",
         "SessionTreeInspection",
         "SessionWorkflowInspection",
         "StatusInspection",
@@ -42,89 +64,6 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
     schemas.insert(
         "ExportFormat".to_owned(),
         string_enum_schema(["legacy-bundle", "jsonl", "html", "sharegpt", "otlp"]),
-    );
-    schemas.insert(
-        "ErrorEnvelope".to_owned(),
-        object_schema(
-            [
-                ("class", string_schema()),
-                ("code", string_schema()),
-                ("message", string_schema()),
-                ("retryable", boolean_schema()),
-                ("details", nullable(any_schema())),
-            ],
-            ["class", "code", "message", "retryable"],
-        ),
-    );
-    schemas.insert(
-        "CreateSessionRequest".to_owned(),
-        object_schema(
-            [
-                ("project_root", string_schema()),
-                ("connection_id", string_schema()),
-                ("model_id", nullable(string_schema())),
-                ("tool_mode", nullable(ref_schema("SessionToolMode"))),
-                ("display_name", nullable(string_schema())),
-                ("objective", nullable(string_schema())),
-                ("budget", nullable(ref_schema("BudgetConfig"))),
-            ],
-            ["project_root", "connection_id"],
-        ),
-    );
-    schemas.insert(
-        "CreateSessionResponse".to_owned(),
-        object_schema(
-            [
-                ("session", ref_schema("SessionRecord")),
-                ("branch", ref_schema("BranchRecord")),
-            ],
-            ["session", "branch"],
-        ),
-    );
-    schemas.insert(
-        "SpawnSessionRequest".to_owned(),
-        object_schema(
-            [
-                ("participant", nullable(string_schema())),
-                ("dispatch", nullable(boolean_schema())),
-                (
-                    "execution",
-                    nullable(object_schema(
-                        [
-                            ("seed", nullable(json!({"type":"integer"}))),
-                            ("tools_enabled", boolean_schema()),
-                            ("load_instructions", boolean_schema()),
-                        ],
-                        [],
-                    )),
-                ),
-                ("parent_branch_id", string_schema()),
-                ("parent_turn_id", nullable(string_schema())),
-                ("objective", string_schema()),
-                ("display_name", nullable(string_schema())),
-                ("connection_id", nullable(string_schema())),
-                ("model_id", nullable(string_schema())),
-            ],
-            ["parent_branch_id", "objective"],
-        ),
-    );
-    schemas.insert(
-        "SpawnSessionResponse".to_owned(),
-        object_schema(
-            [
-                ("parent_session_id", string_schema()),
-                ("parent_branch_id", string_schema()),
-                ("parent_turn_id", nullable(string_schema())),
-                ("child_session", ref_schema("SessionRecord")),
-                ("child_branch", ref_schema("BranchRecord")),
-            ],
-            [
-                "parent_session_id",
-                "parent_branch_id",
-                "child_session",
-                "child_branch",
-            ],
-        ),
     );
     schemas.insert(
         "ListSessionsResponse".to_owned(),
@@ -255,64 +194,6 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
         ),
     );
     schemas.insert(
-        "PostChatRequest".to_owned(),
-        object_schema(
-            [
-                ("branch_id", string_schema()),
-                ("message_id", string_schema()),
-                ("participant", string_schema()),
-                ("text", string_schema()),
-            ],
-            ["branch_id", "message_id", "participant", "text"],
-        ),
-    );
-    schemas.insert(
-        "PostChatResponse".to_owned(),
-        object_schema([("event_id", string_schema())], ["event_id"]),
-    );
-    schemas.insert(
-        "SendMessageRequest".to_owned(),
-        object_schema(
-            [
-                ("branch_id", string_schema()),
-                ("message", ref_schema("Message")),
-            ],
-            ["branch_id", "message"],
-        ),
-    );
-    schemas.insert(
-        "SendMessageOutcome".to_owned(),
-        json!({
-            "oneOf": [
-                {
-                    "type": "object",
-                    "required": ["outcome"],
-                    "properties": { "outcome": { "const": "dispatched" } }
-                },
-                {
-                    "type": "object",
-                    "required": ["outcome", "position"],
-                    "properties": {
-                        "outcome": { "const": "queued" },
-                        "position": integer_schema()
-                    }
-                }
-            ]
-        }),
-    );
-    schemas.insert(
-        "SendMessageResponse".to_owned(),
-        object_schema(
-            [
-                ("session_id", string_schema()),
-                ("branch_id", string_schema()),
-                ("outcome", string_schema()),
-                ("position", integer_schema()),
-            ],
-            ["session_id", "branch_id", "outcome"],
-        ),
-    );
-    schemas.insert(
         "CreateBranchRequest".to_owned(),
         object_schema(
             [
@@ -410,18 +291,6 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
         ),
     );
     schemas.insert(
-        "ApproveToolRequest".to_owned(),
-        object_schema(
-            [
-                ("call_id", string_schema()),
-                ("tool_name", string_schema()),
-                ("scope", ref_schema("ApprovalScope")),
-                ("decision", ref_schema("ApprovalDecision")),
-            ],
-            ["call_id", "tool_name", "scope", "decision"],
-        ),
-    );
-    schemas.insert(
         "AnswerToolRequest".to_owned(),
         object_schema(
             [("call_id", string_schema()), ("response", any_schema())],
@@ -477,17 +346,6 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
         ),
     );
     schemas.insert(
-        "ChatHistoryResponse".to_owned(),
-        object_schema(
-            [
-                ("events", array_schema(ref_schema("EventEnvelope"))),
-                ("cursor", integer_schema()),
-                ("older", nullable(integer_schema())),
-            ],
-            ["events", "cursor", "older"],
-        ),
-    );
-    schemas.insert(
         "WorkspaceDirectoryResponse".to_owned(),
         object_schema(
             [
@@ -495,158 +353,6 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
                 ("more", json!({"type":"boolean"})),
             ],
             ["entries", "more"],
-        ),
-    );
-    schemas.insert(
-        "SessionEventsResponse".to_owned(),
-        object_schema(
-            [
-                ("session_id", string_schema()),
-                ("events", array_schema(ref_schema("EventEnvelope"))),
-                ("last_seq_id", nullable(integer_schema())),
-            ],
-            ["session_id", "events"],
-        ),
-    );
-    schemas.insert(
-        "BranchOperatorCommandsResponse".to_owned(),
-        object_schema(
-            [
-                ("session_id", string_schema()),
-                ("branch_id", string_schema()),
-                ("events", array_schema(ref_schema("EventEnvelope"))),
-                ("last_seq_id", nullable(integer_schema())),
-            ],
-            ["session_id", "branch_id", "events"],
-        ),
-    );
-    schemas.insert(
-        "SequencedMessageDto".to_owned(),
-        object_schema(
-            [
-                ("seq_id", integer_schema()),
-                ("message", ref_schema("Message")),
-            ],
-            ["seq_id", "message"],
-        ),
-    );
-    schemas.insert(
-        "RecordedOperatorCommandDto".to_owned(),
-        object_schema(
-            [
-                ("seq_id", integer_schema()),
-                ("occurred_at", date_time_schema()),
-                ("command_type", string_schema()),
-                ("raw_input", string_schema()),
-                ("output", string_schema()),
-                ("success", boolean_schema()),
-            ],
-            [
-                "seq_id",
-                "occurred_at",
-                "command_type",
-                "raw_input",
-                "output",
-                "success",
-            ],
-        ),
-    );
-    schemas.insert(
-        "BranchMessagesPageResponse".to_owned(),
-        object_schema(
-            [
-                ("session_id", string_schema()),
-                ("branch_id", string_schema()),
-                ("messages", array_schema(ref_schema("SequencedMessageDto"))),
-                ("oldest_seq_id", nullable(integer_schema())),
-                ("newest_seq_id", nullable(integer_schema())),
-                ("has_more_before", boolean_schema()),
-                ("last_seq_id", nullable(integer_schema())),
-            ],
-            ["session_id", "branch_id", "messages", "has_more_before"],
-        ),
-    );
-    schemas.insert(
-        "BranchOperatorCommandsPageResponse".to_owned(),
-        object_schema(
-            [
-                ("session_id", string_schema()),
-                ("branch_id", string_schema()),
-                (
-                    "commands",
-                    array_schema(ref_schema("RecordedOperatorCommandDto")),
-                ),
-                ("oldest_seq_id", nullable(integer_schema())),
-                ("newest_seq_id", nullable(integer_schema())),
-                ("has_more_before", boolean_schema()),
-                ("last_seq_id", nullable(integer_schema())),
-            ],
-            ["session_id", "branch_id", "commands", "has_more_before"],
-        ),
-    );
-    schemas.insert(
-        "SessionMessagesResponse".to_owned(),
-        object_schema(
-            [
-                ("session_id", string_schema()),
-                ("branch_id", nullable(string_schema())),
-                ("messages", array_schema(ref_schema("Message"))),
-            ],
-            ["session_id", "messages"],
-        ),
-    );
-    schemas.insert(
-        "RawChunkDto".to_owned(),
-        object_schema(
-            [
-                ("chunk_id", integer_schema()),
-                ("branch_id", nullable(string_schema())),
-                ("turn_id", nullable(string_schema())),
-                ("llm_call_ordinal", nullable(integer_schema())),
-                ("event_id", nullable(string_schema())),
-                ("provider", string_schema()),
-                ("stream_name", string_schema()),
-                ("content_base64", string_schema()),
-                ("received_at", date_time_schema()),
-            ],
-            [
-                "chunk_id",
-                "provider",
-                "stream_name",
-                "content_base64",
-                "received_at",
-            ],
-        ),
-    );
-    schemas.insert(
-        "SessionRawChunksResponse".to_owned(),
-        object_schema(
-            [
-                ("session_id", string_schema()),
-                ("chunks", array_schema(ref_schema("RawChunkDto"))),
-            ],
-            ["session_id", "chunks"],
-        ),
-    );
-    schemas.insert(
-        "TurnRawChunksPageResponse".to_owned(),
-        object_schema(
-            [
-                ("session_id", string_schema()),
-                ("branch_id", string_schema()),
-                ("turn_id", string_schema()),
-                ("chunks", array_schema(ref_schema("RawChunkDto"))),
-                ("oldest_chunk_id", nullable(integer_schema())),
-                ("newest_chunk_id", nullable(integer_schema())),
-                ("has_more_before", boolean_schema()),
-            ],
-            [
-                "session_id",
-                "branch_id",
-                "turn_id",
-                "chunks",
-                "has_more_before",
-            ],
         ),
     );
     schemas.insert(
@@ -889,10 +595,6 @@ fn any_schema() -> Value {
 
 fn string_schema() -> Value {
     json!({ "type": "string" })
-}
-
-fn date_time_schema() -> Value {
-    json!({ "type": "string", "format": "date-time" })
 }
 
 fn integer_schema() -> Value {

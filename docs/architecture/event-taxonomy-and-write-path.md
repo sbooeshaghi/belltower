@@ -69,6 +69,19 @@ They are not a replacement for the canonical event log.
 The prose docs are explanatory.
 The actual cross-crate contract is the canonical set of event kinds represented by `bt-core::EventPayload` and its stable kind strings.
 
+Define each event's durable fields, defaults, and kind once in `bt-core`.
+`bt-session` uses the same declaration for portable events and translates
+store-local sequence and raw-chunk references at the export boundary. The HTTP
+event schema is generated from the live Rust type. Changes to either public
+representation must pass the schema gates and open previously published traces.
+
+A frozen native session consists of its session and branch records, ordered
+events, and captured source bytes. Together they are authoritative for the
+recorded work. Task views and telemetry exporters project that evidence.
+Workspace files, access control, and later human judgments have their own
+owners. A trace can identify the bytes a tool read and the person who approved
+its use. File ownership or upload attribution requires evidence of that action.
+
 Today the canonical families are:
 
 ### Session and Branch

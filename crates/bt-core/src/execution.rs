@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 pub const SESSION_EXECUTION_ATTRIBUTE: &str = "belltower.execution";
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionExecutionConfig {
     #[serde(default)]

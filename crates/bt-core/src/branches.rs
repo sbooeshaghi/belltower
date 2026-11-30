@@ -76,7 +76,7 @@ impl SessionRecord {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct BranchRecord {
     pub branch_id: BranchId,
     pub session_id: SessionId,
@@ -84,6 +84,7 @@ pub struct BranchRecord {
     pub parent_event_id: Option<EventId>,
     pub head_event_id: Option<EventId>,
     pub summary: Option<String>,
+    #[schemars(schema_with = "crate::schema_support::offset_date_time_schema")]
     pub created_at: OffsetDateTime,
     pub is_default: bool,
 }

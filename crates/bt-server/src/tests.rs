@@ -1055,6 +1055,42 @@ fn openapi_document_is_generated_from_server_routes_and_protocol_schemas() {
     );
 }
 
+#[test]
+fn openapi_exposes_the_published_journal_schema_in_history_and_sse() {
+    let document = super::openapi::openapi_document();
+    let components = &document["components"]["schemas"];
+    let published = include_str!("../../../schema/belltower-event-v1.schema.json")
+        .replace("#/$defs/", "#/components/schemas/");
+    let mut event: Value = serde_json::from_str(&published).unwrap();
+    let root = event.as_object_mut().unwrap();
+    let definitions = root.remove("$defs").unwrap();
+    for key in ["$schema", "$id", "title", "description"] {
+        root.remove(key);
+    }
+    assert_eq!(components["EventEnvelope"], event);
+    for (name, definition) in definitions.as_object().unwrap() {
+        assert_eq!(&components[name], definition, "{name}");
+    }
+    let event_ref = json!({"$ref": "#/components/schemas/EventEnvelope"});
+    for response in [
+        "SessionEventsResponse",
+        "ChatHistoryResponse",
+        "BranchOperatorCommandsResponse",
+    ] {
+        assert_eq!(
+            components[response]["properties"]["events"]["items"],
+            event_ref
+        );
+    }
+    let stream = &components["RawSseEnvelope"];
+    assert_eq!(stream["if"]["properties"]["event"]["const"], "error");
+    assert_eq!(
+        stream["then"]["properties"]["data"]["$ref"],
+        "#/components/schemas/ErrorEnvelope"
+    );
+    assert_eq!(stream["else"]["properties"]["data"], event_ref);
+}
+
 fn schema_name_from_ref(reference: &str) -> String {
     reference
         .strip_prefix("#/components/schemas/")

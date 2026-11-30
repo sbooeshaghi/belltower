@@ -165,13 +165,13 @@ before proceeding.
   `crates/bt-session/src/reprojection.rs` provides the reusable
   event-log walk seam.
 - `EventPayload::BudgetCheckpoint` exists at
-  `crates/bt-core/src/events.rs:198` with the full field set (tokens,
+  `crates/bt-core/src/events/payload.rs` with the full field set (tokens,
   turns, wall-clock, cost), and is mirrored to tracing at
   `crates/bt-otel/src/lib.rs:1813`.
 - **Budget shape and runtime enforcement are implemented:** `BudgetConfig`
   is defined in `crates/bt-core/src/types.rs`, `BudgetConfigured` and
   `BudgetCheckpoint` are canonical events in
-  `crates/bt-core/src/events.rs`, `session_budget_projection` exists
+  `crates/bt-core/src/events/payload.rs`, `session_budget_projection` exists
   in `crates/bt-session/src/migration.rs`, runtime configuration and
   checkpointing live in `crates/bt-runtime/src/runtime/sessions.rs`
   and `crates/bt-runtime/src/runtime/budget.rs`, and the server path
@@ -911,7 +911,7 @@ turn-start consumption path around
 `crates/bt-server/src/main.rs:1735`. Prompt assets live under
 `data/prompts/`. This is **not** a telemetry task.
 
-**Files touched.** `crates/bt-core/src/events.rs` (new event variant
+**Files touched.** `crates/bt-core/src/events/payload.rs` (new event variant
 for instruction provenance, if that is the chosen shape),
 `crates/bt-session/src/store.rs` (persistence of the new event or
 projection), `crates/bt-context/` (assembly surface touch-up),
@@ -1189,7 +1189,7 @@ configure per-session budgets.
 `bt-protocol` (DTOs).
 
 **Files touched.** `crates/bt-core/src/types.rs` (`BudgetConfig`),
-`crates/bt-core/src/events.rs` (`BudgetConfigured` variant),
+`crates/bt-core/src/events/payload.rs` (`BudgetConfigured` variant),
 `crates/bt-session/src/migration.rs` (new
 `session_budget_projection` table),
 `crates/bt-session/src/store.rs` (writer + reader for the projection),

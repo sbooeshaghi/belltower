@@ -14,7 +14,7 @@ pub struct EventStreamCursor {
     pub last_event_id: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RawSseEnvelope {
     pub id: i64,
     pub event: String,

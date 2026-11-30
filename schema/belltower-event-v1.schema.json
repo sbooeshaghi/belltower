@@ -1735,7 +1735,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Live/store shape. In `session.bt` bundle event records the\nstore-local `raw_chunk_index` is replaced by a portable\n`raw_chunk_content_ref` string (`sha256:<hex>`).",
+          "description": "Parsed model deltas and their optional link to captured provider bytes.",
           "properties": {
             "CompletionChunk": {
               "additionalProperties": false,
@@ -1755,7 +1755,7 @@
                   ]
                 },
                 "raw_chunk_index": {
-                  "description": "Store-local raw chunk row id; transport-only. Removed from\ncanonical (hashed) bytes and replaced by\n`raw_chunk_content_ref` in bundles.",
+                  "description": "Store-local raw chunk row id. Bundles address the same bytes by hash.",
                   "format": "int64",
                   "type": [
                     "integer",
@@ -2132,7 +2132,7 @@
                   "type": "string"
                 },
                 "context_boundary_seq_id": {
-                  "description": "Store-local sequence ref; transport-only, removed from canonical\n(hashed) bytes and from `session.bt` bundle event records.",
+                  "description": "Local context cursor. The portable record omits store sequence IDs.",
                   "format": "int64",
                   "type": [
                     "integer",
@@ -2174,7 +2174,7 @@
                   ]
                 },
                 "first_kept_seq_id": {
-                  "description": "Store-local sequence ref; transport-only, removed from canonical\n(hashed) bytes and from `session.bt` bundle event records.",
+                  "description": "Local message cursor. The portable record retains message and branch IDs.",
                   "format": "int64",
                   "type": [
                     "integer",
@@ -2530,13 +2530,13 @@
         },
         {
           "additionalProperties": false,
-          "description": "Live/store shape. In `session.bt` bundle event records the\nstore-local `chunk_index` is replaced by a portable\n`raw_chunk_content_ref` string (`sha256:<hex>`).",
+          "description": "The provider bytes committed for one stream occurrence.",
           "properties": {
             "RawChunkPersisted": {
               "additionalProperties": false,
               "properties": {
                 "chunk_index": {
-                  "description": "Store-local raw chunk row id; transport-only. Removed from\ncanonical (hashed) bytes and replaced by\n`raw_chunk_content_ref` in bundles.",
+                  "description": "Store-local raw chunk row id. Bundles address the same bytes by hash.",
                   "format": "int64",
                   "type": "integer"
                 },

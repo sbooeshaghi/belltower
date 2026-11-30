@@ -1,17 +1,11 @@
 use crate::{RawChunkInsert, RawChunkRecord, SqliteSessionStore, StoredSessionEvent};
 use bt_core::{
-    ApprovalDecision, ApprovalRequestSnapshot, ApprovalResolution, BelltowerError, BranchId,
-    BranchManifest, BranchRecord, BudgetConfig, BundleArtifactRef, CompactionId, CompletionDelta,
-    ContentRef, ContextAttachment, ContextCompactionPhase, ContextCompactionStatus,
-    ContextCompactionTrigger, ContextManifest, ContextMessageRef, ContextSystemPromptRef,
-    ContextToolRef, CostBreakdown, ErrorClass, EventEnvelope, EventId, EventPayload, EventRange,
-    Message, MessageId, PlanItem, PortableHash, ProducerInfo, QueuedMessageResolutionOutcome,
-    RedactionPolicy, RelatedSessionMessage, RelatedSessionMessageDirection,
-    RelatedSessionMessageId, RelatedSessionMessageStatus, Result, SessionBundleArtifactMode,
+    BelltowerError, BranchId, BranchManifest, BranchRecord, BundleArtifactRef, CompactionId,
+    ContentRef, ContextAttachment, ContextManifest, ContextMessageRef, ContextSystemPromptRef,
+    ContextToolRef, EventEnvelope, EventId, EventPayload, EventRange, Message, MessageId,
+    PortableHash, ProducerInfo, RedactionPolicy, Result, SessionBundleArtifactMode,
     SessionBundleManifest, SessionId, SessionNodeRef, SessionRecord, SpanId, SpanKind,
-    SteerResolutionOutcome, ThinkingConfig, TokenUsage, ToolCallId, ToolOperationContext,
-    ToolResultEnvelope, TurnId, TurnInstructionProvenance, TurnStartSource,
-    default_settings_revision_id,
+    ThinkingConfig, TurnId, default_settings_revision_id,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -242,262 +236,17 @@ impl PortableContextManifest {
     }
 }
 
-fn default_portable_turn_start_source() -> TurnStartSource {
-    TurnStartSource::UserMessage
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[schemars(deny_unknown_fields)]
-pub enum PortableEventPayload {
-    SessionStarted {
-        project_root: String,
-        connection_id: String,
-    },
-    SessionParticipantsRecorded {
-        participants: bt_core::ParticipantDirectory,
-    },
-    SessionSpawnRequested {
-        child_session_id: SessionId,
-        objective: String,
-        connection_id: String,
-        model_id: Option<String>,
-    },
-    SessionSpawned {
-        child_session_id: SessionId,
-        child_branch_id: BranchId,
-        objective: String,
-    },
-    SessionHandoffRecorded {
-        parent_session_id: SessionId,
-        parent_branch_id: BranchId,
-        parent_turn_id: Option<TurnId>,
-        objective: String,
-        summary: String,
-    },
-    SessionResultImported {
-        child_session_id: SessionId,
-        status: String,
-        summary: String,
-    },
-    SessionResultRejected {
-        child_session_id: SessionId,
-        reason: String,
-    },
-    RelatedSessionMessageRecorded {
-        direction: RelatedSessionMessageDirection,
-        counterpart_event_id: EventId,
-        message: RelatedSessionMessage,
-    },
-    RelatedSessionMessageResolved {
-        message_id: RelatedSessionMessageId,
-        status: RelatedSessionMessageStatus,
-        resulting_turn_id: Option<TurnId>,
-        reason: Option<String>,
-    },
-    RelatedSessionMessageSettled {
-        message_id: RelatedSessionMessageId,
-        reply_message_id: RelatedSessionMessageId,
-        reply_kind: bt_core::RelatedSessionMessageKind,
-        settling_turn_id: TurnId,
-    },
-    SessionSettingsUpdated {
-        #[serde(default = "default_settings_revision_id")]
-        settings_revision_id: u64,
-        connection_id: String,
-        model_id: Option<String>,
-        tool_mode: String,
-    },
-    SessionEnded {
-        reason: String,
-    },
-    BranchCreated {
-        parent_branch_id: Option<BranchId>,
-        parent_event_id: Option<EventId>,
-    },
-    BranchActivated {
-        branch_id: BranchId,
-    },
-    BranchSummarized {
-        branch_id: BranchId,
-        summary: String,
-        files_read: Vec<String>,
-        files_modified: Vec<String>,
-    },
-    MessageAppended {
-        message: Message,
-    },
-    TurnStarted {
-        turn_id: TurnId,
-        provider: String,
-        model: String,
-        message_count: u32,
-        #[serde(default = "default_settings_revision_id")]
-        settings_revision_id: u64,
-        #[serde(default = "default_portable_turn_start_source")]
-        source: TurnStartSource,
-        resumed_from_call_id: Option<ToolCallId>,
-    },
-    TurnInstructionProvenanceRecorded {
-        provenance: TurnInstructionProvenance,
-    },
-    TurnContextManifestRecorded {
-        manifest: PortableContextManifest,
-    },
-    CompletionRequested {
-        llm_call_ordinal: u32,
-        provider: String,
-        model: String,
-        message_count: u32,
-    },
-    CompletionChunk {
-        llm_call_ordinal: Option<u32>,
-        deltas: Vec<CompletionDelta>,
+bt_core::define_event_payload! {
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    #[schemars(deny_unknown_fields)]
+    PortableEventPayload,
+    manifest: PortableContextManifest,
+    completion_chunk_ref: {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         raw_chunk_content_ref: Option<PortableHash>,
     },
-    CompletionFinished {
-        llm_call_ordinal: u32,
-        provider: String,
-        model: String,
-        usage: TokenUsage,
-        cost: Option<CostBreakdown>,
-        finish_reason: String,
-        latency_ms: u64,
-    },
-    SessionError {
-        class: ErrorClass,
-        code: String,
-        message: String,
-        retryable: bool,
-    },
-    TurnFinished {
-        turn_id: TurnId,
-        provider: String,
-        model: String,
-        status: String,
-        finish_reason: Option<String>,
-        latency_ms: u64,
-    },
-    ToolCallRequested {
-        call_id: ToolCallId,
-        tool_name: String,
-        arguments: Value,
-    },
-    ToolOperationRecorded {
-        call_id: ToolCallId,
-        tool_name: String,
-        #[serde(default)]
-        operation: ToolOperationContext,
-    },
-    ToolApprovalRequested {
-        call_id: ToolCallId,
-        tool_name: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        snapshot: Option<ApprovalRequestSnapshot>,
-    },
-    ToolApprovalResolved {
-        call_id: ToolCallId,
-        tool_name: String,
-        request_fingerprint: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        resolution: Option<ApprovalResolution>,
-        decision: ApprovalDecision,
-    },
-    ToolExecutionFinished {
-        call_id: ToolCallId,
-        tool_name: String,
-        result: ToolResultEnvelope,
-    },
-    PlanUpdated {
-        items: Vec<PlanItem>,
-    },
-    BudgetConfigured {
-        budget: BudgetConfig,
-    },
-    ContextCompacted {
-        #[serde(default = "legacy_portable_compaction_id")]
-        compaction_id: CompactionId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        window_number: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        previous_compaction_id: Option<CompactionId>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        first_compaction_id: Option<CompactionId>,
-        #[serde(default)]
-        trigger: ContextCompactionTrigger,
-        #[serde(default)]
-        phase: ContextCompactionPhase,
-        #[serde(default)]
-        status: ContextCompactionStatus,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        reason: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        provider: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        model: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        summary_message_id: Option<MessageId>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        first_kept_message_id: Option<MessageId>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        first_kept_branch_id: Option<BranchId>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        latency_ms: Option<u64>,
-        #[serde(default)]
-        summary: String,
-        messages_before: u32,
-        messages_after: u32,
-        tokens_before: u64,
-        tokens_after: u64,
-        files_read: Vec<String>,
-        files_modified: Vec<String>,
-    },
-    BudgetCheckpoint {
-        tokens_used: u64,
-        turns_used: u32,
-        elapsed_seconds: u64,
-        cost_used_usd: Option<f64>,
-    },
-    SessionQueuedMessageEnqueued {
-        message: Message,
-        #[serde(default = "default_settings_revision_id")]
-        settings_revision_id: u64,
-    },
-    SessionQueuedMessageResolved {
-        queue_event_id: EventId,
-        outcome: QueuedMessageResolutionOutcome,
-        reason: Option<String>,
-    },
-    SessionCancelled {
-        reason: String,
-    },
-    SessionCancelCleared {
-        reason: String,
-    },
-    SessionSteered {
-        message: String,
-        #[serde(default = "default_settings_revision_id")]
-        settings_revision_id: u64,
-    },
-    SessionSteersResolved {
-        steer_event_ids: Vec<EventId>,
-        outcome: SteerResolutionOutcome,
-        combined_message: Option<String>,
-        reason: Option<String>,
-    },
-    OperatorCommandRecorded {
-        command_type: String,
-        raw_input: String,
-        output: String,
-        success: bool,
-    },
-    RawChunkPersisted {
-        provider: String,
-        raw_chunk_content_ref: PortableHash,
-        stream: String,
-        llm_call_ordinal: Option<u32>,
-    },
+    raw_chunk_ref: { raw_chunk_content_ref: PortableHash, },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -2186,52 +1935,6 @@ impl PortableEventPayload {
         }
     }
 
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::SessionStarted { .. } => "session.started",
-            Self::SessionParticipantsRecorded { .. } => "session.participants.recorded",
-            Self::SessionSpawnRequested { .. } => "session.spawn.requested",
-            Self::SessionSpawned { .. } => "session.spawned",
-            Self::SessionHandoffRecorded { .. } => "session.handoff.recorded",
-            Self::SessionResultImported { .. } => "session.result.imported",
-            Self::SessionResultRejected { .. } => "session.result.rejected",
-            Self::RelatedSessionMessageRecorded { .. } => "session.related_message.recorded",
-            Self::RelatedSessionMessageResolved { .. } => "session.related_message.resolved",
-            Self::RelatedSessionMessageSettled { .. } => "session.related_message.settled",
-            Self::SessionSettingsUpdated { .. } => "session.settings.updated",
-            Self::SessionEnded { .. } => "session.ended",
-            Self::BranchCreated { .. } => "branch.created",
-            Self::BranchActivated { .. } => "branch.activated",
-            Self::BranchSummarized { .. } => "branch.summarized",
-            Self::MessageAppended { .. } => "message.appended",
-            Self::TurnStarted { .. } => "turn.started",
-            Self::TurnInstructionProvenanceRecorded { .. } => "turn.instructions.recorded",
-            Self::TurnContextManifestRecorded { .. } => "turn.context_manifest.recorded",
-            Self::CompletionRequested { .. } => "completion.requested",
-            Self::CompletionChunk { .. } => "completion.chunk",
-            Self::CompletionFinished { .. } => "completion.finished",
-            Self::SessionError { .. } => "session.error",
-            Self::TurnFinished { .. } => "turn.finished",
-            Self::ToolCallRequested { .. } => "tool.call.requested",
-            Self::ToolOperationRecorded { .. } => "tool.operation.recorded",
-            Self::ToolApprovalRequested { .. } => "tool.approval.requested",
-            Self::ToolApprovalResolved { .. } => "tool.approval.resolved",
-            Self::ToolExecutionFinished { .. } => "tool.execution.finished",
-            Self::PlanUpdated { .. } => "plan.updated",
-            Self::BudgetConfigured { .. } => "budget.configured",
-            Self::ContextCompacted { .. } => "context.compacted",
-            Self::BudgetCheckpoint { .. } => "budget.checkpoint",
-            Self::SessionQueuedMessageEnqueued { .. } => "session.queued_message.enqueued",
-            Self::SessionQueuedMessageResolved { .. } => "session.queued_message.resolved",
-            Self::SessionCancelled { .. } => "session.cancelled",
-            Self::SessionCancelCleared { .. } => "session.cancel.cleared",
-            Self::SessionSteered { .. } => "session.steered",
-            Self::SessionSteersResolved { .. } => "session.steers.resolved",
-            Self::OperatorCommandRecorded { .. } => "operator.command.recorded",
-            Self::RawChunkPersisted { .. } => "raw_chunk.persisted",
-        }
-    }
-
     fn raw_chunk_content_refs(&self) -> BTreeSet<PortableHash> {
         match self {
             Self::CompletionChunk {
@@ -3135,10 +2838,4 @@ fn to_lower_hex(bytes: &[u8]) -> String {
 
 fn invalid_bundle(message: impl Into<String>) -> BelltowerError {
     BelltowerError::Protocol(format!("invalid session bundle: {}", message.into()))
-}
-
-fn legacy_portable_compaction_id() -> CompactionId {
-    "00000000-0000-0000-0000-000000000000"
-        .parse()
-        .expect("nil UUID")
 }

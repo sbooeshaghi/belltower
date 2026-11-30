@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ErrorEnvelope {
     pub class: ErrorClass,
     pub code: String,
@@ -88,7 +88,7 @@ impl ExportFormat {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct CreateSessionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution: Option<bt_core::SessionExecutionConfig>,
@@ -108,13 +108,13 @@ pub struct CreateSessionRequest {
     pub approval_mode: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct CreateSessionResponse {
     pub session: SessionRecord,
     pub branch: BranchRecord,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SpawnSessionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub participant: Option<bt_core::ParticipantName>,
@@ -134,7 +134,7 @@ pub struct SpawnSessionRequest {
     pub dispatch: Option<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SpawnSessionResponse {
     pub parent_session_id: SessionId,
     pub parent_branch_id: BranchId,
@@ -226,7 +226,7 @@ pub struct UpdateSessionBudgetRequest {
     pub budget: BudgetConfig,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PostChatRequest {
     pub branch_id: BranchId,
     pub message_id: MessageId,
@@ -234,25 +234,25 @@ pub struct PostChatRequest {
     pub text: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PostChatResponse {
     pub event_id: EventId,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SendMessageRequest {
     pub branch_id: BranchId,
     pub message: Message,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum SendMessageOutcome {
     Dispatched,
     Queued { position: usize },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SendMessageResponse {
     pub session_id: SessionId,
     pub branch_id: BranchId,
@@ -323,7 +323,7 @@ pub struct ChatApprovalModeRequest {
     pub automatic: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ApproveToolRequest {
     pub call_id: ToolCallId,
     pub tool_name: String,
@@ -366,7 +366,7 @@ pub struct RunShellCommandRequest {
     pub timeout_seconds: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ChatHistoryResponse {
     pub events: Vec<EventEnvelope>,
     /// Resume the live stream after this journal sequence.
@@ -375,14 +375,14 @@ pub struct ChatHistoryResponse {
     pub older: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SessionEventsResponse {
     pub session_id: SessionId,
     pub events: Vec<EventEnvelope>,
     pub last_seq_id: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct BranchOperatorCommandsResponse {
     pub session_id: SessionId,
     pub branch_id: BranchId,
@@ -390,15 +390,16 @@ pub struct BranchOperatorCommandsResponse {
     pub last_seq_id: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SequencedMessageDto {
     pub seq_id: i64,
     pub message: Message,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RecordedOperatorCommandDto {
     pub seq_id: i64,
+    #[schemars(schema_with = "bt_core::schema_support::offset_date_time_schema")]
     pub occurred_at: time::OffsetDateTime,
     pub command_type: String,
     pub raw_input: String,
@@ -406,7 +407,7 @@ pub struct RecordedOperatorCommandDto {
     pub success: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct BranchMessagesPageResponse {
     pub session_id: SessionId,
     pub branch_id: BranchId,
@@ -417,7 +418,7 @@ pub struct BranchMessagesPageResponse {
     pub last_seq_id: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct BranchOperatorCommandsPageResponse {
     pub session_id: SessionId,
     pub branch_id: BranchId,
@@ -428,14 +429,14 @@ pub struct BranchOperatorCommandsPageResponse {
     pub last_seq_id: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SessionMessagesResponse {
     pub session_id: SessionId,
     pub branch_id: Option<BranchId>,
     pub messages: Vec<Message>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RawChunkDto {
     pub chunk_id: i64,
     pub branch_id: Option<BranchId>,
@@ -445,16 +446,17 @@ pub struct RawChunkDto {
     pub provider: String,
     pub stream_name: String,
     pub content_base64: String,
+    #[schemars(extend("format" = "date-time"))]
     pub received_at: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SessionRawChunksResponse {
     pub session_id: SessionId,
     pub chunks: Vec<RawChunkDto>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TurnRawChunksPageResponse {
     pub session_id: SessionId,
     pub branch_id: BranchId,

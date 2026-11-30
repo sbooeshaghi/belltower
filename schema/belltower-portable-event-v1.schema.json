@@ -2143,6 +2143,7 @@
         },
         {
           "additionalProperties": false,
+          "description": "Parsed model deltas and their optional link to captured provider bytes.",
           "properties": {
             "CompletionChunk": {
               "additionalProperties": false,
@@ -2553,6 +2554,7 @@
                   "type": "array"
                 },
                 "first_compaction_id": {
+                  "description": "`compaction_id` of the first `context.compacted` event in this\nbranch's window chain (self-referential for the first window).",
                   "format": "uuid",
                   "type": [
                     "string",
@@ -2602,6 +2604,7 @@
                   "default": "pre_turn"
                 },
                 "previous_compaction_id": {
+                  "description": "`compaction_id` of the previous `context.compacted` event on this\nbranch, forming the window chain.",
                   "format": "uuid",
                   "type": [
                     "string",
@@ -2650,6 +2653,7 @@
                   "default": "token_budget"
                 },
                 "window_number": {
+                  "description": "1-based compaction window ordinal on this branch: how many\ncompactions (including this one) have been recorded on the branch.",
                   "format": "uint64",
                   "minimum": 0,
                   "type": [
@@ -2920,6 +2924,7 @@
         },
         {
           "additionalProperties": false,
+          "description": "The provider bytes committed for one stream occurrence.",
           "properties": {
             "RawChunkPersisted": {
               "additionalProperties": false,

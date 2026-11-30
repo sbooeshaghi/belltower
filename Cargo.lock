@@ -388,6 +388,7 @@ version = "0.1.0"
 dependencies = [
  "bt-core",
  "camino",
+ "schemars",
  "serde",
  "serde_json",
  "thiserror",
