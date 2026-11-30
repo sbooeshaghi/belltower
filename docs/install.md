@@ -4,6 +4,8 @@ Belltower's user entrypoint is `belltower`. The current runtime also
 needs the `bt-server` and `bt-tui` helper binaries available next to
 `belltower` or somewhere on `PATH`.
 
+For a shared installation with browser sign-in and isolated project files, see the [team host setup and acceptance test](../deploy/reference-host/README.md). A single-user installation runs directly in a local project directory.
+
 ## Option 1: Cargo From A Source Checkout
 
 Use this when you have a Rust toolchain:

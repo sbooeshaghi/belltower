@@ -249,7 +249,8 @@ class HostedTests(unittest.IsolatedAsyncioTestCase):
         "set BT_TEST_DOCKER=1 for native Docker workspaces",
     )
     async def test_live_collaboration(self):
-        a, b, c = (self.store.login(s, s) for s in ("Test.A", "Test.B", "Test.C"))
+        names = {"Test.A": "Ada", "Test.B": "Lin", "Test.C": "Mira"}
+        a, b, c = (self.store.login(subject, name) for subject, name in names.items())
         space = self.store.create("Test.A", "Test workspace")
         other = self.store.create("Test.B", "Separate workspace")
         self.store.redeem(self.store.invite(space, "Test.A"), "Test.B")
@@ -286,20 +287,26 @@ class HostedTests(unittest.IsolatedAsyncioTestCase):
             route = "sessions/" + group["session"]["session_id"]
             private = "sessions/" + solo["session"]["session_id"]
             branch = group["branch"]["branch_id"]
-            await request(
-                b,
-                route + "/chat",
-                "POST",
-                json={
-                    "branch_id": branch,
-                    "participant": "claimed",
-                    "message_id": str(uuid.uuid4()),
-                    "text": "The shared mean is 5.",
-                },
-            )
+            messages = [
+                (a, "Test.A", "@Test.B what is the mean?"),
+                (b, "Test.B", "@Test.A the shared mean is 5."),
+            ]
+            for sender, _, message in messages:
+                await request(
+                    sender,
+                    route + "/chat",
+                    "POST",
+                    json={
+                        "branch_id": branch,
+                        "participant": "claimed",
+                        "message_id": str(uuid.uuid4()),
+                        "text": message,
+                    },
+                )
             history = str(await request(a, route + "/chat/history"))
-            self.assertIn("Test.B", history)
-            self.assertIn("The shared mean is 5.", history)
+            for _, subject, message in messages:
+                self.assertIn(subject, history)
+                self.assertIn(message, history)
             self.assertNotIn("claimed", history)
             child = await request(
                 a,
@@ -327,6 +334,9 @@ class HostedTests(unittest.IsolatedAsyncioTestCase):
                 [group["session"]["session_id"]],
             )
             await request(c, "chats", status=404)
+            self.store.redeem(self.store.invite(space, "Test.A"), "Test.C")
+            await request(c, private + "/task.bttrace", status=404)
+            await request(c, childpath + "/events/stream", status=404)
             await request(a, "chats", space_id=other, status=404)
             self.assertFalse((await request(b, "chats", space_id=other))["sessions"])
             await request(
@@ -338,6 +348,10 @@ class HostedTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(
                 await request(b, route + "/file?path=observations.csv"),
+                b"signal\n2\n8\n",
+            )
+            self.assertEqual(
+                await request(c, route + "/file?path=observations.csv"),
                 b"signal\n2\n8\n",
             )
             self.assertIn(
@@ -365,7 +379,21 @@ class HostedTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 res.status, 200, await res.text() if res.status != 200 else ""
             )
-            self.assertIn("The shared mean is 5.", str(await res.json()))
+            document = (await res.json())["document"]
+            (session,) = document["sessions"]
+            self.assertEqual(
+                session["participants"], {"Test.A": "Ada", "Test.B": "Lin"}
+            )
+            entries = [event["entry"] for event in session["events"]]
+            self.assertEqual(
+                [
+                    (entry["title"], entry["text"])
+                    for entry in entries
+                    if entry["kind"] == "user"
+                ],
+                [(subject, message) for _, subject, message in messages],
+            )
+            self.assertFalse(any(entry["kind"] == "assistant" for entry in entries))
         finally:
             workers = self.app["workers"]
             await workers.close()

@@ -24,25 +24,19 @@ Belltower should be able to support:
 - a parent agent coordinating with child agents
 - mixed workflows where signals, human input, and delegated work all affect the same higher-level project
 
-The important architectural rule is:
-
-- collaboration is a harness concern, not a UI concern
-
-The TUI, GUI, or remote chat surface may present collaboration differently, but the canonical model should live in Belltower itself.
+The host establishes who may enter a workspace or chat. The native harness records who acted in a session, orders turns, and enforces tool approvals. Each client shows that same history.
 
 ## Implemented shared sessions
 
 Two clients may send user messages to one session. Admission atomically starts
 one turn and queues the other. Each message optionally carries a validated
-`participant` display name, including on queue entries and canonical
+`participant` identifier, including on queue entries and canonical
 `MessageAppended` events. The optional field travels in the v1 bundle and
 live event schemas. Older messages render using their role. In the model
 context, named prompts include the participant label. The canonical text
 remains the submitted text.
 
-This is trusted-team access with a common server credential. Membership,
-authenticated individual identities and per-person approval authority below
-are future design considerations.
+A local server accepts participants over its trusted connection. In a team installation the host verifies the person, checks workspace membership and the root chat's audience, and supplies their stable ID for messages and decisions. Child sessions inherit that audience. The host owns membership records and invitations. [Team host reference](../../deploy/reference-host/README.md)
 
 ## Portable participant names
 
@@ -63,7 +57,6 @@ That subsystem is responsible for:
 
 - representing who is participating in a session or workflow
 - preserving actor identity and provenance on canonical events
-- managing memberships, roles, and permissions
 - deciding how multiple participants share control of a session
 - coordinating collaboration without collapsing distinct sessions into one transcript
 
@@ -106,13 +99,7 @@ Belltower should instead treat collaboration as a canonical runtime concern in t
 
 Whether a participant appears in a local terminal, a web UI, Slack, or a future mobile client is a transport concern.
 
-The harness should own:
-
-- participant identity
-- membership in sessions
-- roles and permissions
-- attribution on events
-- turn coordination
+The host owns human sign-in, membership, and access to private chats and their descendants. The harness owns the actor ID on an event, the session directory observed at that time, turn coordination, and the decision on a pending tool approval. An exported trace can identify the speaker offline. Access to the live session is checked against the host's current membership database.
 
 ### Signals and participants are different things
 
@@ -195,7 +182,7 @@ At minimum, a participant should eventually have:
 
 ### Membership
 
-A membership links a participant to a session or higher-level workflow.
+The team host stores workspace membership and chat audiences. A workspace member can open shared files from any of their chats. A personal or selected-audience chat limits access to its messages, child sessions, event streams, and export.
 
 Membership is where collaboration policy lives.
 
@@ -459,16 +446,7 @@ This is another reason signals and collaboration must remain separate but intero
 
 ## Canonical event implications
 
-The canonical event model should eventually make collaboration explicit.
-
-That likely implies event and metadata coverage for:
-
-- participant registration or linking
-- session membership changes
-- invite issuance and revocation
-- turn ownership changes
-- approval attribution
-- remote reply attribution
+Registration, membership changes, and invitations belong to the host. The session journal records turn ownership changes, approval decisions and their actors, and the sources of replies.
 
 The exact taxonomy can evolve, but the rule should remain:
 
