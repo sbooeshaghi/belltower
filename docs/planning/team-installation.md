@@ -19,7 +19,7 @@ Rust lets the host reuse Belltower's typed HTTP client and SQLite tooling. The d
 
 ### 1. Make the working system reproducible
 
-In the checkout reviewed at `364f509`, the browser client, recorder, worker image, and assay test are untracked. The Python gateway and its tests live beside the repo in `belltower-hosting/pilot/hosted`. Bring the reusable sources and tests into one checkout. Keep the pilot history import specific to that deployment. Use the Python gateway as the reference until the Rust host passes the same external tests.
+The repository now contains the native browser client, recorder, worker image, and assay test. The [reference gateway](../../deploy/reference-host/README.md) starts from an empty database and exercises the same HTTP interface as the pilot. Its browser assets come directly from the Rust crates. The pilot history import stays specific to that deployment. Use the reference gateway until the Rust host passes the same external tests.
 
 From a clean checkout and empty state, build the worker and binaries, run the sign-in and access tests, and run the existing scripted assay locally and in Docker. Both must yield a blank mean of **2**, corrected means of **6 and 11**, a difference of **5**, and identical SVG bytes. [Assay acceptance test](../../scripts/workspace_assay_acceptance.py)
 

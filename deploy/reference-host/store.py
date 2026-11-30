@@ -1,0 +1,220 @@
+"""Hosting metadata only. Belltower owns messages, traces and workspace files."""
+
+import hashlib
+import secrets
+import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS accounts (
+    subject TEXT PRIMARY KEY, name TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    digest TEXT PRIMARY KEY, subject TEXT NOT NULL REFERENCES accounts, expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workspaces (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, owner TEXT NOT NULL REFERENCES accounts
+);
+CREATE TABLE IF NOT EXISTS members (
+    workspace TEXT NOT NULL REFERENCES workspaces, subject TEXT NOT NULL REFERENCES accounts,
+    PRIMARY KEY(workspace, subject)
+);
+CREATE TABLE IF NOT EXISTS invites (
+    digest TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspaces, expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chats (
+    root TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspaces,
+    creator TEXT NOT NULL REFERENCES accounts, shared INTEGER NOT NULL CHECK(shared IN (0,1))
+);
+CREATE TABLE IF NOT EXISTS readers (
+    root TEXT NOT NULL REFERENCES chats, subject TEXT NOT NULL REFERENCES accounts,
+    PRIMARY KEY(root, subject)
+);
+"""
+
+
+def digest(secret):
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+class Store:
+    def __init__(self, path):
+        self.path = path
+        with self.connect() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript(SCHEMA)
+
+    @contextmanager
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def login(self, subject, name, *, initial_owner=None):
+        """Called only after the identity provider verifies this subject."""
+        cookie = secrets.token_urlsafe(32)
+        now = int(time.time())
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO accounts VALUES (?,?) ON CONFLICT(subject) DO UPDATE SET name=excluded.name",
+                (subject, name),
+            )
+            if (
+                subject == initial_owner
+                and not db.execute("SELECT 1 FROM workspaces LIMIT 1").fetchone()
+            ):
+                self._create(db, subject, "Workspace")
+            db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
+            db.execute(
+                "INSERT INTO sessions VALUES (?,?,?)",
+                (digest(cookie), subject, now + 12 * 3600),
+            )
+        return cookie
+
+    def update_name(self, subject, name):
+        with self.connect() as db:
+            db.execute(
+                "UPDATE accounts SET name=? WHERE subject=? AND name<>?",
+                (name, subject, name),
+            )
+
+    def account(self, cookie):
+        with self.connect() as db:
+            return db.execute(
+                """SELECT a.* FROM sessions s JOIN accounts a USING(subject)
+                WHERE s.digest=? AND s.expires>?""",
+                (digest(cookie), int(time.time())),
+            ).fetchone()
+
+    def logout(self, cookie):
+        with self.connect() as db:
+            db.execute("DELETE FROM sessions WHERE digest=?", (digest(cookie),))
+
+    @staticmethod
+    def _create(db, subject, name):
+        workspace = str(uuid.uuid4())
+        db.execute("INSERT INTO workspaces VALUES (?,?,?)", (workspace, name, subject))
+        db.execute("INSERT INTO members VALUES (?,?)", (workspace, subject))
+        return workspace
+
+    def create(self, subject, name):
+        if not name.strip() or len(name) > 80:
+            raise ValueError("Enter a workspace name of up to 80 characters.")
+        with self.connect() as db:
+            return self._create(db, subject, name.strip())
+
+    def workspaces(self, subject):
+        with self.connect() as db:
+            return [
+                dict(row)
+                for row in db.execute(
+                    """SELECT w.id,w.name,w.owner FROM workspaces w
+                JOIN members m ON m.workspace=w.id WHERE m.subject=? ORDER BY w.rowid""",
+                    (subject,),
+                )
+            ]
+
+    def members(self, workspace, subject):
+        with self.connect() as db:
+            if not db.execute(
+                "SELECT 1 FROM members WHERE workspace=? AND subject=?",
+                (workspace, subject),
+            ).fetchone():
+                raise PermissionError()
+            return [
+                dict(row)
+                for row in db.execute(
+                    """SELECT a.subject,a.name FROM accounts a
+                JOIN members m USING(subject) WHERE workspace=? ORDER BY a.name,a.subject""",
+                    (workspace,),
+                )
+            ]
+
+    def invite(self, workspace, subject):
+        token = secrets.token_urlsafe(32)
+        now = int(time.time())
+        with self.connect() as db:
+            if not db.execute(
+                "SELECT 1 FROM workspaces WHERE id=? AND owner=?", (workspace, subject)
+            ).fetchone():
+                raise PermissionError()
+            db.execute("DELETE FROM invites WHERE expires<=?", (now,))
+            db.execute(
+                "INSERT INTO invites VALUES (?,?,?)",
+                (digest(token), workspace, now + 86400),
+            )
+        return token
+
+    def redeem(self, token, subject):
+        with self.connect() as db:
+            row = db.execute(
+                "DELETE FROM invites WHERE digest=? AND expires>? RETURNING workspace",
+                (digest(token), int(time.time())),
+            ).fetchone()
+            if not row:
+                raise ValueError("Invitation expired or already used.")
+            db.execute("INSERT OR IGNORE INTO members VALUES (?,?)", (row[0], subject))
+            return row[0]
+
+    def register_chat(self, workspace, root, subject, audience):
+        # None is workspace-wide; an empty list is creator-only.
+        if audience is not None and (
+            not isinstance(audience, list)
+            or not all(isinstance(s, str) for s in audience)
+        ):
+            raise ValueError("Invalid chat audience.")
+        readers = {subject, *(audience or [])}
+        with self.connect() as db:
+            members = {
+                row[0]
+                for row in db.execute(
+                    "SELECT subject FROM members WHERE workspace=?", (workspace,)
+                )
+            }
+            if not readers <= members:
+                raise PermissionError()
+            db.execute(
+                "INSERT INTO chats VALUES (?,?,?,?)",
+                (root, workspace, subject, int(audience is None)),
+            )
+            if audience is not None:
+                db.executemany(
+                    "INSERT INTO readers VALUES (?,?)", ((root, s) for s in readers)
+                )
+
+    def visible(self, workspace, subject):
+        with self.connect() as db:
+            return {
+                row[0]
+                for row in db.execute(
+                    """SELECT c.root FROM chats c
+                JOIN members m ON m.workspace=c.workspace AND m.subject=?
+                WHERE c.workspace=? AND (c.shared=1 OR EXISTS(
+                  SELECT 1 FROM readers r WHERE r.root=c.root AND r.subject=m.subject))""",
+                    (subject, workspace),
+                )
+            }
+
+    def audience(self, workspace, root, subject):
+        if root not in self.visible(workspace, subject):
+            raise PermissionError()
+        with self.connect() as db:
+            if db.execute("SELECT shared FROM chats WHERE root=?", (root,)).fetchone()[
+                0
+            ]:
+                return None
+            return [
+                dict(row)
+                for row in db.execute(
+                    """SELECT a.subject,a.name FROM readers r
+                JOIN accounts a USING(subject) WHERE r.root=? ORDER BY a.name,a.subject""",
+                    (root,),
+                )
+            ]

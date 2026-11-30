@@ -4,3 +4,4 @@ auth_token
 .tmux/
 belltower.db
 __pycache__/
+.venv/

@@ -1,0 +1,375 @@
+"""Black-box checks for the hosted sign-in, workspace, and chat contract."""
+
+import asyncio
+import hashlib
+import json
+import os
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+from unittest.mock import patch
+
+from aiohttp import ClientSession, web
+from aiohttp.test_utils import TestClient, TestServer
+import gateway
+from gateway import COOKIE, FLOW, application
+from store import Store
+from workers import REPO, Workers
+
+ORIGIN = "https://lab.example"
+OWNER = "0000-0000-0000-0001"
+
+
+class HostedTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.store = Store(self.base / "access.db")
+
+        self.author = web.Application()
+        self.provider_routes = {}
+
+        async def provider(request):
+            return await self.provider_routes[request.method, request.path](request)
+
+        self.author.router.add_route("*", "/{path:.*}", provider)
+        upstream = TestServer(self.author)
+        await upstream.start_server()
+        self.addAsyncCleanup(upstream.close)
+        self.issuer = str(upstream.make_url("/")).rstrip("/")
+
+        async def resources(app):
+            async with ClientSession() as http:
+                app["http"] = http
+                workers = Workers(
+                    self.base,
+                    http,
+                    connection="local",
+                    server=os.environ.get(
+                        "BT_SERVER_BIN", REPO / "target/debug/bt-server"
+                    ),
+                    image=os.environ.get("BT_WORKER_IMAGE", "belltower-workspace"),
+                )
+                app["workers"] = workers
+                try:
+                    yield
+                finally:
+                    await workers.close()
+
+        self.app = application(
+            self.store,
+            resources,
+            origin=ORIGIN,
+            issuer=self.issuer,
+            initial_owner=OWNER,
+            connection="local",
+        )
+        self.client = TestClient(TestServer(self.app))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+
+    async def test_browser_bound_signin(self):
+        import base64
+
+        async def token(request):
+            form = await request.post()
+            actual = (
+                base64.urlsafe_b64encode(
+                    hashlib.sha256(form["code_verifier"].encode()).digest()
+                )
+                .rstrip(b"=")
+                .decode()
+            )
+            self.assertEqual(actual, challenge)
+            return web.json_response(
+                {
+                    "iss": self.issuer,
+                    "aud": ORIGIN,
+                    "sub": "0000-0000-0000-0001",
+                    "name": "Test user",
+                }
+            )
+
+        self.provider_routes["POST", "/auth/belltower/token"] = token
+        res = await self.client.get("/auth/start", allow_redirects=False)
+        params = parse_qs(urlparse(res.headers["Location"]).query)
+        challenge = params["code_challenge"][0]
+        callback = (
+            "/auth/callback?iss="
+            + self.issuer
+            + "&code="
+            + "a" * 43
+            + "&state="
+            + params["state"][0]
+        )
+        expected = res.cookies[FLOW].value
+        res = await self.client.get(callback, allow_redirects=False)
+        self.assertEqual(res.status, 400)
+        res = await self.client.get(
+            callback,
+            headers={"Cookie": FLOW + "=" + expected},
+            allow_redirects=False,
+        )
+        self.assertEqual(res.status, 303)
+        self.assertEqual(
+            self.store.account(res.cookies[COOKIE].value)["name"], "Test user"
+        )
+        res = await self.client.get(
+            callback,
+            headers={"Cookie": FLOW + "=" + expected},
+            allow_redirects=False,
+        )
+        self.assertEqual(res.status, 400)
+
+    async def test_signed_in_member_name_follows_verified_public_profile(self):
+        subject = "0000-0000-0000-0001"
+        cookie = self.store.login(subject, "placeholder")
+        self.store.create(subject, "Study")
+        profile = {"userName": "fil", "creditName": "", "orcid": subject}
+        hits = []
+
+        async def canonical(request):
+            hits.append("resolve")
+            raise web.HTTPFound("/" + profile["userName"])
+
+        async def public_profile(request):
+            return web.json_response(profile)
+
+        self.provider_routes["HEAD", "/" + subject] = canonical
+        self.provider_routes["GET", "/api/getAuthor/fil"] = public_profile
+        self.provider_routes["GET", "/api/getAuthor/renamed"] = public_profile
+        headers = {"Cookie": COOKIE + "=" + cookie}
+        await self.client.get("/api/workspace", headers=headers)
+        await asyncio.gather(*self.app["profile_tasks"])
+        current = await (
+            await self.client.get("/api/workspace", headers=headers)
+        ).json()
+        self.assertEqual(current["hosted"]["account"]["name"], "fil")
+        self.assertEqual(
+            current["hosted"]["members"], [{"subject": subject, "name": "fil"}]
+        )
+        self.assertEqual(hits, ["resolve"])
+        profile.update(userName="renamed")
+        self.app["profile_due"].clear()
+        await self.client.get("/api/workspace", headers=headers)
+        await asyncio.gather(*self.app["profile_tasks"])
+        self.assertEqual(self.store.account(cookie)["name"], "renamed")
+        profile.update(orcid="0000-0000-0000-0002", creditName="Different person")
+        await gateway.sync_profile_name(self.app, subject)
+        self.assertEqual(self.store.account(cookie)["name"], "renamed")
+
+    async def test_workspace_and_viewer_assets_come_from_the_checkout(self):
+        token = self.store.login(OWNER, "Mira", initial_owner=OWNER)
+        headers = {"Cookie": COOKIE + "=" + token}
+        space = self.store.workspaces(OWNER)[0]["id"]
+        for route, asset in [
+            ("/workspace", "crates/bt-web/src/workspace/index.html"),
+            ("/workspace/app.mjs", "crates/bt-web/src/workspace/app.mjs"),
+            ("/viewer/?space=" + space, "crates/bt-recorder/src/web/index.html"),
+            ("/viewer/app.js", "crates/bt-recorder/src/web/app.js"),
+            ("/viewer/mentions.mjs", "crates/bt-web/src/workspace/mentions.mjs"),
+        ]:
+            async with self.client.get(route, headers=headers) as response:
+                self.assertEqual(response.status, 200, route)
+                self.assertEqual(await response.read(), (REPO / asset).read_bytes())
+
+    async def test_private_chat_approval_uses_verified_participant(self):
+        owner = self.store.login("owner", "Mira")
+        teammate = self.store.login("other", "Lin")
+        space = self.store.create("owner", "Fixture")
+        self.store.redeem(self.store.invite(space, "owner"), "other")
+        root, branch = str(uuid.uuid4()), str(uuid.uuid4())
+        self.store.register_chat(space, root, "owner", [])
+        updates = []
+
+        async def workflow(request):
+            node = {"session": {"session_id": root}, "active_branch_id": branch}
+            return web.json_response(
+                {"inspection": {"root_session_id": root, "nodes": [node]}}
+            )
+
+        async def mode(request):
+            if request.method == "POST":
+                updates.append(await request.json())
+            return web.json_response(bool(updates))
+
+        def headers(cookie):
+            return {
+                "Origin": ORIGIN,
+                "Cookie": COOKIE + "=" + cookie,
+                "X-Belltower-Workspace": "1",
+            }
+
+        native = web.Application()
+        native.router.add_get("/sessions/" + root + "/workflow", workflow)
+        native.router.add_route("*", "/sessions/" + root + "/approval-mode", mode)
+        async with TestServer(native) as upstream:
+            endpoint = str(upstream.make_url("/")).rstrip("/")
+            with patch.object(
+                self.app["workers"], "get", return_value=(endpoint, "fixture")
+            ):
+                path = "/w/" + space + "/sessions/" + root + "/approval-mode"
+                body = {
+                    "automatic": True,
+                    "participant": "claimed",
+                    "branch_id": branch,
+                }
+                denied = await self.client.post(
+                    path, json=body, headers=headers(teammate)
+                )
+                self.assertEqual(denied.status, 404)
+                self.assertEqual(updates, [])
+                allowed = await self.client.post(
+                    path, json=body, headers=headers(owner)
+                )
+                self.assertEqual(allowed.status, 200)
+                self.assertEqual(updates, [{**body, "participant": "owner"}])
+                directory = (
+                    self.base
+                    / space
+                    / "config"
+                    / "chat-participants"
+                    / (root + ".json")
+                )
+                self.assertEqual(json.loads(directory.read_text()), {"owner": "Mira"})
+                self.store.update_name("owner", "Renamed")
+                await self.client.post(path, json=body, headers=headers(owner))
+                self.assertEqual(
+                    json.loads(directory.read_text()), {"owner": "Renamed"}
+                )
+                self.assertTrue(
+                    await (await self.client.get(path, headers=headers(owner))).json()
+                )
+
+    @unittest.skipUnless(
+        os.environ.get("BT_TEST_DOCKER") == "1",
+        "set BT_TEST_DOCKER=1 for native Docker workspaces",
+    )
+    async def test_live_collaboration(self):
+        a, b, c = (self.store.login(s, s) for s in ("Test.A", "Test.B", "Test.C"))
+        space = self.store.create("Test.A", "Test workspace")
+        other = self.store.create("Test.B", "Separate workspace")
+        self.store.redeem(self.store.invite(space, "Test.A"), "Test.B")
+
+        async def request(
+            cookie, path, method="GET", status=200, space_id=space, **args
+        ):
+            headers = {
+                "Cookie": COOKIE + "=" + cookie,
+                "Origin": ORIGIN,
+                "X-Belltower-Workspace": "1",
+            }
+            res = await self.client.request(
+                method, "/w/" + space_id + "/" + path, headers=headers, **args
+            )
+            data = await res.read()
+            self.assertEqual(res.status, status, (path, res.status, data[:300]))
+            if "application/json" in res.headers.get("Content-Type", ""):
+                return await res.json()
+            return data
+
+        async def create(audience):
+            return await request(
+                a,
+                "sessions",
+                "POST",
+                json={"display_name": "Test", "audience": audience},
+            )
+
+        try:
+            group = await create(None)
+            self.assertEqual(group["session"]["connection_id"], "local")
+            solo = await create([])
+            route = "sessions/" + group["session"]["session_id"]
+            private = "sessions/" + solo["session"]["session_id"]
+            branch = group["branch"]["branch_id"]
+            await request(
+                b,
+                route + "/chat",
+                "POST",
+                json={
+                    "branch_id": branch,
+                    "participant": "claimed",
+                    "message_id": str(uuid.uuid4()),
+                    "text": "The shared mean is 5.",
+                },
+            )
+            history = str(await request(a, route + "/chat/history"))
+            self.assertIn("Test.B", history)
+            self.assertIn("The shared mean is 5.", history)
+            self.assertNotIn("claimed", history)
+            child = await request(
+                a,
+                private + "/spawn",
+                "POST",
+                json={
+                    "parent_branch_id": solo["branch"]["branch_id"],
+                    "objective": "Review",
+                    "dispatch": False,
+                },
+            )
+            childpath = "sessions/" + child["child_session"]["session_id"]
+            await request(a, childpath + "/workflow")
+            for path in [private, childpath]:
+                for suffix in [
+                    "workflow",
+                    "chat/history",
+                    "task.bttrace",
+                    "events/stream",
+                    "directory",
+                ]:
+                    await request(b, path + "/" + suffix, status=404)
+            self.assertEqual(
+                [s["session_id"] for s in (await request(b, "chats"))["sessions"]],
+                [group["session"]["session_id"]],
+            )
+            await request(c, "chats", status=404)
+            await request(a, "chats", space_id=other, status=404)
+            self.assertFalse((await request(b, "chats", space_id=other))["sessions"])
+            await request(
+                a,
+                route + "/file?path=observations.csv",
+                "POST",
+                status=201,
+                data=b"signal\n2\n8\n",
+            )
+            self.assertEqual(
+                await request(b, route + "/file?path=observations.csv"),
+                b"signal\n2\n8\n",
+            )
+            self.assertIn(
+                "observations.csv", str(await request(a, private + "/directory"))
+            )
+            second = await request(
+                b, "sessions", "POST", space_id=other, json={"display_name": "Separate"}
+            )
+            secondpath = "sessions/" + second["session"]["session_id"]
+            self.assertNotIn(
+                "observations.csv",
+                str(await request(b, secondpath + "/directory", space_id=other)),
+            )
+            archive = await request(b, route + "/task.bttrace")
+            res = await self.client.post(
+                "/viewer/api/task?space=" + space,
+                data=archive,
+                headers={
+                    "Cookie": COOKIE + "=" + b,
+                    "Origin": ORIGIN,
+                    "X-Bt-Viewer": "1",
+                    "Content-Type": "application/octet-stream",
+                },
+            )
+            self.assertEqual(
+                res.status, 200, await res.text() if res.status != 200 else ""
+            )
+            self.assertIn("The shared mean is 5.", str(await res.json()))
+        finally:
+            workers = self.app["workers"]
+            await workers.close()
+            for isolated in (space, other):
+                # These names are fresh UUIDs from this disposable test store.
+                await workers.docker("rm", "-f", "bt-space-" + isolated)
+                await workers.docker("volume", "rm", "bt-space-" + isolated + "-files")

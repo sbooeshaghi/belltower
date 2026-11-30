@@ -1,0 +1,164 @@
+"""One native Belltower server, journal and analysis container per workspace."""
+
+import asyncio
+import json
+import os
+import socket
+import tempfile
+import uuid
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+class Workers:
+    def __init__(self, root, client, *, server, image, connection):
+        self.root, self.client = Path(root), client
+        self.server, self.image, self.connection = server, image, connection
+        self.active = {}
+        self.lock = asyncio.Lock()
+
+    def set_participants(self, space, chat, members):
+        folder = self.root / space / "config" / "chat-participants"
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = folder / (str(uuid.UUID(chat)) + ".json")
+        names = {member["subject"]: member["name"] for member in members}
+        content = json.dumps(names, ensure_ascii=False, sort_keys=True)
+        if path.exists() and path.read_text() == content:
+            return
+        with tempfile.NamedTemporaryFile("w", dir=folder, delete=False) as tmp:
+            tmp.write(content)
+        os.replace(tmp.name, path)
+
+    async def docker(self, *args):
+        proc = await asyncio.create_subprocess_exec(
+            "docker",
+            *args,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            return await asyncio.wait_for(proc.wait(), 45)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise
+
+    async def get(self, space):
+        if str(uuid.UUID(space)) != space:
+            raise ValueError("Invalid workspace.")
+        async with self.lock:
+            current = self.active.get(space)
+            if current and current[0].returncode is None:
+                return current[1:]
+            folder = self.root / space
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            config = folder / "config"
+            config.mkdir(exist_ok=True, mode=0o700)
+            # Only the controller reads provider credentials. Workers share no cookies or API tokens.
+            for name in ("auth.json", "config.toml"):
+                source = self.root / "provider" / name
+                target = config / name
+                if source.is_file() and not target.exists():
+                    target.symlink_to(source)
+            container = "bt-space-" + space
+            if await self.docker("container", "inspect", container):
+                result = await self.docker(
+                    "create",
+                    "--name",
+                    container,
+                    "--label",
+                    "belltower.workspace=" + space,
+                    "--init",
+                    "--network",
+                    "none",
+                    "--read-only",
+                    "--cap-drop",
+                    "ALL",
+                    "--security-opt",
+                    "no-new-privileges:true",
+                    "--memory",
+                    "512m",
+                    "--memory-swap",
+                    "512m",
+                    "--cpus",
+                    "1",
+                    "--pids-limit",
+                    "128",
+                    "--tmpfs",
+                    "/tmp:rw,nosuid,nodev,size=128m",
+                    "--mount",
+                    "type=volume,src=" + container + "-files,dst=/workspace",
+                    "--log-opt",
+                    "max-size=5m",
+                    "--log-opt",
+                    "max-file=2",
+                    self.image,
+                )
+                if result:
+                    raise RuntimeError("Workspace container could not be created.")
+            if await self.docker("start", container):
+                raise RuntimeError("Workspace container could not start.")
+            # Each controller starts with a fresh secret known only to this gateway.
+            secret = str(uuid.uuid4())
+            token_file = folder / "controller.token"
+            token_file.write_text(secret)
+            token_file.chmod(0o600)
+            database = folder / "journal.sqlite"
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                port = sock.getsockname()[1]
+            url = "http://127.0.0.1:" + str(port)
+            with (folder / "controller.log").open("ab") as log:
+                proc = await asyncio.create_subprocess_exec(
+                    str(self.server),
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(port),
+                    "--web",
+                    "--connection",
+                    self.connection,
+                    "--database",
+                    str(database),
+                    "--workspace-container",
+                    container,
+                    "--join-token-file",
+                    str(token_file),
+                    env={
+                        **os.environ,
+                        "BELLTOWER_CONFIG_DIR": str(config),
+                        "BELLTOWER_PARTICIPANT_DIR": str(config / "chat-participants"),
+                        "BELLTOWER_DATA_DIR": str(REPO / "data"),
+                        "BELLTOWER_AUTH_STORE": "file",
+                    },
+                    stdout=log,
+                    stderr=log,
+                )
+            try:
+                for _ in range(100):
+                    if proc.returncode is not None:
+                        break
+                    try:
+                        async with self.client.get(
+                            url + "/connections",
+                            headers={"Authorization": "Bearer " + secret},
+                        ) as response:
+                            if response.status == 200:
+                                self.active[space] = proc, url, secret
+                                return url, secret
+                    except OSError:
+                        pass
+                    await asyncio.sleep(0.1)
+                raise RuntimeError("Workspace controller could not start.")
+            except BaseException:
+                if proc.returncode is None:
+                    proc.terminate()
+                await proc.wait()
+                raise
+
+    async def close(self):
+        for proc, _, _ in self.active.values():
+            if proc.returncode is None:
+                proc.terminate()
+        await asyncio.gather(*(proc.wait() for proc, _, _ in self.active.values()))

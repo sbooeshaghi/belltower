@@ -1,0 +1,41 @@
+name: Team installation
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  workspace:
+    name: Clean installation and shared workspaces
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      BT_WORKER_IMAGE: belltower-workspace:ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.93.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: team-installation
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install reference host dependencies
+        run: python -m pip install -r deploy/reference-host/requirements.txt
+      - name: Build native controller and recorder
+        run: cargo build --locked --bin bt-server --bin bt-record
+      - name: Build the workspace image
+        run: docker build -f containers/workspace/Dockerfile -t "$BT_WORKER_IMAGE" .
+      - name: Compare local and container assays and recorded evidence
+        run: python scripts/workspace_assay_acceptance.py --bin-dir target/debug --image "$BT_WORKER_IMAGE" --out "$RUNNER_TEMP/assay"
+      - name: Test sign-in, chat privacy, shared files, and trace viewing
+        env:
+          BT_TEST_DOCKER: "1"
+        run: python -m unittest discover -v -s deploy/reference-host
+      - name: Test browser clients
+        run: node --test crates/bt-web/tests/*.mjs crates/bt-recorder/tests/*.mjs
