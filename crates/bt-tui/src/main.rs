@@ -125,8 +125,7 @@ pub(crate) use text_utils::{
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 pub(crate) use transcript_helpers::{
-    errors_look_equivalent, merge_messages, merge_operator_commands, message_has_text,
-    operator_command_print_key,
+    errors_look_equivalent, merge_messages, merge_operator_commands, operator_command_print_key,
 };
 use transcript_view::{
     compare_transcript_seq_ids, merged_rendered_transcript_entries, render_operator_command,
@@ -170,6 +169,12 @@ enum TranscriptDensity {
 struct Cli {
     #[arg(long, default_value = "http://127.0.0.1:7400/")]
     server: String,
+    /// Shared server bearer-token file.
+    #[arg(long)]
+    token_file: Option<std::path::PathBuf>,
+    /// Display name on messages submitted to the session.
+    #[arg(long)]
+    participant: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -292,7 +297,13 @@ enum ModelCommand {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let cli = Cli::parse();
-    let client = BelltowerClient::try_from(cli.server.as_str())?;
+    let mut client = BelltowerClient::try_from(cli.server.as_str())?;
+    if let Some(path) = cli.token_file {
+        client = client.with_auth_token_path(path);
+    }
+    if let Some(name) = cli.participant {
+        client = client.with_participant(name.try_into()?);
+    }
 
     match cli.command.unwrap_or(Command::Chat(ChatArgs::default())) {
         Command::Chat(args) => {
@@ -351,6 +362,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 let connection = connection.unwrap_or(default_connection()?);
                 let response = client
                     .create_session(&CreateSessionRequest {
+                        execution: None,
                         project_root,
                         connection_id: connection,
                         model_id: None,
@@ -544,7 +556,7 @@ struct ActiveTurnState {
     committed_assistant_text: String,
     deferred_streaming_assistant_text: String,
     deferred_canonical_assistant_text: Option<String>,
-    optimistic_user_text: Option<String>,
+    pending_user_message_id: Option<bt_core::MessageId>,
 }
 
 #[derive(Clone, Debug)]
@@ -622,7 +634,7 @@ struct ChatApp {
     pending_approval_context: Option<PendingApprovalAction>,
     cancel_requested: bool,
     stream_task: Option<JoinHandle<()>>,
-    stream_updates: Option<mpsc::UnboundedReceiver<ChatStreamUpdate>>,
+    stream_updates: Option<mpsc::Receiver<ChatStreamUpdate>>,
     last_event_id: Option<i64>,
     stream_retry_at: Option<Instant>,
     stream_retry_attempt: u8,

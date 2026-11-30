@@ -41,6 +41,7 @@ use std::process::{Child, Command as ProcessCommand};
 use std::time::Duration;
 use url::Url;
 
+mod eval;
 mod launcher;
 
 const DEFAULT_SERVER_START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -60,9 +61,20 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum CommandSet {
     Chat(ChatArgs),
+    /// Serve the shared browser workspace from the native harness.
+    Workspace {
+        /// Run project tools inside an existing workspace container.
+        #[arg(long)]
+        container: Option<String>,
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long)]
+        port: Option<u16>,
+    },
     Resume(ChatArgs),
     Run(RunArgs),
     Session(SessionArgs),
+    Eval(eval::EvalArgs),
     Setup(SetupArgs),
     Login(LoginArgs),
     Logout(LogoutArgs),
@@ -74,6 +86,13 @@ enum CommandSet {
 
 #[derive(Args, Debug, Clone, Default)]
 struct ChatArgs {
+    /// Join this session on an existing server.
+    #[arg(long, requires = "server", conflicts_with_all = ["project_root", "connection"])]
+    session_id: Option<SessionId>,
+    #[arg(long)]
+    participant: Option<String>,
+    #[arg(long, requires = "server")]
+    token_file: Option<PathBuf>,
     #[arg(long)]
     server: Option<String>,
     #[arg(long)]
@@ -326,9 +345,15 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command.unwrap_or(CommandSet::Chat(ChatArgs::default())) {
         CommandSet::Chat(args) => run_chat(args).await,
+        CommandSet::Workspace {
+            host,
+            port,
+            container,
+        } => launcher::run_workspace(host, port, container),
         CommandSet::Resume(args) => run_resume(args).await,
         CommandSet::Run(args) => run_headless(args).await,
         CommandSet::Session(args) => run_session(args).await,
+        CommandSet::Eval(args) => eval::execute(args).await,
         CommandSet::Setup(args) => run_setup(args).await,
         CommandSet::Login(args) => run_login(args).await,
         CommandSet::Logout(args) => run_logout(args).await,
@@ -611,28 +636,36 @@ struct PreparedLaunch {
     connection_id: ConnectionId,
     server_url: String,
     project_root: String,
-    fresh_helpers: bool,
     launched_server: Option<Child>,
 }
 
 async fn run_chat_mode(args: ChatArgs, launch_mode: TuiLaunchMode) -> Result<()> {
-    let mut launch = prepare_local_runtime(args, "belltower", LaunchNoticeTarget::Stdout).await?;
-
+    if let Some(server) = &args.server {
+        let status = spawn_tui(server, &args, launch_mode)?;
+        return check_tui_exit(status);
+    }
+    let mut launch =
+        prepare_local_runtime(args.clone(), "belltower", LaunchNoticeTarget::Stdout).await?;
+    let args = ChatArgs {
+        connection: Some(launch.connection_id.clone()),
+        project_root: Some(launch.project_root.clone()),
+        ..args
+    };
     launch.trace.mark("tui.spawn.start");
-    let status = spawn_tui(
-        &launch.server_url,
-        &launch.connection_id,
-        &launch.project_root,
-        launch_mode,
-        launch.fresh_helpers,
-    )?;
+    let result = spawn_tui(&launch.server_url, &args, launch_mode);
+    let detached = result
+        .as_ref()
+        .is_ok_and(|status| status.code() == Some(TUI_DETACH_EXIT_CODE));
+    shutdown_launched_server(launch.launched_server.take(), detached);
+    let status = result?;
     launch
         .trace
         .mark(format!("tui.exit.code.{}", status.code().unwrap_or(-1)));
-    let detached = status.code() == Some(TUI_DETACH_EXIT_CODE);
-    shutdown_launched_server(launch.launched_server.take(), detached);
+    check_tui_exit(status)
+}
 
-    if !status.success() && !detached {
+fn check_tui_exit(status: std::process::ExitStatus) -> Result<()> {
+    if !status.success() && status.code() != Some(TUI_DETACH_EXIT_CODE) {
         return Err(BelltowerError::InvalidState(format!(
             "bt-tui exited with status {status}"
         )));
@@ -834,7 +867,6 @@ async fn prepare_local_runtime(
         connection_id,
         server_url,
         project_root,
-        fresh_helpers: args.fresh_helpers,
         launched_server,
     })
 }
@@ -856,6 +888,7 @@ async fn run_headless(args: RunArgs) -> Result<()> {
         project_root: args.project_root.clone(),
         no_setup: args.no_setup,
         fresh_helpers: args.fresh_helpers,
+        ..ChatArgs::default()
     };
     let mut launch =
         prepare_local_runtime(launch_args, "belltower-run", LaunchNoticeTarget::Stderr).await?;
@@ -871,6 +904,7 @@ async fn run_headless_turn(args: &RunArgs, prompt: &str, launch: &PreparedLaunch
         .map_err(client_error)?;
     let create_response = client
         .create_session(&CreateSessionRequest {
+            execution: None,
             project_root: launch.project_root.clone(),
             connection_id: launch.connection_id.clone(),
             model_id: args.model.clone(),

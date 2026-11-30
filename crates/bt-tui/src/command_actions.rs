@@ -790,6 +790,8 @@ impl ChatApp {
                 .spawn_session(
                     session_id,
                     &SpawnSessionRequest {
+                        participant: None,
+                        execution: None,
                         dispatch: None,
                         parent_branch_id: branch_id,
                         parent_turn_id: origin_turn_id,

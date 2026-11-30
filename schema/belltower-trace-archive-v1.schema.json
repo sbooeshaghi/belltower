@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ArchiveManifest",
+  "type": "object",
+  "properties": {
+    "files": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/FileDigest"
+      }
+    },
+    "format": {
+      "$ref": "#/$defs/ArchiveFormat"
+    },
+    "snapshot_hash": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer",
+      "format": "uint32",
+      "maximum": 1,
+      "minimum": 1
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "version",
+    "snapshot_hash",
+    "files"
+  ],
+  "$defs": {
+    "ArchiveFormat": {
+      "type": "string",
+      "enum": [
+        "belltower.trace"
+      ]
+    },
+    "FileDigest": {
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "hash": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "bytes",
+        "hash"
+      ]
+    }
+  }
+}

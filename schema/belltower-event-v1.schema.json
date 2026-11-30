@@ -522,6 +522,31 @@
         {
           "additionalProperties": false,
           "properties": {
+            "Finished": {
+              "additionalProperties": false,
+              "properties": {
+                "provider_reason": {
+                  "type": "string"
+                },
+                "reason": {
+                  "$ref": "#/$defs/FinishReason"
+                }
+              },
+              "required": [
+                "reason",
+                "provider_reason"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Finished"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "AppendText": {
               "additionalProperties": false,
               "properties": {
@@ -873,6 +898,9 @@
         "provider": {
           "type": "string"
         },
+        "request": {
+          "description": "Exact logical request, including sampling controls and full tool schemas."
+        },
         "settings_revision_id": {
           "default": 1,
           "format": "uint64",
@@ -1107,6 +1135,30 @@
           },
           "required": [
             "SessionStarted"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "SessionParticipantsRecorded": {
+              "additionalProperties": false,
+              "properties": {
+                "participants": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "participants"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "SessionParticipantsRecorded"
           ],
           "type": "object"
         },
@@ -2075,6 +2127,7 @@
               "additionalProperties": false,
               "properties": {
                 "compaction_id": {
+                  "default": "00000000-0000-0000-0000-000000000000",
                   "format": "uuid",
                   "type": "string"
                 },
@@ -2517,6 +2570,16 @@
         }
       ]
     },
+    "FinishReason": {
+      "enum": [
+        "Stop",
+        "ToolUse",
+        "MaxTokens",
+        "Cancelled",
+        "Error"
+      ],
+      "type": "string"
+    },
     "InstructionDocument": {
       "additionalProperties": false,
       "properties": {
@@ -2606,6 +2669,16 @@
         "message_id": {
           "format": "uuid",
           "type": "string"
+        },
+        "participant": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ParticipantName"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "parts": {
           "items": {
@@ -2772,6 +2845,10 @@
           "type": "object"
         }
       ]
+    },
+    "ParticipantName": {
+      "description": "A self-declared display name on a shared session, never an access credential.",
+      "type": "string"
     },
     "PlanItem": {
       "additionalProperties": false,
@@ -3045,7 +3122,8 @@
         "low",
         "medium",
         "high",
-        "xhigh"
+        "xhigh",
+        "max"
       ],
       "type": "string"
     },
@@ -3083,6 +3161,13 @@
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "reported": {
+          "description": "None: legacy record without availability evidence. False: unavailable.\nTrue: provider reported usage (including a measured zero).",
+          "type": [
+            "boolean",
             "null"
           ]
         },

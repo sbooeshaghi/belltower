@@ -5,8 +5,7 @@
 //! reporting remain in `main.rs`.
 
 use bt_core::{
-    BelltowerError, ConnectionId, Result, StartupTrace, auth_token_path,
-    server_auth_token_path_for_url,
+    BelltowerError, Result, StartupTrace, auth_token_path, server_auth_token_path_for_url,
 };
 use reqwest::StatusCode;
 use reqwest::header::{AUTHORIZATION, HeaderValue};
@@ -23,6 +22,30 @@ use url::Url;
 pub(crate) enum TuiLaunchMode {
     NewSession,
     ResumePicker,
+}
+
+pub(crate) fn run_workspace(
+    host: Option<String>,
+    port: Option<u16>,
+    container: Option<String>,
+) -> Result<()> {
+    let mut args = vec!["--web".into()];
+    if let Some(container) = container {
+        args.extend(["--workspace-container".into(), container]);
+    }
+    if let Some(host) = host {
+        args.extend(["--host".into(), host]);
+    }
+    if let Some(port) = port {
+        args.extend(["--port".into(), port.to_string()]);
+    }
+    let status = spawn_binary("bt-server", "bt-server", &args, false, false)?.wait()?;
+    if !status.success() {
+        return Err(BelltowerError::InvalidState(format!(
+            "workspace server exited with {status}"
+        )));
+    }
+    Ok(())
 }
 
 pub(crate) fn spawn_server(host: &str, port: u16, fresh_helpers: bool) -> Result<Child> {
@@ -45,24 +68,33 @@ pub(crate) fn pick_unused_port(host: &str) -> Result<u16> {
 
 pub(crate) fn spawn_tui(
     server_url: &str,
-    connection_id: &ConnectionId,
-    project_root: &str,
+    options: &super::ChatArgs,
     launch_mode: TuiLaunchMode,
-    fresh_helpers: bool,
 ) -> Result<std::process::ExitStatus> {
-    let args = vec![
-        "--server".to_owned(),
-        server_url.to_owned(),
-        match launch_mode {
-            TuiLaunchMode::NewSession => "chat".to_owned(),
-            TuiLaunchMode::ResumePicker => "resume".to_owned(),
-        },
-        "--connection".to_owned(),
-        connection_id.to_string(),
-        "--project-root".to_owned(),
-        project_root.to_owned(),
-    ];
-    let mut child = spawn_binary("bt-tui", "bt-tui", &args, false, fresh_helpers)?;
+    let mut args = vec!["--server".to_owned(), server_url.to_owned()];
+    if let Some(path) = &options.token_file {
+        let path = path
+            .to_str()
+            .ok_or_else(|| BelltowerError::Config("token file path must be UTF-8".into()))?;
+        args.extend(["--token-file".into(), path.into()]);
+    }
+    if let Some(name) = &options.participant {
+        args.extend(["--participant".into(), name.clone()]);
+    }
+    args.push(match launch_mode {
+        TuiLaunchMode::NewSession => "chat".into(),
+        TuiLaunchMode::ResumePicker => "resume".into(),
+    });
+    if let Some(session) = options.session_id {
+        args.extend(["--session-id".into(), session.to_string()]);
+    }
+    if let Some(connection) = &options.connection {
+        args.extend(["--connection".into(), connection.to_string()]);
+    }
+    if let Some(root) = &options.project_root {
+        args.extend(["--project-root".into(), root.clone()]);
+    }
+    let mut child = spawn_binary("bt-tui", "bt-tui", &args, false, options.fresh_helpers)?;
     child.wait().map_err(BelltowerError::Io)
 }
 
@@ -470,7 +502,7 @@ pub(crate) async fn wait_for_server(server_url: &str, timeout: Duration) -> Resu
     trace.mark("wait.start");
     while started_at.elapsed() < timeout {
         attempt += 1;
-        if server_accepting_connections(server_url).await {
+        if server_healthy(server_url).await {
             trace.mark(format!("wait.ready.attempt.{attempt}"));
             return Ok(());
         }
@@ -481,25 +513,6 @@ pub(crate) async fn wait_for_server(server_url: &str, timeout: Duration) -> Resu
         "server at `{server_url}` did not become healthy within {:?}",
         timeout
     )))
-}
-
-async fn server_accepting_connections(server_url: &str) -> bool {
-    let Ok(url) = Url::parse(server_url) else {
-        return false;
-    };
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    let Some(port) = url.port_or_known_default() else {
-        return false;
-    };
-
-    tokio::time::timeout(
-        Duration::from_millis(100),
-        tokio::net::TcpStream::connect((host, port)),
-    )
-    .await
-    .is_ok_and(|result| result.is_ok())
 }
 
 #[derive(Clone, Copy)]

@@ -30,54 +30,18 @@ Related docs:
   - preserve raw output durability
 - If any of those are missing, the auth path is not ready to ship.
 
-## Current Belltower Ground Truth
+## Runtime paths
 
-Today Belltower runtime support is:
+| Connection | Credentials | Execution |
+| --- | --- | --- |
+| OpenRouter | OpenRouter API key | Compatible HTTP with reasoning requested |
+| Local compatible endpoint, Ollama | Usually none | Compatible HTTP with disclosed reasoning |
+| Kimi | API key | Native K3 HTTP profile |
+| Anthropic API | API key | Messages API with disclosed thinking |
+| Codex and Claude Code subscription sessions | Managed by their native applications | Capture through `bt-record` |
 
-- `openai-compatible` with API-key auth
-- `anthropic` with API-key auth
-- `openai-chatgpt` with ChatGPT device-code OAuth auth
-- local OpenAI-compatible backends with no auth
-
-Current non-key support is now real for the first subscription-backed provider:
-
-- `CredentialKind::OAuthToken` exists in shared types
-- `bt-auth` can persist refreshable non-key credentials plus account metadata
-- `belltower login chatgpt` now performs a distinct ChatGPT device-code auth flow and stores the resulting OAuth bundle in Belltower's auth store
-- `bt-auth` refreshes expiring ChatGPT access tokens on the runtime/readiness path before provider construction
-- `bt-providers` implements the real ChatGPT Codex runtime path against `/backend-api/codex/models` and `/backend-api/codex/responses`
-- ChatGPT model discovery uses the backend's Codex compatibility `client_version`, not Belltower's package version, so `/models` and `/use` reflect the models the subscription runtime actually exposes
-- `bt-readiness` validates the ChatGPT runtime path and reports discovered models through the same canonical readiness/model inventory surfaces as other providers
-- unsupported configured auth methods are blocked explicitly in readiness rather than falling through ambiguous validation behavior
-
-That means Belltower now has one distinct, runtime-complete subscription-backed provider path. The important constraint still stands: that support comes from a separate provider/runtime implementation, not from pretending a subscription token is an API key.
-
-## Compatibility Matrix
-
-| Provider/Auth Path | Current Status | Ship Now | Why |
-| --- | --- | --- | --- |
-| OpenAI-compatible + API key | Implemented | yes | Matches runtime and readiness behavior today |
-| Anthropic + API key | Implemented | yes | Matches runtime and readiness behavior today |
-| Local OpenAI-compatible + no auth | Implemented | yes | Runtime behavior is local and explicit |
-| Vertex + Google ADC | Planned | no | Catalog exists, runtime path not implemented |
-| ChatGPT + device-code OAuth login | Implemented | yes | Distinct provider/runtime path validates, discovers models, refreshes tokens, and streams real completions |
-| ChatGPT/Codex subscription token treated as OpenAI API key | Incompatible | no | Different product/billing/runtime semantics |
-| Claude subscription or Claude Code token treated as Anthropic API key | Incompatible | no | Different product/billing/runtime semantics |
-| Gemini OAuth/device auth | Unproven | no | Provider/runtime path not implemented |
-| Qwen OAuth/device auth | Unproven | no | Provider/runtime path not implemented |
-
-## First Supported Target Rule
-
-The first subscription-backed auth target must satisfy both conditions:
-
-1. it uses a distinct Belltower provider or auth strategy rather than the generic API-key provider path
-2. the runtime contract is proven with a real validation, model inventory, and streaming completion path
-
-The first supported subscription-backed target is now:
-
-- ChatGPT via the distinct `openai-chatgpt` provider and device-code OAuth
-
-This is intentional. It keeps `login`, `status`, `doctor`, launcher surfaces, and TUI surfaces truthful by tying support claims to the actual runtime path.
+The runtime requires readable reasoning in the provider response. The recorder
+preserves whatever the source session disclosed.
 
 ## Phase Gate Checklist
 

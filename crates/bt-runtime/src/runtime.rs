@@ -57,16 +57,16 @@ mod types;
 
 pub(crate) use context::{
     ObservedContextTokensInput, TurnContextCompactionInputs, TurnContextPlan,
-    TurnContextSummarizationPlan,
 };
 pub use types::{
     ActiveTurnFinishOutcome, AdmittedTurn, BranchTranscriptPage, BudgetEnforcementOutcome,
     ContextCompactionReport, PostTurnControlAction, PreparedTurnContext, QueuedDispatch,
-    ResumableToolCall, UserMessageAdmission,
+    ResumableToolCall, SpawnActor, UserMessageAdmission,
 };
 pub(super) use types::{PendingToolCallContext, ResumableToolCallKind, TurnBudgetWindow};
 
 pub struct BelltowerRuntime {
+    workspace: bt_tools::workspace::Workspace,
     config: BelltowerConfig,
     store: Mutex<SqliteSessionStore>,
     #[cfg(any(test, feature = "test-support"))]
@@ -116,3 +116,6 @@ impl Drop for ActiveTurnCancellation<'_> {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) use context::TurnContextSummarizationPlan;

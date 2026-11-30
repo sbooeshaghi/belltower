@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "id": "integer-arithmetic-v1",
+  "prompt": "Compute (17 * 23) - 19. Reply with only the integer, no whitespace or explanation.",
+  "tools": false,
+  "rubric": [
+    {"id": "correctness", "description": "The final task answer is exactly 372.", "max_score": 1, "check": {"kind": "answer_equals", "expected": "372"}}
+  ]
+}

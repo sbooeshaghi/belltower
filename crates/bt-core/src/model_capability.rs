@@ -41,7 +41,7 @@ pub fn openai_default_reasoning_effort(model: &str) -> Option<ThinkingEffort> {
 #[must_use]
 pub fn clamp_openai_chat_reasoning_effort(effort: ThinkingEffort) -> ThinkingEffort {
     match effort {
-        ThinkingEffort::XHigh => ThinkingEffort::High,
+        ThinkingEffort::XHigh | ThinkingEffort::Max => ThinkingEffort::High,
         other => other,
     }
 }
@@ -59,6 +59,33 @@ pub fn anthropic_supports_thinking(model: &str) -> bool {
     rest.split('-')
         .find_map(|segment| segment.parse::<u32>().ok())
         .is_some_and(|major| major >= 4)
+}
+
+/// K3 accepts exactly these efforts; unsupported requests are errors, not silent clamps.
+pub fn kimi_reasoning_effort(
+    thinking: Option<&crate::ThinkingConfig>,
+) -> crate::Result<ThinkingEffort> {
+    let Some(thinking) = thinking else {
+        return Ok(ThinkingEffort::Max);
+    };
+    let effort = thinking.effort.unwrap_or(ThinkingEffort::Max);
+    if !thinking.enabled
+        || !matches!(
+            effort,
+            ThinkingEffort::Low | ThinkingEffort::High | ThinkingEffort::Max
+        )
+        || thinking.budget_tokens.is_some()
+    {
+        return Err(crate::BelltowerError::Unsupported("Kimi K3 always thinks; choose low, high, or max effort without a separate thinking budget".into()));
+    }
+    Ok(effort)
+}
+
+/// Explicit native Ollama profile supports the OpenAI-compatible seed field.
+/// Generic compatible endpoints and providers without a verified contract do not.
+#[must_use]
+pub fn supports_seed(provider: &str, _model: &str) -> bool {
+    provider == "ollama"
 }
 
 #[cfg(test)]

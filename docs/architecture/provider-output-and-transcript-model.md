@@ -142,6 +142,7 @@ pub struct CompletionChunk {
 }
 
 pub enum CompletionDelta {
+    Finished { reason: FinishReason, provider_reason: String },
     AppendText {
         text: String,
     },
@@ -640,3 +641,7 @@ The intended direction is:
   - these artifacts belong to one workflow lineage
 
 That aligns better with Belltower's long-term thesis around canonical telemetry, workflow lineage, and self-inspection than treating media as an opaque blob in transcript rows.
+
+Native HTTP raw records now preserve requests and received bytes before parsing. See the
+[current evidence contract](../subsystems/telemetry-and-exports.md#evidence-fidelity-2026-10-20)
+for terminal reasons, usage availability, and the separation from normalized deltas.

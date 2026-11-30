@@ -1,0 +1,11 @@
+[package]
+name = "bt-web"
+description = "Embedded web workspace for live Belltower sessions and recorded tasks."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+axum.workspace = true

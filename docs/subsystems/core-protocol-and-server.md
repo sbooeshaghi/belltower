@@ -184,6 +184,17 @@ terminalizes turns interrupted by a crash. Clients that need the outcome
 synchronously (headless runs, tests) use
 `BelltowerClient::wait_for_session_settle`.
 
+The paginated event endpoint returns at most 500 records. Its `last_seq_id` is
+the session head, not the page cursor. `BelltowerClient::all_session_events` follows
+each delivered page's final sequence through the initially observed head; it
+rejects incomplete or non-advancing pages. This is the bounded read used for
+evaluation evidence lookup on long coding traces.
+
+Operator shell requests also detach their bounded execution after durable tool
+admission. The HTTP route awaits the result, but disconnecting the client does
+not discard execution or its canonical terminal write. Evaluation recovery can
+therefore settle the original command without replaying it.
+
 Branch identity is part of the write contract, not server-side ambient state.
 `UpdateSessionRequest`, `UpdateSessionBudgetRequest`,
 `CancelSessionRequest`, `SteerSessionRequest`,
@@ -278,3 +289,20 @@ The next improvements for this layer are:
   seams, following [`../development/consumer-modes.md`](../development/consumer-modes.md)
 - clearer documentation coverage for the current route surface, especially readiness, workflow, and MCP
 - live-client validation against real export/collector consumers
+
+The web workspace exchanges the initial bearer invitation at `POST /api/workspace/session` for a 12-hour HTTP-only, SameSite=Strict cookie. HTTPS joins set Secure. Cookie-authenticated API requests also require the workspace request header. The native bearer interface continues to work independently. Rotating the invitation invalidates its browser sessions.
+
+`GET /sessions/{session_id}/files` previews project-relative filenames from the workspace list tool, bounded to its scan depth and first 200 entries. `POST /sessions/{session_id}/name` commits the display name and an operator command for that branch in one transaction. The session ID and existing chat links survive renaming.
+
+### Shared workspace files
+
+The authenticated workspace browser resolves a session to its project root.
+`GET /sessions/{id}/directory` lists a directory with optional relative `path`
+and exclusive `after` cursor. Names ending in a slash are directories.
+`POST /sessions/{id}/file?path=…` creates a file from raw request bytes.
+Publication is atomic and an existing name returns 409. The upload limit is
+8 MiB. `GET` on the same URL returns up to 8 MiB of the original bytes and
+the full size in `X-Workspace-File-Size`. Open previews use the response ETag with
+`If-None-Match`. An unchanged file returns 304 without reading or sending its contents.
+A shared file opens in the workspace tray beside the chat. The preview stays open across chats in the same project. On narrow screens the tray overlays the chat.
+Subsequent agent tool reads appear normally in the session journal.

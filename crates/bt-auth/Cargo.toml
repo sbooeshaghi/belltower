@@ -16,11 +16,19 @@ keychain-backend = ["dep:keyring"]
 bt-core = { version = "0.1.0", path = "../bt-core" }
 base64.workspace = true
 fs2.workspace = true
-keyring = { workspace = true, optional = true }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { workspace = true, optional = true, features = ["apple-native"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { workspace = true, optional = true, features = ["windows-native"] }
+
+[target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
+keyring = { workspace = true, optional = true }
 
 [dev-dependencies]
 axum.workspace = true

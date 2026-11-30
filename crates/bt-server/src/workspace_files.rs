@@ -1,0 +1,136 @@
+use super::{AppState, require_session};
+use axum::{
+    Json,
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use bt_core::SessionId;
+use serde::Deserialize;
+use std::io;
+
+#[derive(Deserialize)]
+pub(super) struct FileQuery {
+    path: String,
+}
+
+fn file_error(error: io::Error) -> Response {
+    let (status, message) = match error.kind() {
+        io::ErrorKind::AlreadyExists => (
+            StatusCode::CONFLICT,
+            "A file with this name already exists.",
+        ),
+        io::ErrorKind::InvalidInput => (
+            StatusCode::BAD_REQUEST,
+            "Choose a valid workspace file name.",
+        ),
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => (
+            StatusCode::NOT_FOUND,
+            "File is unavailable in this workspace.",
+        ),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not access the workspace file.",
+        ),
+    };
+    (status, Json(serde_json::json!({"message":message}))).into_response()
+}
+
+pub(super) async fn preview(
+    State(state): State<AppState>,
+    Path(id): Path<SessionId>,
+    Query(query): Query<FileQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match require_session(&state, id) {
+        Ok(s) => s,
+        Err(e) => return e.into_response(),
+    };
+    let known = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    match state
+        .runtime
+        .workspace()
+        .preview_file(&session.project_root, &query.path, known)
+        .await
+    {
+        Ok(file) if file.etag == known => (
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::ETAG, file.etag),
+                (header::CACHE_CONTROL, "private, no-store".into()),
+            ],
+        )
+            .into_response(),
+        Ok(file) => (
+            [
+                (header::ETAG, file.etag),
+                (header::CONTENT_TYPE, "application/octet-stream".into()),
+                (header::CONTENT_DISPOSITION, "attachment".into()),
+                (header::CACHE_CONTROL, "private, no-store".into()),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
+                (
+                    axum::http::HeaderName::from_static("x-workspace-file-size"),
+                    file.size.to_string(),
+                ),
+            ],
+            file.bytes,
+        )
+            .into_response(),
+        Err(e) => file_error(e),
+    }
+}
+
+pub(super) async fn upload(
+    State(state): State<AppState>,
+    Path(id): Path<SessionId>,
+    Query(query): Query<FileQuery>,
+    body: Bytes,
+) -> Response {
+    let session = match require_session(&state, id) {
+        Ok(s) => s,
+        Err(e) => return e.into_response(),
+    };
+    match state
+        .runtime
+        .workspace()
+        .create_file(&session.project_root, &query.path, body.to_vec())
+        .await
+    {
+        Ok(()) => StatusCode::CREATED.into_response(),
+        Err(e) => file_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct DirectoryQuery {
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    after: String,
+}
+
+pub(super) async fn directory(
+    State(state): State<AppState>,
+    Path(id): Path<SessionId>,
+    Query(query): Query<DirectoryQuery>,
+) -> Response {
+    let session = match require_session(&state, id) {
+        Ok(s) => s,
+        Err(e) => return e.into_response(),
+    };
+    match state
+        .runtime
+        .workspace()
+        .directory(&session.project_root, &query.path, &query.after)
+        .await
+    {
+        Ok((entries, more)) => {
+            Json(serde_json::json!({"entries":entries,"more":more})).into_response()
+        }
+        Err(e) => file_error(e),
+    }
+}

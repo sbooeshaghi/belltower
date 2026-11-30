@@ -1,10 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod anthropic;
-mod chatgpt;
-mod claude_cli;
 mod openai;
-mod sse;
+mod transport;
 
 use bt_core::{BelltowerError, ConnectionDescriptor, Result, RuntimeCredential, traits::Provider};
 use std::sync::Arc;
@@ -32,16 +30,14 @@ pub(crate) fn shared_http_client() -> reqwest::Client {
 }
 
 pub use anthropic::AnthropicProvider;
-pub use chatgpt::{OpenAiChatGptProvider, chatgpt_account_id};
-pub use claude_cli::ClaudeCliProvider;
+pub use bt_core::sse::{SseEvent, SseParser};
 pub use openai::OpenAiCompatibleProvider;
-pub use sse::{SseEvent, SseParser};
 
 #[must_use]
 pub fn connection_supported(connection: &ConnectionDescriptor) -> bool {
     matches!(
         connection.provider.as_str(),
-        "openai-compatible" | "openai-chatgpt" | "anthropic" | "claude-cli"
+        "openai-compatible" | "openai" | "ollama" | "kimi" | "openrouter" | "anthropic"
     )
 }
 
@@ -50,18 +46,17 @@ pub fn provider_for_connection(
     credential: Option<RuntimeCredential>,
 ) -> Result<Arc<dyn Provider>> {
     match connection.provider.as_str() {
-        "openai-compatible" => Ok(Arc::new(OpenAiCompatibleProvider::new(
-            connection.id.to_string(),
-            connection.base_url.clone(),
-            openai_auth_token(credential)?,
-        )?)),
-        "openai-chatgpt" => {
-            let (access_token, account_id) = openai_chatgpt_auth(credential)?;
-            Ok(Arc::new(OpenAiChatGptProvider::new(
-                connection.id.to_string(),
+        "openai-compatible" | "openai" | "ollama" | "kimi" | "openrouter" => {
+            Ok(Arc::new(OpenAiCompatibleProvider::new(
+                if connection.provider == "openai-compatible"
+                    && connection.base_url.host_str() == Some("api.openai.com")
+                {
+                    "openai"
+                } else {
+                    &connection.provider
+                },
                 connection.base_url.clone(),
-                access_token,
-                account_id,
+                openai_auth_token(credential)?,
             )?))
         }
         "anthropic" => Ok(Arc::new(AnthropicProvider::new(
@@ -69,9 +64,6 @@ pub fn provider_for_connection(
             connection.base_url.clone(),
             anthropic_api_key(credential)?,
         )?)),
-        // Subscription-backed: auth lives entirely inside the Claude Code
-        // CLI's own login; any resolved credential is deliberately unused.
-        "claude-cli" => Ok(Arc::new(ClaudeCliProvider::new(connection.id.to_string()))),
         other => Err(BelltowerError::Unsupported(format!(
             "provider `{other}` is not implemented yet"
         ))),
@@ -98,24 +90,6 @@ fn anthropic_api_key(credential: Option<RuntimeCredential>) -> Result<Option<Str
             "provider `anthropic` does not support {} runtime credentials",
             runtime_credential_label(&other)
         ))),
-    }
-}
-
-fn openai_chatgpt_auth(credential: Option<RuntimeCredential>) -> Result<(String, String)> {
-    match credential {
-        Some(RuntimeCredential::BearerToken {
-            access_token,
-            metadata,
-            ..
-        }) => Ok((access_token, chatgpt_account_id(&metadata)?)),
-        Some(other) => Err(BelltowerError::Unsupported(format!(
-            "provider `openai-chatgpt` does not support {} runtime credentials",
-            runtime_credential_label(&other)
-        ))),
-        None => Err(BelltowerError::Auth(
-            "provider `openai-chatgpt` requires stored OAuth credentials; run `belltower login chatgpt`"
-                .to_owned(),
-        )),
     }
 }
 
@@ -180,19 +154,11 @@ mod tests {
     }
 
     #[test]
-    fn openai_chatgpt_requires_account_id_metadata() {
-        let result = provider_for_connection(
-            &test_connection("openai-chatgpt"),
-            Some(RuntimeCredential::BearerToken {
-                access_token: "oauth-access".to_owned(),
-                refresh_token: Some("refresh".to_owned()),
-                metadata: CredentialMetadata::default(),
-            }),
-        );
-        let error = match result {
-            Ok(_) => panic!("chatgpt should reject bearer tokens without account metadata"),
-            Err(error) => error,
-        };
-        assert!(error.to_string().contains("chatgpt_account_id"));
+    fn subscription_bridges_cannot_run_scientific_sessions() {
+        for id in ["openai-chatgpt", "claude-cli"] {
+            let connection = test_connection(id);
+            assert!(!super::connection_supported(&connection));
+            assert!(provider_for_connection(&connection, None).is_err());
+        }
     }
 }

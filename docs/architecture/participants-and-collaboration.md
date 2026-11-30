@@ -30,6 +30,31 @@ The important architectural rule is:
 
 The TUI, GUI, or remote chat surface may present collaboration differently, but the canonical model should live in Belltower itself.
 
+## Implemented shared sessions
+
+Two clients may send user messages to one session. Admission atomically starts
+one turn and queues the other. Each message optionally carries a validated
+`participant` display name, including on queue entries and canonical
+`MessageAppended` events. The optional field travels in the v1 bundle and
+live event schemas. Older messages render using their role. In the model
+context, named prompts include the participant label. The canonical text
+remains the submitted text.
+
+This is trusted-team access with a common server credential. Membership,
+authenticated individual identities and per-person approval authority below
+are future design considerations.
+
+## Portable participant names
+
+A controller can supply a chat-scoped ID-to-display-name map through
+`BELLTOWER_PARTICIPANT_DIR/<root-session-id>.json`. On a human chat post or
+turn submission, the runtime journals the observed list when it changes.
+IDs and message text remain the source for authors and mentions. The list is
+display metadata and confers no access. A native task with recorded lists
+exports task document v2 with an optional `sessions[].participants` map,
+derived from the last recorded list in each session. The ZIP envelope stays
+at v1. Existing task documents without recorded lists retain their v1 bytes.
+
 ## Summary
 
 Belltower should have a first-class Participants and Collaboration subsystem.

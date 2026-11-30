@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod execution;
+pub use execution::*;
+
 mod branches;
 mod bundle;
 mod config;
@@ -11,6 +14,7 @@ pub mod model_capability;
 mod prompts;
 mod related_sessions;
 pub mod schema_support;
+pub mod sse;
 mod startup_trace;
 pub mod traits;
 mod types;

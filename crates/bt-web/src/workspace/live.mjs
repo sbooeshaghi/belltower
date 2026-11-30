@@ -1,0 +1,148 @@
+// The browser speaks the native authenticated HTTP protocol to its own server.
+export function liveClient(token, expired, prefix = '') {
+  async function request(path, {body, headers, signal} = {}) {
+    const response = await fetch(prefix + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: {
+        ...(token ? {Authorization:`Bearer ${token}`} : {'X-Belltower-Workspace':'1'}),
+        ...(body === undefined ? {} : {'Content-Type':body instanceof Blob ? 'application/octet-stream' : 'application/json'}),
+        ...headers
+      },
+      body:body instanceof Blob ? body : JSON.stringify(body),
+      cache:'no-store',
+      redirect:'error',
+      signal
+    });
+    if (!response.ok && !(response.status === 304 && headers?.['If-None-Match'])) {
+      if (response.status === 401) expired?.();
+      const error = await response.json().catch(() => ({}));
+      throw Object.assign(new Error(error.message || `Server returned ${response.status}.`), {status:response.status});
+    }
+    return response;
+  }
+
+  return {
+    async file(path, etag) {
+      const response = await request(path,{headers:etag ? {'If-None-Match':etag} : {}});
+      if (response.status === 304) return null;
+      const blob = await response.blob();
+      return {blob,size:Number(response.headers.get('x-workspace-file-size') ?? blob.size),etag:response.headers.get('etag')};
+    },
+    async upload(path, file) { await request(path,{body:file}); },
+    async download(path) { return (await request(path)).blob(); },
+    async json(path, body, signal) {
+      const response = await request(path, {body, signal});
+      const content = await response.text();
+      return content ? JSON.parse(content) : undefined;
+    },
+    async watch(id, cursor, signal, receive, status) {
+      while (!signal.aborted) {
+        let reader;
+        try {
+          const response = await request(`/sessions/${id}/events/stream`, {
+            headers:cursor == null ? {} : {'Last-Event-ID':String(cursor)},
+            signal
+          });
+          status('Live');
+          reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+          let pending = '';
+          while (!signal.aborted) {
+            const {value, done} = await reader.read();
+            if (done) break;
+            pending += value;
+            let boundary;
+            while ((boundary = /\r?\n\r?\n/.exec(pending))) {
+              const frame = pending.slice(0, boundary.index);
+              pending = pending.slice(boundary.index + boundary[0].length);
+              const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:'))
+                .map(line => line.slice(5).replace(/^ /, '')).join('\n');
+              if (!data) continue;
+              const envelope = JSON.parse(data);
+              if (envelope.event === 'error' || !envelope.data?.payload) {
+                throw new Error(envelope.data?.message || 'Event stream interrupted.');
+              }
+              const event = envelope.data;
+              if (cursor != null && event.seq_id <= cursor) continue;
+              receive(event);
+              cursor = event.seq_id;
+            }
+          }
+        } catch (error) {
+          if (signal.aborted) return;
+          if (error.status === 401 || error.status === 403) {
+            status('Access expired. Reload to reconnect.');
+            return;
+          }
+        } finally {
+          await reader?.cancel().catch(() => {});
+        }
+        if (signal.aborted) return;
+        status('Reconnecting…');
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+    }
+  };
+}
+
+// randomUUID is unavailable on plain HTTP LAN origins.
+export function messageId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0,8), hex.slice(8,12), hex.slice(12,16), hex.slice(16,20), hex.slice(20)].join('-');
+}
+
+// The native OffsetDateTime wire representation is calendar year + ordinal day.
+export function wireTime(date = new Date()) {
+  const year = date.getUTCFullYear();
+  const day = Math.floor((date - Date.UTC(year, 0, 1)) / 86400000) + 1;
+  return [year, day, date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds(),
+    date.getUTCMilliseconds() * 1000000, 0, 0, 0];
+}
+
+// Keep the original message in the trace. Only an explicit, standalone mention dispatches.
+export function mentionsAgent(text) {
+  const prose = text.replace(/(`+)[\s\S]*?\1/g, ' ');
+  return /(?:^|\s)@agent(?=$|\s|[,:;!?.](?=\s|$))/iu.test(prose);
+}
+
+export function agentActivity(previous, event) {
+  const p = event.payload;
+  if (p.TurnFinished || p.SessionError) return '';
+  if (p.TurnStarted) return 'Starting';
+  if (p.CompletionRequested) return 'Contacting model';
+  if (p.ToolApprovalRequested) return 'Awaiting approval';
+  if (p.ToolCallRequested) return 'Using ' + p.ToolCallRequested.tool_name;
+  if (p.CompletionFinished || p.ToolExecutionFinished) return '';
+  if (p.CompletionChunk) {
+    let status = previous;
+    for (const delta of p.CompletionChunk.deltas) {
+      if (delta.AppendReasoning) status = 'Thinking';
+      if (delta.AppendText || delta.AppendRefusal) status = 'Writing';
+      if (delta.OpenToolCall) status = 'Preparing tool call';
+    }
+    return status;
+  }
+  return previous;
+}
+
+// OpenRouter publishes decimal USD per token. Missing and variable rates have no fixed price.
+export function modelRate(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return '—';
+  const rate = Number(raw) * 1_000_000;
+  if (!Number.isFinite(rate) || rate < 0) return '—';
+  return '$' + rate.toLocaleString('en-US', {maximumSignificantDigits: 8});
+}
+
+export function modelFeatures(details) {
+  if (!details) return '';
+  const parts = [];
+  if (details.reasoning) parts.push('Reasoning');
+  const input = details.input_modalities.join(', ');
+  const output = details.output_modalities.join(', ');
+  if (input || output) parts.push((input || 'Unknown') + ' → ' + (output || 'Unknown'));
+  if (details.context_tokens > 0) parts.push(details.context_tokens.toLocaleString('en-US') + ' context');
+  return parts.join(' · ');
+}

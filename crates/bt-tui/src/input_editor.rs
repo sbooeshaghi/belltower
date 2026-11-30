@@ -1256,7 +1256,8 @@ impl ChatApp {
         self.pending_shell_command = None;
         self.mark_live_turn_start();
         self.active_turn.live = true;
-        self.active_turn.optimistic_user_text = Some(text.clone());
+        let message = Message::text(Role::User, text);
+        self.active_turn.pending_user_message_id = Some(message.message_id);
         self.set_task_status(
             "Working",
             Some(format!(
@@ -1270,13 +1271,7 @@ impl ChatApp {
         let branch_id = self.branch_id;
         self.pending_send = Some(tokio::spawn(async move {
             client
-                .send_message(
-                    session_id,
-                    &SendMessageRequest {
-                        branch_id,
-                        message: Message::text(Role::User, text),
-                    },
-                )
+                .send_message(session_id, &SendMessageRequest { branch_id, message })
                 .await
                 .map(PendingSendCompletion::MessageSubmitted)
                 .map_err(|error| error.to_string())

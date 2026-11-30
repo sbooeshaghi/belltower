@@ -56,6 +56,15 @@ CREATE TABLE IF NOT EXISTS sessions (
     parent_turn_id    TEXT
 );
 
+CREATE TABLE IF NOT EXISTS chat_auto_approvals (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS imported_bundle_assets (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id),
+    assets_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS branches (
     branch_id         TEXT PRIMARY KEY,
     session_id        TEXT NOT NULL,
@@ -208,6 +217,11 @@ CREATE TABLE IF NOT EXISTS turn_projection (
 );
 CREATE INDEX IF NOT EXISTS idx_turn_projection_session_seq_start
     ON turn_projection(session_id, event_seq_start);
+
+CREATE TABLE IF NOT EXISTS workspace_binding (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    target TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS migration_metadata (
     key        TEXT PRIMARY KEY,

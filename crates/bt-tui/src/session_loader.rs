@@ -12,33 +12,18 @@ pub(super) async fn open_chat_session(
     args: &ChatArgs,
     mode: ChatOpenMode,
 ) -> Result<ChatSessionSelection, Box<dyn Error>> {
-    let fallback_project_root = resolved_project_root(args)?;
-
     if let Some(session_id) = args.session_id {
-        let sessions = client.list_sessions().await?.sessions;
-        let branch_id = active_or_default_branch_id(client, session_id).await?;
-        let session = sessions
-            .iter()
-            .find(|session| session.session_id == session_id);
-        let project_root = args
-            .project_root
-            .clone()
-            .or_else(|| session.map(|session| session.project_root.as_str().to_owned()))
-            .unwrap_or(fallback_project_root);
-        let connection_id = args
-            .connection
-            .clone()
-            .or_else(|| session.map(|session| session.connection_id.clone()))
-            .unwrap_or(default_connection()?);
+        let inspection = client.inspect_session(session_id).await?.inspection;
+        let branch_id = active_or_default_branch(&inspection)?;
         return Ok(ChatSessionSelection {
             session_id,
             branch_id,
-            connection_id,
-            project_root,
+            connection_id: inspection.session.connection_id,
+            project_root: inspection.session.project_root.to_string(),
         });
     }
 
-    let project_root = fallback_project_root;
+    let project_root = resolved_project_root(args)?;
     let connection_id = args.connection.clone().unwrap_or(default_connection()?);
 
     if mode == ChatOpenMode::ResumePicker {
@@ -55,6 +40,7 @@ pub(super) async fn open_chat_session(
 
     let created = client
         .create_session(&CreateSessionRequest {
+            execution: None,
             project_root: project_root.clone(),
             connection_id: connection_id.clone(),
             model_id: None,
@@ -81,27 +67,24 @@ pub(super) async fn active_or_default_branch_id(
     client: &BelltowerClient,
     session_id: SessionId,
 ) -> Result<BranchId, Box<dyn Error>> {
-    let inspection = client.inspect_session(session_id).await?;
+    active_or_default_branch(&client.inspect_session(session_id).await?.inspection)
+}
+
+fn active_or_default_branch(
+    inspection: &bt_core::SessionInspection,
+) -> Result<BranchId, Box<dyn Error>> {
     inspection
-        .inspection
         .active_branch
         .as_ref()
         .map(|branch| branch.branch_id)
         .or_else(|| {
             inspection
-                .inspection
                 .branches
                 .iter()
                 .find(|branch| branch.is_default)
                 .map(|branch| branch.branch_id)
         })
-        .or_else(|| {
-            inspection
-                .inspection
-                .branches
-                .first()
-                .map(|branch| branch.branch_id)
-        })
+        .or_else(|| inspection.branches.first().map(|branch| branch.branch_id))
         .ok_or_else(|| "session has no branches".into())
 }
 
@@ -122,19 +105,7 @@ pub(super) async fn load_session_state(
         .find(|listed| listed.session_id == session.session_id)
         .cloned()
         .unwrap_or(inspection.session.clone());
-    let branch_id = inspection
-        .active_branch
-        .as_ref()
-        .map(|branch| branch.branch_id)
-        .or_else(|| {
-            inspection
-                .branches
-                .iter()
-                .find(|branch| branch.is_default)
-                .map(|branch| branch.branch_id)
-        })
-        .or_else(|| inspection.branches.first().map(|branch| branch.branch_id))
-        .ok_or_else(|| "session has no branches".to_owned())?;
+    let branch_id = active_or_default_branch(&inspection).map_err(|err| err.to_string())?;
     let transcript =
         load_full_transcript(client.clone(), current_session.session_id, branch_id).await?;
     let connection_model = current_session.model_id.clone().or_else(|| {

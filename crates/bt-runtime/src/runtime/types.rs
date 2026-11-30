@@ -52,6 +52,18 @@ pub struct PreparedTurnContext {
     pub compaction: Option<ContextCompactionReport>,
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(tag = "origin", rename_all = "snake_case")]
+pub enum SpawnActor {
+    Operator {
+        participant: Option<bt_core::ParticipantName>,
+    },
+    AgentTool {
+        session_id: SessionId,
+    },
+    Runtime,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct AdmittedTurn {
     pub(crate) session_id: SessionId,

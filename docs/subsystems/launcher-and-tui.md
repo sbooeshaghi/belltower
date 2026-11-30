@@ -50,9 +50,7 @@ The current operator contract is:
 - `cargo run -p belltower -- chat --fresh-helpers` should force the fresh helper path through Cargo when the operator explicitly wants current source over speed
 - `doctor` should say which helper path will be used by default
 - reused local servers are accepted only after an authenticated compatibility
-  probe; freshly spawned workspace servers wait for the listener to accept
-  connections, which can only happen after the server has written its
-  endpoint-scoped auth token and bound the socket
+  probe; freshly spawned servers must answer the health request after runtime initialization
 - fresh chat startup probes readiness for only the selected connection, plus
   `local` when implicit fallback is needed; full multi-connection inspection
   remains available through `doctor`, `/status`, and readiness/model inventory
@@ -318,8 +316,8 @@ TUI testing should include a fixed-size `tmux` workflow and explicit checks for 
 Example:
 
 ```bash
-tmux new-session -d -s belltower-test -x 100 -y 30
-tmux send-keys -t belltower-test "cd /Users/sinabooeshaghi/projects/frollo/belltower && cargo run -p belltower --" Enter
+tmux new-session -d -s belltower-test -c "$PWD" -x 100 -y 30
+tmux send-keys -t belltower-test "cargo run -p belltower --" Enter
 sleep 3 && tmux capture-pane -t belltower-test -p
 tmux send-keys -t belltower-test "hello" Enter
 tmux kill-session -t belltower-test

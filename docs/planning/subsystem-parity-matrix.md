@@ -66,6 +66,7 @@ This table is intentionally modeled after the `pi` package list format, but adap
 | `bt-tui` | Full-screen interactive terminal client for sessions, branches, approvals, tools, provider status, exports, and MCP state. |
 | `bt-models` | Local model discovery, recommendations, and later model lifecycle actions like pull/import/remove/load/unload. |
 | `bt-otel` | Export from the canonical session store into JSONL, HTML, ShareGPT, and OTLP/OpenInference traces. |
+| `bt-eval` | Native repeated trials, rubric self-checks, frozen evidence, child-session graders and human review. |
 | `bt-improve` | Experimental self-improvement subsystem, isolated worktrees only, outside the first compatibility promise. |
 
 ## 3. Case-Study Mapping

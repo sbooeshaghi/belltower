@@ -1,0 +1,26 @@
+[package]
+name = "bt-eval"
+description = "Native Belltower trials, frozen evidence, and rubric assessments"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[dependencies]
+bt-core = { version = "0.1.0", path = "../bt-core" }
+bt-client = { version = "0.1.0", path = "../bt-client" }
+bt-protocol = { version = "0.1.0", path = "../bt-protocol" }
+bt-session = { version = "0.1.0", path = "../bt-session" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+tokio.workspace = true
+tempfile.workspace = true
+fs2.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+url.workspace = true

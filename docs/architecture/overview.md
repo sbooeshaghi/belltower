@@ -16,6 +16,25 @@ The first implementation pass establishes the foundations that every later featu
 
 Everything else builds on top of that contract.
 
+## Collaborative execution
+
+Collaborators attach to one server and branch. The server commits each turn to
+its SQLite journal. Local execution uses the session's project directory. A
+container-backed server runs project tools and project discovery inside one
+attached container at `/workspace`. The server pins its container ID before
+recovery. Every chat and child on that server shares that workspace. Model
+credentials, approvals and trace export stay in the native server. Container
+provisioning, data volumes and hosting are operator concerns. A submitted message can
+carry a participant display name. This label survives queueing, replay and
+export. It conveys attribution within a trusted team sharing server access.
+Child agents retain their distinct session and parent-turn identities.
+
+Scientific runs require readable provider reasoning. Connection health alone
+does not establish this property. Record transport evidence even when a
+completion fails the evidence requirement, before executing its tool calls.
+A normal provider stop with only reasoning keeps the provider finish reason and
+its evidence. The turn fails because the researcher received no final output.
+
 ## Core Principles
 
 ### 1. Session-As-Telemetry
@@ -160,9 +179,9 @@ Replay and export can still reconstruct from the canonical stream, but operation
 
 ### Experimental Later
 
-- `bt-improve`
+- `bt-eval`
 
-`bt-improve` remains feature-gated and outside the first compatibility promise.
+Self-improvement is a future design topic.
 
 ## Crate Responsibilities
 
@@ -445,10 +464,6 @@ lineage, independent control state, mixed-model settings, and a durable typed
 mailbox. This does not imply that general workflow scheduling, role systems, or
 shared mutable workspace execution are stable product contracts.
 
-Experimental later:
-
-- self-improvement via `bt-improve`
-
 ## Initial Delivery Bar
 
 The first coding pass implements:
@@ -462,3 +477,19 @@ The first coding pass implements:
 - `bt-runtime`
 
 Later slices build providers, tools, context management, MCP, server, TUI, local model workflows, OTLP export, and isolated self-improvement on top of that base.
+
+## Native evaluation layer
+
+`bt-eval` owns bounded task/trial orchestration and snapshot-bound assessments. It
+uses `bt-client` to execute native sessions and `bt-session` to freeze canonical
+traces. Graders are native child sessions; human and model judgments remain
+separate derived records. See [Native evaluations](../subsystems/native-evaluations.md).
+
+## Standalone observational recording
+
+`bt-recorder` ships `bt-record`, an offline capture/review/share client of
+`bt-session`. It performs no agent execution and needs no runtime/server/provider.
+Its source-byte events use the canonical store, atomic raw-chunk commits and
+portable bundles. Its foreign-harness timeline is a derived observation, not
+synthetic executable turns. The harness server-first execution contract remains
+unchanged. See [standalone recorder](../subsystems/standalone-recorder.md).

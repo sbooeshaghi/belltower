@@ -221,15 +221,12 @@ pub(crate) fn load_turn_projection(
     turn_id: &str,
 ) -> rusqlite::Result<Option<TurnInspection>> {
     connection
-        .query_row(
-            &format!(
-                "SELECT {TURN_PROJECTION_COLUMNS}
+        .prepare_cached(&format!(
+            "SELECT {TURN_PROJECTION_COLUMNS}
                  FROM turn_projection
                  WHERE session_id = ?1 AND turn_id = ?2"
-            ),
-            params![session_id, turn_id],
-            parse_turn_projection_row,
-        )
+        ))?
+        .query_row(params![session_id, turn_id], parse_turn_projection_row)
         .optional()
 }
 
@@ -252,14 +249,16 @@ pub(crate) fn upsert_turn_projection(
     session_id: &str,
     turn: &TurnInspection,
 ) -> rusqlite::Result<()> {
-    connection.execute(
-        "INSERT OR REPLACE INTO turn_projection (
+    connection
+        .prepare_cached(
+            "INSERT OR REPLACE INTO turn_projection (
             session_id, branch_id, turn_id, provider, model, message_count,
             settings_revision_id, started_at, finished_at, status, finish_reason,
             latency_ms, event_seq_start, event_seq_end, event_count,
             pending_approval_count, raw_chunk_count, tool_calls_json
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
-        params![
+        )?
+        .execute(params![
             session_id,
             turn.branch_id.to_string(),
             turn.turn_id.to_string(),
@@ -278,8 +277,7 @@ pub(crate) fn upsert_turn_projection(
             i64::from(turn.pending_approval_count),
             i64::from(turn.raw_chunk_count),
             serde_json::to_string(&turn.tool_calls).map_err(write_conversion)?,
-        ],
-    )?;
+        ])?;
     Ok(())
 }
 

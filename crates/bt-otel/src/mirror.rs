@@ -208,6 +208,7 @@ pub(crate) fn mirrored_event_fields(event: &EventEnvelope) -> MirroredEventField
     };
 
     match &event.payload {
+        EventPayload::SessionParticipantsRecorded { .. } => {}
         EventPayload::SessionStarted {
             project_root,
             connection_id,
@@ -468,9 +469,11 @@ pub(crate) fn mirrored_event_fields(event: &EventEnvelope) -> MirroredEventField
             fields.model = Some(model.clone());
             fields.finish_reason = Some(finish_reason.clone());
             fields.latency_ms = Some(*latency_ms);
-            fields.prompt_tokens = Some(usage.prompt_tokens);
-            fields.completion_tokens = Some(usage.completion_tokens);
-            fields.total_tokens = Some(usage.total_tokens);
+            if usage.reported == Some(true) {
+                fields.prompt_tokens = Some(usage.prompt_tokens);
+                fields.completion_tokens = Some(usage.completion_tokens);
+                fields.total_tokens = Some(usage.total_tokens);
+            }
             fields.cost_total_usd = cost.as_ref().map(|cost| cost.total_usd);
         }
         EventPayload::SessionError {

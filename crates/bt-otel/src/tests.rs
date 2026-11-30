@@ -198,6 +198,7 @@ fn mirrored_fields_capture_completion_and_turn_metadata() {
             provider: "openai-compatible".to_owned(),
             model: "o4-mini".to_owned(),
             usage: bt_core::TokenUsage {
+                reported: Some(true),
                 prompt_tokens: 10,
                 completion_tokens: 4,
                 total_tokens: 14,
@@ -613,6 +614,7 @@ fn otlp_export_sets_openinference_span_kinds_and_llm_io() {
                 provider: "openai".to_owned(),
                 model: "o4-mini".to_owned(),
                 usage: bt_core::TokenUsage {
+                    reported: Some(true),
                     prompt_tokens: 8,
                     completion_tokens: 5,
                     total_tokens: 13,
@@ -821,6 +823,7 @@ fn otlp_turn_root_input_stays_turn_local_when_history_exists() {
                 provider: "openai".to_owned(),
                 model: "o4-mini".to_owned(),
                 usage: bt_core::TokenUsage {
+                    reported: Some(true),
                     prompt_tokens: 10,
                     completion_tokens: 4,
                     total_tokens: 14,

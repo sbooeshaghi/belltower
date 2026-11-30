@@ -35,3 +35,13 @@ context_window_tokens = 32768
 provider = "openai-chatgpt"
 model_pattern = "gpt-5"
 context_window_tokens = 272000
+
+[[window]]
+provider = "kimi"
+model_pattern = "kimi-k3"
+context_window_tokens = 1048576
+
+[[window]]
+provider = "ollama"
+model_pattern = "qwen3"
+context_window_tokens = 32768

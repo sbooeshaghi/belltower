@@ -3,6 +3,16 @@ use super::support::*;
 use super::*;
 
 impl BelltowerRuntime {
+    pub(super) fn record_workspace(&self, event: &mut EventEnvelope) {
+        let target = match self.workspace.container_id() {
+            Some(id) => serde_json::json!({"backend":"docker","container_id":id}),
+            None => serde_json::json!({"backend":"local"}),
+        };
+        event
+            .attributes
+            .insert("belltower.workspace".into(), target);
+    }
+
     pub fn create_session(
         &self,
         project_root: Utf8PathBuf,
@@ -12,6 +22,47 @@ impl BelltowerRuntime {
         display_name: Option<String>,
         objective: Option<String>,
     ) -> Result<(SessionRecord, BranchRecord)> {
+        self.create_session_with_execution(
+            project_root,
+            connection_id,
+            model_id,
+            tool_mode,
+            display_name,
+            objective,
+            None,
+        )
+    }
+
+    pub fn create_session_with_execution(
+        &self,
+        project_root: Utf8PathBuf,
+        connection_id: ConnectionId,
+        model_id: Option<String>,
+        tool_mode: SessionToolMode,
+        display_name: Option<String>,
+        objective: Option<String>,
+        execution: Option<bt_core::SessionExecutionConfig>,
+    ) -> Result<(SessionRecord, BranchRecord)> {
+        let project_root = if self.workspace.container_id().is_some() {
+            bt_tools::workspace::CONTAINER_ROOT.into()
+        } else {
+            project_root
+        };
+        if let Some(options) = &execution {
+            let connection = self
+                .connection(&connection_id)
+                .ok_or_else(|| bt_core::BelltowerError::Config("connection not found".into()))?;
+            if options.seed.is_some()
+                && !bt_core::model_capability::supports_seed(
+                    &connection.provider,
+                    model_id.as_deref().unwrap_or(&connection.default_model),
+                )
+            {
+                return Err(bt_core::BelltowerError::Unsupported(
+                    "seed is not supported by this provider profile".into(),
+                ));
+            }
+        }
         self.ensure_connection_configured(&connection_id)?;
 
         let session = SessionRecord {
@@ -41,10 +92,35 @@ impl BelltowerRuntime {
             is_default: true,
         };
 
-        self.store
+        let events = if execution.is_some() || self.workspace.container_id().is_some() {
+            let mut event = EventEnvelope::new(
+                session.session_id,
+                branch.branch_id,
+                SpanKind::Session,
+                EventPayload::SessionStarted {
+                    project_root: session.project_root.to_string(),
+                    connection_id: session.connection_id.to_string(),
+                },
+            );
+            self.record_workspace(&mut event);
+            if let Some(execution) = execution {
+                event.attributes.insert(
+                    bt_core::SESSION_EXECUTION_ATTRIBUTE.into(),
+                    serde_json::to_value(execution)?,
+                );
+            }
+            vec![event]
+        } else {
+            vec![]
+        };
+        let mut store = self
+            .store
             .lock()
-            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?
-            .create_session(&session, &branch)?;
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
+        let seq_ids = store.create_session_with_events(&session, &branch, &events)?;
+        for (event, seq_id) in events.into_iter().zip(seq_ids) {
+            self.publish_committed_event(event, seq_id);
+        }
 
         Ok((session, branch))
     }
@@ -325,7 +401,7 @@ impl BelltowerRuntime {
         connection_id: Option<ConnectionId>,
         model_id: Option<String>,
     ) -> Result<(SessionRecord, BranchRecord)> {
-        let (session, branch, _) = self.spawn_child_session_transition(
+        let (session, branch, _) = self.spawn_child_session_configured(
             parent_session_id,
             parent_branch_id,
             parent_turn_id,
@@ -334,6 +410,8 @@ impl BelltowerRuntime {
             connection_id,
             model_id,
             false,
+            None,
+            SpawnActor::Runtime,
         )?;
         Ok((session, branch))
     }
@@ -349,7 +427,7 @@ impl BelltowerRuntime {
         connection_id: Option<ConnectionId>,
         model_id: Option<String>,
     ) -> Result<(SessionRecord, BranchRecord, RelatedSessionMessageReceipt)> {
-        let (session, branch, receipt) = self.spawn_child_session_transition(
+        let (session, branch, receipt) = self.spawn_child_session_configured(
             parent_session_id,
             parent_branch_id,
             parent_turn_id,
@@ -358,6 +436,10 @@ impl BelltowerRuntime {
             connection_id,
             model_id,
             true,
+            None,
+            SpawnActor::AgentTool {
+                session_id: parent_session_id,
+            },
         )?;
         Ok((
             session,
@@ -367,7 +449,7 @@ impl BelltowerRuntime {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn spawn_child_session_transition(
+    pub fn spawn_child_session_configured(
         &self,
         parent_session_id: SessionId,
         parent_branch_id: bt_core::BranchId,
@@ -377,6 +459,8 @@ impl BelltowerRuntime {
         connection_id: Option<ConnectionId>,
         model_id: Option<String>,
         include_initial_objective: bool,
+        execution: Option<bt_core::SessionExecutionConfig>,
+        actor: SpawnActor,
     ) -> Result<(
         SessionRecord,
         BranchRecord,
@@ -429,6 +513,23 @@ impl BelltowerRuntime {
             None
         };
         self.ensure_connection_configured(&child_connection_id)?;
+        if let Some(options) = &execution {
+            let connection = self
+                .connection(&child_connection_id)
+                .expect("validated connection");
+            if options.seed.is_some()
+                && !bt_core::model_capability::supports_seed(
+                    &connection.provider,
+                    child_model_id
+                        .as_deref()
+                        .unwrap_or(&connection.default_model),
+                )
+            {
+                return Err(bt_core::BelltowerError::Unsupported(
+                    "seed is not supported by this provider profile".into(),
+                ));
+            }
+        }
 
         let child_session = SessionRecord {
             session_id: SessionId::new(),
@@ -472,7 +573,7 @@ impl BelltowerRuntime {
             ),
             origin_turn_id,
         );
-        let child_started = EventEnvelope::new(
+        let mut child_started = EventEnvelope::new(
             child_session.session_id,
             child_branch.branch_id,
             SpanKind::Session,
@@ -481,6 +582,13 @@ impl BelltowerRuntime {
                 connection_id: child_connection_id.to_string(),
             },
         );
+        self.record_workspace(&mut child_started);
+        if let Some(execution) = execution {
+            child_started.attributes.insert(
+                bt_core::SESSION_EXECUTION_ATTRIBUTE.into(),
+                serde_json::to_value(execution)?,
+            );
+        }
         let child_handoff = EventEnvelope::new(
             child_session.session_id,
             child_branch.branch_id,
@@ -509,10 +617,10 @@ impl BelltowerRuntime {
 
         self.take_store_append_fault_for_test()?;
         let mut events = vec![
-            spawn_requested,
+            spawn_requested.with_attribute("belltower.spawn.actor", serde_json::to_value(&actor)?),
             child_started,
             child_handoff,
-            spawn_completed,
+            spawn_completed.with_attribute("belltower.spawn.actor", serde_json::to_value(actor)?),
         ];
         let initial_message = include_initial_objective
             .then(|| {
@@ -798,4 +906,22 @@ fn apply_cancel_precedence(
         serde_json::Value::String("Cancelled".to_owned()),
     );
     Ok(true)
+}
+
+impl BelltowerRuntime {
+    pub fn session_execution_config(
+        &self,
+        session_id: SessionId,
+    ) -> Result<bt_core::SessionExecutionConfig> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
+        let events = store.load_events_of_kind(session_id, "session.started", None)?;
+        events
+            .iter()
+            .find_map(|e| e.attributes.get(bt_core::SESSION_EXECUTION_ATTRIBUTE))
+            .map(|value| serde_json::from_value(value.clone()).map_err(Into::into))
+            .unwrap_or_else(|| Ok(Default::default()))
+    }
 }

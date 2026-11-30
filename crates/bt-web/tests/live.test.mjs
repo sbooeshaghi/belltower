@@ -1,0 +1,119 @@
+import {appendChunk, conversation} from '../src/workspace/thread.mjs';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {agentActivity, modelFeatures, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
+
+test('the event stream resumes from the last applied event after disconnect', async t => {
+  const requests = [];
+  const abort = new AbortController();
+  const encoder = new TextEncoder();
+  const frame = id => `id: ${id}\r\nevent: message.appended\r\ndata: ${JSON.stringify({
+    id, event:'message.appended', data:{seq_id:id, payload:{MessageAppended:{}}}
+  })}\r\n\r\n`;
+  t.mock.method(globalThis, 'fetch', async (path, {headers}) => {
+    requests.push({path, headers});
+    const data = requests.length === 1 ? ': keepalive\r\n\r\n' + frame(4) : frame(4) + frame(8);
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(data.slice(0, 20)));
+        controller.enqueue(encoder.encode(data.slice(20)));
+        controller.close();
+      }
+    }));
+  });
+  const received = [];
+  const statuses = [];
+  await liveClient('fixture-token').watch('task', null, abort.signal, event => {
+    received.push(event.seq_id);
+    if (event.seq_id === 8) abort.abort();
+  }, status => statuses.push(status));
+  assert.deepEqual(received, [4, 8]);
+  assert.deepEqual(statuses, ['Live', 'Reconnecting…', 'Live']);
+  assert.equal(requests[0].path, '/sessions/task/events/stream');
+  assert.equal(requests[0].headers.Authorization, 'Bearer fixture-token');
+  assert.equal(requests[1].headers['Last-Event-ID'], '4');
+});
+
+test('wire timestamps use UTC ordinal days and retain fractions', () => {
+  assert.deepEqual(wireTime(new Date('2024-03-01T01:02:03.456Z')), [2024, 61, 1, 2, 3, 456000000, 0, 0, 0]);
+});
+
+test('only explicit mentions in prose call the shared agent', () => {
+  for (const text of ['@agent help', 'please @Agent, check', 'hi @agent!', 'hello\n@agent']) assert.ok(mentionsAgent(text), text);
+  for (const text of ['email a@agent.com', '@agent.example', '@agents', 'type `@agent` here', '```\n@agent do work\n```']) assert.equal(mentionsAgent(text), false, text);
+});
+
+test('the shared activity indicator follows native events through completion or failure', () => {
+  let state = '';
+  for (const [payload, expected] of [
+    [{TurnStarted:{}}, 'Starting'], [{CompletionRequested:{}}, 'Contacting model'],
+    [{CompletionChunk:{deltas:[{AppendReasoning:{text:'x'}}]}}, 'Thinking'],
+    [{CompletionChunk:{deltas:[{AppendText:{text:'ok'}}]}}, 'Writing'],
+    [{ToolCallRequested:{tool_name:'read'}}, 'Using read'], [{ToolApprovalRequested:{}}, 'Awaiting approval'],
+    [{ToolExecutionFinished:{}}, ''], [{CompletionRequested:{}}, 'Contacting model'],
+    [{SessionError:{}}, ''], [{TurnFinished:{}}, '']
+  ]) {
+    state = agentActivity(state, {payload});
+    assert.equal(state, expected);
+  }
+});
+
+test('historic replies keep the model that produced each turn', () => {
+  const event = (turn_id,payload) => ({turn_id,payload});
+  const message = {role:'Assistant', parts:[{Text:{text:'Answer'}}]};
+  const blocks = conversation([
+    event('one',{CompletionRequested:{model:'first'}}),event('one',{MessageAppended:{message}}),
+    event('two',{CompletionRequested:{model:'second'}}),event('two',{MessageAppended:{message}}),
+    event(null,{MessageAppended:{message}})
+  ]);
+  assert.deepEqual(blocks.map(b => b.model),['first','second',undefined]);
+});
+
+test('live replies keep all text separate from visible reasoning through commit and the next call', () => {
+  const chunk = (ordinal, ...deltas) => ({turn_id:'turn',payload:{CompletionChunk:{llm_call_ordinal:ordinal, deltas}}});
+  const hidden = {AppendReasoning:{redacted:true, text:'private'}};
+  const visible = {AppendReasoning:{redacted:false, text:'Checking units.'}};
+  const answer = 'Measured concentration. '.repeat(80);
+  assert.equal(appendChunk(null, chunk(1, hidden)), null);
+  let partial = appendChunk(null, chunk(1, visible, {AppendText:{text:answer}}));
+  partial = appendChunk(partial, chunk(1, hidden, {AppendText:{text:'Done.'}}));
+  const committed = {turn_id:'turn',payload:{MessageAppended:{message:{role:'Assistant',parts:[
+    {Reasoning:hidden.AppendReasoning}, {Reasoning:visible.AppendReasoning}, {Text:{text:answer+'Done.'}}
+  ]}}}};
+  const [reasoning, reply] = conversation([chunk(1, visible), committed]);
+  assert.equal(reasoning.type, 'reasoning');
+  assert.equal(reasoning.ordinal, partial.ordinal);
+  assert.equal(reasoning.text, 'Checking units.');
+  assert.equal(partial.reasoning, reasoning.text);
+  assert.equal(partial.text, answer+'Done.');
+  assert.equal(reply.text, partial.text);
+  assert.equal(appendChunk(partial, chunk(2, {AppendRefusal:{text:'Unavailable.'}})).text, 'Unavailable.');
+});
+
+test('people mentions keep their identity and leave agent dispatch explicit', async () => {
+  const {mentionOptions, mentionParts} = await import('../src/workspace/mentions.mjs');
+  const choices = mentionOptions([
+    {subject:'0000-0002-0000-0001',name:'Ada Lane'},
+    {subject:'0000-0002-0000-0002',name:'Lee'},
+    {subject:'0000-0002-0000-0003',name:'Lee'},
+    {subject:'Agent',name:'Agent'}
+  ]);
+  assert.equal(choices[0].alias,'@Ada_Lane');
+  assert.equal(choices[1].alias,choices[1].token);
+  assert.notEqual(choices[1].alias,choices[2].alias);
+  const encode = text => mentionParts(text,choices).map(part => part.target?.token ?? part.text).join('');
+  assert.equal(encode('Hi @Ada_Lane, `@Ada_Lane`'), 'Hi @0000-0002-0000-0001, `@Ada_Lane`');
+  assert.equal(encode('email x@Ada_Lane and @Ada_Laneway'), 'email x@Ada_Lane and @Ada_Laneway');
+  assert.equal(mentionsAgent(encode('@[Agent] and @Ada_Lane')),false);
+  assert.equal(mentionsAgent(encode('@Ada_Lane and @agent')),true);
+  assert.equal(mentionParts(choices[0].token,choices)[1].target.name,'Ada Lane');
+});
+
+test('catalog rates distinguish zero, fractional, missing and variable prices', () => {
+  assert.equal(modelRate('0'), '$0');
+  assert.equal(modelRate('6e-8'), '$0.06');
+  for (const value of [null, '', '-1', 'unknown']) assert.equal(modelRate(value), '—');
+  assert.equal(modelFeatures(null), '');
+  assert.equal(modelFeatures({reasoning:true, input_modalities:['text','image'], output_modalities:['text'],
+    context_tokens:131072}), 'Reasoning · text, image → text · 131,072 context');
+});

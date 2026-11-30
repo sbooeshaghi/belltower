@@ -38,8 +38,18 @@ pub fn truncate_text(input: &str, max_lines: usize, max_bytes: usize) -> String 
     output.push_str(&tail.join("\n"));
 
     if output.len() > max_bytes {
-        output.truncate(max_bytes);
+        output.truncate(output.floor_char_boundary(max_bytes));
     }
 
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::truncate_text;
+
+    #[test]
+    fn byte_budget_can_split_a_unicode_tool_result() {
+        assert_eq!(truncate_text("Δμλ", 5, 3), "Δ");
+    }
 }

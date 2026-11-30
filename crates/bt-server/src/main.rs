@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod agent_tools;
+mod browser_session;
 mod exports;
 mod inspection_tools;
 mod metadata_routes;
@@ -9,6 +10,7 @@ mod operator_routes;
 mod session_search_tool;
 mod session_tools;
 mod tool_execution;
+mod workspace_files;
 
 use async_stream::stream;
 use axum::extract::{FromRequest, Path, Query, State};
@@ -81,6 +83,18 @@ struct Args {
     port: Option<u16>,
     #[arg(long)]
     database: Option<String>,
+    /// Execute project tools in this existing Docker container at /workspace.
+    #[arg(long)]
+    workspace_container: Option<String>,
+    /// Restrict all sessions and model discovery to this configured connection.
+    #[arg(long)]
+    connection: Option<String>,
+    /// Use an operator-provisioned private UUID token for a shared deployment.
+    #[arg(long)]
+    join_token_file: Option<std::path::PathBuf>,
+    /// Serve the collaborative workspace at /workspace.
+    #[arg(long)]
+    web: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -134,35 +148,61 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(port) = args.port {
         config.server.port = port;
     }
+    if let Some(id) = args.connection {
+        config
+            .connections
+            .retain(|connection| connection.id.0 == id);
+        if config.connections.is_empty() {
+            return Err(format!("unknown workspace connection: {id}").into());
+        }
+    }
     fs::create_dir_all(config_dir())?;
     let server_url = Url::parse(&format!(
         "http://{}:{}/",
         config.server.host, config.server.port
     ))?;
-    let token = uuid::Uuid::new_v4().to_string();
+    let socket: SocketAddr = format!("{}:{}", config.server.host, config.server.port).parse()?;
+    trace.mark("listener.bind.start");
+    let listener = tokio::net::TcpListener::bind(socket).await?;
+    trace.mark("listener.bind.done");
+    trace.mark("runtime.open.start");
+    let workspace = match args.workspace_container {
+        Some(name) => bt_tools::workspace::Workspace::attach(&name).await?,
+        None => Default::default(),
+    };
+    let database_path = args.database.unwrap_or_else(|| {
+        let name = workspace.container_id().map_or_else(
+            || "belltower.sqlite".into(),
+            |id| format!("workspace-{id}.sqlite"),
+        );
+        config_dir().join(name).to_string()
+    });
+    let runtime = Arc::new(BelltowerRuntime::open_with_workspace(
+        config.clone(),
+        database_path,
+        workspace,
+    )?);
+    trace.mark("runtime.open.done");
+    let token = match args.join_token_file {
+        Some(path) => uuid::Uuid::parse_str(fs::read_to_string(path)?.trim())
+            .map_err(|_| "workspace join-token file must contain a UUID")?,
+        None => uuid::Uuid::new_v4(),
+    }
+    .to_string();
     let endpoint_auth_token_path = server_auth_token_path_for_url(&server_url)?;
     trace.mark("auth_token.write.start");
     write_auth_token(endpoint_auth_token_path.as_std_path(), &token)?;
-    if config.server.auth_token_path != endpoint_auth_token_path {
+    if runtime.workspace().container_id().is_none()
+        && config.server.auth_token_path != endpoint_auth_token_path
+    {
         write_auth_token(&config.server.auth_token_path, &token)?;
     }
     trace.mark("auth_token.write.done");
-
-    let database_path = args
-        .database
-        .unwrap_or_else(|| config_dir().join("belltower.sqlite").to_string());
-    trace.mark("runtime.open.start");
-    let runtime = Arc::new(BelltowerRuntime::open(config.clone(), database_path)?);
-    trace.mark("runtime.open.done");
     let state = AppState {
         runtime,
         token: Arc::new(token),
     };
 
-    let socket: SocketAddr = format!("{}:{}", config.server.host, config.server.port).parse()?;
-    trace.mark("listener.bind.start");
-    let listener = tokio::net::TcpListener::bind(socket).await?;
-    trace.mark("listener.bind.done");
     let recovered_agent_turns = agent_tools::recover_pending_agent_turns(state.clone())?;
     if recovered_agent_turns > 0 {
         tracing::info!(
@@ -172,20 +212,78 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     agent_tools::spawn_wake_pump(state.clone());
     trace.mark("server.ready");
-    axum::serve(listener, build_app(state)).await?;
+    let fixed_root = state
+        .runtime
+        .workspace()
+        .container_id()
+        .map(|_| bt_tools::workspace::CONTAINER_ROOT);
+    let mut app = build_app(state.clone());
+    if args.web {
+        eprintln!("Workspace: {}", server_url.join("workspace")?);
+        eprintln!("Server token file: {endpoint_auth_token_path}");
+        let (viewer_assets, viewer_upload) = bt_recorder::hosted_viewer();
+        let viewer = viewer_assets.merge(viewer_upload.layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_bearer_token,
+        )));
+        app = app
+            .route(
+                "/viewer",
+                get(|| async { axum::response::Redirect::permanent("/viewer/") }),
+            )
+            .nest("/viewer/", viewer)
+            .merge(bt_web::router())
+            .merge(
+                Router::new()
+                    .route("/api/workspace/session", post(browser_session::join))
+                    .with_state(state),
+            )
+            .route(
+                "/",
+                get(|| async { axum::response::Redirect::temporary("/workspace") }),
+            )
+            .route(
+                "/api/workspace",
+                get(move || async move {
+                    Json(serde_json::json!({"live": true, "project_root": fixed_root}))
+                }),
+            );
+    }
+    axum::serve(listener, app).await?;
     Ok(())
 }
 
 fn build_app(state: AppState) -> Router {
     let protected = Router::new()
+        .route("/chats", get(list_chats))
         .route("/sessions", post(create_session).get(list_sessions))
         .route(
             "/sessions/{session_id}",
             get(get_session).post(update_session),
         )
+        .route("/sessions/{session_id}/name", post(rename_session))
+        .route("/sessions/{session_id}/files", get(session_files))
+        .route(
+            "/sessions/{session_id}/directory",
+            get(workspace_files::directory),
+        )
+        .route(
+            "/sessions/{session_id}/file",
+            get(workspace_files::preview)
+                .post(workspace_files::upload)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    bt_tools::workspace::FILE_LIMIT,
+                )),
+        )
         .route("/sessions/{session_id}/budget", post(update_session_budget))
+        .route("/sessions/{session_id}/chat", post(post_chat))
+        .route("/sessions/{session_id}/chat/history", get(chat_history))
         .route("/sessions/{session_id}/message", post(send_message))
         .route("/sessions/{session_id}/spawn", post(spawn_session))
+        .route(
+            "/sessions/{session_id}/approval-mode",
+            get(chat_approval_mode).post(set_chat_approval_mode),
+        )
         .route("/sessions/{session_id}/approve", post(approve_tool))
         .route("/sessions/{session_id}/answer", post(answer_tool))
         .route(
@@ -230,10 +328,18 @@ fn build_app(state: AppState) -> Router {
             "/sessions/{session_id}/export/otlp/push",
             post(push_otlp_export),
         )
+        .route(
+            "/sessions/{session_id}/task.bttrace",
+            get(exports::task_archive),
+        )
         .route("/sessions/{session_id}/events", get(session_events))
         .route("/sessions/{session_id}/turns", get(session_turns))
         .route("/sessions/{session_id}/execution", get(session_execution))
         .route("/sessions/{session_id}/queue", get(session_queue))
+        .route(
+            "/sessions/{session_id}/queue/{event_id}/dispatch",
+            post(dispatch_queued_message),
+        )
         .route(
             "/sessions/{session_id}/queue/clear",
             post(clear_session_queue),
@@ -359,13 +465,14 @@ async fn create_session(
 ) -> Result<Json<CreateSessionResponse>, ApiError> {
     let budget = request.budget.clone();
     let approval_mode = parse_approval_mode(request.approval_mode.as_deref())?;
-    let (session, branch) = state.runtime.create_session(
+    let (session, branch) = state.runtime.create_session_with_execution(
         request.project_root.into(),
         request.connection_id,
         request.model_id,
         request.tool_mode.unwrap_or_default(),
         request.display_name,
         request.objective,
+        request.execution,
     )?;
     if let Some(budget) = budget {
         state
@@ -438,6 +545,31 @@ async fn update_session(
     Ok(Json(CreateSessionResponse { session, branch }))
 }
 
+async fn rename_session(
+    State(state): State<AppState>,
+    Path(id): Path<SessionId>,
+    ApiJson(request): ApiJson<bt_protocol::RenameSessionRequest>,
+) -> Result<StatusCode, ApiError> {
+    require_branch(&state, id, request.branch_id, "branch")?;
+    state
+        .runtime
+        .rename_session(id, request.branch_id, request.display_name.trim())?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn session_files(
+    State(state): State<AppState>,
+    Path(id): Path<SessionId>,
+) -> Result<Json<bt_protocol::ProjectFilesResponse>, ApiError> {
+    let session = require_session(&state, id)?;
+    let (files, limited) = state
+        .runtime
+        .workspace()
+        .project_files(&session.project_root)
+        .await?;
+    Ok(Json(bt_protocol::ProjectFilesResponse { files, limited }))
+}
+
 async fn update_session_budget(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
@@ -469,42 +601,32 @@ async fn spawn_session(
     )?;
     let parent_branch_id = request.parent_branch_id;
     let dispatch = request.dispatch.unwrap_or(true);
-    let (child_session, child_branch) = if dispatch {
-        // Same contract as the model-facing spawn_agent tool: the objective is
-        // recorded as a wake instruction and the child starts immediately.
-        let (child_session, child_branch, _receipt) =
-            state.runtime.spawn_child_session_with_initial_objective(
-                session_id,
-                parent_branch_id,
-                request.parent_turn_id,
-                request.objective,
-                request.display_name,
-                request.connection_id,
-                request.model_id,
-            )?;
-        if let Some(admitted) = state
+    let (child_session, child_branch, _) = state.runtime.spawn_child_session_configured(
+        session_id,
+        parent_branch_id,
+        request.parent_turn_id,
+        request.objective,
+        request.display_name,
+        request.connection_id,
+        request.model_id,
+        dispatch,
+        request.execution,
+        bt_runtime::SpawnActor::Operator {
+            participant: request.participant,
+        },
+    )?;
+    if dispatch
+        && let Some(admitted) = state
             .runtime
             .claim_next_related_session_message(child_session.session_id)?
-        {
-            detach_session_turn(
-                &state,
-                child_session.clone(),
-                child_branch.clone(),
-                admitted,
-            );
-        }
-        (child_session, child_branch)
-    } else {
-        state.runtime.spawn_child_session(
-            session_id,
-            parent_branch_id,
-            request.parent_turn_id,
-            request.objective,
-            request.display_name,
-            request.connection_id,
-            request.model_id,
-        )?
-    };
+    {
+        detach_session_turn(
+            &state,
+            child_session.clone(),
+            child_branch.clone(),
+            admitted,
+        );
+    }
     Ok(Json(SpawnSessionResponse {
         parent_session_id: session_id,
         parent_branch_id,
@@ -525,6 +647,12 @@ async fn get_session(
     Ok(Json(SessionInspectionResponse { inspection }))
 }
 
+async fn list_chats(State(state): State<AppState>) -> Result<Json<ListSessionsResponse>, ApiError> {
+    Ok(Json(ListSessionsResponse {
+        sessions: state.runtime.list_chats()?,
+    }))
+}
+
 async fn list_sessions(
     State(state): State<AppState>,
 ) -> Result<Json<ListSessionsResponse>, ApiError> {
@@ -532,11 +660,33 @@ async fn list_sessions(
     Ok(Json(ListSessionsResponse { sessions }))
 }
 
+async fn post_chat(
+    State(state): State<AppState>,
+    Path(session_id): Path<SessionId>,
+    ApiJson(request): ApiJson<bt_protocol::PostChatRequest>,
+) -> Result<Json<bt_protocol::PostChatResponse>, ApiError> {
+    require_branch(&state, session_id, request.branch_id, "branch")?;
+    let event_id = state.runtime.post_chat(
+        session_id,
+        request.branch_id,
+        request.message_id,
+        request.participant,
+        request.text,
+    )?;
+    Ok(Json(bt_protocol::PostChatResponse { event_id }))
+}
+
 async fn send_message(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
     ApiJson(request): ApiJson<SendMessageRequest>,
 ) -> Result<(StatusCode, Json<SendMessageResponse>), ApiError> {
+    if request.message.role != bt_core::Role::User {
+        return Err(bt_core::BelltowerError::Protocol(
+            "submitted messages must have user role".into(),
+        )
+        .into());
+    }
     let session = require_session(&state, session_id)?;
     let branch = require_branch(&state, session_id, request.branch_id, "branch")?;
     let outcome = match state
@@ -608,21 +758,28 @@ async fn compact_session(
 ) -> Result<Json<CompactSessionResponse>, ApiError> {
     let session = require_session(&state, session_id)?;
     let branch = require_branch(&state, session_id, request.branch_id, "branch")?;
-    let tools = build_tool_registry(&state, &session, branch.branch_id).await?;
-    let instructions = state
-        .runtime
-        .resolve_instructions(Some(&session.project_root))?;
+    let execution = state.runtime.session_execution_config(session_id)?;
+    let tools = if execution.tools_enabled {
+        build_tool_registry(&state, &session, branch.branch_id).await?
+    } else {
+        Default::default()
+    };
+    let instructions = if execution.load_instructions {
+        state
+            .runtime
+            .resolve_instructions(Some(&session.project_root))
+            .await?
+    } else {
+        Vec::new()
+    };
     let plan = state
         .runtime
         .current_plan(session.session_id, branch.branch_id)?;
     let tool_specs = tools.specs();
-    let system_prompt = Some(build_session_system_prompt(
-        &state,
-        &session,
-        &tool_specs,
-        &instructions,
-        plan.as_ref(),
-    )?);
+    let system_prompt = Some(
+        build_session_system_prompt(&state, &session, &tool_specs, &instructions, plan.as_ref())
+            .await?,
+    );
     let prepared =
         state
             .runtime
@@ -634,6 +791,29 @@ async fn compact_session(
         model_id: prepared.model_id,
         compaction: prepared.compaction.map(compaction_dto),
     }))
+}
+
+async fn chat_approval_mode(
+    State(state): State<AppState>,
+    Path(id): Path<SessionId>,
+) -> Result<Json<bool>, ApiError> {
+    require_session(&state, id)?;
+    Ok(Json(state.runtime.session_approval_is_auto(id)))
+}
+
+async fn set_chat_approval_mode(
+    State(state): State<AppState>,
+    Path(id): Path<SessionId>,
+    ApiJson(request): ApiJson<bt_protocol::ChatApprovalModeRequest>,
+) -> Result<Json<bool>, ApiError> {
+    require_branch(&state, id, request.branch_id, "branch")?;
+    state.runtime.set_chat_approval_auto(
+        id,
+        request.branch_id,
+        &request.participant,
+        request.automatic,
+    )?;
+    Ok(Json(request.automatic))
 }
 
 async fn approve_tool(
@@ -934,6 +1114,25 @@ async fn activate_branch(
     Ok(StatusCode::ACCEPTED)
 }
 
+#[derive(Deserialize)]
+struct ChatHistoryQuery {
+    through: Option<i64>,
+}
+
+async fn chat_history(
+    State(state): State<AppState>,
+    Path(session_id): Path<SessionId>,
+    Query(query): Query<ChatHistoryQuery>,
+) -> Result<Json<bt_protocol::ChatHistoryResponse>, ApiError> {
+    let _ = require_session(&state, session_id)?;
+    let page = state.runtime.chat_history(session_id, query.through)?;
+    Ok(Json(bt_protocol::ChatHistoryResponse {
+        events: page.items,
+        cursor: page.newest_seq_id.unwrap_or(0),
+        older: page.oldest_seq_id,
+    }))
+}
+
 async fn session_events(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
@@ -1199,6 +1398,22 @@ async fn session_execution(
         .session_execution(session_id)?
         .ok_or_else(|| not_found_error("session"))?;
     Ok(Json(SessionExecutionResponse { inspection }))
+}
+
+async fn dispatch_queued_message(
+    State(state): State<AppState>,
+    Path((id, event_id)): Path<(SessionId, bt_core::EventId)>,
+) -> Result<Response, ApiError> {
+    let session = require_session(&state, id)?;
+    let Some(admission) = state.runtime.resume_queued_message(&session, event_id)? else {
+        let error = bt_core::BelltowerError::InvalidState(
+            "queue head is no longer available for dispatch".into(),
+        );
+        return Ok((StatusCode::CONFLICT, Json(ErrorEnvelope::from_core(&error))).into_response());
+    };
+    let branch = require_branch(&state, id, admission.branch_id(), "queued branch")?;
+    detach_session_turn(&state, session, branch, admission);
+    Ok(StatusCode::ACCEPTED.into_response())
 }
 
 async fn session_queue(
@@ -1523,10 +1738,8 @@ async fn require_bearer_token(
     request: axum::extract::Request,
     next: Next,
 ) -> Response {
-    let auth_ok = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value == format!("Bearer {}", state.token.as_str()));
+    let auth_ok = browser_session::bearer(&headers, &state.token)
+        || browser_session::authenticated(&headers, &state.token);
     if !auth_ok {
         return (
             StatusCode::UNAUTHORIZED,
@@ -1811,7 +2024,7 @@ struct BuiltSessionSystemPrompt {
     provider_overlay: Option<bt_core::InstructionDocument>,
 }
 
-fn build_session_system_prompt(
+async fn build_session_system_prompt(
     state: &AppState,
     session: &bt_core::SessionRecord,
     tools: &[bt_core::ToolSpec],
@@ -1819,12 +2032,13 @@ fn build_session_system_prompt(
     plan: Option<&bt_core::PlanInspection>,
 ) -> Result<String, ApiError> {
     Ok(
-        build_session_system_prompt_with_provenance(state, session, tools, instructions, plan)?
+        build_session_system_prompt_with_provenance(state, session, tools, instructions, plan)
+            .await?
             .prompt,
     )
 }
 
-fn build_session_system_prompt_with_provenance(
+async fn build_session_system_prompt_with_provenance(
     state: &AppState,
     session: &bt_core::SessionRecord,
     tools: &[bt_core::ToolSpec],
@@ -1840,18 +2054,30 @@ fn build_session_system_prompt_with_provenance(
                 session.connection_id
             ))
         })?;
-    let core_prompt = state.runtime.core_prompt_document();
+    let core_prompt = state.runtime.core_prompt_document(tools);
     let provider_overlay = state.runtime.provider_prompt_overlay(&connection.provider);
 
-    let prompt = SystemPromptBuilder::build(SystemPromptInput {
-        session,
-        provider_family: &connection.provider,
-        core_prompt: &core_prompt,
-        provider_overlay: provider_overlay.as_ref(),
-        instructions,
-        plan,
-        tools,
-    });
+    let surfaces = if tools.is_empty() {
+        vec![]
+    } else {
+        state
+            .runtime
+            .workspace()
+            .validation(&session.project_root)
+            .await?
+    };
+    let prompt = SystemPromptBuilder::build_with_validation(
+        SystemPromptInput {
+            session,
+            provider_family: &connection.provider,
+            core_prompt: &core_prompt,
+            provider_overlay: provider_overlay.as_ref(),
+            instructions,
+            plan,
+            tools,
+        },
+        &surfaces,
+    );
 
     Ok(BuiltSessionSystemPrompt {
         prompt,

@@ -25,6 +25,57 @@ impl LocalModelManager {
         })
     }
 
+    /// Observe the model tag on the configured Ollama backend for this exact API endpoint.
+    /// An observation is optional: inference can remain available when discovery is disabled.
+    pub async fn observe_model(&self, endpoint: &Url, model: &str) -> Option<Value> {
+        let backend = self.backends.iter().find(|backend| {
+            backend.enabled
+                && backend.kind == ModelBackendKind::Ollama
+                && model_endpoint(&backend.base_url, &backend.kind)
+                    .join("../v1")
+                    .ok()
+                    .is_some_and(|url| {
+                        url.as_str().trim_end_matches('/')
+                            == endpoint.as_str().trim_end_matches('/')
+                    })
+        })?;
+        let tags = model_endpoint(&backend.base_url, &backend.kind);
+        let payload = self
+            .http
+            .get(tags.clone())
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json::<Value>()
+            .await
+            .ok()?;
+        let tag = payload["models"].as_array()?.iter().find(|m| {
+            m["name"] == model || (!model.contains(':') && m["name"] == format!("{model}:latest"))
+        })?;
+        let digest = tag["digest"].as_str()?;
+        let version = self
+            .http
+            .get(tags.join("version").ok()?)
+            .send()
+            .await
+            .ok()
+            .and_then(|r| r.error_for_status().ok());
+        let version = match version {
+            Some(r) => r
+                .json::<Value>()
+                .await
+                .ok()
+                .and_then(|v| v["version"].as_str().map(str::to_owned)),
+            None => None,
+        };
+        Some(
+            serde_json::json!({"backend":"ollama", "version":version, "model":tag["name"], "digest":digest,
+            "quantization":tag.pointer("/details/quantization_level")}),
+        )
+    }
+
     pub async fn backends(&self) -> Vec<ModelBackendDescriptor> {
         let mut descriptors = Vec::with_capacity(self.backends.len());
         for backend in &self.backends {
@@ -198,7 +249,7 @@ mod tests {
         async fn ollama_models() -> Json<Value> {
             Json(json!({
                 "models": [
-                    { "name": "qwen2.5-coder:7b" },
+                    { "name": "qwen2.5-coder:7b", "digest":"observed-digest" },
                     { "name": "phi4-mini" }
                 ]
             }))
@@ -245,6 +296,14 @@ mod tests {
         config.models.backends[2].enabled = false;
 
         let manager = LocalModelManager::from_config(&config).expect("manager");
+        let endpoint = format!("http://{ollama_addr}/v1").parse().unwrap();
+        let observed = manager
+            .observe_model(&endpoint, "qwen2.5-coder:7b")
+            .await
+            .unwrap();
+        assert_eq!(observed["digest"], "observed-digest");
+        assert!(observed["version"].is_null());
+        assert!(manager.observe_model(&endpoint, "absent").await.is_none());
         let backends = manager.backends().await;
         assert_eq!(backends.len(), 3);
         assert!(matches!(backends[0].status, ModelBackendStatus::Ready));

@@ -1,9 +1,8 @@
-use crate::{SseEvent, SseParser};
+use crate::SseEvent;
 use async_stream::try_stream;
 use bt_core::{
-    BelltowerError, CompletionChunk, CompletionDelta, CompletionRequest, CompletionSummary,
-    ConnectionStatus, Message, MessagePart, ModelPricing, Result, Role, ThinkingConfig, TokenUsage,
-    ToolSpec,
+    BelltowerError, CompletionChunk, CompletionDelta, CompletionRequest, ConnectionStatus, Message,
+    MessagePart, Result, Role, ThinkingConfig, TokenUsage, ToolSpec,
     traits::{BoxFuture, BoxStream, Provider},
 };
 use futures_util::StreamExt;
@@ -127,65 +126,58 @@ impl Provider for AnthropicProvider {
         request: CompletionRequest,
     ) -> BoxFuture<'_, Result<BoxStream<Result<CompletionChunk>>>> {
         Box::pin(async move {
+            if request.seed.is_some() {
+                return Err(BelltowerError::Unsupported(
+                    "seed is not supported by this provider profile".into(),
+                ));
+            }
             if request.structured_output.is_some() {
                 return Err(BelltowerError::Unsupported(
                     "structured output is not supported for anthropic yet".to_owned(),
                 ));
             }
+            let model = request.model.clone();
             let body = self.build_request(request);
-            let response = self
-                .authorized(self.http.post(self.messages_url()?))
-                .json(&body)
-                .send()
-                .await
-                .map_err(reqwest_error)?;
-            let status = response.status();
-            if !status.is_success() {
-                let body = response.text().await.unwrap_or_default();
-                return Err(BelltowerError::Provider(format!(
-                    "streaming completion failed with status {status}: {body}"
-                )));
-            }
-
-            let mut bytes_stream = response.bytes_stream();
+            let request = self.authorized(self.http.post(self.messages_url()?));
+            let mut transport = crate::transport::stream_sse(request, serde_json::to_value(body)?);
             let stream = try_stream! {
-                let mut parser = SseParser::new();
+                let mut terminal = false;
                 let mut state = AnthropicStreamState::default();
 
-                while let Some(chunk) = bytes_stream.next().await {
-                    let chunk = chunk.map_err(reqwest_error)?;
-                    for event in parser.push(chunk.as_ref()) {
-                        for output in completion_chunks_from_sse_event(&event, &mut state)? {
-                            yield output;
-                        }
+                while let Some(item) = transport.next().await {
+                    let event = match item? {
+                        crate::transport::SseItem::Evidence(chunk) => { yield chunk; continue; }
+                        crate::transport::SseItem::Event(event) => event,
+                    };
+                    let value: Value = serde_json::from_str(&event.data)?;
+                    let kind = value["type"].as_str().or(event.event.as_deref()).unwrap_or_default();
+                    if kind == "error" { Err(BelltowerError::Provider("Anthropic stream error; see raw evidence".into()))?; }
+                    terminal |= kind == "message_stop";
+                    if let Some(reason) = value["delta"]["stop_reason"].as_str() {
+                        let normalized = match reason {
+                            "end_turn" | "stop_sequence" | "refusal" => bt_core::FinishReason::Stop,
+                            "tool_use" => bt_core::FinishReason::ToolUse,
+                            "max_tokens" => bt_core::FinishReason::MaxTokens,
+                            _ => bt_core::FinishReason::Error,
+                        };
+                        yield crate::transport::finished(normalized, reason);
+                    }
+                    for mut output in completion_chunks_from_sse_event(&event, &mut state)? {
+                        output.raw = None;
+                        yield output;
                     }
                 }
+                if !terminal { Err(BelltowerError::Provider("Anthropic stream ended before message_stop".into()))?; }
 
-                for output in state.flush_all() {
+                for mut output in state.flush_all() {
+                    output.raw = None;
                     yield output;
                 }
             };
 
             let stream: BoxStream<Result<CompletionChunk>> = Box::pin(stream);
-            Ok(stream)
+            Ok(crate::transport::require_reasoning(stream, model))
         })
-    }
-
-    fn pricing(&self, model: &str) -> Option<ModelPricing> {
-        Some(ModelPricing {
-            provider: self.provider_id.clone(),
-            model_pattern: model.to_owned(),
-            prompt_usd_per_million: 0.0,
-            completion_usd_per_million: 0.0,
-            cache_read_usd_per_million: None,
-            cache_write_usd_per_million: None,
-            reasoning_usd_per_million: None,
-            unpriced_reason: None,
-        })
-    }
-
-    fn completion_summary(&self, summary: CompletionSummary) -> Result<CompletionSummary> {
-        Ok(summary)
     }
 }
 
@@ -422,8 +414,8 @@ struct AnthropicThinkingAccumulator {
 pub(crate) struct AnthropicStreamState {
     tool_uses: BTreeMap<usize, AnthropicToolUseAccumulator>,
     thinking_blocks: BTreeMap<usize, AnthropicThinkingAccumulator>,
-    prompt_tokens: u64,
-    completion_tokens: u64,
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
     cache_read_tokens: Option<u64>,
     cache_write_tokens: Option<u64>,
     reasoning_tokens: Option<u64>,
@@ -525,10 +517,10 @@ impl AnthropicStreamState {
 
     fn update_usage(&mut self, usage: &Value) {
         if let Some(prompt_tokens) = usage.get("input_tokens").and_then(Value::as_u64) {
-            self.prompt_tokens = prompt_tokens;
+            self.prompt_tokens = Some(prompt_tokens);
         }
         if let Some(completion_tokens) = usage.get("output_tokens").and_then(Value::as_u64) {
-            self.completion_tokens = completion_tokens;
+            self.completion_tokens = Some(completion_tokens);
         }
         if let Some(cache_read_tokens) =
             usage.get("cache_read_input_tokens").and_then(Value::as_u64)
@@ -551,18 +543,16 @@ impl AnthropicStreamState {
     }
 
     pub(crate) fn usage_snapshot(&self) -> Option<TokenUsage> {
-        let total_tokens = self.prompt_tokens + self.completion_tokens;
-        if total_tokens == 0
-            && self.cache_read_tokens.is_none()
-            && self.cache_write_tokens.is_none()
-            && self.reasoning_tokens.is_none()
-        {
+        if self.prompt_tokens.is_none() && self.completion_tokens.is_none() {
             return None;
         }
-
+        let prompt_tokens = self.prompt_tokens.unwrap_or(0);
+        let completion_tokens = self.completion_tokens.unwrap_or(0);
+        let total_tokens = prompt_tokens + completion_tokens;
         Some(TokenUsage {
-            prompt_tokens: self.prompt_tokens,
-            completion_tokens: self.completion_tokens,
+            reported: Some(self.prompt_tokens.is_some() && self.completion_tokens.is_some()),
+            prompt_tokens,
+            completion_tokens,
             total_tokens,
             cache_read_tokens: self.cache_read_tokens,
             cache_write_tokens: self.cache_write_tokens,
@@ -958,6 +948,7 @@ mod tests {
     #[test]
     fn signed_thinking_replays_only_when_thinking_enabled() {
         let assistant = Message {
+            participant: None,
             message_id: bt_core::MessageId::new(),
             role: Role::Assistant,
             parts: vec![
@@ -1008,6 +999,7 @@ mod tests {
             vec![
                 Message::text(Role::User, "hello"),
                 Message {
+                    participant: None,
                     message_id: bt_core::MessageId::new(),
                     role: Role::Assistant,
                     parts: vec![MessagePart::ToolCall {
@@ -1020,6 +1012,7 @@ mod tests {
                     created_at: time::OffsetDateTime::now_utc(),
                 },
                 Message {
+                    participant: None,
                     message_id: bt_core::MessageId::new(),
                     role: Role::Tool,
                     parts: vec![MessagePart::ToolResult {
@@ -1162,6 +1155,7 @@ mod tests {
         )
         .expect("start should parse");
         let start_usage = start[0].usage.as_ref().expect("usage chunk");
+        assert_eq!(start_usage.reported, Some(false));
         assert_eq!(start_usage.prompt_tokens, 14);
         assert_eq!(start_usage.cache_read_tokens, Some(4));
 
@@ -1252,6 +1246,8 @@ mod tests {
                 .collect();
 
             let events = vec![
+                Event::default().event("content_block_delta")
+                    .data(r#"{"type":"content_block_delta","index":2,"delta":{"type":"thinking_delta","thinking":"fixture check"}}"#),
                 Event::default()
                     .event("content_block_delta")
                     .data("{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hel\"}}"),
@@ -1326,6 +1322,7 @@ mod tests {
             }],
             structured_output: None,
             max_tokens: Some(512),
+            seed: None,
             temperature: Some(0.1),
             thinking: Some(ThinkingConfig {
                 enabled: true,

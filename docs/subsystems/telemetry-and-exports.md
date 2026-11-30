@@ -446,3 +446,81 @@ Important rule:
 - export and inspection views that make raw chunks, structured events, derived spans, and workflow lineage inspectable together
 - explicit error taxonomy, so `/usage`, export, and failure rendering stay trustworthy as the harness grows
 - replay- and dataset-ready export selectors over canonical stored history rather than one-session-only projections
+
+## Evidence fidelity (2026-10-20)
+
+Every native HTTP call records the full logical request in its context manifest, including
+messages, system prompt, tool schemas, sampling hints, and structured-output settings. The
+portable manifest retains that snapshot. This intentionally adds request bodies alongside
+source references so mutable tools and provider translation cannot make historical calls ambiguous.
+
+The raw store now accepts versioned `http_request`, `http_response`, and
+`http_response_bytes` JSON records. Response-byte records carry a zero-based byte offset and
+an exact byte array, preserving invalid UTF-8, whitespace, SSE comments and terminal markers.
+Concatenate them in offset order within one turn/call ordinal to reconstruct the received body.
+Network chunk boundaries are incidental, not model-token boundaries. Normalized deltas follow
+the raw records that supplied their bytes, correlated by call ordinal and committed event order;
+they do not each contain another copy of the parsed JSON. Legacy parsed-JSON raw rows remain readable.
+Request bodies and raw evidence can contain user content; this does not add a redaction policy.
+
+`CompletionDelta::Finished` retains normalized and provider terminal reasons. Token exhaustion
+is `MaxTokens`; unfinished tools are not executed. Provider/parse/transport errors and cancellation
+close the completion, while startup recovery closes any outstanding completion along with the
+failed turn without replaying the call. Compaction uses the same streaming write boundary,
+including its manifest, partial chunks, terminal result, and fallback error. Already committed
+partial evidence remains even when no assistant transcript message can be finalized.
+
+`TokenUsage.reported` is true only for reported totals, false for unavailable/incomplete counts,
+and absent for legacy records whose provenance is unknown. Numeric zero alone does not imply
+measured zero. OTLP/mirrored token metrics and derived costs omit unavailable totals.
+Legacy compaction IDs derive from their event ID on envelope decoding rather than random UUIDs.
+
+Run `cargo test --workspace --locked` and, after building fresh native binaries,
+`python3 scripts/evidence_acceptance.py --out /absolute/new/output-directory`.
+The latter preserves fixture databases and validates byte equality, process restart, no automatic
+call replay, and bundle export/import/re-export hashes. SQLite still uses synchronous=NORMAL:
+these tests establish process-crash recovery, not a new guarantee against sudden power loss.
+
+Native evaluations freeze portable bundles with task/rubric and selected outcome
+attachments. Imported attachment bytes and metadata now commit in the same SQLite
+transaction as the trace, and default re-export retains them. Execution options
+are typed `belltower.execution` metadata on SessionStarted, preserved through
+restart and import/export. Assessments reference immutable snapshot hashes; see
+[Native evaluations](native-evaluations.md).
+
+## External session capture
+
+The standalone [recorder](standalone-recorder.md) records exact Codex/Claude
+source-file bytes through bt-session. Versioned recorder provenance lives in
+namespaced event attributes; the base event/bundle taxonomy is unchanged.
+Observed sessions carry no fabricated live turn/tool ownership. Recorder stores
+opt into FULL synchronization; the harness default remains NORMAL. Its share
+wrapper additionally hashes the full manifest and HTML without changing bundle v1.
+
+## Collaborative assay evidence
+
+For a wake message, the receipt event identifies its source and the claim event
+determines its place in model context. The active trigger is last during turn
+preflight. Subsequent tool calls retain their normal order. The recorded context
+manifest and raw request give the actual message order for each completion.
+
+`CompletionChunk.Finished.provider_reason` is the provider's termination signal.
+`CompletionFinished.finish_reason` records the harness outcome. A rejected
+completion can have both a provider tool proposal and a failed model span.
+`missing_readable_reasoning` is a nonretryable provider error. A tool request and
+execution result provide separate evidence of dispatch and execution.
+`provider_timeout` is retryable and identifies whether the wait was for response
+headers or the next body bytes. Previously captured bytes remain available.
+Unresolved queued messages survive a failed turn. The workspace offers explicit
+dispatch of the queue head, keyed by the original enqueue event ID.
+
+New operator and agent-tool spawns record `belltower.spawn.actor` on their
+request and completion events. Operator display names are self-declared.
+For a matching configured Ollama endpoint, turn instruction provenance carries
+`belltower.model.observed` when the tag digest can be read. The backend version
+and quantization are recorded when reported. This is a preflight observation.
+The wire request records the inference options actually sent.
+
+A turn with an empty tool registry uses the conversation prompt and omits shell
+and workspace-discovery guidance. Its recorded instruction provenance includes
+the effective prompt. Both recording modes preserve the assistant text as sent.

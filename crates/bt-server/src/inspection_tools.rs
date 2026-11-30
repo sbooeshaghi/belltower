@@ -587,6 +587,7 @@ mod tests {
                         model: "o4-mini".to_owned(),
                         finish_reason: FinishReason::Stop,
                         usage: TokenUsage {
+                            reported: Some(true),
                             prompt_tokens: 10,
                             completion_tokens: 5,
                             total_tokens: 15,

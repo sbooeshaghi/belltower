@@ -138,6 +138,7 @@ pub struct BelltowerClient {
     http: HttpClient,
     base_url: Url,
     auth_source: ClientAuthSource,
+    participant: Option<bt_core::ParticipantName>,
 }
 
 #[derive(Clone, Debug)]
@@ -162,6 +163,7 @@ impl BelltowerClient {
             http: HttpClient::builder().build()?,
             base_url,
             auth_source: ClientAuthSource::DiscoverFromBaseUrl,
+            participant: None,
         })
     }
 
@@ -228,11 +230,24 @@ impl BelltowerClient {
         session_id: SessionId,
         request: &SpawnSessionRequest,
     ) -> Result<SpawnSessionResponse> {
+        let mut request = request.clone();
+        if let Some(name) = &self.participant {
+            request.participant = Some(name.clone());
+        }
         Ok(self
             .send_checked(
                 self.request(Method::POST, &format!("sessions/{session_id}/spawn"))?
-                    .json(request),
+                    .json(&request),
             )
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// # Remote client-safe
+    pub async fn list_chats(&self) -> Result<ListSessionsResponse> {
+        Ok(self
+            .send_checked(self.request(Method::GET, "chats")?)
             .await?
             .json()
             .await?)
@@ -254,6 +269,29 @@ impl BelltowerClient {
     ) -> Result<SessionInspectionResponse> {
         Ok(self
             .send_checked(self.request(Method::GET, &format!("sessions/{session_id}"))?)
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// # Remote client-safe
+    pub async fn rename_session(
+        &self,
+        id: SessionId,
+        request: &bt_protocol::RenameSessionRequest,
+    ) -> Result<()> {
+        self.send_checked(
+            self.request(Method::POST, &format!("sessions/{id}/name"))?
+                .json(request),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// # Remote client-safe
+    pub async fn project_files(&self, id: SessionId) -> Result<bt_protocol::ProjectFilesResponse> {
+        Ok(self
+            .send_checked(self.request(Method::GET, &format!("sessions/{id}/files"))?)
             .await?
             .json()
             .await?)
@@ -291,16 +329,47 @@ impl BelltowerClient {
             .await?)
     }
 
+    #[must_use]
+    /// # Remote client-safe
+    pub fn with_participant(mut self, participant: bt_core::ParticipantName) -> Self {
+        self.participant = Some(participant);
+        self
+    }
+
+    /// # Remote client-safe
+    pub async fn post_chat(
+        &self,
+        session_id: SessionId,
+        request: &bt_protocol::PostChatRequest,
+    ) -> Result<bt_protocol::PostChatResponse> {
+        let mut request = request.clone();
+        if let Some(name) = &self.participant {
+            request.participant = name.clone();
+        }
+        Ok(self
+            .send_checked(
+                self.request(Method::POST, &format!("sessions/{session_id}/chat"))?
+                    .json(&request),
+            )
+            .await?
+            .json()
+            .await?)
+    }
+
     /// # Remote client-safe
     pub async fn send_message(
         &self,
         session_id: SessionId,
         request: &SendMessageRequest,
     ) -> Result<SendMessageResponse> {
+        let mut request = request.clone();
+        if let Some(name) = &self.participant {
+            request.message.participant = Some(name.clone());
+        }
         Ok(self
             .send_checked(
                 self.request(Method::POST, &format!("sessions/{session_id}/message"))?
-                    .json(request),
+                    .json(&request),
             )
             .await?
             .json()
@@ -451,6 +520,57 @@ impl BelltowerClient {
     }
 
     /// # Remote client-safe
+    /// Read every event through the head observed on the first page. The API's
+    /// `last_seq_id` is the session head, not the next-page cursor.
+    pub async fn all_session_events(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Vec<bt_core::EventEnvelope>> {
+        let first = self.session_events(session_id, None).await?;
+        let Some(head) = first.last_seq_id else {
+            return if first.events.is_empty() {
+                Ok(Vec::new())
+            } else {
+                Err(ClientError::Core(BelltowerError::Protocol(
+                    "nonempty event page omitted session head".into(),
+                )))
+            };
+        };
+        let mut page = first;
+        let mut cursor = 0;
+        let mut events = Vec::new();
+        loop {
+            let previous = cursor;
+            for event in page.events {
+                let seq = event.seq_id.ok_or_else(|| {
+                    ClientError::Core(BelltowerError::Protocol(
+                        "event page omitted sequence id".into(),
+                    ))
+                })?;
+                if seq <= cursor || event.session_id != session_id {
+                    return Err(ClientError::Core(BelltowerError::Protocol(
+                        "event page did not advance monotonically within the session".into(),
+                    )));
+                }
+                if seq > head {
+                    return Ok(events);
+                }
+                cursor = seq;
+                events.push(event);
+            }
+            if cursor >= head {
+                return Ok(events);
+            }
+            if cursor == previous {
+                return Err(ClientError::Core(BelltowerError::Protocol(
+                    "event pages ended before the observed session head".into(),
+                )));
+            }
+            page = self.session_events(session_id, Some(cursor)).await?;
+        }
+    }
+
+    /// # Remote client-safe
     pub async fn session_turns(&self, session_id: SessionId) -> Result<SessionTurnsResponse> {
         Ok(self
             .send_checked(self.request(Method::GET, &format!("sessions/{session_id}/turns"))?)
@@ -512,6 +632,20 @@ impl BelltowerClient {
             .await?
             .json()
             .await?)
+    }
+
+    /// # Remote client-safe
+    pub async fn dispatch_queued_message(
+        &self,
+        session_id: SessionId,
+        event_id: bt_core::EventId,
+    ) -> Result<()> {
+        self.send_checked(self.request(
+            Method::POST,
+            &format!("sessions/{session_id}/queue/{event_id}/dispatch"),
+        )?)
+        .await?;
+        Ok(())
     }
 
     /// # Remote client-safe
@@ -634,15 +768,16 @@ impl BelltowerClient {
 
         let mut bytes_stream = response.bytes_stream();
         let stream = try_stream! {
-            let mut parser = ClientSseParser::new();
+            let mut parser = bt_core::sse::SseParser::new();
             while let Some(chunk) = bytes_stream.next().await {
                 let chunk = chunk?;
-                for frame in parser.push(chunk.as_ref()) {
+                for frame in parser.push(chunk.as_ref())? {
                     let envelope =
-                        serde_json::from_str::<RawSseEnvelope>(&frame).map_err(BelltowerError::from)?;
+                        serde_json::from_str::<RawSseEnvelope>(&frame.data).map_err(BelltowerError::from)?;
                     yield envelope;
                 }
             }
+            parser.finish()?;
         };
 
         Ok(Box::pin(stream))
@@ -773,6 +908,16 @@ impl BelltowerClient {
             .await?
             .json()
             .await?)
+    }
+
+    /// # Remote client-safe
+    pub async fn download_task_trace(&self, root: SessionId) -> Result<Vec<u8>> {
+        Ok(self
+            .send_checked(self.request(Method::GET, &format!("sessions/{root}/task.bttrace"))?)
+            .await?
+            .bytes()
+            .await?
+            .to_vec())
     }
 
     /// # Remote client-safe
@@ -995,6 +1140,18 @@ impl BelltowerClient {
 }
 
 fn discovered_auth_token_paths(base_url: &Url) -> Result<Vec<std::path::PathBuf>> {
+    let loopback = match base_url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    if !loopback {
+        return Err(BelltowerError::Auth(
+            "remote servers require an explicit token or --token-file".into(),
+        )
+        .into());
+    }
     let mut paths = Vec::new();
     let endpoint = server_auth_token_path_for_url(base_url)
         .map_err(ClientError::Core)?
@@ -1037,40 +1194,6 @@ impl TryFrom<&str> for BelltowerClient {
 
     fn try_from(value: &str) -> Result<Self> {
         Self::new_discovering_auth(Url::parse(value).map_err(BelltowerError::Url)?)
-    }
-}
-
-#[derive(Default)]
-struct ClientSseParser {
-    buffer: String,
-}
-
-impl ClientSseParser {
-    fn new() -> Self {
-        Self::default()
-    }
-
-    fn push(&mut self, chunk: &[u8]) -> Vec<String> {
-        self.buffer.push_str(&String::from_utf8_lossy(chunk));
-        self.buffer = self.buffer.replace("\r\n", "\n");
-        let mut events = Vec::new();
-        while let Some(boundary) = self.buffer.find("\n\n") {
-            let frame = self.buffer[..boundary].to_owned();
-            self.buffer = self.buffer[boundary + 2..].to_owned();
-            if frame.is_empty() {
-                continue;
-            }
-            let mut data = Vec::new();
-            for line in frame.lines() {
-                if let Some(value) = line.strip_prefix("data:") {
-                    data.push(value.trim().to_owned());
-                }
-            }
-            if !data.is_empty() {
-                events.push(data.join("\n"));
-            }
-        }
-        events
     }
 }
 

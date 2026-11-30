@@ -148,10 +148,6 @@ impl Provider for CancelThenErrorProvider {
             ))
         })
     }
-
-    fn pricing(&self, _model: &str) -> Option<bt_core::ModelPricing> {
-        None
-    }
 }
 
 struct CancelThenErrorAdapters {
@@ -199,6 +195,7 @@ fn completion_cost_breakdown_includes_token_class_rates() {
         "openai-compatible",
         "gpt-5.4-mini",
         &TokenUsage {
+            reported: Some(true),
             prompt_tokens: 1_000_000,
             completion_tokens: 1_000_000,
             total_tokens: 2_000_000,
@@ -224,6 +221,7 @@ fn completion_cost_breakdown_keeps_unpriced_token_classes_explicit() {
         "openai-compatible",
         "o4-mini",
         &TokenUsage {
+            reported: Some(true),
             prompt_tokens: 1_000_000,
             completion_tokens: 1_000_000,
             total_tokens: 2_000_000,
@@ -736,6 +734,37 @@ fn runtime_rejects_unconfigured_connection_before_session_creation() {
             .expect("stored sessions")
             .is_empty()
     );
+}
+
+#[test]
+fn human_chat_approval_survives_restart_and_revocation() {
+    let config = BelltowerConfig::from_embedded().unwrap();
+    let file = NamedTempFile::new().unwrap();
+    let open = || BelltowerRuntime::open(config.clone(), file.path()).unwrap();
+    let runtime = open();
+    let (session, branch) = runtime
+        .create_session(
+            "/tmp/project".into(),
+            ConnectionId::new("local"),
+            None,
+            SessionToolMode::Extended,
+            None,
+            None,
+        )
+        .unwrap();
+    let user = bt_core::ParticipantName::try_from("Mira".to_owned()).unwrap();
+    runtime
+        .set_chat_approval_auto(session.session_id, branch.branch_id, &user, true)
+        .unwrap();
+    drop(runtime);
+    let runtime = open();
+    assert!(runtime.session_approval_is_auto(session.session_id));
+    assert!(!runtime.child_inherits_auto_approval(session.session_id));
+    runtime
+        .set_chat_approval_auto(session.session_id, branch.branch_id, &user, false)
+        .unwrap();
+    drop(runtime);
+    assert!(!open().session_approval_is_auto(session.session_id));
 }
 
 #[test]
@@ -1306,6 +1335,7 @@ fn session_inspection_reports_cost_summary() {
                 model: "gpt-5.4-mini".to_owned(),
                 finish_reason: FinishReason::Stop,
                 usage: TokenUsage {
+                    reported: Some(true),
                     prompt_tokens: 1_000_000,
                     completion_tokens: 1_000_000,
                     total_tokens: 2_000_000,
@@ -1398,6 +1428,7 @@ fn checkpoint_session_budget_is_restart_safe_and_does_not_double_count_resumed_t
                 model: "gpt-5.4-mini".to_owned(),
                 finish_reason: FinishReason::ToolUse,
                 usage: TokenUsage {
+                    reported: Some(true),
                     prompt_tokens: 8,
                     completion_tokens: 4,
                     total_tokens: 12,
@@ -1444,6 +1475,7 @@ fn checkpoint_session_budget_is_restart_safe_and_does_not_double_count_resumed_t
                 model: "gpt-5.4-mini".to_owned(),
                 finish_reason: FinishReason::Stop,
                 usage: TokenUsage {
+                    reported: Some(true),
                     prompt_tokens: 3,
                     completion_tokens: 2,
                     total_tokens: 5,
@@ -1537,6 +1569,7 @@ fn cost_budget_admits_fresh_work_and_stops_on_unknown_completion_cost() {
                 model: "qwen3.5:latest".to_owned(),
                 finish_reason: FinishReason::Stop,
                 usage: TokenUsage {
+                    reported: Some(true),
                     prompt_tokens: 3,
                     completion_tokens: 2,
                     total_tokens: 5,
@@ -2462,11 +2495,27 @@ fn reopened_runtime_dispatches_queued_message_once() {
     drop(runtime);
 
     let reopened = BelltowerRuntime::open(config.clone(), file.path()).expect("reopened");
+    let head = reopened
+        .events_of_kind(session.session_id, "session.queued_message.enqueued", None)
+        .unwrap()[0]
+        .event_id;
+    assert!(
+        reopened
+            .resume_queued_message(&session, bt_core::EventId::new())
+            .unwrap()
+            .is_none()
+    );
     let dispatched = reopened
-        .dispatch_next_queued_message(&session)
+        .resume_queued_message(&session, head)
         .expect("dispatch queued")
         .expect("queued branch");
-    assert_eq!(dispatched.branch_id, branch.branch_id);
+    assert_eq!(dispatched.branch_id(), branch.branch_id);
+    assert!(
+        reopened
+            .resume_queued_message(&session, head)
+            .unwrap()
+            .is_none()
+    );
     drop(reopened);
 
     let reopened = BelltowerRuntime::open(config, file.path()).expect("reopened again");
@@ -3416,6 +3465,7 @@ fn stale_runtime_cannot_append_tool_lifecycle_after_recovery() {
                 instructions: Vec::new(),
                 rendered_system_prompt: "stale instructions".to_owned(),
             },
+            None,
         )
         .expect_err("recovered turn rejects stale instruction provenance");
     assert!(
@@ -4651,6 +4701,14 @@ fn related_session_wake_uses_child_settings_and_enters_model_context() {
         )
         .expect("send wake message");
     assert_eq!(receipt.status, RelatedSessionMessageStatus::Pending);
+    runtime
+        .append_message(
+            &child,
+            &child_branch,
+            Role::Assistant,
+            "Finished the preceding task.",
+        )
+        .unwrap();
 
     let admitted = runtime
         .claim_next_related_session_message(child.session_id)
@@ -4686,6 +4744,14 @@ fn related_session_wake_uses_child_settings_and_enters_model_context() {
         )
         .expect("prepare child context");
     assert_eq!(prepared.model_id, "gpt-5.4-mini");
+    assert_eq!(
+        prepared.request.messages.last().unwrap().message_id,
+        messages[0].message.context_message_id
+    );
+    assert_eq!(
+        prepared.message_sources.last().unwrap().seq_id,
+        messages[0].seq_id
+    );
     assert!(prepared.request.messages.iter().any(|message| {
         message.text_parts().any(|text| {
             text.contains("Try to disprove the theorem and report the smallest counterexample.")
@@ -5629,6 +5695,7 @@ fn session_execution_summarizes_tool_approval_flow() {
                 model: "o4-mini".to_owned(),
                 finish_reason: FinishReason::Stop,
                 usage: TokenUsage {
+                    reported: Some(true),
                     prompt_tokens: 10,
                     completion_tokens: 12,
                     total_tokens: 22,
@@ -5795,6 +5862,7 @@ fn session_execution_includes_projected_context_manifests() {
         tools: Vec::new(),
         structured_output: None,
         max_tokens: None,
+        seed: None,
         temperature: None,
         thinking: None,
     };
@@ -5881,6 +5949,7 @@ fn observed_provider_usage_triggers_proactive_compaction_with_window_chain() {
                 model: "qwen3:latest".to_owned(),
                 finish_reason: FinishReason::Stop,
                 usage: TokenUsage {
+                    reported: Some(true),
                     prompt_tokens: 30_500,
                     completion_tokens: 500,
                     total_tokens: 31_000,
@@ -5991,6 +6060,7 @@ fn compaction_trigger_fraction_config_gates_observed_usage() {
                 model: "qwen3:latest".to_owned(),
                 finish_reason: FinishReason::Stop,
                 usage: TokenUsage {
+                    reported: Some(true),
                     prompt_tokens: 30_500,
                     completion_tokens: 500,
                     total_tokens: 31_000,
@@ -6066,6 +6136,7 @@ fn model_downshift_triggers_pre_turn_compaction_under_new_window() {
                 model: "o4-mini".to_owned(),
                 finish_reason: FinishReason::Stop,
                 usage: TokenUsage {
+                    reported: Some(true),
                     prompt_tokens: 99_000,
                     completion_tokens: 1_000,
                     total_tokens: 100_000,
@@ -6123,4 +6194,85 @@ fn model_downshift_triggers_pre_turn_compaction_under_new_window() {
         .expect("window shrank below the observed usage: compaction must fire");
     assert_eq!(compaction.trigger, ContextCompactionTrigger::TokenBudget);
     assert_eq!(compaction.model.as_deref(), Some("qwen3:latest"));
+}
+
+#[test]
+fn execution_policy_survives_restart_and_configured_child_spawn() {
+    let config = BelltowerConfig::from_embedded().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let database = temp.path().join("execution.sqlite");
+    let runtime = BelltowerRuntime::open(config.clone(), &database).unwrap();
+    let options = bt_core::SessionExecutionConfig {
+        seed: Some(42),
+        tools_enabled: false,
+        load_instructions: false,
+    };
+    let (session, branch) = runtime
+        .create_session_with_execution(
+            temp.path().to_str().unwrap().into(),
+            ConnectionId::new("ollama"),
+            Some("fixture".into()),
+            SessionToolMode::Standard,
+            None,
+            None,
+            Some(options.clone()),
+        )
+        .unwrap();
+    assert_eq!(
+        runtime
+            .session_execution_config(session.session_id)
+            .unwrap(),
+        options
+    );
+    drop(runtime);
+    let runtime = BelltowerRuntime::open(config, &database).unwrap();
+    assert_eq!(
+        runtime
+            .session_execution_config(session.session_id)
+            .unwrap(),
+        options
+    );
+    let grader_options = bt_core::SessionExecutionConfig {
+        seed: None,
+        ..options.clone()
+    };
+    let (child, _, receipt) = runtime
+        .spawn_child_session_configured(
+            session.session_id,
+            branch.branch_id,
+            None,
+            "Grade a frozen trial".into(),
+            None,
+            None,
+            None,
+            false,
+            Some(grader_options.clone()),
+            crate::SpawnActor::Runtime,
+        )
+        .unwrap();
+    assert!(receipt.is_none());
+    assert_eq!(child.parent_session_id, Some(session.session_id));
+    assert_eq!(
+        runtime.session_execution_config(child.session_id).unwrap(),
+        grader_options
+    );
+    let count = runtime.list_sessions().unwrap().len();
+    assert!(
+        runtime
+            .create_session_with_execution(
+                temp.path().to_str().unwrap().into(),
+                ConnectionId::new("kimi"),
+                Some("kimi-k3".into()),
+                SessionToolMode::Standard,
+                None,
+                None,
+                Some(options)
+            )
+            .is_err()
+    );
+    assert_eq!(
+        runtime.list_sessions().unwrap().len(),
+        count,
+        "unsupported options cannot leave a partially created session"
+    );
 }

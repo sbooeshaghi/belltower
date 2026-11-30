@@ -600,7 +600,8 @@ impl ChatApp {
         }
 
         self.stop_event_stream();
-        let (sender, receiver) = mpsc::unbounded_channel();
+        // Slow terminals apply backpressure. Committed events remain replayable.
+        let (sender, receiver) = mpsc::channel(128);
         let client = self.client.clone();
         let session_id = self.session_id;
         let last_event_id = self.last_event_id;
@@ -622,37 +623,48 @@ impl ChatApp {
                                         .unwrap_or_else(|error| {
                                             format!("failed to parse stream error: {error}")
                                         });
-                                    let _ = sender.send(ChatStreamUpdate::Error(message));
+                                    let _ = sender.send(ChatStreamUpdate::Error(message)).await;
                                     return;
                                 }
 
                                 match serde_json::from_value::<EventEnvelope>(raw.data) {
                                     Ok(event) => {
-                                        let _ =
-                                            sender.send(ChatStreamUpdate::Event(Box::new(event)));
+                                        if sender
+                                            .send(ChatStreamUpdate::Event(Box::new(event)))
+                                            .await
+                                            .is_err()
+                                        {
+                                            return;
+                                        }
                                     }
                                     Err(error) => {
-                                        let _ = sender.send(ChatStreamUpdate::Error(format!(
-                                            "failed to parse streamed event: {error}"
-                                        )));
+                                        let _ = sender
+                                            .send(ChatStreamUpdate::Error(format!(
+                                                "failed to parse streamed event: {error}"
+                                            )))
+                                            .await;
                                         return;
                                     }
                                 }
                             }
                             Err(error) => {
-                                let _ = sender.send(ChatStreamUpdate::Error(format!(
-                                    "event stream failed: {error}"
-                                )));
+                                let _ = sender
+                                    .send(ChatStreamUpdate::Error(format!(
+                                        "event stream failed: {error}"
+                                    )))
+                                    .await;
                                 return;
                             }
                         }
                     }
-                    let _ = sender.send(ChatStreamUpdate::Closed);
+                    let _ = sender.send(ChatStreamUpdate::Closed).await;
                 }
                 Err(error) => {
-                    let _ = sender.send(ChatStreamUpdate::Error(format!(
-                        "failed to open event stream: {error}"
-                    )));
+                    let _ = sender
+                        .send(ChatStreamUpdate::Error(format!(
+                            "failed to open event stream: {error}"
+                        )))
+                        .await;
                 }
             }
         }));
@@ -675,7 +687,7 @@ impl ChatApp {
         self.stream_retry_attempt = 0;
         self.active_turn.live = false;
         self.clear_live_turn_items();
-        self.active_turn.optimistic_user_text = None;
+        self.active_turn.pending_user_message_id = None;
         self.pending_visible_clear = false;
         self.pending_scrollback_reset_text = None;
         self.pending_scrollback_reset_lines = None;
@@ -760,13 +772,8 @@ impl ChatApp {
                     self.stream_retry_attempt = 0;
                     return;
                 }
-                let matched_optimistic_user = self
-                    .active_turn
-                    .optimistic_user_text
-                    .as_deref()
-                    .is_some_and(|expected_text| {
-                        message_has_text(&message, Role::User, expected_text)
-                    });
+                let matched_optimistic_user =
+                    self.active_turn.pending_user_message_id == Some(message.message_id);
                 if matched_optimistic_user {
                     self.messages.push(message);
                     self.message_seq_ids.push(event_seq_id);
@@ -834,6 +841,7 @@ impl ChatApp {
                     }
 
                     match delta {
+                        CompletionDelta::Finished { .. } => {}
                         CompletionDelta::OpenToolCall {
                             call_id,
                             tool_name,
@@ -1086,7 +1094,7 @@ impl ChatApp {
             &mut self.message_seq_ids,
             page.messages,
             page.message_seq_ids,
-            self.active_turn.optimistic_user_text.as_deref(),
+            self.active_turn.pending_user_message_id,
         );
         if reconciled_optimistic_user {
             self.clear_optimistic_user_state();
@@ -1111,7 +1119,7 @@ impl ChatApp {
             &mut self.message_seq_ids,
             page.messages,
             page.message_seq_ids,
-            self.active_turn.optimistic_user_text.as_deref(),
+            self.active_turn.pending_user_message_id,
         );
         if reconciled_optimistic_user {
             self.clear_optimistic_user_state();
@@ -1122,6 +1130,6 @@ impl ChatApp {
     }
 
     pub(super) fn clear_optimistic_user_state(&mut self) {
-        self.active_turn.optimistic_user_text = None;
+        self.active_turn.pending_user_message_id = None;
     }
 }

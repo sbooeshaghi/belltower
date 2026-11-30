@@ -3,7 +3,10 @@
 This sprint hardens Belltower's reusable chat-agent envelope under concurrency,
 interruption, restart, branching, and portable replay.
 
-The active execution plan is:
+The current evidence-fidelity follow-up is
+[`evidence-fidelity-20261020.md`](./evidence-fidelity-20261020.md).
+
+The foundation execution plan is:
 
 - [`foundation-integrity-plan-20260713.md`](./foundation-integrity-plan-20260713.md)
 
@@ -95,3 +98,16 @@ measured failure before it enters the foundation.
 Docs, code, tests, and current behavior are all evidence during active
 development. Architecture claims remain normative unless explicitly revised;
 empirical claims must be verified against the current commit before editing.
+
+## Native trials and rubric review — 2026-10-20
+
+Implemented the bounded native task/trial/snapshot/assessment workflow in `bt-eval`
+and `belltower eval`, including child-session graders, runner self-checks, seeded
+Ollama requests, human review, comparison disagreements, and interruption recovery.
+See [the implementation plan](native-trials-20261020.md) and
+[operator guide](../subsystems/native-evaluations.md).
+
+Coding-task acceptance adds native executable checks against captured outputs,
+trusted verification fixtures, and an offline disagreement-first review report.
+See [coding evaluation plan](coding-evaluations-20261020.md) for experiment scope
+and verification evidence.

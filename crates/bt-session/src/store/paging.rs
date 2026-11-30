@@ -95,6 +95,7 @@ impl SqliteSessionStore {
             messages.insert(
                 0,
                 ContextMessageRecord {
+                    visible_seq_id: None,
                     message: Message::text(
                         Role::System,
                         format!("Branch handoff summary:\n{summary}"),
@@ -222,6 +223,7 @@ impl SqliteSessionStore {
                     let source_branch_id: String = row.get(1)?;
                     let source_seq_id: i64 = row.get(2)?;
                     Ok(ContextMessageRecord {
+                        visible_seq_id: Some(source_seq_id),
                         message: serde_json::from_str(&raw).map_err(to_sql_conversion)?,
                         source_branch_id: Some(
                             source_branch_id.parse().map_err(to_sql_conversion)?,

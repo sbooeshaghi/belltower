@@ -26,6 +26,14 @@ impl BelltowerRuntime {
         self.mcp.reload().await
     }
 
+    pub(crate) async fn observe_model(
+        &self,
+        connection: &ConnectionDescriptor,
+        model: &str,
+    ) -> Option<serde_json::Value> {
+        self.models.observe_model(&connection.base_url, model).await
+    }
+
     pub async fn model_backends(&self) -> Vec<ModelBackendDescriptor> {
         self.models.backends().await
     }
@@ -48,6 +56,11 @@ impl BelltowerRuntime {
     pub fn set_session_approval_auto(&self, session_id: SessionId, enabled: bool) {
         self.approval_evaluator
             .set_session_auto_approval(session_id, enabled);
+    }
+
+    pub fn child_inherits_auto_approval(&self, session_id: SessionId) -> bool {
+        self.approval_evaluator
+            .child_inherits_auto_approval(session_id)
     }
 
     #[must_use]

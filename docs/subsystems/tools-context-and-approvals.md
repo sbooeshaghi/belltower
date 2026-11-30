@@ -187,6 +187,14 @@ request fingerprint. This distinction matters: an old approval must remain
 explainable and resumable even if the live tool registry, MCP inventory, or
 policy wording changes later.
 
+A participant can enable automatic approval for one live chat. The local session
+store commits that grant and its operator event together. Restarting the server
+restores the grant for the same session. Switching back to prompts removes it.
+Each subsequent tool decision records the session policy as its source. Spawned
+sessions default to their own approval settings for a chat granted this way.
+The portable trace includes the audit events. The executable grant belongs to
+the local session store.
+
 The executable tool arguments still come from the canonical `tool.call.requested`
 event. Redacted approval previews are audit/UI evidence only and must not become
 the source used to execute a resumed tool.

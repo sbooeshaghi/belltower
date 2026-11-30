@@ -167,9 +167,8 @@ pub struct PolicyApprovalEvaluator {
     auto_approve_patterns: Vec<String>,
     /// Sessions running in auto-approval mode: every approval request
     /// resolves as a recorded policy decision instead of waiting on a human.
-    /// Process-local by design (fail-safe: a restart drops back to asking);
-    /// each resolved decision is still durably recorded in the event log.
-    auto_approve_sessions: std::sync::RwLock<std::collections::HashSet<bt_core::SessionId>>,
+    /// The value records whether a newly spawned agent can inherit the mode.
+    auto_approve_sessions: std::sync::RwLock<HashMap<SessionId, bool>>,
 }
 
 impl PolicyApprovalEvaluator {
@@ -178,17 +177,21 @@ impl PolicyApprovalEvaluator {
         Self {
             state,
             auto_approve_patterns,
-            auto_approve_sessions: std::sync::RwLock::new(std::collections::HashSet::new()),
+            auto_approve_sessions: Default::default(),
         }
     }
 
     pub fn set_session_auto_approval(&self, session_id: bt_core::SessionId, enabled: bool) {
+        self.set_auto_approval(session_id, enabled, true);
+    }
+
+    pub fn set_auto_approval(&self, session_id: SessionId, enabled: bool, inherit: bool) {
         let mut sessions = self
             .auto_approve_sessions
             .write()
             .expect("auto-approval registry poisoned");
         if enabled {
-            sessions.insert(session_id);
+            sessions.insert(session_id, inherit);
         } else {
             sessions.remove(&session_id);
         }
@@ -199,7 +202,16 @@ impl PolicyApprovalEvaluator {
         self.auto_approve_sessions
             .read()
             .expect("auto-approval registry poisoned")
-            .contains(&session_id)
+            .contains_key(&session_id)
+    }
+
+    pub fn child_inherits_auto_approval(&self, session_id: SessionId) -> bool {
+        self.auto_approve_sessions
+            .read()
+            .expect("auto-approval registry poisoned")
+            .get(&session_id)
+            .copied()
+            .unwrap_or(false)
     }
 
     fn auto_approve(&self, request: &ApprovalRequest) -> Option<ApprovalDecision> {
@@ -207,9 +219,7 @@ impl PolicyApprovalEvaluator {
             return Some(ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::now_utc(),
                 decided_by: "policy:session-auto-approve".to_owned(),
-                // Auto mode is process-local and intentionally fail-safe. Record the
-                // decision for this call without creating a reusable grant that would
-                // silently survive after auto mode is disabled or the process restarts.
+                // Each call has its own policy decision. Disabling the mode leaves no reusable grant.
                 scope: ApprovalScope::Once,
                 source: ApprovalDecisionSource::Policy {
                     rule: "session_auto_approve".to_owned(),

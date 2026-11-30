@@ -49,7 +49,14 @@ where
             .sum::<usize>();
         wrapped.extend(line_wrapped);
     }
-    let mut wrapped_rows = wrapped_rows as u16;
+    let mut wrapped_rows = u16::try_from(wrapped_rows).unwrap_or(u16::MAX);
+    // A fresh terminal can start on row zero. Reserve space above the
+    // composer before writing the first transcript into the visible gap.
+    if area.top() == 0 {
+        area.y = wrapped_rows.min(screen_size.height.saturating_sub(area.height));
+        terminal.set_viewport_area(area);
+        terminal.invalidate_viewport();
+    }
     if let Some((consumed_lines, consumed_rows)) =
         fill_visible_history_gap_prefix(terminal, &wrapped, wrap_width)?
     {

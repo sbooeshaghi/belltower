@@ -400,6 +400,7 @@
             "chain": 1
           },
           "usage": {
+            "reported": true,
             "prompt_tokens": 120,
             "completion_tokens": 64,
             "total_tokens": 184,

@@ -10,6 +10,10 @@ use url::Url;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct TokenUsage {
+    /// None: legacy record without availability evidence. False: unavailable.
+    /// True: provider reported usage (including a measured zero).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported: Option<bool>,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
@@ -71,6 +75,7 @@ pub enum ThinkingEffort {
     Medium,
     High,
     XHigh,
+    Max,
 }
 
 /// Session-level autonomy limits. These are runtime-owned controls, not
@@ -411,6 +416,9 @@ pub enum ContextCompactionStatus {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ContextManifest {
+    /// Exact logical request, including sampling controls and full tool schemas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<Value>,
     pub turn_id: TurnId,
     pub branch_id: BranchId,
     pub llm_call_ordinal: u32,
@@ -879,6 +887,8 @@ pub struct CompletionRequest {
     pub tools: Vec<ToolSpec>,
     pub structured_output: Option<StructuredOutputSpec>,
     pub max_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<i64>,
     pub temperature: Option<f32>,
     pub thinking: Option<ThinkingConfig>,
 }
@@ -898,6 +908,9 @@ impl ContextManifest {
         message_sources: &[ContextMessageSourceRef],
     ) -> Self {
         Self {
+            request: Some(
+                serde_json::to_value(request).expect("completion request is serializable"),
+            ),
             turn_id,
             branch_id,
             llm_call_ordinal,
@@ -955,6 +968,10 @@ impl ContextManifest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub enum CompletionDelta {
+    Finished {
+        reason: FinishReason,
+        provider_reason: String,
+    },
     AppendText {
         text: String,
     },
@@ -994,7 +1011,7 @@ pub struct CompletionChunk {
     pub raw: Option<Value>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum FinishReason {
     Stop,
     ToolUse,
@@ -1113,6 +1130,29 @@ pub enum ConnectionModelSource {
 pub struct ConnectionModelOption {
     pub model_id: String,
     pub source: ConnectionModelSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<ModelCatalogDetails>,
+}
+
+impl ConnectionModelOption {
+    pub fn discovered(model_id: String) -> Self {
+        Self {
+            model_id,
+            source: ConnectionModelSource::Discovered,
+            details: None,
+        }
+    }
+}
+
+/// Provider-advertised capabilities and USD token rates at discovery time.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelCatalogDetails {
+    pub reasoning: bool,
+    pub input_usd_per_token: Option<String>,
+    pub output_usd_per_token: Option<String>,
+    pub input_modalities: Vec<String>,
+    pub output_modalities: Vec<String>,
+    pub context_tokens: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1708,6 +1748,29 @@ pub struct SessionExecutionInspection {
     pub turns: Vec<TraceTurnInspection>,
 }
 
+/// A total is reported only when every contributing call has reported usage.
+pub fn combine_usage_reporting(left: Option<bool>, right: Option<bool>) -> Option<bool> {
+    match (left, right) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    }
+}
+
+impl TokenUsage {
+    pub fn unavailable() -> Self {
+        Self {
+            reported: Some(false),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            total_tokens: 0,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            reasoning_tokens: None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1733,7 +1796,7 @@ mod tests {
     }
 
     #[test]
-    fn context_manifest_references_model_visible_request_without_copying_bodies() {
+    fn context_manifest_preserves_request_and_source_references() {
         let request = CompletionRequest {
             connection_id: ConnectionId::new("local"),
             model: "qwen3.5:latest".to_owned(),
@@ -1742,6 +1805,7 @@ mod tests {
             tools: vec![test_tool_spec()],
             structured_output: None,
             max_tokens: Some(1024),
+            seed: None,
             temperature: None,
             thinking: Some(ThinkingConfig {
                 enabled: true,

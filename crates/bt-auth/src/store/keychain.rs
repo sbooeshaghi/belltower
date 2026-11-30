@@ -27,11 +27,17 @@ impl KeychainStore {
     }
 
     fn entry(&self, connection_id: &str) -> Result<Entry> {
+        // Without an OS backend keyring silently uses a process-local mock.
+        if !cfg!(any(target_os = "macos", windows)) {
+            return Err(BelltowerError::Unsupported(
+                "native keychain is unavailable on this platform".to_owned(),
+            ));
+        }
         Entry::new(&self.service, connection_id).map_err(keyring_error)
     }
 
     fn index_entry(&self) -> Result<Entry> {
-        Entry::new(&self.service, INDEX_ACCOUNT).map_err(keyring_error)
+        self.entry(INDEX_ACCOUNT)
     }
 
     fn load_index(&self) -> Result<BTreeSet<String>> {

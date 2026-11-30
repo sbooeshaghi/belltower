@@ -254,6 +254,11 @@ rows reconstruct delivery state from their own canonical copies. A terminal
 reply records one recipient-local `session.related_message.settled` event that
 names the exact obligation, reply, result kind, and settling turn. The reply
 pair and settlement commit atomically, and the first terminal settlement wins.
+A model names the kind of each mailbox send. Its final answer automatically
+returns to the requester. An explicit result or error replying to the claimed
+assignment settles it through the same transaction. Repeating an identical
+progress update on the same turn and reply route returns the existing receipt.
+The model’s tool attempts and receipts remain separate events.
 This is the same path for parent, child, sibling, and deeper same-lineage
 communication. Server startup claims pending idle-session wakes through
 ordinary admitted turns. A previously claimed interrupted turn is terminalized

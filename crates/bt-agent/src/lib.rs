@@ -52,7 +52,6 @@ pub struct TurnRequest {
 pub struct TurnResult {
     pub messages: Vec<Message>,
     pub tool_results: Vec<ToolResultEnvelope>,
-    pub completion_chunks: Vec<CompletionChunk>,
     pub usage: Option<TokenUsage>,
     pub approvals: Vec<TurnApproval>,
     pub approval_requests: Vec<TurnApprovalRequest>,
@@ -102,6 +101,10 @@ pub enum ToolCallRequestDisposition {
 /// Returning an error aborts the turn. In particular, a request error prevents
 /// execution and a result error prevents the result from entering model context.
 pub trait ToolLifecycleObserver {
+    fn assistant_message(&mut self, _message: &Message) -> Result<()> {
+        Ok(())
+    }
+
     fn tool_call_requested(
         &mut self,
         request: &TurnToolCallRequest,
@@ -145,14 +148,12 @@ async fn wait_for_cancellation(signal: &bt_core::CancellationSignal) {
 fn cancelled_turn_result(
     messages: Vec<Message>,
     tool_results: Vec<ToolResultEnvelope>,
-    completion_chunks: Vec<CompletionChunk>,
     usage: Option<TokenUsage>,
     approvals: Vec<TurnApproval>,
 ) -> TurnResult {
     TurnResult {
         messages,
         tool_results,
-        completion_chunks,
         usage,
         approvals,
         approval_requests: Vec::new(),
@@ -302,7 +303,6 @@ impl TurnLoop {
     {
         let mut emitted_messages = Vec::new();
         let mut tool_results = Vec::new();
-        let mut completion_chunks = Vec::new();
         let mut usage = None;
         let mut approvals = Vec::new();
         let mut approval_requests = Vec::new();
@@ -317,7 +317,6 @@ impl TurnLoop {
                 return Ok(cancelled_turn_result(
                     emitted_messages,
                     tool_results,
-                    completion_chunks,
                     usage,
                     approvals,
                 ));
@@ -344,13 +343,24 @@ impl TurnLoop {
                 request: turn.request.clone(),
             })?;
             let started_at = std::time::Instant::now();
+            let mut observed_usage = None;
             let response_future = async {
                 let stream = self
                     .provider
                     .stream_completion(turn.request.clone())
                     .await?;
-                self.collect_response(stream, next_llm_call_ordinal, &mut on_chunk)
-                    .await
+                self.collect_response(
+                    stream,
+                    next_llm_call_ordinal,
+                    &mut |chunk: &CompletionChunk| {
+                        on_chunk(chunk)?;
+                        if let Some(usage) = &chunk.usage {
+                            observed_usage = Some(usage.clone());
+                        }
+                        Ok(())
+                    },
+                )
+                .await
             }
             .instrument(llm_span);
             let response = if let Some(signal) = cancellation.as_ref() {
@@ -361,22 +371,40 @@ impl TurnLoop {
                         if signal.is_cancelled() {
                             None
                         } else {
-                            Some(response?)
+                            Some(response)
                         }
                     },
                 }
             } else {
-                Some(response_future.await?)
+                Some(response_future.await)
+            };
+            let response = match response {
+                Some(Ok(response)) => Some(response),
+                Some(Err(error)) => {
+                    on_llm_call_finished(&LlmCallFinished {
+                        ordinal: next_llm_call_ordinal,
+                        summary: CompletionSummary {
+                            provider: provider_id,
+                            model: model_id,
+                            finish_reason: FinishReason::Error,
+                            usage: observed_usage.unwrap_or_else(zero_token_usage),
+                            cost: None,
+                            latency_ms: started_at.elapsed().as_millis() as u64,
+                        },
+                    })?;
+                    return Err(error);
+                }
+                None => None,
             };
             let Some(response) = response else {
-                let summary = self.provider.completion_summary(CompletionSummary {
+                let summary = CompletionSummary {
                     provider: provider_id,
                     model: model_id,
                     finish_reason: FinishReason::Cancelled,
-                    usage: zero_token_usage(),
+                    usage: observed_usage.unwrap_or_else(zero_token_usage),
                     cost: None,
                     latency_ms: started_at.elapsed().as_millis() as u64,
-                })?;
+                };
                 on_llm_call_finished(&LlmCallFinished {
                     ordinal: next_llm_call_ordinal,
                     summary,
@@ -384,7 +412,6 @@ impl TurnLoop {
                 return Ok(cancelled_turn_result(
                     emitted_messages,
                     tool_results,
-                    completion_chunks,
                     usage,
                     approvals,
                 ));
@@ -393,14 +420,14 @@ impl TurnLoop {
                 .as_ref()
                 .is_some_and(bt_core::CancellationSignal::is_cancelled)
             {
-                let summary = self.provider.completion_summary(CompletionSummary {
+                let summary = CompletionSummary {
                     provider: provider_id,
                     model: model_id,
                     finish_reason: FinishReason::Cancelled,
                     usage: response.usage.unwrap_or_else(zero_token_usage),
                     cost: None,
                     latency_ms: started_at.elapsed().as_millis() as u64,
-                })?;
+                };
                 on_llm_call_finished(&LlmCallFinished {
                     ordinal: next_llm_call_ordinal,
                     summary,
@@ -408,38 +435,48 @@ impl TurnLoop {
                 return Ok(cancelled_turn_result(
                     emitted_messages,
                     tool_results,
-                    completion_chunks,
                     usage,
                     approvals,
                 ));
             }
             llm_call_ordinal = next_llm_call_ordinal;
-            let summary = self.provider.completion_summary(CompletionSummary {
+            let summary = CompletionSummary {
                 provider: provider_id,
                 model: model_id,
                 finish_reason: response.finish_reason.clone(),
                 usage: response.usage.clone().unwrap_or_else(zero_token_usage),
                 cost: None,
                 latency_ms: started_at.elapsed().as_millis() as u64,
-            })?;
+            };
             on_llm_call_finished(&LlmCallFinished {
                 ordinal: llm_call_ordinal,
                 summary: summary.clone(),
             })?;
-            completion_chunks.extend(response.chunks.iter().cloned());
             usage = merge_turn_usage(usage, Some(summary.usage.clone()));
 
+            let missing_final_output = response.finish_reason == FinishReason::Stop
+                && response.tool_calls.is_empty()
+                && !response.assistant_parts.iter().any(|part| match part {
+                    MessagePart::Text { text } => !text.trim().is_empty(),
+                    MessagePart::Structured { .. } | MessagePart::Refusal { .. } => true,
+                    _ => false,
+                });
             if !response.assistant_parts.is_empty() {
                 let message = Message::new(Role::Assistant, response.assistant_parts);
+                tool_lifecycle.assistant_message(&message)?;
                 turn.request.messages.push(message.clone());
                 emitted_messages.push(message);
             }
 
+            if missing_final_output {
+                return Err(bt_core::BelltowerError::Provider(
+                    "model stopped without a final answer, structured output, or refusal".into(),
+                ));
+            }
             if response.tool_calls.is_empty() {
                 return Ok(TurnResult {
                     messages: emitted_messages,
                     tool_results,
-                    completion_chunks,
                     usage,
                     approvals,
                     approval_requests,
@@ -477,7 +514,6 @@ impl TurnLoop {
                     return Ok(cancelled_turn_result(
                         emitted_messages,
                         tool_results,
-                        completion_chunks,
                         usage,
                         approvals,
                     ));
@@ -497,7 +533,6 @@ impl TurnLoop {
                     return Ok(cancelled_turn_result(
                         emitted_messages,
                         tool_results,
-                        completion_chunks,
                         usage,
                         approvals,
                     ));
@@ -508,7 +543,6 @@ impl TurnLoop {
                     return Ok(TurnResult {
                         messages: emitted_messages,
                         tool_results,
-                        completion_chunks,
                         usage,
                         approvals,
                         approval_requests,
@@ -581,7 +615,6 @@ impl TurnLoop {
                         return Ok(TurnResult {
                             messages: emitted_messages,
                             tool_results,
-                            completion_chunks,
                             usage,
                             approvals,
                             approval_requests,
@@ -610,7 +643,6 @@ impl TurnLoop {
                     return Ok(cancelled_turn_result(
                         emitted_messages,
                         tool_results,
-                        completion_chunks,
                         usage,
                         approvals,
                     ));
@@ -631,19 +663,21 @@ impl TurnLoop {
         let mut assistant_parts = Vec::new();
         let mut tool_calls = Vec::new();
         let mut open_tool_calls = Vec::new();
-        let mut chunks = Vec::new();
         let mut usage = None;
+        let mut provider_finish = None;
 
         while let Some(chunk) = stream.next().await {
             let mut chunk = chunk?;
             chunk.llm_call_ordinal = Some(llm_call_ordinal);
             on_chunk(&chunk)?;
-            chunks.push(chunk.clone());
             if let Some(chunk_usage) = chunk.usage.clone() {
                 usage = Some(chunk_usage);
             }
             for delta in &chunk.deltas {
                 match delta {
+                    CompletionDelta::Finished { reason, .. } => {
+                        provider_finish = Some(reason.clone())
+                    }
                     CompletionDelta::AppendText { text } => {
                         push_message_part(
                             &mut assistant_parts,
@@ -707,18 +741,28 @@ impl TurnLoop {
             }
         }
 
-        tool_calls.extend(finish_open_tool_calls(open_tool_calls)?);
-
-        let finish_reason = if tool_calls.is_empty() {
-            FinishReason::Stop
+        if matches!(provider_finish, Some(FinishReason::Error)) {
+            return Err(bt_core::BelltowerError::Provider(
+                "provider reported an unsuccessful completion; see raw evidence".into(),
+            ));
+        }
+        if matches!(provider_finish, Some(FinishReason::MaxTokens)) {
+            tool_calls.clear();
         } else {
-            FinishReason::ToolUse
-        };
+            tool_calls.extend(finish_open_tool_calls(open_tool_calls)?);
+        }
+
+        let finish_reason = provider_finish.unwrap_or({
+            if tool_calls.is_empty() {
+                FinishReason::Stop
+            } else {
+                FinishReason::ToolUse
+            }
+        });
 
         Ok(CollectedResponse {
             assistant_parts,
             tool_calls,
-            chunks,
             usage,
             finish_reason,
         })
@@ -829,7 +873,6 @@ impl TurnLoop {
 struct CollectedResponse {
     assistant_parts: Vec<MessagePart>,
     tool_calls: Vec<CompletedToolCall>,
-    chunks: Vec<CompletionChunk>,
     usage: Option<TokenUsage>,
     finish_reason: FinishReason,
 }
@@ -875,6 +918,7 @@ fn parse_input_request(tool_call: &ParsedToolCall) -> Result<TurnInputRequest> {
 fn merge_turn_usage(existing: Option<TokenUsage>, next: Option<TokenUsage>) -> Option<TokenUsage> {
     match (existing, next) {
         (Some(existing), Some(next)) => Some(TokenUsage {
+            reported: bt_core::combine_usage_reporting(existing.reported, next.reported),
             prompt_tokens: existing.prompt_tokens + next.prompt_tokens,
             completion_tokens: existing.completion_tokens + next.completion_tokens,
             total_tokens: existing.total_tokens + next.total_tokens,
@@ -908,6 +952,7 @@ fn combine_optional_usage(existing: Option<u64>, next: Option<u64>) -> Option<u6
 
 fn zero_token_usage() -> TokenUsage {
     TokenUsage {
+        reported: Some(false),
         prompt_tokens: 0,
         completion_tokens: 0,
         total_tokens: 0,
@@ -947,6 +992,7 @@ fn normalize_tool_arguments(arguments: Value) -> Value {
 
 fn tool_call_message(tool_call: &ParsedToolCall) -> Message {
     Message {
+        participant: None,
         message_id: bt_core::MessageId::new(),
         role: Role::Assistant,
         parts: vec![MessagePart::ToolCall {
@@ -1000,6 +1046,7 @@ where
 
 fn tool_result_message(result: ToolResultEnvelope) -> Message {
     Message {
+        participant: None,
         message_id: bt_core::MessageId::new(),
         role: Role::Tool,
         parts: vec![MessagePart::ToolResult { result }],
@@ -1117,13 +1164,64 @@ fn finalize_tool_call(accumulator: StreamingToolCallAccumulator) -> Result<Compl
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn token_limit_never_finalizes_or_executes_partial_tools() {
+        let turn_loop = TurnLoop::new(
+            Arc::new(MockProvider::new(Vec::new())),
+            BuiltInToolRegistry::new(),
+            Arc::new(AlwaysApproveEvaluator),
+        );
+        let chunks = vec![
+            CompletionChunk {
+                llm_call_ordinal: None,
+                deltas: vec![
+                    CompletionDelta::OpenToolCall {
+                        call_id: "partial".into(),
+                        tool_name: "shell".into(),
+                        arguments: None,
+                    },
+                    CompletionDelta::AppendToolCallArguments {
+                        call_id: "partial".into(),
+                        partial_json: "{invalid".into(),
+                    },
+                ],
+                usage: None,
+                raw: None,
+            },
+            CompletionChunk {
+                llm_call_ordinal: None,
+                deltas: vec![CompletionDelta::Finished {
+                    reason: bt_core::FinishReason::MaxTokens,
+                    provider_reason: "length".into(),
+                }],
+                usage: None,
+                raw: None,
+            },
+        ];
+        let mut recorded = Vec::new();
+        let response = turn_loop
+            .collect_response(
+                Box::pin(futures_util::stream::iter(chunks.into_iter().map(Ok))),
+                1,
+                &mut |chunk| {
+                    recorded.push(chunk.clone());
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+        assert!(response.tool_calls.is_empty());
+        assert_eq!(response.finish_reason, bt_core::FinishReason::MaxTokens);
+        assert_eq!(recorded.len(), 2);
+    }
+
     use super::{ToolLifecycleObserver, TurnLoop, TurnRequest, TurnToolCallRequest};
     use bt_core::{
         ApprovalDecision, ApprovalDecisionSource, ApprovalRequest, ApprovalRequirement,
         ApprovalScope, BelltowerError, CompletionChunk, CompletionDelta, CompletionRequest,
-        ConnectionId, ConnectionStatus, ModelPricing, Result, Role, SessionId, ToolContext,
-        ToolDisplayGroup, ToolExecutionMode, ToolInterruptBehavior, ToolMetadata,
-        ToolResultEnvelope, ToolRiskClass, ToolSpec,
+        ConnectionId, ConnectionStatus, Result, Role, SessionId, ToolContext, ToolDisplayGroup,
+        ToolExecutionMode, ToolInterruptBehavior, ToolMetadata, ToolResultEnvelope, ToolRiskClass,
+        ToolSpec,
         traits::{ApprovalEvaluator, BoxFuture, BoxStream, Provider, ToolExecutor},
     };
     use bt_tools::BuiltInToolRegistry;
@@ -1162,10 +1260,6 @@ mod tests {
             Box::pin(async {
                 Ok(Box::pin(stream::pending()) as BoxStream<Result<CompletionChunk>>)
             })
-        }
-
-        fn pricing(&self, _model: &str) -> Option<ModelPricing> {
-            None
         }
     }
 
@@ -1259,10 +1353,6 @@ mod tests {
                     Box::pin(stream::iter(response.into_iter().map(Ok)));
                 Ok(stream)
             })
-        }
-
-        fn pricing(&self, _model: &str) -> Option<ModelPricing> {
-            None
         }
     }
 
@@ -1542,6 +1632,7 @@ mod tests {
                         tools: BuiltInToolRegistry::new().specs(),
                         structured_output: None,
                         max_tokens: None,
+                        seed: None,
                         temperature: None,
                         thinking: None,
                     },
@@ -1637,6 +1728,7 @@ mod tests {
                         tools: BuiltInToolRegistry::new().specs(),
                         structured_output: None,
                         max_tokens: None,
+                        seed: None,
                         temperature: None,
                         thinking: None,
                     },
@@ -1700,6 +1792,7 @@ mod tests {
                         tools: BuiltInToolRegistry::new().specs(),
                         structured_output: None,
                         max_tokens: None,
+                        seed: None,
                         temperature: None,
                         thinking: None,
                     },
@@ -1762,6 +1855,7 @@ mod tests {
                         tools: BuiltInToolRegistry::new().specs(),
                         structured_output: None,
                         max_tokens: None,
+                        seed: None,
                         temperature: None,
                         thinking: None,
                     },
@@ -1819,6 +1913,7 @@ mod tests {
                     tools: BuiltInToolRegistry::new().specs(),
                     structured_output: None,
                     max_tokens: None,
+                    seed: None,
                     temperature: None,
                     thinking: None,
                 },
@@ -1872,6 +1967,7 @@ mod tests {
                     tools: BuiltInToolRegistry::new().specs(),
                     structured_output: None,
                     max_tokens: None,
+                    seed: None,
                     temperature: None,
                     thinking: None,
                 },
@@ -1927,6 +2023,7 @@ mod tests {
                     tools: BuiltInToolRegistry::new().specs(),
                     structured_output: None,
                     max_tokens: None,
+                    seed: None,
                     temperature: None,
                     thinking: None,
                 },
@@ -1977,6 +2074,7 @@ mod tests {
                     tools: BuiltInToolRegistry::new().specs(),
                     structured_output: None,
                     max_tokens: None,
+                    seed: None,
                     temperature: None,
                     thinking: None,
                 },
@@ -2020,6 +2118,7 @@ mod tests {
                     },
                 ],
                 usage: Some(bt_core::TokenUsage {
+                    reported: Some(true),
                     prompt_tokens: 10,
                     completion_tokens: 2,
                     total_tokens: 12,
@@ -2035,6 +2134,7 @@ mod tests {
                     text: "done".to_owned(),
                 }],
                 usage: Some(bt_core::TokenUsage {
+                    reported: Some(true),
                     prompt_tokens: 4,
                     completion_tokens: 6,
                     total_tokens: 10,
@@ -2051,22 +2151,30 @@ mod tests {
             Arc::new(AlwaysApproveEvaluator),
         );
 
+        let mut ordinals = Vec::new();
         let result = turn_loop
-            .run_turn(TurnRequest {
-                session_id: SessionId::new(),
-                project_root,
-                request: CompletionRequest {
-                    connection_id: ConnectionId::new("local"),
-                    model: "test".to_owned(),
-                    system_prompt: None,
-                    messages: vec![bt_core::Message::text(Role::User, "write a file")],
-                    tools: BuiltInToolRegistry::new().specs(),
-                    structured_output: None,
-                    max_tokens: None,
-                    temperature: None,
-                    thinking: None,
+            .run_turn_with_chunk_callback(
+                TurnRequest {
+                    session_id: SessionId::new(),
+                    project_root,
+                    request: CompletionRequest {
+                        connection_id: ConnectionId::new("local"),
+                        model: "test".to_owned(),
+                        system_prompt: None,
+                        messages: vec![bt_core::Message::text(Role::User, "write a file")],
+                        tools: BuiltInToolRegistry::new().specs(),
+                        structured_output: None,
+                        max_tokens: None,
+                        seed: None,
+                        temperature: None,
+                        thinking: None,
+                    },
                 },
-            })
+                |chunk| {
+                    ordinals.push(chunk.llm_call_ordinal);
+                    Ok(())
+                },
+            )
             .await
             .expect("turn should complete");
 
@@ -2076,11 +2184,6 @@ mod tests {
         assert_eq!(usage.total_tokens, 22);
         assert_eq!(usage.cache_read_tokens, Some(1));
         assert_eq!(usage.reasoning_tokens, Some(2));
-        let ordinals = result
-            .completion_chunks
-            .iter()
-            .map(|chunk| chunk.llm_call_ordinal)
-            .collect::<Vec<_>>();
         assert_eq!(ordinals, vec![Some(1), Some(2)]);
     }
 
@@ -2110,6 +2213,7 @@ mod tests {
                     tools: tools.specs(),
                     structured_output: None,
                     max_tokens: None,
+                    seed: None,
                     temperature: None,
                     thinking: None,
                 },
@@ -2171,6 +2275,7 @@ mod tests {
                     tools: tools.specs(),
                     structured_output: None,
                     max_tokens: None,
+                    seed: None,
                     temperature: None,
                     thinking: None,
                 },
@@ -2217,6 +2322,7 @@ mod tests {
                         tools: tools.specs(),
                         structured_output: None,
                         max_tokens: None,
+                        seed: None,
                         temperature: None,
                         thinking: None,
                     },
@@ -2267,6 +2373,7 @@ mod tests {
                         tools: Vec::new(),
                         structured_output: None,
                         max_tokens: None,
+                        seed: None,
                         temperature: None,
                         thinking: None,
                     },
@@ -2328,6 +2435,7 @@ mod tests {
                         tools: tools.specs(),
                         structured_output: None,
                         max_tokens: None,
+                        seed: None,
                         temperature: None,
                         thinking: None,
                     },
@@ -2378,6 +2486,7 @@ mod tests {
                         tools: tools.specs(),
                         structured_output: None,
                         max_tokens: None,
+                        seed: None,
                         temperature: None,
                         thinking: None,
                     },

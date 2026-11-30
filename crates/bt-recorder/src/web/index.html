@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Belltower · Chat viewer</title><link rel="stylesheet" href="app.css"><script type="module" src="app.js"></script></head>
+<body>
+<header class="topbar"><a class="brand" href="/" aria-label="Belltower home"><span class="brand-mark">b</span> belltower</a><button class="choose">Open trace</button></header>
+<main>
+  <div id="notice" role="status" aria-live="polite" hidden></div>
+  <section id="welcome"><div id="dropzone"><h1>Open a trace</h1><p>Drop a .bttrace file here</p><button class="choose">Choose file</button></div></section>
+  <input id="file" type="file" accept=".bttrace" hidden>
+  <section id="workspace" hidden>
+    <p id="capture-warning" role="status" hidden>Incomplete capture</p>
+    <section class="summary-card" aria-labelledby="summary-title"><h2 id="summary-title">Summary</h2>
+      <div id="summary-prose" class="prose"></div>
+      <button id="expand-summary" class="text-button" hidden>Read full summary</button>
+    </section>
+    <section class="event-panel" aria-label="Agent chat">
+      <nav id="session-tabs" class="session-tabs" aria-label="Task sessions"></nav>
+      <div id="conversation" class="conversation" aria-label="Session conversation" tabindex="0"></div>
+      <div id="pagination" class="pagination" hidden><button id="previous-page">← Previous</button><span id="page-label"></span><button id="next-page">Next →</button></div>
+      <div class="event-controls"><label><span class="sr-only">Search this session</span><input id="search" type="search" maxlength="200" placeholder="Find in this session…"></label></div>
+    </section>
+  </section>
+  <dialog id="join"><form id="join-form"><label>Workspace invitation <input id="invite" type="password" required></label> <button>Join workspace</button><p id="join-error" role="status"></p></form></dialog>
+</main>
+</body></html>

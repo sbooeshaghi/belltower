@@ -15,6 +15,17 @@ impl BelltowerRuntime {
             .load_events_after(session_id, after_seq_id, limit)
     }
 
+    pub fn chat_history(
+        &self,
+        session_id: SessionId,
+        through: Option<i64>,
+    ) -> Result<bt_session::TranscriptPage<EventEnvelope>> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .chat_history(session_id, through)
+    }
+
     pub fn all_events(&self, session_id: SessionId) -> Result<Vec<EventEnvelope>> {
         self.store
             .lock()
@@ -118,6 +129,19 @@ impl BelltowerRuntime {
             .load_raw_chunks(session_id, limit)
     }
 
+    pub fn freeze_task_evidence(&self, root: SessionId, directory: &std::path::Path) -> Result<()> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
+        if let Some(reader) = store.independent_reader()? {
+            drop(store);
+            reader.freeze_task_evidence(root, directory)
+        } else {
+            store.freeze_task_evidence(root, directory)
+        }
+    }
+
     pub fn export_legacy_bundle(&self, session_id: SessionId) -> Result<LegacySessionExportBundle> {
         self.store
             .lock()
@@ -152,6 +176,13 @@ impl BelltowerRuntime {
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?
             .load_session(session_id)
+    }
+
+    pub fn list_chats(&self) -> Result<Vec<SessionRecord>> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .list_chats()
     }
 
     pub fn list_sessions(&self) -> Result<Vec<SessionRecord>> {

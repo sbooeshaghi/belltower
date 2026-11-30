@@ -621,6 +621,7 @@ impl ChatApp {
         }
         let client = self.client.clone();
         let request = CreateSessionRequest {
+            execution: None,
             project_root: self.project_root.clone(),
             connection_id: self.connection_id.clone(),
             model_id: None,
@@ -760,7 +761,7 @@ impl ChatApp {
         self.active_turn.live = false;
         self.clear_live_turn_boundary();
         self.clear_live_turn_items();
-        self.active_turn.optimistic_user_text = None;
+        self.active_turn.pending_user_message_id = None;
         self.pending_history_entries.clear();
         self.resume_follow_lock = false;
         self.post_resume_layout_sync_pending = false;

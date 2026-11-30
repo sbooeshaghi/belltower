@@ -3,6 +3,140 @@ use super::support::*;
 use super::*;
 
 impl BelltowerRuntime {
+    pub fn rename_session(
+        &self,
+        id: SessionId,
+        branch: bt_core::BranchId,
+        name: &str,
+    ) -> Result<()> {
+        if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
+            return Err(bt_core::BelltowerError::Protocol(
+                "Use a chat name of 1 to 100 characters".into(),
+            ));
+        }
+        let event =
+            operator_command_event(id, branch, "rename".into(), name.into(), name.into(), true);
+        self.append_event_with_store_mutation(event, |store, event| {
+            store.rename_session_with_event(name, event)
+        })?;
+        Ok(())
+    }
+
+    pub fn set_chat_approval_auto(
+        &self,
+        id: SessionId,
+        branch: bt_core::BranchId,
+        participant: &bt_core::ParticipantName,
+        enabled: bool,
+    ) -> Result<()> {
+        let mode = if enabled { "auto" } else { "prompt" };
+        let event = operator_command_event(
+            id,
+            branch,
+            "approval_mode".into(),
+            format!("approval_mode {mode}"),
+            format!("{participant} set tool approvals to {mode} for this chat."),
+            true,
+        );
+        self.append_event_with_store_mutation(event, |store, event| {
+            let seq = store.save_chat_auto_approval(enabled, event)?;
+            self.approval_evaluator
+                .set_auto_approval(id, enabled, false);
+            Ok(seq)
+        })?;
+        Ok(())
+    }
+
+    pub fn record_operator_command(
+        &self,
+        session_id: SessionId,
+        branch_id: bt_core::BranchId,
+        command_type: String,
+        raw_input: String,
+        output: String,
+        success: bool,
+    ) -> Result<i64> {
+        self.append_event(operator_command_event(
+            session_id,
+            branch_id,
+            command_type,
+            raw_input,
+            output,
+            success,
+        ))
+    }
+
+    pub(super) fn record_participants(&self, session: SessionId, branch: BranchId) -> Result<()> {
+        let Some(names) = self.participant_directory(session)? else {
+            return Ok(());
+        };
+        self.ensure_session_started_for(session, branch)?;
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
+        if let Some((event, seq)) = store.record_participants(session, branch, names)? {
+            self.publish_committed_event(event, seq);
+        }
+        Ok(())
+    }
+
+    /// Record a collaborator's words in branch history without admitting a turn.
+    pub fn post_chat(
+        &self,
+        session_id: SessionId,
+        branch_id: BranchId,
+        message_id: bt_core::MessageId,
+        participant: bt_core::ParticipantName,
+        text: String,
+    ) -> Result<bt_core::EventId> {
+        if text.trim().is_empty() {
+            return Err(bt_core::BelltowerError::Protocol(
+                "chat message is empty".into(),
+            ));
+        }
+        let participants = self.participant_directory(session_id)?;
+        let mut message = Message::text(Role::User, text);
+        message.message_id = message_id;
+        message.participant = Some(participant);
+        // The client keeps this UUID across retries. Serialize lookup and append
+        // under the same journal lock, publishing only the first commit.
+        let event_id = bt_core::EventId(message_id.0);
+        self.ensure_session_started_for(session_id, branch_id)?;
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
+        if let Some(previous) = store.load_event(session_id, event_id)? {
+            if previous.branch_id == branch_id
+                && previous.turn_id.is_none()
+                && matches!(previous.payload, EventPayload::MessageAppended { message: ref recorded }
+                    if recorded.message_id == message_id && recorded.role == Role::User
+                        && recorded.participant == message.participant && recorded.parts == message.parts)
+            {
+                return Ok(event_id);
+            }
+            return Err(bt_core::BelltowerError::Protocol(
+                "chat message ID already used".into(),
+            ));
+        }
+        if let Some(names) = participants
+            && let Some((event, seq)) = store.record_participants(session_id, branch_id, names)?
+        {
+            self.publish_committed_event(event, seq);
+        }
+        let mut event = EventEnvelope::new(
+            session_id,
+            branch_id,
+            SpanKind::Session,
+            EventPayload::MessageAppended { message },
+        );
+        event.event_id = event_id;
+        let seq = store.append_event(&event)?;
+        self.publish_committed_event(event, seq);
+        Ok(event_id)
+    }
+
     pub fn append_message(
         &self,
         session: &SessionRecord,
@@ -871,6 +1005,7 @@ impl BelltowerRuntime {
         session_id: SessionId,
         branch_id: bt_core::BranchId,
         provenance: bt_core::TurnInstructionProvenance,
+        observed_model: Option<serde_json::Value>,
     ) -> Result<i64> {
         let turn_id = provenance.turn_id;
         let event = EventEnvelope::new(
@@ -894,6 +1029,10 @@ impl BelltowerRuntime {
             "settings.revision_id",
             serde_json::Value::Number(provenance.settings_revision_id.into()),
         );
+        let event = match observed_model {
+            Some(value) => event.with_attribute("belltower.model.observed", value),
+            None => event,
+        };
         self.append_optional_active_turn_event(event, Some(turn_id))
     }
 
@@ -1304,10 +1443,40 @@ impl BelltowerRuntime {
                     connection_id: session.connection_id.to_string(),
                 },
             );
+            self.record_workspace(&mut started_event);
             started_event.seq_id = Some(store.append_event(&started_event)?);
             bt_otel::mirror_event(&started_event);
             let _ = self.event_bus.send(started_event);
         }
         Ok(())
     }
+}
+
+pub(super) fn operator_command_event(
+    session_id: SessionId,
+    branch_id: bt_core::BranchId,
+    command_type: String,
+    raw_input: String,
+    output: String,
+    success: bool,
+) -> EventEnvelope {
+    EventEnvelope::new(
+        session_id,
+        branch_id,
+        SpanKind::Agent,
+        EventPayload::OperatorCommandRecorded {
+            command_type,
+            raw_input: raw_input.clone(),
+            output: output.clone(),
+            success,
+        },
+    )
+    .with_attribute(
+        bt_core::oi_attrs::INPUT_VALUE,
+        serde_json::Value::String(raw_input),
+    )
+    .with_attribute(
+        bt_core::oi_attrs::OUTPUT_VALUE,
+        serde_json::Value::String(output),
+    )
 }

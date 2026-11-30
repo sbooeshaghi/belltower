@@ -3,10 +3,7 @@
 //! This module owns turn-loop sequencing while callers provide adapters for
 //! provider/auth/tool construction that are not yet runtime-owned.
 
-use crate::runtime::{
-    ObservedContextTokensInput, TurnContextCompactionInputs, TurnContextPlan,
-    TurnContextSummarizationPlan,
-};
+use crate::runtime::{ObservedContextTokensInput, TurnContextCompactionInputs, TurnContextPlan};
 use crate::{
     AdmittedTurn, BelltowerRuntime, BudgetEnforcementOutcome, ContextCompactionReport,
     PostTurnControlAction,
@@ -17,10 +14,10 @@ use bt_agent::{
 };
 use bt_context::{SystemPromptBuilder, SystemPromptInput};
 use bt_core::{
-    BelltowerError, BranchId, BranchRecord, CompletionChunk, CompletionDelta, CompletionRequest,
-    CompletionSummary, ConnectionDescriptor, FinishReason, InstructionDocument, Message,
-    PlanInspection, Result, Role, SessionId, SessionRecord, TokenUsage, ToolResultEnvelope,
-    ToolSpec, TurnId, TurnInstructionProvenance, traits::Provider,
+    BelltowerError, BranchId, BranchRecord, CompletionDelta, CompletionRequest, CompletionSummary,
+    ConnectionDescriptor, FinishReason, InstructionDocument, Message, PlanInspection, Result, Role,
+    SessionId, SessionRecord, TokenUsage, ToolResultEnvelope, ToolSpec, TurnId,
+    TurnInstructionProvenance, traits::Provider,
 };
 use bt_tools::BuiltInToolRegistry;
 use futures_util::StreamExt;
@@ -123,6 +120,16 @@ struct RuntimeToolLifecycleObserver<'runtime> {
 }
 
 impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
+    fn assistant_message(&mut self, message: &Message) -> Result<()> {
+        self.runtime.append_turn_result_messages_unless_cancelled(
+            self.session_id,
+            self.branch_id,
+            self.turn_id,
+            vec![message.clone()],
+        )?;
+        Ok(())
+    }
+
     fn tool_call_requested(
         &mut self,
         request: &TurnToolCallRequest,
@@ -204,9 +211,8 @@ impl BelltowerRuntime {
         result: bt_agent::TurnResult,
     ) -> Result<PersistedTurnResult> {
         let bt_agent::TurnResult {
-            messages,
+            messages: _,
             tool_results: _,
-            completion_chunks: _completion_chunks,
             usage: _,
             approvals: _,
             approval_requests,
@@ -217,15 +223,11 @@ impl BelltowerRuntime {
         let awaiting_approval = !approval_requests.is_empty();
         let finish_reason_label = format!("{finish_reason:?}");
 
-        let messages = messages
-            .into_iter()
-            .filter(|message| message.tool_call().is_none() && message.tool_result().is_none())
-            .collect();
         let cancelled = self.append_turn_result_messages_unless_cancelled(
             session.session_id,
             branch.branch_id,
             turn_id,
-            messages,
+            Vec::new(),
         )?;
 
         let persistence = if cancelled {
@@ -257,13 +259,9 @@ impl BelltowerRuntime {
     }
 }
 
-/// Fully collected summarization completion, buffered before any canonical
-/// recording so a failed call leaves no half-open completion pair.
+/// Summary text is accumulated only for context assembly; evidence is committed live.
 struct CollectedSummarization {
-    chunks: Vec<CompletionChunk>,
     summary_text: String,
-    usage: Option<TokenUsage>,
-    latency_ms: u64,
 }
 
 impl TurnOrchestrator<'_> {
@@ -322,26 +320,121 @@ impl TurnOrchestrator<'_> {
             }));
         };
 
-        let collection = collect_summarization_with_cancel_precedence(
-            cancellation,
-            self.collect_summarization_stream(provider, connection, summarization),
-        )
+        let request = CompletionRequest {
+            connection_id: connection.id.clone(),
+            model: summarization.summarizer_model.clone(),
+            system_prompt: Some(bt_core::COMPACTION_SUMMARY_PROMPT.to_owned()),
+            messages: vec![Message::text(Role::User, summarization.transcript.clone())],
+            tools: Vec::new(),
+            structured_output: None,
+            max_tokens: Some(summarization.summary_budget_tokens),
+            seed: None,
+            temperature: None,
+            thinking: None,
+        };
+        let (boundary, sources) = self.runtime.context_message_sources_for_request(
+            session.session_id,
+            branch.branch_id,
+            &request,
+        )?;
+        self.runtime.record_context_manifest(
+            session.session_id,
+            branch.branch_id,
+            bt_core::ContextManifest::from_completion_request(
+                turn_id,
+                branch.branch_id,
+                bt_core::CONTEXT_MAINTENANCE_LLM_CALL_ORDINAL,
+                connection.provider.clone(),
+                request.model.clone(),
+                session.settings_revision_id,
+                boundary,
+                &request,
+                false,
+                &sources,
+            ),
+        )?;
+        self.runtime.record_completion_requested(
+            session.session_id,
+            branch.branch_id,
+            bt_core::CONTEXT_MAINTENANCE_LLM_CALL_ORDINAL,
+            connection.provider.clone(),
+            request.model.clone(),
+            1,
+            turn_id,
+        )?;
+        let started = Instant::now();
+        let mut usage = None;
+        let mut record_failed = false;
+        let collection = collect_summarization_with_cancel_precedence(cancellation, async {
+            let mut stream = provider.stream_completion(request).await?;
+            let mut summary_text = String::new();
+            let mut complete = true;
+            while let Some(chunk) = stream.next().await {
+                let mut chunk = chunk?;
+                chunk.llm_call_ordinal = Some(bt_core::CONTEXT_MAINTENANCE_LLM_CALL_ORDINAL);
+                if let Err(error) = self
+                    .runtime
+                    .record_live_completion_chunk(session, branch, connection, turn_id, &chunk)
+                {
+                    record_failed = true;
+                    return Err(error);
+                }
+                if let Some(value) = chunk.usage {
+                    usage = Some(value);
+                }
+                for delta in chunk.deltas {
+                    match delta {
+                        CompletionDelta::AppendText { text } => summary_text.push_str(&text),
+                        CompletionDelta::Finished { reason, .. }
+                            if reason != FinishReason::Stop =>
+                        {
+                            complete = false;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if !complete || summary_text.trim().is_empty() {
+                return Err(BelltowerError::Provider(
+                    "summarization completion returned no text".into(),
+                ));
+            }
+            Ok(CollectedSummarization { summary_text })
+        })
         .await;
+        if record_failed {
+            return match collection {
+                Some(Err(error)) => Err(error),
+                _ => Err(BelltowerError::Storage(
+                    "summarization evidence write failed".into(),
+                )),
+            };
+        }
+        let finish_reason = match &collection {
+            None => FinishReason::Cancelled,
+            Some(Err(_)) => FinishReason::Error,
+            Some(Ok(_)) => FinishReason::Stop,
+        };
+        self.runtime.record_completion_finished(
+            session.session_id,
+            branch.branch_id,
+            CompletionSummary {
+                provider: connection.provider.clone(),
+                model: summarization.summarizer_model.clone(),
+                finish_reason,
+                usage: usage.unwrap_or_else(TokenUsage::unavailable),
+                cost: None,
+                latency_ms: started.elapsed().as_millis() as u64,
+            },
+            bt_core::CONTEXT_MAINTENANCE_LLM_CALL_ORDINAL,
+            turn_id,
+        )?;
         let Some(collection) = collection else {
             return Ok(None);
         };
         match collection {
             Ok(collected) => {
                 let summary_text = collected.summary_text.clone();
-                self.record_summarization_completion(
-                    provider,
-                    connection,
-                    session,
-                    branch,
-                    turn_id,
-                    summarization,
-                    collected,
-                )?;
                 Ok(Some(TurnContextCompactionInputs {
                     observed_context_tokens,
                     summary_override: Some(summary_text),
@@ -352,6 +445,13 @@ impl TurnOrchestrator<'_> {
                 }))
             }
             Err(error) => {
+                self.runtime.record_session_error(
+                    session.session_id,
+                    branch.branch_id,
+                    &error,
+                    Some(turn_id),
+                    bt_core::SpanKind::Llm,
+                )?;
                 tracing::warn!(
                     session_id = %session.session_id,
                     branch_id = %branch.branch_id,
@@ -370,109 +470,6 @@ impl TurnOrchestrator<'_> {
                 }))
             }
         }
-    }
-
-    /// Streams the summarization completion to the end without recording
-    /// anything, so failures can fall back cleanly.
-    async fn collect_summarization_stream(
-        &self,
-        provider: &dyn Provider,
-        connection: &ConnectionDescriptor,
-        plan: &TurnContextSummarizationPlan,
-    ) -> Result<CollectedSummarization> {
-        let request = CompletionRequest {
-            connection_id: connection.id.clone(),
-            model: plan.summarizer_model.clone(),
-            system_prompt: Some(bt_core::COMPACTION_SUMMARY_PROMPT.to_owned()),
-            messages: vec![Message::text(Role::User, plan.transcript.clone())],
-            tools: Vec::new(),
-            structured_output: None,
-            max_tokens: Some(plan.summary_budget_tokens),
-            temperature: None,
-            thinking: None,
-        };
-        let started = Instant::now();
-        let mut stream = provider.stream_completion(request).await?;
-        let mut chunks = Vec::new();
-        let mut summary_text = String::new();
-        let mut usage = None;
-        while let Some(chunk) = stream.next().await {
-            let mut chunk = chunk?;
-            chunk.llm_call_ordinal = Some(bt_core::CONTEXT_MAINTENANCE_LLM_CALL_ORDINAL);
-            if let Some(chunk_usage) = chunk.usage.clone() {
-                usage = Some(chunk_usage);
-            }
-            for delta in &chunk.deltas {
-                if let CompletionDelta::AppendText { text } = delta {
-                    summary_text.push_str(text);
-                }
-            }
-            chunks.push(chunk);
-        }
-        if summary_text.trim().is_empty() {
-            return Err(BelltowerError::Provider(
-                "summarization completion returned no text".to_owned(),
-            ));
-        }
-        Ok(CollectedSummarization {
-            chunks,
-            summary_text,
-            usage,
-            latency_ms: started.elapsed().as_millis() as u64,
-        })
-    }
-
-    /// Records the buffered summarization canonically like any llm call:
-    /// `completion.requested` / `completion.chunk` (with raw chunk
-    /// durability) / `completion.finished`, all under the reserved
-    /// context-maintenance ordinal so it is auditable and cost-accounted.
-    fn record_summarization_completion(
-        &self,
-        provider: &dyn Provider,
-        connection: &ConnectionDescriptor,
-        session: &SessionRecord,
-        branch: &BranchRecord,
-        turn_id: TurnId,
-        plan: &TurnContextSummarizationPlan,
-        collected: CollectedSummarization,
-    ) -> Result<()> {
-        self.runtime.record_completion_requested(
-            session.session_id,
-            branch.branch_id,
-            bt_core::CONTEXT_MAINTENANCE_LLM_CALL_ORDINAL,
-            connection.provider.clone(),
-            plan.summarizer_model.clone(),
-            1,
-            turn_id,
-        )?;
-        for chunk in &collected.chunks {
-            self.runtime
-                .record_live_completion_chunk(session, branch, connection, turn_id, chunk)?;
-        }
-        let mut summary = provider.completion_summary(CompletionSummary {
-            provider: connection.provider.clone(),
-            model: plan.summarizer_model.clone(),
-            finish_reason: FinishReason::Stop,
-            usage: collected.usage.unwrap_or(TokenUsage {
-                prompt_tokens: 0,
-                completion_tokens: 0,
-                total_tokens: 0,
-                cache_read_tokens: None,
-                cache_write_tokens: None,
-                reasoning_tokens: None,
-            }),
-            cost: None,
-            latency_ms: collected.latency_ms,
-        })?;
-        summary.provider = connection.provider.clone();
-        self.runtime.record_completion_finished(
-            session.session_id,
-            branch.branch_id,
-            summary,
-            bt_core::CONTEXT_MAINTENANCE_LLM_CALL_ORDINAL,
-            turn_id,
-        )?;
-        Ok(())
     }
 
     fn record_pre_turn_failure(
@@ -538,13 +535,14 @@ impl TurnOrchestrator<'_> {
                     let turn_session = self
                         .runtime
                         .session_for_settings_revision(&request.session, settings_revision_id)?;
-                    let tools = tokio::select! {
+                    let execution = self.runtime.session_execution_config(turn_session.session_id)?;
+                    let tools = if !execution.tools_enabled { BuiltInToolRegistry::default() } else { tokio::select! {
                         tools = adapters.build_tool_registry(&turn_session, current_branch.branch_id) => tools?,
                         () = wait_for_cancellation(&cancellation) => return Ok(None),
-                    };
-                    let instructions = self
-                        .runtime
-                        .resolve_instructions(Some(&turn_session.project_root))?;
+                    }};
+                    let instructions = if execution.load_instructions {
+                        self.runtime.resolve_instructions(Some(&turn_session.project_root)).await?
+                    } else { Vec::new() };
                     let plan = self
                         .runtime
                         .current_plan(turn_session.session_id, current_branch.branch_id)?;
@@ -555,7 +553,7 @@ impl TurnOrchestrator<'_> {
                         &tool_specs,
                         &instructions,
                         plan.as_ref(),
-                    )?;
+                    ).await?;
                     let (connection, model_id) = self
                         .runtime
                         .resolve_turn_settings(turn_session.session_id, settings_revision_id)?;
@@ -577,6 +575,7 @@ impl TurnOrchestrator<'_> {
                         &model_id,
                         Some(built_system_prompt.prompt.as_str()),
                         false,
+                        Some(turn_id),
                     )?;
                     let compaction_inputs = self
                         .run_planned_summarization(
@@ -611,7 +610,12 @@ impl TurnOrchestrator<'_> {
                     let connection = prepared.connection;
                     let model_id = prepared.model_id;
                     let context_compaction = prepared.compaction.clone();
-                    let completion_request = prepared.request;
+                    let mut completion_request = prepared.request;
+                    if execution.seed.is_some() && !bt_core::model_capability::supports_seed(&connection.provider, &model_id) {
+                        return Err(BelltowerError::Unsupported("session seed is unsupported after model/provider change".into()));
+                    }
+                    completion_request.seed = execution.seed;
+                    let observed_model = self.runtime.observe_model(&connection, &model_id).await;
                     Ok(Some((
                         turn_session,
                         tools,
@@ -622,6 +626,7 @@ impl TurnOrchestrator<'_> {
                         connection,
                         model_id,
                         completion_request,
+                        observed_model,
                         provider,
                     )))
                 };
@@ -646,6 +651,7 @@ impl TurnOrchestrator<'_> {
                     connection,
                     model_id,
                     completion_request,
+                    observed_model,
                     provider,
                 ) = match preflight {
                     Ok(Some(preflight)) => preflight,
@@ -720,6 +726,7 @@ impl TurnOrchestrator<'_> {
                             instructions: instructions.clone(),
                             rendered_system_prompt: built_system_prompt.prompt.clone(),
                         },
+                        observed_model,
                     )?;
 
                     let started = Instant::now();
@@ -781,9 +788,6 @@ impl TurnOrchestrator<'_> {
                                 Ok(())
                             },
                             |chunk| {
-                                if cancellation.is_cancelled() {
-                                    return Ok(());
-                                }
                                 self.runtime.record_live_completion_chunk(
                                     &turn_session,
                                     &current_branch,
@@ -1015,10 +1019,7 @@ mod cancellation_tests {
         let cancellation = CancellationSignal::new();
         cancellation.cancel();
         let collected = CollectedSummarization {
-            chunks: Vec::new(),
             summary_text: "must not be recorded".to_owned(),
-            usage: None,
-            latency_ms: 0,
         };
 
         let result = collect_summarization_with_cancel_precedence(
@@ -1038,7 +1039,7 @@ struct BuiltTurnSystemPrompt {
     provider_overlay: Option<InstructionDocument>,
 }
 
-fn build_turn_system_prompt(
+async fn build_turn_system_prompt(
     runtime: &BelltowerRuntime,
     session: &SessionRecord,
     tools: &[ToolSpec],
@@ -1048,18 +1049,29 @@ fn build_turn_system_prompt(
     let connection = runtime.connection(&session.connection_id).ok_or_else(|| {
         BelltowerError::InvalidState(format!("connection `{}` not found", session.connection_id))
     })?;
-    let core_prompt = runtime.core_prompt_document();
+    let core_prompt = runtime.core_prompt_document(tools);
     let provider_overlay = runtime.provider_prompt_overlay(&connection.provider);
 
-    let prompt = SystemPromptBuilder::build(SystemPromptInput {
-        session,
-        provider_family: &connection.provider,
-        core_prompt: &core_prompt,
-        provider_overlay: provider_overlay.as_ref(),
-        instructions,
-        plan,
-        tools,
-    });
+    let surfaces = if tools.is_empty() {
+        vec![]
+    } else {
+        runtime
+            .workspace()
+            .validation(&session.project_root)
+            .await?
+    };
+    let prompt = SystemPromptBuilder::build_with_validation(
+        SystemPromptInput {
+            session,
+            provider_family: &connection.provider,
+            core_prompt: &core_prompt,
+            provider_overlay: provider_overlay.as_ref(),
+            instructions,
+            plan,
+            tools,
+        },
+        &surfaces,
+    );
 
     Ok(BuiltTurnSystemPrompt {
         prompt,
@@ -1119,3 +1131,7 @@ fn turn_scope_span(
         model = %model_id,
     )
 }
+
+#[cfg(test)]
+#[path = "turn_orchestrator_evidence_tests.rs"]
+mod evidence_tests;

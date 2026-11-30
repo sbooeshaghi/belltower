@@ -85,6 +85,19 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
         "SpawnSessionRequest".to_owned(),
         object_schema(
             [
+                ("participant", nullable(string_schema())),
+                ("dispatch", nullable(boolean_schema())),
+                (
+                    "execution",
+                    nullable(object_schema(
+                        [
+                            ("seed", nullable(json!({"type":"integer"}))),
+                            ("tools_enabled", boolean_schema()),
+                            ("load_instructions", boolean_schema()),
+                        ],
+                        [],
+                    )),
+                ),
                 ("parent_branch_id", string_schema()),
                 ("parent_turn_id", nullable(string_schema())),
                 ("objective", string_schema()),
@@ -212,6 +225,26 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
         ),
     );
     schemas.insert(
+        "RenameSessionRequest".into(),
+        object_schema(
+            [
+                ("branch_id", string_schema()),
+                ("display_name", string_schema()),
+            ],
+            ["branch_id", "display_name"],
+        ),
+    );
+    schemas.insert(
+        "ProjectFilesResponse".into(),
+        object_schema(
+            [
+                ("files", array_schema(string_schema())),
+                ("limited", boolean_schema()),
+            ],
+            ["files", "limited"],
+        ),
+    );
+    schemas.insert(
         "UpdateSessionBudgetRequest".to_owned(),
         object_schema(
             [
@@ -220,6 +253,22 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
             ],
             ["branch_id", "budget"],
         ),
+    );
+    schemas.insert(
+        "PostChatRequest".to_owned(),
+        object_schema(
+            [
+                ("branch_id", string_schema()),
+                ("message_id", string_schema()),
+                ("participant", string_schema()),
+                ("text", string_schema()),
+            ],
+            ["branch_id", "message_id", "participant", "text"],
+        ),
+    );
+    schemas.insert(
+        "PostChatResponse".to_owned(),
+        object_schema([("event_id", string_schema())], ["event_id"]),
     );
     schemas.insert(
         "SendMessageRequest".to_owned(),
@@ -348,6 +397,18 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
         "ActivateBranchRequest".to_owned(),
         object_schema([("carry_summary", boolean_schema())], ["carry_summary"]),
     );
+    schemas.insert("ChatApprovalMode".into(), boolean_schema());
+    schemas.insert(
+        "ChatApprovalModeRequest".into(),
+        object_schema(
+            [
+                ("branch_id", string_schema()),
+                ("participant", string_schema()),
+                ("automatic", boolean_schema()),
+            ],
+            ["branch_id", "participant", "automatic"],
+        ),
+    );
     schemas.insert(
         "ApproveToolRequest".to_owned(),
         object_schema(
@@ -413,6 +474,27 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
                 ("timeout_seconds", nullable(integer_schema())),
             ],
             ["branch_id", "raw_input", "command"],
+        ),
+    );
+    schemas.insert(
+        "ChatHistoryResponse".to_owned(),
+        object_schema(
+            [
+                ("events", array_schema(ref_schema("EventEnvelope"))),
+                ("cursor", integer_schema()),
+                ("older", nullable(integer_schema())),
+            ],
+            ["events", "cursor", "older"],
+        ),
+    );
+    schemas.insert(
+        "WorkspaceDirectoryResponse".to_owned(),
+        object_schema(
+            [
+                ("entries", array_schema(string_schema())),
+                ("more", json!({"type":"boolean"})),
+            ],
+            ["entries", "more"],
         ),
     );
     schemas.insert(

@@ -85,7 +85,7 @@ impl ToolExecutor for SpawnAgentTool {
         ToolSpec {
             name: "spawn_agent".to_owned(),
             description: format!(
-                "Spawn a child agent session for a bounded objective. The child may use a different configured connection and model. Children currently share the parent's project root, so allow_shared_workspace must be explicitly true and human approval is always required. Configured connections: {inventory}."
+                "Spawn a child agent session for a bounded objective. Its final answer is automatically returned to the requester. The child may use a different configured connection and model. Children currently share the parent's project root, so allow_shared_workspace must be explicitly true and human approval is always required. Configured connections: {inventory}."
             ),
             parameters_schema: json!({
                 "type": "object",
@@ -166,7 +166,10 @@ impl ToolExecutor for SpawnAgentTool {
                 .as_deref()
                 .unwrap_or("inherit")
             {
-                "inherit" => self.state.runtime.session_approval_is_auto(self.session_id),
+                "inherit" => self
+                    .state
+                    .runtime
+                    .child_inherits_auto_approval(self.session_id),
                 "auto" => true,
                 "prompt" => false,
                 value => {
@@ -242,10 +245,10 @@ impl ToolExecutor for SendAgentMessageTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "send_agent_message".to_owned(),
-            description: "Send a durable typed message to any agent in this session tree (parent, child, or sibling). Every call requires target_branch_id; list_agents reports each session's active_branch_id. For replies, in_reply_to is authoritative and target_session_id plus target_branch_id must match its exact reverse edge. notify records context for a future turn; wake also requests an idle destination turn without interrupting active work. Parents are not copied on peer messages; use list_agents to inspect a related session's mailbox.".to_owned(),
+            description: "Your final answer to a delegated task is automatically delivered to its requester. Use progress only for new interim information. An explicit terminal reply to an assignment must identify it with in_reply_to. Send a durable typed message to any agent in this session tree (parent, child, or sibling). Every call requires target_branch_id; list_agents reports each session's active_branch_id. For replies, in_reply_to is authoritative and target_session_id plus target_branch_id must match its exact reverse edge. notify records context for a future turn; wake also requests an idle destination turn without interrupting active work. Parents are not copied on peer messages; use list_agents to inspect a related session's mailbox.".to_owned(),
             parameters_schema: json!({
                 "type": "object",
-                "required": ["target_session_id", "target_branch_id", "text", "call_id"],
+                "required": ["target_session_id", "target_branch_id", "kind", "text", "call_id"],
                 "properties": {
                     "call_id": {"type": "string"},
                     "target_session_id": {"type": "string"},
@@ -296,7 +299,7 @@ impl ToolExecutor for SendAgentMessageTool {
             let call_id = ToolCallId::new(required_string(&arguments, "call_id")?);
             let target_session_id = parse_session_id(&arguments, "target_session_id")?;
             ensure_same_lineage(&self.state.runtime, self.session_id, target_session_id)?;
-            let kind = parse_message_kind(optional_string(&arguments, "kind").as_deref())?;
+            let kind = parse_message_kind(&required_string(&arguments, "kind")?)?;
             let delivery_mode =
                 parse_delivery_mode(optional_string(&arguments, "delivery_mode").as_deref())?;
             let in_reply_to = optional_string(&arguments, "in_reply_to")
@@ -322,7 +325,7 @@ impl ToolExecutor for SendAgentMessageTool {
                 Vec::new(),
             )?;
             let mut dispatched = false;
-            if delivery_mode == RelatedSessionDeliveryMode::Wake
+            if receipt.status == RelatedSessionMessageStatus::Pending
                 && let Some(admitted) = self
                     .state
                     .runtime
@@ -339,6 +342,7 @@ impl ToolExecutor for SendAgentMessageTool {
                     "target_session_id": target_session_id,
                     "target_branch_id": target_branch_id,
                     "message_id": receipt.message_id,
+                    "kind": kind,
                     "status": receipt.status,
                     "dispatched": dispatched
                 }),
@@ -798,8 +802,8 @@ fn active_turn_id(
         })
 }
 
-fn parse_message_kind(raw: Option<&str>) -> Result<RelatedSessionMessageKind> {
-    match raw.unwrap_or("progress") {
+fn parse_message_kind(raw: &str) -> Result<RelatedSessionMessageKind> {
+    match raw {
         "instruction" => Ok(RelatedSessionMessageKind::Instruction),
         "question" => Ok(RelatedSessionMessageKind::Question),
         "answer" => Ok(RelatedSessionMessageKind::Answer),
@@ -1216,6 +1220,7 @@ mod tests {
                     "call_id": "call-causal",
                     "target_session_id": child.session_id,
                     "target_branch_id": child_branch.branch_id,
+                    "kind": "progress",
                     "text": "check the induction step"
                 }),
                 context(),
@@ -1265,6 +1270,7 @@ mod tests {
                     "call_id": "call-without-turn",
                     "target_session_id": child.session_id,
                     "target_branch_id": child_branch.branch_id,
+                    "kind": "progress",
                     "text": "this must retain caller provenance"
                 }),
                 context(),
@@ -1272,6 +1278,112 @@ mod tests {
             .await
             .expect_err("agent message without active caller turn must fail");
         assert!(error.to_string().contains("active caller turn"));
+    }
+
+    #[tokio::test]
+    async fn repeated_child_reports_have_one_delivery_and_one_settlement() {
+        let (state, parent, branch, _file) = fixture();
+        let (child, child_branch, objective) = state
+            .runtime
+            .spawn_child_session_with_initial_objective(
+                parent.session_id,
+                branch.branch_id,
+                None,
+                "Review the mentions".into(),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let turn = state
+            .runtime
+            .claim_next_related_session_message(child.session_id)
+            .unwrap()
+            .unwrap();
+        // Keep the parent busy so the terminal wake remains observable in its mailbox.
+        state
+            .runtime
+            .admit_user_message(
+                &parent,
+                &branch,
+                bt_core::Message::text(Role::User, "Coordinate the review"),
+            )
+            .unwrap();
+        let tools = registry(state.clone(), child.session_id, child_branch.branch_id);
+        let send = tools.get("send_agent_message").unwrap();
+        let mut args = json!({"call_id":"one", "target_session_id":parent.session_id,
+            "target_branch_id":branch.branch_id, "text":"Inspecting the transcript"});
+        assert!(
+            send.execute(args.clone(), context())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("kind")
+        );
+        args["kind"] = json!("progress");
+        let progress = send.execute(args.clone(), context()).await.unwrap();
+        for id in ["two", "three"] {
+            args["call_id"] = json!(id);
+            assert_eq!(
+                send.execute(args.clone(), context()).await.unwrap().output,
+                progress.output
+            );
+        }
+        args["text"] = json!("Verified the source");
+        assert_ne!(
+            send.execute(args.clone(), context()).await.unwrap().output["message_id"],
+            progress.output["message_id"]
+        );
+        args["kind"] = json!("result");
+        assert!(
+            send.execute(args.clone(), context())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("in_reply_to")
+        );
+        args["in_reply_to"] = json!(objective.message_id);
+        args["text"] = json!("A tagged B.");
+        let result = send.execute(args.clone(), context()).await.unwrap();
+        args["call_id"] = json!("terminal-retry");
+        assert_eq!(
+            send.execute(args, context()).await.unwrap().output["message_id"],
+            result.output["message_id"]
+        );
+        assert_eq!(
+            state
+                .runtime
+                .record_related_turn_outcome(
+                    child.session_id,
+                    child_branch.branch_id,
+                    turn.turn_id(),
+                    bt_runtime::TurnRunStopReason::Complete
+                )
+                .unwrap(),
+            0
+        );
+        let inbox = state
+            .runtime
+            .related_session_messages(parent.session_id)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.direction == bt_core::RelatedSessionMessageDirection::Received)
+            .map(|r| (r.message.kind, r.message.text))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            inbox,
+            vec![
+                (
+                    RelatedSessionMessageKind::Progress,
+                    "Inspecting the transcript".into()
+                ),
+                (
+                    RelatedSessionMessageKind::Progress,
+                    "Verified the source".into()
+                ),
+                (RelatedSessionMessageKind::Result, "A tagged B.".into())
+            ]
+        );
     }
 
     #[tokio::test]
@@ -1336,6 +1448,7 @@ mod tests {
                     "call_id": "call-send",
                     "target_session_id": unrelated.session_id,
                     "target_branch_id": unrelated_branch.branch_id,
+                    "kind": "progress",
                     "text": "cross the lineage boundary"
                 }),
                 context(),

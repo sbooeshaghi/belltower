@@ -199,7 +199,7 @@ async fn inspect_remote_connection_model_inventory_once(
 fn remote_model_discovery_probe(
     connection: &ConnectionDescriptor,
     discovered_source: Option<&str>,
-    raw_discovered_models: &[String],
+    raw_discovered_models: &[ConnectionModelOption],
     source_suffix: String,
 ) -> ConnectionProbe {
     if raw_discovered_models.is_empty() {
@@ -445,47 +445,35 @@ fn build_connection_model_inventory(
     connection: &ConnectionDescriptor,
     inspection: ConnectionReadinessInspection,
     discovered_source: Option<String>,
-    discovered_models: Vec<String>,
+    discovered_models: Vec<ConnectionModelOption>,
 ) -> ConnectionModelInventory {
-    let discovered_models = curated_connection_models(connection, discovered_models);
-    let mut seen = BTreeSet::new();
-    let mut models = Vec::new();
-    let discovery_available = discovered_source.is_some();
-
-    if discovery_available {
-        if discovered_models
+    let mut models = curated_connection_models(connection, discovered_models);
+    if discovered_source.is_some() {
+        if let Some(index) = models
             .iter()
-            .any(|model| model == &connection.default_model)
+            .position(|m| m.model_id == connection.default_model)
         {
-            push_model_option(
-                &mut models,
-                &mut seen,
-                connection.default_model.clone(),
-                ConnectionModelSource::Default,
-            );
-        }
-        for model in discovered_models {
-            push_model_option(
-                &mut models,
-                &mut seen,
-                model,
-                ConnectionModelSource::Discovered,
-            );
+            let mut default = models.remove(index);
+            default.source = ConnectionModelSource::Default;
+            models.insert(0, default);
         }
     } else {
-        push_model_option(
-            &mut models,
-            &mut seen,
-            connection.default_model.clone(),
-            ConnectionModelSource::Default,
-        );
-        for model in &connection.model_fallbacks {
-            push_model_option(
-                &mut models,
-                &mut seen,
-                model.clone(),
-                ConnectionModelSource::Fallback,
-            );
+        let mut seen = BTreeSet::new();
+        for (id, source) in
+            std::iter::once((&connection.default_model, ConnectionModelSource::Default)).chain(
+                connection
+                    .model_fallbacks
+                    .iter()
+                    .map(|id| (id, ConnectionModelSource::Fallback)),
+            )
+        {
+            if !id.trim().is_empty() && seen.insert(id) {
+                models.push(ConnectionModelOption {
+                    model_id: id.clone(),
+                    source,
+                    details: None,
+                });
+            }
         }
     }
 
@@ -505,26 +493,15 @@ fn build_connection_model_inventory(
     }
 }
 
-fn push_model_option(
-    models: &mut Vec<ConnectionModelOption>,
-    seen: &mut BTreeSet<String>,
-    model_id: String,
-    source: ConnectionModelSource,
-) {
-    if model_id.trim().is_empty() || !seen.insert(model_id.clone()) {
-        return;
-    }
-    models.push(ConnectionModelOption { model_id, source });
-}
-
 fn curated_connection_models(
     connection: &ConnectionDescriptor,
-    discovered_models: Vec<String>,
-) -> Vec<String> {
+    discovered_models: Vec<ConnectionModelOption>,
+) -> Vec<ConnectionModelOption> {
     if connection.discoverable_model_selectors.is_empty() {
+        let mut seen = BTreeSet::new();
         return discovered_models
             .into_iter()
-            .filter(|model| !model.trim().is_empty())
+            .filter(|m| !m.model_id.trim().is_empty() && seen.insert(m.model_id.clone()))
             .collect();
     }
 
@@ -532,7 +509,10 @@ fn curated_connection_models(
     let mut seen = BTreeSet::new();
     for selector in &connection.discoverable_model_selectors {
         for model in &discovered_models {
-            if model.trim().is_empty() || !selector.matches(model) || !seen.insert(model.clone()) {
+            if model.model_id.trim().is_empty()
+                || !selector.matches(&model.model_id)
+                || !seen.insert(model.model_id.clone())
+            {
                 continue;
             }
             curated.push(model.clone());
@@ -543,10 +523,13 @@ fn curated_connection_models(
 
 fn model_is_available_for_connection(
     connection: &ConnectionDescriptor,
-    discovered_models: &[String],
+    discovered_models: &[ConnectionModelOption],
     model_id: &str,
 ) -> bool {
-    if discovered_models.iter().any(|model| model == model_id) {
+    if discovered_models
+        .iter()
+        .any(|model| model.model_id == model_id)
+    {
         return true;
     }
 
@@ -560,7 +543,7 @@ fn model_is_available_for_connection(
         .any(|selector| {
             discovered_models
                 .iter()
-                .any(|model| selector.matches(model))
+                .any(|model| selector.matches(&model.model_id))
         })
 }
 
@@ -625,7 +608,7 @@ async fn discover_connection_models(
     config: &BelltowerConfig,
     connection: &ConnectionDescriptor,
     credential: Option<&ResolvedCredential>,
-) -> Result<(Option<String>, Vec<String>)> {
+) -> Result<(Option<String>, Vec<ConnectionModelOption>)> {
     match try_discover_connection_models(config, connection, credential).await {
         Ok(discovery) => Ok(discovery),
         Err(_) => Ok((None, Vec::new())),
@@ -636,14 +619,21 @@ async fn try_discover_connection_models(
     config: &BelltowerConfig,
     connection: &ConnectionDescriptor,
     credential: Option<&ResolvedCredential>,
-) -> Result<(Option<String>, Vec<String>)> {
+) -> Result<(Option<String>, Vec<ConnectionModelOption>)> {
     if !connection_supported(connection) {
         return Ok((None, Vec::new()));
     }
 
     if connection.id == bt_core::ConnectionId::new("local") {
         let local_models = configured_local_models(config, connection).await?;
-        return Ok((local_models.backend_label, local_models.models));
+        return Ok((
+            local_models.backend_label,
+            local_models
+                .models
+                .into_iter()
+                .map(ConnectionModelOption::discovered)
+                .collect(),
+        ));
     }
 
     if !connection.auth_sources.is_empty() && credential.is_none() {
@@ -660,7 +650,7 @@ async fn try_discover_connection_models(
         connection,
         credential.map(ResolvedCredential::runtime_credential),
     )?;
-    let models = provider.list_models().await?;
+    let models = provider.model_options().await?;
     Ok((Some(connection.provider.clone()), models))
 }
 
@@ -1226,7 +1216,12 @@ mod tests {
             axum::extract::State(request_count): axum::extract::State<Arc<AtomicUsize>>,
         ) -> Json<serde_json::Value> {
             request_count.fetch_add(1, Ordering::SeqCst);
-            Json(json!({ "data": [{ "id": "gpt-5.4-mini" }] }))
+            Json(json!({ "data": [
+                { "id": "gpt-5.4-mini", "supported_parameters":["reasoning"], "context_length":131072,
+                  "pricing":{"prompt":"0","completion":"0.0000015"},
+                  "architecture":{"input_modalities":["text","image"],"output_modalities":["text"]} },
+                { "id":"no-reasoning", "supported_parameters":["tools"] }
+            ] }))
         }
 
         let selected_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -1263,7 +1258,7 @@ mod tests {
         config.connections = vec![
             ConnectionDescriptor {
                 id: ConnectionId::new("selected"),
-                provider: "openai-compatible".to_owned(),
+                provider: "openrouter".to_owned(),
                 base_url: format!("http://{selected_addr}/v1").parse().expect("url"),
                 default_model: "gpt-5.4-mini".to_owned(),
                 auth_methods: Vec::new(),
@@ -1288,6 +1283,19 @@ mod tests {
             .expect("inventory");
 
         assert_eq!(inventory.connection_id, ConnectionId::new("selected"));
+        assert_eq!(inventory.models.len(), 1);
+        let model = &inventory.models[0];
+        assert_eq!(model.source, bt_core::ConnectionModelSource::Default);
+        let details = model
+            .details
+            .as_ref()
+            .expect("catalog data on default model");
+        assert!(details.reasoning);
+        assert_eq!(details.input_usd_per_token.as_deref(), Some("0"));
+        assert_eq!(details.output_usd_per_token.as_deref(), Some("0.0000015"));
+        assert_eq!(details.context_tokens, Some(131072));
+        assert_eq!(details.input_modalities, ["text", "image"]);
+        assert_eq!(details.output_modalities, ["text"]);
         assert_eq!(selected_count.load(Ordering::SeqCst), 1);
         assert_eq!(other_count.load(Ordering::SeqCst), 0);
     }

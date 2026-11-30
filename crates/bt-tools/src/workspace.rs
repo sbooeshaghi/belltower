@@ -1,0 +1,273 @@
+//! Only project operations cross this boundary. The server retains the journal and credentials.
+use crate::BuiltInToolRegistry;
+use bt_core::{
+    ApprovalRequirement, BelltowerError, CancellationSignal, InstructionDocument, Result,
+    ToolContext, ToolExecutor, ToolSpec,
+};
+use camino::Utf8Path;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::{process::Stdio, sync::Arc, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+    sync::Mutex,
+};
+
+#[path = "workspace_files.rs"]
+mod files;
+pub use files::{FILE_LIMIT, FilePreview};
+
+pub const CONTAINER_ROOT: &str = "/workspace";
+const WORKER: &str = "/usr/local/bin/bt-workspace";
+const MAX_REPLY: u64 = 8 * 1024 * 1024;
+pub const PROJECT_TOOLS: [&str; 6] = ["read", "write", "edit", "list", "search", "shell"];
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum WorkspaceRequest {
+    Validate,
+    Instructions,
+    Execute {
+        name: String,
+        arguments: Value,
+        timeout_seconds: u64,
+    },
+}
+
+#[derive(Clone, Default)]
+pub enum Workspace {
+    #[default]
+    Local,
+    Container(Container),
+}
+
+#[derive(Clone)]
+pub struct Container {
+    id: String,
+    mutations: Arc<Mutex<()>>,
+}
+
+impl Workspace {
+    pub async fn attach(name: &str) -> Result<Self> {
+        if name.is_empty()
+            || name.starts_with('-')
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        {
+            return Err(BelltowerError::Config(
+                "invalid workspace container name or ID".into(),
+            ));
+        }
+        let result = tokio::time::timeout(
+            Duration::from_secs(15),
+            Command::new("docker")
+                .args(["container", "inspect", "--format", "{{.Id}}", name])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| BelltowerError::Config("container inspection timed out".into()))??;
+        let id = String::from_utf8_lossy(&result.stdout).trim().to_owned();
+        if !result.status.success() || id.len() != 64 || !id.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err(BelltowerError::Config(format!(
+                "cannot inspect container {name}: {}",
+                String::from_utf8_lossy(&result.stderr).trim()
+            )));
+        }
+        let container = Container {
+            id,
+            mutations: Arc::default(),
+        };
+        let _: Vec<String> = container.request(&WorkspaceRequest::Validate, None).await?;
+        Ok(Self::Container(container))
+    }
+
+    pub fn container_id(&self) -> Option<&str> {
+        match self {
+            Self::Local => None,
+            Self::Container(c) => Some(&c.id),
+        }
+    }
+
+    pub async fn validation(&self, root: &Utf8Path) -> Result<Vec<String>> {
+        match self {
+            Self::Local => Ok(bt_context::validation_surfaces_for_project(root)),
+            Self::Container(c) => c.request(&WorkspaceRequest::Validate, None).await,
+        }
+    }
+
+    pub async fn project_instructions(&self, root: &Utf8Path) -> Result<Vec<InstructionDocument>> {
+        match self {
+            Self::Local => bt_context::load_markdown_dir(&root.join(".belltower/skills")),
+            Self::Container(c) => c.request(&WorkspaceRequest::Instructions, None).await,
+        }
+    }
+
+    /// A bounded preview using the same project root and file visibility as the agent.
+    pub async fn project_files(&self, root: &Utf8Path) -> Result<(Vec<String>, bool)> {
+        let arguments =
+            serde_json::json!({"path": ".", "max_entries": 201, "call_id": "workspace-files"});
+        let result: bt_core::ToolResultEnvelope = match self {
+            Self::Local => {
+                crate::ListTool
+                    .execute(arguments, ToolContext::new(root.to_owned()))
+                    .await?
+            }
+            Self::Container(c) => {
+                c.request(
+                    &WorkspaceRequest::Execute {
+                        name: "list".into(),
+                        arguments,
+                        timeout_seconds: 10,
+                    },
+                    None,
+                )
+                .await?
+            }
+        };
+        let entries = result.output["entries"]
+            .as_array()
+            .ok_or_else(|| BelltowerError::Tool("Could not list project files".into()))?;
+        let base = entries
+            .first()
+            .and_then(|entry| entry["path"].as_str())
+            .map(Utf8Path::new);
+        let mut paths: Vec<_> = entries
+            .iter()
+            .take(200)
+            .filter(|entry| entry["is_dir"] == false)
+            .filter_map(|entry| {
+                Utf8Path::new(entry["path"].as_str()?)
+                    .strip_prefix(base?)
+                    .ok()
+            })
+            .map(ToString::to_string)
+            .collect();
+        paths.sort();
+        Ok((paths, entries.len() > 200))
+    }
+
+    pub fn route_tools(&self, registry: &mut BuiltInToolRegistry, timeout_seconds: u64) {
+        if let Self::Container(container) = self {
+            for name in PROJECT_TOOLS {
+                let inner = registry.get(name).expect("built-in project tool");
+                registry.register(ContainerTool {
+                    inner,
+                    container: container.clone(),
+                    timeout_seconds,
+                });
+            }
+        }
+    }
+}
+
+impl Container {
+    async fn request<T: DeserializeOwned>(
+        &self,
+        request: &WorkspaceRequest,
+        cancellation: Option<CancellationSignal>,
+    ) -> Result<T> {
+        let timeout = match request {
+            WorkspaceRequest::Execute {
+                timeout_seconds, ..
+            } => *timeout_seconds,
+            _ => 10,
+        };
+        let mut child = Command::new("docker")
+            .args(["exec", "-i", "--workdir", CONTAINER_ROOT, &self.id, WORKER])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let mut stdout = child
+            .stdout
+            .take()
+            .expect("piped stdout")
+            .take(MAX_REPLY + 1);
+        let mut stderr = child.stderr.take().expect("piped stderr").take(8192);
+        let mut bytes = serde_json::to_vec(request)?;
+        bytes.push(b'\n');
+        let exchange = async {
+            stdin.write_all(&bytes).await?;
+            let mut reply = Vec::new();
+            let mut errors = Vec::new();
+            let read = async {
+                let (size, _) = tokio::try_join!(
+                    stdout.read_to_end(&mut reply),
+                    stderr.read_to_end(&mut errors)
+                )?;
+                if size as u64 > MAX_REPLY {
+                    return Err(BelltowerError::Tool("workspace reply too large".into()));
+                }
+                let status = child.wait().await?;
+                if !status.success() {
+                    return Err(BelltowerError::Tool(format!(
+                        "workspace worker failed: {}",
+                        String::from_utf8_lossy(&errors).trim()
+                    )));
+                }
+                Ok(serde_json::from_slice(&reply)?)
+            };
+            tokio::pin!(read);
+            if let Some(signal) = cancellation {
+                tokio::select! {
+                    result = &mut read => return result,
+                    () = async { while !signal.is_cancelled() { tokio::time::sleep(Duration::from_millis(20)).await; } } => {}
+                }
+                // EOF tells the guest worker to cancel its process group.
+                drop(stdin);
+            }
+            read.await
+        };
+        tokio::time::timeout(Duration::from_secs(timeout.saturating_add(15)), exchange)
+            .await
+            .map_err(|_| BelltowerError::Tool("workspace worker timed out".into()))?
+    }
+}
+
+struct ContainerTool {
+    inner: Arc<dyn ToolExecutor>,
+    container: Container,
+    timeout_seconds: u64,
+}
+
+impl ToolExecutor for ContainerTool {
+    fn spec(&self) -> ToolSpec {
+        self.inner.spec()
+    }
+    fn approval_requirement(&self, args: &Value) -> ApprovalRequirement {
+        self.inner.approval_requirement(args)
+    }
+    fn execute(&self, arguments: Value, context: ToolContext) -> bt_core::traits::ToolFuture<'_> {
+        Box::pin(async move {
+            let name = self.spec().name;
+            let _guard = if matches!(name.as_str(), "write" | "edit") {
+                Some(self.container.mutations.lock().await)
+            } else {
+                None
+            };
+            if context
+                .cancellation
+                .as_ref()
+                .is_some_and(CancellationSignal::is_cancelled)
+            {
+                return Err(BelltowerError::Tool("workspace operation cancelled".into()));
+            }
+            self.container
+                .request(
+                    &WorkspaceRequest::Execute {
+                        name,
+                        arguments,
+                        timeout_seconds: self.timeout_seconds,
+                    },
+                    context.cancellation,
+                )
+                .await
+        })
+    }
+}

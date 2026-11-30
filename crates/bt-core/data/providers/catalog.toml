@@ -47,59 +47,18 @@ source_hint = "env:ANTHROPIC_API_KEY"
 supports_refresh = false
 
 [[connections]]
-id = "claude-code"
-provider = "claude-cli"
-# The CLI owns endpoints and auth; base_url is structural only.
-base_url = "https://api.anthropic.com"
-default_model = "claude-haiku-4-5-20251001"
-auth_sources = []
-model_fallbacks = ["claude-sonnet-5", "claude-opus-4-8", "claude-fable-5"]
+id = "openrouter"
+provider = "openrouter"
+base_url = "https://openrouter.ai/api/v1"
+default_model = "deepseek/deepseek-v3.2"
+auth_sources = ["env:OPENROUTER_API_KEY"]
+model_fallbacks = []
 [[connections.auth_methods]]
-id = "claude_code_cli_login"
-kind = "external_broker"
-label = "Claude Code CLI login (subscription)"
-source_hint = "claude login"
-supports_refresh = true
-
-[[connections]]
-id = "vertex"
-provider = "google-vertex"
-base_url = "https://aiplatform.googleapis.com"
-default_model = "gemini-2.5-pro"
-auth_sources = ["special:gcloud-adc"]
-model_fallbacks = ["gemini-2.5-flash"]
-[[connections.auth_methods]]
-id = "vertex_gcloud_adc"
-kind = "json_document"
-label = "Google ADC"
-source_hint = "special:gcloud-adc"
+id = "openrouter_api_key"
+kind = "api_key"
+label = "OpenRouter API key"
+source_hint = "env:OPENROUTER_API_KEY"
 supports_refresh = false
-
-[[connections]]
-id = "chatgpt"
-provider = "openai-chatgpt"
-base_url = "https://chatgpt.com/backend-api"
-default_model = "gpt-5.4-mini"
-auth_sources = ["auth_store"]
-model_fallbacks = ["gpt-5.6-sol", "gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.5", "gpt-5.4", "gpt-5.2-codex", "gpt-5.1-codex-max", "gpt-5.3-codex", "gpt-5.3-codex-spark", "gpt-5.2", "gpt-5.1-codex-mini"]
-discoverable_model_selectors = [
-  { kind = "prefix", value = "gpt-5.6" },
-  { kind = "exact", value = "gpt-5.5" },
-  { kind = "exact", value = "gpt-5.4" },
-  { kind = "exact", value = "gpt-5.2-codex" },
-  { kind = "exact", value = "gpt-5.1-codex-max" },
-  { kind = "exact", value = "gpt-5.4-mini" },
-  { kind = "exact", value = "gpt-5.3-codex" },
-  { kind = "exact", value = "gpt-5.3-codex-spark" },
-  { kind = "exact", value = "gpt-5.2" },
-  { kind = "exact", value = "gpt-5.1-codex-mini" },
-]
-[[connections.auth_methods]]
-id = "chatgpt_device_code"
-kind = "oauth_device_code"
-label = "ChatGPT device code"
-source_hint = "auth_store"
-supports_refresh = true
 
 [[connections]]
 id = "local"
@@ -107,4 +66,29 @@ provider = "openai-compatible"
 base_url = "http://127.0.0.1:11434/v1"
 default_model = "qwen3:latest"
 auth_sources = []
-model_fallbacks = ["gpt-oss:20b", "qwen2.5-coder:7b"]
+model_fallbacks = ["gpt-oss:20b"]
+
+[[connections]]
+id = "kimi"
+provider = "kimi"
+base_url = "https://api.moonshot.ai/v1"
+default_model = "kimi-k3"
+auth_sources = ["env:MOONSHOT_API_KEY", "env:KIMI_API_KEY"]
+model_fallbacks = []
+discoverable_model_selectors = [{ kind = "exact", value = "kimi-k3" }]
+[[connections.auth_methods]]
+id = "kimi_api_key"
+kind = "api_key"
+label = "Kimi API key"
+source_hint = "env:MOONSHOT_API_KEY"
+supports_refresh = false
+
+# Explicit native backend profile: unlike generic compatibility, this declares
+# the documented Ollama seed contract.
+[[connections]]
+id = "ollama"
+provider = "ollama"
+base_url = "http://127.0.0.1:11434/v1"
+default_model = "qwen3.5:latest"
+auth_sources = []
+model_fallbacks = []

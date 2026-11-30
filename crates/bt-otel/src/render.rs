@@ -123,6 +123,7 @@ pub(crate) fn completion_delta_text_preview(deltas: &[CompletionDelta]) -> Optio
     let preview = deltas
         .iter()
         .filter_map(|delta| match delta {
+            CompletionDelta::Finished { .. } => None,
             CompletionDelta::AppendText { text } => Some(text.clone()),
             CompletionDelta::AppendReasoning {
                 text: Some(text),
@@ -160,6 +161,7 @@ pub(crate) fn completion_delta_text_preview(deltas: &[CompletionDelta]) -> Optio
 
 pub(crate) fn completion_delta_tool_preview(deltas: &[CompletionDelta]) -> Option<String> {
     deltas.iter().find_map(|delta| match delta {
+        CompletionDelta::Finished { .. } => None,
         CompletionDelta::OpenToolCall {
             call_id,
             tool_name,

@@ -692,6 +692,12 @@ impl BelltowerConfig {
                         descriptor.discoverable_model_selectors = discoverable_model_selectors;
                     }
                 } else {
+                    // Older installations can have partial overrides for former built-ins.
+                    if override_entry.provider.is_none()
+                        && matches!(id.as_str(), "chatgpt" | "claude-code" | "vertex")
+                    {
+                        continue;
+                    }
                     let provider = override_entry.provider.ok_or_else(|| {
                         BelltowerError::Config(format!(
                             "new connection override `{id}` is missing `provider`"
@@ -1256,14 +1262,14 @@ mod tests {
             .expect("openai connection");
         assert_eq!(openai.auth_methods.len(), 1);
         assert_eq!(openai.auth_methods[0].id, "openai_api_key");
-        let chatgpt = config
+        let openrouter = config
             .connections
             .iter()
-            .find(|connection| connection.id == ConnectionId::new("chatgpt"))
-            .expect("chatgpt connection");
-        assert_eq!(chatgpt.provider, "openai-chatgpt");
-        assert_eq!(chatgpt.auth_methods.len(), 1);
-        assert_eq!(chatgpt.auth_methods[0].id, "chatgpt_device_code");
+            .find(|connection| connection.id == ConnectionId::new("openrouter"))
+            .expect("openrouter connection");
+        assert_eq!(openrouter.provider, "openrouter");
+        assert_eq!(openrouter.auth_methods.len(), 1);
+        assert_eq!(openrouter.auth_methods[0].id, "openrouter_api_key");
         assert_eq!(config.web.fetch_backend, "direct_http");
         let exa = config
             .web

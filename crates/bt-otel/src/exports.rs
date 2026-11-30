@@ -104,9 +104,14 @@ pre {{ white-space: pre-wrap; word-break: break-word; margin: 0; }}\
 }
 
 fn render_message_html(message: &Message) -> String {
+    let label = message
+        .participant
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("{:?}", message.role));
     format!(
         "<section class=\"message\"><div class=\"role\">{}</div><pre>{}</pre></section>",
-        escape_html(&format!("{:?}", message.role)),
+        escape_html(&label),
         escape_html(&render_message_text(message))
     )
 }

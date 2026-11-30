@@ -387,10 +387,15 @@ fn public_belltower_client_methods_have_consumer_mode_annotations() {
         "server_info",
         "create_session",
         "spawn_session",
+        "list_chats",
         "list_sessions",
         "inspect_session",
+        "rename_session",
+        "project_files",
         "update_session",
         "update_session_budget",
+        "with_participant",
+        "post_chat",
         "send_message",
         "create_branch",
         "compact_session",
@@ -402,10 +407,12 @@ fn public_belltower_client_methods_have_consumer_mode_annotations() {
         "record_operator_command",
         "run_shell_command",
         "session_events",
+        "all_session_events",
         "session_turns",
         "wait_for_session_settle",
         "session_execution",
         "session_queue",
+        "dispatch_queued_message",
         "clear_session_queue",
         "session_tool_call",
         "search_session",
@@ -422,6 +429,7 @@ fn public_belltower_client_methods_have_consumer_mode_annotations() {
         "branches",
         "raw_chunks",
         "turn_raw_chunks_page",
+        "download_task_trace",
         "export_session",
         "push_otlp_export",
         "connections",
@@ -472,6 +480,98 @@ fn public_belltower_client_methods_have_consumer_mode_annotations() {
     }
 
     assert_eq!(annotated_methods, EXPECTED_METHODS);
+}
+
+#[tokio::test]
+async fn all_events_follows_page_cursor_and_stops_at_initial_head() {
+    use axum::http::HeaderMap;
+    use std::sync::{Arc, Mutex};
+    let session = SessionId::new();
+    let branch = BranchId::new();
+    let cursors = Arc::new(Mutex::new(Vec::new()));
+    let received = cursors.clone();
+    let app = Router::new().route(
+        "/sessions/{session_id}/events",
+        get(move |headers: HeaderMap| {
+            let received = received.clone();
+            async move {
+                let cursor = headers
+                    .get("last-event-id")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .unwrap_or(0);
+                received.lock().unwrap().push(cursor);
+                let events = ((cursor + 1)..=(cursor + 500).min(1205))
+                    .map(|seq| {
+                        let mut event = bt_core::EventEnvelope::new(
+                            session,
+                            branch,
+                            bt_core::SpanKind::Session,
+                            bt_core::EventPayload::SessionStarted {
+                                project_root: "test".into(),
+                                connection_id: "local".into(),
+                            },
+                        );
+                        event.seq_id = Some(seq);
+                        event
+                    })
+                    .collect();
+                Json(bt_protocol::SessionEventsResponse {
+                    session_id: session,
+                    events,
+                    last_seq_id: Some(if cursor == 0 { 1201 } else { 1205 }),
+                })
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = BelltowerClient::new_with_auth_token(
+        format!("http://{addr}/").parse().unwrap(),
+        "test-token",
+    )
+    .unwrap();
+    let events = client.all_session_events(session).await.unwrap();
+    assert_eq!(events.len(), 1201);
+    assert_eq!(events.last().unwrap().seq_id, Some(1201));
+    assert_eq!(*cursors.lock().unwrap(), vec![0, 500, 1000]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn all_events_rejects_incomplete_or_nonadvancing_pages() {
+    for head in [None, Some(2)] {
+        let session = SessionId::new();
+        let app = Router::new().route(
+            "/sessions/{session_id}/events",
+            get(move || async move {
+                let mut event = bt_core::EventEnvelope::new(
+                    session,
+                    BranchId::new(),
+                    bt_core::SpanKind::Session,
+                    bt_core::EventPayload::SessionStarted {
+                        project_root: "test".into(),
+                        connection_id: "local".into(),
+                    },
+                );
+                event.seq_id = Some(1);
+                Json(bt_protocol::SessionEventsResponse {
+                    session_id: session,
+                    events: vec![event],
+                    last_seq_id: head,
+                })
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client =
+            BelltowerClient::new_with_auth_token(format!("http://{addr}").parse().unwrap(), "test")
+                .unwrap();
+        assert!(client.all_session_events(session).await.is_err());
+        server.abort();
+    }
 }
 
 #[tokio::test]
@@ -693,6 +793,7 @@ async fn control_surface_methods_cover_current_release_candidate_routes() {
 
     let created = client
         .create_session(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("openai"),
@@ -906,10 +1007,12 @@ fn sample_connection_models_response() -> ConnectionModelsResponse {
                 ConnectionModelOption {
                     model_id: "gpt-5.1".to_owned(),
                     source: ConnectionModelSource::Default,
+                    details: None,
                 },
                 ConnectionModelOption {
                     model_id: "gpt-5-mini".to_owned(),
                     source: ConnectionModelSource::Fallback,
+                    details: None,
                 },
             ],
         }],

@@ -117,6 +117,7 @@ use codec::{
     to_sql_conversion,
 };
 mod admission;
+mod capture;
 mod paging;
 mod projections;
 mod search;
@@ -147,6 +148,103 @@ impl SqliteSessionStore {
         Ok(Self { connection })
     }
 
+    /// Bind before recovering interrupted work. Older journals belong to local execution.
+    pub fn bind_workspace(&mut self, target: &str) -> Result<()> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT target FROM workspace_binding WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        let has_sessions: bool = tx
+            .query_row("SELECT EXISTS(SELECT 1 FROM sessions)", [], |row| {
+                row.get(0)
+            })
+            .map_err(storage_error)?;
+        let previous = existing.as_deref().or(has_sessions.then_some("local"));
+        if let Some(previous) = previous
+            && previous != target
+        {
+            return Err(BelltowerError::Config(format!(
+                "journal belongs to workspace {previous}, requested {target}"
+            )));
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO workspace_binding VALUES (1, ?1)",
+            [target],
+        )
+        .map_err(storage_error)?;
+        tx.commit().map_err(storage_error)
+    }
+
+    /// Independent reader for a consistent export while the runtime continues writing.
+    pub fn independent_reader(&self) -> Result<Option<Self>> {
+        let Some(path) = self.connection.path().filter(|p| !p.is_empty()) else {
+            return Ok(None);
+        };
+        let path = Path::new(path);
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(storage_error)?;
+        connection
+            .busy_timeout(SQLITE_BUSY_TIMEOUT)
+            .map_err(storage_error)?;
+        Ok(Some(Self { connection }))
+    }
+
+    pub fn freeze_task_evidence(&self, root: SessionId, directory: &Path) -> Result<()> {
+        use crate::PortableSessionBundleExporter;
+        let snapshot = self
+            .connection
+            .unchecked_transaction()
+            .map_err(storage_error)?;
+        let session = self
+            .load_session(root)?
+            .ok_or_else(|| BelltowerError::NotFound(format!("session {root}")))?;
+        if session.parent_session_id.is_some() {
+            return Err(BelltowerError::InvalidState(
+                "select the task root to export".into(),
+            ));
+        }
+        let mut pending = vec![root];
+        let mut seen = HashSet::new();
+        let mut children = self
+            .connection
+            .prepare_cached("SELECT session_id FROM sessions WHERE parent_session_id = ?1")
+            .map_err(storage_error)?;
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) || seen.len() > 256 {
+                return Err(BelltowerError::InvalidState(
+                    "cyclic or oversized task".into(),
+                ));
+            }
+            let manifest =
+                self.export_session_bundle_directory(id, directory.join(id.to_string()))?;
+            if !manifest.artifacts.is_empty() {
+                return Err(BelltowerError::InvalidState(
+                    "task export requires trace-only bundles".into(),
+                ));
+            }
+            for row in children
+                .query_map([id.to_string()], |row| row.get::<_, String>(0))
+                .map_err(storage_error)?
+            {
+                pending.push(
+                    row.map_err(storage_error)?
+                        .parse()
+                        .map_err(|_| BelltowerError::Storage("invalid child session ID".into()))?,
+                );
+            }
+        }
+        snapshot.commit().map_err(storage_error)
+    }
+
     pub fn open_in_memory() -> Result<Self> {
         let connection = Connection::open_in_memory().map_err(storage_error)?;
         connection
@@ -157,12 +255,30 @@ impl SqliteSessionStore {
     }
 
     pub fn create_session(&mut self, session: &SessionRecord, branch: &BranchRecord) -> Result<()> {
+        self.create_session_with_events(session, branch, &[])?;
+        Ok(())
+    }
+
+    pub fn create_session_with_events(
+        &mut self,
+        session: &SessionRecord,
+        branch: &BranchRecord,
+        events: &[EventEnvelope],
+    ) -> Result<Vec<i64>> {
+        if events.iter().any(|event| {
+            event.session_id != session.session_id || event.branch_id != branch.branch_id
+        }) {
+            return Err(BelltowerError::InvalidState(
+                "initial events must belong to the new session".into(),
+            ));
+        }
         let tx = self.connection.transaction().map_err(storage_error)?;
         Self::insert_session_in_tx(&tx, session)?;
         Self::insert_session_settings_revision_in_tx(&tx, session)?;
         Self::insert_branch_in_tx(&tx, branch)?;
+        let seq_ids = Self::append_events_in_tx(&tx, events)?;
         tx.commit().map_err(storage_error)?;
-        Ok(())
+        Ok(seq_ids)
     }
 
     pub fn commit_child_session_spawn(
@@ -349,6 +465,49 @@ impl SqliteSessionStore {
         )? {
             tx.commit().map_err(storage_error)?;
             return Ok(receipt);
+        }
+
+        if sent_message.kind == RelatedSessionMessageKind::Progress
+            && let Some(turn) = sent_message.caused_by_turn_id
+        {
+            let previous: Option<String> = tx
+                .query_row(
+                    "SELECT message_json FROM related_session_message_projection
+                 WHERE session_id = ?1 AND direction = 'sent' AND source_branch_id = ?2
+                   AND caused_by_turn_id = ?3 AND destination_session_id = ?4
+                   AND destination_branch_id = ?5 AND in_reply_to IS ?6
+                 ORDER BY source_seq DESC LIMIT 1",
+                    params![
+                        sent_message.source_session_id.to_string(),
+                        sent_message.source_branch_id.to_string(),
+                        turn.to_string(),
+                        sent_message.destination_session_id.to_string(),
+                        sent_message.destination_branch_id.to_string(),
+                        sent_message.in_reply_to.map(|id| id.to_string())
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(storage_error)?;
+            if let Some(previous) = previous {
+                let prior: RelatedSessionMessage = serde_json::from_str(&previous)?;
+                if prior.kind == sent_message.kind
+                    && prior.text == sent_message.text
+                    && prior.delivery_mode == sent_message.delivery_mode
+                    && prior.artifact_refs == sent_message.artifact_refs
+                {
+                    return Self::load_related_message_receipt_in_tx(
+                        &tx,
+                        prior.source_session_id,
+                        prior.destination_session_id,
+                        prior.message_id,
+                        Some(&prior),
+                    )?
+                    .ok_or_else(|| {
+                        BelltowerError::InvalidState("missing progress receipt".into())
+                    });
+                }
+            }
         }
 
         Self::ensure_related_session_message_constraints_in_tx(&tx, sent_message)?;
@@ -804,6 +963,43 @@ impl SqliteSessionStore {
     where
         F: FnOnce(&[i64]) -> Result<Vec<EventEnvelope>>,
     {
+        self.import_session_with_raw_chunks_events_and_assets(
+            session,
+            branches,
+            raw_chunks,
+            None,
+            build_events,
+        )
+    }
+
+    pub(crate) fn load_imported_bundle_assets(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Option<serde_json::Value>> {
+        let raw: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT assets_json FROM imported_bundle_assets WHERE session_id = ?1",
+                [session_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        raw.map(|s| serde_json::from_str(&s).map_err(Into::into))
+            .transpose()
+    }
+
+    pub(crate) fn import_session_with_raw_chunks_events_and_assets<F>(
+        &mut self,
+        session: &SessionRecord,
+        branches: &[BranchRecord],
+        raw_chunks: &[RawChunkInsert],
+        assets: Option<&serde_json::Value>,
+        build_events: F,
+    ) -> Result<(Vec<i64>, Vec<i64>)>
+    where
+        F: FnOnce(&[i64]) -> Result<Vec<EventEnvelope>>,
+    {
         let tx = self.connection.transaction().map_err(storage_error)?;
         Self::insert_session_in_tx(&tx, session)?;
         Self::insert_session_settings_revision_in_tx(&tx, session)?;
@@ -822,6 +1018,16 @@ impl SqliteSessionStore {
             seq_ids.push(Self::append_event_in_tx(&tx, event)?);
         }
 
+        if let Some(assets) = assets {
+            tx.execute(
+                "INSERT INTO imported_bundle_assets (session_id, assets_json) VALUES (?1, ?2)",
+                params![
+                    session.session_id.to_string(),
+                    serde_json::to_string(assets)?
+                ],
+            )
+            .map_err(storage_error)?;
+        }
         tx.commit().map_err(storage_error)?;
         Ok((raw_chunk_ids, seq_ids))
     }
@@ -842,6 +1048,37 @@ impl SqliteSessionStore {
         Self::set_default_branch_in_tx(&tx, branch.session_id, branch.branch_id)?;
         tx.commit().map_err(storage_error)?;
         Ok(seq_id)
+    }
+
+    /// Compare and record under one writer transaction, including across controllers.
+    pub fn record_participants(
+        &mut self,
+        session: SessionId,
+        branch: BranchId,
+        participants: bt_core::ParticipantDirectory,
+    ) -> Result<Option<(EventEnvelope, i64)>> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        let event = EventEnvelope::new(
+            session,
+            branch,
+            bt_core::SpanKind::Session,
+            EventPayload::SessionParticipantsRecorded { participants },
+        );
+        let previous: Option<String> = tx.query_row(
+            "SELECT event_json FROM events WHERE session_id = ?1 AND event_kind = ?2 ORDER BY seq_id DESC LIMIT 1",
+            params![session.to_string(), event.payload.kind()], |row| row.get(0)
+        ).optional().map_err(storage_error)?;
+        if let Some(previous) = previous
+            && serde_json::from_str::<EventEnvelope>(&previous)?.payload == event.payload
+        {
+            return Ok(None);
+        }
+        let seq = Self::append_event_in_tx(&tx, &event)?;
+        tx.commit().map_err(storage_error)?;
+        Ok(Some((event, seq)))
     }
 
     pub fn append_event(&mut self, event: &EventEnvelope) -> Result<i64> {
@@ -2076,6 +2313,23 @@ impl SqliteSessionStore {
             .map_err(storage_error)
     }
 
+    /// Named root chats are discoverable before the first message. Also include
+    /// existing unnamed roots with activity, so TUI sessions can be joined.
+    pub fn list_chats(&self) -> Result<Vec<SessionRecord>> {
+        let mut statement = self.connection.prepare(
+            "SELECT session_id, project_root, connection_id, model_id, tool_mode, settings_revision_id, created_at, updated_at, status, display_name, objective, parent_session_id, parent_branch_id, parent_turn_id
+             FROM sessions
+             WHERE parent_session_id IS NULL AND
+                   (display_name IS NOT NULL OR EXISTS (SELECT 1 FROM events WHERE events.session_id = sessions.session_id))
+             ORDER BY created_at ASC"
+        ).map_err(storage_error)?;
+        let rows = statement
+            .query_map([], parse_session_record)
+            .map_err(storage_error)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(storage_error)
+    }
+
     pub fn session_has_events(&self, session_id: SessionId) -> Result<bool> {
         let exists: i64 = self
             .connection
@@ -2288,6 +2542,67 @@ impl SqliteSessionStore {
             .map_err(storage_error)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(storage_error)
+    }
+
+    /// Read one window of chat activity, in journal order. Page only between
+    /// completed turns or idle team messages so calls keep their model and result.
+    pub fn chat_history(
+        &self,
+        session_id: SessionId,
+        through: Option<i64>,
+    ) -> Result<TranscriptPage<EventEnvelope>> {
+        let id = session_id.to_string();
+        let high: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT max(seq_id) FROM events WHERE session_id=?1 AND seq_id<=?2",
+                params![id, through.unwrap_or(i64::MAX)],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)?;
+        let boundary: Option<i64> = self.connection.query_row(
+            "SELECT e.seq_id FROM events e
+             WHERE e.session_id=?1 AND e.seq_id<?2 AND e.event_kind IN ('turn.finished','message.appended')
+             AND (json_extract(e.event_json,'$.payload.TurnFinished.status') IN ('completed','failed','cancelled')
+               OR (json_extract(e.event_json,'$.payload.MessageAppended.message.role')='User'
+                 AND json_extract(e.event_json,'$.turn_id') IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM turn_projection t WHERE t.session_id=?1
+                   AND t.event_seq_start<=e.seq_id AND
+                   (t.event_seq_end>=e.seq_id OR t.finished_at IS NULL))))
+             ORDER BY e.seq_id DESC LIMIT 1 OFFSET 7",
+            params![id, high], |row| row.get(0),
+        ).optional().map_err(storage_error)?;
+        let mut statement = self.connection.prepare(
+            r#"SELECT e.event_json, e.seq_id FROM events e
+             WHERE e.session_id=?1 AND e.seq_id>?2 AND e.seq_id<=?3 AND (
+               e.event_kind IN ('message.appended','turn.started','turn.finished','completion.requested',
+                 'completion.finished','session.error','tool.call.requested','tool.execution.finished',
+                 'tool.approval.requested','tool.approval.resolved','session.spawned','session.settings.updated',
+                 'session.queued_message.enqueued','session.queued_message.resolved','session.related_message.recorded')
+               OR (e.event_kind='completion.chunk' AND (
+                 instr(e.event_json,'"Finished"') OR instr(e.event_json,'"OpenToolCall"')
+                 OR instr(e.event_json,'"AppendToolCallArguments"') OR EXISTS (
+                   SELECT 1 FROM active_turn_projection a WHERE a.session_id=?1
+                     AND a.turn_id=json_extract(e.event_json,'$.turn_id')))))
+             ORDER BY e.seq_id"#,
+        ).map_err(storage_error)?;
+        let items = statement
+            .query_map(params![id, boundary.unwrap_or(0), high], |row| {
+                let raw: String = row.get(0)?;
+                let mut event: EventEnvelope =
+                    serde_json::from_str(&raw).map_err(to_sql_conversion)?;
+                event.seq_id = Some(row.get(1)?);
+                Ok(event)
+            })
+            .map_err(storage_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(storage_error)?;
+        Ok(TranscriptPage {
+            items,
+            newest_seq_id: high,
+            oldest_seq_id: boundary,
+            has_more_before: boundary.is_some(),
+        })
     }
 
     pub fn load_event(
@@ -2726,6 +3041,48 @@ impl SqliteSessionStore {
             newest_seq_id,
             has_more_before,
         })
+    }
+
+    pub fn save_chat_auto_approval(&mut self, enabled: bool, event: &EventEnvelope) -> Result<i64> {
+        let tx = self.connection.transaction().map_err(storage_error)?;
+        let statement = if enabled {
+            "INSERT OR IGNORE INTO chat_auto_approvals (session_id) VALUES (?1)"
+        } else {
+            "DELETE FROM chat_auto_approvals WHERE session_id = ?1"
+        };
+        tx.execute(statement, params![event.session_id.to_string()])
+            .map_err(storage_error)?;
+        let seq = Self::append_event_in_tx(&tx, event)?;
+        tx.commit().map_err(storage_error)?;
+        Ok(seq)
+    }
+
+    pub fn load_chat_auto_approvals(&self) -> Result<Vec<SessionId>> {
+        let mut query = self
+            .connection
+            .prepare("SELECT session_id FROM chat_auto_approvals")
+            .map_err(storage_error)?;
+        let rows = query
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(storage_error)?;
+        rows.map(|row| {
+            row.map_err(storage_error)?
+                .parse::<SessionId>()
+                .map_err(|err| BelltowerError::Storage(err.to_string()))
+        })
+        .collect()
+    }
+
+    pub fn rename_session_with_event(&mut self, name: &str, event: &EventEnvelope) -> Result<i64> {
+        let tx = self.connection.transaction().map_err(storage_error)?;
+        tx.execute(
+            "UPDATE sessions SET display_name = ?1 WHERE session_id = ?2",
+            params![name, event.session_id.to_string()],
+        )
+        .map_err(storage_error)?;
+        let seq = Self::append_event_in_tx(&tx, event)?;
+        tx.commit().map_err(storage_error)?;
+        Ok(seq)
     }
 
     pub fn set_default_branch(&mut self, session_id: SessionId, branch_id: BranchId) -> Result<()> {

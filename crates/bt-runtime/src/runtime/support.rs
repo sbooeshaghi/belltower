@@ -194,7 +194,7 @@ pub(super) fn completion_cost_breakdown(
     model: &str,
     usage: &TokenUsage,
 ) -> Result<Option<CostBreakdown>> {
-    if usage.total_tokens == 0 {
+    if usage.reported != Some(true) || usage.total_tokens == 0 {
         return Ok(None);
     }
 
@@ -422,6 +422,7 @@ pub(super) fn build_trace_turns(
 
 pub(super) fn zero_usage() -> TokenUsage {
     TokenUsage {
+        reported: Some(true),
         prompt_tokens: 0,
         completion_tokens: 0,
         total_tokens: 0,
@@ -433,6 +434,7 @@ pub(super) fn zero_usage() -> TokenUsage {
 
 pub(super) fn sum_token_usage(existing: &TokenUsage, next: &TokenUsage) -> TokenUsage {
     TokenUsage {
+        reported: bt_core::combine_usage_reporting(existing.reported, next.reported),
         prompt_tokens: existing.prompt_tokens + next.prompt_tokens,
         completion_tokens: existing.completion_tokens + next.completion_tokens,
         total_tokens: existing.total_tokens + next.total_tokens,

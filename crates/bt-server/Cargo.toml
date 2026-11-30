@@ -25,10 +25,14 @@ bt-protocol = { version = "0.1.0", path = "../bt-protocol" }
 bt-readiness = { version = "0.1.0", path = "../bt-readiness" }
 bt-runtime = { version = "0.1.0", path = "../bt-runtime" }
 bt-tools = { version = "0.1.0", path = "../bt-tools" }
+bt-recorder = { path = "../bt-recorder" }
+tempfile.workspace = true
+bt-web = { path = "../bt-web" }
 camino.workspace = true
 clap.workspace = true
 opentelemetry-proto.workspace = true
 prost.workspace = true
+ring = "0.17.14"
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -42,4 +46,3 @@ uuid.workspace = true
 bt-client = { version = "0.1.0", path = "../bt-client" }
 bt-runtime = { version = "0.1.0", path = "../bt-runtime", features = ["test-support"] }
 futures-util.workspace = true
-tempfile.workspace = true

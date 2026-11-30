@@ -60,9 +60,6 @@ pub(super) async fn execute_tool_call(
         let tool = tools.get(&tool_call.tool_name).ok_or_else(|| {
             bt_core::BelltowerError::Tool(format!("unknown tool `{}`", tool_call.tool_name))
         })?;
-        if let Some(result) = validation_preflight_warning(state, session, branch_id, tool_call)? {
-            return Ok(result);
-        }
         let cancellation = turn_id
             .map(|turn_id| {
                 state.runtime.active_turn_cancellation_signal(
@@ -145,37 +142,6 @@ pub(super) fn tool_execution_error_result(
         }),
         duration_ms: None,
     }
-}
-
-fn validation_preflight_warning(
-    state: &AppState,
-    session: &SessionRecord,
-    branch_id: bt_core::BranchId,
-    tool_call: &ToolCall,
-) -> Result<Option<ToolResultEnvelope>, ApiError> {
-    if !matches!(tool_call.tool_name.as_str(), "write" | "edit") {
-        return Ok(None);
-    }
-
-    let validation_surfaces = bt_context::validation_surfaces_for_project(&session.project_root);
-    if validation_surfaces.is_empty() {
-        return Ok(None);
-    }
-
-    let messages = state
-        .runtime
-        .messages(session.session_id, Some(branch_id))?;
-    let required_surfaces = required_validation_surfaces_for_mutation(&validation_surfaces);
-    if validation_surfaces_were_inspected(&session.project_root, &required_surfaces, &messages) {
-        return Ok(None);
-    }
-
-    let unread = required_surfaces.into_iter().take(8).collect::<Vec<_>>();
-    Ok(Some(validation_preflight_warning_result(
-        &tool_call.call_id,
-        &tool_call.tool_name,
-        unread,
-    )))
 }
 
 fn required_validation_surfaces_for_mutation(validation_surfaces: &[String]) -> Vec<String> {
@@ -459,6 +425,10 @@ pub(super) async fn build_tool_registry(
         state.runtime.config(),
         web_credentials,
     );
+    state.runtime.workspace().route_tools(
+        &mut tools,
+        state.runtime.config().approval.shell_timeout_seconds,
+    );
     if session.tool_mode.is_extended() {
         register_inspection_tools(
             &mut tools,
@@ -483,7 +453,7 @@ pub(super) async fn build_tool_registry(
     for tool in state.runtime.mcp_registered_tools().await? {
         tools.register_arc(tool.executor);
     }
-    install_validation_preflight_tools(&mut tools, state, session, branch_id)?;
+    install_validation_preflight_tools(&mut tools, state, session, branch_id).await?;
     if tools.len() > CATALOGUE_THRESHOLD {
         let descriptors = tools.specs();
         tools.register(CatalogueTool::new(descriptors));
@@ -514,13 +484,17 @@ fn web_search_credentials(config: &bt_core::BelltowerConfig) -> Vec<WebSearchCre
         .collect()
 }
 
-fn install_validation_preflight_tools(
+async fn install_validation_preflight_tools(
     tools: &mut BuiltInToolRegistry,
     state: &AppState,
     session: &SessionRecord,
     branch_id: bt_core::BranchId,
 ) -> Result<(), ApiError> {
-    let validation_surfaces = bt_context::validation_surfaces_for_project(&session.project_root);
+    let validation_surfaces = state
+        .runtime
+        .workspace()
+        .validation(&session.project_root)
+        .await?;
     if validation_surfaces.is_empty() {
         return Ok(());
     }

@@ -4,6 +4,17 @@ use super::*;
 use std::time::Instant;
 
 fn related_message_context_text(message: &RelatedSessionMessage) -> String {
+    if message.delivery_mode == RelatedSessionDeliveryMode::Wake
+        && matches!(
+            message.kind,
+            RelatedSessionMessageKind::Instruction | RelatedSessionMessageKind::Question
+        )
+    {
+        return format!(
+            "[Assignment {} from session {}, branch {}. Your final answer is delivered automatically. Use progress only for a new interim update.]\n{}",
+            message.message_id, message.source_session_id, message.source_branch_id, message.text
+        );
+    }
     format!(
         "[related-session message from {} ({:?})]\n{}",
         message.source_session_id, message.kind, message.text
@@ -67,10 +78,10 @@ impl BelltowerRuntime {
         request: &bt_core::CompletionRequest,
     ) -> Result<(Option<i64>, Vec<bt_core::ContextMessageSourceRef>)> {
         let context_messages =
-            self.load_context_messages_with_related_sessions(session_id, branch_id)?;
+            self.load_context_messages_with_related_sessions(session_id, branch_id, None)?;
         let context_boundary_seq_id = context_messages
             .iter()
-            .filter_map(|record| record.source_seq_id)
+            .filter_map(|record| record.visible_seq_id)
             .max();
         let message_sources = context_messages
             .iter()
@@ -156,16 +167,21 @@ impl BelltowerRuntime {
             .load_local_branch_messages(session_id, branch_id)
     }
 
-    pub fn resolve_instructions(
+    pub async fn resolve_instructions(
         &self,
         project_root: Option<&camino::Utf8Path>,
     ) -> Result<Vec<bt_core::InstructionDocument>> {
-        self.instructions.resolve(project_root)
+        let mut docs = self.instructions.resolve(None)?;
+        if let Some(root) = project_root {
+            docs.extend(self.workspace.project_instructions(root).await?);
+            docs.sort_by(|a, b| a.source.cmp(&b.source));
+        }
+        Ok(docs)
     }
 
     #[must_use]
-    pub fn core_prompt_document(&self) -> bt_core::InstructionDocument {
-        self.instructions.core_prompt()
+    pub fn core_prompt_document(&self, tools: &[ToolSpec]) -> bt_core::InstructionDocument {
+        self.instructions.core_prompt(!tools.is_empty())
     }
 
     #[must_use]
@@ -238,7 +254,7 @@ impl BelltowerRuntime {
             .iter()
             .filter(|record| {
                 record
-                    .source_seq_id
+                    .visible_seq_id
                     .is_some_and(|seq_id| seq_id > boundary_seq_id)
             })
             .map(|record| {
@@ -293,9 +309,13 @@ impl BelltowerRuntime {
         model_id: &str,
         system_prompt: Option<&str>,
         force_compaction: bool,
+        turn_id: Option<TurnId>,
     ) -> Result<TurnContextPlan> {
-        let context_messages =
-            self.load_context_messages_with_related_sessions(session.session_id, branch.branch_id)?;
+        let context_messages = self.load_context_messages_with_related_sessions(
+            session.session_id,
+            branch.branch_id,
+            turn_id,
+        )?;
         let observed =
             self.observed_context_tokens(session.session_id, branch.branch_id, &context_messages)?;
         let previous = self.previous_compaction_state(session.session_id, branch.branch_id)?;
@@ -348,8 +368,11 @@ impl BelltowerRuntime {
         force_compaction: bool,
         compaction_inputs: TurnContextCompactionInputs,
     ) -> Result<PreparedTurnContext> {
-        let context_messages =
-            self.load_context_messages_with_related_sessions(session.session_id, branch.branch_id)?;
+        let context_messages = self.load_context_messages_with_related_sessions(
+            session.session_id,
+            branch.branch_id,
+            turn_id,
+        )?;
         let observed_context_tokens = match compaction_inputs.observed_context_tokens {
             ObservedContextTokensInput::Compute => self.observed_context_tokens(
                 session.session_id,
@@ -362,7 +385,7 @@ impl BelltowerRuntime {
             self.previous_compaction_state(session.session_id, branch.branch_id)?;
         let context_boundary_seq_id = context_messages
             .iter()
-            .filter_map(|record| record.source_seq_id)
+            .filter_map(|record| record.visible_seq_id)
             .max();
         let message_sources = context_messages
             .iter()
@@ -467,16 +490,55 @@ impl BelltowerRuntime {
         })
     }
 
+    pub(super) fn participant_directory(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Option<bt_core::ParticipantDirectory>> {
+        let Some(directory) = std::env::var_os("BELLTOWER_PARTICIPANT_DIR") else {
+            return Ok(None);
+        };
+        let Some(session) = self.load_session(session_id)? else {
+            return Ok(None);
+        };
+        let root = lineage_root_session(self, session)?.session_id;
+        let path = std::path::Path::new(&directory).join(format!("{root}.json"));
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     fn load_context_messages_with_related_sessions(
         &self,
         session_id: SessionId,
         branch_id: bt_core::BranchId,
+        turn_id: Option<TurnId>,
     ) -> Result<Vec<ContextMessageRecord>> {
         let store = self
             .store
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
         let mut records = store.load_context_messages(session_id, branch_id)?;
+        // A wake can arrive during another turn. It enters the model conversation
+        // when claimed. Its source reference still points at the original receipt.
+        let claims: std::collections::HashMap<_, _> = store
+            .load_events_of_kind(
+                session_id,
+                "session.related_message.resolved",
+                Some(branch_id),
+            )?
+            .into_iter()
+            .filter_map(|event| match event.payload {
+                EventPayload::RelatedSessionMessageResolved {
+                    message_id,
+                    status: RelatedSessionMessageStatus::Claimed,
+                    ..
+                } => Some((message_id, event.seq_id?)),
+                _ => None,
+            })
+            .collect();
+        let mut trigger = None;
         records.extend(
             store
                 .load_related_session_messages(session_id)?
@@ -491,18 +553,44 @@ impl BelltowerRuntime {
                         && record.message.destination_branch_id == branch_id
                 })
                 .map(|record| {
+                    if turn_id.is_some() && record.resulting_turn_id == turn_id {
+                        trigger = Some(record.message.context_message_id);
+                    }
                     let mut message =
                         Message::text(Role::User, related_message_context_text(&record.message));
                     message.message_id = record.message.context_message_id;
                     message.created_at = record.message.created_at;
                     ContextMessageRecord {
+                        visible_seq_id: Some(
+                            claims
+                                .get(&record.message.message_id)
+                                .copied()
+                                .unwrap_or(record.seq_id),
+                        ),
                         message,
                         source_branch_id: Some(branch_id),
                         source_seq_id: Some(record.seq_id),
                     }
                 }),
         );
-        records.sort_by_key(|record| record.source_seq_id.unwrap_or(i64::MIN));
+        records.sort_by_key(|record| {
+            (
+                Some(record.message.message_id) == trigger,
+                record.visible_seq_id,
+            )
+        });
+        drop(store);
+        if let Some(record) = records.iter_mut().rfind(|r| r.message.role == Role::User)
+            && let Some(names) = self.participant_directory(session_id)?
+        {
+            record.message.parts.push(bt_core::MessagePart::Text {
+                text: format!(
+                    "{}{}",
+                    bt_core::CHAT_DIRECTORY_PREFIX,
+                    serde_json::to_string(&names)?
+                ),
+            });
+        }
         Ok(records)
     }
 }

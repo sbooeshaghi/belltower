@@ -397,3 +397,18 @@ The correct layering is:
 - canonical event/session store first
 - dataset builder second
 - training, replay, and self-improvement workflows on top of that
+
+## Implemented native trial foundation (2026-10-20)
+
+`bt-eval` now implements the bounded task → independent native trial → frozen
+portable bundle → rubric assessment path described in
+[Native evaluations](../subsystems/native-evaluations.md). It consumes `bt-client`
+for execution and `bt-session` for snapshots. Human reviews and grader judgments
+are append-only derived artifacts keyed to a snapshot hash. This does not implement
+the broader dataset selection/redaction/training layers proposed above.
+
+Executable rubric checks reconstruct captured code with evaluator-owned test
+fixtures and use the canonical server operator-tool path. Their terminal event
+references and results are part of frozen evaluation evidence. Offline HTML
+reports are derived views; they never alter canonical traces or submit human
+assessments. A test failure and an inconclusive check remain distinct.

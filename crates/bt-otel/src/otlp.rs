@@ -171,7 +171,7 @@ fn build_otlp_export(
             "endTimeUnixNano": unix_nanos(turn.end),
             "attributes": turn_span_attributes(turn, session),
             "events": turn.events,
-            "status": otlp_status(turn.status.as_deref() != Some("failed")),
+            "status": match turn.status.as_deref() {Some("completed") => otlp_status(true), Some("failed") => otlp_status(false), _ => json!({"code":0})},
         }));
 
         for llm in &turn.llm_spans {
@@ -185,7 +185,7 @@ fn build_otlp_export(
                 "endTimeUnixNano": unix_nanos(llm.end),
                 "attributes": llm_span_attributes(llm, session, turn.turn_id),
                 "events": llm.events,
-                "status": otlp_status(llm.finish_reason.as_deref() != Some("error")),
+                "status": llm_status(llm.finish_reason.as_deref()),
             }));
         }
 
@@ -200,7 +200,7 @@ fn build_otlp_export(
                 "endTimeUnixNano": unix_nanos(tool.end),
                 "attributes": tool_span_attributes(tool, session, turn.turn_id),
                 "events": tool.events,
-                "status": otlp_status(tool.is_error != Some(true)),
+                "status": tool.is_error.map(|error| otlp_status(!error)).unwrap_or_else(|| json!({"code":0})),
             }));
         }
     }
@@ -1036,7 +1036,9 @@ fn llm_span_attributes(llm: &OtlpLlmSpan, session: &SessionRecord, turn_id: Turn
     if let Some(finish_reason) = &llm.finish_reason {
         attributes.push(string_attr("gen_ai.response.finish_reason", finish_reason));
     }
-    if let Some(usage) = &llm.usage {
+    if let Some(usage) = &llm.usage
+        && usage.reported == Some(true)
+    {
         attributes.push(int_attr(oi_attrs::LLM_TOKEN_PROMPT, usage.prompt_tokens));
         attributes.push(int_attr(
             oi_attrs::LLM_TOKEN_COMPLETION,
@@ -1372,6 +1374,25 @@ fn bool_attr(key: &str, value: bool) -> Value {
             "boolValue": value,
         }
     })
+}
+
+fn llm_status(reason: Option<&str>) -> Value {
+    match reason.map(|r| r.split(':').next().unwrap_or(r)) {
+        None => json!({"code": 0}),
+        Some(r) if r.eq_ignore_ascii_case("cancelled") => json!({"code": 0}),
+        Some(r) => otlp_status(!r.eq_ignore_ascii_case("error")),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn llm_span_status_tracks_the_harness_outcome() {
+    for reason in ["Error", "error", "Error:missing_readable_reasoning"] {
+        assert_eq!(llm_status(Some(reason))["code"], 2);
+    }
+    assert_eq!(llm_status(Some("Stop"))["code"], 1);
+    assert_eq!(llm_status(None)["code"], 0);
+    assert_eq!(llm_status(Some("Cancelled"))["code"], 0);
 }
 
 fn otlp_status(ok: bool) -> Value {

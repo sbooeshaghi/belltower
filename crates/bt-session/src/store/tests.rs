@@ -2221,6 +2221,7 @@ fn context_manifest_projection_preserves_model_visible_message_sources() {
         tools: Vec::new(),
         structured_output: None,
         max_tokens: None,
+        seed: None,
         temperature: None,
         thinking: None,
     };
@@ -3149,6 +3150,57 @@ fn event_log_reconstructs_turn_instruction_provenance() {
 }
 
 #[test]
+fn chat_history_pages_from_the_tail_without_splitting_turns_or_replaying_new_posts() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+    let note = || {
+        EventEnvelope::new(
+            session.session_id,
+            branch.branch_id,
+            SpanKind::Session,
+            EventPayload::MessageAppended {
+                message: Message::text(Role::User, "shared reading"),
+            },
+        )
+    };
+    for _ in 0..20 {
+        store.append_event(&note()).unwrap();
+    }
+    let turn = TurnId::new();
+    let start = store
+        .append_event(&turn_started_event(&session, &branch, turn))
+        .unwrap();
+    for _ in 0..15 {
+        store.append_event(&note()).unwrap();
+    }
+    let end = store
+        .append_event(&turn_finished_event(&session, &branch, turn))
+        .unwrap();
+    let mut page = store.chat_history(session.session_id, None).unwrap();
+    assert!(page.oldest_seq_id.unwrap() < start);
+    assert_eq!(page.newest_seq_id, Some(end));
+    let new_post = store.append_event(&note()).unwrap();
+    let mut ids = Vec::new();
+    loop {
+        ids.extend(page.items.iter().map(|event| event.seq_id.unwrap()));
+        let Some(older) = page.oldest_seq_id else {
+            break;
+        };
+        page = store.chat_history(session.session_id, Some(older)).unwrap();
+    }
+    ids.sort_unstable();
+    assert_eq!(ids, (1..=end).collect::<Vec<_>>());
+    assert_eq!(
+        store
+            .load_events_after(session.session_id, Some(end), 10)
+            .unwrap()[0]
+            .seq_id,
+        Some(new_post)
+    );
+}
+
+#[test]
 fn message_projection_and_replay_work() {
     let mut store = SqliteSessionStore::open_in_memory().expect("store");
     let (session, branch) = sample_session();
@@ -3196,6 +3248,7 @@ fn completion_updates_cost_projection() {
             provider: "openai-compatible".to_owned(),
             model: "o4-mini".to_owned(),
             usage: bt_core::TokenUsage {
+                reported: Some(true),
                 prompt_tokens: 10,
                 completion_tokens: 5,
                 total_tokens: 15,
@@ -3243,6 +3296,7 @@ fn unpriced_completion_updates_counter_without_cost() {
             provider: "openai-compatible".to_owned(),
             model: "unpriced-model".to_owned(),
             usage: bt_core::TokenUsage {
+                reported: Some(true),
                 prompt_tokens: 10,
                 completion_tokens: 5,
                 total_tokens: 15,
@@ -3285,6 +3339,7 @@ fn reprojection_repairs_cost_summary_without_mutating_events() {
             provider: "openai-compatible".to_owned(),
             model: "newly-priced-model".to_owned(),
             usage: bt_core::TokenUsage {
+                reported: Some(true),
                 prompt_tokens: 100,
                 completion_tokens: 50,
                 total_tokens: 150,
@@ -6605,6 +6660,7 @@ fn turn_projection_fixture(
                 provider: "test".to_owned(),
                 model: "test-model".to_owned(),
                 usage: TokenUsage {
+                    reported: Some(true),
                     prompt_tokens: 10,
                     completion_tokens: 5,
                     total_tokens: 15,
@@ -7735,4 +7791,89 @@ fn continuous_export_prefix_stability_with_context_compacted_event() {
     assert_eq!(imported_compacted.0, None);
     assert_eq!(imported_compacted.1, None);
     assert_eq!(imported_compacted.2, "compacted early turns");
+}
+
+#[test]
+fn observed_capture_is_atomic_and_rejects_stale_heads() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+    let raw = super::RawChunkInsert {
+        session_id: session.session_id,
+        branch_id: branch.branch_id,
+        turn_id: None,
+        llm_call_ordinal: None,
+        event_id: None,
+        provider: "codex".into(),
+        stream_name: "source".into(),
+        content: b"original\xff\n".to_vec(),
+    };
+    let event = |index| {
+        Ok(EventEnvelope::new(
+            session.session_id,
+            branch.branch_id,
+            SpanKind::Session,
+            EventPayload::RawChunkPersisted {
+                provider: "codex".into(),
+                chunk_index: index,
+                stream: "source".into(),
+                llm_call_ordinal: None,
+            },
+        ))
+    };
+    assert!(
+        store
+            .append_observed_chunk(&raw, 0, |_| Err(BelltowerError::InvalidState(
+                "injected construction failure".into()
+            )))
+            .is_err()
+    );
+    assert!(
+        store
+            .load_all_raw_chunks(session.session_id)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .load_all_events(session.session_id)
+            .unwrap()
+            .is_empty()
+    );
+    let seq = store.append_observed_chunk(&raw, 0, event).unwrap();
+    assert!(store.append_observed_chunk(&raw, 0, event).is_err());
+    assert_eq!(store.load_all_events(session.session_id).unwrap().len(), 1);
+    assert_eq!(
+        store.load_all_raw_chunks(session.session_id).unwrap()[0].content,
+        raw.content
+    );
+    assert!(
+        store
+            .append_observed_chunk(&raw, seq, |_| Ok(EventEnvelope::new(
+                session.session_id,
+                branch.branch_id,
+                SpanKind::Session,
+                EventPayload::SessionEnded {
+                    reason: "not a capture".into()
+                }
+            )))
+            .is_err()
+    );
+    assert_eq!(
+        store.load_all_raw_chunks(session.session_id).unwrap().len(),
+        1
+    );
+    assert_eq!(store.load_all_events(session.session_id).unwrap().len(), 1);
+    assert!(store.load_unfinished_turns().unwrap().is_empty());
+}
+
+#[test]
+fn durable_recorder_store_uses_full_sync() {
+    let directory = tempdir().unwrap();
+    let store = SqliteSessionStore::open_durable(directory.path().join("recorder.sqlite")).unwrap();
+    let sync: i64 = store
+        .connection
+        .query_row("PRAGMA synchronous", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sync, 2);
 }

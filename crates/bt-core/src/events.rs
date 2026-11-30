@@ -82,6 +82,9 @@ pub enum EventPayload {
         project_root: String,
         connection_id: String,
     },
+    SessionParticipantsRecorded {
+        participants: crate::ParticipantDirectory,
+    },
     SessionSpawnRequested {
         child_session_id: SessionId,
         objective: String,
@@ -246,8 +249,7 @@ pub enum EventPayload {
         budget: BudgetConfig,
     },
     ContextCompacted {
-        #[serde(default)]
-        #[schemars(skip_serializing_if = "crate::schema_support::omit_nondeterministic_default")]
+        #[serde(default = "legacy_compaction_id")]
         compaction_id: CompactionId,
         /// 1-based compaction window ordinal on this branch: how many
         /// compactions (including this one) have been recorded on the branch.
@@ -356,6 +358,7 @@ impl EventPayload {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::SessionStarted { .. } => "session.started",
+            Self::SessionParticipantsRecorded { .. } => "session.participants.recorded",
             Self::SessionSpawnRequested { .. } => "session.spawn.requested",
             Self::SessionSpawned { .. } => "session.spawned",
             Self::SessionHandoffRecorded { .. } => "session.handoff.recorded",
@@ -399,7 +402,7 @@ impl EventPayload {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct EventEnvelope {
     /// Store sequence id; transport-only. Present (possibly `null`) on the
@@ -417,6 +420,43 @@ pub struct EventEnvelope {
     pub occurred_at: OffsetDateTime,
     pub payload: EventPayload,
     pub attributes: BTreeMap<String, Value>,
+}
+
+fn legacy_compaction_id() -> CompactionId {
+    CompactionId(uuid::Uuid::nil())
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "EventEnvelope")]
+struct EventEnvelopeFields {
+    /// Store sequence id; transport-only. Present (possibly `null`) on the
+    /// live event API, absent from `session.bt` bundle event records, and
+    /// excluded from the canonical bytes that `event_hash` covers.
+    pub seq_id: Option<i64>,
+    pub event_id: EventId,
+    pub session_id: SessionId,
+    pub branch_id: BranchId,
+    pub turn_id: Option<TurnId>,
+    pub span_id: SpanId,
+    pub parent_span_id: Option<SpanId>,
+    pub span_kind: SpanKind,
+    pub occurred_at: OffsetDateTime,
+    pub payload: EventPayload,
+    pub attributes: BTreeMap<String, Value>,
+}
+
+impl<'de> Deserialize<'de> for EventEnvelope {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let mut event = EventEnvelopeFields::deserialize(deserializer)?;
+        if let EventPayload::ContextCompacted { compaction_id, .. } = &mut event.payload
+            && compaction_id.0.is_nil()
+        {
+            *compaction_id = CompactionId(event.event_id.0);
+        }
+        Ok(event)
+    }
 }
 
 impl EventEnvelope {
@@ -491,5 +531,34 @@ mod tests {
                 ..
             }
         ));
+    }
+}
+
+#[cfg(test)]
+mod legacy_fidelity_tests {
+    use super::*;
+    #[test]
+    fn legacy_compaction_identity_is_stable_and_event_scoped() {
+        let legacy = serde_json::json!({"ContextCompacted": {
+            "summary":"legacy", "messages_before":10,"messages_after":2,
+            "tokens_before":100,"tokens_after":20,"files_read":[],"files_modified":[]
+        }});
+        let payload: EventPayload = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(
+            payload,
+            serde_json::from_value::<EventPayload>(legacy.clone()).unwrap()
+        );
+        let event = EventEnvelope::new(SessionId::new(), BranchId::new(), SpanKind::Chain, payload);
+        let mut raw = serde_json::to_value(&event).unwrap();
+        raw["payload"] = legacy;
+        let first: EventEnvelope = serde_json::from_value(raw.clone()).unwrap();
+        let second: EventEnvelope = serde_json::from_value(raw).unwrap();
+        assert_eq!(first, second);
+        assert!(
+            matches!(first.payload, EventPayload::ContextCompacted {compaction_id,..} if compaction_id.0 == first.event_id.0)
+        );
+        let roundtrip: EventEnvelope =
+            serde_json::from_value(serde_json::to_value(&first).unwrap()).unwrap();
+        assert_eq!(first, roundtrip);
     }
 }

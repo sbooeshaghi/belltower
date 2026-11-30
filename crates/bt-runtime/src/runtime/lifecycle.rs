@@ -8,10 +8,28 @@ impl BelltowerRuntime {
         config: BelltowerConfig,
         database_path: impl AsRef<std::path::Path>,
     ) -> Result<Self> {
+        Self::open_with_workspace(config, database_path, Default::default())
+    }
+
+    pub fn workspace(&self) -> &bt_tools::workspace::Workspace {
+        &self.workspace
+    }
+
+    pub fn open_with_workspace(
+        config: BelltowerConfig,
+        database_path: impl AsRef<std::path::Path>,
+        workspace: bt_tools::workspace::Workspace,
+    ) -> Result<Self> {
+        if workspace.container_id().is_some() && config.mcp.servers.iter().any(|s| s.enabled) {
+            return Err(bt_core::BelltowerError::Config(
+                "container workspaces require a configuration without host MCP tools".into(),
+            ));
+        }
         let mut trace = StartupTrace::from_env("bt-runtime");
         trace.mark("runtime.open.start");
         trace.mark("store.open.start");
-        let store = SqliteSessionStore::open(database_path)?;
+        let mut store = SqliteSessionStore::open(database_path)?;
+        store.bind_workspace(workspace.container_id().unwrap_or("local"))?;
         trace.mark("store.open.done");
         let (event_bus, _) = broadcast::channel(1024);
         let global_skills = bt_core::config_dir().join("skills");
@@ -22,7 +40,15 @@ impl BelltowerRuntime {
         trace.mark("approval.rehydrate.done");
         let approval_patterns = config.approval.auto_approve_patterns.clone();
         trace.mark("registries.construct.start");
+        let approval_evaluator = Arc::new(PolicyApprovalEvaluator::new(
+            approvals.clone(),
+            approval_patterns,
+        ));
+        for id in store.load_chat_auto_approvals()? {
+            approval_evaluator.set_auto_approval(id, true, false);
+        }
         let runtime = Self {
+            workspace,
             connections: ConnectionRegistry::from_config(&config),
             mcp: McpRegistry::from_config(&config),
             models: LocalModelManager::from_config(&config)?,
@@ -31,10 +57,7 @@ impl BelltowerRuntime {
             store: Mutex::new(store),
             #[cfg(any(test, feature = "test-support"))]
             store_append_fault: Mutex::new(None),
-            approval_evaluator: Arc::new(PolicyApprovalEvaluator::new(
-                approvals.clone(),
-                approval_patterns,
-            )),
+            approval_evaluator,
             approvals,
             event_bus,
             active_cancellations: Mutex::new(HashMap::new()),

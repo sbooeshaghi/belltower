@@ -133,8 +133,6 @@ impl ToolExecutor for WebSearchTool {
     }
 
     fn execute(&self, arguments: Value, _context: ToolContext) -> ToolFuture<'_> {
-        let config = self.config.clone();
-        let credentials = self.credentials.clone();
         Box::pin(async move {
             let call_id = required_string(&arguments, "call_id")?;
             let query = required_string(&arguments, "query")?;
@@ -161,7 +159,8 @@ impl ToolExecutor for WebSearchTool {
                 site,
                 backend: backend.clone(),
             };
-            let backend = select_search_backend(backend.as_deref(), &config, &credentials)?;
+            let backend =
+                select_search_backend(backend.as_deref(), &self.config, &self.credentials)?;
             let response = backend.search(request).await?;
             Ok(ToolResultEnvelope {
                 call_id: ToolCallId::new(call_id),

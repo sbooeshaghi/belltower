@@ -21,6 +21,36 @@ use reqwest::header::{
 };
 use url::Url;
 
+pub(super) async fn task_archive(
+    State(state): State<AppState>,
+    Path(root): Path<SessionId>,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    let bytes = tokio::task::spawn_blocking(move || -> bt_core::Result<Vec<u8>> {
+        let stage = tempfile::tempdir()?;
+        let out = stage.path().join("archive.bttrace");
+        bt_recorder::pack_native_task(root, &out, |directory| {
+            state.runtime.freeze_task_evidence(root, directory)
+        })
+        .map_err(|e| bt_core::BelltowerError::Storage(e.to_string()))?;
+        Ok(std::fs::read(out)?)
+    })
+    .await
+    .map_err(|e| bt_core::BelltowerError::Runtime(e.to_string()))??;
+    Ok((
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/zip".to_string(),
+            ),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{root}.bttrace\""),
+            ),
+        ],
+        bytes,
+    ))
+}
+
 pub(super) async fn session_export(
     State(state): State<AppState>,
     Path((session_id, format)): Path<(SessionId, String)>,

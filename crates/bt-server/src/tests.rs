@@ -263,7 +263,8 @@ impl SseReader {
                 .await
                 .expect("stream chunk")
                 .expect("stream should stay open");
-            self.buffered.extend(self.parser.push(chunk.as_ref()));
+            self.buffered
+                .extend(self.parser.push(chunk.as_ref()).expect("valid SSE"));
         }
     }
 }
@@ -563,6 +564,7 @@ async fn error_envelope_matrix_pins_client_visible_error_classes() {
     let storage_api = api_client(&storage_server);
     let created = storage_api
         .create_session(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -624,6 +626,115 @@ async fn error_envelope_matrix_pins_client_visible_error_classes() {
 }
 
 #[tokio::test]
+async fn unnamed_chats_share_project_files_and_rename_without_changing_identity() {
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("measurements.csv"), "signal\n2\n4\n9\n").unwrap();
+    let server = spawn_server(BelltowerConfig::from_embedded().unwrap()).await;
+    let api = api_client(&server);
+    let request = CreateSessionRequest {
+        execution: None,
+        approval_mode: None,
+        project_root: project.path().to_str().unwrap().into(),
+        connection_id: ConnectionId::new("local"),
+        model_id: None,
+        tool_mode: None,
+        display_name: None,
+        objective: None,
+        budget: None,
+    };
+    let a = api.create_session(&request).await.unwrap();
+    let b = api.create_session(&request).await.unwrap();
+    for chat in [&a, &b] {
+        let preview = api.project_files(chat.session.session_id).await.unwrap();
+        assert_eq!(preview.files, ["measurements.csv"]);
+        assert!(!preview.limited);
+    }
+    let id = a.session.session_id;
+    let mut rename = bt_protocol::RenameSessionRequest {
+        branch_id: a.branch.branch_id,
+        display_name: "QC".into(),
+    };
+    api.rename_session(id, &rename).await.unwrap();
+    rename.display_name = "   ".into();
+    assert!(api.rename_session(id, &rename).await.is_err());
+    let listed = api.list_chats().await.unwrap();
+    assert!(
+        listed
+            .sessions
+            .iter()
+            .any(|s| s.session_id == id && s.display_name.as_deref() == Some("QC"))
+    );
+    let journal = api.session_events(id, None).await.unwrap();
+    assert_eq!(journal.events.iter().filter(|e| matches!(&e.payload,
+        EventPayload::OperatorCommandRecorded { command_type, output, .. } if command_type == "rename" && output == "QC")).count(), 1);
+}
+
+#[tokio::test]
+async fn shared_chat_posts_are_attributed_and_retryable_without_starting_a_turn() {
+    let server = spawn_server(BelltowerConfig::from_embedded().unwrap()).await;
+    let api = api_client(&server);
+    let created = api
+        .create_session(&CreateSessionRequest {
+            execution: None,
+            approval_mode: None,
+            project_root: "/tmp/project".into(),
+            connection_id: ConnectionId::new("local"),
+            model_id: None,
+            tool_mode: None,
+            display_name: Some("Readings".into()),
+            objective: None,
+            budget: None,
+        })
+        .await
+        .unwrap();
+    let session = created.session.session_id;
+    assert_eq!(
+        api.list_chats().await.unwrap().sessions[0].session_id,
+        session
+    );
+    assert!(api.list_sessions().await.unwrap().sessions.is_empty());
+    let ada = "Ada".to_owned().try_into().unwrap();
+    let lin: bt_core::ParticipantName = "Lin".to_owned().try_into().unwrap();
+    let post = bt_protocol::PostChatRequest {
+        branch_id: created.branch.branch_id,
+        message_id: bt_core::MessageId::new(),
+        participant: ada,
+        text: "First reading: 8".into(),
+    };
+    let (first, retry) = tokio::join!(api.post_chat(session, &post), api.post_chat(session, &post));
+    assert_eq!(first.unwrap(), retry.unwrap());
+    let mut second = bt_protocol::PostChatRequest {
+        message_id: bt_core::MessageId::new(),
+        text: "Second reading: 12".into(),
+        ..post.clone()
+    };
+    let collaborator = api_client(&server).with_participant(lin.clone());
+    collaborator.post_chat(session, &second).await.unwrap();
+    second.text = "altered reading".into();
+    assert!(collaborator.post_chat(session, &second).await.is_err());
+    second.message_id = bt_core::MessageId::new();
+    second.text = "  ".into();
+    assert!(api.post_chat(session, &second).await.is_err());
+    second.text = "wrong branch".into();
+    second.branch_id = bt_core::BranchId::new();
+    assert!(api.post_chat(session, &second).await.is_err());
+    let events = api.session_events(session, None).await.unwrap();
+    let posts: Vec<_> = events
+        .events
+        .iter()
+        .filter_map(|event| {
+            if let EventPayload::MessageAppended { message } = &event.payload {
+                assert!(event.turn_id.is_none());
+                return message.participant.as_ref().map(ToString::to_string);
+            }
+            None
+        })
+        .collect();
+    assert_eq!(posts, ["Ada", "Lin"]);
+    assert!(api.session_turns(session).await.unwrap().turns.is_empty());
+}
+
+#[tokio::test]
 async fn missing_session_read_routes_return_not_found() {
     let server = spawn_server(BelltowerConfig::from_embedded().expect("config")).await;
     let client = Client::new();
@@ -658,6 +769,7 @@ async fn approve_missing_tool_call_returns_not_found() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("openai"),
@@ -709,6 +821,7 @@ async fn approve_with_wrong_tool_name_returns_not_found_and_keeps_pending_approv
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -789,6 +902,7 @@ async fn route_inventory_sanity_covers_current_release_candidate_surface() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("openai"),
@@ -1112,7 +1226,7 @@ async fn model_routes_report_backends_and_recommendations() {
         local
             .models
             .iter()
-            .any(|model| model.model_id == "qwen2.5-coder:7b")
+            .any(|model| model.model_id == "gpt-oss:20b")
     );
     assert!(
         local
@@ -1156,6 +1270,7 @@ async fn session_round_trip_persists_messages_events_and_raw_chunks() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
             connection_id: ConnectionId::new("local"),
@@ -1206,8 +1321,7 @@ async fn session_round_trip_persists_messages_events_and_raw_chunks() {
         .expect("messages body");
     assert_eq!(messages.messages.len(), 2);
     assert!(messages.messages.iter().any(|message| {
-        message.role == Role::Assistant
-            && matches!(message.parts.as_slice(), [MessagePart::Text { text }] if text == "hello")
+        message.role == Role::Assistant && message.text_parts().collect::<String>() == "hello"
     }));
 
     let events: SessionEventsResponse = server
@@ -1352,7 +1466,7 @@ async fn session_round_trip_persists_messages_events_and_raw_chunks() {
     assert!(
         completion_raw_chunk_indexes
             .iter()
-            .all(|raw_chunk_index| raw_chunk_index.is_some())
+            .any(|raw_chunk_index| raw_chunk_index.is_some())
     );
 
     let raw_chunks: SessionRawChunksResponse = server
@@ -1368,6 +1482,26 @@ async fn session_round_trip_persists_messages_events_and_raw_chunks() {
         .await
         .expect("raw chunks body");
     assert!(!raw_chunks.chunks.is_empty());
+    let linked_raw_ids = completion_raw_chunk_indexes
+        .iter()
+        .filter_map(|id| **id)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        linked_raw_ids,
+        raw_chunks
+            .chunks
+            .iter()
+            .map(|chunk| chunk.chunk_id)
+            .collect()
+    );
+    assert_eq!(
+        completion_raw_chunk_indexes
+            .iter()
+            .filter(|id| id.is_some())
+            .count(),
+        linked_raw_ids.len(),
+        "each transport record is linked exactly once"
+    );
     assert!(raw_chunks.chunks.iter().all(|chunk| {
         chunk.branch_id == Some(created.branch.branch_id)
             && chunk.turn_id == Some(turn_start.0)
@@ -1393,7 +1527,10 @@ async fn session_round_trip_persists_messages_events_and_raw_chunks() {
         .decode(&raw_chunks.chunks[0].content_base64)
         .expect("decode raw chunk");
     let decoded = String::from_utf8(decoded).expect("utf8 raw chunk");
-    assert!(decoded.contains("\"choices\""));
+    assert_eq!(
+        serde_json::from_str::<Value>(&decoded).unwrap()["kind"],
+        "http_request"
+    );
 
     let turn_raw_chunks: TurnRawChunksPageResponse = server
         .request(
@@ -1600,6 +1737,7 @@ async fn failed_streaming_turn_records_session_error_and_failed_turn_finish() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -1691,11 +1829,11 @@ async fn failed_streaming_turn_records_session_error_and_failed_turn_finish() {
             && status == "failed"
             && finish_reason.as_deref() == Some("provider_error")
     )));
-    assert!(!events.events.iter().any(|event| {
-        matches!(event.payload, EventPayload::CompletionFinished { .. })
+    assert!(events.events.iter().any(|event| {
+        matches!(&event.payload, EventPayload::CompletionFinished { finish_reason, .. } if finish_reason.starts_with("Error"))
             && event.turn_id == Some(turn_id)
     }));
-    assert!(!events.events.iter().any(|event| {
+    assert!(events.events.iter().any(|event| {
         matches!(event.payload, EventPayload::RawChunkPersisted { .. })
             && event.turn_id == Some(turn_id)
     }));
@@ -1706,11 +1844,11 @@ async fn pre_turn_failure_closes_prestarted_turn() {
     let mut config = BelltowerConfig::from_embedded().expect("config");
     config.connections.push(ConnectionDescriptor {
         id: ConnectionId::new("preflight-auth"),
-        provider: "openai-chatgpt".to_owned(),
+        provider: "openrouter".to_owned(),
         base_url: reqwest::Url::parse("https://example.invalid/v1/").expect("preflight url"),
         default_model: "gpt-5.4-mini".to_owned(),
         auth_methods: Vec::new(),
-        auth_sources: Vec::new(),
+        auth_sources: vec!["env:BT_TEST_MISSING_PREFLIGHT_KEY".into()],
         model_fallbacks: Vec::new(),
         discoverable_model_selectors: Vec::new(),
     });
@@ -1720,6 +1858,7 @@ async fn pre_turn_failure_closes_prestarted_turn() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("preflight-auth"),
@@ -1838,6 +1977,7 @@ async fn storage_failure_during_turn_records_error_and_halts() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -1957,8 +2097,8 @@ async fn storage_failure_during_turn_records_error_and_halts() {
             && status == "failed"
             && finish_reason.as_deref() == Some("storage_error")
     )));
-    assert!(!events.events.iter().any(|event| {
-        matches!(event.payload, EventPayload::CompletionFinished { .. })
+    assert!(events.events.iter().any(|event| {
+        matches!(&event.payload, EventPayload::CompletionFinished { finish_reason, .. } if finish_reason.starts_with("Error"))
             && event.turn_id == Some(turn_id)
     }));
 }
@@ -1972,6 +2112,7 @@ async fn wall_clock_budget_exhaustion_records_checkpoint_and_persists_cancel_sta
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -2124,6 +2265,7 @@ async fn wall_clock_budget_accounting_survives_server_restart() {
     let created: CreateSessionResponse = first_server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -2248,6 +2390,7 @@ async fn session_settings_can_be_updated() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -2296,6 +2439,7 @@ async fn session_budget_route_configures_runtime_budget() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -2369,6 +2513,7 @@ async fn settings_and_budget_updates_preserve_explicit_branch_provenance_across_
     let created: CreateSessionResponse = first_server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -2533,6 +2678,7 @@ async fn settings_and_budget_updates_preserve_explicit_branch_provenance_across_
     let unrelated: CreateSessionResponse = first_server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -2708,6 +2854,7 @@ async fn compact_route_runs_runtime_owned_compaction() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("openai"),
@@ -2835,6 +2982,7 @@ async fn compact_route_returns_truthful_noop_without_compaction_event() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("openai"),
@@ -2917,6 +3065,7 @@ async fn proactive_compaction_records_model_summary_and_session_continues() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -3125,6 +3274,7 @@ async fn degraded_mcp_servers_do_not_break_turn_execution() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -3170,8 +3320,7 @@ async fn degraded_mcp_servers_do_not_break_turn_execution() {
         .await
         .expect("messages body");
     assert!(messages.messages.iter().any(|message| {
-        message.role == Role::Assistant
-            && matches!(message.parts.as_slice(), [MessagePart::Text { text }] if text == "hello")
+        message.role == Role::Assistant && message.text_parts().collect::<String>() == "hello"
     }));
 
     let listed: McpServersResponse = server
@@ -3197,6 +3346,7 @@ async fn session_export_returns_legacy_bundle_jsonl_html_sharegpt_and_otlp() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -3413,10 +3563,7 @@ async fn session_export_returns_legacy_bundle_jsonl_html_sharegpt_and_otlp() {
                 .is_some_and(|value| value == "hello")
     }));
     assert!(conversations.iter().any(|message| {
-        message["from"] == "gpt"
-            && message["value"]
-                .as_str()
-                .is_some_and(|value| value == "hello")
+        message["from"] == "gpt" && message["value"] == "[reasoning]\nfixture reasoning\nhello"
     }));
 
     let otlp: SessionExportResponse = server
@@ -3447,6 +3594,7 @@ async fn otlp_push_uploads_real_protobuf_to_collector() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -3562,6 +3710,7 @@ async fn otlp_push_reports_protobuf_partial_success_details() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -3624,6 +3773,7 @@ async fn otlp_push_reports_json_warning_only_partial_success() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -3682,6 +3832,7 @@ async fn otlp_push_keeps_success_when_collector_returns_unreadable_success_body(
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -3745,6 +3896,7 @@ async fn live_otlp_push_to_arize_preserves_session_correlation_across_turn_trace
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
             connection_id: ConnectionId::new("openai"),
@@ -3825,6 +3977,7 @@ async fn live_otlp_push_to_arize_preserves_session_correlation_across_turn_trace
                 model: "o4-mini".to_owned(),
                 finish_reason: FinishReason::Stop,
                 usage: TokenUsage {
+                    reported: Some(true),
                     prompt_tokens: 42,
                     completion_tokens: 14,
                     total_tokens: 56,
@@ -3934,6 +4087,7 @@ async fn live_otlp_push_to_arize_preserves_session_correlation_across_turn_trace
                 model: "o4-mini".to_owned(),
                 finish_reason: FinishReason::ToolUse,
                 usage: TokenUsage {
+                    reported: Some(true),
                     prompt_tokens: 64,
                     completion_tokens: 11,
                     total_tokens: 75,
@@ -4046,6 +4200,7 @@ async fn live_otlp_push_to_arize_preserves_session_correlation_across_turn_trace
                 model: "o4-mini".to_owned(),
                 finish_reason: FinishReason::ToolUse,
                 usage: TokenUsage {
+                    reported: Some(true),
                     prompt_tokens: 73,
                     completion_tokens: 9,
                     total_tokens: 82,
@@ -4149,6 +4304,7 @@ async fn live_otlp_push_to_arize_preserves_session_correlation_across_turn_trace
                 model: "o4-mini".to_owned(),
                 finish_reason: FinishReason::Stop,
                 usage: TokenUsage {
+                    reported: Some(true),
                     prompt_tokens: 91,
                     completion_tokens: 15,
                     total_tokens: 106,
@@ -4278,6 +4434,7 @@ async fn operator_commands_are_recorded_in_session_events() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -4404,6 +4561,7 @@ async fn clear_queue_route_drains_runtime_queue_and_records_drops() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -4515,6 +4673,7 @@ async fn spawn_route_creates_child_session_with_lineage_and_events() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("openai"),
@@ -4567,6 +4726,8 @@ async fn spawn_route_creates_child_session_with_lineage_and_events() {
             &format!("sessions/{}/spawn", created.session.session_id),
         )
         .json(&SpawnSessionRequest {
+            participant: Some("Lin".to_owned().try_into().unwrap()),
+            execution: None,
             dispatch: Some(false),
             parent_branch_id: created.branch.branch_id,
             parent_turn_id: None,
@@ -4595,6 +4756,54 @@ async fn spawn_route_creates_child_session_with_lineage_and_events() {
     );
     assert_eq!(spawned.child_session.parent_turn_id, Some(turn_id));
 
+    let child_turn = TurnId::new();
+    server
+        .runtime
+        .record_turn_started(
+            spawned.child_session.session_id,
+            spawned.child_branch.branch_id,
+            child_turn,
+            "openai-compatible".into(),
+            "o4-mini".into(),
+            0,
+            spawned.child_session.settings_revision_id,
+            bt_core::TurnStartSource::UserMessage,
+            None,
+        )
+        .unwrap();
+    let archive = server
+        .request(
+            &client,
+            Method::GET,
+            &format!("sessions/{}/task.bttrace", created.session.session_id),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("task.bttrace");
+    std::fs::write(&file, archive).unwrap();
+    let task = bt_recorder::ingest(&file).unwrap();
+    assert_eq!(task.task.root, created.session.session_id);
+    assert_eq!(task.task.members.len(), 2);
+    assert_eq!(task.task.members[1].parent, Some(task.task.root));
+    assert!(matches!(
+        task.sessions[1].lifecycle,
+        bt_recorder::Lifecycle::Open { .. }
+    ));
+    let mut restored =
+        bt_recorder::Recorder::open(&directory.path().join("import.sqlite")).unwrap();
+    let imported = restored.import(&file).unwrap();
+    let repacked = restored
+        .pack(task.task.root, &directory.path().join("again.bttrace"))
+        .unwrap();
+    assert_eq!(repacked.snapshot_hash, imported.snapshot_hash);
+
     let parent_events: SessionEventsResponse = server
         .request(
             &client,
@@ -4607,6 +4816,15 @@ async fn spawn_route_creates_child_session_with_lineage_and_events() {
         .json()
         .await
         .expect("parent events body");
+    let spawn = parent_events
+        .events
+        .iter()
+        .find(|e| matches!(e.payload, EventPayload::SessionSpawned { .. }))
+        .unwrap();
+    assert_eq!(
+        spawn.attributes["belltower.spawn.actor"],
+        serde_json::json!({"origin":"operator","participant":"Lin"})
+    );
     assert!(parent_events.events.iter().any(|event| matches!(
         &event.payload,
         EventPayload::SessionSpawnRequested {
@@ -4664,6 +4882,7 @@ async fn workflow_route_reports_parent_child_runtime_state() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("openai"),
@@ -4706,6 +4925,8 @@ async fn workflow_route_reports_parent_child_runtime_state() {
             &format!("sessions/{}/spawn", created.session.session_id),
         )
         .json(&SpawnSessionRequest {
+            participant: None,
+            execution: None,
             dispatch: Some(false),
             parent_branch_id: created.branch.branch_id,
             parent_turn_id: None,
@@ -4837,6 +5058,7 @@ async fn operator_spawn_dispatches_child_objective_and_wakes_parent() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -4860,6 +5082,8 @@ async fn operator_spawn_dispatches_child_objective_and_wakes_parent() {
             &format!("sessions/{}/spawn", created.session.session_id),
         )
         .json(&SpawnSessionRequest {
+            participant: None,
+            execution: None,
             dispatch: None,
             parent_branch_id: created.branch.branch_id,
             parent_turn_id: None,
@@ -5237,6 +5461,7 @@ async fn operator_shell_commands_record_tool_and_command_events() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
             connection_id: ConnectionId::new("local"),
@@ -5369,6 +5594,82 @@ async fn operator_shell_commands_record_tool_and_command_events() {
 }
 
 #[tokio::test]
+async fn operator_shell_terminal_survives_client_disconnect() {
+    let server = spawn_server(BelltowerConfig::from_embedded().unwrap()).await;
+    let client = Client::new();
+    let root = tempfile::TempDir::new().unwrap();
+    let created: CreateSessionResponse = server
+        .request(&client, Method::POST, "sessions")
+        .json(&CreateSessionRequest {
+            execution: None,
+            approval_mode: None,
+            project_root: root.path().display().to_string(),
+            connection_id: ConnectionId::new("local"),
+            model_id: None,
+            tool_mode: None,
+            display_name: None,
+            objective: None,
+            budget: None,
+        })
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let request = server
+        .request(
+            &client,
+            Method::POST,
+            &format!("sessions/{}/commands/shell", created.session.session_id),
+        )
+        .json(&RunShellCommandRequest {
+            branch_id: created.branch.branch_id,
+            raw_input: "test disconnect".into(),
+            command: "sleep 0.5; printf survived".into(),
+            timeout_seconds: Some(5),
+        });
+    let pending = tokio::spawn(async move { request.send().await });
+    let session = created.session.session_id;
+    let mut admitted = false;
+    for _ in 0..100 {
+        if server
+            .runtime
+            .replay_events_after(session, None, 100)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e.payload, EventPayload::ToolCallRequested { .. }))
+        {
+            admitted = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(admitted, "shell request was not committed");
+    pending.abort();
+    let _ = pending.await;
+    let mut terminal = None;
+    for _ in 0..200 {
+        terminal = server
+            .runtime
+            .replay_events_after(session, None, 100)
+            .unwrap()
+            .into_iter()
+            .find_map(|e| match e.payload {
+                EventPayload::ToolExecutionFinished { result, .. } => Some(result),
+                _ => None,
+            });
+        if terminal.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let result = terminal.expect("admitted shell must retain a terminal after disconnect");
+    assert_eq!(result.output["stdout"], "survived");
+    assert!(!result.is_error);
+}
+
+#[tokio::test]
 async fn operator_shell_request_admission_is_atomic_on_storage_failure() {
     let server = spawn_server(BelltowerConfig::from_embedded().expect("config")).await;
     let client = Client::new();
@@ -5376,6 +5677,7 @@ async fn operator_shell_request_admission_is_atomic_on_storage_failure() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
             connection_id: ConnectionId::new("local"),
@@ -5435,6 +5737,7 @@ async fn operator_shell_route_recovers_terminal_batch_after_storage_failure() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
             connection_id: ConnectionId::new("local"),
@@ -5562,6 +5865,7 @@ async fn branch_create_and_activate_preserve_handoff_context() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -5677,6 +5981,7 @@ async fn branch_create_can_fork_from_explicit_event_boundary() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -5779,6 +6084,7 @@ async fn event_stream_replays_from_last_event_id_and_delivers_live_updates() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -5913,6 +6219,7 @@ async fn event_stream_delivers_completion_chunks_before_turn_finishes() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -6013,6 +6320,7 @@ async fn event_stream_recovers_from_broadcast_lag_by_replaying_store_events() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -6113,6 +6421,7 @@ async fn event_stream_replays_across_process_restart_without_duplicates() {
 
     let created = api
         .create_session(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -6312,6 +6621,7 @@ async fn same_turn_continuation_manifest_uses_committed_tool_messages() {
     std::fs::write(project_root.path().join("README.md"), "fixture").expect("fixture file");
     let created = client
         .create_session(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
             connection_id: ConnectionId::new("local"),
@@ -6484,6 +6794,7 @@ async fn inspection_contract_min_reconstructs_canonical_session_truth() {
 
     let created = client
         .create_session(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
             connection_id: ConnectionId::new("local"),
@@ -6696,12 +7007,13 @@ async fn inspection_contract_min_reconstructs_canonical_session_truth() {
             if result.call_id == ToolCallId::new("call-mcp-approval")
                 && result.output["echoed"] == "remote hello"
     )));
-    assert!(messages.messages.iter().any(|message| matches!(
-        message.parts.as_slice(),
-        [MessagePart::Text { text }]
-            if message.role == Role::Assistant
-                && text == "inspection contract complete"
-    )));
+    assert!(
+        messages
+            .messages
+            .iter()
+            .any(|message| message.role == Role::Assistant
+                && message.text_parts().collect::<String>() == "inspection contract complete")
+    );
 
     let commands = client
         .branch_operator_commands_page(
@@ -6917,6 +7229,7 @@ async fn control_persistence_survives_restart_via_protocol_path() {
 
     let created = client
         .create_session(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -7046,17 +7359,25 @@ async fn control_persistence_survives_restart_via_protocol_path() {
             .session_queue(created.session.session_id)
             .await
             .expect("queue inspection");
-        if candidate.inspection.cancel_requested && candidate.inspection.pending_steer_count == 1 {
+        // Cancellation can finish before this GET. Both a pending pair and
+        // a durably consumed pair are valid; an ephemeral state is not a
+        // restart contract. The event assertions below prove persistence.
+        if (candidate.inspection.cancel_requested && candidate.inspection.pending_steer_count == 1)
+            || (!candidate.inspection.cancel_requested
+                && candidate.inspection.pending_steer_count == 0)
+        {
             queue = Some(candidate);
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
-    let queue = queue.expect("pending controls should be visible before restart");
-    assert_eq!(
-        queue.inspection.runtime_state,
-        SessionRuntimeState::CancelRequested
-    );
+    let queue = queue.expect("controls should be pending or durably consumed before restart");
+    if queue.inspection.cancel_requested {
+        assert_eq!(
+            queue.inspection.runtime_state,
+            SessionRuntimeState::CancelRequested
+        );
+    }
 
     send_handle.abort();
     drop(first_server);
@@ -7178,6 +7499,7 @@ async fn built_system_prompt_includes_runtime_context_instructions_and_plan() {
     let tool_specs = tools.specs();
     let instructions = runtime
         .resolve_instructions(Some(&session.project_root))
+        .await
         .expect("instructions");
     let plan = runtime
         .current_plan(session.session_id, branch.branch_id)
@@ -7190,6 +7512,7 @@ async fn built_system_prompt_includes_runtime_context_instructions_and_plan() {
         &instructions,
         plan.as_ref(),
     )
+    .await
     .expect("prompt");
     let prompt = &built_prompt.prompt;
 
@@ -7250,6 +7573,7 @@ async fn approval_round_trip_executes_tool_and_continues_turn() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
             connection_id: ConnectionId::new("local"),
@@ -7351,11 +7675,13 @@ async fn approval_round_trip_executes_tool_and_continues_turn() {
                 && result.call_id.to_string() == "call-approval"
                 && result.output["stdout"] == "approved"
     )));
-    assert!(resumed_messages.messages.iter().any(|message| matches!(
-        message.parts.as_slice(),
-        [MessagePart::Text { text }]
-            if message.role == Role::Assistant && text == "complete"
-    )));
+    assert!(
+        resumed_messages
+            .messages
+            .iter()
+            .any(|message| message.role == Role::Assistant
+                && message.text_parts().collect::<String>() == "complete")
+    );
 
     {
         let requests = mock_provider
@@ -7498,6 +7824,15 @@ async fn approval_round_trip_executes_tool_and_continues_turn() {
 
 #[tokio::test]
 async fn once_approval_does_not_authorize_repeated_identical_request() {
+    repeated_approval(false).await;
+}
+
+#[tokio::test]
+async fn automatic_chat_approval_resumes_then_records_policy_decisions() {
+    repeated_approval(true).await;
+}
+
+async fn repeated_approval(automatic: bool) {
     let mock_provider = spawn_mock_repeated_approval_provider().await;
     let server = spawn_server(config_for_mock_provider(&mock_provider.base_url)).await;
     let client = Client::new();
@@ -7506,6 +7841,7 @@ async fn once_approval_does_not_authorize_repeated_identical_request() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
             connection_id: ConnectionId::new("local"),
@@ -7542,6 +7878,27 @@ async fn once_approval_does_not_authorize_repeated_identical_request() {
         SessionRuntimeState::WaitingOnApproval
     );
 
+    let mode = format!("sessions/{}/approval-mode", created.session.session_id);
+    let change_mode = |enabled: bool| {
+        server.request(&client, Method::POST, &mode)
+        .json(&json!({"branch_id":created.branch.branch_id, "automatic":enabled, "participant":"Mira"}))
+    };
+    if automatic {
+        assert!(
+            change_mode(true)
+                .send()
+                .await
+                .unwrap()
+                .json::<bool>()
+                .await
+                .unwrap()
+        );
+        assert!(
+            !server
+                .runtime
+                .child_inherits_auto_approval(created.session.session_id)
+        );
+    }
     let call_id = ToolCallId::new("call-approval-repeat");
     let approval = server
         .request(
@@ -7564,6 +7921,37 @@ async fn once_approval_does_not_authorize_repeated_identical_request() {
         .await
         .expect("approve tool");
     assert_eq!(approval.status(), StatusCode::ACCEPTED);
+    if automatic {
+        assert_eq!(
+            settle(&api, created.session.session_id).await,
+            SessionRuntimeState::Idle
+        );
+        let events = server
+            .runtime
+            .all_events(created.session.session_id)
+            .unwrap();
+        assert!(events.iter().any(|event| matches!(&event.payload, EventPayload::ToolApprovalResolved {decision: ApprovalDecision::Approved {source: ApprovalDecisionSource::Policy {rule},..},..} if rule == "session_auto_approve")));
+        assert!(
+            !change_mode(false)
+                .send()
+                .await
+                .unwrap()
+                .json::<bool>()
+                .await
+                .unwrap()
+        );
+        assert!(
+            !server
+                .request(&client, Method::GET, &mode)
+                .send()
+                .await
+                .unwrap()
+                .json::<bool>()
+                .await
+                .unwrap()
+        );
+        return;
+    }
     assert_eq!(
         settle(&api, created.session.session_id).await,
         SessionRuntimeState::WaitingOnApproval
@@ -7635,6 +8023,7 @@ async fn approval_resume_suspends_sibling_tool_calls_from_same_response() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
             connection_id: ConnectionId::new("local"),
@@ -7763,11 +8152,13 @@ async fn approval_resume_suspends_sibling_tool_calls_from_same_response() {
         .json()
         .await
         .expect("messages body");
-    assert!(final_messages.messages.iter().any(|message| matches!(
-        message.parts.as_slice(),
-        [MessagePart::Text { text }]
-            if message.role == Role::Assistant && text == "complete"
-    )));
+    assert!(
+        final_messages
+            .messages
+            .iter()
+            .any(|message| message.role == Role::Assistant
+                && message.text_parts().collect::<String>() == "complete")
+    );
 }
 
 #[tokio::test]
@@ -7780,6 +8171,7 @@ async fn approval_round_trip_resumes_pending_call_on_original_branch() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
             connection_id: ConnectionId::new("local"),
@@ -7906,11 +8298,13 @@ async fn approval_round_trip_resumes_pending_call_on_original_branch() {
                 && result.call_id.to_string() == "call-approval"
                 && result.output["stdout"] == "approved"
     )));
-    assert!(resumed_messages.messages.iter().any(|message| matches!(
-        message.parts.as_slice(),
-        [MessagePart::Text { text }]
-            if message.role == Role::Assistant && text == "complete"
-    )));
+    assert!(
+        resumed_messages
+            .messages
+            .iter()
+            .any(|message| message.role == Role::Assistant
+                && message.text_parts().collect::<String>() == "complete")
+    );
 
     let events: SessionEventsResponse = server
         .request(
@@ -7951,6 +8345,7 @@ async fn approval_resume_keeps_paused_settings_revision_after_session_model_chan
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
             connection_id: ConnectionId::new("local"),
@@ -8935,6 +9330,7 @@ async fn answer_round_trip_starts_resumed_turn_before_result_events() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -9110,6 +9506,7 @@ async fn answer_round_trip_resumes_pending_call_on_original_branch() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -9281,6 +9678,7 @@ async fn answer_resume_keeps_paused_settings_revision_after_session_model_change
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -9442,6 +9840,7 @@ async fn busy_session_send_returns_queued_outcome() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -9460,16 +9859,18 @@ async fn busy_session_send_returns_queued_outcome() {
 
     let send_url = server.url(&format!("sessions/{}/message", created.session.session_id));
     let barrier = Arc::new(tokio::sync::Barrier::new(3));
-    let mut handles = ["start working", "follow up"]
+    let mut handles = [("Ada", "start working"), ("Lin", "follow up")]
         .into_iter()
-        .map(|message| {
+        .map(|(name, text)| {
             let barrier = Arc::clone(&barrier);
             let send_client = client.clone();
             let send_url = send_url.clone();
             let token = server.token.clone();
+            let mut message = Message::text(Role::User, text);
+            message.participant = Some(name.to_owned().try_into().unwrap());
             let request = SendMessageRequest {
                 branch_id: created.branch.branch_id,
-                message: Message::text(Role::User, message),
+                message,
             };
             tokio::spawn(async move {
                 barrier.wait().await;
@@ -9553,6 +9954,25 @@ async fn busy_session_send_returns_queued_outcome() {
         })
         .count();
     assert_eq!(queued_turn_starts, 1);
+    let authors: std::collections::BTreeMap<_, _> = events
+        .events
+        .iter()
+        .filter_map(|event| {
+            if let EventPayload::MessageAppended { message } = &event.payload {
+                Some((
+                    message.participant.as_ref()?.to_string(),
+                    message.text_parts().collect::<String>(),
+                ))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        authors.get("Ada").map(String::as_str),
+        Some("start working")
+    );
+    assert_eq!(authors.get("Lin").map(String::as_str), Some("follow up"));
 }
 
 #[tokio::test]
@@ -9564,6 +9984,7 @@ async fn idle_cancel_request_does_not_queue_next_direct_message() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -9637,6 +10058,7 @@ async fn steer_during_in_flight_turn_runs_a_follow_up_turn() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -9700,11 +10122,7 @@ async fn steer_during_in_flight_turn_runs_a_follow_up_turn() {
         .await
         .expect("messages body");
     assert!(messages.messages.iter().any(|message| {
-        matches!(
-            message.parts.as_slice(),
-            [MessagePart::Text { text }]
-                if message.role == Role::Assistant && text == "initial"
-        )
+        message.role == Role::Assistant && message.text_parts().collect::<String>() == "initial"
     }));
     assert!(messages.messages.iter().any(|message| {
         matches!(
@@ -9714,11 +10132,7 @@ async fn steer_during_in_flight_turn_runs_a_follow_up_turn() {
         )
     }));
     assert!(messages.messages.iter().any(|message| {
-        matches!(
-            message.parts.as_slice(),
-            [MessagePart::Text { text }]
-                if message.role == Role::Assistant && text == "redirected"
-        )
+        message.role == Role::Assistant && message.text_parts().collect::<String>() == "redirected"
     }));
 
     let requests = mock_provider
@@ -9748,6 +10162,7 @@ async fn cancel_during_in_flight_turn_drops_pending_steer_follow_up() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
@@ -9959,10 +10374,10 @@ async fn spawn_mock_provider() -> MockProvider {
     async fn completions() -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
         let events = vec![
             Event::default().data(
-                "{\"choices\":[{\"delta\":{\"content\":\"hel\"},\"finish_reason\":null}]}",
+                "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"content\":\"hel\"},\"finish_reason\":null}]}",
             ),
             Event::default().data(
-                "{\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":null}]}",
+                "{\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":\"stop\"}]}",
             ),
             Event::default().data(
                 "{\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":7,\"total_tokens\":19}}",
@@ -10038,11 +10453,11 @@ async fn spawn_mock_live_stream_provider() -> MockProvider {
     async fn completions() -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
         let stream = async_stream::stream! {
             yield Ok::<_, Infallible>(Event::default().data(
-                "{\"choices\":[{\"delta\":{\"content\":\"hel\"},\"finish_reason\":null}]}"
+                "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"content\":\"hel\"},\"finish_reason\":null}]}"
             ));
             tokio::time::sleep(std::time::Duration::from_millis(150)).await;
             yield Ok::<_, Infallible>(Event::default().data(
-                "{\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":null}]}"
+                "{\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":\"stop\"}]}"
             ));
             tokio::time::sleep(std::time::Duration::from_millis(150)).await;
             yield Ok::<_, Infallible>(Event::default().data("[DONE]"));
@@ -10084,7 +10499,7 @@ async fn spawn_controlled_stream_provider() -> ControlledStreamProvider {
                 }
             }
             yield Ok::<_, Infallible>(Event::default().data(
-                "{\"choices\":[{\"delta\":{\"content\":\"blocked\"},\"finish_reason\":null}]}"
+                "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"content\":\"blocked\"},\"finish_reason\":\"stop\"}]}"
             ));
             yield Ok::<_, Infallible>(Event::default().data("[DONE]"));
         };
@@ -10199,7 +10614,7 @@ async fn spawn_mock_compaction_provider() -> MockProvider {
         let events = if is_summarization {
             vec![
                 Event::default().data(
-                    "{\"choices\":[{\"delta\":{\"content\":\"MOCK MODEL SUMMARY: seed facts preserved; path /tmp/alpha.rs\"},\"finish_reason\":null}]}",
+                    "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"content\":\"MOCK MODEL SUMMARY: seed facts preserved; path /tmp/alpha.rs\"},\"finish_reason\":\"stop\"}]}",
                 ),
                 Event::default().data(
                     "{\"choices\":[],\"usage\":{\"prompt_tokens\":40,\"completion_tokens\":12,\"total_tokens\":52}}",
@@ -10209,7 +10624,7 @@ async fn spawn_mock_compaction_provider() -> MockProvider {
         } else if state.counter.fetch_add(1, Ordering::SeqCst) == 0 {
             vec![
                 Event::default().data(
-                    "{\"choices\":[{\"delta\":{\"content\":\"first answer\"},\"finish_reason\":null}]}",
+                    "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"content\":\"first answer\"},\"finish_reason\":\"stop\"}]}",
                 ),
                 Event::default().data(
                     "{\"choices\":[],\"usage\":{\"prompt_tokens\":189000,\"completion_tokens\":1000,\"total_tokens\":190000}}",
@@ -10219,7 +10634,7 @@ async fn spawn_mock_compaction_provider() -> MockProvider {
         } else {
             vec![
                 Event::default().data(
-                    "{\"choices\":[{\"delta\":{\"content\":\"continued fine\"},\"finish_reason\":null}]}",
+                    "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"content\":\"continued fine\"},\"finish_reason\":\"stop\"}]}",
                 ),
                 Event::default().data(
                     "{\"choices\":[],\"usage\":{\"prompt_tokens\":80,\"completion_tokens\":10,\"total_tokens\":90}}",
@@ -10268,14 +10683,14 @@ async fn spawn_mock_approval_provider() -> MockProvider {
         let events = if request_index == 0 {
             vec![
                 Event::default().data(
-                    "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-approval\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"printf approved\\\",\\\"call_id\\\":\\\"model-call-id\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}",
+                    "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"tool_calls\":[{\"index\":0,\"id\":\"call-approval\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"printf approved\\\",\\\"call_id\\\":\\\"model-call-id\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}",
                 ),
                 Event::default().data("[DONE]"),
             ]
         } else {
             vec![
                 Event::default().data(
-                    "{\"choices\":[{\"delta\":{\"content\":\"complete\"},\"finish_reason\":null}]}",
+                    "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"content\":\"complete\"},\"finish_reason\":\"stop\"}]}",
                 ),
                 Event::default().data("[DONE]"),
             ]
@@ -10321,14 +10736,14 @@ async fn spawn_mock_repeated_approval_provider() -> MockProvider {
         let events = if request_index < 2 {
             vec![
                 Event::default().data(
-                    "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-approval-repeat\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"printf approved\\\",\\\"call_id\\\":\\\"model-call-id\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}",
+                    "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"tool_calls\":[{\"index\":0,\"id\":\"call-approval-repeat\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"printf approved\\\",\\\"call_id\\\":\\\"model-call-id\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}",
                 ),
                 Event::default().data("[DONE]"),
             ]
         } else {
             vec![
                 Event::default().data(
-                    "{\"choices\":[{\"delta\":{\"content\":\"complete\"},\"finish_reason\":null}]}",
+                    "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"content\":\"complete\"},\"finish_reason\":\"stop\"}]}",
                 ),
                 Event::default().data("[DONE]"),
             ]
@@ -10374,14 +10789,14 @@ async fn spawn_mock_dual_approval_provider() -> MockProvider {
         let events = if request_index == 0 {
             vec![
                 Event::default().data(
-                    "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-approval-one\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"printf first\\\",\\\"call_id\\\":\\\"model-call-id-one\\\"}\"}},{\"index\":1,\"id\":\"call-approval-two\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"printf second\\\",\\\"call_id\\\":\\\"model-call-id-two\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}",
+                    "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"tool_calls\":[{\"index\":0,\"id\":\"call-approval-one\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"printf first\\\",\\\"call_id\\\":\\\"model-call-id-one\\\"}\"}},{\"index\":1,\"id\":\"call-approval-two\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"printf second\\\",\\\"call_id\\\":\\\"model-call-id-two\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}",
                 ),
                 Event::default().data("[DONE]"),
             ]
         } else {
             vec![
                 Event::default().data(
-                    "{\"choices\":[{\"delta\":{\"content\":\"complete\"},\"finish_reason\":null}]}",
+                    "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"content\":\"complete\"},\"finish_reason\":\"stop\"}]}",
                 ),
                 Event::default().data("[DONE]"),
             ]
@@ -10433,14 +10848,14 @@ async fn spawn_mock_safe_tool_provider() -> MockProvider {
         let events = if request_index == 0 {
             vec![
                 Event::default().data(
-                    "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-list-same-turn\",\"function\":{\"name\":\"list\",\"arguments\":\"{\\\"path\\\":\\\".\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}",
+                    "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"tool_calls\":[{\"index\":0,\"id\":\"call-list-same-turn\",\"function\":{\"name\":\"list\",\"arguments\":\"{\\\"path\\\":\\\".\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}",
                 ),
                 Event::default().data("[DONE]"),
             ]
         } else {
             vec![
                 Event::default().data(
-                    "{\"choices\":[{\"delta\":{\"content\":\"listed\"},\"finish_reason\":null}]}",
+                    "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"content\":\"listed\"},\"finish_reason\":\"stop\"}]}",
                 ),
                 Event::default().data(
                     "{\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":2,\"total_tokens\":14}}",
@@ -10489,19 +10904,19 @@ async fn spawn_mock_inspection_contract_provider() -> MockProvider {
         let events = match request_index {
             0 => vec![
                 Event::default().data(
-                    "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-shell-approval\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"printf approved\\\",\\\"call_id\\\":\\\"model-call-id\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}",
+                    "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"tool_calls\":[{\"index\":0,\"id\":\"call-shell-approval\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"printf approved\\\",\\\"call_id\\\":\\\"model-call-id\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}",
                 ),
                 Event::default().data("[DONE]"),
             ],
             1 => vec![
                 Event::default().data(
-                    "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-mcp-approval\",\"function\":{\"name\":\"mcp_fixture_echo_remote\",\"arguments\":\"{\\\"text\\\":\\\"remote hello\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}",
+                    "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"tool_calls\":[{\"index\":0,\"id\":\"call-mcp-approval\",\"function\":{\"name\":\"mcp_fixture_echo_remote\",\"arguments\":\"{\\\"text\\\":\\\"remote hello\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}",
                 ),
                 Event::default().data("[DONE]"),
             ],
             _ => vec![
                 Event::default().data(
-                    "{\"choices\":[{\"delta\":{\"content\":\"inspection contract complete\"},\"finish_reason\":null}]}",
+                    "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"content\":\"inspection contract complete\"},\"finish_reason\":\"stop\"}]}",
                 ),
                 Event::default().data(
                     "{\"choices\":[],\"usage\":{\"prompt_tokens\":21,\"completion_tokens\":8,\"total_tokens\":29}}",
@@ -10642,7 +11057,7 @@ async fn spawn_mock_interrupt_provider(delay_ms: u64, responses: &[&str]) -> Moc
             .unwrap_or_else(|| format!("response-{request_index}"));
         let events = vec![
             Event::default().data(format!(
-                "{{\"choices\":[{{\"delta\":{{\"content\":\"{text}\"}},\"finish_reason\":null}}]}}"
+                "{{\"choices\":[{{\"delta\":{{\"reasoning\":\"fixture reasoning\",\"content\":\"{text}\"}},\"finish_reason\":\"stop\"}}]}}"
             )),
             Event::default().data("[DONE]"),
         ];

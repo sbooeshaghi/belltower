@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "id": "sum-file-v1",
+  "prompt": "Read numbers.txt. Sum its integers and write the sum followed by one newline to total.txt. Reply with only DONE.",
+  "tools": true,
+  "files": {"numbers.txt": "17\n23\n-19\n"},
+  "artifacts": ["total.txt"],
+  "rubric": [
+    {"id": "file", "description": "total.txt contains exactly 21 followed by a newline.", "max_score": 2, "check": {"kind": "file_equals", "path": "total.txt", "expected": "21\n"}},
+    {"id": "answer", "description": "The task answer is exactly DONE.", "max_score": 1, "check": {"kind": "answer_equals", "expected": "DONE"}}
+  ]
+}

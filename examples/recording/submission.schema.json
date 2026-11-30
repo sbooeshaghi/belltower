@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Example task submission",
+  "description": "A consuming application's sidecar. This is not part of the bt-record trace format.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "trace_snapshot_hash", "summary"],
+  "properties": {
+    "version": {"const": 1},
+    "trace_snapshot_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "summary": {"type": "string", "minLength": 1, "maxLength": 100000, "pattern": "\\S"},
+    "metadata": {"type": "object", "additionalProperties": true}
+  }
+}

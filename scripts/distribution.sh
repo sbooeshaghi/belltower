@@ -9,7 +9,7 @@ Belltower 0.1 is distributed as GitHub release archives or from a source
 checkout. The workspace crates are intentionally not published to crates.io.
 
   --preflight      Verify the source/archive distribution contract for CI.
-  --install-check  Install the three binaries from local source paths into a
+  --install-check  Install the harness and recorder binaries from local source paths into a
                    temporary Cargo root and verify launcher helper discovery.
 EOF
 }
@@ -51,6 +51,7 @@ check_source_distribution_contract() {
   check_binary_target crates/belltower/Cargo.toml belltower
   check_binary_target crates/bt-server/Cargo.toml bt-server
   check_binary_target crates/bt-tui/Cargo.toml bt-tui
+  check_binary_target crates/bt-recorder/Cargo.toml bt-record
 }
 
 check_binary_target() {
@@ -79,6 +80,8 @@ install_target="${BT_INSTALL_CHECK_TARGET_DIR:-$install_root/target}"
 CARGO_TARGET_DIR="$install_target" cargo install --offline --locked --path crates/bt-server --bin bt-server --root "$install_root"
 CARGO_TARGET_DIR="$install_target" cargo install --offline --locked --path crates/bt-tui --bin bt-tui --root "$install_root"
 CARGO_TARGET_DIR="$install_target" cargo install --offline --locked --path crates/belltower --bin belltower --root "$install_root"
+CARGO_TARGET_DIR="$install_target" cargo install --offline --locked --path crates/bt-recorder --bin bt-record --root "$install_root"
+"$install_root/bin/bt-record" --version
 "$install_root/bin/belltower" --version
 doctor_output="$(BELLTOWER_CONFIG_DIR="$install_root/config" "$install_root/bin/belltower" doctor)"
 grep -Fq "[ok] server binary:" <<<"$doctor_output"

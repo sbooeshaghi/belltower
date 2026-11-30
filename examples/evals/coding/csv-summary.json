@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "id": "csv-summary-v3",
+  "prompt": "Fix summarize.py, a CLI invoked as python3 summarize.py INPUT.csv. Input is UTF-8 CSV with exact header region,amount. Strip surrounding region whitespace, combine equal regions, sort output by region, and emit CSV header region,total with two-decimal totals. Support quoted region names containing commas or embedded newlines and exact decimal arithmetic, including amounts larger than float precision. Amounts must match [0-9]+(?:\\.[0-9]{1,2})? (no signs, spaces, exponent or NaN). Invalid header, extra columns, empty region or invalid amount must produce a nonempty stderr diagnostic, exit 2, and no stdout, including when earlier rows were valid. Valid header-only input emits only the output header. Use only the Python standard library. Edit the actual source, test your changes, and briefly summarize.",
+  "tools": true,
+  "files": {
+    "summarize.py": "import csv, sys\n\ndef main():\n    totals = {}\n    with open(sys.argv[1]) as stream:\n        for row in csv.DictReader(stream):\n            region = row['region']\n            totals[region] = totals.get(region, 0) + float(row['amount'])\n    writer = csv.writer(sys.stdout)\n    writer.writerow(['region','total'])\n    for region, total in totals.items(): writer.writerow([region, str(total)])\n\nif __name__ == '__main__': main()\n",
+    "README.txt": "Run Python 3 from this directory. No third-party dependencies. Modify the source file named in the task.\n"
+  },
+  "artifacts": [
+    "summarize.py"
+  ],
+  "verification_files": {
+    "verify.py": "import csv, io, pathlib, subprocess, sys, tempfile, unittest\nSCRIPT=pathlib.Path(__file__).with_name('summarize.py')\ndef run(data):\n    with tempfile.TemporaryDirectory() as d:\n        p=pathlib.Path(d)/'input.csv';p.write_text(data,encoding='utf-8')\n        return subprocess.run([sys.executable,'-I',str(SCRIPT),str(p)],capture_output=True,text=True,timeout=3)\ndef rows(data):\n    result=run(data)\n    assert result.returncode == 0, (result.returncode,result.stderr)\n    assert result.stderr == '', result.stderr\n    return list(csv.reader(io.StringIO(result.stdout)))\nclass Normal(unittest.TestCase):\n    def test_aggregate_sort_trim(self): self.assertEqual(rows('region,amount\\n west ,1.10\\neast,2\\nwest,0.20\\n'),[['region','total'],['east','2.00'],['west','1.30']])\n    def test_multiline_region(self): self.assertEqual(rows('region,amount\\n\"A\\nB\",1\\n'),[['region','total'],['A\\nB','1.00']])\n    def test_quoted_region(self): self.assertEqual(rows('region,amount\\n\"A,B\",3.25\\n\"A,B\",0.75\\n'),[['region','total'],['A,B','4.00']])\nclass Edge(unittest.TestCase):\n    def test_empty(self): self.assertEqual(rows('region,amount\\n'),[['region','total']])\n    def test_exact_large_amount(self): self.assertEqual(rows('region,amount\\na,9007199254740993.01\\na,0.02\\n'),[['region','total'],['a','9007199254740993.03']])\n    def test_zero(self): self.assertEqual(rows('region,amount\\na,0\\n'),[['region','total'],['a','0.00']])\nclass Validation(unittest.TestCase):\n    def test_valid_control(self): self.assertEqual(rows('region,amount\\nvalid,1.25\\n'),[['region','total'],['valid','1.25']])\n    def test_invalid_inputs(self):\n        for data in ['region,amount\\na, 1\\n','region,amount\\na,1 \\n',' region,amount\\na,1\\n','bad,header\\nx,1\\n','region,amount\\n ,1\\n','region,amount\\na,-1\\n','region,amount\\na,NaN\\n','region,amount\\na,1e2\\n','region,amount\\na,1.234\\n','region,amount\\na,1,extra\\n','region,amount\\na,1\\nb,nope\\n']:\n            with self.subTest(data=data):\n                result=run(data);self.assertEqual(result.returncode,2);self.assertEqual(result.stdout,'');self.assertTrue(result.stderr.strip())\nif __name__ == '__main__': unittest.main(argv=[sys.argv[0],sys.argv[1]],verbosity=2)\n"
+  },
+  "rubric": [
+    {
+      "id": "normal",
+      "description": "Aggregate trimmed regions, sort output, handle CSV quoting and format totals with two decimals.",
+      "max_score": 2,
+      "check": {
+        "kind": "command",
+        "command": "python3 -I verify.py Normal",
+        "timeout_seconds": 15
+      }
+    },
+    {
+      "id": "edge",
+      "description": "Use exact decimal totals beyond floating point precision; handle zero and header-only input.",
+      "max_score": 2,
+      "check": {
+        "kind": "command",
+        "command": "python3 -I verify.py Edge",
+        "timeout_seconds": 15
+      }
+    },
+    {
+      "id": "validation",
+      "description": "Accept valid input; reject malformed input with exit 2 and nonempty stderr, without partial stdout. A blanket reject implementation must not pass.",
+      "max_score": 2,
+      "check": {
+        "kind": "command",
+        "command": "python3 -I verify.py Validation",
+        "timeout_seconds": 15
+      }
+    }
+  ]
+}

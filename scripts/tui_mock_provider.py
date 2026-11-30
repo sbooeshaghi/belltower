@@ -51,8 +51,8 @@ def _has_tool_result(messages: list[dict[str, object]]) -> bool:
 def _text_chunks(text: str) -> list[object]:
     midpoint = max(1, len(text) // 2)
     return [
-        {"choices": [{"delta": {"content": text[:midpoint]}, "finish_reason": None}]},
-        {"choices": [{"delta": {"content": text[midpoint:]}, "finish_reason": None}]},
+        {"choices": [{"delta": {"reasoning": "fixture check", "content": text[:midpoint]}, "finish_reason": None}]},
+        {"choices": [{"delta": {"content": text[midpoint:]}, "finish_reason": "stop"}]},
         {
             "choices": [],
             "usage": {
@@ -77,6 +77,7 @@ def _tool_call_chunks() -> list[object]:
             "choices": [
                 {
                     "delta": {
+                        "reasoning": "fixture check",
                         "tool_calls": [
                             {
                                 "index": 0,

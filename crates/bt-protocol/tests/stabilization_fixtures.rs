@@ -173,6 +173,7 @@ fn session_control_fixtures() -> SessionControlFixtures {
             protocol_version: bt_protocol::PROTOCOL_VERSION.to_owned(),
         },
         create_session_request: CreateSessionRequest {
+            execution: None,
             approval_mode: None,
             project_root: "/tmp/belltower/project".to_owned(),
             connection_id: connection_id("openai"),
@@ -223,6 +224,8 @@ fn session_control_fixtures() -> SessionControlFixtures {
             message: user_message("Please inspect the protocol surface."),
         },
         spawn_session_request: SpawnSessionRequest {
+            participant: None,
+            execution: None,
             dispatch: None,
             parent_branch_id: branch_id(),
             parent_turn_id: Some(turn_id()),
@@ -546,14 +549,17 @@ fn operator_fixtures() -> OperatorFixtures {
                     ConnectionModelOption {
                         model_id: "gpt-5.1".to_owned(),
                         source: ConnectionModelSource::Default,
+                        details: None,
                     },
                     ConnectionModelOption {
                         model_id: "gpt-5-mini".to_owned(),
                         source: ConnectionModelSource::Fallback,
+                        details: None,
                     },
                     ConnectionModelOption {
                         model_id: "gpt-5.2".to_owned(),
                         source: ConnectionModelSource::Discovered,
+                        details: None,
                     },
                 ],
             }],
@@ -768,6 +774,7 @@ fn trace_turn_inspection() -> TraceTurnInspection {
             chain: 1,
         },
         usage: Some(TokenUsage {
+            reported: Some(true),
             prompt_tokens: 120,
             completion_tokens: 64,
             total_tokens: 184,
@@ -784,6 +791,7 @@ fn trace_turn_inspection() -> TraceTurnInspection {
             reasoning_usd: Some(0.0002),
         }),
         context_manifests: vec![ContextManifest {
+            request: None,
             turn_id: turn_id(),
             branch_id: branch_id(),
             llm_call_ordinal: 1,
@@ -923,6 +931,7 @@ fn instruction_document(source: &str, title: &str, body: &str) -> InstructionDoc
 
 fn user_message(text: &str) -> Message {
     Message {
+        participant: None,
         message_id: message_id(),
         role: Role::User,
         parts: vec![MessagePart::Text {

@@ -267,6 +267,8 @@ pub struct SequencedMessageRecord {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContextMessageRecord {
+    /// Sequence at which this message became available as model input.
+    pub visible_seq_id: Option<i64>,
     pub message: Message,
     pub source_branch_id: Option<BranchId>,
     pub source_seq_id: Option<i64>,

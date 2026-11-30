@@ -689,7 +689,7 @@ impl ChatApp {
 
     pub(super) fn active_turn_is_live(&self) -> bool {
         self.active_turn.live
-            || self.active_turn.optimistic_user_text.is_some()
+            || self.active_turn.pending_user_message_id.is_some()
             || self.has_pending_request()
             || self.runtime_busy_for_controls()
             || !self.pending_approvals.is_empty()
@@ -769,7 +769,7 @@ impl ChatApp {
     }
 
     pub(super) fn remove_optimistic_user_message(&mut self) {
-        let Some(_) = self.active_turn.optimistic_user_text.as_ref() else {
+        let Some(_) = self.active_turn.pending_user_message_id.as_ref() else {
             return;
         };
         self.clear_optimistic_user_state();

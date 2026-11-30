@@ -130,10 +130,10 @@ jobs:
           set -euo pipefail
           if [[ "${{ matrix.use_cross }}" == "true" ]]; then
             cargo install cross --locked
-            cross build --release --locked --target "${{ matrix.target }}" -p belltower -p bt-server -p bt-tui --bins
+            cross build --release --locked --target "${{ matrix.target }}" -p belltower -p bt-server -p bt-tui -p bt-recorder --bins
           else
             rustup target add "${{ matrix.target }}"
-            cargo build --release --locked --target "${{ matrix.target }}" -p belltower -p bt-server -p bt-tui --bins
+            cargo build --release --locked --target "${{ matrix.target }}" -p belltower -p bt-server -p bt-tui -p bt-recorder --bins
           fi
 
       - name: Verify binary starts
@@ -148,6 +148,7 @@ jobs:
           fi
           test -f "target/${{ matrix.target }}/release/bt-server${{ matrix.exe_suffix }}"
           test -f "target/${{ matrix.target }}/release/bt-tui${{ matrix.exe_suffix }}"
+          test -f "target/${{ matrix.target }}/release/bt-record${{ matrix.exe_suffix }}"
 
       - name: Package Unix artifact
         if: runner.os != 'Windows'
@@ -161,6 +162,7 @@ jobs:
           cp "target/${target}/release/belltower" "dist/${name}/belltower"
           cp "target/${target}/release/bt-server" "dist/${name}/bt-server"
           cp "target/${target}/release/bt-tui" "dist/${name}/bt-tui"
+          cp "target/${target}/release/bt-record" "dist/${name}/bt-record"
           cp LICENSE "dist/${name}/LICENSE"
           cat > "dist/${name}/README.txt" <<EOF
           Belltower ${version} (${target})
@@ -185,6 +187,7 @@ jobs:
           Copy-Item "target/$target/release/belltower.exe" "$dir/belltower.exe"
           Copy-Item "target/$target/release/bt-server.exe" "$dir/bt-server.exe"
           Copy-Item "target/$target/release/bt-tui.exe" "$dir/bt-tui.exe"
+          Copy-Item "target/$target/release/bt-record.exe" "$dir/bt-record.exe"
           Copy-Item "LICENSE" "$dir/LICENSE"
           Set-Content -Path "$dir/README.txt" -Value @"
           Belltower $version ($target)

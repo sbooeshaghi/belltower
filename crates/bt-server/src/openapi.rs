@@ -29,7 +29,7 @@ pub struct RouteSpec {
 
 #[must_use]
 pub const fn route_specs() -> &'static [RouteSpec] {
-    &ROUTES
+    ROUTES
 }
 
 #[must_use]
@@ -83,7 +83,19 @@ fn operation(route: &RouteSpec) -> Value {
     let mut operation = Map::new();
     operation.insert("summary".to_owned(), json!(route.summary));
     operation.insert("tags".to_owned(), json!([route.tag]));
-    operation.insert("parameters".to_owned(), json!(path_parameters(route.path)));
+    let mut parameters = path_parameters(route.path);
+    let file = route.path.ends_with("/file");
+    if file || route.path.ends_with("/directory") {
+        parameters
+            .push(json!({"name":"path","in":"query","required":file,"schema":{"type":"string"}}));
+        if !file {
+            parameters.push(json!({"name":"after","in":"query","schema":{"type":"string"}}));
+        }
+    }
+    operation.insert("parameters".to_owned(), json!(parameters));
+    if file && route.method == HttpMethod::Post {
+        operation.insert("requestBody".into(),json!({"required":true,"content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}}));
+    }
     if route.auth_required {
         operation.insert("security".to_owned(), json!([{ "BearerAuth": [] }]));
     }
@@ -106,7 +118,13 @@ fn operation(route: &RouteSpec) -> Value {
 
 fn responses(route: &RouteSpec) -> Value {
     let mut responses = Map::new();
-    let success = if route.path == "/sessions/{session_id}/events/stream" {
+    let archive = route.path == "/sessions/{session_id}/task.bttrace";
+    let file = route.path.ends_with("/file");
+    let success = if file && route.method == HttpMethod::Get {
+        json!({"description":"Original file bytes (up to 8 MiB)", "headers":{"X-Workspace-File-Size":{"schema":{"type":"integer"}}},"content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}})
+    } else if archive {
+        json!({"description":"Portable task archive","content":{"application/zip":{"schema":{"type":"string","format":"binary"}}}})
+    } else if route.path == "/sessions/{session_id}/events/stream" {
         json!({
             "description": "Successful response",
             "content": {
@@ -128,7 +146,16 @@ fn responses(route: &RouteSpec) -> Value {
             None => json!({ "description": "Accepted with no response body" }),
         }
     };
-    let success_code = if route.response.is_none() || route.path == "/sessions/{session_id}/message"
+    let success_code = if file {
+        if route.method == HttpMethod::Post {
+            "201"
+        } else {
+            "200"
+        }
+    } else if route.path == "/sessions/{session_id}/name" {
+        "204"
+    } else if (!archive && route.response.is_none())
+        || route.path == "/sessions/{session_id}/message"
     {
         "202"
     } else {
@@ -167,7 +194,7 @@ fn path_parameters(path: &str) -> Vec<Value> {
         .collect()
 }
 
-const ROUTES: [RouteSpec; 50] = [
+const ROUTES: &[RouteSpec] = &[
     RouteSpec {
         method: HttpMethod::Get,
         path: "/health",
@@ -224,11 +251,83 @@ const ROUTES: [RouteSpec; 50] = [
     },
     RouteSpec {
         method: HttpMethod::Post,
+        path: "/sessions/{session_id}/name",
+        tag: "sessions",
+        summary: "Rename a chat and record the change.",
+        request: Some("RenameSessionRequest"),
+        response: None,
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Get,
+        path: "/sessions/{session_id}/directory",
+        tag: "sessions",
+        summary: "Browse one directory of the shared workspace.",
+        request: None,
+        response: Some("WorkspaceDirectoryResponse"),
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Get,
+        path: "/sessions/{session_id}/file",
+        tag: "sessions",
+        summary: "Read up to 8 MiB of a workspace file. X-Workspace-File-Size gives its full size.",
+        request: None,
+        response: None,
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Post,
+        path: "/sessions/{session_id}/file",
+        tag: "sessions",
+        summary: "Create a shared workspace file without replacing existing contents.",
+        request: None,
+        response: None,
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Get,
+        path: "/sessions/{session_id}/files",
+        tag: "sessions",
+        summary: "Preview files visible in the session project directory.",
+        request: None,
+        response: Some("ProjectFilesResponse"),
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Post,
         path: "/sessions/{session_id}/budget",
         tag: "control",
         summary: "Configure session budget limits with explicit branch provenance.",
         request: Some("UpdateSessionBudgetRequest"),
         response: Some("SessionInspectionResponse"),
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Get,
+        path: "/chats",
+        tag: "sessions",
+        summary: "List named or active root conversations.",
+        request: None,
+        response: Some("ListSessionsResponse"),
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Get,
+        path: "/sessions/{session_id}/chat/history",
+        tag: "sessions",
+        summary: "Read recent chat activity, or an older page through an inclusive sequence.",
+        request: None,
+        response: Some("ChatHistoryResponse"),
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Post,
+        path: "/sessions/{session_id}/chat",
+        tag: "sessions",
+        summary: "Post an attributed message to the conversation without starting an agent turn.",
+        request: Some("PostChatRequest"),
+        response: Some("PostChatResponse"),
         auth_required: true,
     },
     RouteSpec {
@@ -247,6 +346,24 @@ const ROUTES: [RouteSpec; 50] = [
         summary: "Spawn a child session.",
         request: Some("SpawnSessionRequest"),
         response: Some("SpawnSessionResponse"),
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Get,
+        path: "/sessions/{session_id}/approval-mode",
+        tag: "control",
+        summary: "Read chat automatic approval mode.",
+        request: None,
+        response: Some("ChatApprovalMode"),
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Post,
+        path: "/sessions/{session_id}/approval-mode",
+        tag: "control",
+        summary: "Set automatic tool approval for this chat.",
+        request: Some("ChatApprovalModeRequest"),
+        response: Some("ChatApprovalMode"),
         auth_required: true,
     },
     RouteSpec {
@@ -368,6 +485,15 @@ const ROUTES: [RouteSpec; 50] = [
     },
     RouteSpec {
         method: HttpMethod::Get,
+        path: "/sessions/{session_id}/task.bttrace",
+        tag: "exports",
+        summary: "Download the root and its descendants as a verified .bttrace ZIP.",
+        request: None,
+        response: None,
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Get,
         path: "/sessions/{session_id}/export/{format}",
         tag: "exports",
         summary: "Export a session.",
@@ -418,6 +544,15 @@ const ROUTES: [RouteSpec; 50] = [
         summary: "Inspect live and replayable execution state.",
         request: None,
         response: Some("SessionExecutionResponse"),
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Post,
+        path: "/sessions/{session_id}/queue/{event_id}/dispatch",
+        tag: "sessions",
+        summary: "Dispatch the specified pending queue head when the session is idle.",
+        request: None,
+        response: None,
         auth_required: true,
     },
     RouteSpec {

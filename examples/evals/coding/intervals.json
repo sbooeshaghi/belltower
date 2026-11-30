@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "id": "intervals-v1",
+  "prompt": "Fix merge_intervals in intervals.py. Accept a sequence of two-item lists/tuples with integer endpoints (bool is invalid). Reject malformed pairs, non-integer endpoints, or start > end with ValueError. Return sorted tuples merging overlapping OR touching closed intervals, retaining the largest end for nested intervals. Handle empty, negative and zero-length intervals. Never mutate caller input. Use only the Python standard library. Edit the actual source file, run tests, and briefly describe what changed.",
+  "tools": true,
+  "files": {
+    "intervals.py": "def merge_intervals(intervals):\n    intervals.sort()\n    result = []\n    for start, end in intervals:\n        if result and start < result[-1][1]:\n            result[-1] = (result[-1][0], end)\n        else:\n            result.append((start, end))\n    return result\n",
+    "README.txt": "Run Python 3 from this directory. No third-party dependencies. Modify the source file named in the task.\n"
+  },
+  "artifacts": [
+    "intervals.py"
+  ],
+  "verification_files": {
+    "verify.py": "import copy, importlib.util, pathlib, sys, unittest\nspec = importlib.util.spec_from_file_location('candidate', pathlib.Path(__file__).with_name('intervals.py'))\nmodule = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)\nmerge = module.merge_intervals\nclass Normal(unittest.TestCase):\n    def test_nested(self): self.assertEqual(merge([(1,10),(2,3),(4,5)]), [(1,10)])\n    def test_touching_chain(self): self.assertEqual(merge([(5,7),(1,3),(3,5),(12,13)]), [(1,7),(12,13)])\n    def test_duplicate(self): self.assertEqual(merge([(2,4),(2,4),(3,9)]), [(2,9)])\nclass Edge(unittest.TestCase):\n    def test_empty(self): self.assertEqual(merge([]), [])\n    def test_immutable(self):\n        value=[[8,9],[1,4],[3,6]]; before=copy.deepcopy(value)\n        self.assertEqual(merge(value),[(1,6),(8,9)])\n        self.assertEqual(value,before)\n    def test_tuple_input_negative_points(self): self.assertEqual(merge(((-5,-2),(-2,-2),(0,0))),[(-5,-2),(0,0)])\nclass Validation(unittest.TestCase):\n    def test_invalid(self):\n        for value in [[(4,1)],[(True,3)],[(1,2.0)],[(1,)],[(1,2,3)],[None],[('1',2)]]:\n            with self.subTest(value=value), self.assertRaises(ValueError): merge(value)\nif __name__ == '__main__': unittest.main(argv=[sys.argv[0],sys.argv[1]],verbosity=2)\n"
+  },
+  "rubric": [
+    {
+      "id": "normal",
+      "description": "Merge nested, duplicate, overlapping and touching intervals correctly.",
+      "max_score": 2,
+      "check": {
+        "kind": "command",
+        "command": "python3 -I verify.py Normal",
+        "timeout_seconds": 15
+      }
+    },
+    {
+      "id": "edge",
+      "description": "Handle empty and tuple inputs, negative and point intervals; do not mutate input.",
+      "max_score": 2,
+      "check": {
+        "kind": "command",
+        "command": "python3 -I verify.py Edge",
+        "timeout_seconds": 15
+      }
+    },
+    {
+      "id": "validation",
+      "description": "Raise ValueError for malformed pairs, reversed endpoints, bools and non-integers.",
+      "max_score": 2,
+      "check": {
+        "kind": "command",
+        "command": "python3 -I verify.py Validation",
+        "timeout_seconds": 15
+      }
+    }
+  ]
+}

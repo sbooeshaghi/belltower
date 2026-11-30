@@ -594,6 +594,22 @@ mod tests {
     }
 
     #[test]
+    fn fresh_terminal_shows_restored_history_above_composer() {
+        let backend = TestWriteBackend::new(24, 10);
+        let mut terminal =
+            custom_terminal::Terminal::with_inline_viewport(backend, 3).expect("terminal");
+        crate::insert_history::insert_history_lines(
+            &mut terminal,
+            vec![Line::from("Ada › Run"), Line::from("1081")],
+        )
+        .expect("insert replay");
+        assert_eq!(terminal.viewport_area(), Rect::new(0, 2, 24, 3));
+        let output = terminal.backend_mut().ansi_output();
+        assert!(output.contains("Ada › Run"));
+        assert!(output.contains("1081"));
+    }
+
+    #[test]
     fn history_insertion_consumes_visible_gap_before_scrolling_remainder() {
         let mut backend = TestWriteBackend::new(20, 10);
         backend

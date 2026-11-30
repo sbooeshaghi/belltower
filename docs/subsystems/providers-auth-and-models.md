@@ -22,116 +22,39 @@ It is responsible for:
 
 ## Provider Model
 
-Belltower currently distinguishes between:
+A provider supplies an ID, a connection probe, a streaming completion and
+optionally a model inventory. Implementations normalize disclosed reasoning,
+assistant text, tool calls and usage. The runtime owns completion accounting.
+Pricing comes from the shared catalog.
 
-- cloud providers with key-oriented auth
-- ChatGPT/Codex subscription-backed runtime via a distinct provider path
-- local OpenAI-compatible backends
-- planned providers that must be surfaced honestly as planned
+OpenRouter uses the compatible HTTP adapter with `OPENROUTER_API_KEY`.
+The profile requests reasoning and lists candidates whose inventory advertises
+reasoning support. It replays plain-text reasoning in assistant tool history.
+The published DeepSeek V3.2 profile uses this path. Signed or encrypted reasoning
+replay is outside this profile. [OpenRouter reasoning contract](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens).
 
-The important rule is:
+Each supported HTTP adapter checks the **actual completion** for nonblank,
+disclosed reasoning before the agent can dispatch tools or complete the turn.
+An otherwise capable model can therefore fail a call if it elects to omit its
+reasoning. Raw request and response evidence is retained in that case.
+For typed gateway details, only `reasoning.text` counts. An untyped text field
+records what the endpoint identifies as reasoning. The harness has no independent
+access to a model's internal computation.
 
-- support is not just "config exists"
-- support means the runtime can validate and use the connection
+Native Codex/ChatGPT and Claude Code sessions are capture sources for
+`bt-record`. They are excluded from the runtime provider factory.
 
 ## Auth Model
 
-The auth layer should remain explicit and inspectable.
+Connections declare credential sources. The server resolves credentials and
+owns authenticated provider requests. Launcher, status and TUI consume the
+same readiness inspection. A successful inventory probe establishes endpoint
+availability. Actual trace availability is checked during execution.
 
-Current shape:
-
-- Belltower-owned auth store
-- pluggable credential-store seam inside `bt-auth`, with file storage as
-  the current default plus ephemeral-env and feature-gated keychain
-  backends available behind the same resolver contract
-- connection-scoped credentials
-- connection-level auth method descriptors
-- refreshable OAuth token bundles with account metadata in the auth store
-- a distinct `chatgpt` device-code login path that stores refreshable OAuth bundles without pretending they are OpenAI API keys
-- refresh-aware runtime credential resolution for ChatGPT so readiness and execution use a live access token instead of stale store state; access tokens are refreshed before use when near expiry, when expiry metadata is missing, or when the token shape is unreadable while a refresh token is stored
-- automatic refresh updates the credential backend that supplied the stored bundle, so an auto-mode file credential is not refreshed into keychain while leaving a single-use stale refresh token behind in `auth.json`
-- if two Belltower processes race to refresh the same single-use ChatGPT refresh token, the losing process reloads the auth store and uses the newer fresh credential when one was already written
-- refresh failures are reported as structured non-ready connection state and must not abort inspection or launcher startup for unrelated usable connections such as `local`
-- ChatGPT model discovery pinned to the backend's Codex compatibility `client_version` so Belltower sees the same subscription-visible model set the upstream runtime exposes
-- provider construction through runtime credential shapes rather than raw API-key plumbing alone
-- literal, env-based, and command-based secret references
-- structured readiness states on `ConnectionReadinessInspection` / `ConnectionModelInventory`, with launcher and TUI consuming those states instead of inferring categories from `probe_ready` plus freeform status text
-- explicit unsupported-auth-method reporting when a configured credential cannot actually drive the current runtime path
-- truthful credential source reporting in launcher `doctor` and `status`
-- TUI-native readiness inspection through `/status` and `/doctor`
-- connection-scoped model inventories through `/models`
-- targeted connection model inspection through `/models/connections/{connection_id}`
-  for model pickers and `/models <connection>`
-  so simple operator flows do not probe unrelated providers
-- startup-safe readiness for implicit remote defaults: launcher startup may
-  bound the selected default connection probe and fall back to `local`, but
-  full readiness/model inventory truth remains centralized in `bt-readiness`
-  and is surfaced through TUI/status/model commands after launch
-- runtime turn execution uses the same provider/auth compatibility seam before
-  recording model-visible context mutations; failed provider construction or
-  credential preflight is a durable turn failure, not a successful context
-  preparation
-- provider-specific curation on top of raw remote model discovery so operator-facing inventories only surface the relevant supported families for that connection
-- discoverable-model inventories that do not silently inject the configured default back into the runtime list when the backend did not expose it
-- quiet high-thinking defaults for models with known reasoning controls:
-  the context/request layer enables model-side reasoning effort for supported
-  OpenAI, ChatGPT/Codex, and Anthropic models without adding a primary operator
-  option; provider adapters translate that canonical request intent into each
-  backend's request shape. Model capability predicates (reasoning family,
-  default/maximum effort, thinking support) are centralized in
-  `bt_core::model_capability` and must not fork per crate. Defaults stay
-  within what each endpoint accepts: `xhigh` only for codex-max variants,
-  and the OpenAI chat-completions adapter clamps `xhigh` to `high` because
-  that endpoint rejects it (observed 400 on gpt-5.4)
-- auth-method labels carried directly on readiness and model inspection surfaces so launcher, CLI, and TUI can render supported login paths from canonical state
-- one shared HTTP client (connection pool) behind every provider instance,
-  with connect/read-stall timeouts but never a total request timeout that
-  could kill a long streaming completion; providers are cheap to construct
-  per turn because the pool outlives them
-- OAuth refresh is serialized per provider with a re-check under the lock:
-  rotating refresh tokens (ChatGPT) must never be spent twice by racing
-  turns, which permanently burns the stored token
-- guided connection-plus-model selection through `/use`
-
-Future shape:
-
-- import helpers and migration helpers
-- operator-facing auth-storage selection and precedence reporting on top
-  of the now-pluggable store seam
-- connection-level auth method descriptors and runtime credential seams so non-key flows have an explicit place to land
-- later, runtime-complete separate auth strategies for non-API-key flows where those are truly supported
-- an explicit compatibility matrix that blocks fake subscription/API-key equivalence
-- operator login/setup flows that choose an auth method honestly instead of assuming every remote connection is API-key based
-
-Subscription-backed Claude (`claude-code` connection, provider `claude-cli`):
-
-- runs completions by subprocessing the operator's locally installed and
-  logged-in Claude Code CLI (`claude -p --output-format stream-json`);
-  belltower never sees or stores credentials, and ambient
-  `ANTHROPIC_API_KEY`-style env vars are stripped from the child process so
-  usage always bills the subscription
-- the CLI's `stream_event` payloads are Anthropic Messages events, so
-  translation reuses the anthropic provider's stream state machine; every
-  NDJSON envelope is persisted as a raw chunk
-- v1 is completion-only: declared harness tool specs are not bridged into the
-  CLI (a warning is recorded and the model has no callable tools on this
-  connection), the CLI's own tools are disallowed and the loop is capped at
-  one turn, and structured output is unsupported — use the `anthropic` API
-  connection for tool-calling sessions until an MCP bridge lands
-- readiness uses the CLI's non-billing `claude auth status --json` command and
-  reports Degraded when the binary (override: `BELLTOWER_CLAUDE_BIN`) is
-  missing, unresponsive, or not authenticated; completion stderr is drained
-  concurrently and bounded for diagnostics so a full pipe cannot deadlock the
-  provider stream
-
-Important rule:
-
-- incompatible tokens must not be presented as valid provider auth
-- a subscription-backed runtime path is only supportable through its own provider/runtime implementation (the `claude-cli` provider is exactly this)
-- provider-specific capabilities like structured output must be surfaced truthfully and should not become first-class operator flows before the underlying auth/model/readiness UX is strong
-- request-side capability policy should remain centralized and quiet until the
-  operator experience is proven. Thinking/reasoning defaults are a provider
-  request concern, not a slash-command or TUI setting by default.
+Automatic credential storage uses the native macOS Keychain or Windows
+Credential Manager when available, with the Belltower credential file as its
+fallback. Use `belltower login openrouter --storage file` to choose the file
+explicitly.
 
 ## Provider Validation
 
@@ -197,8 +120,8 @@ This is a place where the launcher must stay strict rather than optimistic.
 
 ## Human Checkpoints
 
-1. `belltower login openai`
-2. `belltower login chatgpt`
+1. Configure `OPENROUTER_API_KEY` or start a local inference endpoint.
+2. Choose a model that exposes reasoning.
 3. `belltower doctor`
 4. `belltower status --probe`
 5. `belltower setup --connection local`
@@ -208,10 +131,47 @@ This is a place where the launcher must stay strict rather than optimistic.
 
 The next improvements for this layer are:
 
-- provider/auth compatibility gating for additional subscription-backed work beyond ChatGPT
 - shared auth-method and runtime-credential seams for the next non-key provider
 - auth import/migration helpers
 - deeper custom-endpoint discovery and guidance on top of the current `/status` / `/models` / `/doctor` surfaces
 - more provider conformance coverage
 - richer local model lifecycle actions beyond discovery, building on `/models`
 - deeper `/use` guidance for blocked or misconfigured connections before send
+
+## Native Kimi K3
+
+The embedded `kimi` connection uses `provider = "kimi"`, model `kimi-k3`, and
+`https://api.moonshot.ai/v1`. Credentials resolve through `MOONSHOT_API_KEY`,
+`KIMI_API_KEY`, or the existing connection credential store. Connection names
+may change without changing the provider's behavior. No external agent CLI is used.
+
+The profile implements the [K3 contract](https://platform.kimi.ai/docs/guide/kimi-k3-quickstart)
+checked on 2026-10-20: text, exposed `reasoning_content`, tool calling and tool-result
+continuation, low/high/max effort (default max), `max_completion_tokens`, streamed usage,
+and JSON-schema output without simultaneous tools. Unsupported effort, disabled thinking,
+and separate thinking budgets fail explicitly. Fixed sampling fields are omitted from the
+effective request; the logical request snapshot preserves what was requested. Images/video
+and seeds are not implemented. Prices remain explicitly unknown pending verified cache/TTL
+billing mappings. Kimi is fixture-tested; no live Kimi credential was available for this slice.
+
+The adapter reconstructs assistant reasoning and tool-call messages before corresponding tool
+results. The runtime commits assistant content before tools or another provider call. Raw
+response bytes remain the authoritative record when normalized transcript representation
+changes formatting (for example JSON tool arguments).
+
+Native HTTP adapters share `transport.rs`: the request body is yielded for durable recording
+before HTTP execution, then response status and exact received byte chunks before SSE decoding.
+Malformed responses and HTTP error bodies therefore remain available. Auth headers are excluded.
+OpenAI-compatible streams require both a finish reason and `[DONE]`; Anthropic requires
+`message_stop`; Responses requires a completed/incomplete terminal response. EOF alone is failure.
+Compatible backends are requested to include streamed usage. Missing usage is never a measured zero.
+
+### Explicit Ollama execution profile
+
+The native `ollama` provider profile uses the OpenAI-compatible transport with
+Ollama's documented seed field. The built-in `ollama` connection points at
+localhost:11434. Generic compatible endpoints do not inherit that capability.
+Unsupported seed requests are rejected by provider/runtime validation; native
+trials record the requested seed and explicitly omit it for unsupported profiles.
+Local hardware/cloud-plan costs remain explicitly unpriced. See
+[Native evaluations](native-evaluations.md) for repeated seeded trials.

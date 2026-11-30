@@ -189,33 +189,33 @@ impl SqliteSessionStore {
         event: &EventEnvelope,
         seq_id: i64,
     ) -> Result<()> {
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO branch_heads (branch_id, session_id, head_event_seq, updated_at)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(branch_id) DO UPDATE SET head_event_seq = excluded.head_event_seq, updated_at = excluded.updated_at",
-            params![
+        ).map_err(storage_error)?.execute(params![
                 event.branch_id.to_string(),
                 event.session_id.to_string(),
                 seq_id,
                 format_time(event.occurred_at)?
-            ],
-        )
+            ])
         .map_err(storage_error)?;
 
-        tx.execute(
-            "UPDATE branches SET head_event_id = ?1 WHERE branch_id = ?2",
-            params![event.event_id.to_string(), event.branch_id.to_string()],
-        )
-        .map_err(storage_error)?;
+        tx.prepare_cached("UPDATE branches SET head_event_id = ?1 WHERE branch_id = ?2")
+            .map_err(storage_error)?
+            .execute(params![
+                event.event_id.to_string(),
+                event.branch_id.to_string()
+            ])
+            .map_err(storage_error)?;
 
-        tx.execute(
-            "UPDATE sessions SET updated_at = ?1 WHERE session_id = ?2",
-            params![
+        tx.prepare_cached("UPDATE sessions SET updated_at = ?1 WHERE session_id = ?2")
+            .map_err(storage_error)?
+            .execute(params![
                 format_time(event.occurred_at)?,
                 event.session_id.to_string()
-            ],
-        )
-        .map_err(storage_error)?;
+            ])
+            .map_err(storage_error)?;
 
         Self::refresh_turn_projection(tx, event, seq_id)?;
 

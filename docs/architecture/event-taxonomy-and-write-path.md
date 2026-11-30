@@ -74,6 +74,7 @@ Today the canonical families are:
 ### Session and Branch
 
 - `session.started`
+- `session.participants.recorded`
 - `session.settings.updated`
 - `session.ended`
 - `branch.created`
@@ -102,8 +103,9 @@ If Belltower later splits this into more specialized message event kinds, the ma
 provider call before `completion.requested`: branch id, context boundary
 sequence, message refs with source branch/sequence when available, tool refs,
 explicit attachment refs, prompt presence/counts, model, provider, settings
-revision, and compaction status. It records what was included without
-duplicating full prompt or message bodies already stored in canonical events.
+revision, and compaction status. It records source references and an exact logical request snapshot, including full tool
+schemas and sampling controls. Native providers additionally capture the effective HTTP body
+before sending it. Portable bundles preserve both forms of evidence.
 The session store projects these records into `context_manifest_projection` so
 inspection and export consumers do not need to reconstruct provider-call
 boundaries from the raw event stream.
@@ -411,3 +413,6 @@ These rules follow directly from the write path:
 
 The store is canonical.
 Everything else is a projection or a consumer.
+
+Native HTTP transport and failed-call semantics are specified in the
+[telemetry fidelity contract](../subsystems/telemetry-and-exports.md#evidence-fidelity-2026-10-20).

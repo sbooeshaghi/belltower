@@ -176,6 +176,8 @@ impl PortableContextMessageRef {
 #[serde(deny_unknown_fields)]
 #[schemars(deny_unknown_fields)]
 pub struct PortableContextManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<Value>,
     pub turn_id: TurnId,
     pub branch_id: BranchId,
     pub llm_call_ordinal: u32,
@@ -196,6 +198,7 @@ pub struct PortableContextManifest {
 impl From<&ContextManifest> for PortableContextManifest {
     fn from(value: &ContextManifest) -> Self {
         Self {
+            request: value.request.clone(),
             turn_id: value.turn_id,
             branch_id: value.branch_id,
             llm_call_ordinal: value.llm_call_ordinal,
@@ -216,6 +219,7 @@ impl From<&ContextManifest> for PortableContextManifest {
 impl PortableContextManifest {
     fn to_live(&self) -> ContextManifest {
         ContextManifest {
+            request: self.request.clone(),
             turn_id: self.turn_id,
             branch_id: self.branch_id,
             llm_call_ordinal: self.llm_call_ordinal,
@@ -249,6 +253,9 @@ pub enum PortableEventPayload {
     SessionStarted {
         project_root: String,
         connection_id: String,
+    },
+    SessionParticipantsRecorded {
+        participants: bt_core::ParticipantDirectory,
     },
     SessionSpawnRequested {
         child_session_id: SessionId,
@@ -409,8 +416,7 @@ pub enum PortableEventPayload {
         budget: BudgetConfig,
     },
     ContextCompacted {
-        #[serde(default)]
-        #[schemars(skip_serializing_if = "bt_core::schema_support::omit_nondeterministic_default")]
+        #[serde(default = "legacy_portable_compaction_id")]
         compaction_id: CompactionId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         window_number: Option<u64>,
@@ -751,6 +757,21 @@ struct RawChunkRefIdentity {
     content_path: Option<String>,
 }
 
+/// Read committed messages from a verified portable trace without importing it.
+pub fn read_session_bundle_messages(bundle_dir: impl AsRef<Path>) -> Result<Vec<Message>> {
+    let bundle_dir = bundle_dir.as_ref();
+    validate_session_bundle_directory(bundle_dir)?;
+    let records: Vec<SessionBundleEventRecord> =
+        read_jsonl(&bundle_dir.join(SESSION_BT_EVENTS), "events")?;
+    Ok(records
+        .into_iter()
+        .filter_map(|record| match record.event.payload {
+            PortableEventPayload::MessageAppended { message } => Some(message),
+            _ => None,
+        })
+        .collect())
+}
+
 pub fn validate_session_bundle_directory(
     bundle_dir: impl AsRef<Path>,
 ) -> Result<SessionBundleValidationReport> {
@@ -783,63 +804,41 @@ pub fn validate_session_bundle_directory(
     }
     validate_bundle_inventory_is_closed(bundle_dir, &manifest, &checksums)?;
 
+    let mut verified = HashMap::with_capacity(checksums.files.len());
     for entry in &checksums.files {
         verify_file_checksum(bundle_dir, entry)?;
+        verified.insert(entry.path.as_str(), entry);
     }
-
+    let check_reference = |content: &ContentRef, path: &str| -> Result<()> {
+        let entry = verified
+            .get(path)
+            .ok_or_else(|| invalid_bundle(format!("missing checksum for {path}")))?;
+        if entry.hash != content.hash || entry.size_bytes != content.size_bytes {
+            return Err(invalid_bundle(format!(
+                "content reference differs from verified file {path}"
+            )));
+        }
+        Ok(())
+    };
     let raw_chunk_refs: Vec<SessionBundleRawChunkRef> = read_jsonl(
         &bundle_dir.join(SESSION_BT_RAW_CHUNK_REFS),
         "raw chunk refs",
     )?;
     let mut raw_chunk_content_hashes = BTreeSet::new();
     for raw_ref in &raw_chunk_refs {
-        let Some(path) = raw_ref.content.path.as_deref() else {
-            return Err(invalid_bundle(format!(
-                "raw chunk ref {} has no content path",
-                raw_ref.chunk_ordinal
-            )));
-        };
-        validate_bundle_relative_path(path)?;
-        let bytes = fs::read(bundle_dir.join(path))?;
-        let hash = hash_bytes(&bytes);
-        if hash != raw_ref.content.hash {
-            return Err(invalid_bundle(format!(
-                "raw chunk {} hash mismatch: expected {}, got {}",
-                raw_ref.chunk_ordinal, raw_ref.content.hash, hash
-            )));
-        }
-        if bytes.len() as u64 != raw_ref.content.size_bytes {
-            return Err(invalid_bundle(format!(
-                "raw chunk {} size mismatch: expected {}, got {}",
-                raw_ref.chunk_ordinal,
-                raw_ref.content.size_bytes,
-                bytes.len()
-            )));
-        }
+        let path = raw_ref
+            .content
+            .path
+            .as_deref()
+            .ok_or_else(|| invalid_bundle("raw chunk ref has no content path"))?;
+        check_reference(&raw_ref.content, path)?;
         raw_chunk_content_hashes.insert(raw_ref.content.hash.clone());
     }
-
     let mut manifest_content_hashes = BTreeSet::new();
     for content in &manifest.contents {
         manifest_content_hashes.insert(content.hash.clone());
         if let Some(path) = content.path.as_deref() {
-            validate_bundle_relative_path(path)?;
-            let bytes = fs::read(bundle_dir.join(path))?;
-            let hash = hash_bytes(&bytes);
-            if hash != content.hash {
-                return Err(invalid_bundle(format!(
-                    "content ref {} hash mismatch: got {}",
-                    content.hash, hash
-                )));
-            }
-            if bytes.len() as u64 != content.size_bytes {
-                return Err(invalid_bundle(format!(
-                    "content ref {} size mismatch: expected {}, got {}",
-                    content.hash,
-                    content.size_bytes,
-                    bytes.len()
-                )));
-            }
+            check_reference(content, path)?;
         }
     }
     validate_manifest_raw_chunk_inventory(
@@ -921,6 +920,16 @@ fn import_session_bundle_directory(
                     raw_ref.chunk_ordinal
                 ))
             })?;
+        let key = RawChunkImportKey {
+            event_id,
+            content_hash: raw_ref.content.hash.clone(),
+        };
+        raw_chunk_import_refs.push((raw_ref.chunk_ordinal, key));
+        let std::collections::btree_map::Entry::Vacant(slot) =
+            raw_chunk_inserts_by_ordinal.entry(raw_ref.chunk_ordinal)
+        else {
+            continue;
+        };
         let path = raw_ref
             .content
             .path
@@ -928,11 +937,6 @@ fn import_session_bundle_directory(
             .ok_or_else(|| invalid_bundle("raw chunk content is missing a path"))?;
         validate_bundle_relative_path(path)?;
         let content = fs::read(bundle_dir.join(path))?;
-        let key = RawChunkImportKey {
-            event_id,
-            content_hash: raw_ref.content.hash.clone(),
-        };
-        raw_chunk_import_refs.push((raw_ref.chunk_ordinal, key));
         let insert = RawChunkInsert {
             session_id: raw_ref.session_id,
             branch_id,
@@ -943,9 +947,7 @@ fn import_session_bundle_directory(
             stream_name: raw_ref.stream_name.clone(),
             content,
         };
-        raw_chunk_inserts_by_ordinal
-            .entry(raw_ref.chunk_ordinal)
-            .or_insert(insert);
+        slot.insert(insert);
     }
     let raw_chunk_ordinals = raw_chunk_inserts_by_ordinal
         .keys()
@@ -957,10 +959,32 @@ fn import_session_bundle_directory(
 
     let event_records: Vec<SessionBundleEventRecord> =
         read_jsonl(&bundle_dir.join(SESSION_BT_EVENTS), "event records")?;
-    let (_raw_chunk_ids, seq_ids) = store.import_session_with_raw_chunks_and_events(
+    let assets = ImportedBundleAssets {
+        mode: manifest.artifact_mode.clone(),
+        artifacts: manifest
+            .artifacts
+            .iter()
+            .map(|artifact| {
+                let path = artifact
+                    .content
+                    .path
+                    .as_ref()
+                    .ok_or_else(|| invalid_bundle("artifact has no path"))?;
+                Ok(ImportedBundleAsset {
+                    artifact_id: artifact.artifact_id.clone(),
+                    kind: artifact.kind.clone(),
+                    content: artifact.content.clone(),
+                    bytes: fs::read(bundle_dir.join(path))?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?,
+    };
+    let assets = serde_json::to_value(assets)?;
+    let (_raw_chunk_ids, seq_ids) = store.import_session_with_raw_chunks_events_and_assets(
         &manifest.session,
         &branches,
         &raw_chunk_inserts,
+        Some(&assets),
         |local_raw_chunk_ids| {
             let raw_chunk_local_ids_by_ordinal = raw_chunk_ordinals
                 .iter()
@@ -1315,6 +1339,24 @@ fn export_session_bundle_directory(
     fs::create_dir_all(output_dir.join(SESSION_BT_PAYLOADS_DIR))?;
     fs::create_dir_all(output_dir.join(SESSION_BT_ARTIFACTS_DIR))?;
 
+    export_session_bundle_files(store, session_id, options, &mut |name, bytes| {
+        let path = output_dir.join(name);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, bytes)?;
+        Ok(())
+    })
+}
+
+/// Emit the canonical files in a bundle. A verifier can check the same bytes
+/// directly against an inventory without creating a second directory tree.
+pub fn export_session_bundle_files(
+    store: &SqliteSessionStore,
+    session_id: SessionId,
+    options: &SessionBundleExportOptions,
+    emit: &mut dyn FnMut(&str, &[u8]) -> Result<()>,
+) -> Result<SessionBundleManifest> {
     let session = store
         .load_session(session_id)?
         .ok_or_else(|| BelltowerError::NotFound(format!("session {session_id}")))?;
@@ -1326,23 +1368,50 @@ fn export_session_bundle_directory(
     let (raw_chunks_by_local_id, raw_chunk_hashes_by_local_id) = prepare_raw_chunks(raw_chunks)?;
     let (event_records, event_infos) =
         build_event_records(&stored_events, &raw_chunk_hashes_by_local_id)?;
-    let (raw_chunk_refs, contents) = build_raw_chunk_refs(
-        output_dir,
-        &raw_chunks_by_local_id,
-        &event_infos,
-        &mut checksums,
-    )?;
-    let exported_artifacts = export_artifacts(output_dir, &session, options, &mut checksums)?;
+    let (raw_chunk_refs, contents) =
+        build_raw_chunk_refs(emit, &raw_chunks_by_local_id, &event_infos, &mut checksums)?;
+    let imported_assets = if options.artifacts.is_empty()
+        && matches!(options.artifact_mode, SessionBundleArtifactMode::TraceOnly)
+    {
+        store
+            .load_imported_bundle_assets(session_id)?
+            .map(serde_json::from_value::<ImportedBundleAssets>)
+            .transpose()?
+    } else {
+        None
+    };
+    let (artifact_mode, exported_artifacts) = if let Some(assets) = imported_assets {
+        let mut exported = Vec::new();
+        for artifact in assets.artifacts {
+            let path = artifact
+                .content
+                .path
+                .as_deref()
+                .ok_or_else(|| invalid_bundle("imported artifact path missing"))?;
+            validate_bundle_relative_path(path)?;
+            if hash_bytes(&artifact.bytes) != artifact.content.hash {
+                return Err(invalid_bundle("imported artifact bytes changed"));
+            }
+            checksums.push(write_bundle_file(emit, path, &artifact.bytes)?);
+            exported.push(ExportedArtifact {
+                artifact_id: artifact.artifact_id,
+                kind: artifact.kind,
+                content: artifact.content,
+            });
+        }
+        (assets.mode, exported)
+    } else {
+        (
+            options.artifact_mode.clone(),
+            export_artifacts(emit, &session, options, &mut checksums)?,
+        )
+    };
 
     let events_bytes = jsonl_bytes(&event_records)?;
-    checksums.push(write_bundle_file(
-        output_dir,
-        SESSION_BT_EVENTS,
-        &events_bytes,
-    )?);
+    checksums.push(write_bundle_file(emit, SESSION_BT_EVENTS, &events_bytes)?);
     let raw_refs_bytes = jsonl_bytes(&raw_chunk_refs)?;
     checksums.push(write_bundle_file(
-        output_dir,
+        emit,
         SESSION_BT_RAW_CHUNK_REFS,
         &raw_refs_bytes,
     )?);
@@ -1354,7 +1423,7 @@ fn export_session_bundle_directory(
     };
     let checksum_bytes = serde_json::to_vec_pretty(&checksum_tree)?;
     let bundle_hash = hash_bytes(&checksum_bytes);
-    write_bundle_file(output_dir, SESSION_BT_CHECKSUMS, &checksum_bytes)?;
+    write_bundle_file(emit, SESSION_BT_CHECKSUMS, &checksum_bytes)?;
 
     let mut manifest = SessionBundleManifest {
         schema_version: SESSION_BT_SCHEMA_VERSION,
@@ -1367,7 +1436,7 @@ fn export_session_bundle_directory(
             version: env!("CARGO_PKG_VERSION").to_owned(),
         },
         redaction: RedactionPolicy::None,
-        artifact_mode: options.artifact_mode.clone(),
+        artifact_mode,
         contents,
         artifacts: build_artifact_refs(
             &session,
@@ -1386,7 +1455,7 @@ fn export_session_bundle_directory(
         .contents
         .sort_by(|left, right| left.hash.cmp(&right.hash));
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
-    fs::write(output_dir.join(SESSION_BT_MANIFEST), manifest_bytes)?;
+    emit(SESSION_BT_MANIFEST, &manifest_bytes)?;
     Ok(manifest)
 }
 
@@ -1449,7 +1518,7 @@ fn prepare_raw_chunks(
 }
 
 fn build_raw_chunk_refs(
-    output_dir: &Path,
+    emit: &mut dyn FnMut(&str, &[u8]) -> Result<()>,
     raw_chunks_by_local_id: &HashMap<i64, ExportedRawChunkInfo>,
     event_infos: &[EventRecordInfo],
     checksums: &mut Vec<SessionBundleChecksumEntry>,
@@ -1488,11 +1557,7 @@ fn build_raw_chunk_refs(
                         event_ref.local_chunk_id
                     )));
                 };
-                checksums.push(write_bundle_file(
-                    output_dir,
-                    relative_path,
-                    &raw_chunk.bytes,
-                )?);
+                checksums.push(write_bundle_file(emit, relative_path, &raw_chunk.bytes)?);
             }
             contents_by_hash
                 .entry(raw_chunk.content.hash.clone())
@@ -1514,6 +1579,19 @@ fn build_raw_chunk_refs(
     Ok((refs, contents_by_hash.into_values().collect()))
 }
 
+#[derive(Serialize, Deserialize)]
+struct ImportedBundleAssets {
+    mode: SessionBundleArtifactMode,
+    artifacts: Vec<ImportedBundleAsset>,
+}
+#[derive(Serialize, Deserialize)]
+struct ImportedBundleAsset {
+    artifact_id: String,
+    kind: String,
+    content: ContentRef,
+    bytes: Vec<u8>,
+}
+
 #[derive(Clone, Debug)]
 struct ExportedArtifact {
     artifact_id: String,
@@ -1522,7 +1600,7 @@ struct ExportedArtifact {
 }
 
 fn export_artifacts(
-    output_dir: &Path,
+    emit: &mut dyn FnMut(&str, &[u8]) -> Result<()>,
     session: &SessionRecord,
     options: &SessionBundleExportOptions,
     checksums: &mut Vec<SessionBundleChecksumEntry>,
@@ -1562,7 +1640,7 @@ fn export_artifacts(
             sanitize_bundle_filename(&artifact_id),
             sanitize_bundle_filename(&display_name)
         );
-        checksums.push(write_bundle_file(output_dir, &relative_path, &bytes)?);
+        checksums.push(write_bundle_file(emit, &relative_path, &bytes)?);
         exported.push(ExportedArtifact {
             artifact_id,
             kind: artifact.kind.clone(),
@@ -1931,6 +2009,7 @@ impl PortableEventPayload {
                 files_modified: files_modified.clone(),
             },
             EventPayload::SessionStarted { .. }
+            | EventPayload::SessionParticipantsRecorded { .. }
             | EventPayload::SessionSpawnRequested { .. }
             | EventPayload::SessionSpawned { .. }
             | EventPayload::SessionHandoffRecorded { .. }
@@ -2066,6 +2145,7 @@ impl PortableEventPayload {
                 files_modified: files_modified.clone(),
             }),
             Self::SessionStarted { .. }
+            | Self::SessionParticipantsRecorded { .. }
             | Self::SessionSpawnRequested { .. }
             | Self::SessionSpawned { .. }
             | Self::SessionHandoffRecorded { .. }
@@ -2109,6 +2189,7 @@ impl PortableEventPayload {
     fn kind(&self) -> &'static str {
         match self {
             Self::SessionStarted { .. } => "session.started",
+            Self::SessionParticipantsRecorded { .. } => "session.participants.recorded",
             Self::SessionSpawnRequested { .. } => "session.spawn.requested",
             Self::SessionSpawned { .. } => "session.spawned",
             Self::SessionHandoffRecorded { .. } => "session.handoff.recorded",
@@ -2871,16 +2952,12 @@ fn jsonl_bytes<T: Serialize>(items: &[T]) -> Result<Vec<u8>> {
 }
 
 fn write_bundle_file(
-    output_dir: &Path,
+    emit: &mut dyn FnMut(&str, &[u8]) -> Result<()>,
     relative_path: &str,
     bytes: &[u8],
 ) -> Result<SessionBundleChecksumEntry> {
     validate_bundle_relative_path(relative_path)?;
-    let path = output_dir.join(relative_path);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(&path, bytes)?;
+    emit(relative_path, bytes)?;
     Ok(SessionBundleChecksumEntry {
         path: relative_path.to_owned(),
         hash: hash_bytes(bytes),
@@ -3058,4 +3135,10 @@ fn to_lower_hex(bytes: &[u8]) -> String {
 
 fn invalid_bundle(message: impl Into<String>) -> BelltowerError {
     BelltowerError::Protocol(format!("invalid session bundle: {}", message.into()))
+}
+
+fn legacy_portable_compaction_id() -> CompactionId {
+    "00000000-0000-0000-0000-000000000000"
+        .parse()
+        .expect("nil UUID")
 }

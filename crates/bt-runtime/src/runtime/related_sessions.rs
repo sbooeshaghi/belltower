@@ -77,13 +77,47 @@ impl BelltowerRuntime {
                 "related-session message cannot be empty".to_owned(),
             ));
         }
-        let destination_branch_id = self.resolve_related_session_destination_branch(
+        let terminal = matches!(
+            kind,
+            RelatedSessionMessageKind::Result | RelatedSessionMessageKind::Error
+        );
+        if terminal
+            && caused_by_turn_id.is_some()
+            && in_reply_to.is_none()
+            && self
+                .related_session_messages(source_session_id)?
+                .iter()
+                .any(|r| {
+                    r.direction == RelatedSessionMessageDirection::Received
+                        && r.status == RelatedSessionMessageStatus::Claimed
+                        && r.settlement
+                            .as_ref()
+                            .is_none_or(|s| Some(s.settling_turn_id) == caused_by_turn_id)
+                        && r.message.destination_branch_id == source_branch_id
+                        && r.message.source_session_id == destination_session_id
+                        && r.message.source_branch_id == destination_branch_id
+                        && matches!(
+                            r.message.kind,
+                            RelatedSessionMessageKind::Instruction
+                                | RelatedSessionMessageKind::Question
+                        )
+                })
+        {
+            return Err(bt_core::BelltowerError::Protocol("Use in_reply_to for the claimed assignment, or finish with your answer to report it automatically.".into()));
+        }
+        let assignment = self.validate_related_session_destination(
             source_session_id,
             source_branch_id,
             destination_session_id,
             destination_branch_id,
             in_reply_to,
         )?;
+        let terminal_assignment = assignment.filter(|_| terminal && caused_by_turn_id.is_some());
+        let delivery_mode = if terminal_assignment.is_some() {
+            RelatedSessionDeliveryMode::Wake
+        } else {
+            delivery_mode
+        };
         let (message, sent, received) = Self::related_session_message_events(
             source_session_id,
             source_branch_id,
@@ -97,15 +131,21 @@ impl BelltowerRuntime {
             artifact_refs,
         )?;
 
+        if let (Some(obligation), Some(turn)) = (terminal_assignment, caused_by_turn_id) {
+            return Ok(self
+                .commit_terminal_reply(obligation, turn, kind, sent, received)?
+                .reply);
+        }
         self.take_store_append_fault_for_test()?;
         let mut store = self
             .store
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
         let receipt = store.commit_related_session_message(&sent, &received)?;
-        self.publish_committed_event(sent, receipt.sent_seq_id);
-        self.publish_committed_event(received, receipt.received_seq_id);
-        debug_assert_eq!(receipt.message_id, message.message_id);
+        if receipt.message_id == message.message_id {
+            self.publish_committed_event(sent, receipt.sent_seq_id);
+            self.publish_committed_event(received, receipt.received_seq_id);
+        }
         Ok(receipt)
     }
 
@@ -184,21 +224,21 @@ impl BelltowerRuntime {
             .load_related_session_messages(session_id)
     }
 
-    /// Resolve the destination branch for a new related-session message.
+    /// Validate the destination and return the claimed assignment ID for a correlated reply.
     ///
     /// New conversations must name their destination branch explicitly. A
     /// reply instead derives the exact reverse edge from the immutable
     /// received message; an explicit branch may confirm that edge but cannot
     /// redirect it after a session's default branch changes.
-    fn resolve_related_session_destination_branch(
+    fn validate_related_session_destination(
         &self,
         source_session_id: SessionId,
         source_branch_id: BranchId,
         destination_session_id: SessionId,
         requested_destination_branch_id: BranchId,
         in_reply_to: Option<RelatedSessionMessageId>,
-    ) -> Result<BranchId> {
-        let destination_branch_id = match in_reply_to {
+    ) -> Result<Option<RelatedSessionMessageId>> {
+        let assignment = match in_reply_to {
             Some(reply_id) => {
                 let original = self
                     .related_session_messages(source_session_id)?
@@ -212,8 +252,9 @@ impl BelltowerRuntime {
                             "related-session reply target was not received by the sender"
                                 .to_owned(),
                         )
-                    })?
-                    .message;
+                    })?;
+                let claimed = original.status == RelatedSessionMessageStatus::Claimed;
+                let original = original.message;
                 if original.destination_session_id != source_session_id
                     || original.destination_branch_id != source_branch_id
                     || original.source_session_id != destination_session_id
@@ -229,17 +270,23 @@ impl BelltowerRuntime {
                             .to_owned(),
                     ));
                 }
-                original.source_branch_id
+                (claimed
+                    && matches!(
+                        original.kind,
+                        RelatedSessionMessageKind::Instruction
+                            | RelatedSessionMessageKind::Question
+                    ))
+                .then_some(reply_id)
             }
-            None => requested_destination_branch_id,
+            None => None,
         };
-        self.load_branch(destination_session_id, destination_branch_id)?
+        self.load_branch(destination_session_id, requested_destination_branch_id)?
             .ok_or_else(|| {
                 bt_core::BelltowerError::NotFound(format!(
-                    "branch `{destination_branch_id}` in session `{destination_session_id}`"
+                    "branch `{requested_destination_branch_id}` in session `{destination_session_id}`"
                 ))
             })?;
-        Ok(destination_branch_id)
+        Ok(assignment)
     }
 
     pub fn pending_related_session_messages(
@@ -434,46 +481,58 @@ impl BelltowerRuntime {
                 text.clone(),
                 Vec::new(),
             )?;
-            let reply_message_id = match &sent.payload {
-                EventPayload::RelatedSessionMessageRecorded { message, .. } => message.message_id,
-                _ => unreachable!("related-session event constructor returns a message event"),
-            };
-            let settlement_event = EventEnvelope::new(
-                session_id,
-                branch_id,
-                SpanKind::Chain,
-                EventPayload::RelatedSessionMessageSettled {
-                    message_id: obligation.message.message_id,
-                    reply_message_id,
-                    reply_kind: kind,
-                    settling_turn_id: turn_id,
-                },
-            )
-            .with_turn_id(turn_id);
-            self.take_store_append_fault_for_test()?;
-            let receipt = self
-                .store
-                .lock()
-                .map_err(|_| {
-                    bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned())
-                })?
-                .settle_related_session_message(
+            if self
+                .commit_terminal_reply(
                     obligation.message.message_id,
-                    &sent,
-                    &received,
-                    &settlement_event,
-                )?;
-            if receipt.newly_committed {
-                self.publish_committed_event(sent, receipt.reply.sent_seq_id);
-                self.publish_committed_event(received, receipt.reply.received_seq_id);
-                self.publish_committed_event(
-                    settlement_event,
-                    receipt.settlement.settlement_seq_id,
-                );
+                    turn_id,
+                    kind,
+                    sent,
+                    received,
+                )?
+                .newly_committed
+            {
                 recorded = recorded.saturating_add(1);
             }
         }
         Ok(recorded)
+    }
+
+    fn commit_terminal_reply(
+        &self,
+        obligation_id: RelatedSessionMessageId,
+        turn_id: TurnId,
+        kind: RelatedSessionMessageKind,
+        sent: EventEnvelope,
+        received: EventEnvelope,
+    ) -> Result<bt_core::RelatedSessionSettlementReceipt> {
+        let reply_message_id = match &sent.payload {
+            EventPayload::RelatedSessionMessageRecorded { message, .. } => message.message_id,
+            _ => unreachable!("related-session event constructor returns a message event"),
+        };
+        let settlement_event = EventEnvelope::new(
+            sent.session_id,
+            sent.branch_id,
+            SpanKind::Chain,
+            EventPayload::RelatedSessionMessageSettled {
+                message_id: obligation_id,
+                reply_message_id,
+                reply_kind: kind,
+                settling_turn_id: turn_id,
+            },
+        )
+        .with_turn_id(turn_id);
+        self.take_store_append_fault_for_test()?;
+        let receipt = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?
+            .settle_related_session_message(obligation_id, &sent, &received, &settlement_event)?;
+        if receipt.newly_committed {
+            self.publish_committed_event(sent, receipt.reply.sent_seq_id);
+            self.publish_committed_event(received, receipt.reply.received_seq_id);
+            self.publish_committed_event(settlement_event, receipt.settlement.settlement_seq_id);
+        }
+        Ok(receipt)
     }
 
     pub fn claim_related_messages_for_active_turn(

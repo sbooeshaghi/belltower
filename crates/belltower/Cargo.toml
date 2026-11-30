@@ -13,6 +13,7 @@ name = "belltower"
 path = "src/main.rs"
 
 [dependencies]
+bt-eval = { version = "0.1.0", path = "../bt-eval" }
 bt-auth = { version = "0.1.0", path = "../bt-auth" }
 bt-client = { version = "0.1.0", path = "../bt-client" }
 bt-core = { version = "0.1.0", path = "../bt-core" }

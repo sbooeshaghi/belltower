@@ -1,0 +1,229 @@
+# Task web viewer
+
+```sh
+cargo run -p bt-recorder --bin bt-record -- serve
+```
+
+Open `http://127.0.0.1:8787`, then choose or drop a `.bttrace` file. An installed
+binary uses `bt-record serve`. `--port 0` chooses an available port and prints
+its URL; `--port NUMBER` selects a specific one. Stop the command to close the
+server and release the open trace.
+
+The viewer is embedded in the native binary: no npm build, external fonts,
+JavaScript libraries, Belltower agent server or provider credentials are needed.
+It uses the [portable task validator](portable-task-contract.md). The original
+recorder database and source paths are never opened. Uploads are sent only to
+the local process, which holds one verified task in memory. Validation uses
+temporary files that are removed afterward. Refreshing the page reconnects to
+the same task; restarting the server starts empty. A rejected upload leaves the
+previous task available. This is a local viewer, not a hosted sharing service.
+
+## Reviewing a task
+
+The prototype is a read-only agent chat. The fixed-height page shows a bounded
+summary and a chat window with one session navigation row. Main and child sessions
+keep separate conversations and reading positions. Captured children also appear
+as links beside the delegation group when a unique recorded result identifies
+them; otherwise they remain accessible in the navigation row.
+Session labels prefer the recorded task name, then the explicit name or short
+description on a uniquely linked spawn call (Claude's Agent/Task descriptions,
+for example). Missing or ambiguous links keep a generic child label. Labels are
+presentation only: the source, session IDs and verified parent graph do not change.
+
+Messages and tool groups retain their timestamps. User bubbles, assistant prose,
+commands, file edits and outputs are readable without a raw-record inspector.
+Long content has a bounded preview, Read full / Show less controls and internal
+scrolling. At their edges, messages, tool groups and outputs pass scroll gestures
+to the surrounding chat; only the outer chat contains scrolling to keep the page
+and summary fixed. Tool inputs/results pair only by a unique forward call ID in the same
+session and origin. Failed or unmatched calls remain visible on collapsed groups.
+Recorded success does not establish task correctness. Actual capture gaps show
+a concise incomplete-capture notice; no completion state is inferred.
+
+Search filters the current session and highlights literal, case-insensitive
+matches. A matching tool result retains its call for context. Matching tool groups
+open automatically, and previews include matches beyond their usual truncation
+point. Highlighting creates text/mark nodes, never HTML from trace content or
+search input. Clearing search restores the full conversation. Large conversations
+are paginated in 40 blocks; expanded activity loads 100 rows at a time.
+
+The summary currently uses the root session's last recorded assistant response.
+It is not generated or verified by the viewer. Summary submission, application
+rubrics and confirmations belong to the external consuming workflow. The
+prototype no longer exposes summary upload, timeline, full-record mode, raw
+source controls, capture statistics or metadata. Those records and bytes remain
+unchanged in the package and native API, available for later interfaces.
+
+## Evidence transport
+
+The native reader still validates the full task and exposes exact original byte
+ranges and complete session downloads. This presentation change removes controls,
+not evidence. Unknown records, inherited context, source timestamps and incomplete
+trailing bytes remain in `.bttrace`. No reasoning absent from the source is
+reconstructed. The browser preserves source order rather than inferring global
+causality from timestamps. Submission metadata remains separate from the package.
+
+## Implementation and limits
+
+`src/web.rs` supplies the small Axum transport and `src/web/` contains plain
+HTML/CSS/JavaScript. The native validator hashes files during extraction,
+replays each session in a private store, and checks regenerated canonical files
+directly against that inventory. The browser receives the chat after validation.
+Session source downloads and byte ranges are served from the verified snapshot.
+
+Uploads are limited to 256 MiB with a 60-second body timeout and one validation
+in flight. The same package expansion, entry and session limits apply as CLI
+ingestion. This is not a streaming viewer: the verified task and raw bytes live
+in process memory, and the normalized task document is sent to the browser.
+
+The listener binds only `127.0.0.1`. Host and Origin checks, a custom upload
+header, no CORS, no-store responses and a restrictive content security policy
+protect the local reader boundary. Trace content is rendered as plain text;
+recorded commands and paths cannot trigger execution or filesystem access.
+Raw URLs include a snapshot identity; an older tab gets a conflict if another
+upload replaces its task. Download endpoints expose only bytes in the verified
+package, never arbitrary files on the machine.
+
+## Validation
+
+```sh
+cargo fmt --all --check
+cargo check -p bt-recorder --locked
+cargo test -p bt-recorder --locked
+node --test crates/bt-recorder/tests/*.test.mjs
+```
+
+HTTP tests require permission to bind loopback ports. They exercise uploads,
+exact source ranges/downloads, child sessions, partial/invalid bytes, corrupt
+uploads preserving current state, snapshot replacement and local-origin guards.
+Frontend tests exercise shared time, untimed records, inherited context,
+filtering, dense timeline buckets, source-order conversations and unambiguous
+tool pairing (including interruptions, duplicate IDs and cross-session IDs),
+conservative child links, collapsed failure indicators, preview bounds and
+literal search offsets (including Unicode and regex metacharacters).
+Tool-format tests use small saved real-trace excerpts (machine paths normalized)
+for command failures, parallel outputs, file changes and Claude file tools, plus
+unsupported/malformed formats, inert script content and source immutability. Preview tests cover long paragraphs, multiline output and Unicode boundaries.
+Node is only a development test dependency.
+
+
+For repeatable checks against saved real task packages, start the viewer, then:
+
+```sh
+python3 scripts/recorder_viewer_acceptance.py \
+  --packages /path/to/recorder_portable_acceptance/output \
+  --out /path/to/results.json
+```
+
+This verifies every event byte range and complete session download for the saved
+Codex and Claude tasks, rejects a corrupt upload without losing the current task,
+checks a partial snapshot, and leaves the Codex task open. It only sends requests
+to the local loopback address.
+
+The chat presentation takes inspiration from the existing public `openai/codex`
+checkout at `c465563`, whose terminal history cells separate messages from
+adjacent activity groups and retain reasoning in expanded details. Its
+`history_cell/activity_preview.rs` and `exec_cell/render.rs` use short preview
+bounds with full retained content for disclosure; this viewer follows that pattern. This is an
+original browser implementation, not the proprietary desktop UI source.
+
+## Live scientific workspace
+
+Run `bt-server --web` and open `/workspace` on the server address. The live
+client connects using the server bearer token and a display name. By default
+the server is local. For shared access, run it in a trusted environment with
+an HTTPS frontend, serve the UI and API from the same origin, and supply the
+server token to the trusted team separately from the task link. The endpoint
+token file is in `server-auth/` under the Belltower configuration directory.
+The browser retains the token in memory for the connected page.
+
+Create a chat with a server-side project directory and a configured model
+connection. Other people can open its task link and work in the same session.
+Messages between people become part of the chat history. Mention `@agent`
+to ask the agent to respond. Its model input includes earlier messages on
+this branch with their speaker labels and the original tagged request.
+An identity-aware host can set `BELLTOWER_PARTICIPANT_DIR` to a controller-side
+directory. Each `<root-session-id>.json` maps the stable participant IDs visible
+in that chat to display names. The runtime supplies this data to the model
+on a copy of the conversation, including in child sessions. The host owns the
+names and audience. Local sessions work without a directory.
+
+For example, a local controller can write `{"p1":"Sina","p2":"Fil"}` to the
+chat's directory file. The next human chat post or turn submission records
+a changed list. An export carries the latest recorded list for each session.
+The offline viewer displays a post from `p1` containing `@p2` as a post
+from Sina mentioning @Fil. Earlier traces can supply names through their
+recorded model context. Unmapped IDs appear as written. Messages
+between sessions link to the other session, including progress reports.
+The archived posts and their source bytes retain the original IDs.
+
+Older context can be summarized when the conversation approaches the model's
+context limit. A tagged request received during an active turn is queued.
+**Add agent** gives a collaborator its own session and objective.
+Click a collaborator agent to read or send messages to its session. When it
+reports back, its message in the parent chat links to the source turn.
+
+The live client uses the native event stream with cursor replay, along with
+the existing approval, answer, and export routes. Live chat shows the full reply
+as text arrives and after it is saved. Reasoning and grouped tool calls start
+collapsed. Expand a group to inspect its output while the reply continues.
+**Download session trace**
+exports the currently selected collaborator's native JSON bundle. The live
+workspace currently uses trusted-team access and self-declared display names.
+
+## Recorded scientific workspace
+
+To open the mixed-provider assay from the adjacent research checkout:
+
+```sh
+bt-record serve --port 8788 --workspace \
+  ../belltower-research-20261020/experiments/shared-assay/workspace.json
+```
+
+The command prints the local workspace URL. It imports the selected native
+session directories into an in-memory canonical store and uses committed
+message, tool, approval, queue, turn, and handoff events to render the recorded
+conversation. The left tray lists chats with a local profile and settings. The chat header shows
+task participants and opens their profiles or agent sessions. The right tray browses
+workspace files with file tabs, a workspace-relative address bar, and back/forward
+navigation. The Files tab also holds the recorded summary, checks, and trace download.
+The B button on the far-left rail toggles the chat list. Both trays open as drawers
+on narrow windows. Drag either divider to resize its tray or drag it to the outer
+edge to close. A focused divider also accepts arrow keys to resize and Home to
+close. Reopening restores the width for that desktop or drawer layout.
+The recorded workspace also previews workspace switching and per-chat audiences.
+Use the workspace name to switch or create a browser-local workspace. A new chat
+starts with everyone selected. Its audience can change until the first message.
+Choosing another audience from an existing conversation opens a separate chat.
+Files from the recording are shared across its chats. Extra prototype workspaces
+start empty. Audience choices are local UI metadata. The live server continues
+to use workspace-wide access.
+
+The composer adds browser-local messages to the main chat or a new chat.
+The local profile, preferences, and sent messages survive reload in the
+same browser. Assay follow-ups appear below a local messages divider and stay
+separate from the downloadable trace.
+The chat displays named participant bubbles and agent replies. The composer shows the selected session’s model. The session
+switcher immediately above the message field opens the main conversation or a named child, which links back to its
+recorded parent turn. A reviewer report appears where it arrived in the parent
+chat, with the recorded findings, full report, and evidence available there.
+Activity summaries describe completed actions. Expand them to see commands,
+outputs, and recorded events. File previews and raw events open in a dialog
+while the chat and right tray keep their reading positions. The ordinary
+.bttrace viewer is available at the server root.
+
+The local workspace manifest lists the root bundle before its child bundles
+and optionally supplies a
+short summary, independent checks, text files, and a downloadable archive.
+Paths resolve relative to the manifest. The checks contain named expected and
+observed values supplied by the assay test, so agent prose cannot mark a
+check as passed. The local manifest is a presentation input. The recorder
+keeps the original evidence in the native bundles.
+
+
+With `bt-server --web`, the workspace tray links to `/viewer/?task=<session-id>`.
+That link reads the current authenticated task export. Choose a saved archive
+at `/viewer/` to inspect a specific snapshot. Each upload uses the same native
+validator as the local viewer. Its response belongs to the requesting tab.
+The hosted viewer keeps no current archive on the server. A file upload must
+be selected again after refreshing. A task link reopens the current export.

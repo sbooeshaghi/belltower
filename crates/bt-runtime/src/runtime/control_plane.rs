@@ -1,4 +1,5 @@
 // control_plane.rs keeps one bounded runtime concern out of `runtime.rs`; cross-crate ownership remains unchanged.
+use super::records::operator_command_event;
 use super::support::*;
 use super::*;
 
@@ -46,25 +47,6 @@ impl BelltowerRuntime {
         let seq_id = store.append_event(&event)?;
         self.publish_committed_event(event, seq_id);
         Ok(seq_id)
-    }
-
-    pub fn record_operator_command(
-        &self,
-        session_id: SessionId,
-        branch_id: bt_core::BranchId,
-        command_type: String,
-        raw_input: String,
-        output: String,
-        success: bool,
-    ) -> Result<i64> {
-        self.append_event(operator_command_event(
-            session_id,
-            branch_id,
-            command_type,
-            raw_input,
-            output,
-            success,
-        ))
     }
 
     pub fn bootstrap_resumed_approval_turn(
@@ -323,6 +305,55 @@ impl BelltowerRuntime {
                 tool_terminal_events(session_id, branch_id, turn_id, result, message)
             })
             .collect::<Vec<_>>();
+        let history = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .load_all_events(session_id)?;
+        let mut pending = std::collections::BTreeMap::new();
+        for stored in history
+            .iter()
+            .filter(|entry| entry.turn_id == Some(turn_id))
+        {
+            match &stored.payload {
+                EventPayload::CompletionRequested {
+                    llm_call_ordinal,
+                    provider,
+                    model,
+                    ..
+                } => {
+                    pending.insert(
+                        *llm_call_ordinal,
+                        (provider.clone(), model.clone(), stored.occurred_at),
+                    );
+                }
+                EventPayload::CompletionFinished {
+                    llm_call_ordinal, ..
+                } => {
+                    pending.remove(llm_call_ordinal);
+                }
+                _ => {}
+            }
+        }
+        for (ordinal, (provider, model, started)) in pending {
+            events.push(
+                EventEnvelope::new(
+                    session_id,
+                    branch_id,
+                    SpanKind::Llm,
+                    EventPayload::CompletionFinished {
+                        llm_call_ordinal: ordinal,
+                        provider,
+                        model,
+                        usage: bt_core::TokenUsage::unavailable(),
+                        cost: None,
+                        finish_reason: format!("Error:{finish_reason}"),
+                        latency_ms: (terminal_at - started).whole_milliseconds().max(0) as u64,
+                    },
+                )
+                .with_turn_id(turn_id),
+            );
+        }
         let error_span_kind = match error.class() {
             bt_core::ErrorClass::Provider | bt_core::ErrorClass::Protocol => SpanKind::Llm,
             bt_core::ErrorClass::Tool => SpanKind::Tool,
@@ -522,6 +553,7 @@ impl BelltowerRuntime {
         branch: &BranchRecord,
         message: Message,
     ) -> Result<UserMessageAdmission> {
+        self.record_participants(session.session_id, branch.branch_id)?;
         let mut settings_revision_id = session.settings_revision_id;
         for _ in 0..8 {
             let turn_session = self.session_for_settings_revision(session, settings_revision_id)?;
@@ -769,9 +801,34 @@ impl BelltowerRuntime {
         }
     }
 
+    pub fn resume_queued_message(
+        &self,
+        session: &SessionRecord,
+        queue_event_id: bt_core::EventId,
+    ) -> Result<Option<AdmittedTurn>> {
+        Ok(self
+            .dispatch_queued_head(session, Some(queue_event_id))?
+            .map(|q| {
+                AdmittedTurn::new(
+                    session.session_id,
+                    q.branch_id,
+                    q.turn_id,
+                    q.settings_revision_id,
+                )
+            }))
+    }
+
     pub fn dispatch_next_queued_message(
         &self,
         session: &SessionRecord,
+    ) -> Result<Option<QueuedDispatch>> {
+        self.dispatch_queued_head(session, None)
+    }
+
+    fn dispatch_queued_head(
+        &self,
+        session: &SessionRecord,
+        expected: Option<bt_core::EventId>,
     ) -> Result<Option<QueuedDispatch>> {
         let Some(queued) = self
             .load_pending_queued_messages(session.session_id)?
@@ -780,6 +837,9 @@ impl BelltowerRuntime {
         else {
             return Ok(None);
         };
+        if expected.is_some_and(|id| id != queued.queue_event_id) {
+            return Ok(None);
+        }
         let branch = self
             .load_branch(session.session_id, queued.branch_id)?
             .ok_or_else(|| {
@@ -1355,34 +1415,5 @@ fn session_error_event(
             serde_json::Value::Bool(error.retryable()),
         ),
         turn_id,
-    )
-}
-
-fn operator_command_event(
-    session_id: SessionId,
-    branch_id: bt_core::BranchId,
-    command_type: String,
-    raw_input: String,
-    output: String,
-    success: bool,
-) -> EventEnvelope {
-    EventEnvelope::new(
-        session_id,
-        branch_id,
-        SpanKind::Agent,
-        EventPayload::OperatorCommandRecorded {
-            command_type,
-            raw_input: raw_input.clone(),
-            output: output.clone(),
-            success,
-        },
-    )
-    .with_attribute(
-        bt_core::oi_attrs::INPUT_VALUE,
-        serde_json::Value::String(raw_input),
-    )
-    .with_attribute(
-        bt_core::oi_attrs::OUTPUT_VALUE,
-        serde_json::Value::String(output),
     )
 }

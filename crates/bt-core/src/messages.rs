@@ -3,6 +3,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
 
+/// Chat-scoped display labels keyed by the participant identifiers used in messages.
+pub type ParticipantDirectory = std::collections::BTreeMap<String, String>;
+
+/// Prefix of the separate model-context text part containing the recorded participant directory.
+pub const CHAT_DIRECTORY_PREFIX: &str =
+    "\n\n[Chat directory: speaker IDs and @ID mentions refer to these display names]\n";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum Role {
     System,
@@ -50,11 +57,43 @@ pub enum MessagePart {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct Message {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub participant: Option<ParticipantName>,
     pub message_id: MessageId,
     pub role: Role,
     pub parts: Vec<MessagePart>,
     #[schemars(schema_with = "crate::schema_support::offset_date_time_schema")]
     pub created_at: OffsetDateTime,
+}
+
+/// A self-declared display name on a shared session, never an access credential.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(try_from = "String")]
+pub struct ParticipantName(String);
+
+impl TryFrom<String> for ParticipantName {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.is_empty()
+            || value.chars().count() > 64
+            || !value
+                .chars()
+                .all(|ch| ch.is_alphanumeric() || "._- ".contains(ch))
+            || value.trim() != value
+        {
+            return Err(
+                "participant must be 1–64 letters, digits, spaces, dots, underscores or hyphens without surrounding spaces",
+            );
+        }
+        Ok(Self(value))
+    }
+}
+
+impl std::fmt::Display for ParticipantName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 impl Message {
@@ -63,6 +102,7 @@ impl Message {
         let mut coalesced = Vec::new();
         extend_message_parts(&mut coalesced, parts);
         Self {
+            participant: None,
             message_id: MessageId::new(),
             role,
             parts: coalesced,

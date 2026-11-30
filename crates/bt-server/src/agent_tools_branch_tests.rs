@@ -250,6 +250,7 @@ async fn agent_message_requires_an_explicit_target_branch_without_mutation() {
             json!({
                 "call_id": "call-missing-target-branch",
                 "target_session_id": child.session_id,
+                "kind": "progress",
                 "text": "do not infer a destination branch"
             }),
             context(),

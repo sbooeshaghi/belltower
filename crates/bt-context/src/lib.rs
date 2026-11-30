@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod instructions;
+pub use instructions::load_markdown_dir;
+
 use bt_core::{
     BelltowerConfig, CompletionRequest, ConnectionId, ContextCompactionTrigger,
     ContextWindowCatalog, InstructionDocument, Message, MessageId, MessagePart, PlanInspection,
@@ -238,6 +241,7 @@ impl ContextAssembler {
                 tools,
                 structured_output: None,
                 max_tokens: Some(self.config.context.reserve_tokens),
+                seed: None,
                 temperature: None,
                 thinking,
             },
@@ -431,6 +435,14 @@ fn effective_thinking_config(
         });
     }
 
+    if provider == "kimi" && model == "kimi-k3" {
+        return Some(ThinkingConfig {
+            enabled: true,
+            effort: Some(ThinkingEffort::Max),
+            budget_tokens: None,
+            include_summaries: false,
+        });
+    }
     if provider == "anthropic" && supports_anthropic_thinking(model) {
         return Some(ThinkingConfig {
             enabled: true,
@@ -466,6 +478,15 @@ fn default_anthropic_thinking_budget(reserve_tokens: u64) -> u64 {
 impl SystemPromptBuilder {
     #[must_use]
     pub fn build(input: SystemPromptInput<'_>) -> String {
+        let surfaces = if input.tools.is_empty() {
+            Vec::new()
+        } else {
+            validation_surfaces_for_project(&input.session.project_root)
+        };
+        Self::build_with_validation(input, &surfaces)
+    }
+
+    pub fn build_with_validation(input: SystemPromptInput<'_>, surfaces: &[String]) -> String {
         let mut sections = vec![input.core_prompt.body.trim().to_owned()];
 
         if let Some(objective) = &input.session.objective
@@ -474,7 +495,14 @@ impl SystemPromptBuilder {
             sections.push(format!("Objective:\n{}", objective.trim()));
         }
 
-        sections.push(render_runtime_context(input.session));
+        if input.tools.is_empty() {
+            sections.push(
+                "Tools are disabled for this turn. Work directly from the information supplied."
+                    .into(),
+            );
+        } else {
+            sections.push(render_runtime_context(input.session, input.tools, surfaces));
+        }
 
         if let Some(tool_guidance) = render_tool_guidance(input.tools) {
             sections.push(tool_guidance);
@@ -504,7 +532,11 @@ impl SystemPromptBuilder {
     }
 }
 
-fn render_runtime_context(session: &SessionRecord) -> String {
+fn render_runtime_context(
+    session: &SessionRecord,
+    tools: &[ToolSpec],
+    validation_surfaces: &[String],
+) -> String {
     let mut lines = vec![
         "Runtime context:".to_owned(),
         format!("- cwd: {}", session.project_root),
@@ -524,9 +556,13 @@ fn render_runtime_context(session: &SessionRecord) -> String {
             bt_core::SessionToolMode::Extended => "extended",
         }
     ));
-    lines.push("- shell commands run from this cwd/project root.".to_owned());
+    if tools.iter().any(|tool| tool.name == "shell") {
+        lines.push("- shell commands run from this cwd/project root.".to_owned());
+        lines.push(
+            "- Use paths relative to this cwd for read, write, edit, list and search.".into(),
+        );
+    }
 
-    let validation_surfaces = validation_surfaces_for_project(&session.project_root);
     if !validation_surfaces.is_empty() {
         lines.push("- validation surfaces detected:".to_owned());
         for surface in validation_surfaces {
@@ -1264,6 +1300,16 @@ fn normalize_messages(messages: Vec<Message>, max_lines: usize, max_bytes: usize
     messages
         .into_iter()
         .map(|mut message| {
+            if message.role == Role::User
+                && let Some(participant) = &message.participant
+            {
+                message.parts.insert(
+                    0,
+                    MessagePart::Text {
+                        text: format!("[{participant}] "),
+                    },
+                );
+            }
             for part in &mut message.parts {
                 if let MessagePart::ToolResult { result } = part {
                     result.output = truncate_tool_output(&result.output, max_lines, max_bytes);
@@ -1301,7 +1347,7 @@ fn truncate_tool_output(output: &Value, max_lines: usize, max_bytes: usize) -> V
 fn truncate_text(text: &str, max_lines: usize, max_bytes: usize) -> String {
     let mut lines = text.lines().take(max_lines).collect::<Vec<_>>().join("\n");
     if lines.len() > max_bytes {
-        lines.truncate(max_bytes);
+        lines.truncate(lines.floor_char_boundary(max_bytes));
     }
     if lines != text {
         lines.push_str("\n...[truncated]");
@@ -1809,9 +1855,20 @@ mod tests {
             provider_overlay: None,
             instructions: &[],
             plan: None,
+            tools: &[test_tool("read")],
+        });
+        let chat = SystemPromptBuilder::build(SystemPromptInput {
+            session: &session,
+            provider_family: "ollama",
+            core_prompt: &core,
+            provider_overlay: None,
+            instructions: &[],
+            plan: None,
             tools: &[],
         });
-
+        assert!(chat.contains("Tools are disabled"));
+        assert!(!chat.contains("cwd:") && !chat.contains("validation surfaces"));
+        assert!(!prompt.contains("shell commands run"));
         assert!(prompt.contains("- validation surfaces detected:"));
         assert!(prompt.contains("  - README.md"));
         assert!(prompt.contains("  - schemas/"));
@@ -1880,6 +1937,7 @@ mod tests {
         config.context.max_tool_result_bytes = 160;
         let assembler = ContextAssembler::new(config).expect("assembler");
         let tool_call = Message {
+            participant: None,
             message_id: bt_core::MessageId::new(),
             role: Role::Assistant,
             parts: vec![MessagePart::ToolCall {
@@ -1892,6 +1950,7 @@ mod tests {
             created_at: time::OffsetDateTime::now_utc(),
         };
         let tool_result = Message {
+            participant: None,
             message_id: bt_core::MessageId::new(),
             role: Role::Tool,
             parts: vec![MessagePart::ToolResult {
@@ -1942,6 +2001,7 @@ mod tests {
         let assembler = ContextAssembler::new(config).expect("assembler");
         let dropped = vec![
             Message {
+                participant: None,
                 message_id: bt_core::MessageId::new(),
                 role: Role::Tool,
                 parts: vec![MessagePart::ToolResult {
@@ -1956,6 +2016,7 @@ mod tests {
                 created_at: time::OffsetDateTime::now_utc(),
             },
             Message {
+                participant: None,
                 message_id: bt_core::MessageId::new(),
                 role: Role::Tool,
                 parts: vec![MessagePart::ToolResult {

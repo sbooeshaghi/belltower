@@ -47,6 +47,10 @@ pub enum BelltowerError {
     Config(String),
     #[error("authentication error: {0}")]
     Auth(String),
+    #[error("model `{0}` returned no readable reasoning for this completion")]
+    MissingReasoning(String),
+    #[error("provider timed out {0}")]
+    ProviderTimeout(&'static str),
     #[error("provider error: {0}")]
     Provider(String),
     #[error("tool error: {0}")]
@@ -83,7 +87,9 @@ impl BelltowerError {
                 ErrorClass::Config
             }
             Self::Auth(_) => ErrorClass::Auth,
-            Self::Provider(_) => ErrorClass::Provider,
+            Self::MissingReasoning(_) | Self::ProviderTimeout(_) | Self::Provider(_) => {
+                ErrorClass::Provider
+            }
             Self::Tool(_) => ErrorClass::Tool,
             Self::Protocol(_) | Self::Json(_) => ErrorClass::Protocol,
             Self::Storage(_) => ErrorClass::Storage,
@@ -101,6 +107,8 @@ impl BelltowerError {
             Self::Config(_) => "config_error",
             Self::Auth(_) => "auth_error",
             Self::Provider(_) => "provider_error",
+            Self::ProviderTimeout(_) => "provider_timeout",
+            Self::MissingReasoning(_) => "missing_readable_reasoning",
             Self::Tool(_) => "tool_error",
             Self::Protocol(_) => "protocol_error",
             Self::Storage(_) => "storage_error",
@@ -119,8 +127,12 @@ impl BelltowerError {
     #[must_use]
     pub const fn retryable(&self) -> bool {
         match self {
-            Self::Provider(_) | Self::Protocol(_) | Self::Storage(_) | Self::Runtime(_) => true,
-            Self::NotFound(_) => false,
+            Self::Provider(_)
+            | Self::ProviderTimeout(_)
+            | Self::Protocol(_)
+            | Self::Storage(_)
+            | Self::Runtime(_) => true,
+            Self::NotFound(_) | Self::MissingReasoning(_) => false,
             Self::Io(_) | Self::InvalidState(_) => true,
             Self::Config(_)
             | Self::Auth(_)

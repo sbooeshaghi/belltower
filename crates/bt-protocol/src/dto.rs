@@ -90,6 +90,8 @@ impl ExportFormat {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CreateSessionRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<bt_core::SessionExecutionConfig>,
     pub project_root: String,
     pub connection_id: ConnectionId,
     pub model_id: Option<String>,
@@ -114,6 +116,10 @@ pub struct CreateSessionResponse {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SpawnSessionRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub participant: Option<bt_core::ParticipantName>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<bt_core::SessionExecutionConfig>,
     pub parent_branch_id: BranchId,
     pub parent_turn_id: Option<TurnId>,
     pub objective: String,
@@ -221,6 +227,19 @@ pub struct UpdateSessionBudgetRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PostChatRequest {
+    pub branch_id: BranchId,
+    pub message_id: MessageId,
+    pub participant: bt_core::ParticipantName,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PostChatResponse {
+    pub event_id: EventId,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SendMessageRequest {
     pub branch_id: BranchId,
     pub message: Message,
@@ -298,6 +317,13 @@ pub struct ActivateBranchRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChatApprovalModeRequest {
+    pub branch_id: BranchId,
+    pub participant: bt_core::ParticipantName,
+    pub automatic: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ApproveToolRequest {
     pub call_id: ToolCallId,
     pub tool_name: String,
@@ -338,6 +364,15 @@ pub struct RunShellCommandRequest {
     pub raw_input: String,
     pub command: String,
     pub timeout_seconds: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChatHistoryResponse {
+    pub events: Vec<EventEnvelope>,
+    /// Resume the live stream after this journal sequence.
+    pub cursor: i64,
+    /// Inclusive upper bound for the preceding page.
+    pub older: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -551,4 +586,16 @@ mod tests {
         let parsed: ErrorEnvelope = serde_json::from_str(&raw).expect("deserialize");
         assert_eq!(parsed, envelope);
     }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RenameSessionRequest {
+    pub branch_id: bt_core::BranchId,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ProjectFilesResponse {
+    pub files: Vec<String>,
+    pub limited: bool,
 }

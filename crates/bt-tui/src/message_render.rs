@@ -88,6 +88,16 @@ pub(super) fn render_transcript_message_with_options(
     transcript_density: TranscriptDensity,
     view_width: u16,
 ) -> Option<String> {
+    if message.role == Role::User
+        && let Some(name) = &message.participant
+    {
+        let body = user_message_history_entry(message)?;
+        return Some(render_labeled_transcript_entry(
+            &format!("{name} › "),
+            &body,
+            view_width,
+        ));
+    }
     render_transcript_parts_with_options(
         message.role.clone(),
         &message.parts,
@@ -719,6 +729,7 @@ pub(super) fn visible_streaming_delta_text(
     transcript_density: TranscriptDensity,
 ) -> Option<String> {
     match delta {
+        CompletionDelta::Finished { .. } => None,
         CompletionDelta::AppendText { text } => Some(text.clone()),
         CompletionDelta::AppendReasoning {
             text: Some(text),
@@ -763,6 +774,7 @@ pub(super) fn completion_delta_text_preview(deltas: &[CompletionDelta]) -> Optio
     let preview = deltas
         .iter()
         .filter_map(|delta| match delta {
+            CompletionDelta::Finished { .. } => None,
             CompletionDelta::AppendText { text } => Some(text.clone()),
             CompletionDelta::AppendReasoning {
                 text: Some(text),
@@ -800,6 +812,7 @@ pub(super) fn completion_delta_text_preview(deltas: &[CompletionDelta]) -> Optio
 
 pub(super) fn completion_delta_tool_preview(deltas: &[CompletionDelta]) -> Option<String> {
     deltas.iter().find_map(|delta| match delta {
+        CompletionDelta::Finished { .. } => None,
         CompletionDelta::OpenToolCall {
             call_id,
             tool_name,

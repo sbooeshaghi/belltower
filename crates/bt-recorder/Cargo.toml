@@ -1,0 +1,36 @@
+[package]
+name = "bt-recorder"
+description = "Native attachment, inspection and portable sharing of agent session evidence."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish = false
+
+[[bin]]
+name = "bt-record"
+path = "src/main.rs"
+
+[dependencies]
+bt-core = { version = "0.1.0", path = "../bt-core" }
+bt-session = { version = "0.1.0", path = "../bt-session" }
+bt-web = { path = "../bt-web" }
+base64.workspace = true
+axum.workspace = true
+clap.workspace = true
+fs2.workspace = true
+flate2.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+time.workspace = true
+tokio.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true
+reqwest.workspace = true

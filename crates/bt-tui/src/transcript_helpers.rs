@@ -5,7 +5,7 @@ pub(crate) fn merge_messages(
     existing_seq_ids: &mut Vec<Option<i64>>,
     incoming_messages: Vec<Message>,
     incoming_seq_ids: Vec<Option<i64>>,
-    optimistic_user_text: Option<&str>,
+    pending_user_message_id: Option<bt_core::MessageId>,
 ) -> bool {
     let drained_messages = std::mem::take(existing_messages);
     let mut drained_seq_ids = std::mem::take(existing_seq_ids);
@@ -18,9 +18,8 @@ pub(crate) fn merge_messages(
     let mut reconciled_optimistic_user = false;
     for (message, seq_id) in incoming_messages.into_iter().zip(incoming_seq_ids) {
         if !reconciled_optimistic_user
-            && let Some(expected_text) = optimistic_user_text
             && seq_id.is_some()
-            && message_has_text(&message, Role::User, expected_text)
+            && pending_user_message_id == Some(message.message_id)
         {
             reconciled_optimistic_user = true;
         }
@@ -55,12 +54,6 @@ pub(crate) fn operator_command_print_key(command: &RecordedOperatorCommand) -> S
         command.raw_input,
         command.output
     )
-}
-
-pub(crate) fn message_has_text(message: &Message, role: Role, text: &str) -> bool {
-    let expected = text.trim_end_matches(['\n', '\r']);
-    message_text_content(message, role)
-        .is_some_and(|actual| !actual.is_empty() && actual == expected)
 }
 
 pub(crate) fn message_text_content(message: &Message, role: Role) -> Option<String> {

@@ -224,3 +224,18 @@ reason = "subscription-backed Claude Code CLI connection has no public per-token
 provider = "openai-chatgpt"
 model_pattern = "gpt-5.6"
 reason = "subscription-backed ChatGPT connection has no public per-token billing surface"
+
+[[unpriced_models]]
+provider = "kimi"
+model_pattern = "kimi-k3"
+reason = "K3 price and TTL cache billing are not yet mapped into Belltower's verified pricing catalog"
+
+[[unpriced_models]]
+provider = "ollama"
+model_pattern = ""
+reason = "Ollama costs depend on local hardware or a cloud plan; no verified per-token billing is available"
+
+[[unpriced_models]]
+provider = "openrouter"
+model_pattern = ""
+reason = "The upstream route determines the actual price."

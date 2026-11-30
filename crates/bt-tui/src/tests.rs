@@ -63,6 +63,33 @@ fn test_app() -> ChatApp {
 }
 
 #[test]
+fn replay_reconciles_only_the_submitted_message() {
+    let mut ada = Message::text(Role::User, "Run the analysis.");
+    ada.participant = Some("Ada".to_owned().try_into().unwrap());
+    let mut lin = Message::text(Role::User, "Run the analysis.");
+    lin.participant = Some("Lin".to_owned().try_into().unwrap());
+
+    let pending = Some(ada.message_id);
+    let mut messages = Vec::new();
+    let mut sequences = Vec::new();
+    assert!(!super::merge_messages(
+        &mut messages,
+        &mut sequences,
+        vec![lin.clone()],
+        vec![Some(1)],
+        pending,
+    ));
+    assert!(super::merge_messages(
+        &mut messages,
+        &mut sequences,
+        vec![ada.clone()],
+        vec![Some(2)],
+        pending,
+    ));
+    assert_eq!(messages, vec![lin, ada]);
+}
+
+#[test]
 fn apply_session_metadata_updates_selection_without_readiness_inventory() {
     let mut app = test_app();
     let session_id = app.session_id;
@@ -92,6 +119,7 @@ fn apply_session_metadata_updates_selection_without_readiness_inventory() {
         models: vec![ConnectionModelOption {
             model_id: "gpt-5.4".to_owned(),
             source: ConnectionModelSource::Discovered,
+            details: None,
         }],
     }];
 
@@ -138,6 +166,7 @@ fn event(seq_id: i64, payload: EventPayload) -> EventEnvelope {
 
 fn assistant_message(text: &str) -> Message {
     Message {
+        participant: None,
         message_id: MessageId::new(),
         role: Role::Assistant,
         parts: vec![MessagePart::Text {
@@ -153,6 +182,7 @@ fn assistant_tool_call_message(
     arguments: serde_json::Value,
 ) -> Message {
     Message {
+        participant: None,
         message_id: MessageId::new(),
         role: Role::Assistant,
         parts: vec![MessagePart::ToolCall {
@@ -172,6 +202,7 @@ fn assistant_tool_result_message(
     output: serde_json::Value,
 ) -> Message {
     Message {
+        participant: None,
         message_id: MessageId::new(),
         role: Role::Assistant,
         parts: vec![MessagePart::ToolResult {
@@ -189,6 +220,7 @@ fn assistant_tool_result_message(
 
 fn tool_result_message(tool_name: &str, call_id: &str, output: serde_json::Value) -> Message {
     Message {
+        participant: None,
         message_id: MessageId::new(),
         role: Role::Tool,
         parts: vec![MessagePart::ToolResult {
@@ -331,10 +363,12 @@ fn sample_operator_surface_matrix() -> (
                 ConnectionModelOption {
                     model_id: "gpt-5.4-mini".to_owned(),
                     source: ConnectionModelSource::Default,
+                    details: None,
                 },
                 ConnectionModelOption {
                     model_id: "gpt-5.4".to_owned(),
                     source: ConnectionModelSource::Discovered,
+                    details: None,
                 },
             ],
         },
@@ -381,6 +415,7 @@ fn sample_operator_surface_matrix() -> (
             models: vec![ConnectionModelOption {
                 model_id: "gpt-5.4-mini".to_owned(),
                 source: ConnectionModelSource::Discovered,
+                details: None,
             }],
         },
     ];
@@ -576,6 +611,7 @@ fn finalized_stream_history_consolidates_to_markdown_source_for_reset() {
             provider: "openai".to_owned(),
             model: "o4-mini".to_owned(),
             usage: TokenUsage {
+                reported: Some(true),
                 prompt_tokens: 1,
                 completion_tokens: 1,
                 total_tokens: 2,
@@ -1068,6 +1104,7 @@ fn provider_completion_keeps_pending_tool_live_until_execution_result() {
             provider: "openai".to_owned(),
             model: "o4-mini".to_owned(),
             usage: TokenUsage {
+                reported: Some(true),
                 prompt_tokens: 1,
                 completion_tokens: 1,
                 total_tokens: 2,
@@ -1247,10 +1284,12 @@ fn session_readiness_summary_uses_selected_discovered_model() {
             ConnectionModelOption {
                 model_id: "gpt-5.4".to_owned(),
                 source: ConnectionModelSource::Default,
+                details: None,
             },
             ConnectionModelOption {
                 model_id: "gpt-5.4-pro".to_owned(),
                 source: ConnectionModelSource::Discovered,
+                details: None,
             },
         ],
     }];
@@ -1304,6 +1343,7 @@ fn session_readiness_summary_reports_selected_model_when_not_discovered() {
         models: vec![ConnectionModelOption {
             model_id: "gpt-5.4-pro".to_owned(),
             source: ConnectionModelSource::Discovered,
+            details: None,
         }],
     }];
 
@@ -1332,6 +1372,7 @@ fn persisted_default_model_must_be_discoverable() {
         models: vec![ConnectionModelOption {
             model_id: "gpt-5.4-mini".to_owned(),
             source: ConnectionModelSource::Discovered,
+            details: None,
         }],
     }];
 
@@ -3232,7 +3273,7 @@ async fn queued_send_outcome_clears_optimistic_turn_state() {
     let mut app = test_app();
     app.mark_live_turn_start();
     app.active_turn.live = true;
-    app.active_turn.optimistic_user_text = Some("hello".to_owned());
+    app.active_turn.pending_user_message_id = Some(bt_core::MessageId::new());
     app.last_metadata_refresh = Instant::now();
 
     app.apply_message_submission_outcome(
@@ -3248,7 +3289,7 @@ async fn queued_send_outcome_clears_optimistic_turn_state() {
     .expect("queued outcome should apply");
 
     assert!(!app.active_turn.live);
-    assert!(app.active_turn.optimistic_user_text.is_none());
+    assert!(app.active_turn.pending_user_message_id.is_none());
     assert!(app.active_notice().is_none());
 }
 
@@ -3406,6 +3447,7 @@ fn execution_output_renders_canonical_turn_provenance() {
             usage: None,
             cost: None,
             context_manifests: vec![ContextManifest {
+                request: None,
                 turn_id,
                 branch_id,
                 llm_call_ordinal: 1,

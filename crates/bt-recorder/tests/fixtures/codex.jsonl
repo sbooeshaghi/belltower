@@ -1,0 +1,11 @@
+{"timestamp":"2026-10-29T12:00:00Z","type":"session_meta","payload":{"id":"codex-fixture","cwd":"/example","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent-fixture"}}}}}
+{"timestamp":"2026-10-29T12:00:01Z","type":"turn_context","payload":{"model":"fixture-coder","turn_id":"turn-fixture"}}
+{"timestamp":"2026-10-29T12:00:02Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-fixture"}}
+{"timestamp":"2026-10-29T12:00:03Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Compute 2 + 2 using Python; expected result: 4."}]}}
+{"timestamp":"2026-10-29T12:00:04Z","type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"Check the calculation directly."}],"encrypted_content":"opaque-fixture"}}
+{"timestamp":"2026-10-29T12:00:05Z","type":"response_item","payload":{"type":"function_call","id":"provider-item","call_id":"call-1","name":"exec_command","arguments":"{\"cmd\":\"python3 -c 'print(2+2)'\"}"}}
+{"timestamp":"2026-10-29T12:00:06Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call-1","output":"4\n"}}
+{"timestamp":"2026-10-29T12:00:07Z","type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"4. <script>alert('fixture')</script>"}]}}
+{"timestamp":"2026-10-29T12:00:08Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120},"last_token_usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}}}
+{"timestamp":"2026-10-29T12:00:09Z","type":"event_msg","payload":{"type":"task_complete"}}
+{"timestamp":"2026-10-29T12:00:10Z","type":"future_vendor_event","payload":{"opaque":{"retained":true}}}

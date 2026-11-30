@@ -1,3 +1,4 @@
+use bt_context::load_markdown_dir;
 use bt_core::{InstructionDocument, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use std::collections::BTreeMap;
@@ -6,6 +7,7 @@ use std::fs;
 #[derive(Clone, Debug)]
 pub struct MarkdownInstructionResolver {
     core_prompt: InstructionDocument,
+    conversation_prompt: Option<InstructionDocument>,
     provider_overlays: BTreeMap<String, InstructionDocument>,
     global_dir: Utf8PathBuf,
 }
@@ -13,6 +15,11 @@ pub struct MarkdownInstructionResolver {
 impl MarkdownInstructionResolver {
     pub fn new(global_dir: Utf8PathBuf, prompts_dir: Utf8PathBuf) -> Result<Self> {
         let core_prompt = load_required_markdown_file(&prompts_dir.join("00-core.md"))?;
+        let conversation_path = prompts_dir.join("00-conversation.md");
+        let conversation_prompt = conversation_path
+            .exists()
+            .then(|| load_required_markdown_file(&conversation_path))
+            .transpose()?;
         let provider_overlays = load_markdown_dir(&prompts_dir.join("provider"))?
             .into_iter()
             .map(|doc| {
@@ -33,6 +40,7 @@ impl MarkdownInstructionResolver {
 
         Ok(Self {
             core_prompt,
+            conversation_prompt,
             provider_overlays,
             global_dir,
         })
@@ -50,7 +58,10 @@ impl MarkdownInstructionResolver {
         Ok(docs)
     }
     #[must_use]
-    pub fn core_prompt(&self) -> InstructionDocument {
+    pub fn core_prompt(&self, tools_available: bool) -> InstructionDocument {
+        if !tools_available && let Some(prompt) = &self.conversation_prompt {
+            return prompt.clone();
+        }
         self.core_prompt.clone()
     }
 
@@ -58,41 +69,6 @@ impl MarkdownInstructionResolver {
     pub fn provider_overlay(&self, provider_family: &str) -> Option<InstructionDocument> {
         self.provider_overlays.get(provider_family).cloned()
     }
-}
-
-fn load_markdown_dir(path: &Utf8Path) -> Result<Vec<InstructionDocument>> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-
-    let mut entries = fs::read_dir(path)?
-        .filter_map(std::result::Result::ok)
-        .filter_map(|entry| {
-            let path = Utf8PathBuf::from_path_buf(entry.path()).ok()?;
-            if path.extension() == Some("md") {
-                Some(path)
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>();
-    entries.sort();
-
-    entries
-        .into_iter()
-        .map(|path| {
-            let body = fs::read_to_string(&path)?;
-            let title = path
-                .file_stem()
-                .map(ToOwned::to_owned)
-                .unwrap_or_else(|| "instruction".to_owned());
-            Ok(InstructionDocument {
-                source: path.to_string(),
-                title,
-                body,
-            })
-        })
-        .collect()
 }
 
 fn load_required_markdown_file(path: &Utf8Path) -> Result<InstructionDocument> {
@@ -156,7 +132,7 @@ mod tests {
 
         let resolver = MarkdownInstructionResolver::new(global_dir.clone(), prompts_dir.clone())
             .expect("resolver");
-        let core = resolver.core_prompt();
+        let core = resolver.core_prompt(true);
         let overlay = resolver
             .provider_overlay("openai-compatible")
             .expect("overlay");

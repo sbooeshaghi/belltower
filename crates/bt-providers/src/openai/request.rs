@@ -15,7 +15,7 @@ pub(super) fn build_chat_request(
     provider_id: &str,
     request: CompletionRequest,
 ) -> OpenAiChatRequest {
-    let tool_choice = preferred_tool_choice(provider_id, &request);
+    let tool_choice = (!request.tools.is_empty()).then(|| "auto".to_owned());
     let response_format =
         structured_output_response_format(provider_id, request.structured_output.as_ref());
     let mut messages = Vec::new();
@@ -28,6 +28,8 @@ pub(super) fn build_chat_request(
             content: Some(json!(system_prompt)),
             tool_calls: None,
             tool_call_id: None,
+            reasoning_content: None,
+            reasoning: None,
         });
     }
     messages.extend(
@@ -36,6 +38,18 @@ pub(super) fn build_chat_request(
             .iter()
             .map(|message| message_to_openai(provider_id, message)),
     );
+
+    if matches!(provider_id, "kimi" | "openrouter") {
+        messages = coalesce_tool_history(messages);
+        if provider_id == "openrouter" {
+            for message in &mut messages {
+                message.reasoning = message
+                    .reasoning_content
+                    .take()
+                    .filter(|text| !text.is_empty());
+            }
+        }
+    }
 
     let uses_reasoning_token_budget =
         uses_openai_reasoning_token_budget(provider_id, &request.model);
@@ -48,13 +62,19 @@ pub(super) fn build_chat_request(
     };
     OpenAiChatRequest {
         model: request.model,
+        reasoning: (provider_id == "openrouter").then(|| json!({"enabled": true})),
         stream: true,
-        stream_options: uses_openai_stream_usage(provider_id).then_some(OpenAiStreamOptions {
+        stream_options: Some(OpenAiStreamOptions {
             include_usage: true,
         }),
+        seed: request.seed,
         max_tokens,
         max_completion_tokens,
-        temperature: request.temperature,
+        temperature: if provider_id == "kimi" {
+            None
+        } else {
+            request.temperature
+        },
         tool_choice,
         tools: (!request.tools.is_empty()).then(|| {
             request
@@ -70,11 +90,8 @@ pub(super) fn build_chat_request(
 }
 
 fn uses_openai_reasoning_token_budget(provider_id: &str, model: &str) -> bool {
-    provider_id == "openai" && bt_core::model_capability::openai_reasoning_family(model)
-}
-
-fn uses_openai_stream_usage(provider_id: &str) -> bool {
-    provider_id == "openai"
+    provider_id == "kimi"
+        || (provider_id == "openai" && bt_core::model_capability::openai_reasoning_family(model))
 }
 
 fn openai_reasoning_effort(
@@ -82,6 +99,13 @@ fn openai_reasoning_effort(
     model: &str,
     thinking: Option<&ThinkingConfig>,
 ) -> Option<ThinkingEffort> {
+    if provider_id == "kimi" {
+        return Some(
+            thinking
+                .and_then(|t| t.effort)
+                .unwrap_or(ThinkingEffort::Max),
+        );
+    }
     if !uses_openai_reasoning_token_budget(provider_id, model) {
         return None;
     }
@@ -93,15 +117,13 @@ fn openai_reasoning_effort(
     Some(bt_core::model_capability::clamp_openai_chat_reasoning_effort(effort))
 }
 
-fn preferred_tool_choice(_provider_id: &str, request: &CompletionRequest) -> Option<String> {
-    (!request.tools.is_empty()).then(|| "auto".to_owned())
-}
-
 #[derive(Debug, Serialize)]
 pub(super) struct OpenAiChatRequest {
     pub(super) model: String,
     pub(super) messages: Vec<OpenAiMessage>,
     pub(super) stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) reasoning: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) stream_options: Option<OpenAiStreamOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -110,6 +132,8 @@ pub(super) struct OpenAiChatRequest {
     pub(super) max_completion_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) seed: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) tool_choice: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -134,6 +158,10 @@ pub(super) struct OpenAiMessage {
     pub(super) tool_calls: Option<Vec<OpenAiMessageToolCall>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) tool_call_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) reasoning_content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) reasoning: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -206,22 +234,28 @@ pub(super) fn message_to_openai(provider_id: &str, message: &Message) -> OpenAiM
         .tool_result()
         .map(|result| result.call_id.to_string());
 
-    let content = if !content.is_empty() {
-        Some(json!(content))
-    } else {
-        // Empty assistant/tool-history messages should still serialize with an
-        // explicit empty string. Hosted OpenAI and stricter compatible
-        // backends can reject null content in message histories, especially
-        // around tool-call-only assistant turns.
-        let _ = provider_id;
-        Some(json!(""))
-    };
-
     OpenAiMessage {
         role: role.to_owned(),
-        content,
+        content: Some(json!(content)),
         tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
         tool_call_id,
+        reasoning: None,
+        reasoning_content: (matches!(provider_id, "openrouter" | "kimi")
+            && message.role == Role::Assistant)
+            .then(|| {
+                message
+                    .parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        MessagePart::Reasoning {
+                            text: Some(text),
+                            redacted: false,
+                            ..
+                        } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<String>()
+            }),
     }
 }
 
@@ -264,7 +298,7 @@ fn tool_spec_to_openai(spec: &ToolSpec) -> OpenAiTool {
 }
 
 pub(super) fn supports_structured_output(provider_id: &str) -> bool {
-    provider_id == "openai"
+    matches!(provider_id, "openai" | "kimi")
 }
 
 fn structured_output_response_format(
@@ -286,4 +320,69 @@ fn structured_output_response_format(
             strict: true,
         },
     })
+}
+
+/// Canonical tool lifecycle messages are separate. Kimi requires one complete
+/// assistant message (reasoning + all calls) followed by its tool results.
+fn coalesce_tool_history(messages: Vec<OpenAiMessage>) -> Vec<OpenAiMessage> {
+    let mut output = Vec::new();
+    let mut assistant: Option<OpenAiMessage> = None;
+    let mut results = Vec::new();
+    for message in messages {
+        if message.role == "assistant" {
+            let starts_response = message
+                .reasoning_content
+                .as_ref()
+                .is_some_and(|s| !s.is_empty())
+                || message
+                    .content
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty());
+            if starts_response && !results.is_empty() {
+                if let Some(previous) = assistant.take() {
+                    output.push(previous);
+                }
+                output.append(&mut results);
+            }
+            if let Some(previous) = assistant.as_mut() {
+                if let Some(calls) = message.tool_calls {
+                    previous
+                        .tool_calls
+                        .get_or_insert_with(Vec::new)
+                        .extend(calls);
+                }
+                if let Some(text) = message.reasoning_content {
+                    previous
+                        .reasoning_content
+                        .get_or_insert_with(String::new)
+                        .push_str(&text);
+                }
+                if let Some(text) = message.content.and_then(|v| v.as_str().map(str::to_owned)) {
+                    let mut content = previous
+                        .content
+                        .take()
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    content.push_str(&text);
+                    previous.content = Some(json!(content));
+                }
+            } else {
+                assistant = Some(message);
+            }
+        } else if message.role == "tool" && assistant.is_some() {
+            results.push(message);
+        } else {
+            if let Some(previous) = assistant.take() {
+                output.push(previous);
+            }
+            output.append(&mut results);
+            output.push(message);
+        }
+    }
+    if let Some(previous) = assistant {
+        output.push(previous);
+    }
+    output.append(&mut results);
+    output
 }
