@@ -4103,8 +4103,11 @@ async fn enqueued_slash_command_keeps_its_invocation_branch() {
         .expect("operator command request")
     });
 
-    let client =
-        BelltowerClient::try_from(format!("http://{address}/").as_str()).expect("capture client");
+    let client = BelltowerClient::new_with_auth_token(
+        format!("http://{address}/").parse().expect("capture URL"),
+        "fixture-token",
+    )
+    .expect("capture client");
     let invocation_branch = BranchId::new();
     let mut app = ChatApp::new(
         client,
@@ -4214,8 +4217,11 @@ async fn enqueued_settings_update_keeps_its_invocation_branch() {
         request
     });
 
-    let client =
-        BelltowerClient::try_from(format!("http://{address}/").as_str()).expect("capture client");
+    let client = BelltowerClient::new_with_auth_token(
+        format!("http://{address}/").parse().expect("capture URL"),
+        "fixture-token",
+    )
+    .expect("capture client");
     let mut app = ChatApp::new(
         client,
         session_id,
