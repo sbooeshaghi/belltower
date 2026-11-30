@@ -2,7 +2,7 @@
 
 A session trace is the durable history of a conversation and the work it produced. When someone asks an agent to analyze a CSV, the trace can connect their message to the model request, the tool that read the file, its output, and the agent's reply. A task can span several sessions when an agent delegates. Exporting the task freezes those histories together so someone else can inspect the evidence offline.
 
-**[Read a worked example](#one-tool-call-from-chat-to-evidence)** · **[Open the schemas](#machine-readable-schemas)** · **[Get the example trace](../examples/recording/plate-reader.bttrace)**
+**[Follow a multiplayer assay](#a-multiplayer-assay)** · **[Inspect one tool call](#one-tool-call-from-chat-to-evidence)** · **[Find a schema](#machine-readable-schemas)**
 
 ## What belongs to what
 
@@ -64,7 +64,7 @@ The runtime appends events to SQLite. The browser and terminal replay the commit
 | Queue and control | `session.queued_message.enqueued`, `session.queued_message.resolved`, `session.steered`, `session.steers.resolved`, `session.cancelled`, `session.cancel.cleared` |
 | Other recorded work | `plan.updated`, `budget.configured`, `budget.checkpoint`, `context.compacted`, `operator.command.recorded`, `session.error` |
 
-The JSON Schema lists the required and optional fields of every payload. The Rust type defines the mapping from each variant to its dotted kind. [Payload schemas](../schema/belltower-event-v1.schema.json) · [Event kinds](../crates/bt-core/src/events.rs)
+The JSON Schema lists the required and optional fields of every payload. Each variant and its dotted kind are declared together. [Payload schemas](../schema/belltower-event-v1.schema.json) · [Event declarations](../crates/bt-core/src/events/payload.rs)
 
 </details>
 
@@ -93,6 +93,30 @@ For native HTTP recordings, `http_request`, `http_response`, and `http_response_
 **What travels.** A task package uses `content_scope: "session_logs_only"`. It includes what the session recorded, even if a tool printed an entire file or a secret. The exporter does not open mentioned paths, visit URLs, or bundle the workspace. A general-purpose session bundle can separately include explicit patches or artifacts. An evaluation can use that facility to freeze selected outputs with a trial.
 
 Create a native package with **Export task trace** in the chat or `GET /sessions/{id}/task.bttrace`. To package an existing Codex or Claude Code session, run `bt-record attach path/to/root.jsonl --children`, then `bt-record pack ROOT_ID --out task.bttrace` using the root session ID from the receipt.
+
+## A multiplayer assay
+
+Ada asks Lin to check a blank correction. Lin asks for the treatment-minus-control difference, and Ada brings in the agent. Two independently signed-in test clients played the human roles. The parent and its reviewer both ran through OpenRouter using `deepseek/deepseek-v3.2`. Each read the same six-well CSV. The two blanks average **2**. Subtracting 2 from each observation gives corrected control and treatment means of **6** and **11**, a difference of **5**. [Download the recorded task](../examples/recording/multiplayer-plate-reader.bttrace) · [Input CSV](../examples/workspace-assay/plate.csv)
+
+Open the file in the offline viewer. In **Main session**, read Ada and Lin's messages, then click **Child 1** on the **Result** message. The child session shows its instructions, its own file read, the model that answered, and its final calculation. The spawn call supplied an objective and omitted the optional display name, so the viewer uses its numbered label.
+
+| What happened | Where to verify it in the two `events.jsonl` files (one-based lines) |
+| --- | --- |
+| Ada tagged Lin. Lin tagged Ada. Ada addressed `@agent`. | Main 2 records the directory. Main 3–5 preserve speakers `p1`, `p2`, `p1` and the original `@p2`, `@p1`, `@agent` text. Main 6 starts the first model turn. |
+| The parent read the shared data and Lin let it delegate. | Main 134 requests `read("plate.csv")`. Main 136 contains the returned CSV. Main 459 requests `spawn_agent`. Main 464 records an approval by `p2` with scope `Once`. Main 466 identifies the child. |
+| The reviewer read and checked the data. | Main 467 and child 3 are the two ends of the instruction. Child 127 and 129 show a second read and its result. Child 735 records the model and usage. Child 736 gives the four values in its answer. |
+| One report reached the parent. | Child 738 records the sent result. Main 544 records its receipt. Both carry message ID `74a16a8a-5639-4e37-a89a-cad961195377` and point to the other event by UUID. Main 872–874 record the parent's model, final answer, and completed turn. |
+
+Build the recorder once from the repository root, then verify the snapshot and start the viewer. Select `examples/recording/multiplayer-plate-reader.bttrace`. Verification and viewing work offline.
+
+```sh
+cargo build --locked --bin bt-record
+./target/debug/bt-record verify examples/recording/multiplayer-plate-reader.bttrace \
+  --expected-snapshot sha256:49364c7e1c74966af428b230770f06d750e9bc284c4ba7f7ea31a4e1824f2ff0
+./target/debug/bt-record serve
+```
+
+The task contains 1,613 journal events across two sessions, eight completed provider calls, and 466 raw records. Importing the export into a fresh store, importing it again, and repacking reproduced the entire archive byte for byte. The CSV was present before the conversation. Both read results show the content seen by the agents. This trace has no evidence identifying a file uploader.
 
 ## One tool call from chat to evidence
 
@@ -189,18 +213,26 @@ In a native session, provider bytes committed before a parse error, cancellation
 
 ## Machine-readable schemas
 
-These JSON Schemas use Draft 2020-12. Choose by the file or API object you hold. The archive, session bundle, viewer document, and projection adapter have independent versions.
+The native source of truth is the ordered journal, its captured bytes, and the durable session and branch records. A new, empty session already has an identity and a branch before its first event. Export freezes those records together. The related contracts below describe different ways of carrying or reading that evidence. Their JSON Schemas use Draft 2020-12.
 
-| Contract | Published schema |
-| --- | --- |
-| Live event envelope | [belltower-event-v1](../schema/belltower-event-v1.schema.json) |
-| A line of portable `events.jsonl` | [belltower-portable-event-v1](../schema/belltower-portable-event-v1.schema.json) |
-| Inner session `manifest.json`, `schema_version: 1` | [belltower-bundle-manifest-v1](../schema/belltower-bundle-manifest-v1.schema.json) |
-| Outer `manifest.json`, `format: "belltower.trace"`, `version: 1` | [belltower-trace-archive-v1](../schema/belltower-trace-archive-v1.schema.json) |
-| `task.json`, `format: "belltower.task"` | [Current schema, reads v1 and v2](../schema/belltower-task-v2.schema.json) · [Original v1 schema](../schema/belltower-task-v1.schema.json) |
+| Representation | Where it gets its facts | Contract |
+| --- | --- | --- |
+| Live event | `bt-core` declares the envelope and each payload. HTTP history returns these events. Each ordinary SSE frame wraps one under `data`. Stream errors carry a protocol error. | [Event v1](../schema/belltower-event-v1.schema.json) · [OpenAPI](api/openapi.yaml) |
+| One portable `events.jsonl` line | `bt-session` uses the same payload declaration. It translates database references, removes local cursors, and adds the ordinal, kind, and hash. | [Portable event v1](../schema/belltower-portable-event-v1.schema.json) |
+| Inner session `manifest.json` | The exporter freezes session and branch records plus an inventory of their evidence. | [Bundle manifest v1](../schema/belltower-bundle-manifest-v1.schema.json) |
+| Outer `manifest.json` | The packer inventories the package members and hashes their bytes. | [Trace archive v1](../schema/belltower-trace-archive-v1.schema.json) |
+| `task.json` | A versioned adapter derives the session tree, chat entries and source ranges. Ingestion rebuilds this view from the evidence and checks agreement. | [Task v2, reads v1 and v2](../schema/belltower-task-v2.schema.json) · [Original v1](../schema/belltower-task-v1.schema.json) |
 
-**Version selection.** Native tasks use `adapter_version: 2`. The writer emits document v2 if any session recorded a participant directory, including an empty one, and v1 otherwise. Attached Codex and Claude Code tasks use adapter 1 and document v1. The example is a native v1 document with adapter 2. A v1 document omits `sessions[].participants`. A host can supply speaker labels without coupling the event format to its identity service.
+For native traces the only payloads with a storage-specific representation today are `CompletionChunk`, `RawChunkPersisted`, `TurnContextManifestRecorded`, and `ContextCompacted`. The live envelope also has a local sequence cursor. The provider's raw bytes remain independently inspectable. [Shared event declaration](../crates/bt-core/src/events/payload.rs) · [Live envelope](../crates/bt-core/src/events.rs) · [Portable conversion](../crates/bt-session/src/export.rs)
+
+The server also offers convenience views such as session and turn inspection. These combine facts into counts, status, or summaries. Some of their OpenAPI components still describe only a generic object. Clients that need the full typed history can read the event endpoints directly. [Protocol schemas](../crates/bt-protocol/src/openapi.rs)
+
+**Other contracts have their own inputs.** Attached Codex and Claude Code sessions start with the original harness log. The recorder adapts its captured bytes into the task view. OpenTelemetry spans select and aggregate journal facts. An evaluation score, submission summary or human review adds a judgment or narrative bound to a frozen trace. Hosting supplies authentication, workspace membership and mutable files. The journal records names, actions and tool output as observed in a session. [External log formats](../schema/spokes/) · [Telemetry exports](subsystems/telemetry-and-exports.md) · [Evaluation](../crates/bt-eval/) · [Submission sidecar](../examples/recording/README.md)
+
+**Version selection.** Native tasks use `adapter_version: 2`. The writer emits document v2 if any session recorded a participant directory, including an empty one, and v1 otherwise. The multiplayer assay is native v2. The single-agent assay is native v1. Attached Codex and Claude Code tasks use adapter 1 and document v1. A v1 document omits `sessions[].participants`. A host can supply speaker labels without coupling the event format to its identity service.
 
 **Integrity and interruption.** The outer manifest inventories every other file by path, byte length, and SHA-256. Its `snapshot_hash` identifies that inventory. Verify a separately saved receipt to check that you received the intended snapshot. Ingestion verifies file contents, reconstructs the task from evidence, and checks that the supplied viewer document agrees. JSON Schema alone checks shape. Packing publishes the completed archive atomically. Import commits one validated session at a time and can resume importing the same package after interruption. These checks establish what was captured. Authorship and judgments about the result require their own evidence. [Archive verification and limits](subsystems/portable-task-contract.md#validation-and-recovery)
 
-**Extending the format.** Application-specific observations can use namespaced event attributes. A new kind of durable action belongs in the typed event payload and its portable representation. Update the generated schemas and exercise replay and export/import when either changes. An incompatible document shape needs a new document version. A change to what a reader derives from the same evidence needs a versioned adapter. Keep an older trace in the compatibility tests and preserve its original bytes. [Schema generation](../crates/bt-session/src/schema_gate.rs) · [Task contract](../crates/bt-recorder/src/contract.rs) · [Portable compatibility tests](../crates/bt-recorder/tests/portable.rs)
+**Changing the kernel.** Add a new durable action once in the event declaration with its stable kind. Handle the variant in both conversion directions and any projection that needs it. Regenerate the journal and bundle schemas with `cargo run -p bt-session --example generate_schemas` and the HTTP contract with `make openapi`. Tests compare the published schemas and HTTP representation with the Rust types. Both example archives exercise historical reads.
+
+Preserve the canonical bytes and hashes of older events. For an optional field, test what happens when it is absent on input and when the old event is re-exported. The portable v1 reader rejects unknown variants and fields. Give an incompatible shape a new version and a reader for the previous one. A change in how the adapter interprets existing evidence needs a versioned adapter. Application-specific observations can use namespaced attributes. [Schema generation](../crates/bt-session/src/schema_gate.rs) · [Task contract](../crates/bt-recorder/src/contract.rs) · [Compatibility tests](../crates/bt-recorder/tests/portable.rs)

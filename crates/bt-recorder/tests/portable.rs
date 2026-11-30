@@ -123,6 +123,140 @@ fn published_assay_trace_links_the_csv_read_to_its_source() {
 }
 
 #[test]
+fn published_multiplayer_assay_retains_attribution_and_the_review_delivery() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/recording/multiplayer-plate-reader.bttrace");
+    let task = ingest(&path).unwrap();
+    assert_eq!(task.version, 2);
+    assert_eq!(task.task.members.len(), 2);
+    let root = task
+        .sessions
+        .iter()
+        .find(|s| s.session_id == task.task.root)
+        .unwrap();
+    let member = task
+        .task
+        .members
+        .iter()
+        .find(|m| m.parent == Some(root.session_id))
+        .unwrap();
+    let child = task
+        .sessions
+        .iter()
+        .find(|s| s.session_id == member.session_id)
+        .unwrap();
+
+    let people = root.participants.as_ref().unwrap();
+    let mentions: Vec<_> = root
+        .events
+        .iter()
+        .map(|e| &e.entry)
+        .filter(|e| e.kind == "user")
+        .map(|e| {
+            (
+                people[&e.title].as_str(),
+                e.text.split_whitespace().next().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        mentions,
+        [("Ada", "@p2"), ("Lin", "@p1"), ("Ada", "@agent")]
+    );
+
+    let files = contents(&path);
+    let root_events = &files[&format!("{}/events.jsonl", root.evidence_path)];
+    // The worked example links this decision to line 464 of the portable journal.
+    let approval: Value =
+        serde_json::from_slice(root_events.split(|b| *b == b'\n').nth(463).unwrap()).unwrap();
+    let decision = &approval["event"]["payload"]["ToolApprovalResolved"];
+    assert_eq!(decision["tool_name"], "spawn_agent");
+    assert_eq!(decision["decision"]["Approved"]["decided_by"], "p2");
+    assert_eq!(decision["decision"]["Approved"]["scope"], "Once");
+
+    let csv = include_str!("../../../examples/workspace-assay/plate.csv");
+    let mut reports = Vec::new();
+    for (session, report_title) in [(root, "Received · Result"), (child, "Sent · Result")] {
+        assert_eq!(session.models, ["deepseek/deepseek-v3.2"]);
+        let stream = &files[&format!("{}/events.jsonl", session.evidence_path)];
+        let source = |entry: &bt_recorder::Entry| -> Value {
+            let record: Value = serde_json::from_slice(&stream[entry.start..entry.end]).unwrap();
+            assert_eq!(
+                record["event"]["event_id"],
+                entry.source_id.as_deref().unwrap()
+            );
+            record["event"].clone()
+        };
+        let read = session
+            .events
+            .iter()
+            .map(|e| &e.entry)
+            .find(|e| e.kind == "tool_result" && e.title == "read")
+            .unwrap();
+        let result = &source(read)["payload"]["ToolExecutionFinished"]["result"];
+        assert_eq!(result["is_error"], false);
+        assert!(
+            result["output"]["content"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .eq(csv.lines())
+        );
+
+        let mut deliveries = session
+            .events
+            .iter()
+            .map(|e| &e.entry)
+            .filter(|e| e.title == report_title);
+        let report = deliveries.next().unwrap();
+        assert!(deliveries.next().is_none());
+        assert!(report.text.ends_with("difference is 5."));
+        reports.push(source(report));
+    }
+    let (receipt, sent) = (&reports[0], &reports[1]);
+    let received = &receipt["payload"]["RelatedSessionMessageRecorded"];
+    let sent_message = &sent["payload"]["RelatedSessionMessageRecorded"];
+    assert_eq!(received["message"], sent_message["message"]);
+    assert_eq!(
+        received["message"]["source_session_id"],
+        child.session_id.to_string()
+    );
+    assert_eq!(
+        received["message"]["destination_session_id"],
+        root.session_id.to_string()
+    );
+    assert_eq!(received["counterpart_event_id"], sent["event_id"]);
+    assert_eq!(sent_message["counterpart_event_id"], receipt["event_id"]);
+}
+
+#[test]
+fn published_multiplayer_evidence_survives_repeated_import_and_reexport() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/recording/multiplayer-plate-reader.bttrace");
+    let dir = tempdir().unwrap();
+    let mut offline = Recorder::open(&dir.path().join("offline.sqlite")).unwrap();
+    let receipt = offline.import(&path).unwrap();
+    assert_eq!(
+        offline.import(&path).unwrap().snapshot_hash,
+        receipt.snapshot_hash
+    );
+    let out = dir.path().join("repacked.bttrace");
+    assert_eq!(
+        offline
+            .pack(receipt.session_id, &out)
+            .unwrap()
+            .snapshot_hash,
+        receipt.snapshot_hash
+    );
+    let actual = contents(&out);
+    let expected = contents(&path);
+    assert_eq!(actual.len(), expected.len());
+    for (name, bytes) in expected {
+        assert!(actual.get(&name) == Some(&bytes), "repacked member {name}");
+    }
+}
+
+#[test]
 fn native_participant_lists_are_optional_and_derived_from_evidence() {
     use bt_core::{
         BranchRecord, ConnectionId, SessionRecord, SessionStatus, SessionToolMode,
