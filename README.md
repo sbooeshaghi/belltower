@@ -9,20 +9,21 @@ Belltower is an open-source Rust harness for working with AI agents, alone or wi
 ```mermaid
 flowchart TD
     accTitle: Belltower module map
-    accDescr: The browser and terminal reach the same server. A team host can check browser access. The runtime calls models and project tools and records events in SQLite. The recorder exports the session for offline review.
+    accDescr: The browser reaches the server directly or through the team host. The CLI, terminal, and evaluation runner use the Rust client. A turn calls models and tools and writes events to SQLite. Recorded sessions supply the offline viewer, frozen trials for grading, and OpenTelemetry spans.
 
-    web["Browser<br/>bt-web"] -->|local| api["Server API and live events<br/>bt-server · bt-protocol"]
-    web --> host["Optional team host<br/>Sign-in and chat access"]
+    web["<b>Browser workspace</b><br/>bt-web"] -->|local| api["<b>API and live events</b><br/>bt-server · bt-protocol"]
+    web --> host["<b>Optional team host</b><br/>Sign-in and membership"]
     host --> api
-    tui["Terminal<br/>bt-tui · bt-client"] --> api
-    api --> runtime["Agent runtime<br/>bt-runtime<br/>bt-agent · bt-context"]
-    runtime --> models["Local or hosted models<br/>bt-providers · bt-auth"]
-    runtime --> tools["Project tools<br/>bt-tools · bt-workspace<br/>Local directory or Docker"]
-    runtime --> journal[("Session journal<br/>bt-session · SQLite")]
-    journal --> trace["Export and offline viewer<br/>bt-recorder · bt-record"]
+    native["<b>CLI, terminal and trials</b><br/>belltower · bt-tui · bt-eval"] -->|bt-client| api
+    api --> runtime["<b>Turns and subagents</b><br/>bt-runtime · bt-agent<br/>bt-context"]
+    runtime --> models["<b>Model connections</b><br/>bt-providers · bt-auth<br/>bt-models · bt-readiness"]
+    runtime --> tools["<b>Tools and execution</b><br/>bt-tools · bt-workspace<br/>bt-mcp"]
+    runtime -->|bt-core events| journal[("<b>Session journal</b><br/>bt-session · SQLite")]
+    journal --> review["<b>Review and grading</b><br/>.bttrace · bt-recorder<br/>Frozen trials · bt-eval"]
+    journal --> spans["<b>OpenTelemetry export</b><br/>bt-otel"]
 ```
 
-The team host gives each workspace its own server, journal, and Docker worker. SQLite stores the original model stream alongside the session events. The server sends each event to clients after saving it. The standalone recorder can also capture existing Codex and Claude Code sessions. [Architecture](docs/architecture/overview.md) · [Recorder guide](docs/subsystems/standalone-recorder.md)
+The arrows follow requests and recorded evidence. Project commands run in a local directory or a Docker worker dedicated to one workspace. The journal saves raw model output and commits events before clients see them. Evaluations run trials through the API and freeze the resulting sessions for grading. The standalone recorder, `bt-record`, can also capture existing Codex and Claude Code sessions. [Module and hosting index](docs/architecture/overview.md#workspace-structure) · [Recorder guide](docs/subsystems/standalone-recorder.md)
 
 ## Try it locally
 
