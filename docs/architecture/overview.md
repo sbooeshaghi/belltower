@@ -4,7 +4,7 @@
 
 ### Summary
 
-Belltower is a standalone Rust agent harness. Its browser and terminal share a versioned HTTP API and server-sent event stream. Native Rust clients use `bt-client`. The runtime coordinates each turn, and the SQLite journal holds the history clients can replay. [Module diagram](../../README.md#how-it-fits-together)
+Belltower is a standalone Rust agent harness. Its browser and terminal share a versioned HTTP API and server-sent event stream. Native Rust clients use `bt-client`. The runtime coordinates each turn, and the SQLite journal holds the history clients can replay. [Session trace specification](../session-trace.md) · [Module diagram](../../README.md#how-it-fits-together)
 
 ## Collaborative execution
 

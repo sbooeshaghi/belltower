@@ -1,5 +1,7 @@
 # Belltower Docs
 
+Start with the **[session trace specification](session-trace.md)**. It describes the record shared by the runtime, live clients, recorder, offline viewer, and evaluations, with machine-readable schemas and a worked assay trace.
+
 This directory is organized by purpose:
 
 - `architecture/`

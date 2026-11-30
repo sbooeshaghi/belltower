@@ -52,6 +52,7 @@ fn contents(path: &Path) -> BTreeMap<String, Vec<u8>> {
         })
         .collect()
 }
+
 fn zip(path: &Path, entries: &BTreeMap<String, Vec<u8>>) {
     let mut writer = ZipWriter::new(fs::File::create(path).unwrap());
     for (name, bytes) in entries {
@@ -88,6 +89,37 @@ fn fixture(path: &Path, format: Format) {
         },
     )
     .unwrap();
+}
+
+#[test]
+fn published_assay_trace_links_the_csv_read_to_its_source() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/recording/plate-reader.bttrace");
+    let task = ingest(&path).unwrap();
+    let session = task
+        .sessions
+        .iter()
+        .find(|s| s.session_id == task.task.root)
+        .unwrap();
+    let read = session
+        .events
+        .iter()
+        .map(|row| &row.entry)
+        .find(|e| e.kind == "tool_call" && e.title == "read")
+        .unwrap();
+    let files = contents(&path);
+    let events = &files[&format!("{}/events.jsonl", session.evidence_path)];
+    let source: Value = serde_json::from_slice(&events[read.start..read.end]).unwrap();
+    assert_eq!(
+        source["event"]["event_id"],
+        read.source_id.as_deref().unwrap()
+    );
+    assert_eq!(
+        source["event"]["payload"]["ToolCallRequested"],
+        json!({
+            "call_id": "step-1", "tool_name": "read", "arguments": { "path": "plate.csv" }
+        })
+    );
 }
 
 #[test]

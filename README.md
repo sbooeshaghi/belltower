@@ -2,7 +2,9 @@
 
 An agent-generated figure can be hard to review when the question lives in one person's chat and the commands that produced it live in a terminal log.
 
-Belltower is an open-source Rust harness for working with AI agents, alone or with a team. A **workspace** holds the files that people and agents share. A **chat** records who asked for what, which tools ran, and what the model returned, including any reasoning it exposed. Export a chat and its subagent sessions as one `.bttrace` for offline review. Project files stay in the workspace.
+Belltower is an open-source Rust harness built around a **session trace**. It records who asked for what, which model answered, the reasoning it disclosed, and the tools it ran. That history powers live chat, offline review, and evaluations. A workspace holds the files people and agents share. Export the recorded activity from a chat and its subagents together as one `.bttrace`.
+
+**[Session trace specification](docs/session-trace.md)** · [Example assay trace](examples/recording/plate-reader.bttrace)
 
 ## How it fits together
 

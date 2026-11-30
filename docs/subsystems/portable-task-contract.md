@@ -1,5 +1,7 @@
 # Portable task contract
 
+For the event schema and a worked example that follows a tool call from the journal to the viewer, see the [session trace specification](../session-trace.md).
+
 `bt-record pack ROOT --out task.bttrace` produces one ZIP file containing the
 currently captured task. It needs only the recorder database. The package is a
 record of agent activity, not a backup of the task's workspace or environment.
@@ -166,9 +168,10 @@ the current rubric definition ID. No model calls or uploads are made.
 
 Use **Download task trace** in the live workspace, authenticated
 `GET /sessions/{root}/task.bttrace`, or `bt-record --db DATABASE pack ROOT --out task.bttrace`.
-The same ingest, verify, import and upload viewer accept the result. Native
-tasks use document v1, adapter 2 and harness `belltower`. Attached Codex
-and Claude logs keep adapter 1 and their existing byte representation.
+The same ingest, verify, import and upload viewer accept the result. Native tasks
+use adapter 2 and harness `belltower`. The writer emits document v2 if any
+member recorded a participant directory, including an empty directory. Otherwise
+it emits v1. Attached Codex and Claude logs use document v1 and adapter 1.
 
 All native members come from one SQLite read transaction. On export, the writer
 validates each frozen session bundle, then reads the finished ZIP and checks

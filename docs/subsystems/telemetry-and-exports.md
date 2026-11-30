@@ -1,5 +1,7 @@
 # Telemetry and Exports
 
+The [session trace specification](../session-trace.md) defines the shared record and follows one tool call from the live journal into an offline viewer.
+
 This document covers:
 
 - the Belltower-owned event model in `bt-core` with OI-compatible projection

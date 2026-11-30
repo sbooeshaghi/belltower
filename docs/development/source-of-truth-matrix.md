@@ -10,6 +10,7 @@ The goal is to make it obvious where truth lives for each kind of claim.
 | Surface | Truth tier | Normative for | Not normative for |
 | --- | --- | --- | --- |
 | Code and focused tests | Current behavior | Implemented commands, routes, DTOs, tool names, provider behavior, stored fields, visible operator behavior | Intended future architecture |
+| [Session trace specification](../session-trace.md) and [JSON Schemas](../../schema/) | Current trace contract | Event identity, serialized records, evidence, portable packages, reader semantics | Hosting configuration and UI presentation |
 | `docs/architecture/` | Normative architecture | Invariants, boundaries, crate ownership, canonical concepts, long-lived design commitments | Exact current command/route inventory unless stated explicitly |
 | `docs/subsystems/` | Normative current structure | Current subsystem behavior, major operator flows, public surface descriptions, current implementation boundaries | Future sequencing and aspirational roadmap claims |
 | `docs/planning/target-implementation-goals.md` | Normative target bar | Release requirements, product bar, stable obligations sequencing must respect | Claims about what is already implemented |
