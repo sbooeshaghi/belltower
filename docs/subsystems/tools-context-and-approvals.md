@@ -158,6 +158,18 @@ the final answer against the published title and DOI.
 python3 scripts/verify_paper_trace.py paper.bttrace --search exa --fetch direct_http
 ```
 
+For a two-source check, have the agent search for the same paper and fetch the
+NCBI BioC abstract first. If the DOI is missing, have it fetch the Europe PMC
+record, then delegate its candidate citation to one reviewer. Ask the reviewer
+to fetch both URLs independently and report which text supports the DOI.
+[NCBI BioC abstract](https://www.ncbi.nlm.nih.gov/research/bionlp/RESTful/pubmed.cgi/BioC_json/19505943/unicode) · [Europe PMC record](https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=EXT_ID%3A19505943&format=json)
+
+Export the whole task and add `--reviewed` to the command above. It checks the
+order of the parent's source reads, the reviewer's own tool results, and the
+delivery of the reviewer's report into the parent's model input before the
+final answer. In the offline viewer, click the reviewer on the **Result**
+message to inspect the child's source reads.
+
 In a hosted installation these tools run in the controller. A workspace can
 fetch a known URL through this tool even when its shell is offline. To download
 a package or dataset into shared files, the shell needs the host's workspace
