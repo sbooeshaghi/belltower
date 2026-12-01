@@ -140,10 +140,23 @@ OpenAI search uses `gpt-5-mini` by default. Set `model` under
 
 Every tool result identifies its backend. An export contains that result and
 the recorded next model request, so a reviewer can compare what the tool
-returned with what the agent saw. The SAMtools example can be checked offline
-with `python3 scripts/verify_paper_trace.py paper.bttrace --search openai --fetch direct_http`.
-New adapters implement the operations they support in `bt-tools`.
+returned with what the agent saw. New adapters implement the operations they
+support in `bt-tools`.
 [OpenAI search adapter](../../crates/bt-tools/src/web/openai.rs) · [Exa search and fetch adapter](../../crates/bt-tools/src/web/exa.rs)
+
+To reproduce the paper check, send this prompt in an extended-tools chat.
+
+> Use web_search to find the original 2009 SAMtools paper by Li et al. Then use
+> web_fetch to read https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=EXT_ID%3A19505943&format=json
+> and report the exact title and DOI from the record.
+
+Export the chat to `paper.bttrace` and run the check with the backend IDs you
+used. It compares both tool results with the recorded model inputs and checks
+the final answer against the published title and DOI.
+
+```sh
+python3 scripts/verify_paper_trace.py paper.bttrace --search exa --fetch direct_http
+```
 
 In a hosted installation these tools run in the controller. A workspace can
 fetch a known URL through this tool even when its shell is offline. To download
