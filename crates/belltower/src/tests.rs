@@ -226,6 +226,28 @@ fn headless_output_uses_latest_assistant_text() {
     assert_eq!(render_headless_assistant_output(&messages), "second");
 }
 
+#[tokio::test]
+async fn explicit_server_owns_the_model_connection() {
+    let connection = ConnectionId::new("lab-gateway");
+    let args = super::ChatArgs {
+        server: Some("http://lab.invalid/".into()),
+        connection: Some(connection.clone()),
+        project_root: Some("/workspace".into()),
+        ..Default::default()
+    };
+    let launch = super::prepare_runtime(
+        args,
+        Some("lab-model"),
+        "test",
+        super::LaunchNoticeTarget::Stderr,
+    )
+    .await
+    .expect("the connection is configured on the selected server");
+    assert_eq!(launch.connection_id, connection);
+    assert_eq!(launch.project_root, "/workspace");
+    assert!(launch.launched_server.is_none());
+}
+
 #[test]
 fn runtime_support_only_marks_implemented_providers_supported() {
     assert!(connection_supported(&test_connection("openai-compatible")));

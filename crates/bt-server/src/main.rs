@@ -155,6 +155,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if config.connections.is_empty() {
             return Err(format!("unknown workspace connection: {id}").into());
         }
+        config.defaults.default_connection = bt_core::ConnectionId::new(id);
     }
     fs::create_dir_all(config_dir())?;
     let server_url = Url::parse(&format!(

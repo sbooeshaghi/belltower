@@ -46,9 +46,7 @@ pub async fn inspect_connection_status(
     config: &BelltowerConfig,
     connection_id: &bt_core::ConnectionId,
 ) -> Result<ConnectionReadinessInspection> {
-    let connection = find_connection(config, connection_id)?;
-    let resolver = CredentialResolver::new()?;
-    inspect_connection(config, connection, &resolver).await
+    inspect_connection_model_status(config, connection_id, None, None).await
 }
 
 pub async fn inspect_connection_status_with_timeout(
@@ -56,15 +54,28 @@ pub async fn inspect_connection_status_with_timeout(
     connection_id: &bt_core::ConnectionId,
     timeout: Duration,
 ) -> Result<ConnectionReadinessInspection> {
-    let connection = find_connection(config, connection_id)?;
-    match tokio::time::timeout(timeout, async {
-        let resolver = CredentialResolver::new()?;
-        inspect_connection(config, connection, &resolver).await
-    })
-    .await
-    {
+    inspect_connection_model_status(config, connection_id, None, Some(timeout)).await
+}
+
+/// Check the model selected for this launch without changing the connection's saved default.
+pub async fn inspect_connection_model_status(
+    config: &BelltowerConfig,
+    connection_id: &bt_core::ConnectionId,
+    model: Option<&str>,
+    timeout: Option<Duration>,
+) -> Result<ConnectionReadinessInspection> {
+    let mut connection = find_connection(config, connection_id)?.clone();
+    if let Some(model) = model {
+        model.clone_into(&mut connection.default_model);
+    }
+    let resolver = CredentialResolver::new()?;
+    let probe = inspect_connection(config, &connection, &resolver);
+    let Some(timeout) = timeout else {
+        return probe.await;
+    };
+    match tokio::time::timeout(timeout, probe).await {
         Ok(inspection) => inspection,
-        Err(_) => Ok(connection_timeout_inspection(connection, timeout)),
+        Err(_) => Ok(connection_timeout_inspection(&connection, timeout)),
     }
 }
 
@@ -1475,6 +1486,17 @@ mod tests {
                 .probe_status
                 .contains("configured model `qwen3:latest` is not available")
         );
+        let selected = super::inspect_connection_model_status(
+            &config,
+            &ConnectionId::new("local"),
+            Some("qwen3.5:latest"),
+            None,
+        )
+        .await
+        .expect("inspect the requested model");
+        assert!(selected.is_ready(), "{}", selected.probe_status);
+        assert_eq!(selected.default_model, "qwen3.5:latest");
+        assert_eq!(config.connections[0].default_model, "qwen3:latest");
     }
 
     #[tokio::test]

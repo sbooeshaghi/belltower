@@ -18,7 +18,7 @@ use bt_protocol::{CreateSessionRequest, SendMessageOutcome, SendMessageRequest};
 use bt_providers::connection_supported;
 use bt_readiness::{
     backend_models_detail, format_backend_status, inspect_connection_model_inventory,
-    inspect_connection_models, inspect_connection_status, inspect_connection_status_with_timeout,
+    inspect_connection_model_status, inspect_connection_models, inspect_connection_status,
     inspect_status, inspect_web_status,
 };
 use bt_session::{
@@ -36,7 +36,7 @@ use launcher::{
 };
 use std::fs;
 use std::io::{self, IsTerminal, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command as ProcessCommand};
 use std::time::Duration;
 use url::Url;
@@ -109,6 +109,9 @@ struct ChatArgs {
 struct RunArgs {
     #[arg(long)]
     server: Option<String>,
+    /// Native server join token. Provider keys stay on the server.
+    #[arg(long, requires = "server")]
+    token_file: Option<PathBuf>,
     #[arg(long)]
     connection: Option<ConnectionId>,
     #[arg(long)]
@@ -656,7 +659,7 @@ async fn run_chat_mode(args: ChatArgs, launch_mode: TuiLaunchMode) -> Result<()>
         return check_tui_exit(status);
     }
     let mut launch =
-        prepare_local_runtime(args.clone(), "belltower", LaunchNoticeTarget::Stdout).await?;
+        prepare_runtime(args.clone(), None, "belltower", LaunchNoticeTarget::Stdout).await?;
     let args = ChatArgs {
         connection: Some(launch.connection_id.clone()),
         project_root: Some(launch.project_root.clone()),
@@ -685,13 +688,40 @@ fn check_tui_exit(status: std::process::ExitStatus) -> Result<()> {
     Ok(())
 }
 
-async fn prepare_local_runtime(
+async fn prepare_runtime(
     args: ChatArgs,
+    model: Option<&str>,
     trace_name: &'static str,
     notice_target: LaunchNoticeTarget,
 ) -> Result<PreparedLaunch> {
     let mut trace = StartupTrace::from_env(trace_name);
     trace.mark("launcher.start");
+    let project_root = args.project_root.unwrap_or_else(|| {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .display()
+            .to_string()
+    });
+    if let Some(server_url) = args.server {
+        let connection_id = match args.connection {
+            Some(connection_id) => connection_id,
+            None => {
+                headless_client(&server_url, args.token_file.as_deref())?
+                    .status_inspection()
+                    .await
+                    .map_err(client_error)?
+                    .inspection
+                    .default_connection
+            }
+        };
+        return Ok(PreparedLaunch {
+            trace,
+            connection_id,
+            server_url,
+            project_root,
+            launched_server: None,
+        });
+    }
 
     trace.mark("config.load.start");
     let mut config = BelltowerConfig::load(None)?;
@@ -732,7 +762,7 @@ async fn prepare_local_runtime(
 
     trace.mark("readiness.selected.start");
     let mut readiness =
-        launch_connection_readiness(&config, &connection_id, explicit_connection).await?;
+        launch_connection_readiness(&config, &connection_id, explicit_connection, model).await?;
     trace.mark(format!(
         "readiness.selected.done.{}",
         readiness.readiness_label()
@@ -741,6 +771,7 @@ async fn prepare_local_runtime(
     apply_local_fallback(
         &config,
         explicit_connection,
+        model,
         &mut connection_id,
         &mut readiness,
         &mut trace,
@@ -767,7 +798,7 @@ async fn prepare_local_runtime(
         config = BelltowerConfig::load(None)?;
         trace.mark("config.reload_after_readiness_setup.done");
         trace.mark("readiness.selected_after_setup.start");
-        readiness = connection_readiness(&config, &connection_id).await?;
+        readiness = inspect_connection_model_status(&config, &connection_id, model, None).await?;
         trace.mark(format!(
             "readiness.selected_after_setup.done.{}",
             readiness.readiness_label()
@@ -775,6 +806,7 @@ async fn prepare_local_runtime(
         apply_local_fallback(
             &config,
             explicit_connection,
+            model,
             &mut connection_id,
             &mut readiness,
             &mut trace,
@@ -788,10 +820,7 @@ async fn prepare_local_runtime(
     }
 
     let default_server_url = format!("http://{}:{}/", config.server.host, config.server.port);
-    let mut server_url = args
-        .server
-        .clone()
-        .unwrap_or_else(|| default_server_url.clone());
+    let mut server_url = default_server_url.clone();
     trace.mark("server.helper_mode.start");
     let workspace_helper_mode = workspace_helper_mode(BinaryTarget::Server, args.fresh_helpers);
     trace.mark(format!("server.helper_mode.done.{workspace_helper_mode:?}"));
@@ -801,78 +830,68 @@ async fn prepare_local_runtime(
         DEFAULT_SERVER_START_TIMEOUT
     };
     let mut launched_server = None;
-    if args.server.is_none() {
-        trace.mark("server.default_health.start");
-        if server_healthy(&default_server_url).await {
-            trace.mark("server.default_health.done.healthy");
-            if workspace_helper_mode == WorkspaceHelperMode::CargoRun {
-                let fresh_port = pick_unused_port(&config.server.host)?;
-                server_url = format!("http://{}:{}/", config.server.host, fresh_port);
-                notice_target.emit(format!(
+    trace.mark("server.default_health.start");
+    if server_healthy(&default_server_url).await {
+        trace.mark("server.default_health.done.healthy");
+        if workspace_helper_mode == WorkspaceHelperMode::CargoRun {
+            let fresh_port = pick_unused_port(&config.server.host)?;
+            server_url = format!("http://{}:{}/", config.server.host, fresh_port);
+            notice_target.emit(format!(
                     "Launching a fresh workspace server at {server_url} so current bt-server changes are active. The first build can take a little while."
                 ));
-                trace.mark("server.spawn.fresh_workspace.start");
-                launched_server = Some(spawn_server(
-                    config.server.host.as_str(),
-                    fresh_port,
-                    args.fresh_helpers,
-                )?);
-                trace.mark("server.spawn.fresh_workspace.done");
-                trace.mark("server.wait.fresh_workspace.start");
-                wait_for_server(&server_url, startup_timeout).await?;
-                trace.mark("server.wait.fresh_workspace.done");
-            } else if server_auth_compatible(&default_server_url).await {
-                trace.mark("server.default_auth.done.compatible");
-                server_url = default_server_url;
-            } else {
-                trace.mark("server.default_auth.done.incompatible");
-                let fresh_port = pick_unused_port(&config.server.host)?;
-                server_url = format!("http://{}:{}/", config.server.host, fresh_port);
-                notice_target.emit(format!(
-                    "Running server at {default_server_url} is not compatible with the current auth token. Launching a compatible workspace server at {server_url}."
-                ));
-                trace.mark("server.spawn.compatible_workspace.start");
-                launched_server = Some(spawn_server(
-                    config.server.host.as_str(),
-                    fresh_port,
-                    args.fresh_helpers,
-                )?);
-                trace.mark("server.spawn.compatible_workspace.done");
-                trace.mark("server.wait.compatible_workspace.start");
-                wait_for_server(&server_url, startup_timeout).await?;
-                trace.mark("server.wait.compatible_workspace.done");
-            }
-        } else {
-            trace.mark("server.default_health.done.unhealthy");
-            if workspace_helper_mode == WorkspaceHelperMode::CargoRun {
-                notice_target.emit(format!(
-                    "Starting workspace bt-server at {server_url}. The first build can take a little while."
-                ));
-            } else if should_prefer_workspace_helpers() {
-                notice_target.emit(format!(
-                    "Starting built workspace bt-server at {server_url}."
-                ));
-            }
-            trace.mark("server.spawn.default.start");
+            trace.mark("server.spawn.fresh_workspace.start");
             launched_server = Some(spawn_server(
                 config.server.host.as_str(),
-                config.server.port,
+                fresh_port,
                 args.fresh_helpers,
             )?);
-            trace.mark("server.spawn.default.done");
-            trace.mark("server.wait.default.start");
+            trace.mark("server.spawn.fresh_workspace.done");
+            trace.mark("server.wait.fresh_workspace.start");
             wait_for_server(&server_url, startup_timeout).await?;
-            trace.mark("server.wait.default.done");
+            trace.mark("server.wait.fresh_workspace.done");
+        } else if server_auth_compatible(&default_server_url).await {
+            trace.mark("server.default_auth.done.compatible");
+            server_url = default_server_url;
+        } else {
+            trace.mark("server.default_auth.done.incompatible");
+            let fresh_port = pick_unused_port(&config.server.host)?;
+            server_url = format!("http://{}:{}/", config.server.host, fresh_port);
+            notice_target.emit(format!(
+                    "Running server at {default_server_url} is not compatible with the current auth token. Launching a compatible workspace server at {server_url}."
+                ));
+            trace.mark("server.spawn.compatible_workspace.start");
+            launched_server = Some(spawn_server(
+                config.server.host.as_str(),
+                fresh_port,
+                args.fresh_helpers,
+            )?);
+            trace.mark("server.spawn.compatible_workspace.done");
+            trace.mark("server.wait.compatible_workspace.start");
+            wait_for_server(&server_url, startup_timeout).await?;
+            trace.mark("server.wait.compatible_workspace.done");
         }
+    } else {
+        trace.mark("server.default_health.done.unhealthy");
+        if workspace_helper_mode == WorkspaceHelperMode::CargoRun {
+            notice_target.emit(format!(
+                    "Starting workspace bt-server at {server_url}. The first build can take a little while."
+                ));
+        } else if should_prefer_workspace_helpers() {
+            notice_target.emit(format!(
+                "Starting built workspace bt-server at {server_url}."
+            ));
+        }
+        trace.mark("server.spawn.default.start");
+        launched_server = Some(spawn_server(
+            config.server.host.as_str(),
+            config.server.port,
+            args.fresh_helpers,
+        )?);
+        trace.mark("server.spawn.default.done");
+        trace.mark("server.wait.default.start");
+        wait_for_server(&server_url, startup_timeout).await?;
+        trace.mark("server.wait.default.done");
     }
-
-    let project_root = args.project_root.unwrap_or_else(|| {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .display()
-            .to_string()
-    });
-
     Ok(PreparedLaunch {
         trace,
         connection_id,
@@ -895,14 +914,20 @@ async fn run_headless(args: RunArgs) -> Result<()> {
     let prompt = read_headless_prompt(&args)?;
     let launch_args = ChatArgs {
         server: args.server.clone(),
+        token_file: args.token_file.clone(),
         connection: args.connection.clone(),
         project_root: args.project_root.clone(),
         no_setup: args.no_setup,
         fresh_helpers: args.fresh_helpers,
         ..ChatArgs::default()
     };
-    let mut launch =
-        prepare_local_runtime(launch_args, "belltower-run", LaunchNoticeTarget::Stderr).await?;
+    let mut launch = prepare_runtime(
+        launch_args,
+        args.model.as_deref(),
+        "belltower-run",
+        LaunchNoticeTarget::Stderr,
+    )
+    .await?;
     let result = run_headless_turn(&args, &prompt, &launch).await;
     shutdown_launched_server(launch.launched_server.take(), false);
     result
@@ -910,9 +935,17 @@ async fn run_headless(args: RunArgs) -> Result<()> {
 
 const HEADLESS_TURN_TIMEOUT_SECONDS: u64 = 600;
 
+fn headless_client(server: &str, token_file: Option<&Path>) -> Result<BelltowerClient> {
+    let url = Url::parse(server)?;
+    match token_file {
+        Some(path) => BelltowerClient::new_with_auth_token_path(url, path),
+        None => BelltowerClient::new_discovering_auth(url),
+    }
+    .map_err(client_error)
+}
+
 async fn run_headless_turn(args: &RunArgs, prompt: &str, launch: &PreparedLaunch) -> Result<()> {
-    let client = BelltowerClient::new_discovering_auth(Url::parse(&launch.server_url)?)
-        .map_err(client_error)?;
+    let client = headless_client(&launch.server_url, args.token_file.as_deref())?;
     let create_response = client
         .create_session(&CreateSessionRequest {
             execution: None,
@@ -955,8 +988,12 @@ async fn run_headless_turn(args: &RunArgs, prompt: &str, launch: &PreparedLaunch
         .session_turns(create_response.session.session_id)
         .await
         .map_err(client_error)?;
-    let last_turn_status = turns.turns.last().and_then(|turn| turn.status.clone());
-    let turn_failed = last_turn_status.as_deref() == Some("failed");
+    let last_turn = turns.turns.last();
+    let last_turn_status = last_turn.and_then(|turn| turn.status.as_deref());
+    let model_id = last_turn
+        .map(|turn| turn.model.as_str())
+        .or(create_response.session.model_id.as_deref());
+    let turn_failed = last_turn_status == Some("failed");
     let session_errors = if turn_failed {
         collect_session_error_lines(&client, create_response.session.session_id).await
     } else {
@@ -968,7 +1005,7 @@ async fn run_headless_turn(args: &RunArgs, prompt: &str, launch: &PreparedLaunch
             "session_id": create_response.session.session_id.to_string(),
             "branch_id": create_response.branch.branch_id.to_string(),
             "connection_id": create_response.session.connection_id.to_string(),
-            "model_id": create_response.session.model_id,
+            "model_id": model_id,
             "outcome": headless_outcome_label(&send_response.outcome),
             "queued_position": headless_queued_position(&send_response.outcome),
             "turn_status": last_turn_status,
@@ -984,16 +1021,12 @@ async fn run_headless_turn(args: &RunArgs, prompt: &str, launch: &PreparedLaunch
             create_response.session.session_id,
             create_response.branch.branch_id,
             create_response.session.connection_id,
-            create_response
-                .session
-                .model_id
-                .as_deref()
-                .unwrap_or("default model")
+            model_id.unwrap_or("default model")
         );
         if let SendMessageOutcome::Queued { position } = send_response.outcome {
             eprintln!("Queued at position {position}.");
         }
-        match last_turn_status.as_deref() {
+        match last_turn_status {
             Some("awaiting_approval") => {
                 eprintln!(
                     "Turn ended awaiting a tool approval. Approve it in the TUI or via POST /sessions/{{session_id}}/approve, or rerun with an auto-approving tool mode."
@@ -1745,17 +1778,11 @@ async fn launch_connection_readiness(
     config: &BelltowerConfig,
     connection_id: &ConnectionId,
     explicit_connection: bool,
+    model: Option<&str>,
 ) -> Result<ConnectionReadinessInspection> {
-    if explicit_connection || connection_id == &ConnectionId::new("local") {
-        connection_readiness(config, connection_id).await
-    } else {
-        inspect_connection_status_with_timeout(
-            config,
-            connection_id,
-            IMPLICIT_REMOTE_READINESS_TIMEOUT,
-        )
-        .await
-    }
+    let timeout = (!explicit_connection && connection_id != &ConnectionId::new("local"))
+        .then_some(IMPLICIT_REMOTE_READINESS_TIMEOUT);
+    inspect_connection_model_status(config, connection_id, model, timeout).await
 }
 
 fn connection_needs_auth_setup(connection: &ConnectionReadinessInspection) -> bool {
@@ -1796,6 +1823,7 @@ fn should_fallback_to_local_connection(
 async fn apply_local_fallback(
     config: &BelltowerConfig,
     explicit_connection: bool,
+    model: Option<&str>,
     connection_id: &mut ConnectionId,
     readiness: &mut ConnectionReadinessInspection,
     trace: &mut StartupTrace,
@@ -1814,7 +1842,7 @@ async fn apply_local_fallback(
     }
 
     trace.mark("readiness.local_fallback.start");
-    let local_readiness = connection_readiness(config, &local_id).await?;
+    let local_readiness = inspect_connection_model_status(config, &local_id, model, None).await?;
     trace.mark(format!(
         "readiness.local_fallback.done.{}",
         local_readiness.readiness_label()
