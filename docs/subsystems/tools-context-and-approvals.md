@@ -170,6 +170,12 @@ delivery of the reviewer's report into the parent's model input before the
 final answer. In the offline viewer, click the reviewer on the **Result**
 message to inspect the child's source reads.
 
+To exercise explicit delivery, ask that reviewer to send its report with
+`send_agent_message`, `kind=result`, and the requester's session and branch.
+Have it omit `in_reply_to`. Use `--first-send` to verify the two-source
+review, the single successful tool attempt, and its assignment and delivery
+receipts.
+
 In a hosted installation these tools run in the controller. A workspace can
 fetch a known URL through this tool even when its shell is offline. To download
 a package or dataset into shared files, the shell needs the host's workspace

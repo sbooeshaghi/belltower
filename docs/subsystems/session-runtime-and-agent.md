@@ -537,6 +537,11 @@ Runtime rejects conflicting input before append, and `bt-session` enforces the
 same rule in the atomic delivery transaction so a concurrent default-branch
 change cannot redirect durable evidence.
 
+A model sending a `result` or `error` may omit the assignment ID when exactly
+one claimed instruction or question matches the return route. The runtime
+records its ID in the reply. A retry on the same turn returns the existing
+receipt. Multiple matches require an explicit `in_reply_to`.
+
 `wait_agent` is an observation and consumption boundary. When the calling turn
 observes pending `wake` messages, `bt-session` atomically resolves those exact
 messages into that active turn before the tool returns them. They are not left

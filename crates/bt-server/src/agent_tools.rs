@@ -245,7 +245,7 @@ impl ToolExecutor for SendAgentMessageTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "send_agent_message".to_owned(),
-            description: "Your final answer to a delegated task is automatically delivered to its requester. Use progress only for new interim information. An explicit terminal reply to an assignment must identify it with in_reply_to. Send a durable typed message to any agent in this session tree (parent, child, or sibling). Every call requires target_branch_id; list_agents reports each session's active_branch_id. For replies, in_reply_to is authoritative and target_session_id plus target_branch_id must match its exact reverse edge. notify records context for a future turn; wake also requests an idle destination turn without interrupting active work. Parents are not copied on peer messages; use list_agents to inspect a related session's mailbox.".to_owned(),
+            description: "Send a message to an agent in this session tree. Use progress for new interim information. Your final answer automatically goes to the requester. For an explicit result or error, the runtime links the single matching assignment. Use in_reply_to to choose among multiple assignments. Address the receiving session and branch. list_agents shows branch IDs and mailboxes. notify supplies context for a future turn. wake also requests a turn when the recipient is idle.".to_owned(),
             parameters_schema: json!({
                 "type": "object",
                 "required": ["target_session_id", "target_branch_id", "kind", "text", "call_id"],
@@ -267,7 +267,7 @@ impl ToolExecutor for SendAgentMessageTool {
                     },
                     "in_reply_to": {
                         "type": "string",
-                        "description": "Message received by this exact source branch; its immutable reverse edge determines the reply destination branch."
+                        "description": "ID of the received message you are answering. Its sender and branch must match your target. Optional for a result or error with one matching assignment."
                     }
                 },
                 "additionalProperties": false
@@ -1335,17 +1335,14 @@ mod tests {
             progress.output["message_id"]
         );
         args["kind"] = json!("result");
-        assert!(
-            send.execute(args.clone(), context())
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("in_reply_to")
-        );
-        args["in_reply_to"] = json!(objective.message_id);
         args["text"] = json!("A tagged B.");
         let result = send.execute(args.clone(), context()).await.unwrap();
         args["call_id"] = json!("terminal-retry");
+        assert_eq!(
+            send.execute(args.clone(), context()).await.unwrap().output,
+            result.output
+        );
+        args["in_reply_to"] = json!(objective.message_id);
         assert_eq!(
             send.execute(args, context()).await.unwrap().output["message_id"],
             result.output["message_id"]
@@ -1362,6 +1359,17 @@ mod tests {
                 .unwrap(),
             0
         );
+        let settled = state
+            .runtime
+            .related_session_messages(child.session_id)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.message.message_id == objective.message_id)
+            .unwrap()
+            .settlement
+            .unwrap();
+        assert_eq!(json!(settled.reply_message_id), result.output["message_id"]);
+        assert_eq!(settled.settling_turn_id, turn.turn_id());
         let inbox = state
             .runtime
             .related_session_messages(parent.session_id)
@@ -1383,6 +1391,101 @@ mod tests {
                 ),
                 (RelatedSessionMessageKind::Result, "A tagged B.".into())
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn terminal_report_requires_a_choice_between_two_claimed_assignments_on_one_route() {
+        let (state, parent, branch, _file) = fixture();
+        let runtime = &state.runtime;
+        let (child, child_branch, first) = runtime
+            .spawn_child_session_with_initial_objective(
+                parent.session_id,
+                branch.branch_id,
+                None,
+                "Review the sources".into(),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let turn = runtime
+            .claim_next_related_session_message(child.session_id)
+            .unwrap()
+            .unwrap();
+        let second = runtime
+            .send_related_session_message(
+                parent.session_id,
+                branch.branch_id,
+                None,
+                child.session_id,
+                child_branch.branch_id,
+                RelatedSessionMessageKind::Question,
+                RelatedSessionDeliveryMode::Wake,
+                None,
+                "Also check the title".into(),
+                vec![],
+            )
+            .unwrap();
+        assert!(
+            runtime
+                .claim_related_messages_for_active_turn(
+                    child.session_id,
+                    child_branch.branch_id,
+                    turn.turn_id(),
+                    &[second.message_id],
+                )
+                .unwrap()
+        );
+        runtime
+            .admit_user_message(
+                &parent,
+                &branch,
+                bt_core::Message::text(Role::User, "Await the review"),
+            )
+            .unwrap();
+        let tools = registry(state.clone(), child.session_id, child_branch.branch_id);
+        let send = tools.get("send_agent_message").unwrap();
+        let mut args = json!({"call_id":"report", "target_session_id":parent.session_id,
+            "target_branch_id":branch.branch_id, "kind":"error", "text":"The title is missing."});
+        assert!(
+            send.execute(args.clone(), context())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("in_reply_to")
+        );
+        assert!(
+            runtime
+                .related_session_messages(parent.session_id)
+                .unwrap()
+                .iter()
+                .all(|r| r.direction != bt_core::RelatedSessionMessageDirection::Received)
+        );
+
+        args["in_reply_to"] = json!(second.message_id);
+        let result = send.execute(args.clone(), context()).await.unwrap();
+        let mailbox = runtime.related_session_messages(child.session_id).unwrap();
+        let assignment = |id| mailbox.iter().find(|r| r.message.message_id == id).unwrap();
+        assert!(assignment(first.message_id).settlement.is_none());
+        assert_eq!(
+            json!(
+                assignment(second.message_id)
+                    .settlement
+                    .as_ref()
+                    .unwrap()
+                    .reply_message_id
+            ),
+            result.output["message_id"]
+        );
+        // A retry of the settled assignment could otherwise settle the other one by mistake.
+        args.as_object_mut().unwrap().remove("in_reply_to");
+        assert!(
+            send.execute(args, context())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("in_reply_to")
         );
     }
 

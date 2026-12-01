@@ -35,7 +35,7 @@ def read_session(archive, session_id):
     return rows, sorted(requests, key=lambda item: item[0])
 
 
-def check_web_calls(rows, requests, backends):
+def check_web_calls(rows, requests, backends, *, allow_errors=False):
     web_tools = {
         fn["name"]: fn["parameters"]["properties"]
         for tool in requests[0][2]["tools"]
@@ -56,10 +56,7 @@ def check_web_calls(rows, requests, backends):
         ask_pos, call = asked[key]
         output = result["output"]
         assert ask_pos < pos and call["tool_name"] == tool, key
-        assert not result["is_error"] and output["backend"] == backends[tool], (
-            tool,
-            output,
-        )
+        assert output["backend"] == backends[tool], (tool, output.get("backend"))
         # Match the next request in this turn, even when another turn restarts the call counter.
         seen_pos, ref, request = next(
             item
@@ -87,6 +84,16 @@ def check_web_calls(rows, requests, backends):
             "model_input_bytes": len(raw),
             "model_input_sha256": hashlib.sha256(raw).hexdigest(),
         }
+        if result["is_error"]:
+            assert allow_errors, (tool, output.get("status"), output.get("error"))
+            row.update(
+                is_error=True,
+                url=call["arguments"].get("url"),
+                status=output.get("status"),
+                error=output.get("error"),
+            )
+            calls.append(row)
+            continue
         if tool == "web_search":
             assert output["query"] == call["arguments"]["query"]
             assert any(
@@ -125,7 +132,7 @@ def final_answer(rows):
 
 
 def check_two_sources(calls, *, require_search):
-    fetches = [c for c in calls if c["tool"] == "web_fetch"]
+    fetches = [c for c in calls if c["tool"] == "web_fetch" and not c.get("is_error")]
     first, second = fetches
     a, b = urlsplit(first["url"]), urlsplit(second["url"])
     assert a.hostname == "www.ncbi.nlm.nih.gov" and a.path.rstrip("/") == (
@@ -146,6 +153,7 @@ def check_two_sources(calls, *, require_search):
     if require_search:
         assert any(
             c["tool"] == "web_search"
+            and not c.get("is_error")
             and c["model_request_event"] < first["request_event"]
             for c in calls
         ), "Search did not precede the first fetch"
@@ -183,6 +191,7 @@ def check_report(rows, child_rows, requests, root, child, final_pos):
         and v["message"]["destination_session_id"] == child
     ]
     assert any(a["message_id"] == message["in_reply_to"] for a in assignments)
+    # The parent can supply the candidate in a follow-up to the initial objective.
     assert any(
         DOI in a["text"].lower() and TITLE.casefold() in a["text"].casefold()
         for a in assignments
@@ -204,19 +213,62 @@ def check_report(rows, child_rows, requests, root, child, final_pos):
     )
     return {
         "message_id": message["message_id"],
+        "in_reply_to": message["in_reply_to"],
         "child_event": sent_pos,
         "parent_event": received_pos,
         "text": report,
     }
 
 
-def verify(package, search_backend, fetch_backend, *, reviewed=False):
+def check_first_send(rows, report):
+    sends = [
+        (pos, event, call)
+        for pos, event, call in records(rows, "ToolCallRequested")
+        if call["tool_name"] == "send_agent_message"
+        and call["arguments"]["kind"] in ("result", "error")
+    ]
+    assert len(sends) == 1, f"Expected one terminal send attempt, found {len(sends)}"
+    pos, sent, call = sends[0]
+    args = call["arguments"]
+    assert args["kind"] == "result" and "in_reply_to" not in args
+    ((finish_pos, finished),) = [
+        (finish_pos, result)
+        for finish_pos, event, body in records(rows, "ToolExecutionFinished")
+        if event["turn_id"] == sent["turn_id"]
+        and finish_pos > pos
+        and (result := body["result"])["call_id"] == call["call_id"]
+        and result["tool_name"] == "send_agent_message"
+    ]
+    assert not finished["is_error"], finished["output"]
+    assert finished["output"]["message_id"] == report["message_id"]
+    assert args["text"].strip() == report["text"]
+    ((settlement_pos, settled),) = [
+        (seq, item)
+        for seq, _, item in records(rows, "RelatedSessionMessageSettled")
+        if item["message_id"] == report["in_reply_to"]
+    ]
+    assert pos < report["child_event"] < settlement_pos < finish_pos
+    assert settled["reply_message_id"] == report["message_id"]
+    assert (
+        settled["settling_turn_id"] == sent["turn_id"]
+        and settled["reply_kind"] == "result"
+    )
+    return {
+        "call_id": call["call_id"],
+        "attempts": len(sends),
+        "assignment": settled["message_id"],
+    }
+
+
+def verify(package, search_backend, fetch_backend, *, reviewed=False, first_send=False):
     backends = {"web_search": search_backend, "web_fetch": fetch_backend}
     with zipfile.ZipFile(package) as archive:
         task = json.loads(archive.read("task.json"))["task"]
         root = task["root"]
         rows, requests = read_session(archive, root)
-        calls = check_web_calls(rows, requests, backends)
+        calls = check_web_calls(
+            rows, requests, backends, allow_errors=reviewed or first_send
+        )
         final_pos, model, answer = final_answer(rows)
         assert DOI in answer.lower() and TITLE.casefold() in answer.casefold(), answer
         result = {
@@ -227,7 +279,7 @@ def verify(package, search_backend, fetch_backend, *, reviewed=False):
             "session_id": root,
             "verified_calls": calls,
         }
-        if not reviewed:
+        if not (reviewed or first_send):
             assert len(task["members"]) == 1, "Use --reviewed for the two-session trial"
             assert sum(1 for _ in records(rows, "ToolExecutionFinished")) == len(calls)
             assert {c["tool"] for c in calls} == backends.keys(), (
@@ -258,10 +310,14 @@ def verify(package, search_backend, fetch_backend, *, reviewed=False):
             if f["tool_name"] == "spawn_agent"
         )
         child_rows, child_requests = read_session(archive, child)
-        child_calls = check_web_calls(child_rows, child_requests, backends)
+        child_calls = check_web_calls(
+            child_rows, child_requests, backends, allow_errors=True
+        )
         child_support = check_two_sources(child_calls, require_search=False)
         _, child_model, _ = final_answer(child_rows)
         report = check_report(rows, child_rows, requests, root, child, final_pos)
+        if first_send:
+            report["first_send"] = check_first_send(child_rows, report)
         assert child_support["model_request_event"] < report["child_event"]
         result["reviewer"] = {
             "session_id": child,
@@ -286,10 +342,21 @@ if __name__ == "__main__":
         action="store_true",
         help="Check the two-source trial and its independent reviewer",
     )
+    parser.add_argument(
+        "--first-send",
+        action="store_true",
+        help="Also require the reviewer's first explicit report to settle its assignment without supplying an ID",
+    )
     args = parser.parse_args()
     print(
         json.dumps(
-            verify(args.trace, args.search, args.fetch, reviewed=args.reviewed),
+            verify(
+                args.trace,
+                args.search,
+                args.fetch,
+                reviewed=args.reviewed,
+                first_send=args.first_send,
+            ),
             indent=2,
             ensure_ascii=False,
         )

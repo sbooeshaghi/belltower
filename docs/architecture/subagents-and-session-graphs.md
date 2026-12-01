@@ -256,7 +256,12 @@ names the exact obligation, reply, result kind, and settling turn. The reply
 pair and settlement commit atomically, and the first terminal settlement wins.
 A model names the kind of each mailbox send. Its final answer automatically
 returns to the requester. An explicit result or error replying to the claimed
-assignment settles it through the same transaction. Repeating an identical
+assignment settles it through the same transaction. When the model leaves out
+`in_reply_to`, a terminal send on an active turn uses the single claimed
+assignment on the exact return route. A settlement from that same turn is
+also a candidate so that a retry returns its original receipt. If more than
+one assignment matches, the caller must name one. A terminal send with no
+matching assignment remains an ordinary message. Repeating an identical
 progress update on the same turn and reply route returns the existing receipt.
 The model’s tool attempts and receipts remain separate events.
 This is the same path for parent, child, sibling, and deeper same-lineage

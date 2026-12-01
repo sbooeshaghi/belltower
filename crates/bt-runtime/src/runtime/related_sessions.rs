@@ -2,6 +2,15 @@ use super::*;
 use crate::TurnRunStopReason;
 use std::collections::HashSet;
 
+fn is_claimed_assignment(record: &RelatedSessionMessageRecord) -> bool {
+    record.direction == RelatedSessionMessageDirection::Received
+        && record.status == RelatedSessionMessageStatus::Claimed
+        && matches!(
+            record.message.kind,
+            RelatedSessionMessageKind::Instruction | RelatedSessionMessageKind::Question
+        )
+}
+
 impl BelltowerRuntime {
     pub fn validate_subagent_spawn(&self, parent_session_id: SessionId) -> Result<()> {
         let mut cursor = self.load_session(parent_session_id)?.ok_or_else(|| {
@@ -81,39 +90,19 @@ impl BelltowerRuntime {
             kind,
             RelatedSessionMessageKind::Result | RelatedSessionMessageKind::Error
         );
-        if terminal
-            && caused_by_turn_id.is_some()
-            && in_reply_to.is_none()
-            && self
-                .related_session_messages(source_session_id)?
-                .iter()
-                .any(|r| {
-                    r.direction == RelatedSessionMessageDirection::Received
-                        && r.status == RelatedSessionMessageStatus::Claimed
-                        && r.settlement
-                            .as_ref()
-                            .is_none_or(|s| Some(s.settling_turn_id) == caused_by_turn_id)
-                        && r.message.destination_branch_id == source_branch_id
-                        && r.message.source_session_id == destination_session_id
-                        && r.message.source_branch_id == destination_branch_id
-                        && matches!(
-                            r.message.kind,
-                            RelatedSessionMessageKind::Instruction
-                                | RelatedSessionMessageKind::Question
-                        )
-                })
-        {
-            return Err(bt_core::BelltowerError::Protocol("Use in_reply_to for the claimed assignment, or finish with your answer to report it automatically.".into()));
-        }
-        let assignment = self.validate_related_session_destination(
+        let terminal_turn = caused_by_turn_id.filter(|_| terminal);
+        let reply_to = self.resolve_related_session_reply(
             source_session_id,
             source_branch_id,
             destination_session_id,
             destination_branch_id,
             in_reply_to,
+            terminal_turn,
         )?;
-        let terminal_assignment = assignment.filter(|_| terminal && caused_by_turn_id.is_some());
-        let delivery_mode = if terminal_assignment.is_some() {
+        let settling_turn =
+            terminal_turn.filter(|_| reply_to.as_ref().is_some_and(is_claimed_assignment));
+        let in_reply_to = reply_to.map(|record| record.message.message_id);
+        let delivery_mode = if settling_turn.is_some() {
             RelatedSessionDeliveryMode::Wake
         } else {
             delivery_mode
@@ -131,7 +120,7 @@ impl BelltowerRuntime {
             artifact_refs,
         )?;
 
-        if let (Some(obligation), Some(turn)) = (terminal_assignment, caused_by_turn_id) {
+        if let (Some(turn), Some(obligation)) = (settling_turn, in_reply_to) {
             return Ok(self
                 .commit_terminal_reply(obligation, turn, kind, sent, received)?
                 .reply);
@@ -224,22 +213,18 @@ impl BelltowerRuntime {
             .load_related_session_messages(session_id)
     }
 
-    /// Validate the destination and return the claimed assignment ID for a correlated reply.
-    ///
-    /// New conversations must name their destination branch explicitly. A
-    /// reply instead derives the exact reverse edge from the immutable
-    /// received message; an explicit branch may confirm that edge but cannot
-    /// redirect it after a session's default branch changes.
-    fn validate_related_session_destination(
+    /// Resolve the message being answered without changing the addressed session or branch.
+    fn resolve_related_session_reply(
         &self,
         source_session_id: SessionId,
         source_branch_id: BranchId,
         destination_session_id: SessionId,
         requested_destination_branch_id: BranchId,
         in_reply_to: Option<RelatedSessionMessageId>,
-    ) -> Result<Option<RelatedSessionMessageId>> {
-        let assignment = match in_reply_to {
-            Some(reply_id) => {
+        terminal_turn: Option<TurnId>,
+    ) -> Result<Option<RelatedSessionMessageRecord>> {
+        let reply = match (in_reply_to, terminal_turn) {
+            (Some(reply_id), _) => {
                 let original = self
                     .related_session_messages(source_session_id)?
                     .into_iter()
@@ -253,32 +238,47 @@ impl BelltowerRuntime {
                                 .to_owned(),
                         )
                     })?;
-                let claimed = original.status == RelatedSessionMessageStatus::Claimed;
-                let original = original.message;
-                if original.destination_session_id != source_session_id
-                    || original.destination_branch_id != source_branch_id
-                    || original.source_session_id != destination_session_id
+                let message = &original.message;
+                if message.destination_session_id != source_session_id
+                    || message.destination_branch_id != source_branch_id
+                    || message.source_session_id != destination_session_id
                 {
                     return Err(bt_core::BelltowerError::Protocol(
                         "related-session reply must reverse the original session and branch edge"
                             .to_owned(),
                     ));
                 }
-                if requested_destination_branch_id != original.source_branch_id {
+                if requested_destination_branch_id != message.source_branch_id {
                     return Err(bt_core::BelltowerError::Protocol(
                         "target_branch_id conflicts with the original related-session message"
                             .to_owned(),
                     ));
                 }
-                (claimed
-                    && matches!(
-                        original.kind,
-                        RelatedSessionMessageKind::Instruction
-                            | RelatedSessionMessageKind::Question
-                    ))
-                .then_some(reply_id)
+                Some(original)
             }
-            None => None,
+            (None, Some(turn)) => {
+                let mut candidates = self
+                    .related_session_messages(source_session_id)?
+                    .into_iter()
+                    .filter(|record| {
+                        is_claimed_assignment(record)
+                            && record.message.destination_branch_id == source_branch_id
+                            && record.message.source_session_id == destination_session_id
+                            && record.message.source_branch_id == requested_destination_branch_id
+                            && record
+                                .settlement
+                                .as_ref()
+                                .is_none_or(|s| s.settling_turn_id == turn)
+                    });
+                let first = candidates.next();
+                if candidates.next().is_some() {
+                    return Err(bt_core::BelltowerError::Protocol(
+                        "Multiple assignments match this session and branch. Set in_reply_to to the message ID of the assignment you are answering.".into(),
+                    ));
+                }
+                first
+            }
+            (None, None) => None,
         };
         self.load_branch(destination_session_id, requested_destination_branch_id)?
             .ok_or_else(|| {
@@ -286,7 +286,7 @@ impl BelltowerRuntime {
                     "branch `{requested_destination_branch_id}` in session `{destination_session_id}`"
                 ))
             })?;
-        Ok(assignment)
+        Ok(reply)
     }
 
     pub fn pending_related_session_messages(
@@ -426,15 +426,9 @@ impl BelltowerRuntime {
         let obligations = records
             .iter()
             .filter(|record| {
-                record.direction == RelatedSessionMessageDirection::Received
-                    && record.status == RelatedSessionMessageStatus::Claimed
+                is_claimed_assignment(record)
                     && record.settlement.is_none()
                     && record.message.destination_branch_id == branch_id
-                    && matches!(
-                        record.message.kind,
-                        RelatedSessionMessageKind::Instruction
-                            | RelatedSessionMessageKind::Question
-                    )
             })
             .cloned()
             .collect::<Vec<_>>();
