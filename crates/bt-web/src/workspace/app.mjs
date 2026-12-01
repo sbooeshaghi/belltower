@@ -36,6 +36,32 @@ function button(text, onClick, className) {
   return node;
 }
 
+function endpointTable(endpoints) {
+  const table = element('table', null, 'endpoint-table');
+  table.append(element('caption', 'Published endpoints · USD per million tokens'));
+  const head = table.createTHead().insertRow();
+  for (const label of ['Provider', 'Input', 'Output', 'Supported parameters']) {
+    const column = element('th', label);
+    column.scope = 'col';
+    head.append(column);
+  }
+  const body = table.createTBody();
+  const number = value => value == null ? '' : value.toLocaleString('en-US');
+  for (const route of endpoints) {
+    const row = body.insertRow();
+    const provider = element('th', route.provider);
+    provider.scope = 'row';
+    if (route.tag) provider.append(element('small', route.tag));
+    const limits = [route.context_tokens != null && number(route.context_tokens) + ' context',
+      route.max_output_tokens != null && number(route.max_output_tokens) + ' max output'].filter(Boolean);
+    if (limits.length) provider.append(element('small', limits.join(' · ')));
+    row.append(provider, element('td', modelRate(route.input_usd_per_token)),
+      element('td', modelRate(route.output_usd_per_token)),
+      element('td', route.supported_parameters.join(', ') || 'Unlisted'));
+  }
+  return table;
+}
+
 function time(event) {
   const date = timestamp(event.occurred_at);
   const node = element('time', timestampFormat.format(date));
@@ -234,13 +260,13 @@ function renderActivity(block, query) {
   return group;
 }
 
-function reasoningKey(event, ordinal) {
-  return 'reasoning:' + (ordinal == null ? event.event_id : event.turn_id + '/' + ordinal);
+function reasoningKey(event, ordinal, summary) {
+  return (summary ? 'summary:' : 'reasoning:') + (ordinal == null ? event.event_id : event.turn_id + '/' + ordinal);
 }
 
-function reasoningDetails(event, text, query, recorded) {
+function reasoningDetails(event, text, query, recorded, summary) {
   const details = element('details', null, 'activity');
-  const heading = element('summary', 'Reasoning');
+  const heading = element('summary', summary ? 'Reasoning summary' : 'Reasoning');
   heading.append(time(event));
   const body = element('div', null, 'tool-content');
   body.append(plainBlock(text, query));
@@ -1477,7 +1503,7 @@ async function start() {
   function renderBlock(block, query) {
     const {event} = block;
     if (block.type === 'activity') return renderActivity(block, query);
-    if (block.type === 'reasoning') return reasoningDetails(event, block.text, query, true);
+    if (block.type === 'reasoning') return reasoningDetails(event, block.text, query, true, block.summary);
     if (block.type === 'turn') {
       const node = element('div', null, 'turn');
       node.dataset.turn = block.turn;
@@ -1598,7 +1624,7 @@ async function start() {
     thread.replaceChildren(...recorded.map(block => {
       const node = renderBlock(block, query);
       if (live && node.dataset) {
-        node.dataset.record = block.type === 'reasoning' ? reasoningKey(block.event, block.ordinal) : `${block.type}:${block.event.event_id}`;
+        node.dataset.record = block.type === 'reasoning' ? reasoningKey(block.event, block.ordinal, block.summary) : `${block.type}:${block.event.event_id}`;
         const previous = disclosure.get(node.dataset.record);
         if (previous) {
           if (node.localName === 'details') node.open = previous.open;
@@ -1619,20 +1645,25 @@ async function start() {
 
   function renderPartial(disclosure) {
     const partial = !$('search').value.trim() && selected?.partial;
-    let reasoning = thread.querySelector('[data-stream-reasoning]');
     let reply = thread.querySelector('[data-streaming]');
-    if (!partial) { reasoning?.remove(); reply?.remove(); return; }
+    if (!partial) {
+      thread.querySelectorAll('[data-stream-reasoning]').forEach(node => node.remove());
+      reply?.remove();
+      return;
+    }
     thread.querySelector('.empty')?.remove();
-    if (partial.reasoning) {
+    for (const kind of ['reasoning', 'summary']) {
+      let reasoning = thread.querySelector('[data-stream-reasoning="' + kind + '"]');
+      if (!partial[kind]) { reasoning?.remove(); continue; }
       if (!reasoning) {
-        reasoning = reasoningDetails(partial.event, '', '', false);
-        reasoning.dataset.streamReasoning = '';
-        reasoning.dataset.record = reasoningKey(partial.event, partial.ordinal);
+        reasoning = reasoningDetails(partial.event, '', '', false, kind === 'summary');
+        reasoning.dataset.streamReasoning = kind;
+        reasoning.dataset.record = reasoningKey(partial.event, partial.ordinal, kind === 'summary');
         reasoning.open = disclosure?.get(reasoning.dataset.record)?.open || false;
         thread.insertBefore(reasoning, reply);
       }
       const text = reasoning.querySelector('pre').firstChild;
-      if (text.length < partial.reasoning.length) text.appendData(partial.reasoning.slice(text.length));
+      if (text.length < partial[kind].length) text.appendData(partial[kind].slice(text.length));
     }
     if (partial.text) {
       if (!reply) {
@@ -1689,6 +1720,11 @@ async function start() {
     const branch = view.branch;
     const connection = view.session.connection_id;
     const error = $('model-error');
+    const form = $('model-form');
+    const details = $('model-endpoints');
+    form.hidden = false;
+    details.hidden = true;
+    $('model-title').textContent = live ? 'Change model' : 'Recorded models';
     search.value = '';
     search.disabled = false;
     search.oninput = null;
@@ -1699,18 +1735,18 @@ async function start() {
     save.disabled = true;
     error.textContent = 'Loading models…';
     if (!live) {
-      $('model-title').textContent = 'Recorded models';
       $('model-label').textContent = 'Model and session';
       save.textContent = 'View session';
     }
     dialog.showModal();
     const active = () => request === modelRequest && dialog.open && selected === view && view.branch === branch;
     try {
-      let options, current;
+      let options, current, hasProviders = false;
       if (live) {
         const inventory = await live.json('/models/connections/' + encodeURIComponent(connection));
         if (!active()) return;
-        const {models, default_model} = inventory.connections[0];
+        const {models, default_model, provider} = inventory.connections[0];
+        hasProviders = provider === 'openrouter';
         current = view.session.model_id || default_model;
         const byId = new Map(models.map(model => [model.model_id, model.details]));
         options = [...new Set([current, ...byId.keys()].filter(Boolean))].map(id => ({
@@ -1726,6 +1762,37 @@ async function start() {
       $('model-label').textContent = showPrices ? 'USD per million tokens' :
         live ? 'Model for the next request' : 'Model and session';
       list.classList.toggle('with-prices', showPrices);
+      list.classList.toggle('with-providers', hasProviders);
+      let lookup = 0;
+      async function showProviders(option, opener) {
+        const id = ++lookup;
+        const back = $('back-to-models');
+        const status = $('endpoint-status');
+        const container = $('endpoint-table');
+        const scroll = list.scrollTop;
+        form.hidden = true;
+        details.hidden = false;
+        $('model-title').textContent = option.label;
+        status.textContent = 'Loading providers…';
+        container.replaceChildren();
+        back.focus();
+        back.onclick = () => {
+          ++lookup;
+          details.hidden = true;
+          form.hidden = false;
+          $('model-title').textContent = 'Change model';
+          opener.focus({preventScroll:true});
+          list.scrollTop = scroll;
+        };
+        const visible = () => active() && id === lookup && !details.hidden;
+        try {
+          const path = '/models/connections/' + encodeURIComponent(connection) + '/endpoints?';
+          const {endpoints} = await live.json(path + new URLSearchParams({model:option.value}));
+          if (!visible()) return;
+          status.textContent = endpoints.length ? '' : 'OpenRouter lists no endpoints for this model ID.';
+          if (endpoints.length) container.append(endpointTable(endpoints));
+        } catch (e) { if (visible()) status.textContent = 'Could not load providers. ' + e.message; }
+      }
       function filterModels() {
         const words = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
         const matches = options.filter(option => {
@@ -1740,7 +1807,9 @@ async function start() {
           radio.type = 'radio'; radio.name = 'model'; radio.value = option.value;
           radio.checked = option.value === selectedId;
           const name = element('span', option.label, 'model-name');
-          if (option.features) name.append(element('small', option.features));
+          const features = option.details && !option.details.reasoning
+            ? [option.features, 'Reasoning unlisted'].filter(Boolean).join(' · ') : option.features;
+          if (features) name.append(element('small', features));
           row.append(radio, name);
           if (showPrices) {
             for (const [label,rate] of [['Input',option.details?.input_usd_per_token],['Output',option.details?.output_usd_per_token]]) {
@@ -1749,7 +1818,13 @@ async function start() {
               row.append(price);
             }
           }
-          return row;
+          if (!hasProviders) return row;
+          const wrapper = element('div', null, 'model-option');
+          const providers = button('Providers', event => showProviders(option, event.currentTarget), 'model-providers');
+          providers.setAttribute('aria-label', 'Providers for ' + option.label);
+          providers.setAttribute('aria-controls', 'model-endpoints');
+          wrapper.append(row, providers);
+          return wrapper;
         });
         list.replaceChildren();
         if (showPrices && rows.length) {

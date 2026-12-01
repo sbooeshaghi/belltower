@@ -40,6 +40,7 @@ function node(tag,text,className) {
 }
 function notice(text) { $('notice').textContent = text; $('notice').hidden = !text; }
 function title(event) {
+  if (event.entry.kind === 'reasoning' && event.entry.title === 'Reasoning summary') return event.entry.title;
   return ({user:'User',assistant:'Assistant',reasoning:'Reasoning',tool_result:'Tool result'})[event.entry.kind] || event.entry.title;
 }
 function eventTime(e) { return elapsed(e.time === null || view.start === null ? null : e.time - view.start); }

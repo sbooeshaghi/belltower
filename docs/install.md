@@ -104,8 +104,7 @@ default_model = "lab-reasoner"
 auth_sources = ["env:LAB_MODEL_KEY"]
 ```
 
-Select **lab** in the browser, or pass `--connection lab` to `belltower run`. The endpoint must stream the reasoning
-text for each completion and support the tools your task uses. [Model contract](subsystems/providers-auth-and-models.md#provider-model)
+Select **lab** in the browser, or pass `--connection lab` to `belltower run`. The endpoint must support streaming chat completions and the tools your task uses. Belltower records any reasoning the endpoint discloses. [Model contract](subsystems/providers-auth-and-models.md#provider-model)
 
 ## Headless Use
 

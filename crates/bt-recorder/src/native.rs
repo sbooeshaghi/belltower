@@ -123,11 +123,16 @@ pub(crate) fn document(
                         let mut part_entry = entry.clone();
                         part_entry.id = format!("{}-{part}", entry.id);
                         part_entry.kind = kind.into();
-                        part_entry.title = message
-                            .participant
-                            .as_ref()
-                            .map(ToString::to_string)
-                            .unwrap_or_else(|| kind.into());
+                        part_entry.title =
+                            if matches!(content, MessagePart::Reasoning { summary: true, .. }) {
+                                "Reasoning summary".into()
+                            } else {
+                                message
+                                    .participant
+                                    .as_ref()
+                                    .map(ToString::to_string)
+                                    .unwrap_or_else(|| kind.into())
+                            };
                         part_entry.text = text.clone();
                         events.push(TraceEvent {
                             origin: Origin::SourceRecord,

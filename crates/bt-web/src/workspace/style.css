@@ -708,7 +708,13 @@ dialog pre {
   display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: center;
   gap: 8px; padding: 8px; border-bottom: 1px solid var(--line);
 }
-#model-list.with-prices > * { grid-template-columns: 16px minmax(0, 1fr) repeat(2, minmax(5ch, 0.18fr)); }
+#model-list.with-prices :is(.model-row, .model-columns) { grid-template-columns: 16px minmax(0, 1fr) repeat(2, minmax(5ch, 0.18fr)); }
+.model-option { display: grid; grid-template-columns: minmax(0, 1fr) 5rem; align-items: center; border-bottom: 1px solid var(--line); }
+#model-list .model-option .model-row { border-bottom: 0; }
+.model-option:has(:checked) { background: var(--tint); }
+.model-providers { justify-self: center; border: 0; background: transparent; color: var(--muted); padding: 8px 4px; font: inherit; font-size: 12px; cursor: pointer; }
+.model-providers:hover, .model-providers:focus-visible { color: var(--ink); text-decoration: underline; }
+.with-providers .model-columns { margin-inline-end: 5rem; }
 .model-columns { position: sticky; top: 0; background: var(--paper); color: var(--muted); font-size: 12px; text-align: right; }
 .model-columns > :first-child { grid-column: span 2; text-align: left; }
 .model-row { cursor: pointer; }
@@ -717,6 +723,27 @@ dialog pre {
 .model-name { overflow-wrap: anywhere; }
 .model-name small { display: block; margin-top: 2px; color: var(--muted); }
 .model-price { text-align: right; font-variant-numeric: tabular-nums; font-size: 13px; overflow-wrap: anywhere; }
+#model-title { min-width: 0; overflow-wrap: anywhere; }
+#model-endpoints { padding: 12px 16px 16px; }
+#endpoint-status:empty { display: none; }
+#endpoint-table { max-height: 58dvh; overflow: auto; }
+.endpoint-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.endpoint-table caption { padding: 12px 0 6px; text-align: left; color: var(--muted); }
+.endpoint-table :is(th, td) { padding: 8px 5px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+.endpoint-table thead th { position: sticky; top: 0; background: var(--paper); }
+.endpoint-table th:first-child { width: 28%; }
+.endpoint-table small { display: block; color: var(--muted); font-weight: normal; }
+.endpoint-table :is(th, td):is(:nth-child(2), :nth-child(3)) { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.endpoint-table :is(th:first-child, td:last-child) { overflow-wrap: anywhere; }
+@media (max-width: 540px) {
+  .endpoint-table tr { display: grid; grid-template-columns: minmax(0, 1fr) 5ch 5ch; gap: 0 10px; }
+  .endpoint-table th:first-child { width: auto; }
+  .endpoint-table tbody tr { border-bottom: 1px solid var(--line); padding: 6px 0; }
+  .endpoint-table tbody :is(th, td) { padding: 4px 0; border: 0; }
+  .endpoint-table thead th:last-child { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .endpoint-table td:last-child { grid-column: 1 / -1; }
+  .endpoint-table td:last-child::before { content: 'Parameters'; display: block; color: var(--muted); font-size: 12px; }
+}
 #export-status {
   position: absolute;
   top: calc(100% + 6px);

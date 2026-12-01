@@ -100,6 +100,22 @@ pub async fn inspect_connection_model_inventory(
     inspect_connection_model_inventory_inner(config, connection, &resolver).await
 }
 
+pub async fn inspect_model_endpoints(
+    config: &BelltowerConfig,
+    connection_id: &bt_core::ConnectionId,
+    model: &str,
+) -> Result<Vec<bt_core::ModelEndpoint>> {
+    let connection = find_connection(config, connection_id)?;
+    let credential = CredentialResolver::new()?.resolve_fresh(connection).await?;
+    let provider = provider_for_connection(
+        connection,
+        credential
+            .as_ref()
+            .map(ResolvedCredential::runtime_credential),
+    )?;
+    provider.model_endpoints(model).await
+}
+
 fn find_connection<'a>(
     config: &'a BelltowerConfig,
     connection_id: &bt_core::ConnectionId,
@@ -1295,7 +1311,18 @@ mod tests {
             .expect("inventory");
 
         assert_eq!(inventory.connection_id, ConnectionId::new("selected"));
-        assert_eq!(inventory.models.len(), 1);
+        assert_eq!(inventory.models.len(), 2);
+        assert!(
+            !inventory
+                .models
+                .iter()
+                .find(|m| m.model_id == "no-reasoning")
+                .unwrap()
+                .details
+                .as_ref()
+                .unwrap()
+                .reasoning
+        );
         let model = &inventory.models[0];
         assert_eq!(model.source, bt_core::ConnectionModelSource::Default);
         let details = model

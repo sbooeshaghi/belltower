@@ -198,6 +198,25 @@ class HostedTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, 200, route)
                 self.assertEqual(await response.read(), (REPO / asset).read_bytes())
 
+    async def test_workspace_member_can_inspect_the_configured_model_catalog(self):
+        cookie = self.store.login(OWNER, "Mira", initial_owner=OWNER)
+        space = self.store.workspaces(OWNER)[0]["id"]
+        headers = {"Cookie": COOKIE + "=" + cookie, "X-Belltower-Workspace": "1"}
+        route = "/models/connections/local/endpoints"
+        model = "~example/latest"
+        async def catalog(request):
+            self.assertEqual(request.query.get("model"), model)
+            return web.json_response({"model_id": model, "endpoints": []})
+
+        native = web.Application()
+        native.router.add_get(route, catalog)
+        async with TestServer(native) as upstream:
+            endpoint = str(upstream.make_url("/")).rstrip("/")
+            with patch.object(self.app["workers"], "get", return_value=(endpoint, "fixture")):
+                response = await self.client.get("/w/" + space + route, params={"model": model}, headers=headers)
+                self.assertEqual(response.status, 200)
+                self.assertEqual(await response.json(), {"model_id": model, "endpoints": []})
+
     async def test_private_chat_approval_uses_verified_participant(self):
         owner = self.store.login("owner", "Mira")
         teammate = self.store.login("other", "Lin")

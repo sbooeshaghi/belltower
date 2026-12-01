@@ -539,6 +539,7 @@ fn otlp_export_sets_openinference_span_kinds_and_llm_io() {
         vec![
             MessagePart::Reasoning {
                 text: Some("Inspecting the workspace.".to_owned()),
+                summary: false,
                 redacted: false,
                 opaque_replay: None,
             },

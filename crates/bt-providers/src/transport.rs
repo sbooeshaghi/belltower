@@ -76,28 +76,6 @@ fn provider_error(error: reqwest::Error, phase: &'static str) -> BelltowerError 
     }
 }
 
-/// Forward every chunk for durable capture. The agent dispatches tools only
-/// after the complete stream has been consumed successfully.
-pub(crate) fn require_reasoning(
-    mut stream: BoxStream<Result<CompletionChunk>>,
-    model: String,
-) -> BoxStream<Result<CompletionChunk>> {
-    Box::pin(try_stream! {
-        let mut disclosed = false;
-        while let Some(item) = stream.next().await {
-            let chunk = item?;
-            disclosed |= chunk.deltas.iter().any(|delta| matches!(
-                delta, CompletionDelta::AppendReasoning { text: Some(text), redacted: false, .. }
-                    if !text.trim().is_empty()
-            ));
-            yield chunk;
-        }
-        if !disclosed {
-            Err(BelltowerError::MissingReasoning(model))?;
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

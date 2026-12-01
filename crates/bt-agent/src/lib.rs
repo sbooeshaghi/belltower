@@ -686,6 +686,7 @@ impl TurnLoop {
                     }
                     CompletionDelta::AppendReasoning {
                         text,
+                        summary,
                         redacted,
                         opaque_replay,
                     } => {
@@ -693,6 +694,7 @@ impl TurnLoop {
                             &mut assistant_parts,
                             MessagePart::Reasoning {
                                 text: text.clone(),
+                                summary: *summary,
                                 redacted: *redacted,
                                 opaque_replay: opaque_replay.clone(),
                             },

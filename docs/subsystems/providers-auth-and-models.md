@@ -34,14 +34,18 @@ OpenRouter uses the compatible HTTP adapter with `OPENROUTER_API_KEY`. The
 published DeepSeek V3.2 profile uses this adapter. Signed and encrypted details are retained
 in the raw evidence. [OpenRouter reasoning contract](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
 
-The OpenRouter adapter sends `reasoning.enabled = true` and lets OpenRouter choose
-the serving endpoint. The picker reports what the inventory advertises. Individual
-endpoints for the same model can return different evidence. A tool turn can also
-receive disclosed text on one model call and only an encrypted signature on the
-next. A reasoning token count measures usage and cannot supply the missing text.
-The adapter currently leaves effort and endpoint selection to the provider and
-sends only plain text when replaying reasoning in tool history.
-[Request adapter](../../crates/bt-providers/src/openai/request.rs) · [OpenRouter endpoint routing](https://openrouter.ai/docs/guides/routing/provider-selection)
+OpenRouter chooses the serving endpoint and applies the model's reasoning defaults.
+An explicit thinking setting requests the chosen effort, token budget, or disabled
+state. An assistant answer or tool call may arrive with reasoning text, a
+provider-written summary, encrypted details, or no reasoning. All four are valid.
+The live and offline chat label summaries. Token usage alone supplies no text.
+
+In the browser model picker, **Providers** opens the live endpoint catalog for
+that model ID. Each route lists its provider, route tag, input and output rates,
+published token limits, and accepted parameter names. Some aliases publish an
+empty endpoint list. Inspecting a route has no effect on model selection or routing.
+The gateway's response and raw request are the evidence for an individual call.
+[OpenRouter endpoint catalog](https://openrouter.ai/docs/api/api-reference/endpoints/list-all-endpoints-for-a-model) · [OpenRouter reasoning contract](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
 
 In December 2026 checks, `amazon/ergo-1.0` through Bedrock returned a summary
 and encrypted reasoning. The same model through `morph/fp4` returned typed
@@ -50,13 +54,12 @@ supplied text for the first call of a pilot turn and only a signature for the
 next. Explicit high effort still produced encrypted-only tool calls in separate
 Gemini tests. These observations describe individual calls and routes.
 
-Each supported HTTP adapter checks the **actual completion** for nonblank,
-disclosed reasoning before the agent can dispatch tools or complete the turn.
-An otherwise capable model can therefore fail a call if it elects to omit its
-reasoning. Raw request and response evidence is retained in that case.
-For typed gateway details, only `reasoning.text` counts. An untyped text field
-records what the endpoint identifies as reasoning. The harness has no independent
-access to a model's internal computation.
+When the same OpenRouter model ID continues after a tool call, the adapter sends
+back its original typed reasoning blocks, including signatures. A switch to
+another model carries conversation text and tool results and omits those
+model-specific blocks. A normal stop still needs an answer, refusal, structured
+result, or tool action. Interrupted streams and upstream failures retain their
+original error and evidence.
 
 Native Codex/ChatGPT and Claude Code sessions are capture sources for
 `bt-record`. They are excluded from the runtime provider factory.
@@ -66,7 +69,7 @@ Native Codex/ChatGPT and Claude Code sessions are capture sources for
 Connections declare credential sources. The server resolves credentials and
 owns authenticated provider requests. Launcher, status and TUI consume the
 same readiness inspection. A successful inventory probe establishes endpoint
-availability. Actual trace availability is checked during execution.
+availability. The session captures the evidence supplied on each completion.
 
 Automatic credential storage uses the native macOS Keychain or Windows
 Credential Manager when available, with the Belltower credential file as its
@@ -138,7 +141,7 @@ This is a place where the launcher must stay strict rather than optimistic.
 ## Human Checkpoints
 
 1. Configure `OPENROUTER_API_KEY` or start a local inference endpoint.
-2. Choose a model that exposes reasoning.
+2. Choose a chat model with the capabilities the task uses.
 3. `belltower doctor`
 4. `belltower status --probe`
 5. `belltower setup --connection local`

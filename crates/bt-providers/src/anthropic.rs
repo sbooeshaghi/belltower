@@ -136,7 +136,6 @@ impl Provider for AnthropicProvider {
                     "structured output is not supported for anthropic yet".to_owned(),
                 ));
             }
-            let model = request.model.clone();
             let body = self.build_request(request);
             let request = self.authorized(self.http.post(self.messages_url()?));
             let mut transport = crate::transport::stream_sse(request, serde_json::to_value(body)?);
@@ -176,7 +175,7 @@ impl Provider for AnthropicProvider {
             };
 
             let stream: BoxStream<Result<CompletionChunk>> = Box::pin(stream);
-            Ok(crate::transport::require_reasoning(stream, model))
+            Ok(stream)
         })
     }
 }
@@ -632,6 +631,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                                 llm_call_ordinal: None,
                                 deltas: vec![CompletionDelta::AppendReasoning {
                                     text: Some(text.to_owned()),
+                                    summary: false,
                                     redacted: false,
                                     opaque_replay: None,
                                 }],
@@ -656,6 +656,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                             llm_call_ordinal: None,
                             deltas: vec![CompletionDelta::AppendReasoning {
                                 text: None,
+                                summary: false,
                                 redacted: true,
                                 opaque_replay,
                             }],
@@ -703,6 +704,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                                 llm_call_ordinal: None,
                                 deltas: vec![CompletionDelta::AppendReasoning {
                                     text: Some(text.to_owned()),
+                                    summary: false,
                                     redacted: false,
                                     opaque_replay: None,
                                 }],
@@ -754,6 +756,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                     llm_call_ordinal: None,
                     deltas: vec![CompletionDelta::AppendReasoning {
                         text: None,
+                        summary: false,
                         redacted: false,
                         opaque_replay: Some(serde_json::json!({
                             "provider": "anthropic",
@@ -934,6 +937,7 @@ mod tests {
             .flat_map(|chunk| &chunk.deltas)
             .find_map(|delta| match delta {
                 CompletionDelta::AppendReasoning {
+                    summary: false,
                     redacted: true,
                     opaque_replay: Some(replay),
                     ..
@@ -954,11 +958,13 @@ mod tests {
             parts: vec![
                 MessagePart::Reasoning {
                     text: Some("visible trace".to_owned()),
+                    summary: false,
                     redacted: false,
                     opaque_replay: None,
                 },
                 MessagePart::Reasoning {
                     text: None,
+                    summary: false,
                     redacted: false,
                     opaque_replay: Some(json!({
                         "provider": "anthropic",
@@ -967,6 +973,7 @@ mod tests {
                 },
                 MessagePart::Reasoning {
                     text: None,
+                    summary: false,
                     redacted: false,
                     opaque_replay: Some(json!({
                         "provider": "openai-chatgpt",

@@ -4,7 +4,7 @@ use bt_core::{
     traits::Provider,
 };
 use bt_providers::OpenAiCompatibleProvider;
-use futures_util::StreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -199,6 +199,7 @@ async fn kimi_efforts_reasoning_and_multiple_tool_results_are_replayed() {
             Role::Assistant,
             vec![MessagePart::Reasoning {
                 text: Some("check both facts".into()),
+                summary: false,
                 redacted: false,
                 opaque_replay: None,
             }],
@@ -309,53 +310,158 @@ async fn explicit_ollama_seed_is_in_wire_evidence_and_unsupported_profiles_rejec
 }
 
 #[tokio::test]
-async fn answer_without_reasoning_fails_after_preserving_evidence() {
-    let body = b"data: {\"choices\":[{\"delta\":{\"content\":\"1081\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
-    let (provider, _, server) = fixture(body.to_vec(), 200).await;
-    let mut stream = provider.stream_completion(request()).await.unwrap();
-    let mut captured = Vec::new();
-    let mut failure = None;
-    while let Some(item) = stream.next().await {
-        match item {
-            Ok(chunk) => captured.push(chunk),
-            Err(error) => failure = Some(error),
+async fn openrouter_accepts_plain_answers_summaries_text_and_encrypted_evidence() {
+    for (details, visible) in [
+        (json!([]), None),
+        (
+            json!([{"type":"reasoning.text","text":"check"}]),
+            Some(("check", false)),
+        ),
+        (
+            json!([{"type":"reasoning.summary","summary":"overview"}]),
+            Some(("overview", true)),
+        ),
+        (
+            json!([{"type":"reasoning.encrypted","data":"signature"}]),
+            None,
+        ),
+    ] {
+        let mut delta = json!({"content":"1081"});
+        if details != json!([]) {
+            delta["reasoning"] = json!("mirrored header");
+            delta["reasoning_details"] = details.clone();
         }
+        let event = json!({"choices":[{"delta":delta,"finish_reason":"stop"}]});
+        let bytes = format!("data: {event}\n\ndata: [DONE]\n\n").into_bytes();
+        let (provider, sent, server) = fixture_for("openrouter", bytes.clone(), 200).await;
+        let mut req = request();
+        req.thinking = None;
+        let chunks: Vec<CompletionChunk> = provider
+            .stream_completion(req)
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(response_bytes(&chunks), bytes);
+        let mut displayed = Vec::new();
+        for d in chunks.iter().flat_map(|c| &c.deltas) {
+            if let CompletionDelta::AppendReasoning {
+                text: Some(text),
+                summary,
+                ..
+            } = d
+            {
+                displayed.push((text.as_str(), *summary));
+            }
+        }
+        assert_eq!(displayed, visible.into_iter().collect::<Vec<_>>());
+        assert!(
+            chunks
+                .iter()
+                .flat_map(|c| &c.deltas)
+                .any(|d| matches!(d,CompletionDelta::AppendText{text} if text=="1081"))
+        );
+        assert!(sent.lock().unwrap()[0].get("reasoning").is_none());
+        server.abort();
     }
-    assert!(matches!(
-        failure,
-        Some(bt_core::BelltowerError::MissingReasoning(_))
-    ));
-    assert_eq!(response_bytes(&captured), body);
-    server.abort();
 }
 
 #[tokio::test]
-async fn openrouter_requests_and_requires_disclosed_text() {
-    for (kind, accepted) in [
-        ("reasoning.text", true),
-        ("reasoning.summary", false),
-        ("reasoning.encrypted", false),
-    ] {
-        let mut detail = json!({"type":kind});
-        detail[if accepted { "text" } else { "summary" }] = json!("fixture evidence");
-        let data = json!({"choices":[{"delta":{"reasoning":"gateway display", "reasoning_details":[detail], "content":"1081"},"finish_reason":"stop"}]});
-        let body = format!("data: {data}\n\ndata: [DONE]\n\n").into_bytes();
-        let (provider, sent, server) = fixture_for("openrouter", body.clone(), 200).await;
-        let mut req = request();
-        req.model = "deepseek/deepseek-v3.2".into();
-        let mut chunks = Vec::new();
-        let mut stream = provider.stream_completion(req).await.unwrap();
-        let mut failed = false;
-        while let Some(result) = stream.next().await {
-            match result {
-                Ok(chunk) => chunks.push(chunk),
-                Err(bt_core::BelltowerError::MissingReasoning(_)) => failed = true,
-                Err(e) => panic!("{e}"),
-            }
+async fn openrouter_tool_continuation_replays_signed_details_only_to_the_originating_model() {
+    let frames = [
+        json!({"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.summary","index":0,"summary":"Checked "}]}}]}),
+        json!({"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.summary","index":0,"summary":"units."},{"type":"reasoning.encrypted","index":1,"id":"sig","data":"opaque"}],
+           "tool_calls":[{"index":0,"id":"one","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}),
+    ];
+    let mut body: String = frames
+        .iter()
+        .map(|frame| format!("data: {frame}\n\n"))
+        .collect();
+    body.push_str("data: [DONE]\n\n");
+    let (provider, sent, server) = fixture_for("openrouter", body.as_bytes().to_vec(), 200).await;
+    let mut req = request();
+    req.model = "example/model".into();
+    req.thinking = Some(ThinkingConfig {
+        enabled: true,
+        effort: Some(ThinkingEffort::High),
+        budget_tokens: None,
+        include_summaries: false,
+    });
+    let chunks: Vec<CompletionChunk> = provider
+        .stream_completion(req.clone())
+        .await
+        .unwrap()
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(response_bytes(&chunks), body.as_bytes());
+    let mut parts = Vec::new();
+    for change in chunks.into_iter().flat_map(|chunk| chunk.deltas) {
+        match change {
+            CompletionDelta::AppendReasoning {
+                text,
+                summary,
+                redacted,
+                opaque_replay,
+            } => parts.push(MessagePart::Reasoning {
+                text,
+                summary,
+                redacted,
+                opaque_replay,
+            }),
+            CompletionDelta::OpenToolCall {
+                call_id, tool_name, ..
+            } => req.messages.push(Message::new(
+                Role::Assistant,
+                vec![MessagePart::ToolCall {
+                    call: ToolCall {
+                        call_id,
+                        tool_name,
+                        arguments: json!({}),
+                    },
+                }],
+            )),
+            _ => (),
         }
-        assert_eq!(failed, !accepted);
-        assert_eq!(response_bytes(&chunks), body);
-        assert_eq!(sent.lock().unwrap()[0]["reasoning"]["enabled"], true);
-        server.abort();
     }
+    req.messages.insert(1, Message::new(Role::Assistant, parts));
+    req.messages.push(Message::new(
+        Role::Tool,
+        vec![MessagePart::ToolResult {
+            result: ToolResultEnvelope {
+                call_id: ToolCallId::new("one"),
+                tool_name: "lookup".into(),
+                is_error: false,
+                output: json!("1081"),
+                duration_ms: None,
+            },
+        }],
+    ));
+    req = serde_json::from_value(serde_json::to_value(req).unwrap()).unwrap();
+    for model in ["example/model", "example/other"] {
+        req.model = model.into();
+        let mut stream = provider.stream_completion(req.clone()).await.unwrap();
+        let first = stream.next().await.unwrap().unwrap();
+        let wire = &first.raw.as_ref().unwrap()["body"];
+        assert_eq!(wire["reasoning"], json!({"effort":"high"}));
+        let assistant = &wire["messages"][2];
+        assert_eq!(assistant["tool_calls"][0]["id"], "one");
+        assert_eq!(wire["messages"][3]["tool_call_id"], "one");
+        assert!(assistant.get("reasoning").is_none());
+        if model == "example/model" {
+            assert_eq!(
+                assistant["reasoning_details"],
+                json!([
+                    {"type":"reasoning.summary","index":0,"summary":"Checked units."},
+                    {"type":"reasoning.encrypted","index":1,"id":"sig","data":"opaque"}
+                ])
+            );
+        } else {
+            assert!(assistant.get("reasoning_details").is_none());
+            assert!(!wire.to_string().contains("opaque"));
+        }
+    }
+    assert_eq!(sent.lock().unwrap().len(), 1);
+    server.abort();
 }

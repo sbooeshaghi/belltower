@@ -1047,6 +1047,21 @@ impl BelltowerClient {
             .await?)
     }
 
+    /// # Remote client-safe
+    pub async fn model_endpoints(
+        &self,
+        connection: &bt_core::ConnectionId,
+        model: &str,
+    ) -> Result<bt_protocol::ModelEndpointsResponse> {
+        let request = self
+            .request(
+                Method::GET,
+                &format!("models/connections/{connection}/endpoints"),
+            )?
+            .query(&[("model", model)]);
+        Ok(self.send_checked(request).await?.json().await?)
+    }
+
     #[cfg(test)]
     pub(crate) fn stream_headers(&self, last_event_id: Option<i64>) -> Result<HeaderMap> {
         let mut headers = self.auth_headers()?;

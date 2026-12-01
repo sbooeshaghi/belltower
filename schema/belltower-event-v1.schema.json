@@ -575,6 +575,9 @@
                 "redacted": {
                   "type": "boolean"
                 },
+                "summary": {
+                  "type": "boolean"
+                },
                 "text": {
                   "type": [
                     "string",
@@ -2729,6 +2732,10 @@
               "properties": {
                 "opaque_replay": true,
                 "redacted": {
+                  "type": "boolean"
+                },
+                "summary": {
+                  "description": "The provider identified this visible text as a summary.",
                   "type": "boolean"
                 },
                 "text": {

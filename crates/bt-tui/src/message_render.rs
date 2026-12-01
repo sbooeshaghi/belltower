@@ -548,6 +548,14 @@ pub(super) fn render_compact_operator_entry(header: &str, body: &str) -> String 
     )
 }
 
+fn thinking_label(summary: bool) -> &'static str {
+    if summary {
+        "[Reasoning summary]"
+    } else {
+        "[Thinking]"
+    }
+}
+
 pub(super) fn render_message_part_with_options(
     part: &MessagePart,
     show_reasoning: bool,
@@ -558,8 +566,9 @@ pub(super) fn render_message_part_with_options(
         MessagePart::Reasoning {
             text: Some(text),
             redacted: false,
+            summary,
             ..
-        } if show_reasoning => format!("[Thinking] {text}"),
+        } if show_reasoning => format!("{} {text}", thinking_label(*summary)),
         MessagePart::Reasoning {
             text: None,
             redacted: false,
@@ -726,7 +735,7 @@ fn summarize_structured_output(schema_name: Option<&str>, value: &serde_json::Va
 pub(super) fn visible_streaming_delta_text(
     delta: &CompletionDelta,
     show_reasoning: bool,
-    transcript_density: TranscriptDensity,
+    _transcript_density: TranscriptDensity,
 ) -> Option<String> {
     match delta {
         CompletionDelta::Finished { .. } => None,
@@ -734,15 +743,9 @@ pub(super) fn visible_streaming_delta_text(
         CompletionDelta::AppendReasoning {
             text: Some(text),
             redacted: false,
+            summary,
             ..
-        } if show_reasoning && matches!(transcript_density, TranscriptDensity::Verbose) => {
-            Some(format!("[Thinking] {text}"))
-        }
-        CompletionDelta::AppendReasoning {
-            text: Some(text),
-            redacted: false,
-            ..
-        } if show_reasoning => Some(format!("[Thinking] {text}")),
+        } if show_reasoning => Some(format!("{} {text}", thinking_label(*summary))),
         CompletionDelta::AppendReasoning {
             text: None,
             redacted: false,
@@ -779,8 +782,9 @@ pub(super) fn completion_delta_text_preview(deltas: &[CompletionDelta]) -> Optio
             CompletionDelta::AppendReasoning {
                 text: Some(text),
                 redacted: false,
+                summary,
                 ..
-            } => Some(format!("[Thinking] {text}")),
+            } => Some(format!("{} {text}", thinking_label(*summary))),
             CompletionDelta::AppendReasoning {
                 text: None,
                 redacted: false,

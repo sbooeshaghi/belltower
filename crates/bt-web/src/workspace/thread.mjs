@@ -8,8 +8,11 @@ export function timestamp(value) {
   return new Date(Date.UTC(year, 0, day, hours - tzHours, minutes - tzMinutes, seconds - tzSeconds, nanoseconds / 1e6));
 }
 
-function parts(message, name) {
-  return message.parts.flatMap(part => part[name]?.text && !part[name].redacted ? [part[name].text] : []).join('\n\n');
+function parts(message, name, summary = false) {
+  return message.parts.flatMap(part => {
+    const value = part[name];
+    return value?.text && !value.redacted && Boolean(value.summary) === summary ? [value.text] : [];
+  }).join('\n\n');
 }
 
 export function appendChunk(partial, event) {
@@ -20,10 +23,10 @@ export function appendChunk(partial, event) {
     const thought = reasoning && !reasoning.redacted && reasoning.text;
     if (!text && !thought) continue;
     if (!partial || partial.event.turn_id !== event.turn_id || partial.ordinal !== ordinal) {
-      partial = {event, ordinal, text:'', reasoning:'', role:'Assistant', type:'message'};
+      partial = {event, ordinal, text:'', reasoning:'', summary:'', role:'Assistant', type:'message'};
     }
     if (text) partial.text += text;
-    if (thought) partial.reasoning += thought;
+    if (thought) partial[reasoning.summary ? 'summary' : 'reasoning'] += thought;
   }
   return partial;
 }
@@ -95,8 +98,10 @@ export function conversation(events) {
     } else if (tag === 'MessageAppended') {
       const message = data.message;
       if (message.role !== 'User' && message.role !== 'Assistant') continue;
-      const reasoning = parts(message, 'Reasoning');
-      if (reasoning) add({type:'reasoning', event, text:reasoning, ordinal:ordinals.get(event.turn_id)});
+      for (const summary of [false, true]) {
+        const text = parts(message, 'Reasoning', summary);
+        if (text) add({type:'reasoning', event, text, summary, ordinal:ordinals.get(event.turn_id)});
+      }
       const text = parts(message, 'Text') || parts(message, 'Refusal');
       if (text) add({type:'message', event, text, role:message.role, author:message.participant, model:message.role === 'Assistant' ? models.get(event.turn_id) : null});
     } else if (tag === 'ToolCallRequested') {

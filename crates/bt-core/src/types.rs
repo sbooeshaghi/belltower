@@ -994,6 +994,8 @@ pub enum CompletionDelta {
     },
     AppendReasoning {
         text: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        summary: bool,
         redacted: bool,
         opaque_replay: Option<Value>,
     },
@@ -1170,6 +1172,18 @@ pub struct ModelCatalogDetails {
     pub input_modalities: Vec<String>,
     pub output_modalities: Vec<String>,
     pub context_tokens: Option<u64>,
+}
+
+/// One provider-advertised serving route for a model. Prices are USD per token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ModelEndpoint {
+    pub provider: String,
+    pub tag: Option<String>,
+    pub input_usd_per_token: Option<String>,
+    pub output_usd_per_token: Option<String>,
+    pub context_tokens: Option<u64>,
+    pub max_output_tokens: Option<u64>,
+    pub supported_parameters: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

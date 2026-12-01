@@ -29,7 +29,7 @@ The arrows follow requests and recorded evidence. Project commands run in a loca
 
 ## Try it locally
 
-With Rust installed, run a local model or set `OPENROUTER_API_KEY` in your shell. For this example, choose a model that exposes reasoning and supports tool calls.
+With Rust installed, run a local model or set `OPENROUTER_API_KEY` in your shell. For this example, choose a chat model that supports tool calls.
 
 ```sh
 git clone https://github.com/sbooeshaghi/belltower.git

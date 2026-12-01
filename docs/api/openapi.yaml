@@ -1004,6 +1004,9 @@
                   "redacted": {
                     "type": "boolean"
                   },
+                  "summary": {
+                    "type": "boolean"
+                  },
                   "text": {
                     "type": [
                       "string",
@@ -3727,6 +3730,10 @@
                   "redacted": {
                     "type": "boolean"
                   },
+                  "summary": {
+                    "description": "The provider identified this visible text as a summary.",
+                    "type": "boolean"
+                  },
                   "text": {
                     "type": [
                       "string",
@@ -3858,6 +3865,77 @@
         },
         "required": [
           "backends"
+        ],
+        "type": "object"
+      },
+      "ModelEndpoint": {
+        "description": "One provider-advertised serving route for a model. Prices are USD per token.",
+        "properties": {
+          "context_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "input_usd_per_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_output_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "output_usd_per_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provider": {
+            "type": "string"
+          },
+          "supported_parameters": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tag": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "provider",
+          "supported_parameters"
+        ],
+        "type": "object"
+      },
+      "ModelEndpointsResponse": {
+        "properties": {
+          "endpoints": {
+            "items": {
+              "$ref": "#/components/schemas/ModelEndpoint"
+            },
+            "type": "array"
+          },
+          "model_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "model_id",
+          "endpoints"
         ],
         "type": "object"
       },
@@ -6250,6 +6328,59 @@
           }
         ],
         "summary": "Inspect model availability for one connection.",
+        "tags": [
+          "models"
+        ]
+      }
+    },
+    "/models/connections/{connection_id}/endpoints": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "connection_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelEndpointsResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Belltower error response"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "List serving endpoints and advertised parameters for a model.",
         "tags": [
           "models"
         ]

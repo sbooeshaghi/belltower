@@ -1,10 +1,12 @@
+mod catalog;
+mod reasoning;
 mod request;
 
 use self::request::{OpenAiChatRequest, build_chat_request, supports_structured_output};
 use async_stream::try_stream;
 use bt_core::{
     BelltowerError, CompletionChunk, CompletionDelta, CompletionRequest, ConnectionModelOption,
-    ConnectionStatus, ModelCatalogDetails, Result, StructuredOutputSpec, TokenUsage,
+    ConnectionStatus, ModelEndpoint, Result, StructuredOutputSpec, TokenUsage,
     traits::{BoxFuture, BoxStream, Provider},
 };
 use futures_util::StreamExt;
@@ -103,10 +105,27 @@ impl Provider for OpenAiCompatibleProvider {
                 )));
             }
             let payload = response.json::<Value>().await.map_err(reqwest_error)?;
-            Ok(parse_model_options(
+            Ok(catalog::parse_model_options(
                 payload,
                 self.provider_id == "openrouter",
             ))
+        })
+    }
+
+    fn model_endpoints<'a>(&'a self, model: &'a str) -> BoxFuture<'a, Result<Vec<ModelEndpoint>>> {
+        Box::pin(async move {
+            if self.provider_id != "openrouter" {
+                return Ok(Vec::new());
+            }
+            let url = catalog::endpoints_url(self.models_url()?, model)?;
+            let response = self
+                .authorized(self.http.get(url))
+                .send()
+                .await
+                .map_err(reqwest_error)?
+                .error_for_status()
+                .map_err(reqwest_error)?;
+            catalog::parse_endpoints(response.json().await.map_err(reqwest_error)?)
         })
     }
 
@@ -151,13 +170,14 @@ impl Provider for OpenAiCompatibleProvider {
                 .structured_output
                 .clone()
                 .map(StructuredOutputAccumulator::new);
-            let model = request.model.clone();
+            let replay_model = (self.provider_id == "openrouter").then(|| request.model.clone());
             let body = serde_json::to_value(self.build_request(request))?;
             let request = self.authorized(self.http.post(self.chat_completions_url()?));
             let mut transport = crate::transport::stream_sse(request, body);
             let stream = try_stream! {
                 let mut terminal = false;
                 let mut finish_seen = false;
+                let mut reasoning_details = replay_model.as_ref().map(|_| reasoning::ReasoningDetails::default());
                 let mut tool_calls = Vec::new();
                 while let Some(item) = transport.next().await {
                     let event = match item? {
@@ -165,7 +185,7 @@ impl Provider for OpenAiCompatibleProvider {
                         crate::transport::SseItem::Event(event) => event,
                     };
                     if event.data.trim() == "[DONE]" { terminal = true; }
-                    let outputs = completion_chunks_from_sse_event(&event.data, &mut tool_calls)?;
+                    let outputs = completion_chunks_from_sse_event(&event.data, &mut tool_calls, reasoning_details.as_mut())?;
                     for mut output in outputs {
                         finish_seen |= output.deltas.iter().any(|delta| matches!(delta, CompletionDelta::Finished { .. }));
                         output.raw = None;
@@ -181,6 +201,12 @@ impl Provider for OpenAiCompatibleProvider {
                     yield output;
                 }
 
+                if let (Some(details), Some(model)) = (reasoning_details, replay_model)
+                    && let Some(delta) = details.replay(&model)
+                {
+                    yield CompletionChunk { llm_call_ordinal: None, deltas: vec![delta], usage: None, raw: None };
+                }
+
                 if let Some(structured_output) = structured_output.take() {
                     let finished_output = structured_output.finish()?;
                     if let Some(output) = finished_output {
@@ -190,49 +216,9 @@ impl Provider for OpenAiCompatibleProvider {
             };
 
             let stream: BoxStream<Result<CompletionChunk>> = Box::pin(stream);
-            Ok(crate::transport::require_reasoning(stream, model))
+            Ok(stream)
         })
     }
-}
-
-fn parse_model_options(payload: Value, openrouter: bool) -> Vec<ConnectionModelOption> {
-    let strings = |value: &Value| -> Vec<String> {
-        value
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect()
-    };
-    payload["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|model| {
-            let mut option = ConnectionModelOption::discovered(model["id"].as_str()?.to_owned());
-            if openrouter {
-                let reasoning = model["reasoning"].is_object()
-                    || model["supported_parameters"]
-                        .as_array()
-                        .is_some_and(|p| p.iter().any(|v| v == "reasoning"));
-                if !reasoning {
-                    return None;
-                }
-                option.details = Some(ModelCatalogDetails {
-                    reasoning,
-                    input_usd_per_token: model["pricing"]["prompt"].as_str().map(str::to_owned),
-                    output_usd_per_token: model["pricing"]["completion"]
-                        .as_str()
-                        .map(str::to_owned),
-                    input_modalities: strings(&model["architecture"]["input_modalities"]),
-                    output_modalities: strings(&model["architecture"]["output_modalities"]),
-                    context_tokens: model["context_length"].as_u64(),
-                });
-            }
-            Some(option)
-        })
-        .collect()
 }
 
 fn reqwest_error(error: reqwest::Error) -> BelltowerError {
@@ -396,6 +382,7 @@ fn capture_structured_output_chunk(
 fn completion_chunks_from_sse_event(
     data: &str,
     tool_calls: &mut Vec<ToolCallAccumulator>,
+    mut replay: Option<&mut reasoning::ReasoningDetails>,
 ) -> Result<Vec<CompletionChunk>> {
     if data.trim() == "[DONE]" {
         return Ok(attach_raw_to_all(
@@ -410,31 +397,11 @@ fn completion_chunks_from_sse_event(
     let mut chunks = Vec::new();
     let mut should_flush_tool_calls = false;
 
-    for choice in parsed.choices {
-        // A gateway can mirror a summary into the flat reasoning field. When
-        // typed details exist, only explicitly disclosed text qualifies.
-        let reasoning = match choice.delta.reasoning_details {
-            Some(details) if !details.is_empty() => details
-                .iter()
-                .filter(|detail| detail["type"] == "reasoning.text")
-                .filter_map(|detail| detail["text"].as_str())
-                .collect::<String>(),
-            _ => choice
-                .delta
-                .reasoning
-                .into_iter()
-                .chain(choice.delta.reasoning_content)
-                .find(|text| !text.is_empty())
-                .unwrap_or_default(),
-        };
-        if !reasoning.is_empty() {
+    for mut choice in parsed.choices {
+        for delta in reasoning::visible_deltas(&mut choice.delta, replay.as_deref_mut()) {
             chunks.push(CompletionChunk {
                 llm_call_ordinal: None,
-                deltas: vec![CompletionDelta::AppendReasoning {
-                    text: Some(reasoning),
-                    redacted: false,
-                    opaque_replay: None,
-                }],
+                deltas: vec![delta],
                 usage: None,
                 raw: None,
             });
@@ -792,6 +759,7 @@ mod tests {
     fn assistant_tool_call_messages_use_openai_tool_calls_field() {
         let translated = message_to_openai(
             "openai",
+            "model",
             &Message {
                 participant: None,
                 message_id: bt_core::MessageId::new(),
@@ -822,6 +790,7 @@ mod tests {
     fn assistant_tool_call_messages_for_openai_compatible_backends_include_empty_content() {
         let translated = message_to_openai(
             "local",
+            "model",
             &Message {
                 participant: None,
                 message_id: bt_core::MessageId::new(),
@@ -852,12 +821,14 @@ mod tests {
     fn reasoning_only_assistant_messages_for_openai_compatible_backends_include_empty_content() {
         let translated = message_to_openai(
             "local",
+            "model",
             &Message {
                 participant: None,
                 message_id: bt_core::MessageId::new(),
                 role: Role::Assistant,
                 parts: vec![MessagePart::Reasoning {
                     text: Some("thinking".to_owned()),
+                    summary: false,
                     redacted: false,
                     opaque_replay: None,
                 }],
@@ -875,12 +846,14 @@ mod tests {
     fn reasoning_only_assistant_messages_for_openai_include_empty_content() {
         let translated = message_to_openai(
             "openai",
+            "model",
             &Message {
                 participant: None,
                 message_id: bt_core::MessageId::new(),
                 role: Role::Assistant,
                 parts: vec![MessagePart::Reasoning {
                     text: Some("thinking".to_owned()),
+                    summary: false,
                     redacted: false,
                     opaque_replay: None,
                 }],
@@ -898,6 +871,7 @@ mod tests {
     fn tool_result_messages_include_tool_call_id_and_stringify_output() {
         let translated = message_to_openai(
             "openai",
+            "model",
             &Message {
                 participant: None,
                 message_id: bt_core::MessageId::new(),
@@ -932,12 +906,13 @@ mod tests {
                 r#"{{"choices":[{{"delta":{{"role":"assistant","content":"","{field}":"thinking about it"}}}}]}}"#
             );
             let chunks =
-                completion_chunks_from_sse_event(&data, &mut tool_calls).expect("translate");
+                completion_chunks_from_sse_event(&data, &mut tool_calls, None).expect("translate");
             let captured = chunks.iter().flat_map(|chunk| &chunk.deltas).any(|delta| {
                 matches!(
                     delta,
                     CompletionDelta::AppendReasoning {
                         text: Some(text),
+                        summary: false,
                         redacted: false,
                         opaque_replay: None,
                     } if text == "thinking about it"
@@ -1227,7 +1202,8 @@ mod tests {
         })
         .expect("serialize");
 
-        let chunks = completion_chunks_from_sse_event(&response, &mut tool_calls).expect("chunks");
+        let chunks =
+            completion_chunks_from_sse_event(&response, &mut tool_calls, None).expect("chunks");
         assert_eq!(chunks.len(), 5);
         assert!(chunks.iter().all(|chunk| chunk.raw.is_some()));
     }
@@ -1251,7 +1227,8 @@ mod tests {
         })
         .to_string();
 
-        let chunks = completion_chunks_from_sse_event(&response, &mut tool_calls).expect("chunks");
+        let chunks =
+            completion_chunks_from_sse_event(&response, &mut tool_calls, None).expect("chunks");
         assert_eq!(chunks.len(), 1);
         let usage = chunks[0].usage.as_ref().expect("usage chunk");
         assert_eq!(usage.prompt_tokens, 12);
@@ -1277,7 +1254,8 @@ mod tests {
         })
         .to_string();
 
-        let chunks = completion_chunks_from_sse_event(&response, &mut tool_calls).expect("chunks");
+        let chunks =
+            completion_chunks_from_sse_event(&response, &mut tool_calls, None).expect("chunks");
         assert_eq!(chunks.len(), 1);
         assert!(chunks[0].deltas.is_empty());
         assert!(chunks[0].raw.is_some());

@@ -384,9 +384,8 @@ async def proxy(request):
         # Unregistered roots are always invisible, even if a create fails partway through.
         store.register_chat(space, new["session"]["session_id"], subject, readers)
         return web.json_response(new)
-    if not (
-        method == "GET" and path in ("connections", "models/connections/" + connection)
-    ):
+    catalog = f"models/connections/{connection}"
+    if not (method == "GET" and path in ("connections", catalog, catalog + "/endpoints")):
         match = re.fullmatch(r"sessions/(" + ID + r")(?:/(.*))?", path)
         if not match:
             raise web.HTTPNotFound()

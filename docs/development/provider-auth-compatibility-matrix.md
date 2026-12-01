@@ -34,14 +34,13 @@ Related docs:
 
 | Connection | Credentials | Execution |
 | --- | --- | --- |
-| OpenRouter | OpenRouter API key | Compatible HTTP with reasoning requested |
-| Local compatible endpoint, Ollama | Usually none | Compatible HTTP with disclosed reasoning |
+| OpenRouter | OpenRouter API key | Compatible HTTP with optional reasoning settings |
+| Local compatible endpoint, Ollama | Usually none | Compatible HTTP with optional reasoning |
 | Kimi | API key | Native K3 HTTP profile |
-| Anthropic API | API key | Messages API with disclosed thinking |
+| Anthropic API | API key | Messages API with optional thinking |
 | Codex and Claude Code subscription sessions | Managed by their native applications | Capture through `bt-record` |
 
-The runtime requires readable reasoning in the provider response. The recorder
-preserves whatever the source session disclosed.
+The runtime and recorder preserve the reasoning each source discloses. A model can answer or call a tool without disclosing reasoning.
 
 ## Phase Gate Checklist
 

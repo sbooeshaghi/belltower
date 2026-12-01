@@ -85,6 +85,10 @@ fn operation(route: &RouteSpec) -> Value {
     operation.insert("tags".to_owned(), json!([route.tag]));
     let mut parameters = path_parameters(route.path);
     let file = route.path.ends_with("/file");
+    if route.path.ends_with("/endpoints") {
+        parameters
+            .push(json!({"name":"model","in":"query","required":true,"schema":{"type":"string"}}));
+    }
     if file || route.path.ends_with("/directory") {
         parameters
             .push(json!({"name":"path","in":"query","required":file,"schema":{"type":"string"}}));
@@ -742,6 +746,15 @@ const ROUTES: &[RouteSpec] = &[
         summary: "Inspect model availability for one connection.",
         request: None,
         response: Some("ConnectionModelsResponse"),
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Get,
+        path: "/models/connections/{connection_id}/endpoints",
+        tag: "models",
+        summary: "List serving endpoints and advertised parameters for a model.",
+        request: None,
+        response: Some("ModelEndpointsResponse"),
         auth_required: true,
     },
     RouteSpec {

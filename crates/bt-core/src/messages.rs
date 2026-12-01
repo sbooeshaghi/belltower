@@ -34,6 +34,9 @@ pub enum MessagePart {
     },
     Reasoning {
         text: Option<String>,
+        /// The provider identified this visible text as a summary.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        summary: bool,
         redacted: bool,
         opaque_replay: Option<Value>,
     },
@@ -168,15 +171,17 @@ impl MessagePart {
             (
                 Self::Reasoning {
                     redacted: left_redacted,
+                    summary: left_summary,
                     opaque_replay: None,
                     ..
                 },
                 Self::Reasoning {
                     redacted: right_redacted,
+                    summary: right_summary,
                     opaque_replay: None,
                     ..
                 },
-            ) => left_redacted == right_redacted,
+            ) => left_redacted == right_redacted && left_summary == right_summary,
             _ => false,
         }
     }
@@ -194,13 +199,13 @@ impl MessagePart {
             (
                 Self::Reasoning {
                     text,
-                    redacted: _,
                     opaque_replay: None,
+                    ..
                 },
                 Self::Reasoning {
                     text: next_text,
-                    redacted: _,
                     opaque_replay: None,
+                    ..
                 },
             ) => {
                 match (text.as_mut(), next_text) {

@@ -1,4 +1,7 @@
-use crate::{CompletionChunk, CompletionRequest, ConnectionModelOption, ConnectionStatus, Result};
+use crate::{
+    CompletionChunk, CompletionRequest, ConnectionModelOption, ConnectionStatus, ModelEndpoint,
+    Result,
+};
 use futures_core::Stream;
 use std::future::Future;
 use std::pin::Pin;
@@ -21,6 +24,9 @@ pub trait Provider: Send + Sync {
                 .map(ConnectionModelOption::discovered)
                 .collect())
         })
+    }
+    fn model_endpoints<'a>(&'a self, _model: &'a str) -> BoxFuture<'a, Result<Vec<ModelEndpoint>>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
     fn stream_completion(
         &self,

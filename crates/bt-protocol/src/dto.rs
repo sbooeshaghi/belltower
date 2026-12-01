@@ -542,6 +542,12 @@ pub struct ConnectionModelsResponse {
     pub connections: Vec<ConnectionModelInventory>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ModelEndpointsResponse {
+    pub model_id: String,
+    pub endpoints: Vec<bt_core::ModelEndpoint>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HealthResponse {
     pub status: String,

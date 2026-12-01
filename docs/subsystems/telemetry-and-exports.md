@@ -509,7 +509,7 @@ manifest and raw request give the actual message order for each completion.
 `CompletionChunk.Finished.provider_reason` is the provider's termination signal.
 `CompletionFinished.finish_reason` records the harness outcome. A rejected
 completion can have both a provider tool proposal and a failed model span.
-`missing_readable_reasoning` is a nonretryable provider error. A tool request and
+Older traces can contain `missing_readable_reasoning`. Current completions accept optional reasoning, including provider summaries marked with `summary: true`. A tool request and
 execution result provide separate evidence of dispatch and execution.
 `provider_timeout` is retryable and identifies whether the wait was for response
 headers or the next body bytes. Previously captured bytes remain available.

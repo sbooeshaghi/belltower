@@ -21,14 +21,23 @@ pub(crate) fn render_message_text(message: &Message) -> String {
     }
 }
 
+fn reasoning_label(summary: bool) -> &'static str {
+    if summary {
+        "[reasoning summary]"
+    } else {
+        "[reasoning]"
+    }
+}
+
 pub(crate) fn render_message_part_text(part: &MessagePart) -> String {
     match part {
         MessagePart::Text { text } => text.clone(),
         MessagePart::Reasoning {
             text: Some(text),
             redacted: false,
+            summary,
             ..
-        } => format!("[reasoning]\n{text}"),
+        } => format!("{}\n{text}", reasoning_label(*summary)),
         MessagePart::Reasoning {
             text: None,
             redacted: false,
@@ -72,8 +81,9 @@ pub(crate) fn message_part_preview_text(part: &MessagePart) -> Option<String> {
         MessagePart::Reasoning {
             text: Some(text),
             redacted: false,
+            summary,
             ..
-        } => Some(format!("[reasoning] {text}")),
+        } => Some(format!("{} {text}", reasoning_label(*summary))),
         MessagePart::Reasoning {
             text: None,
             redacted: false,
@@ -128,8 +138,9 @@ pub(crate) fn completion_delta_text_preview(deltas: &[CompletionDelta]) -> Optio
             CompletionDelta::AppendReasoning {
                 text: Some(text),
                 redacted: false,
+                summary,
                 ..
-            } => Some(format!("[reasoning] {text}")),
+            } => Some(format!("{} {text}", reasoning_label(*summary))),
             CompletionDelta::AppendReasoning {
                 text: None,
                 redacted: false,

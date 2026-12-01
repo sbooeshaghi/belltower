@@ -30,23 +30,27 @@ pub(super) fn build_chat_request(
             tool_call_id: None,
             reasoning_content: None,
             reasoning: None,
+            reasoning_details: Vec::new(),
         });
     }
     messages.extend(
         request
             .messages
             .iter()
-            .map(|message| message_to_openai(provider_id, message)),
+            .map(|message| message_to_openai(provider_id, &request.model, message)),
     );
 
     if matches!(provider_id, "kimi" | "openrouter") {
         messages = coalesce_tool_history(messages);
         if provider_id == "openrouter" {
             for message in &mut messages {
-                message.reasoning = message
+                let flat = message
                     .reasoning_content
                     .take()
                     .filter(|text| !text.is_empty());
+                if message.reasoning_details.is_empty() {
+                    message.reasoning = flat;
+                }
             }
         }
     }
@@ -62,7 +66,21 @@ pub(super) fn build_chat_request(
     };
     OpenAiChatRequest {
         model: request.model,
-        reasoning: (provider_id == "openrouter").then(|| json!({"enabled": true})),
+        reasoning: request
+            .thinking
+            .as_ref()
+            .filter(|_| provider_id == "openrouter")
+            .map(|thinking| {
+                if !thinking.enabled {
+                    json!({"enabled":false})
+                } else if let Some(tokens) = thinking.budget_tokens {
+                    json!({"max_tokens":tokens})
+                } else if let Some(effort) = thinking.effort {
+                    json!({"effort":effort})
+                } else {
+                    json!({"enabled":true})
+                }
+            }),
         stream: true,
         stream_options: Some(OpenAiStreamOptions {
             include_usage: true,
@@ -162,6 +180,8 @@ pub(super) struct OpenAiMessage {
     pub(super) reasoning_content: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) reasoning: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) reasoning_details: Vec<Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -206,7 +226,11 @@ pub(super) struct OpenAiJsonSchema {
     strict: bool,
 }
 
-pub(super) fn message_to_openai(provider_id: &str, message: &Message) -> OpenAiMessage {
+pub(super) fn message_to_openai(
+    provider_id: &str,
+    model: &str,
+    message: &Message,
+) -> OpenAiMessage {
     let role = match message.role {
         Role::System => "system",
         Role::User => "user",
@@ -234,14 +258,34 @@ pub(super) fn message_to_openai(provider_id: &str, message: &Message) -> OpenAiM
         .tool_result()
         .map(|result| result.call_id.to_string());
 
+    let mut reasoning_details = Vec::new();
+    let mut typed_history = false;
+    if provider_id == "openrouter" && message.role == Role::Assistant {
+        for part in &message.parts {
+            if let MessagePart::Reasoning {
+                opaque_replay: Some(replay),
+                ..
+            } = part
+                && replay["provider"] == "openrouter"
+                && let Some(details) = replay["details"].as_array()
+            {
+                typed_history = true;
+                if replay["model"] == model {
+                    reasoning_details.extend_from_slice(details);
+                }
+            }
+        }
+    }
     OpenAiMessage {
         role: role.to_owned(),
         content: Some(json!(content)),
         tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
         tool_call_id,
         reasoning: None,
+        reasoning_details,
         reasoning_content: (matches!(provider_id, "openrouter" | "kimi")
-            && message.role == Role::Assistant)
+            && message.role == Role::Assistant
+            && !typed_history)
             .then(|| {
                 message
                     .parts
@@ -250,6 +294,7 @@ pub(super) fn message_to_openai(provider_id: &str, message: &Message) -> OpenAiM
                         MessagePart::Reasoning {
                             text: Some(text),
                             redacted: false,
+                            summary: false,
                             ..
                         } => Some(text.as_str()),
                         _ => None,
@@ -330,10 +375,11 @@ fn coalesce_tool_history(messages: Vec<OpenAiMessage>) -> Vec<OpenAiMessage> {
     let mut results = Vec::new();
     for message in messages {
         if message.role == "assistant" {
-            let starts_response = message
-                .reasoning_content
-                .as_ref()
-                .is_some_and(|s| !s.is_empty())
+            let starts_response = !message.reasoning_details.is_empty()
+                || message
+                    .reasoning_content
+                    .as_ref()
+                    .is_some_and(|s| !s.is_empty())
                 || message
                     .content
                     .as_ref()
@@ -346,6 +392,7 @@ fn coalesce_tool_history(messages: Vec<OpenAiMessage>) -> Vec<OpenAiMessage> {
                 output.append(&mut results);
             }
             if let Some(previous) = assistant.as_mut() {
+                previous.reasoning_details.extend(message.reasoning_details);
                 if let Some(calls) = message.tool_calls {
                     previous
                         .tool_calls

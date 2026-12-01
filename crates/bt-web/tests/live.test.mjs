@@ -69,6 +69,21 @@ test('historic replies keep the model that produced each turn', () => {
   assert.deepEqual(blocks.map(b => b.model),['first','second',undefined]);
 });
 
+test('a labeled summary is separate from disclosed reasoning and from the answer, live and recorded', () => {
+  const fields = [{text:'Summary of the check.', summary:true}, {text:'Visible text.'},
+    {redacted:true, text:'hidden'}, {opaque_replay:{signature:'opaque'}}];
+  const deltas = fields.map(data => ({AppendReasoning:data})).concat({AppendText:{text:'1081'}});
+  const chunk = {turn_id:'turn', payload:{CompletionChunk:{llm_call_ordinal:1, deltas}}};
+  const partial = appendChunk(null, chunk);
+  assert.equal(partial.summary, 'Summary of the check.');
+  assert.equal(partial.reasoning, 'Visible text.');
+  const parts = fields.map(data => ({Reasoning:data})).concat({Text:{text:'1081'}});
+  const blocks = conversation([chunk, {turn_id:'turn', payload:{MessageAppended:{message:{role:'Assistant', parts}}}}]);
+  assert.deepEqual(blocks.map(b => [b.type, b.summary, b.text]), [
+    ['reasoning', false, partial.reasoning], ['reasoning', true, partial.summary], ['message', undefined, '1081']
+  ]);
+});
+
 test('live replies keep all text separate from visible reasoning through commit and the next call', () => {
   const chunk = (ordinal, ...deltas) => ({turn_id:'turn',payload:{CompletionChunk:{llm_call_ordinal:ordinal, deltas}}});
   const hidden = {AppendReasoning:{redacted:true, text:'private'}};

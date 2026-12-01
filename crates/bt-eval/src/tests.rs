@@ -398,6 +398,7 @@ fn task_answer_does_not_promote_progress_or_reasoning_to_a_final_answer() {
         Role::Assistant,
         MessagePart::Reasoning {
             text: Some("The code works".into()),
+            summary: false,
             redacted: false,
             opaque_replay: None,
         },
@@ -426,6 +427,7 @@ fn historical_answer_mismatch_is_audited_without_changing_the_snapshot() {
         Role::Assistant,
         MessagePart::Reasoning {
             text: Some("internal only".into()),
+            summary: false,
             redacted: false,
             opaque_replay: None,
         },

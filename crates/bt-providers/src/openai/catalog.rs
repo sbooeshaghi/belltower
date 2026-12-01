@@ -1,0 +1,132 @@
+use bt_core::{BelltowerError, ConnectionModelOption, ModelCatalogDetails, ModelEndpoint, Result};
+use serde_json::Value;
+use url::Url;
+
+pub(super) fn endpoints_url(mut url: Url, model: &str) -> Result<Url> {
+    let invalid =
+        || BelltowerError::Config("expected an OpenRouter model ID of the form owner/model".into());
+    let (owner, name) = model.split_once('/').ok_or_else(invalid)?;
+    if [owner, name]
+        .iter()
+        .any(|s| s.is_empty() || matches!(*s, "." | "..") || s.contains('/'))
+    {
+        return Err(invalid());
+    }
+    url.path_segments_mut()
+        .map_err(|_| invalid())?
+        .extend([owner, name, "endpoints"]);
+    Ok(url)
+}
+
+pub(super) fn parse_endpoints(payload: Value) -> Result<Vec<ModelEndpoint>> {
+    let rows = payload["data"]["endpoints"].as_array().ok_or_else(|| {
+        BelltowerError::Provider("model catalog response has no endpoint list".into())
+    })?;
+    rows.iter()
+        .map(|row| {
+            let provider = row["provider_name"]
+                .as_str()
+                .or_else(|| row["name"].as_str())
+                .ok_or_else(|| {
+                    BelltowerError::Provider("model endpoint has no provider name".into())
+                })?;
+            Ok(ModelEndpoint {
+                provider: provider.into(),
+                tag: row["tag"].as_str().map(str::to_owned),
+                input_usd_per_token: row["pricing"]["prompt"].as_str().map(str::to_owned),
+                output_usd_per_token: row["pricing"]["completion"].as_str().map(str::to_owned),
+                context_tokens: row["context_length"].as_u64(),
+                max_output_tokens: row["max_completion_tokens"].as_u64(),
+                supported_parameters: strings(&row["supported_parameters"]),
+            })
+        })
+        .collect()
+}
+
+fn strings(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+pub(super) fn parse_model_options(payload: Value, openrouter: bool) -> Vec<ConnectionModelOption> {
+    payload["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| {
+            let mut option = ConnectionModelOption::discovered(model["id"].as_str()?.to_owned());
+            if openrouter {
+                let input_modalities = strings(&model["architecture"]["input_modalities"]);
+                let output_modalities = strings(&model["architecture"]["output_modalities"]);
+                if [&input_modalities, &output_modalities]
+                    .iter()
+                    .any(|m| !m.is_empty() && !m.iter().any(|v| v == "text"))
+                {
+                    return None;
+                }
+                let reasoning = model["reasoning"].is_object()
+                    || model["supported_parameters"]
+                        .as_array()
+                        .is_some_and(|p| p.iter().any(|v| v == "reasoning"));
+                option.details = Some(ModelCatalogDetails {
+                    reasoning,
+                    input_usd_per_token: model["pricing"]["prompt"].as_str().map(str::to_owned),
+                    output_usd_per_token: model["pricing"]["completion"]
+                        .as_str()
+                        .map(str::to_owned),
+                    input_modalities,
+                    output_modalities,
+                    context_tokens: model["context_length"].as_u64(),
+                });
+            }
+            Some(option)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn endpoint_catalog_keeps_distinct_routes_rates_and_limits() {
+        let model = "example/model:free";
+        let url =
+            endpoints_url(Url::parse("https://example.org/v1/models").unwrap(), model).unwrap();
+        assert_eq!(url.path(), "/v1/models/example/model:free/endpoints");
+        let alias = endpoints_url(
+            Url::parse("https://example.org/v1/models").unwrap(),
+            "~example/latest",
+        )
+        .unwrap();
+        assert_eq!(alias.path(), "/v1/models/~example/latest/endpoints");
+        let rows = parse_endpoints(json!({"data":{"endpoints":[
+            {"provider_name":"Example","tag":"example/fast","pricing":{"prompt":"0","completion":"0.000001"},
+             "context_length":2048,"max_completion_tokens":256,"supported_parameters":["temperature","tools"]},
+            {"provider_name":"Example","tag":"example/large","supported_parameters":["reasoning"]}
+        ]}})).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].input_usd_per_token.as_deref(), Some("0"));
+        assert_eq!(rows[0].output_usd_per_token.as_deref(), Some("0.000001"));
+        assert_eq!(
+            (rows[0].context_tokens, rows[0].max_output_tokens),
+            (Some(2048), Some(256))
+        );
+        assert_eq!(rows[1].tag.as_deref(), Some("example/large"));
+        assert_eq!(rows[1].input_usd_per_token, None);
+        assert_eq!(rows[0].supported_parameters, ["temperature", "tools"]);
+        assert_eq!(rows[1].supported_parameters, ["reasoning"]);
+        assert!(
+            parse_endpoints(json!({"data":{"endpoints":[]}}))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(parse_endpoints(json!({"data":{}})).is_err());
+    }
+}

@@ -21,9 +21,10 @@ carry a participant display name. This label survives queueing, replay and
 export. It conveys attribution within a trusted team sharing server access.
 Child agents retain their distinct session and parent-turn identities.
 
-Scientific runs require readable provider reasoning. Connection health alone
-does not establish this property. Record transport evidence even when a
-completion fails the evidence requirement, before executing its tool calls.
+Reasoning is optional evidence. A completed answer or tool request can carry
+provider-disclosed text, a summary, opaque replay data, or no reasoning.
+Record what arrived and keep summaries identifiable. Model and endpoint
+catalogs describe advertised capabilities. The session records what happened.
 A normal provider stop with only reasoning keeps the provider finish reason and
 its evidence. The turn fails because the researcher received no final output.
 

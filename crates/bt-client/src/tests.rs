@@ -442,6 +442,7 @@ fn public_belltower_client_methods_have_consumer_mode_annotations() {
         "model_recommendations",
         "connection_models",
         "connection_model_inventory",
+        "model_endpoints",
     ];
 
     let source = include_str!("lib.rs");

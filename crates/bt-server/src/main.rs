@@ -382,6 +382,10 @@ fn build_app(state: AppState) -> Router {
             get(connection_model_inventory),
         )
         .route("/models/recommendations", get(model_recommendations))
+        .route(
+            "/models/connections/{connection_id}/endpoints",
+            get(model_endpoints),
+        )
         .layer(middleware::from_fn_with_state(
             state.clone(),
             require_bearer_token,
@@ -1722,6 +1726,25 @@ async fn connection_model_inventory(
         connections: vec![
             inspect_connection_model_inventory(state.runtime.config(), &connection_id).await?,
         ],
+    }))
+}
+
+#[derive(Deserialize)]
+struct ModelQuery {
+    model: String,
+}
+
+async fn model_endpoints(
+    State(state): State<AppState>,
+    Path(connection): Path<bt_core::ConnectionId>,
+    Query(query): Query<ModelQuery>,
+) -> Result<Json<bt_protocol::ModelEndpointsResponse>, ApiError> {
+    let endpoints =
+        bt_readiness::inspect_model_endpoints(state.runtime.config(), &connection, &query.model)
+            .await?;
+    Ok(Json(bt_protocol::ModelEndpointsResponse {
+        model_id: query.model,
+        endpoints,
     }))
 }
 
