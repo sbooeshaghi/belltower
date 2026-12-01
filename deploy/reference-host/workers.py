@@ -46,6 +46,16 @@ class Workers:
             await proc.wait()
             raise
 
+    def controller_config(self, space):
+        config = self.root / space / "config"
+        config.mkdir(parents=True, exist_ok=True, mode=0o700)
+        for name in ("auth.json", "config.toml"):
+            target = config / name
+            # The operator can configure the installation after its first workspace starts.
+            if not os.path.lexists(target):
+                target.symlink_to(os.path.relpath(self.root / "provider" / name, config))
+        return config
+
     async def get(self, space):
         if str(uuid.UUID(space)) != space:
             raise ValueError("Invalid workspace.")
@@ -55,14 +65,7 @@ class Workers:
                 return current[1:]
             folder = self.root / space
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-            config = folder / "config"
-            config.mkdir(exist_ok=True, mode=0o700)
-            # Only the controller reads provider credentials. Workers share no cookies or API tokens.
-            for name in ("auth.json", "config.toml"):
-                source = self.root / "provider" / name
-                target = config / name
-                if source.is_file() and not target.exists():
-                    target.symlink_to(source)
+            config = self.controller_config(space)
             container = "bt-space-" + space
             if await self.docker("container", "inspect", container):
                 result = await self.docker(

@@ -16,7 +16,7 @@ async fn registry(app: Router, search: &str, fetch: &str) -> BuiltInToolRegistry
         backend.base_url = url.parse().unwrap();
         keys.push(WebSearchCredential {
             backend_id: backend.id.clone(),
-            api_key: "test-only".into(),
+            api_key: format!("test-{}", backend.id),
         });
     }
     BuiltInToolRegistry::new_with_config_and_web_credentials(
@@ -38,7 +38,8 @@ async fn call(tools: &BuiltInToolRegistry, name: &str, args: Value) -> ToolResul
 #[tokio::test]
 async fn openai_uses_hosted_search_and_preserves_only_structured_sources() {
     async fn respond(headers: HeaderMap, Json(body): Json<Value>) -> Json<Value> {
-        assert_eq!(headers["authorization"], "Bearer test-only");
+        assert_eq!(headers["authorization"], "Bearer test-openai");
+        assert!(!headers.contains_key("x-api-key"));
         assert_eq!(body["input"], "paper");
         assert_eq!(body["model"], "gpt-5-mini");
         assert_eq!(body["store"], false);
@@ -119,7 +120,8 @@ async fn openai_text_without_a_completed_search_is_an_attributed_error() {
 async fn exa_fetch_records_bounded_extracted_text_and_honors_request_semantics() {
     const URL: &str = "https://1.1.1.1/paper";
     async fn respond(headers: HeaderMap, Json(body): Json<Value>) -> Json<Value> {
-        assert_eq!(headers["x-api-key"], "test-only");
+        assert_eq!(headers["x-api-key"], "test-exa");
+        assert!(!headers.contains_key("authorization"));
         assert_eq!(
             body,
             json!({"urls": [URL], "text": {"maxCharacters": 1025}})

@@ -4,6 +4,15 @@ A scientist should be able to run Belltower in a project directory. A lab should
 
 A **workspace** owns the computer and files. A **chat** has an audience and a history. A private chat can produce a figure that everyone in the workspace can open. Exporting the chat includes its subagent sessions for offline review.
 
+## What works today
+
+| Installation | Identity and access | Providers and evidence |
+| --- | --- | --- |
+| A developer's computer | The local user opens a project, runs the CLI or connects a browser with the native server token. Commands run with that user's permissions. | A local reasoning model or a configured API connection can use independent search credentials. The native journal exports to the offline viewer. |
+| A team using the reference host | The gateway verifies the author.link ORCID handoff. Invitations grant workspace access. The gateway checks chat audiences for both parent and child sessions. Project files are shared across the workspace. | An administrator supplies credentials. Each workspace gets its own controller, journal, Docker worker, and files volume. The same native trace records people, models, tools and child sessions. |
+
+A lab can build the reference host from this repository. A turnkey installation with the lab's own identity provider still needs a sign-in adapter and a tested upgrade and restore path. Docker-backed journals bind to the exact worker container. Restarting that container preserves the binding. Recreating it from the same volume requires work on recovery. The reference host restricts each controller to its configured model connection. Children inherit their parent's connection and model by default, and can select another model on that connection. [Host setup and keys](../../deploy/reference-host/README.md) · [Workspace binding](../../crates/bt-session/src/store.rs) · [Child connection selection](../../crates/bt-server/src/agent_tools.rs)
+
 ## What goes in the repository
 
 | Part | Responsibility |
@@ -41,7 +50,7 @@ Test that a replacement worker can resume with the correct volume and that recov
 
 The reference host now offers offline execution and an optional public-web Docker bridge. The host firewall permits public IPv4 HTTP and HTTPS for package installs, code, and data downloads. It blocks connections to the host and other workers. The gateway switches existing workers in place so journals retain their container bindings. Install project libraries on the persistent volume. Model and search credentials belong to the controller. [Configure and test workspace networking](../../deploy/reference-host/README.md#give-workspace-commands-public-web-access)
 
-Reuse Exa search and public URL fetch in the controller. OpenAI search could use the same tool interface. For explicit uploads and dataset imports, record the actor, source, destination, size, and content hash on success, or the failure. The volume holds the dataset and the trace holds the evidence. [Web retrieval tools](../subsystems/tools-context-and-approvals.md#web-retrieval-providers) · [Portable trace contents](../subsystems/portable-task-contract.md#contents)
+Reuse the controller's Exa and OpenAI search adapters and direct HTTP or Exa fetch. For explicit uploads and dataset imports, record the actor, source, destination, size, and content hash on success, or the failure. The volume holds the dataset and the trace holds the evidence. [Web retrieval tools](../subsystems/tools-context-and-approvals.md#web-retrieval-providers) · [Portable trace contents](../subsystems/portable-task-contract.md#contents)
 
 Have one person install a package and another import it from a different chat. Verify that a second workspace has separate files and packages, its worker is unreachable from the first, and offline analysis still works.
 

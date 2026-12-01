@@ -30,11 +30,25 @@ Pricing comes from the shared catalog.
 Web search and fetch use their own adapters and credentials. A chat can use
 them through any model connection. [Web retrieval providers](tools-context-and-approvals.md#web-retrieval-providers)
 
-OpenRouter uses the compatible HTTP adapter with `OPENROUTER_API_KEY`.
-The profile requests reasoning and lists candidates whose inventory advertises
-reasoning support. It replays plain-text reasoning in assistant tool history.
-The published DeepSeek V3.2 profile uses this path. Signed or encrypted reasoning
-replay is outside this profile. [OpenRouter reasoning contract](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens).
+OpenRouter uses the compatible HTTP adapter with `OPENROUTER_API_KEY`. The
+published DeepSeek V3.2 profile uses this adapter. Signed and encrypted details are retained
+in the raw evidence. [OpenRouter reasoning contract](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
+
+The OpenRouter adapter sends `reasoning.enabled = true` and lets OpenRouter choose
+the serving endpoint. The picker reports what the inventory advertises. Individual
+endpoints for the same model can return different evidence. A tool turn can also
+receive disclosed text on one model call and only an encrypted signature on the
+next. A reasoning token count measures usage and cannot supply the missing text.
+The adapter currently leaves effort and endpoint selection to the provider and
+sends only plain text when replaying reasoning in tool history.
+[Request adapter](../../crates/bt-providers/src/openai/request.rs) · [OpenRouter endpoint routing](https://openrouter.ai/docs/guides/routing/provider-selection)
+
+In December 2026 checks, `amazon/ergo-1.0` through Bedrock returned a summary
+and encrypted reasoning. The same model through `morph/fp4` returned typed
+text on both the tool request and follow-up in a small test. Gemini Hydrogen
+supplied text for the first call of a pilot turn and only a signature for the
+next. Explicit high effort still produced encrypted-only tool calls in separate
+Gemini tests. These observations describe individual calls and routes.
 
 Each supported HTTP adapter checks the **actual completion** for nonblank,
 disclosed reasoning before the agent can dispatch tools or complete the turn.

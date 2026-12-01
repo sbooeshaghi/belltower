@@ -71,6 +71,28 @@ class HostedTests(unittest.IsolatedAsyncioTestCase):
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
+    def test_controllers_see_late_provider_files_and_keep_workspace_overrides(self):
+        workers = self.app["workers"]
+        first, second = str(uuid.uuid4()), str(uuid.uuid4())
+        config = workers.controller_config(first)
+        private_config = self.base / second / "config"
+        private_config.mkdir(parents=True)
+        (private_config / "auth.json").write_text("workspace credential")
+        workers.controller_config(second)
+        self.assertFalse((config / "auth.json").exists())
+        workers.controller_config(first)  # Reopening before login is valid.
+
+        provider = self.base / "provider"
+        provider.mkdir()
+        for name in ("auth.json", "config.toml"):
+            (provider / name).write_text("installation setting")
+            self.assertEqual((config / name).read_text(), "installation setting")
+        replacement = provider / "next"
+        replacement.write_text("rotated credential")
+        replacement.replace(provider / "auth.json")
+        self.assertEqual((config / "auth.json").read_text(), "rotated credential")
+        self.assertEqual((private_config / "auth.json").read_text(), "workspace credential")
+
     async def test_browser_bound_signin(self):
         import base64
 

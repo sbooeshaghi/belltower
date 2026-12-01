@@ -1,8 +1,7 @@
 # Installing Belltower
 
-Belltower's user entrypoint is `belltower`. The current runtime also
-needs the `bt-server` and `bt-tui` helper binaries available next to
-`belltower` or somewhere on `PATH`.
+`belltower` starts the harness. `bt-server` serves the API and browser chat,
+`bt-tui` is the terminal client, and `bt-record` opens exported traces offline.
 
 For a shared installation with browser sign-in and isolated project files, see the [team host setup and acceptance test](../deploy/reference-host/README.md). A single-user installation runs directly in a local project directory.
 
@@ -11,9 +10,10 @@ For a shared installation with browser sign-in and isolated project files, see t
 Use this when you have a Rust toolchain:
 
 ```bash
-cargo install --path crates/bt-server
-cargo install --path crates/bt-tui
-cargo install --path crates/belltower
+cargo install --locked --path crates/bt-server
+cargo install --locked --path crates/bt-tui
+cargo install --locked --path crates/bt-recorder --bin bt-record
+cargo install --locked --path crates/belltower
 belltower --version
 belltower doctor
 ```
@@ -22,21 +22,17 @@ Run those commands from the Belltower repository root. They install the helper
 binaries and launcher into Cargo's bin directory. Ensure that directory is on
 `PATH`; Cargo usually prints it after installation.
 
-Version 0.1 deliberately does not publish workspace crates to crates.io.
-Use a GitHub release archive or this source-checkout path instead. The
-workspace crates are implementation details rather than a public Rust crate
-API; this also avoids conflating Belltower with unrelated registry packages
-that already use the `belltower` and `bt-runtime` names.
+Build from a checkout for the current development version. The repository's
+release workflow packages the four binaries together when a release is published.
 
 ## Option 2: Release Archive
 
-Use this when you do not want to build from source:
+For a version with a published release archive, use the following steps.
 
 1. Download the archive for your platform from GitHub Releases.
 2. Unpack it into a directory such as `~/bin/belltower`.
 3. Add that directory to `PATH`.
-4. Keep `belltower`, `bt-server`, and `bt-tui` together in that
-   directory.
+4. Keep the four binaries together in that directory.
 
 On macOS, if Gatekeeper marks the downloaded binaries as quarantined,
 remove the quarantine attribute after you have verified the download:
@@ -58,12 +54,9 @@ cargo run -p belltower --
 For a release-style local build:
 
 ```bash
-cargo build --release -p belltower -p bt-server -p bt-tui --bins
+cargo build --release --locked --bin belltower --bin bt-server --bin bt-tui --bin bt-record
 target/release/belltower --version
 ```
-
-If you copy the release binaries elsewhere, copy all three binaries:
-`belltower`, `bt-server`, and `bt-tui`.
 
 ## Verify Your Install
 
@@ -82,13 +75,37 @@ Expected result:
 - `belltower status` prints the configured defaults and readiness
   state.
 
-Missing auth or a degraded provider is not an install failure. It means
-you still need to run setup or login for the provider you want to use:
+## Choose providers
+
+A local model can run without a provider key. For OpenRouter, store your model
+key with the launcher. Web search has a separate login. For example, these
+commands use OpenRouter for chat and Exa for search.
 
 ```bash
-belltower setup
-belltower login chatgpt
+belltower login openrouter
+belltower web login exa
+belltower web configure exa
+belltower workspace --port 7400
 ```
+
+Choose **openrouter** when creating a chat. For OpenAI search, use `openai` in the two web commands. Direct HTTP fetch
+is the default and needs no key. On a team installation the administrator
+configures the providers on the controller. [Team credential setup](../deploy/reference-host/README.md#provider-keys) · [Web adapters](subsystems/tools-context-and-approvals.md#web-retrieval-providers)
+
+To use a compatible internal gateway such as LiteLLM, add a named connection
+to your Belltower `config.toml` and set the named environment variable for
+the controller. Supply your own endpoint and model ID.
+
+```toml
+[connections.lab]
+provider = "openai-compatible"
+base_url = "https://models.example.org/v1"
+default_model = "lab-reasoner"
+auth_sources = ["env:LAB_MODEL_KEY"]
+```
+
+Select **lab** in the browser, or pass `--connection lab` to `belltower run`. The endpoint must stream the reasoning
+text for each completion and support the tools your task uses. [Model contract](subsystems/providers-auth-and-models.md#provider-model)
 
 ## Headless Use
 
@@ -105,12 +122,20 @@ runtime/session telemetry as the TUI. Use `--json` when a caller needs
 the session id, branch id, selected connection/model, and assistant
 text as structured output.
 
+To run against an existing native server, pass its URL and join-token file.
+That server supplies the model and search credentials and interprets the project path.
+Omitting `--connection` uses the server's default. On the public team site,
+collaborators sign in through the browser.
+
+```sh
+belltower run --server https://harness.example.org --token-file ./join.token \
+  --project-root /workspace --prompt "Summarize the shared CSV"
+```
+
 ## Troubleshooting
 
-- `could not resolve bt-server` or `could not resolve bt-tui`: install the
-  helper binaries from a source checkout using the three `cargo install
-  --path` commands above, or keep all three release-archive binaries in the
-  same directory.
+- If the launcher cannot find a helper, install it with the source commands
+  above or put the extracted binaries in the same directory.
 - `belltower doctor` reports missing auth: run `belltower login
   <connection>` for the connection you want to use.
 - The local server port is busy: stop the existing Belltower server, or

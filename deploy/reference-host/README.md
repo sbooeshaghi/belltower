@@ -9,7 +9,7 @@ Run these commands at the repository root on Linux with Docker running, Rust fro
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -r deploy/reference-host/requirements.txt
-cargo build --locked --bin bt-server --bin bt-record
+cargo build --locked --bin belltower --bin bt-server --bin bt-record
 docker build -f containers/workspace/Dockerfile -t belltower-workspace .
 BT_TEST_DOCKER=1 .venv/bin/python -m unittest discover -v -s deploy/reference-host
 .venv/bin/python scripts/workspace_assay_acceptance.py --bin-dir target/debug --out "$(mktemp -d)/assay"
@@ -23,9 +23,23 @@ Set `BT_PUBLIC_ORIGIN` to the installation's HTTPS origin and `BT_AUTHORLINK_ISS
 
 The owner's first verified sign-in creates the initial workspace exactly once. Other people join by invitation. A fresh install starts with an empty chat list. The original pilot's one-time history import stays in its deployment.
 
-`BT_CONNECTION` selects a native connection for the picker, controller, and chat, defaulting to `local`. An operator can supply native `config.toml` and `auth.json` in the state directory's `provider/` folder. They are available to the controller only. `BT_SERVER_BIN` and `BT_WORKER_IMAGE` select the native binary and worker image. The defaults match the build commands above.
+`BT_CONNECTION` selects the chat connection offered by the gateway and defaults to `local`. `BT_SERVER_BIN` and `BT_WORKER_IMAGE` select the native binary and worker image. The defaults match the build commands above.
 
 This directory is the executable reference for the planned Rust team host. Its sign-in adapter implements author.link's ORCID handoff. Generic institutional OIDC and worker replacement are later stages of the [team installation plan](../../docs/planning/team-installation.md).
+
+## Provider keys
+
+The installation administrator supplies the model and tool keys. To use OpenRouter for chat and Exa for search, set `BT_CONNECTION=openrouter` in the gateway's environment. Run the following as the service account with `BT_HOST_STATE` set to the gateway's state directory and the `belltower` launcher on your path.
+
+```sh
+install -d -m 700 "$BT_HOST_STATE/provider"
+BELLTOWER_CONFIG_DIR="$BT_HOST_STATE/provider" belltower login openrouter --storage file
+BELLTOWER_CONFIG_DIR="$BT_HOST_STATE/provider" belltower web login exa --storage file
+```
+
+Controllers read the installation's `provider/auth.json` when resolving credentials. A workspace can also have its own operator-managed `config/auth.json`. The worker container mounts the project's files. Keys entered through these prompts stay on the controller. Workspace members use the configured providers across chats. The web host has no per-person key entry or billing.
+
+Set the search provider and model endpoint in `provider/config.toml`. Restart the controllers after changing settings. An OpenAI search key uses the separate `web login openai` slot. A local model and direct HTTP fetch can both run without a key. [Connection examples](../../docs/install.md#choose-providers) · [Web tool settings](../../docs/subsystems/tools-context-and-approvals.md#web-retrieval-providers)
 
 ## Give workspace commands public web access
 

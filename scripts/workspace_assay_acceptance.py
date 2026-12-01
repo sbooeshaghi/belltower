@@ -64,6 +64,9 @@ class Provider(BaseHTTPRequestHandler):
         self.wfile.write(b'{"data":[{"id":"workspace-assay"}]}')
 
     def do_POST(self):
+        if self.headers.get("Authorization") != "Bearer " + self.server.model_key:
+            self.send_error(401)
+            return
         request = json.loads(self.rfile.read(int(self.headers["content-length"])))
         self.server.requests.append(request)
         index = len(self.server.requests) - 1
@@ -208,19 +211,27 @@ def analyze(root, bins, container=None):
     with ExitStack() as stack:
         provider = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Provider))
         provider.requests, provider.responses = [], []
+        provider.model_key = uuid.uuid4().hex
         threading.Thread(target=provider.serve_forever, daemon=True).start()
         stack.callback(provider.shutdown)
         (config / "config.toml").write_text(
-            f'[connections.local]\nbase_url = "http://127.0.0.1:{provider.server_port}/v1"\ndefault_model = "workspace-assay"\n'
+            '[connections.assay]\nprovider = "openai-compatible"\n'
+            f'base_url = "http://127.0.0.1:{provider.server_port}/v1"\n'
+            'default_model = "workspace-assay"\nauth_sources = ["env:BT_ASSAY_MODEL_KEY"]\n'
         )
         port = free_port()
         base = f"http://127.0.0.1:{port}"
         db = root / "journal.sqlite"
-        cmd = [bins / "bt-server", "--port", str(port), "--database", db]
+        cmd = [bins / "bt-server", "--port", str(port), "--database", db, "--connection", "assay"]
         if container:
             cmd.extend(["--workspace-container", container])
         log = stack.enter_context((root / "server.log").open("w"))
-        env = dict(os.environ, BELLTOWER_CONFIG_DIR=str(config))
+        env = dict(
+            os.environ,
+            BELLTOWER_CONFIG_DIR=str(config),
+            BELLTOWER_AUTH_STORE="file",
+            BT_ASSAY_MODEL_KEY=provider.model_key,
+        )
         proc = subprocess.Popen(cmd, env=env, stdout=log, stderr=log)
         stack.callback(proc.wait, 10)
         stack.callback(proc.terminate)
@@ -232,7 +243,8 @@ def analyze(root, bins, container=None):
                 break
             except OSError:
                 time.sleep(0.05)
-        token = (config / f"server-auth/http_127_0_0_1_{port}.token").read_text().strip()
+        token_file = config / f"server-auth/http_127_0_0_1_{port}.token"
+        token = token_file.read_text().strip()
 
         def api(route, data=None):
             req = Request(
@@ -243,12 +255,14 @@ def analyze(root, bins, container=None):
             with urlopen(req, timeout=30) as response:
                 return response.read()
 
+        status = json.loads(api("/status/inspect"))["inspection"]
+        assert status["default_connection"] == "assay"
         created = json.loads(
             api(
                 "/sessions",
                 {
                     "project_root": str(project),
-                    "connection_id": "local",
+                    "connection_id": status["default_connection"],
                     "model_id": "workspace-assay",
                     "display_name": "Plate-reader assay",
                     "tool_mode": "standard",
@@ -301,6 +315,9 @@ def analyze(root, bins, container=None):
         (root / "figure.svg").write_bytes(figure)
         package = root / "assay.bttrace"
         package.write_bytes(api(f"/sessions/{session}/task.bttrace"))
+        with zipfile.ZipFile(package) as archive:
+            for name in archive.namelist():
+                assert provider.model_key.encode() not in archive.read(name), name
         run(bins / "bt-record", "ingest", package)
         restored = root / "restored.sqlite"
         for _ in range(2):
@@ -308,6 +325,18 @@ def analyze(root, bins, container=None):
         report = verify_archive(
             package, db, restored, session, "docker" if container else "local", figure, provider.responses
         )
+        # A collaborator has only a join token. Defaults and provider keys belong to the server.
+        client = root / "client"
+        client.mkdir(mode=0o700)
+        join_file = shutil.copy(token_file, client / "join.token")
+        reply = json.loads(run(
+            bins / "belltower", "run", "--server", base, "--token-file", join_file,
+            "--project-root", str(project), "--prompt", "Name the output figure.", "--json", "--no-setup",
+            env={"HOME": str(client), "PATH": os.environ["PATH"], "BELLTOWER_CONFIG_DIR": str(client)},
+            cwd=client, timeout=45,
+        ))
+        assert reply["turn_status"] == "completed" and "figure.svg" in reply["assistant_text"]
+        assert (reply["connection_id"], reply["model_id"]) == ("assay", "workspace-assay")
         if container:
             # The journal cannot resume as local after a restart.
             mismatch = subprocess.run(

@@ -27,8 +27,8 @@ jobs:
           python-version: "3.12"
       - name: Install reference host dependencies
         run: python -m pip install -r deploy/reference-host/requirements.txt
-      - name: Build native controller and recorder
-        run: cargo build --locked --bin bt-server --bin bt-record
+      - name: Build native client, controller and recorder
+        run: cargo build --locked --bin belltower --bin bt-server --bin bt-record
       - name: Build the workspace image
         run: docker build -f containers/workspace/Dockerfile -t "$BT_WORKER_IMAGE" .
       - name: Compare local and container assays and recorded evidence
