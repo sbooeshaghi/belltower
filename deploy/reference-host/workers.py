@@ -8,6 +8,8 @@ import tempfile
 import uuid
 from pathlib import Path
 
+from workspace_network import start_worker
+
 REPO = Path(__file__).resolve().parents[2]
 
 
@@ -97,8 +99,9 @@ class Workers:
                 )
                 if result:
                     raise RuntimeError("Workspace container could not be created.")
-            if await self.docker("start", container):
-                raise RuntimeError("Workspace container could not start.")
+            await asyncio.to_thread(
+                start_worker, container, os.environ.get("BT_WORKSPACE_NETWORK", "offline")
+            )
             # Each controller starts with a fresh secret known only to this gateway.
             secret = str(uuid.uuid4())
             token_file = folder / "controller.token"

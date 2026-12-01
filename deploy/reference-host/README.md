@@ -1,6 +1,6 @@
 # Team host reference
 
-This gateway serves the workspace UI, verifies an author.link ORCID handoff, and checks membership before forwarding a browser request to a private native Belltower server. Each workspace gets a controller, a SQLite journal, and an offline Docker worker with a persistent files volume. A chat can have a narrower audience than the files it produces.
+This gateway serves the workspace UI, verifies an author.link ORCID handoff, and checks membership before forwarding a browser request to a private native Belltower server. Each workspace gets a controller, a SQLite journal, and a Docker worker with a persistent files volume. Workers start offline by default. A chat can have a narrower audience than the files it produces.
 
 ## Test from a checkout
 
@@ -26,3 +26,24 @@ The owner's first verified sign-in creates the initial workspace exactly once. O
 `BT_CONNECTION` selects a native connection for the picker, controller, and chat, defaulting to `local`. An operator can supply native `config.toml` and `auth.json` in the state directory's `provider/` folder. They are available to the controller only. `BT_SERVER_BIN` and `BT_WORKER_IMAGE` select the native binary and worker image. The defaults match the build commands above.
 
 This directory is the executable reference for the planned Rust team host. Its sign-in adapter implements author.link's ORCID handoff. Generic institutional OIDC and worker replacement are later stages of the [team installation plan](../../docs/planning/team-installation.md).
+
+## Give workspace commands public web access
+
+On a Linux Docker host with systemd and nftables, install the firewall, provision the bridge once, and run the gateway with the network mode set in its environment.
+
+```sh
+sudo python3 -I deploy/reference-host/network/install.py
+python3 deploy/reference-host/workspace_network.py provision
+export BT_WORKSPACE_NETWORK=public-web
+```
+
+The policy allows outbound IPv4 HTTP and HTTPS on ports 80 and 443, plus DNS to the host's public upstream resolvers. It blocks connections to the host, private addresses, and other workers. The installer detects the public interface and resolver addresses. Use `--interface` and repeatable `--dns` options to specify them. The systemd unit loads the policy at boot before Docker.
+
+The gateway applies the mode when it opens a workspace. To switch an already running fleet immediately, set the gateway environment and apply the same mode to the existing worker names. This keeps their container IDs, volumes, and journal bindings. To return to offline operation, use `offline` in both places.
+
+```sh
+python3 deploy/reference-host/workspace_network.py start public-web "bt-space-$WORKSPACE_ID"
+BT_TEST_WEB_NETWORK=1 .venv/bin/python -m unittest discover -s deploy/reference-host -p test_workspace_network.py
+```
+
+The live test uses two disposable workers to check public retrieval, peer isolation, restart, and switching back to offline. The controller manages the separate credentials for ranked `web_search`. Direct `web_fetch` accepts a public URL and needs no search key. [Web tool configuration](../../docs/subsystems/tools-context-and-approvals.md#web-retrieval-providers)

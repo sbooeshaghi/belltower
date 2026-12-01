@@ -1,0 +1,51 @@
+# The installer substitutes the host's public interface before loading this file.
+# Replace only our own tables, in one nftables transaction.
+add table inet belltower_web
+delete table inet belltower_web
+table inet belltower_web {
+    set nonpublic_v4 {
+        type ipv4_addr
+        flags interval
+        elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8,
+                     169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24,
+                     192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24,
+                     203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4 }
+    }
+
+    chain before_dnat {
+        type filter hook prerouting priority -110; policy accept;
+        iifname "bt-web0" fib daddr type local counter drop
+    }
+
+    chain input {
+        type filter hook input priority -10; policy accept;
+        iifname "bt-web0" counter drop
+    }
+
+    chain from_workspace {
+        meta nfproto != ipv4 counter drop
+        oifname != "__PUBLIC_INTERFACE__" counter drop
+        ip daddr @nonpublic_v4 counter drop
+        tcp dport { 80, 443 } counter return
+        # Docker's embedded resolver forwards using the host's upstream DNS.
+        ip daddr { __DNS_SERVERS__ } udp dport 53 counter return
+        ip daddr { __DNS_SERVERS__ } tcp dport 53 counter return
+        counter drop
+    }
+
+    chain forward {
+        type filter hook forward priority -10; policy accept;
+        iifname "bt-web0" jump from_workspace
+        oifname "bt-web0" ct state != { established, related } counter drop
+    }
+}
+
+add table bridge belltower_web
+delete table bridge belltower_web
+table bridge belltower_web {
+    chain forward {
+        type filter hook forward priority -10; policy accept;
+        # Peer frames on this bridge must never pass directly between workers.
+        meta ibrname "bt-web0" counter drop
+    }
+}

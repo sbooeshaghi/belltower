@@ -132,10 +132,16 @@ checks the configured environment sources `EXA_API_KEY` and
 resolution explicit without changing the model-facing `web_search`
 schema.
 
-Future providers such as Brave, Tavily, SearXNG, Firecrawl, DDGS, or
-browser-backed retrieval can be added one backend at a time. They must
-return the same canonical result shapes and remain visible through the
-normal tool-call, approval, inspection, and export path.
+To add a search provider, implement `WebSearchBackend` in `bt-tools` and
+register its configuration kind in the backend selector. The tool advertises
+the enabled backend IDs. Each adapter returns the query, chosen backend and
+ranked results with source URLs. Approvals, session events and offline exports
+use the same tool call and result for every adapter. [Exa adapter](../../crates/bt-tools/src/web/exa.rs)
+
+In a hosted installation these tools run in the controller. A workspace can
+fetch a known URL through this tool even when its shell is offline. To download
+a package or dataset into shared files, the shell needs the host's workspace
+network policy. [Workspace networking](../../deploy/reference-host/README.md#give-workspace-commands-public-web-access)
 
 `web_fetch` boundedness is part of the tool contract, not just display polish:
 the direct backend stops reading once the configured byte cap is reached, then

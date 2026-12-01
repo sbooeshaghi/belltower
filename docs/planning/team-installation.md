@@ -39,7 +39,7 @@ Test that a replacement worker can resume with the correct volume and that recov
 
 ### 4. Give the shared computer controlled internet access
 
-The worker stays private and unprivileged. Offer offline execution or a host-enforced route to approved package, code, and data sources. Keep other workspaces, host management services, provider keys, and the Docker socket outside the worker's reach. Install project libraries on the persistent volume. Configure destinations for model context and search queries separately.
+The reference host now offers offline execution and an optional public-web Docker bridge. The host firewall permits public IPv4 HTTP and HTTPS for package installs, code, and data downloads. It blocks connections to the host and other workers. The gateway switches existing workers in place so journals retain their container bindings. Install project libraries on the persistent volume. Model and search credentials belong to the controller. [Configure and test workspace networking](../../deploy/reference-host/README.md#give-workspace-commands-public-web-access)
 
 Reuse Exa search and public URL fetch in the controller. OpenAI search could use the same tool interface. For explicit uploads and dataset imports, record the actor, source, destination, size, and content hash on success, or the failure. The volume holds the dataset and the trace holds the evidence. [Web retrieval tools](../subsystems/tools-context-and-approvals.md#web-retrieval-providers) · [Portable trace contents](../subsystems/portable-task-contract.md#contents)
 

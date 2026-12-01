@@ -1,11 +1,13 @@
+mod exa;
+
 use crate::text::{MAX_TOOL_RESULT_BYTES, MAX_TOOL_RESULT_LINES, truncate_text};
 use bt_core::{
     ApprovalRequirement, BelltowerConfig, BelltowerError, Result, ToolCallId, ToolContext,
     ToolDisplayGroup, ToolExecutionMode, ToolExecutor, ToolFuture, ToolInterruptBehavior,
     ToolMetadata, ToolResultEnvelope, ToolRiskClass, ToolSpec, WebBackendConfig, WebBackendKind,
     WebFetchFormat, WebFetchResponse, WebRetrievalConfig, WebSearchRequest, WebSearchResponse,
-    WebSearchResult,
 };
+use exa::ExaSearchBackend;
 use reqwest::header::{CONTENT_TYPE, LOCATION};
 use reqwest::{Client, Response, Url};
 use serde_json::{Value, json};
@@ -86,6 +88,17 @@ impl Default for WebSearchTool {
 
 impl ToolExecutor for WebSearchTool {
     fn spec(&self) -> ToolSpec {
+        let enabled: Vec<_> = self
+            .config
+            .backends
+            .iter()
+            .filter(|backend| backend.enabled)
+            .map(|backend| backend.id.as_str())
+            .collect();
+        let mut backend_help = String::from("Optional configured search backend ID.");
+        if !enabled.is_empty() {
+            backend_help.push_str(&format!(" Enabled: {}.", enabled.join(", ")));
+        }
         ToolSpec {
             name: "web_search".to_owned(),
             description: "Search the public web and return ranked, source-attributed results."
@@ -108,10 +121,7 @@ impl ToolExecutor for WebSearchTool {
                         "type": "string",
                         "description": "Optional domain constraint such as example.org."
                     },
-                    "backend": {
-                        "type": "string",
-                        "description": "Optional backend override. Currently supports exa."
-                    },
+                    "backend": { "type": "string", "description": backend_help },
                     "call_id": {"type": "string"}
                 }
             }),
@@ -347,26 +357,6 @@ fn search_backend_from_config(
     }
 }
 
-struct ExaSearchBackend {
-    backend_id: String,
-    base_url: Url,
-    api_key: String,
-}
-
-impl ExaSearchBackend {
-    fn from_config(config: &WebBackendConfig, credentials: &[WebSearchCredential]) -> Result<Self> {
-        let credential = credentials
-            .iter()
-            .find(|credential| credential.backend_id.eq_ignore_ascii_case(&config.id))
-            .ok_or_else(|| missing_web_search_auth_error(config))?;
-        Ok(Self {
-            backend_id: config.id.clone(),
-            base_url: config.base_url.clone(),
-            api_key: credential.api_key.clone(),
-        })
-    }
-}
-
 fn missing_web_search_auth_error(config: &WebBackendConfig) -> BelltowerError {
     BelltowerError::Tool(format!(
         "web_search backend `{}` is not configured; run `belltower web login {}` or set {}",
@@ -378,106 +368,6 @@ fn missing_web_search_auth_error(config: &WebBackendConfig) -> BelltowerError {
             config.auth_sources.join(", ")
         }
     ))
-}
-
-impl WebSearchBackend for ExaSearchBackend {
-    fn name(&self) -> &str {
-        &self.backend_id
-    }
-
-    fn search<'a>(&'a self, request: WebSearchRequest) -> BackendFuture<'a, WebSearchResponse> {
-        Box::pin(async move {
-            let max_results = usize::from(request.max_results.unwrap_or(5).clamp(1, 10));
-            let mut payload = json!({
-                "query": request.query,
-                "numResults": max_results,
-            });
-            if let Some(site) = request.site.as_deref().map(normalize_domain_constraint) {
-                payload["includeDomains"] = json!([site]);
-            }
-
-            let search_url = self
-                .base_url
-                .join("search")
-                .map_err(|error| BelltowerError::Tool(error.to_string()))?;
-            let response = Client::new()
-                .post(search_url)
-                .header("x-api-key", &self.api_key)
-                .json(&payload)
-                .send()
-                .await
-                .map_err(reqwest_error)?;
-            let status = response.status();
-            let body = response.text().await.map_err(reqwest_error)?;
-            if !status.is_success() {
-                return Err(BelltowerError::Tool(format!(
-                    "exa web_search failed with status {status}: {}",
-                    truncate_text(&body, 20, 4_096)
-                )));
-            }
-            let value = serde_json::from_str::<Value>(&body).map_err(json_error)?;
-            Ok(normalize_exa_response(
-                self.name(),
-                payload["query"].as_str().unwrap_or_default(),
-                max_results,
-                &value,
-            ))
-        })
-    }
-}
-
-fn normalize_domain_constraint(site: &str) -> String {
-    site.trim()
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_matches('/')
-        .to_owned()
-}
-
-fn normalize_exa_response(
-    backend: &str,
-    query: &str,
-    max_results: usize,
-    payload: &Value,
-) -> WebSearchResponse {
-    let results = payload
-        .get("results")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .take(max_results)
-                .filter_map(normalize_exa_result)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    WebSearchResponse {
-        backend: backend.to_owned(),
-        query: query.to_owned(),
-        result_count: results.len(),
-        results,
-    }
-}
-
-fn normalize_exa_result(value: &Value) -> Option<WebSearchResult> {
-    let url = string_field(value, &["url"])?;
-    Some(WebSearchResult {
-        title: string_field(value, &["title"]),
-        url,
-        snippet: string_field(value, &["text", "summary", "snippet"]),
-        source: "exa".to_owned(),
-        published_at: string_field(value, &["publishedDate", "published_at"]),
-        score: value.get("score").and_then(Value::as_f64),
-    })
-}
-
-fn string_field(value: &Value, keys: &[&str]) -> Option<String> {
-    keys.iter()
-        .find_map(|key| value.get(*key).and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
 }
 
 trait HostResolver: Send + Sync {
@@ -883,8 +773,8 @@ mod tests {
     use super::{
         DirectHttpFetchBackend, HostResolver, ResolvedTarget, ResolverFuture, WebFetchBackend,
         WebFetchTool, WebSearchTool, append_limited_bytes, extract_html_title, is_blocked_ip,
-        normalize_exa_response, parse_public_http_url, pinned_client, read_response_body_limited,
-        reqwest_error, resolve_public_target, send_with_safe_redirects, stable_content_digest,
+        parse_public_http_url, pinned_client, read_response_body_limited, reqwest_error,
+        resolve_public_target, send_with_safe_redirects, stable_content_digest,
         validated_redirect_url, with_fetch_timeout,
     };
     use bt_core::{ApprovalRequirement, ToolRiskClass, traits::ToolExecutor};
@@ -972,6 +862,29 @@ mod tests {
             }
             other => panic!("expected conditional approval requirement, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn search_tool_describes_and_routes_configured_backend_ids() {
+        let mut config = bt_core::BelltowerConfig::from_embedded().unwrap().web;
+        let mut lab = config.backends[0].clone();
+        config.backends[0].enabled = false;
+        lab.id = "lab-search".into();
+        config.backends.push(lab);
+        let credentials = vec![super::WebSearchCredential {
+            backend_id: "lab-search".into(),
+            api_key: "fixture".into(),
+        }];
+        let selected =
+            super::select_search_backend(Some("lab-search"), &config, &credentials).unwrap();
+        assert_eq!(selected.name(), "lab-search");
+        assert!(super::select_search_backend(Some("exa"), &config, &credentials).is_err());
+        let spec = WebSearchTool::new_with_credentials(config, credentials).spec();
+        let help = spec.parameters_schema["properties"]["backend"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(help.contains("lab-search"));
+        assert!(!help.contains("exa"));
     }
 
     #[test]
@@ -1283,31 +1196,6 @@ mod tests {
                 .await
                 .is_err(),
             "a private redirect target must be rejected before any request"
-        );
-    }
-
-    #[test]
-    fn exa_results_normalize_to_public_web_shape() {
-        let payload = json!({
-            "results": [
-                {
-                    "title": "Example",
-                    "url": "https://example.com",
-                    "text": "Example snippet",
-                    "publishedDate": "2026-01-01",
-                    "score": 0.42
-                }
-            ]
-        });
-        let response = normalize_exa_response("exa", "example query", 5, &payload);
-        assert_eq!(response.backend, "exa");
-        assert_eq!(response.query, "example query");
-        assert_eq!(response.result_count, 1);
-        assert_eq!(response.results[0].source, "exa");
-        assert_eq!(response.results[0].url, "https://example.com");
-        assert_eq!(
-            response.results[0].snippet.as_deref(),
-            Some("Example snippet")
         );
     }
 

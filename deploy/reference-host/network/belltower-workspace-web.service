@@ -1,0 +1,16 @@
+[Unit]
+Description=Belltower workspace public web policy
+DefaultDependencies=no
+After=local-fs.target nftables.service
+Before=docker.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=belltower-workspace-web
+ExecStart=/usr/sbin/nft -f /etc/belltower/workspace-web.nft
+ExecStartPost=/usr/bin/touch /run/belltower-workspace-web/ready
+
+[Install]
+WantedBy=multi-user.target
