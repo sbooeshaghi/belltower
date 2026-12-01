@@ -16,6 +16,7 @@ use tokio::{
     sync::Mutex,
 };
 
+mod download;
 mod files;
 pub use files::{FILE_LIMIT, FilePreview};
 
@@ -152,6 +153,12 @@ impl Workspace {
     }
 
     pub fn route_tools(&self, registry: &mut BuiltInToolRegistry, timeout_seconds: u64) {
+        if let Some(reader) = registry.get("web_fetch") {
+            registry.register(download::WorkspaceFetch {
+                reader,
+                workspace: self.clone(),
+            });
+        }
         if let Self::Container(container) = self {
             for name in PROJECT_TOOLS {
                 let inner = registry.get(name).expect("built-in project tool");

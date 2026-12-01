@@ -244,6 +244,16 @@ pub struct WebFetchRequest {
     pub format: Option<WebFetchFormat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_to: Option<String>,
+}
+
+/// Observed after the direct client's certificate and hostname checks succeed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifiedHttpsHop {
+    pub origin: String,
+    pub status: u16,
+    pub peer_certificate_sha256: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,6 +276,8 @@ pub struct WebFetchResponse {
     pub bytes: u64,
     pub truncated: bool,
     pub content_digest: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verified_https: Vec<VerifiedHttpsHop>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

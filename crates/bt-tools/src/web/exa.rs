@@ -135,6 +135,7 @@ impl WebFetchBackend for ExaBackend {
                 bytes: kept.len() as u64,
                 truncated: body != text,
                 content_digest: stable_content_digest(kept.as_bytes()),
+                verified_https: Vec::new(),
                 body,
             })
         })

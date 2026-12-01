@@ -49,7 +49,7 @@ export function formatInput(entry) {
   const text = entry.text || '', input = parse(text), name = nameOf(entry.title || 'Tool');
   if (object(input)) {
     if (name === 'web_search' && typeof input.query === 'string') return {title:`Search the web · ${input.query}`,sections:[section('Request',text)]};
-    if (name === 'web_fetch' && typeof input.url === 'string') return {title:`Fetch ${input.url}`,sections:[section('Request',text)]};
+    if (name === 'web_fetch' && typeof input.url === 'string') return {title:typeof input.save_to === 'string' ? `Download ${input.save_to}` : `Fetch ${input.url}`,sections:[section('Request',text)]};
     if (['Bash','exec_command','shell','shell_command'].includes(name)) {
       const cmd = typeof input.command === 'string' ? input.command : typeof input.cmd === 'string' ? input.cmd : null;
       if (cmd !== null) return {title:cmd,sections:[section('Command',cmd),...(typeof input.workdir === 'string' ? [section('Working directory',input.workdir)] : [])]};
@@ -107,7 +107,11 @@ export function formatOutput(entry) {
       if (['web_search','web_fetch'].includes(tool) && typeof value.backend === 'string') {
         const {backend,body,...details} = value;
         sections.push(section('Provider',backend,'text'));
-        if (tool === 'web_fetch' && typeof body === 'string') {
+        if (tool === 'web_fetch' && typeof details.saved_to === 'string') {
+          sections.push(section('Saved file',`${details.saved_to} · ${details.bytes} bytes`,'text'));
+          sections.push(section('SHA-256',details.sha256));
+          sections.push(section('Verified HTTPS',JSON.stringify(details.verified_https,null,2)));
+        } else if (tool === 'web_fetch' && typeof body === 'string') {
           sections.push(section(details.truncated ? 'Fetched content (truncated)' : 'Fetched content',body,'text'));
           sections.push(section('Retrieval details',JSON.stringify(details,null,2)));
         } else {

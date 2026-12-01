@@ -46,7 +46,7 @@ fn invalid() -> io::Error {
     )
 }
 
-fn validate(path: &str, upload: bool) -> io::Result<()> {
+pub(super) fn validate(path: &str, upload: bool) -> io::Result<()> {
     if path.is_empty()
         || path.len() > 4096
         || path.contains(['\\', ':'])

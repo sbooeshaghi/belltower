@@ -107,6 +107,16 @@ The other important boundary is:
 results. OpenAI uses hosted web search in the Responses API and returns cited
 URLs first, followed by additional consulted URLs up to the requested limit.
 
+`web_fetch(url, save_to?)` can save the original bytes of a public HTTPS URL
+to a new workspace file. The controller verifies the certificate chain and
+hostname on every hop and rejects a downgrade to HTTP. It creates the file
+only after receiving a complete successful response within the workspace
+transfer limit (8 MiB). The tool receipt records the relative path, byte
+count, SHA-256 and each HTTPS origin's status and leaf certificate fingerprint.
+The journal stores the receipt. The document stays in the workspace. The
+workspace advertises an explicit destination choice to the model: a path saves
+the file and `null` reads an excerpt. Existing clients can omit the destination.
+
 `web_fetch(url, format?, max_bytes?)` reads a known URL. Direct HTTP is the
 default and needs no key. It reports the origin status and final URL and checks
 each redirect. Exa Contents supplies extracted text and its source URL. Use
@@ -176,12 +186,13 @@ Have it omit `in_reply_to`. Use `--first-send` to verify the two-source
 review, the single successful tool attempt, and its assignment and delivery
 receipts.
 
-In a hosted installation these tools run in the controller. A workspace can
-fetch a known URL through this tool even when its shell is offline. To download
-a package or dataset into shared files, the shell needs the host's workspace
+In a hosted installation these tools run in the controller. Both excerpt reads
+and bounded file saves can work when the workspace shell is offline. File saves
+always use direct HTTPS to retrieve original bytes. The configured fetch adapter
+handles excerpt reads. Larger downloads and package installs use the shell's
 network policy. [Workspace networking](../../deploy/reference-host/README.md#give-workspace-commands-public-web-access)
 
-Each fetch returns bounded content, a digest of the retained source bytes,
+Each excerpt returns bounded content, a digest of the retained source bytes,
 and a `truncated` flag. For Exa, the source bytes are its extracted text.
 
 ## Guardrails

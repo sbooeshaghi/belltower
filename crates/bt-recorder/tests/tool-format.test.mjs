@@ -70,6 +70,18 @@ test('formatters leave original projection unchanged and preserve unsupported co
   assert.equal(formatOutput(entry('tool_result','{"partial":')).sections[0].text,'{"partial":');
   assert.equal(formatOutput(null).status,'No matched result');
 });
+
+test('download activity shows the file digest and observed HTTPS hops', () => {
+  const url = 'https://papers.example.org/file';
+  const saved = {backend:'direct_http', requested_url:url, saved_to:'paper.pdf', bytes:41,
+    sha256:'a'.repeat(64), verified_https:[{origin:'https://papers.example.org', status:200, peer_certificate_sha256:'b'.repeat(64)}]};
+  const args = entry('web_fetch',JSON.stringify({url,save_to:saved.saved_to}));
+  assert.equal(formatInput(args).title,'Download paper.pdf');
+  const {sections} = formatOutput(entry('web_fetch',JSON.stringify(saved)));
+  assert.equal(sections.find(s => s.label === 'Saved file').text,'paper.pdf · 41 bytes');
+  assert.equal(sections.find(s => s.label === 'SHA-256').text,saved.sha256);
+  assert.deepEqual(JSON.parse(sections.find(s => s.label === 'Verified HTTPS').text),saved.verified_https);
+});
 test('scripts are never evaluated; dynamic commands and comments stay source', () => {
   for (const text of [
     'globalThis.executable = true; tools.exec_command({cmd: getCommand()});',

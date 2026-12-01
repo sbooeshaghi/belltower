@@ -9,7 +9,7 @@ use bt_core::{
     PlanStatus, Result, Role, SessionRecord, ThinkingConfig, ThinkingEffort, ToolSpec,
 };
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 /// Stable prefix marking synthetic compaction summary messages. A previous
@@ -727,10 +727,7 @@ fn render_tool_guidance(tools: &[ToolSpec]) -> Option<String> {
             "web_search",
             "discover external web sources before fetching specific URLs",
         ),
-        (
-            "web_fetch",
-            "retrieve public URL content with source and truncation metadata",
-        ),
+        ("web_fetch", ""),
         ("plan", "track multi-step work explicitly when it helps"),
         (
             "ask",
@@ -739,19 +736,24 @@ fn render_tool_guidance(tools: &[ToolSpec]) -> Option<String> {
         ("inspect", "check prior harness state instead of guessing"),
     ];
 
-    let tool_names = tools
+    let active_tools = tools
         .iter()
-        .map(|tool| tool.name.as_str())
-        .collect::<BTreeSet<_>>();
+        .map(|tool| (tool.name.as_str(), tool))
+        .collect::<BTreeMap<_, _>>();
     let mut lines = Vec::new();
 
     for (name, description) in TOOL_GUIDANCE_ORDER {
-        if tool_names.contains(name) {
+        if let Some(tool) = active_tools.get(name) {
+            let description = if description.is_empty() {
+                &tool.description
+            } else {
+                description
+            };
             lines.push(format!("- `{name}`: {description}"));
         }
     }
 
-    if tool_names.contains("catalogue") {
+    if active_tools.contains_key("catalogue") {
         lines.push(
             "- `catalogue`: discover additional external tools when the visible set is not enough."
                 .to_owned(),

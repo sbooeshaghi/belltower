@@ -7591,7 +7591,7 @@ async fn built_system_prompt_includes_runtime_context_instructions_and_plan() {
     assert!(prompt.contains("  - tests/"));
     assert!(prompt.contains("  - tests/test_outputs.py"));
     assert!(prompt.contains("- `web_search`: discover external web sources"));
-    assert!(prompt.contains("- `web_fetch`: retrieve public URL content"));
+    assert!(prompt.contains("- `web_fetch`: Set save_to to a new relative workspace path"));
     assert!(prompt.contains("- `plan`: track multi-step work explicitly"));
     assert!(prompt.contains("- `ask`: pause and ask the human"));
     assert!(prompt.contains("- `inspect`: check prior harness state"));

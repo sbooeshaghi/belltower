@@ -5,15 +5,16 @@ use crate::text::{MAX_TOOL_RESULT_BYTES, MAX_TOOL_RESULT_LINES, truncate_text};
 use bt_core::{
     ApprovalRequirement, BelltowerConfig, BelltowerError, Result, ToolCallId, ToolContext,
     ToolDisplayGroup, ToolExecutionMode, ToolExecutor, ToolFuture, ToolInterruptBehavior,
-    ToolMetadata, ToolResultEnvelope, ToolRiskClass, ToolSpec, WebBackendConfig, WebBackendKind,
-    WebFetchBackendConfig, WebFetchFormat, WebFetchResponse, WebRetrievalConfig, WebSearchRequest,
-    WebSearchResponse,
+    ToolMetadata, ToolResultEnvelope, ToolRiskClass, ToolSpec, VerifiedHttpsHop, WebBackendConfig,
+    WebBackendKind, WebFetchBackendConfig, WebFetchFormat, WebFetchResponse, WebRetrievalConfig,
+    WebSearchRequest, WebSearchResponse,
 };
 use exa::ExaBackend;
 use openai::OpenAiSearchBackend;
 use reqwest::header::{CONTENT_TYPE, LOCATION};
 use reqwest::{Client, Response, Url};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::env;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -270,6 +271,11 @@ impl ToolExecutor for WebFetchTool {
         Box::pin(async move {
             let call_id = required_string(&arguments, "call_id")?;
             let url = required_string(&arguments, "url")?;
+            if !arguments["save_to"].is_null() {
+                return Err(BelltowerError::Tool(
+                    "Saving requires an attached workspace.".into(),
+                ));
+            }
             let format = parse_fetch_format(arguments.get("format"))?;
             let max_bytes = arguments
                 .get("max_bytes")
@@ -507,6 +513,62 @@ struct DirectHttpFetchBackend {
     total_timeout: Duration,
 }
 
+pub struct DownloadedFile {
+    pub bytes: Vec<u8>,
+    pub sha256: String,
+    pub verified_https: Vec<VerifiedHttpsHop>,
+}
+
+/// Fetch a complete origin file. File placement belongs to the caller's workspace.
+pub async fn download_https(url: &str, limit: usize) -> Result<DownloadedFile> {
+    let url = parse_public_http_url(url)?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return Err(BelltowerError::Tool(
+            "Saving a file requires a public HTTPS URL without embedded credentials.".into(),
+        ));
+    }
+    with_fetch_timeout(WEB_FETCH_TOTAL_TIMEOUT, async {
+        let (response, verified_https) =
+            send_with_safe_redirects(&SystemHostResolver, url, WEB_FETCH_CONNECT_TIMEOUT).await?;
+        let bytes = complete_file_body(response, limit).await?;
+        Ok(DownloadedFile {
+            sha256: format!("{:x}", Sha256::digest(&bytes)),
+            bytes,
+            verified_https,
+        })
+    })
+    .await
+}
+
+async fn complete_file_body(mut response: Response, limit: usize) -> Result<Vec<u8>> {
+    if response.status() != reqwest::StatusCode::OK
+        || response
+            .headers()
+            .contains_key(reqwest::header::CONTENT_RANGE)
+    {
+        return Err(BelltowerError::Tool(format!(
+            "Expected a complete file (HTTP 200), received HTTP {}.",
+            response.status()
+        )));
+    }
+    let too_large = || {
+        BelltowerError::Tool(format!(
+            "Download exceeds the workspace transfer limit of {limit} bytes."
+        ))
+    };
+    if response
+        .content_length()
+        .is_some_and(|size| size > limit as u64)
+    {
+        return Err(too_large());
+    }
+    let (bytes, truncated) = read_response_body_limited(&mut response, limit).await?;
+    if truncated {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
 impl DirectHttpFetchBackend {
     fn new() -> Self {
         Self {
@@ -530,9 +592,9 @@ impl WebFetchBackend for DirectHttpFetchBackend {
     ) -> BackendFuture<'a, WebFetchResponse> {
         Box::pin(async move {
             let requested = parse_public_http_url(url)?;
-            let (final_url, status, content_type, bytes, truncated_by_bytes) =
+            let (final_url, status, content_type, bytes, truncated_by_bytes, verified_https) =
                 with_fetch_timeout(self.total_timeout, async {
-                    let mut response = send_with_safe_redirects(
+                    let (mut response, verified_https) = send_with_safe_redirects(
                         self.resolver.as_ref(),
                         requested.clone(),
                         self.connect_timeout,
@@ -547,7 +609,14 @@ impl WebFetchBackend for DirectHttpFetchBackend {
                         .map(ToOwned::to_owned);
                     let (bytes, truncated_by_bytes) =
                         read_response_body_limited(&mut response, max_bytes).await?;
-                    Ok((final_url, status, content_type, bytes, truncated_by_bytes))
+                    Ok((
+                        final_url,
+                        status,
+                        content_type,
+                        bytes,
+                        truncated_by_bytes,
+                        verified_https,
+                    ))
                 })
                 .await?;
             let raw_text = String::from_utf8_lossy(&bytes).into_owned();
@@ -575,6 +644,7 @@ impl WebFetchBackend for DirectHttpFetchBackend {
                 bytes: bytes.len() as u64,
                 truncated,
                 content_digest: stable_content_digest(&bytes),
+                verified_https,
             })
         })
     }
@@ -598,7 +668,7 @@ async fn read_response_body_limited(
     response: &mut Response,
     max_bytes: usize,
 ) -> Result<(Vec<u8>, bool)> {
-    let cap = max_bytes.max(1);
+    let cap = max_bytes;
     let mut bytes = Vec::with_capacity(cap.min(8192));
     let mut truncated = false;
     while let Some(chunk) = response.chunk().await.map_err(reqwest_error)? {
@@ -612,9 +682,6 @@ async fn read_response_body_limited(
 
 fn append_limited_bytes(bytes: &mut Vec<u8>, chunk: &[u8], cap: usize) -> bool {
     let remaining = cap.saturating_sub(bytes.len());
-    if remaining == 0 {
-        return true;
-    }
     if chunk.len() > remaining {
         bytes.extend_from_slice(&chunk[..remaining]);
         return true;
@@ -642,8 +709,9 @@ async fn send_with_safe_redirects(
     resolver: &dyn HostResolver,
     initial_url: Url,
     connect_timeout: Duration,
-) -> Result<Response> {
+) -> Result<(Response, Vec<VerifiedHttpsHop>)> {
     let mut current = initial_url;
+    let mut verified_https = Vec::new();
     for _ in 0..=5 {
         let resolved = resolve_public_target(resolver, &current).await?;
         let client = pinned_client(&resolved, connect_timeout)?;
@@ -652,11 +720,25 @@ async fn send_with_safe_redirects(
             .send()
             .await
             .map_err(reqwest_error)?;
+        if current.scheme() == "https" {
+            let peer = response
+                .extensions()
+                .get::<reqwest::tls::TlsInfo>()
+                .and_then(|info| info.peer_certificate())
+                .ok_or_else(|| {
+                    BelltowerError::Tool("HTTPS peer certificate unavailable.".into())
+                })?;
+            verified_https.push(VerifiedHttpsHop {
+                origin: current.origin().ascii_serialization(),
+                status: response.status().as_u16(),
+                peer_certificate_sha256: format!("{:x}", Sha256::digest(peer)),
+            });
+        }
         if !response.status().is_redirection() {
-            return Ok(response);
+            return Ok((response, verified_https));
         }
         let Some(location) = response.headers().get(LOCATION) else {
-            return Ok(response);
+            return Ok((response, verified_https));
         };
         let location = location
             .to_str()
@@ -720,6 +802,7 @@ fn pinned_client(target: &ResolvedTarget, connect_timeout: Duration) -> Result<C
     let mut builder = Client::builder()
         // Proxies would move DNS resolution back outside this trust boundary.
         .no_proxy()
+        .tls_info(true)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(connect_timeout);
     if target.override_dns {
@@ -732,6 +815,16 @@ fn validated_redirect_url(current: &Url, location: &str) -> Result<Url> {
     let redirected = current.join(location).map_err(|error| {
         BelltowerError::Tool(format!("invalid redirect location `{location}`: {error}"))
     })?;
+    if current.scheme() == "https" && redirected.scheme() != "https" {
+        return Err(BelltowerError::Tool(
+            "Refused HTTPS redirect to an insecure transport.".into(),
+        ));
+    }
+    if !redirected.username().is_empty() || redirected.password().is_some() {
+        return Err(BelltowerError::Tool(
+            "Refused redirect with embedded URL credentials.".into(),
+        ));
+    }
     validate_url_host_without_dns(&redirected)?;
     Ok(redirected)
 }
@@ -881,6 +974,15 @@ fn stable_content_digest(bytes: &[u8]) -> String {
 }
 
 fn reqwest_error(error: reqwest::Error) -> BelltowerError {
+    use std::error::Error;
+    let error = error.without_url();
+    let mut detail = error.source();
+    while let Some(cause) = detail {
+        if cause.source().is_none() {
+            return BelltowerError::Tool(format!("{error}: {cause}"));
+        }
+        detail = cause.source();
+    }
     BelltowerError::Tool(error.to_string())
 }
 
@@ -1324,6 +1426,58 @@ mod tests {
         let html = "<html><head><title> Test &amp; Demo </title></head></html>";
         assert_eq!(extract_html_title(html).as_deref(), Some("Test & Demo"));
         assert_eq!(stable_content_digest(b"abc"), "fnv1a64:e71fa2190541574b");
+    }
+
+    #[tokio::test]
+    async fn saved_downloads_require_https_on_every_hop() {
+        let origin = parse_public_http_url("https://example.org/first").unwrap();
+        assert!(validated_redirect_url(&origin, "/file").is_ok());
+        assert!(validated_redirect_url(&origin, "https://files.example.org/file").is_ok());
+        assert!(validated_redirect_url(&origin, "http://files.example.org/file").is_err());
+        assert!(
+            super::download_https("http://example.org/file", 1024)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn complete_file_preserves_exact_bytes_and_rejects_partial_responses() {
+        use axum::http::Response;
+        let bytes = vec![0, 255, 2, 0];
+        let reply = |status, range| {
+            let mut builder = Response::builder().status(status);
+            if range {
+                builder = builder.header("Content-Range", "bytes 0-3/16");
+            }
+            reqwest::Response::from(builder.body(bytes.clone()).unwrap())
+        };
+        assert_eq!(
+            super::complete_file_body(reply(200, false), 4)
+                .await
+                .unwrap(),
+            bytes
+        );
+        assert!(
+            super::complete_file_body(reply(206, true), 4)
+                .await
+                .is_err()
+        );
+        assert!(
+            super::complete_file_body(reply(200, true), 4)
+                .await
+                .is_err()
+        );
+        assert!(
+            super::complete_file_body(reply(404, false), 4)
+                .await
+                .is_err()
+        );
+        assert!(
+            super::complete_file_body(reply(200, false), 3)
+                .await
+                .is_err()
+        );
     }
 
     #[test]

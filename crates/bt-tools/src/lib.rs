@@ -14,4 +14,4 @@ pub use mutation::with_file_mutation_queue;
 pub use registry::BuiltInToolRegistry;
 pub use shell::ShellTool;
 pub use text::{MAX_TOOL_RESULT_BYTES, MAX_TOOL_RESULT_LINES, truncate_text};
-pub use web::{WebFetchTool, WebSearchCredential, WebSearchTool};
+pub use web::{DownloadedFile, WebFetchTool, WebSearchCredential, WebSearchTool, download_https};
