@@ -999,6 +999,7 @@ mod tests {
             kind: WebBackendKind::Exa,
             enabled: true,
             base_url: "https://api.exa.ai".parse().expect("url"),
+            model: None,
             auth_sources: vec!["env:BT_TEST_MISSING_EXA_KEY".to_owned()],
         }];
 

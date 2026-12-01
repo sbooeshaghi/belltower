@@ -250,8 +250,13 @@ pub struct WebFetchRequest {
 pub struct WebFetchResponse {
     pub backend: String,
     pub requested_url: String,
-    pub final_url: String,
-    pub status: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    /// Source identified by an extraction provider that did not expose the redirect chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -412,9 +412,10 @@ search behind model behavior.
 Current policy direction:
 
 - `web_search` is approval-sensitive until trust/domain policy exists
-- backends are selectable behind the same tool shape; Exa is the first
-  supported backend, configured through `[web]` plus the auth-store/env
-  credential resolver
+- operators select Exa or OpenAI behind the same tool. A search returns source
+  URLs supplied by the provider. OpenAI citations take precedence over its
+  additional consulted sources. The adapter uses the structured source list
+  and citation annotations.
 - adding a provider must not change the model-facing tool contract
 
 Operators configure the default search backend separately from the
@@ -439,6 +440,12 @@ Purpose:
   truncation, and digest metadata
 
 This is the canonical built-in name.
+
+The installation selects fetch independently. Direct HTTP is the default.
+Exa Contents returns extracted page text for a supplied URL. A fetch identifies
+its backend and records the bounded content delivered to the agent. Origin HTTP
+status and redirect destination are recorded only when observed. The journal's
+existing tool result and subsequent model request capture both sides of delivery.
 
 Current policy direction:
 

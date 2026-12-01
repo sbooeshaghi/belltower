@@ -45,9 +45,12 @@ impl BuiltInToolRegistry {
         if mode.is_extended() {
             registry.register(WebSearchTool::new_with_credentials(
                 config.web.clone(),
+                web_credentials.clone(),
+            ));
+            registry.register(WebFetchTool::new_with_credentials(
+                config.web.clone(),
                 web_credentials,
             ));
-            registry.register(WebFetchTool);
         }
         registry
     }
@@ -105,6 +108,9 @@ fn sanitize_model_facing_spec(mut spec: ToolSpec) -> ToolSpec {
 
     if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
         properties.remove("call_id");
+        if spec.name == "web_search" {
+            properties.remove("backend");
+        }
     }
 
     spec

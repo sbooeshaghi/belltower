@@ -45,6 +45,19 @@ test('Claude commands, file reads, writes, and replacements are readable', () =>
   assert.match(edit.sections.find(s => s.label==='With').text,/lineterminator/);
   assert.match(formatOutput(fixtures.claude_edit.result).sections[0].text,/updated successfully/);
 });
+test('web activity identifies the provider and preserves the exact fetched text', () => {
+  const url = 'https://example.org/paper', body = 'Methods\n<svg> · Δ\nResults';
+  assert.match(formatInput(entry('web_search','{"query":"sequence alignment"}')).title,/sequence alignment/);
+  assert.equal(formatInput(entry('web_fetch',JSON.stringify({url}))).title,`Fetch ${url}`);
+  const fetched = formatOutput(entry('web_fetch',JSON.stringify({backend:'exa',body,truncated:true,source_url:url})));
+  assert.equal(fetched.sections[0].text,'exa');
+  assert.equal(fetched.sections[1].label,'Fetched content (truncated)');
+  assert.equal(fetched.sections[1].text,body);
+  assert.equal(JSON.parse(fetched.sections[2].text).source_url,url);
+  const searched = formatOutput(entry('web_search',JSON.stringify({backend:'openai',results:[{url}]})));
+  assert.equal(searched.sections[0].text,'openai');
+  assert.equal(JSON.parse(searched.sections[1].text).results[0].url,url);
+});
 test('formatters leave original projection unchanged and preserve unsupported content', () => {
   const before=JSON.stringify(fixtures);
   for (const item of Object.values(fixtures)) {

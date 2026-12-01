@@ -27,6 +27,9 @@ optionally a model inventory. Implementations normalize disclosed reasoning,
 assistant text, tool calls and usage. The runtime owns completion accounting.
 Pricing comes from the shared catalog.
 
+Web search and fetch use their own adapters and credentials. A chat can use
+them through any model connection. [Web retrieval providers](tools-context-and-approvals.md#web-retrieval-providers)
+
 OpenRouter uses the compatible HTTP adapter with `OPENROUTER_API_KEY`.
 The profile requests reasoning and lists candidates whose inventory advertises
 reasoning support. It replays plain-text reasoning in assistant tool history.

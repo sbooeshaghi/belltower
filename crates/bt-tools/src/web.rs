@@ -1,13 +1,16 @@
 mod exa;
+mod openai;
 
 use crate::text::{MAX_TOOL_RESULT_BYTES, MAX_TOOL_RESULT_LINES, truncate_text};
 use bt_core::{
     ApprovalRequirement, BelltowerConfig, BelltowerError, Result, ToolCallId, ToolContext,
     ToolDisplayGroup, ToolExecutionMode, ToolExecutor, ToolFuture, ToolInterruptBehavior,
     ToolMetadata, ToolResultEnvelope, ToolRiskClass, ToolSpec, WebBackendConfig, WebBackendKind,
-    WebFetchFormat, WebFetchResponse, WebRetrievalConfig, WebSearchRequest, WebSearchResponse,
+    WebFetchBackendConfig, WebFetchFormat, WebFetchResponse, WebRetrievalConfig, WebSearchRequest,
+    WebSearchResponse,
 };
-use exa::ExaSearchBackend;
+use exa::ExaBackend;
+use openai::OpenAiSearchBackend;
 use reqwest::header::{CONTENT_TYPE, LOCATION};
 use reqwest::{Client, Response, Url};
 use serde_json::{Value, json};
@@ -32,7 +35,7 @@ trait WebSearchBackend: Send + Sync {
 }
 
 trait WebFetchBackend: Send + Sync {
-    fn name(&self) -> &'static str;
+    fn name(&self) -> &str;
     fn fetch<'a>(
         &'a self,
         url: &'a str,
@@ -47,7 +50,7 @@ pub struct WebSearchTool {
     credentials: Vec<WebSearchCredential>,
 }
 
-/// Resolved in-memory credential data for a configured web-search backend.
+/// Resolved in-memory credential data for a configured web backend.
 ///
 /// Credential resolution belongs to the server/launcher/auth seam. The tool
 /// crate receives only this execution-time snapshot so `bt-agent` can depend on
@@ -171,7 +174,12 @@ impl ToolExecutor for WebSearchTool {
             };
             let backend =
                 select_search_backend(backend.as_deref(), &self.config, &self.credentials)?;
-            let response = backend.search(request).await?;
+            let response = match backend.search(request).await {
+                Ok(response) => response,
+                Err(error) => {
+                    return Ok(web_tool_error("web_search", call_id, backend.name(), error));
+                }
+            };
             Ok(ToolResultEnvelope {
                 call_id: ToolCallId::new(call_id),
                 tool_name: "web_search".to_owned(),
@@ -183,7 +191,34 @@ impl ToolExecutor for WebSearchTool {
     }
 }
 
-pub struct WebFetchTool;
+pub struct WebFetchTool {
+    config: WebRetrievalConfig,
+    credentials: Vec<WebSearchCredential>,
+}
+
+impl WebFetchTool {
+    #[must_use]
+    pub fn new_with_credentials(
+        config: WebRetrievalConfig,
+        credentials: Vec<WebSearchCredential>,
+    ) -> Self {
+        Self {
+            config,
+            credentials,
+        }
+    }
+}
+
+impl Default for WebFetchTool {
+    fn default() -> Self {
+        Self::new_with_credentials(
+            BelltowerConfig::from_embedded()
+                .expect("valid embedded config")
+                .web,
+            Vec::new(),
+        )
+    }
+}
 
 impl ToolExecutor for WebFetchTool {
     fn spec(&self) -> ToolSpec {
@@ -241,9 +276,21 @@ impl ToolExecutor for WebFetchTool {
                 .and_then(Value::as_u64)
                 .map(|value| (value as usize).clamp(1024, MAX_TOOL_RESULT_BYTES))
                 .unwrap_or(MAX_TOOL_RESULT_BYTES);
-            let backend = DirectHttpFetchBackend::new();
-            let response = backend.fetch(&url, format, max_bytes).await?;
-            let is_error = !(200..400).contains(&response.status);
+            let backend: Box<dyn WebFetchBackend> = match self.config.selected_fetch_backend()? {
+                WebFetchBackendConfig::DirectHttp => Box::new(DirectHttpFetchBackend::new()),
+                WebFetchBackendConfig::Exa(config) => {
+                    Box::new(ExaBackend::from_config(config, &self.credentials)?)
+                }
+            };
+            let response = match backend.fetch(&url, format, max_bytes).await {
+                Ok(response) => response,
+                Err(error) => {
+                    return Ok(web_tool_error("web_fetch", call_id, backend.name(), error));
+                }
+            };
+            let is_error = response
+                .status
+                .is_some_and(|status| !(200..400).contains(&status));
 
             Ok(ToolResultEnvelope {
                 call_id: ToolCallId::new(call_id),
@@ -350,24 +397,96 @@ fn search_backend_from_config(
     credentials: &[WebSearchCredential],
 ) -> Result<Box<dyn WebSearchBackend>> {
     match backend.kind {
-        WebBackendKind::Exa => Ok(Box::new(ExaSearchBackend::from_config(
+        WebBackendKind::Exa => Ok(Box::new(ExaBackend::from_config(backend, credentials)?)),
+        WebBackendKind::OpenAi => Ok(Box::new(OpenAiSearchBackend::from_config(
             backend,
             credentials,
         )?)),
     }
 }
 
-fn missing_web_search_auth_error(config: &WebBackendConfig) -> BelltowerError {
-    BelltowerError::Tool(format!(
-        "web_search backend `{}` is not configured; run `belltower web login {}` or set {}",
-        config.id,
-        config.id,
-        if config.auth_sources.is_empty() {
-            "a configured auth source".to_owned()
-        } else {
-            config.auth_sources.join(", ")
-        }
-    ))
+fn web_api_key<'a>(
+    config: &WebBackendConfig,
+    credentials: &'a [WebSearchCredential],
+) -> Result<&'a str> {
+    credentials
+        .iter()
+        .find(|c| c.backend_id.eq_ignore_ascii_case(&config.id))
+        .map(|c| c.api_key.as_str())
+        .ok_or_else(|| {
+            BelltowerError::Tool(format!(
+                "web backend `{}` needs a credential; run `belltower web login {}`",
+                config.id, config.id
+            ))
+        })
+}
+
+fn web_tool_error(
+    tool: &str,
+    call_id: String,
+    backend: &str,
+    error: BelltowerError,
+) -> ToolResultEnvelope {
+    ToolResultEnvelope {
+        call_id: ToolCallId::new(call_id),
+        tool_name: tool.to_owned(),
+        is_error: true,
+        output: json!({ "backend": backend, "error": { "class": error.class(), "code": error.code(),
+            "message": error.to_string(), "retryable": error.retryable() }}),
+        duration_ms: None,
+    }
+}
+
+fn provider_post(base: &Url, action: &str) -> Result<reqwest::RequestBuilder> {
+    let mut url = base.clone();
+    url.path_segments_mut()
+        .map_err(|()| BelltowerError::Config("web backend needs an HTTP base URL".to_owned()))?
+        .pop_if_empty()
+        .push(action);
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(WEB_FETCH_CONNECT_TIMEOUT)
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(reqwest_error)?;
+    Ok(client.post(url))
+}
+
+async fn provider_json(request: reqwest::RequestBuilder) -> Result<Value> {
+    let mut response = request.send().await.map_err(reqwest_error)?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(BelltowerError::Tool(format!(
+            "web provider returned HTTP {status}"
+        )));
+    }
+    let (bytes, exceeded) = read_response_body_limited(&mut response, 1024 * 1024).await?;
+    if exceeded {
+        return Err(BelltowerError::Tool(
+            "web provider response exceeds 1 MiB".to_owned(),
+        ));
+    }
+    serde_json::from_slice(&bytes).map_err(json_error)
+}
+
+fn domain_constraint(site: &str) -> Result<String> {
+    let value = if site.contains("://") {
+        site.to_owned()
+    } else {
+        format!("https://{site}")
+    };
+    let url = Url::parse(&value).map_err(|_| BelltowerError::Tool("invalid site filter".into()))?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(BelltowerError::Tool(
+            "site filter must be a web domain".into(),
+        ));
+    }
+    url.host_str()
+        .map(str::to_owned)
+        .ok_or_else(|| BelltowerError::Tool("site filter needs a domain".into()))
 }
 
 trait HostResolver: Send + Sync {
@@ -399,7 +518,7 @@ impl DirectHttpFetchBackend {
 }
 
 impl WebFetchBackend for DirectHttpFetchBackend {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "direct_http"
     }
 
@@ -446,8 +565,9 @@ impl WebFetchBackend for DirectHttpFetchBackend {
             Ok(WebFetchResponse {
                 backend: self.name().to_owned(),
                 requested_url: requested.to_string(),
-                final_url,
-                status,
+                final_url: Some(final_url),
+                status: Some(status),
+                source_url: None,
                 content_type,
                 title,
                 format,
@@ -848,7 +968,7 @@ mod tests {
             other => panic!("expected conditional approval requirement, got {other:?}"),
         }
 
-        let fetch = WebFetchTool;
+        let fetch = WebFetchTool::default();
         let fetch_spec = fetch.spec();
         assert_eq!(fetch_spec.name, "web_fetch");
         assert_eq!(fetch_spec.metadata.risk_class, ToolRiskClass::Moderate);

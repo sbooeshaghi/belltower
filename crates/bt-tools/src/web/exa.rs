@@ -1,39 +1,37 @@
-//! Exa transport and normalization for the native web_search tool.
+//! Exa search and extraction of text from a known public URL.
 use super::{
-    BackendFuture, WebSearchBackend, WebSearchCredential, json_error,
-    missing_web_search_auth_error, reqwest_error,
+    BackendFuture, SystemHostResolver, WEB_FETCH_CONNECT_TIMEOUT, WebFetchBackend,
+    WebSearchBackend, WebSearchCredential, domain_constraint, parse_public_http_url, provider_json,
+    provider_post, resolve_public_target, stable_content_digest, web_api_key, with_fetch_timeout,
 };
-use crate::text::truncate_text;
+use crate::text::{MAX_TOOL_RESULT_LINES, truncate_text};
 use bt_core::{
-    BelltowerError, Result, WebBackendConfig, WebSearchRequest, WebSearchResponse, WebSearchResult,
+    BelltowerError, Result, WebBackendConfig, WebFetchFormat, WebFetchResponse, WebSearchRequest,
+    WebSearchResponse, WebSearchResult,
 };
-use reqwest::{Client, Url};
+use reqwest::Url;
 use serde_json::{Value, json};
 
-pub(super) struct ExaSearchBackend {
+pub(super) struct ExaBackend {
     backend_id: String,
     base_url: Url,
     api_key: String,
 }
 
-impl ExaSearchBackend {
+impl ExaBackend {
     pub(super) fn from_config(
         config: &WebBackendConfig,
         credentials: &[WebSearchCredential],
     ) -> Result<Self> {
-        let credential = credentials
-            .iter()
-            .find(|credential| credential.backend_id.eq_ignore_ascii_case(&config.id))
-            .ok_or_else(|| missing_web_search_auth_error(config))?;
         Ok(Self {
             backend_id: config.id.clone(),
             base_url: config.base_url.clone(),
-            api_key: credential.api_key.clone(),
+            api_key: web_api_key(config, credentials)?.to_owned(),
         })
     }
 }
 
-impl WebSearchBackend for ExaSearchBackend {
+impl WebSearchBackend for ExaBackend {
     fn name(&self) -> &str {
         &self.backend_id
     }
@@ -45,33 +43,24 @@ impl WebSearchBackend for ExaSearchBackend {
                 "query": request.query,
                 "numResults": max_results,
             });
-            if let Some(site) = request.site.as_deref().map(normalize_domain_constraint) {
-                payload["includeDomains"] = json!([site]);
+            if let Some(site) = request.site.as_deref() {
+                payload["includeDomains"] = json!([domain_constraint(site)?]);
             }
 
-            let search_url = self
-                .base_url
-                .join("search")
-                .map_err(|error| BelltowerError::Tool(error.to_string()))?;
-            let response = Client::new()
-                .post(search_url)
-                .header("x-api-key", &self.api_key)
-                .json(&payload)
-                .send()
-                .await
-                .map_err(reqwest_error)?;
-            let status = response.status();
-            let body = response.text().await.map_err(reqwest_error)?;
-            if !status.is_success() {
-                return Err(BelltowerError::Tool(format!(
-                    "exa web_search failed with status {status}: {}",
-                    truncate_text(&body, 20, 4_096)
-                )));
+            let value = provider_json(
+                provider_post(&self.base_url, "search")?
+                    .header("x-api-key", &self.api_key)
+                    .json(&payload),
+            )
+            .await?;
+            if !value["results"].is_array() {
+                return Err(BelltowerError::Tool(
+                    "Exa search returned no results array".into(),
+                ));
             }
-            let value = serde_json::from_str::<Value>(&body).map_err(json_error)?;
             Ok(normalize_exa_response(
-                self.name(),
-                payload["query"].as_str().unwrap_or_default(),
+                &self.backend_id,
+                &request.query,
                 max_results,
                 &value,
             ))
@@ -79,12 +68,77 @@ impl WebSearchBackend for ExaSearchBackend {
     }
 }
 
-fn normalize_domain_constraint(site: &str) -> String {
-    site.trim()
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_matches('/')
-        .to_owned()
+impl WebFetchBackend for ExaBackend {
+    fn name(&self) -> &str {
+        &self.backend_id
+    }
+
+    fn fetch<'a>(
+        &'a self,
+        url: &'a str,
+        format: WebFetchFormat,
+        max_bytes: usize,
+    ) -> BackendFuture<'a, WebFetchResponse> {
+        Box::pin(async move {
+            if format == WebFetchFormat::Raw {
+                return Err(BelltowerError::Tool(
+                    "Exa Contents supplies extracted text; raw fetch requires direct_http".into(),
+                ));
+            }
+            let url = parse_public_http_url(url)?;
+            if !url.username().is_empty() || url.password().is_some() {
+                return Err(BelltowerError::Tool(
+                    "web_fetch cannot send URL credentials to an extraction provider".into(),
+                ));
+            }
+            with_fetch_timeout(
+                WEB_FETCH_CONNECT_TIMEOUT,
+                resolve_public_target(&SystemHostResolver, &url),
+            )
+            .await?;
+            // One extra character lets us detect clipping at our byte limit.
+            let payload =
+                json!({ "urls": [url.as_str()], "text": { "maxCharacters": max_bytes + 1 } });
+            let value = provider_json(
+                provider_post(&self.base_url, "contents")?
+                    .header("x-api-key", &self.api_key)
+                    .json(&payload),
+            )
+            .await?;
+            if let Some(status) = value["statuses"]
+                .as_array()
+                .and_then(|statuses| statuses.first())
+                && status["status"] != "success"
+            {
+                return Err(BelltowerError::Tool(format!(
+                    "Exa could not retrieve {url} ({})",
+                    status["error"]["tag"]
+                        .as_str()
+                        .unwrap_or("retrieval failed")
+                )));
+            }
+            let page = &value["results"][0];
+            let text = page["text"]
+                .as_str()
+                .ok_or_else(|| BelltowerError::Tool("Exa Contents returned no page text".into()))?;
+            let kept = &text[..text.floor_char_boundary(max_bytes.min(text.len()))];
+            let body = truncate_text(kept, MAX_TOOL_RESULT_LINES, max_bytes);
+            Ok(WebFetchResponse {
+                backend: self.backend_id.clone(),
+                requested_url: url.into(),
+                final_url: None,
+                status: None,
+                source_url: string_field(page, &["url"]),
+                content_type: None,
+                title: string_field(page, &["title"]),
+                format,
+                bytes: kept.len() as u64,
+                truncated: body != text,
+                content_digest: stable_content_digest(kept.as_bytes()),
+                body,
+            })
+        })
+    }
 }
 
 fn normalize_exa_response(

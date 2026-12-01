@@ -54,10 +54,42 @@ pub struct WebRetrievalConfig {
     pub backends: Vec<WebBackendConfig>,
 }
 
+pub enum WebFetchBackendConfig<'a> {
+    DirectHttp,
+    Exa(&'a WebBackendConfig),
+}
+
+impl WebRetrievalConfig {
+    pub fn selected_fetch_backend(&self) -> Result<WebFetchBackendConfig<'_>> {
+        if self.fetch_backend.eq_ignore_ascii_case("direct_http") {
+            return Ok(WebFetchBackendConfig::DirectHttp);
+        }
+        let id = &self.fetch_backend;
+        let backend = self
+            .backends
+            .iter()
+            .find(|b| b.id.eq_ignore_ascii_case(id))
+            .ok_or_else(|| BelltowerError::Config(format!("unknown web.fetch_backend `{id}`")))?;
+        if !backend.enabled {
+            return Err(BelltowerError::Config(format!(
+                "web.fetch_backend `{id}` is disabled"
+            )));
+        }
+        match backend.kind {
+            WebBackendKind::Exa => Ok(WebFetchBackendConfig::Exa(backend)),
+            WebBackendKind::OpenAi => Err(BelltowerError::Config(format!(
+                "web backend `{id}` supports search only"
+            ))),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WebBackendKind {
     Exa,
+    #[serde(rename = "openai")]
+    OpenAi,
 }
 
 impl WebBackendKind {
@@ -65,6 +97,7 @@ impl WebBackendKind {
     pub const fn provider_name(&self) -> &'static str {
         match self {
             Self::Exa => "exa",
+            Self::OpenAi => "openai",
         }
     }
 }
@@ -75,6 +108,8 @@ pub struct WebBackendConfig {
     pub kind: WebBackendKind,
     pub enabled: bool,
     pub base_url: Url,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(default)]
     pub auth_sources: Vec<String>,
 }
@@ -293,6 +328,7 @@ struct PartialWebBackendConfig {
     kind: Option<WebBackendKind>,
     enabled: Option<bool>,
     base_url: Option<String>,
+    model: Option<String>,
     auth_sources: Option<Vec<String>>,
 }
 
@@ -370,6 +406,7 @@ impl BelltowerConfig {
             }
         }
 
+        config.web.selected_fetch_backend()?;
         Ok(config)
     }
 
@@ -413,16 +450,27 @@ impl BelltowerConfig {
             web: WebRetrievalConfig {
                 search_backend: None,
                 fetch_backend: "direct_http".to_owned(),
-                backends: vec![WebBackendConfig {
-                    id: "exa".to_owned(),
-                    kind: WebBackendKind::Exa,
-                    enabled: true,
-                    base_url: Url::parse("https://api.exa.ai")?,
-                    auth_sources: vec![
-                        "env:EXA_API_KEY".to_owned(),
-                        "env:BELLTOWER_EXA_API_KEY".to_owned(),
-                    ],
-                }],
+                backends: vec![
+                    WebBackendConfig {
+                        id: "exa".to_owned(),
+                        kind: WebBackendKind::Exa,
+                        enabled: true,
+                        base_url: Url::parse("https://api.exa.ai")?,
+                        model: None,
+                        auth_sources: vec![
+                            "env:EXA_API_KEY".to_owned(),
+                            "env:BELLTOWER_EXA_API_KEY".to_owned(),
+                        ],
+                    },
+                    WebBackendConfig {
+                        id: "openai".to_owned(),
+                        kind: WebBackendKind::OpenAi,
+                        enabled: true,
+                        base_url: Url::parse("https://api.openai.com/v1/")?,
+                        model: None,
+                        auth_sources: vec!["env:OPENAI_API_KEY".to_owned()],
+                    },
+                ],
             },
             mcp: McpConfig {
                 servers: Vec::new(),
@@ -552,6 +600,15 @@ impl BelltowerConfig {
             }
             if let Some(backends) = web.backends {
                 for (id, override_entry) in backends {
+                    if override_entry
+                        .model
+                        .as_ref()
+                        .is_some_and(|model| model.trim().is_empty())
+                    {
+                        return Err(BelltowerError::Config(format!(
+                            "web.backends.{id}.model cannot be empty"
+                        )));
+                    }
                     let backend = self
                         .web
                         .backends
@@ -560,6 +617,9 @@ impl BelltowerConfig {
                     if let Some(backend) = backend {
                         if let Some(kind) = override_entry.kind {
                             backend.kind = kind;
+                        }
+                        if let Some(model) = override_entry.model {
+                            backend.model = Some(model);
                         }
                         if let Some(enabled) = override_entry.enabled {
                             backend.enabled = enabled;
@@ -586,6 +646,7 @@ impl BelltowerConfig {
                             kind,
                             enabled: override_entry.enabled.unwrap_or(true),
                             base_url: Url::parse(&base_url)?,
+                            model: override_entry.model,
                             auth_sources: override_entry.auth_sources.unwrap_or_default(),
                         });
                     }
@@ -854,7 +915,7 @@ fn validate_web_backend_keys(value: &toml::Value, path: &str, unknown_paths: &mu
     validate_value_table_keys(
         value,
         path,
-        &["kind", "enabled", "base_url", "auth_sources"],
+        &["kind", "enabled", "base_url", "model", "auth_sources"],
         unknown_paths,
     );
 }
@@ -1420,6 +1481,14 @@ reason = "subscription-backed model has no public API price"
             r#"
 [web]
 search_backend = "exa"
+fetch_backend = "lab-extract"
+
+[web.backends.lab-extract]
+kind = "exa"
+base_url = "https://api.exa.ai"
+
+[web.backends.openai]
+model = "search-model"
 
 [web.backends.exa]
 auth_sources = ["env:CUSTOM_EXA_KEY"]
@@ -1428,6 +1497,16 @@ auth_sources = ["env:CUSTOM_EXA_KEY"]
         .expect("write config");
         let config = BelltowerConfig::load(Some(&project_root)).expect("config");
         assert_eq!(config.web.search_backend.as_deref(), Some("exa"));
+        assert!(matches!(config.web.selected_fetch_backend(),
+            Ok(super::WebFetchBackendConfig::Exa(backend)) if backend.id == "lab-extract"));
+        let openai = config
+            .web
+            .backends
+            .iter()
+            .find(|b| b.id == "openai")
+            .unwrap();
+        assert_eq!(openai.model.as_deref(), Some("search-model"));
+        assert_eq!(openai.credential_provider_id(), "web:openai");
         let exa = config
             .web
             .backends
@@ -1435,6 +1514,34 @@ auth_sources = ["env:CUSTOM_EXA_KEY"]
             .find(|backend| backend.id == "exa")
             .expect("exa backend");
         assert_eq!(exa.auth_sources, vec!["env:CUSTOM_EXA_KEY"]);
+    }
+
+    #[test]
+    fn fetch_defaults_to_http_and_rejects_unavailable_backends() {
+        let mut web = BelltowerConfig::from_embedded().unwrap().web;
+        assert!(matches!(
+            web.selected_fetch_backend(),
+            Ok(super::WebFetchBackendConfig::DirectHttp)
+        ));
+        web.backends
+            .iter_mut()
+            .find(|b| b.id == "exa")
+            .unwrap()
+            .enabled = false;
+        for (id, reason) in [
+            ("missing", "unknown"),
+            ("openai", "search only"),
+            ("exa", "disabled"),
+        ] {
+            web.fetch_backend = id.to_owned();
+            assert!(
+                web.selected_fetch_backend()
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains(reason)
+            );
+        }
     }
 
     #[test]

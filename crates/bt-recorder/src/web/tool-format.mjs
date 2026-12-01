@@ -48,6 +48,8 @@ function patchSections(patch) {
 export function formatInput(entry) {
   const text = entry.text || '', input = parse(text), name = nameOf(entry.title || 'Tool');
   if (object(input)) {
+    if (name === 'web_search' && typeof input.query === 'string') return {title:`Search the web · ${input.query}`,sections:[section('Request',text)]};
+    if (name === 'web_fetch' && typeof input.url === 'string') return {title:`Fetch ${input.url}`,sections:[section('Request',text)]};
     if (['Bash','exec_command','shell','shell_command'].includes(name)) {
       const cmd = typeof input.command === 'string' ? input.command : typeof input.cmd === 'string' ? input.cmd : null;
       if (cmd !== null) return {title:cmd,sections:[section('Command',cmd),...(typeof input.workdir === 'string' ? [section('Working directory',input.workdir)] : [])]};
@@ -101,6 +103,18 @@ export function formatOutput(entry) {
       }); return;
     }
     if (object(value)) {
+      const tool = nameOf(entry.title || '');
+      if (['web_search','web_fetch'].includes(tool) && typeof value.backend === 'string') {
+        const {backend,body,...details} = value;
+        sections.push(section('Provider',backend,'text'));
+        if (tool === 'web_fetch' && typeof body === 'string') {
+          sections.push(section(details.truncated ? 'Fetched content (truncated)' : 'Fetched content',body,'text'));
+          sections.push(section('Retrieval details',JSON.stringify(details,null,2)));
+        } else {
+          sections.push(section(Array.isArray(details.results) ? 'Search results' : label,JSON.stringify(details,null,2)));
+        }
+        return;
+      }
       if (typeof value.command === 'string') label = value.command;
       if (object(value.result) && ['fulfilled','rejected'].includes(value.result.status)) {
         if (value.result.status === 'rejected') { failed = true; output(value.result.reason ?? value.result,label,depth + 1); }

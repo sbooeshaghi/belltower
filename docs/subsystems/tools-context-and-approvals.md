@@ -46,8 +46,7 @@ The stable harness should provide at least:
 The current `search` implementation now uses the native ripgrep crate
 stack for repository-scale content and path search rather than shelling
 out to `rg`. External web research is split into `web_search` (ranked
-source discovery) and `web_fetch` (specific public URL retrieval with
-status, truncation, and content-digest metadata).
+source discovery) and `web_fetch` (a bounded read of a specific public URL).
 
 The current initial-release mode inventories are intentionally explicit:
 
@@ -104,50 +103,55 @@ The other important boundary is:
 
 ### Web Retrieval Providers
 
-`web_search` and `web_fetch` are provider-backed tools, but providers
-must sit behind the canonical tool schema.
+`web_search(query, site?, max_results?)` finds sources. Exa returns ranked
+results. OpenAI uses hosted web search in the Responses API and returns cited
+URLs first, followed by additional consulted URLs up to the requested limit.
 
-Current foundation backends:
+`web_fetch(url, format?, max_bytes?)` reads a known URL. Direct HTTP is the
+default and needs no key. It reports the origin status and final URL and checks
+each redirect. Exa Contents supplies extracted text and its source URL. Use
+direct HTTP when you need the raw response format.
 
-- `web_search`: Exa, selected through `[web].search_backend`, the
-  `BELLTOWER_WEB_SEARCH_BACKEND` override, or an explicit tool backend
-  argument
-- `web_fetch`: direct public HTTP/HTTPS fetch with explicit
-  localhost/private-address blocking, redirect validation, and byte-bounded
-  response reads before truncation
+Choose each backend independently in Belltower's `config.toml`. These settings
+also apply when the chat model runs locally or through another provider.
 
-Operator setup follows the same configuration/auth-store pattern as
-model providers:
-
-```bash
-belltower web status
-belltower web configure exa
-belltower web login exa --api-key-env EXA_API_KEY
+```toml
+[web]
+search_backend = "openai"
+fetch_backend = "direct_http"  # or "exa" for Exa Contents
 ```
 
-`belltower web login exa` stores credentials under the synthetic
-provider id `web:exa`. If no stored credential is present, Exa also
-checks the configured environment sources `EXA_API_KEY` and
-`BELLTOWER_EXA_API_KEY`. This keeps backend choice and credential
-resolution explicit without changing the model-facing `web_search`
-schema.
+For the selected search service, run its login command and paste the key at the prompt.
 
-To add a search provider, implement `WebSearchBackend` in `bt-tools` and
-register its configuration kind in the backend selector. The tool advertises
-the enabled backend IDs. Each adapter returns the query, chosen backend and
-ranked results with source URLs. Approvals, session events and offline exports
-use the same tool call and result for every adapter. [Exa adapter](../../crates/bt-tools/src/web/exa.rs)
+```bash
+belltower web login openai --storage file
+# For Exa search or fetch
+belltower web login exa --storage file
+belltower web status
+```
+
+The controller resolves `web:openai` and `web:exa` through the existing
+credential store. It also accepts `OPENAI_API_KEY` or `EXA_API_KEY`.
+`belltower web configure <id>` saves the search selection. The
+`BELLTOWER_WEB_SEARCH_BACKEND` environment variable overrides it. With
+neither set, the first enabled backend with a credential handles the search.
+OpenAI search uses `gpt-5-mini` by default. Set `model` under
+`[web.backends.openai]` to change the search model.
+
+Every tool result identifies its backend. An export contains that result and
+the recorded next model request, so a reviewer can compare what the tool
+returned with what the agent saw. The SAMtools example can be checked offline
+with `python3 scripts/verify_paper_trace.py paper.bttrace --search openai --fetch direct_http`.
+New adapters implement the operations they support in `bt-tools`.
+[OpenAI search adapter](../../crates/bt-tools/src/web/openai.rs) · [Exa search and fetch adapter](../../crates/bt-tools/src/web/exa.rs)
 
 In a hosted installation these tools run in the controller. A workspace can
 fetch a known URL through this tool even when its shell is offline. To download
 a package or dataset into shared files, the shell needs the host's workspace
 network policy. [Workspace networking](../../deploy/reference-host/README.md#give-workspace-commands-public-web-access)
 
-`web_fetch` boundedness is part of the tool contract, not just display polish:
-the direct backend stops reading once the configured byte cap is reached, then
-returns a stable content digest and an explicit `truncated` flag. Future fetch
-backends must preserve that bounded retrieval behavior so web evidence remains
-safe to inspect and export.
+Each fetch returns bounded content, a digest of the retained source bytes,
+and a `truncated` flag. For Exa, the source bytes are its extracted text.
 
 ## Guardrails
 
