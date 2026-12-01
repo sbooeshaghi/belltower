@@ -195,13 +195,13 @@
         <div id="model-list"></div>
       </fieldset>
       <p id="model-error" role="status"></p>
+      <section id="model-endpoints" aria-labelledby="endpoint-heading" hidden>
+        <h3 id="endpoint-heading">Providers <small id="endpoint-model"></small></h3>
+        <p id="endpoint-status" role="status"></p>
+        <div id="endpoint-table"></div>
+      </section>
       <button class="control" id="save-model" type="submit">Use model</button>
     </form>
-    <section id="model-endpoints" hidden>
-      <button type="button" id="back-to-models" class="text-button">← Models</button>
-      <p id="endpoint-status" role="status"></p>
-      <div id="endpoint-table"></div>
-    </section>
   </dialog>
   <dialog id="profile-dialog" aria-labelledby="profile-title">
     <header class="dialog-header">

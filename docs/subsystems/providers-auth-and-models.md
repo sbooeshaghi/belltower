@@ -40,10 +40,13 @@ state. An assistant answer or tool call may arrive with reasoning text, a
 provider-written summary, encrypted details, or no reasoning. All four are valid.
 The live and offline chat label summaries. Token usage alone supplies no text.
 
-In the browser model picker, **Providers** opens the live endpoint catalog for
-that model ID. Each route lists its provider, route tag, input and output rates,
-published token limits, and accepted parameter names. Some aliases publish an
-empty endpoint list. Inspecting a route has no effect on model selection or routing.
+The browser model picker lists OpenRouter's model-level input and output prices
+in USD per million tokens. Selecting a model shows its providers below the list.
+Each row gives endpoint prices, median time to first token over the last
+30 minutes when available, model modality, and advertised reasoning support.
+OpenRouter publishes modality for the model and reasoning controls per endpoint.
+Some aliases publish an empty endpoint list. **Use model** applies the choice to
+the next request. OpenRouter continues to choose the serving route.
 The gateway's response and raw request are the evidence for an individual call.
 [OpenRouter endpoint catalog](https://openrouter.ai/docs/api/api-reference/endpoints/list-all-endpoints-for-a-model) · [OpenRouter reasoning contract](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
 

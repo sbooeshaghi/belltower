@@ -3,7 +3,7 @@ import {previewSpaces, bindSpaces, audienceLabel, chooseAudience} from './previe
 import {fileBrowser} from './file-browser.mjs';
 import {fileView} from './files.mjs';
 import {activitySummary, appendChunk, conversation, kind, reportExcerpt, timestamp, toolLabel, toolOutcome} from './thread.mjs';
-import {agentActivity, modelFeatures, modelRate, mentionsAgent, liveClient, messageId, wireTime} from './live.mjs';
+import {agentActivity, modelFeatures, modelLatency, modelModality, modelRate, mentionsAgent, liveClient, messageId, wireTime} from './live.mjs';
 
 const $ = id => document.getElementById(id);
 const timestampFormat = new Intl.DateTimeFormat(undefined, {hour:'2-digit', minute:'2-digit', second:'2-digit'});
@@ -36,28 +36,35 @@ function button(text, onClick, className) {
   return node;
 }
 
-function endpointTable(endpoints) {
+function endpointTable(endpoints, model) {
   const table = element('table', null, 'endpoint-table');
-  table.append(element('caption', 'Published endpoints · USD per million tokens'));
+  table.setAttribute('aria-labelledby', 'endpoint-heading');
   const head = table.createTHead().insertRow();
-  for (const label of ['Provider', 'Input', 'Output', 'Supported parameters']) {
+  const columns = ['Provider', 'Input', 'Output', 'Latency', 'Model modality', 'Reasoning'];
+  for (const label of columns) {
     const column = element('th', label);
     column.scope = 'col';
+    if (label === 'Latency') column.title = 'Median time to first token over the past 30 minutes';
+    if (label === 'Reasoning') column.title = 'Whether the endpoint advertises support for reasoning';
     head.append(column);
   }
   const body = table.createTBody();
-  const number = value => value == null ? '' : value.toLocaleString('en-US');
+  const modality = modelModality(model.details) || '—';
   for (const route of endpoints) {
     const row = body.insertRow();
     const provider = element('th', route.provider);
     provider.scope = 'row';
     if (route.tag) provider.append(element('small', route.tag));
-    const limits = [route.context_tokens != null && number(route.context_tokens) + ' context',
-      route.max_output_tokens != null && number(route.max_output_tokens) + ' max output'].filter(Boolean);
-    if (limits.length) provider.append(element('small', limits.join(' · ')));
-    row.append(provider, element('td', modelRate(route.input_usd_per_token)),
-      element('td', modelRate(route.output_usd_per_token)),
-      element('td', route.supported_parameters.join(', ') || 'Unlisted'));
+    row.append(provider);
+    const reasoning = route.supported_parameters.some(p => ['reasoning','include_reasoning','reasoning_effort'].includes(p));
+    const values = [modelRate(route.input_usd_per_token), modelRate(route.output_usd_per_token),
+      modelLatency(route.latency_p50_ms), modality, reasoning ? 'Yes' : 'Unlisted'];
+    values.forEach((value, i) => {
+      const cell = row.insertCell();
+      cell.textContent = value;
+      cell.dataset.label = columns[i + 1];
+      if (value === '—') cell.title = 'Not reported';
+    });
   }
   return table;
 }
@@ -1720,9 +1727,7 @@ async function start() {
     const branch = view.branch;
     const connection = view.session.connection_id;
     const error = $('model-error');
-    const form = $('model-form');
     const details = $('model-endpoints');
-    form.hidden = false;
     details.hidden = true;
     $('model-title').textContent = live ? 'Change model' : 'Recorded models';
     search.value = '';
@@ -1762,38 +1767,50 @@ async function start() {
       $('model-label').textContent = showPrices ? 'USD per million tokens' :
         live ? 'Model for the next request' : 'Model and session';
       list.classList.toggle('with-prices', showPrices);
-      list.classList.toggle('with-providers', hasProviders);
-      let lookup = 0;
-      async function showProviders(option, opener) {
-        const id = ++lookup;
-        const back = $('back-to-models');
+      const endpointCache = new Map();
+      let selectedModel, pending, timer;
+      function cancelLookup() {
+        clearTimeout(timer);
+        pending?.abort();
+      }
+      dialog.onclose = cancelLookup;
+      function showProviders(option, typing = false) {
+        if (!hasProviders || selectedModel === option) return;
+        cancelLookup();
+        selectedModel = option;
+        details.hidden = !option;
+        if (!option) return;
         const status = $('endpoint-status');
         const container = $('endpoint-table');
-        const scroll = list.scrollTop;
-        form.hidden = true;
-        details.hidden = false;
-        $('model-title').textContent = option.label;
-        status.textContent = 'Loading providers…';
+        $('endpoint-model').textContent = option.label;
+        status.removeAttribute('title');
         container.replaceChildren();
-        back.focus();
-        back.onclick = () => {
-          ++lookup;
-          details.hidden = true;
-          form.hidden = false;
-          $('model-title').textContent = 'Change model';
-          opener.focus({preventScroll:true});
-          list.scrollTop = scroll;
-        };
-        const visible = () => active() && id === lookup && !details.hidden;
-        try {
-          const path = '/models/connections/' + encodeURIComponent(connection) + '/endpoints?';
-          const {endpoints} = await live.json(path + new URLSearchParams({model:option.value}));
-          if (!visible()) return;
+        function render(endpoints) {
           status.textContent = endpoints.length ? '' : 'OpenRouter lists no endpoints for this model ID.';
-          if (endpoints.length) container.append(endpointTable(endpoints));
-        } catch (e) { if (visible()) status.textContent = 'Could not load providers. ' + e.message; }
+          if (endpoints.length) container.append(endpointTable(endpoints, option));
+        }
+        if (endpointCache.has(option.value)) { render(endpointCache.get(option.value)); return; }
+        status.textContent = 'Loading providers…';
+        const controller = new AbortController();
+        pending = controller;
+        const load = async () => {
+          try {
+            const path = '/models/connections/' + encodeURIComponent(connection) + '/endpoints?';
+            const {endpoints} = await live.json(path + new URLSearchParams({model:option.value}), undefined, controller.signal);
+            if (!active() || controller.signal.aborted) return;
+            endpointCache.set(option.value, endpoints);
+            render(endpoints);
+          } catch (e) {
+            if (!active() || controller.signal.aborted) return;
+            status.textContent = 'Could not load providers. ';
+            status.append(button('Retry', () => { selectedModel = undefined; showProviders(option); }, 'text-button'));
+            status.title = e.message;
+          }
+        };
+        if (typing) timer = setTimeout(load, 160);
+        else void load();
       }
-      function filterModels() {
+      function filterModels(event) {
         const words = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
         const matches = options.filter(option => {
           const text = (option.label + ' ' + (option.features || '')).toLowerCase();
@@ -1806,6 +1823,7 @@ async function start() {
           const radio = element('input');
           radio.type = 'radio'; radio.name = 'model'; radio.value = option.value;
           radio.checked = option.value === selectedId;
+          radio.onchange = () => { if (radio.checked) showProviders(option); };
           const name = element('span', option.label, 'model-name');
           const features = option.details && !option.details.reasoning
             ? [option.features, 'Reasoning unlisted'].filter(Boolean).join(' · ') : option.features;
@@ -1818,13 +1836,7 @@ async function start() {
               row.append(price);
             }
           }
-          if (!hasProviders) return row;
-          const wrapper = element('div', null, 'model-option');
-          const providers = button('Providers', event => showProviders(option, event.currentTarget), 'model-providers');
-          providers.setAttribute('aria-label', 'Providers for ' + option.label);
-          providers.setAttribute('aria-controls', 'model-endpoints');
-          wrapper.append(row, providers);
-          return wrapper;
+          return row;
         });
         list.replaceChildren();
         if (showPrices && rows.length) {
@@ -1835,6 +1847,7 @@ async function start() {
         list.append(...rows);
         save.disabled = !matches.length;
         error.textContent = matches.length ? '' : 'No matching models';
+        showProviders(matches.find(option => option.value === selectedId), event?.type === 'input');
       }
       search.oninput = filterModels;
       search.onkeydown = event => {

@@ -1175,12 +1175,15 @@ pub struct ModelCatalogDetails {
 }
 
 /// One provider-advertised serving route for a model. Prices are USD per token.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ModelEndpoint {
     pub provider: String,
     pub tag: Option<String>,
     pub input_usd_per_token: Option<String>,
     pub output_usd_per_token: Option<String>,
+    /// Median time to first token over the provider's last 30 minutes, in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_p50_ms: Option<f64>,
     pub context_tokens: Option<u64>,
     pub max_output_tokens: Option<u64>,
     pub supported_parameters: Vec<String>,

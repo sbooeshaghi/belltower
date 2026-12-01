@@ -3885,6 +3885,14 @@
               "null"
             ]
           },
+          "latency_p50_ms": {
+            "description": "Median time to first token over the provider's last 30 minutes, in milliseconds.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "max_output_tokens": {
             "format": "uint64",
             "minimum": 0,

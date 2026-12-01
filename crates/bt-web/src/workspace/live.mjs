@@ -136,13 +136,18 @@ export function modelRate(raw) {
   return '$' + rate.toLocaleString('en-US', {maximumSignificantDigits: 8});
 }
 
-export function modelFeatures(details) {
+export function modelModality(details) {
   if (!details) return '';
-  const parts = [];
-  if (details.reasoning) parts.push('Reasoning');
   const input = details.input_modalities.join(', ');
   const output = details.output_modalities.join(', ');
-  if (input || output) parts.push((input || 'Unknown') + ' → ' + (output || 'Unknown'));
-  if (details.context_tokens > 0) parts.push(details.context_tokens.toLocaleString('en-US') + ' context');
-  return parts.join(' · ');
+  return input || output ? (input || '—') + ' → ' + (output || '—') : '';
+}
+
+export function modelLatency(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '—';
+  return ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toLocaleString('en-US', {maximumFractionDigits:2}) + ' s';
+}
+
+export function modelFeatures(details) {
+  return details ? [modelModality(details), details.reasoning && 'Reasoning'].filter(Boolean).join(' · ') : '';
 }

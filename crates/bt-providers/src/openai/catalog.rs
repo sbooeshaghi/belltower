@@ -35,6 +35,9 @@ pub(super) fn parse_endpoints(payload: Value) -> Result<Vec<ModelEndpoint>> {
                 tag: row["tag"].as_str().map(str::to_owned),
                 input_usd_per_token: row["pricing"]["prompt"].as_str().map(str::to_owned),
                 output_usd_per_token: row["pricing"]["completion"].as_str().map(str::to_owned),
+                latency_p50_ms: row["latency_last_30m"]["p50"]
+                    .as_f64()
+                    .filter(|ms| *ms >= 0.0),
                 context_tokens: row["context_length"].as_u64(),
                 max_output_tokens: row["max_completion_tokens"].as_u64(),
                 supported_parameters: strings(&row["supported_parameters"]),
@@ -108,11 +111,13 @@ mod tests {
         assert_eq!(alias.path(), "/v1/models/~example/latest/endpoints");
         let rows = parse_endpoints(json!({"data":{"endpoints":[
             {"provider_name":"Example","tag":"example/fast","pricing":{"prompt":"0","completion":"0.000001"},
-             "context_length":2048,"max_completion_tokens":256,"supported_parameters":["temperature","tools"]},
+             "latency_last_30m":{"p50":245.5,"p90":800},"context_length":2048,"max_completion_tokens":256,"supported_parameters":["temperature","tools"]},
             {"provider_name":"Example","tag":"example/large","supported_parameters":["reasoning"]}
         ]}})).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].input_usd_per_token.as_deref(), Some("0"));
+        assert_eq!(rows[0].latency_p50_ms, Some(245.5));
+        assert_eq!(rows[1].latency_p50_ms, None);
         assert_eq!(rows[0].output_usd_per_token.as_deref(), Some("0.000001"));
         assert_eq!(
             (rows[0].context_tokens, rows[0].max_output_tokens),

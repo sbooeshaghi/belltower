@@ -1,7 +1,7 @@
 import {appendChunk, conversation} from '../src/workspace/thread.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {agentActivity, modelFeatures, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
+import {agentActivity, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
 
 test('the event stream resumes from the last applied event after disconnect', async t => {
   const requests = [];
@@ -130,5 +130,11 @@ test('catalog rates distinguish zero, fractional, missing and variable prices', 
   for (const value of [null, '', '-1', 'unknown']) assert.equal(modelRate(value), '—');
   assert.equal(modelFeatures(null), '');
   assert.equal(modelFeatures({reasoning:true, input_modalities:['text','image'], output_modalities:['text'],
-    context_tokens:131072}), 'Reasoning · text, image → text · 131,072 context');
+    context_tokens:131072}), 'text, image → text · Reasoning');
+  assert.equal(modelModality({input_modalities:[],output_modalities:[]}), '');
+  assert.equal(modelModality({input_modalities:['image'],output_modalities:[]}), 'image → —');
+  assert.equal(modelLatency(245.5), '246 ms');
+  assert.equal(modelLatency(1505), '1.51 s');
+  assert.equal(modelLatency(0), '0 ms');
+  for (const value of [undefined, null, -1]) assert.equal(modelLatency(value), '—');
 });
