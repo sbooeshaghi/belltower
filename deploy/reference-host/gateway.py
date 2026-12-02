@@ -1,8 +1,6 @@
 """ORCID-authenticated entry point to isolated native Belltower workspaces."""
 
 import asyncio
-import base64
-import hashlib
 import hmac
 import html
 import os
@@ -10,15 +8,16 @@ import re
 import secrets
 import time
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar, web
+from identity import AuthorLink, Orcid
+from site_config import CALLBACK, ORCID_ID, ORCID_SITES, https_origin, load_site
 from store import Store
 from workers import REPO, Workers
 
 COOKIE = "__Host-bt-user"
 FLOW = "__Host-bt-login"
 ID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
-ORCID = r"[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]"
 GET = re.compile(
     r"(?:approval-mode|approvals|workflow|chat/history|events/stream|directory|file|task\.bttrace|branches/"
     + ID
@@ -66,7 +65,7 @@ async def guard(request, handler):
         raise web.HTTPNotFound()
     except (ValueError, KeyError, TypeError):
         raise web.HTTPBadRequest(text="Invalid request.")
-    except (asyncio.TimeoutError, OSError, RuntimeError):
+    except (asyncio.TimeoutError, OSError, RuntimeError, ClientError):
         raise web.HTTPServiceUnavailable(text="Workspace temporarily unavailable.")
 
 
@@ -97,25 +96,11 @@ async def login(request):
         raise web.HTTPTooManyRequests()
     binding = secrets.token_urlsafe(32)
     flows[state] = (now + 600, binding, verifier, dest)
-    challenge = (
-        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
-        .rstrip(b"=")
-        .decode()
-    )
     result = web.HTTPFound(
-        request.app["issuer"]
-        + "/auth/belltower/authorize?"
-        + urlencode(
-            {
-                "state": state,
-                "code_challenge": challenge,
-                "code_challenge_method": "S256",
-                "redirect_uri": request.app["origin"] + "/auth/callback",
-            }
-        )
+        request.app["signin"].authorize(request.app["origin"], state, verifier)
     )
     cookie(result, FLOW, binding, 600)
-    return result
+    raise result
 
 
 async def callback(request):
@@ -130,50 +115,32 @@ async def callback(request):
             text="Sign-in expired. Return to Belltower and try again."
         )
     del request.app["flows"][state]
-    if request.query.get("iss") != request.app["issuer"]:
-        raise web.HTTPUnauthorized()
     if request.query.get("error") == "access_denied":
-        return page("Sign-in cancelled", '<a href="/workspace">Return to Belltower</a>')
-    code = request.query.get("code", "")
-    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", code):
-        raise web.HTTPBadRequest()
-    async with request.app["http"].post(
-        request.app["issuer"] + "/auth/belltower/token",
-        data={
-            "code": code,
-            "code_verifier": flow[2],
-            "grant_type": "authorization_code",
-            "redirect_uri": request.app["origin"] + "/auth/callback",
-        },
-        allow_redirects=False,
-        timeout=ClientTimeout(total=15),
-    ) as upstream:
-        if upstream.status != 200:
-            raise web.HTTPUnauthorized(text="Author.link did not confirm the sign-in.")
-        payload = await upstream.json()
-    if (
-        payload.get("iss") != request.app["issuer"]
-        or payload.get("aud") != request.app["origin"]
-    ):
+        result = page("Sign-in cancelled", '<a href="/workspace">Return to Belltower</a>')
+        cookie(result, FLOW, "", 0)
+        return result
+    if "error" in request.query:
+        raise web.HTTPUnauthorized(text="Sign-in could not be confirmed. Try again.")
+    subject, name = await request.app["signin"].identify(
+        request.app["http"], request.app["origin"], request.query, flow[2]
+    )
+    if not isinstance(subject, str) or not re.fullmatch(ORCID_ID, subject):
         raise web.HTTPUnauthorized()
-    subject = payload.get("sub")
-    if not isinstance(subject, str) or not re.fullmatch(ORCID, subject):
-        raise web.HTTPUnauthorized()
-    name = payload.get("name") or subject
+    name = clean_name(name) or subject
     token = request.app["store"].login(
-        subject, name[:100], initial_owner=request.app["initial_owner"]
+        subject, name, initial_owner=request.app["initial_owner"]
     )
     result = web.HTTPSeeOther(flow[3])
     cookie(result, COOKIE, token, 43200)
     cookie(result, FLOW, "", 0)
-    return result
+    raise result
 
 
 def welcome(request):
     href = "/auth/start?" + urlencode({"next": request.rel_url.path_qs})
     return page(
         "Your workspaces",
-        f'<a class="control" href="{html.escape(href)}">Sign in with ORCID via author.link</a>',
+        f'<a class="control" href="{html.escape(href)}">{request.app["signin"].label}</a>',
     )
 
 
@@ -204,38 +171,14 @@ async def home(request):
     return web.FileResponse(request.app["assets"] / "index.html")
 
 
+def clean_name(name):
+    return re.sub(r"[\x00-\x1f\x7f]", " ", name).strip()[:100] if isinstance(name, str) else ""
+
+
 async def sync_profile_name(app, subject):
-    # Resolve the canonical public handle, then verify the account still owns it.
-    timeout = ClientTimeout(total=4)
-    try:
-        async with app["http"].head(
-            app["issuer"] + "/" + subject, allow_redirects=False, timeout=timeout
-        ) as response:
-            path = response.headers.get("Location", "")
-            if response.status != 302 or not re.fullmatch(r"/[A-Za-z0-9_.-]+", path):
-                return
-        async with app["http"].get(
-            app["issuer"] + "/api/getAuthor" + path,
-            allow_redirects=False,
-            timeout=timeout,
-        ) as response:
-            if response.status != 200:
-                return
-            profile = await response.json()
-        if (
-            not isinstance(profile, dict)
-            or profile.get("orcid") != subject
-            or profile.get("userName") != path[1:]
-        ):
-            return
-        credit = profile.get("creditName")
-        name = (credit.strip() if isinstance(credit, str) else "") or profile[
-            "userName"
-        ]
-        app["store"].update_name(subject, re.sub(r"[\x00-\x1f\x7f]", " ", name)[:100])
-    except (ClientError, asyncio.TimeoutError, ValueError):
-        # A public-profile outage must not interrupt a chat or erase its cached name.
-        return
+    name = clean_name(await app["signin"].profile_name(app["http"], subject))
+    if name:
+        app["store"].update_name(subject, name)
 
 
 async def profile_refreshes(app):
@@ -248,10 +191,12 @@ async def profile_refreshes(app):
 
 
 def refresh_names(app, members):
+    if not hasattr(app["signin"], "profile_name"):
+        return
     now = time.monotonic()
     for member in members:
         subject = member["subject"]
-        if not re.fullmatch(ORCID, subject) or now < app["profile_due"].get(subject, 0):
+        if not re.fullmatch(ORCID_ID, subject) or now < app["profile_due"].get(subject, 0):
             continue
         app["profile_due"][subject] = now + 60
         task = asyncio.create_task(sync_profile_name(app, subject))
@@ -565,12 +510,13 @@ async def health(request):
     return web.json_response({"status": "ok", "service": "belltower-hosted"})
 
 
-def application(store, resources, *, origin, issuer, initial_owner, connection):
+def application(store, resources, *, origin, signin, initial_owner, connection):
+    store.bind_issuer(signin.issuer)
     app = web.Application(middlewares=[guard], client_max_size=32 * 1024 * 1024)
     app.update(
         store=store,
         origin=origin,
-        issuer=issuer,
+        signin=signin,
         initial_owner=initial_owner,
         connection=connection,
         assets=REPO / "crates/bt-web/src/workspace",
@@ -587,7 +533,7 @@ def application(store, resources, *, origin, issuer, initial_owner, connection):
             web.get("/workspace.css", asset),
             web.get("/workspace/{file}", asset),
             web.get("/auth/start", login),
-            web.get("/auth/callback", callback),
+            web.get(CALLBACK, callback),
             web.post("/auth/logout", logout),
             web.get("/join/{token}", join),
             web.post("/join/{token}", join),
@@ -605,29 +551,24 @@ def application(store, resources, *, origin, issuer, initial_owner, connection):
     return app
 
 
-def https_origin(value):
-    url = urlsplit(value)
-    if (
-        url.scheme != "https"
-        or not url.hostname
-        or url.username is not None
-        or url.password is not None
-        or url.path not in ("", "/")
-        or url.query
-        or url.fragment
-    ):
-        raise ValueError("Expected an HTTPS origin.")
-    return "https://" + url.netloc
-
-
 if __name__ == "__main__":
     os.umask(0o077)
     state = Path(os.environ["BT_HOST_STATE"]).resolve()
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
-    owner = os.environ["BT_INITIAL_OWNER"]
-    if not re.fullmatch(ORCID, owner):
-        raise ValueError("BT_INITIAL_OWNER must be an ORCID iD.")
-    connection = os.environ.get("BT_CONNECTION", "local")
+    if (state / "host.json").exists():
+        site = load_site(state)
+        origin, owner, connection, port = (site[k] for k in ("origin", "owner", "connection", "port"))
+        signin = Orcid(ORCID_SITES[site["environment"]], site["client_id"], site["client_secret"])
+    elif "BT_AUTHORLINK_ISSUER" in os.environ:
+        signin = AuthorLink(https_origin(os.environ["BT_AUTHORLINK_ISSUER"]))
+        origin = https_origin(os.environ["BT_PUBLIC_ORIGIN"])
+        owner = os.environ["BT_INITIAL_OWNER"]
+        if not re.fullmatch(ORCID_ID, owner):
+            raise ValueError("BT_INITIAL_OWNER must be an ORCID iD.")
+        connection = os.environ.get("BT_CONNECTION", "local")
+        port = int(os.environ.get("BT_PORT", "7401"))
+    else:
+        raise SystemExit("Run deploy/reference-host/bt-host setup to configure this installation.")
     image = os.environ.get("BT_WORKER_IMAGE", "belltower-workspace")
     server = Path(
         os.environ.get("BT_SERVER_BIN", REPO / "target/debug/bt-server")
@@ -650,14 +591,14 @@ if __name__ == "__main__":
     app = application(
         Store(state / "access.sqlite"),
         resources,
-        origin=https_origin(os.environ["BT_PUBLIC_ORIGIN"]),
-        issuer=https_origin(os.environ["BT_AUTHORLINK_ISSUER"]),
+        origin=origin,
+        signin=signin,
         initial_owner=owner,
         connection=connection,
     )
     web.run_app(
         app,
         host="127.0.0.1",
-        port=int(os.environ.get("BT_PORT", "7401")),
+        port=port,
         access_log=None,
     )

@@ -15,6 +15,7 @@ from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
 import gateway
 from gateway import COOKIE, FLOW, application
+from identity import AuthorLink
 from store import Store
 from workers import REPO, Workers
 
@@ -22,7 +23,10 @@ ORIGIN = "https://lab.example"
 OWNER = "0000-0000-0000-0001"
 
 
-class HostedTests(unittest.IsolatedAsyncioTestCase):
+class HostedCase(unittest.IsolatedAsyncioTestCase):
+    def signin(self, issuer):
+        return AuthorLink(issuer)
+
     async def asyncSetUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -63,7 +67,7 @@ class HostedTests(unittest.IsolatedAsyncioTestCase):
             self.store,
             resources,
             origin=ORIGIN,
-            issuer=self.issuer,
+            signin=self.signin(self.issuer),
             initial_owner=OWNER,
             connection="local",
         )
@@ -71,6 +75,8 @@ class HostedTests(unittest.IsolatedAsyncioTestCase):
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
 
+
+class HostedTests(HostedCase):
     def test_controllers_see_late_provider_files_and_keep_workspace_overrides(self):
         workers = self.app["workers"]
         first, second = str(uuid.uuid4()), str(uuid.uuid4())

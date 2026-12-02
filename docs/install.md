@@ -3,7 +3,7 @@
 `belltower` starts the harness. `bt-server` serves the API and browser chat,
 `bt-tui` is the terminal client, and `bt-record` opens exported traces offline.
 
-For a shared installation with browser sign-in and isolated project files, see the [team host setup and acceptance test](../deploy/reference-host/README.md). A single-user installation runs directly in a local project directory.
+For a team site on your own domain, run `./deploy/reference-host/bt-host setup` from the checkout. Each installation has its own ORCID client, provider keys and workspaces. A single-user installation runs directly in a local project directory. [Team installation guide](../deploy/reference-host/README.md)
 
 ## Option 1: Cargo From A Source Checkout
 

@@ -1,47 +1,76 @@
-# Team host reference
+# Host Belltower on your domain
 
-This gateway serves the workspace UI, verifies an author.link ORCID handoff, and checks membership before forwarding a browser request to a private native Belltower server. Each workspace gets a controller, a SQLite journal, and a Docker worker with a persistent files volume. Workers start offline by default. A chat can have a narrower audience than the files it produces.
+Install once on a Linux machine. People sign in directly with ORCID and join workspaces by invitation. Each workspace has a private native controller, SQLite journal, and Docker volume for files shared across its chats.
 
-The [workspace image](../../containers/workspace/Dockerfile) supplies Bash, standard Unix text and archive tools, Git, curl, wget, fd, ripgrep, jq, file, less and ps. It includes Python with pip and venv, Rust with Cargo, and C/C++ with Make and CMake. The worker runs as an unprivileged user with a read-only system and a persistent home under `/workspace`. Install libraries and domain-specific tools per project, for example with `python -m venv .venv`. Add system-wide apt packages when building the image.
+## Install
 
-## Test from a checkout
-
-Run these commands at the repository root on Linux with Docker running, Rust from `rust-toolchain.toml`, and Python 3.12 or newer.
+Use an account that can build and run Docker containers. Install Git, Python 3.12+ with venv and pip, the Rust toolchain in `rust-toolchain.toml`, and a C compiler/linker. Point your site's DNS at the host and have an HTTPS reverse proxy available.
 
 ```sh
-python3 -m venv .venv
-.venv/bin/pip install -r deploy/reference-host/requirements.txt
-cargo build --locked --bin belltower --bin bt-server --bin bt-record
-docker build -f containers/workspace/Dockerfile -t belltower-workspace .
-BT_TEST_DOCKER=1 .venv/bin/python -m unittest discover -v -s deploy/reference-host
-.venv/bin/python scripts/workspace_assay_acceptance.py --bin-dir target/debug --out "$(mktemp -d)/assay"
+git clone https://github.com/sbooeshaghi/belltower.git
+cd belltower
+./deploy/reference-host/bt-host setup
 ```
 
-The tests use a temporary identity service, fresh workspace IDs, and a scripted model stream. They open a private chat, deny another member access to its child and export, share a CSV across chats, and open an exported trace. The assay executes real Python in both workspaces, compares the figures, imports each trace twice into a fresh journal, and checks the raw chunks against the originals byte for byte. On a machine without Docker, omit `BT_TEST_DOCKER` to run the sign-in, membership, and asset tests independently.
+1. Give setup your public origin, such as `https://lab.example.org`. It prints the exact callback, in this example `https://lab.example.org/auth/callback`.
+2. Register that callback once in ORCID Developer Tools. Enter the issued client ID and secret at the setup prompts. Choose the initial owner's ORCID iD, a model connection and a loopback port. The default connection is OpenRouter. Choose `local` for a model served on this host. [Register an ORCID client](https://info.orcid.org/documentation/integration-guide/registering-a-public-api-client/)
+3. Configure the model and optional search using the commands below, then run `./deploy/reference-host/bt-host serve`. Forward your public hostname to the loopback port. For example, this Caddy site block serves the default port:
 
-## Run with the author.link adapter
+```caddyfile
+lab.example.org {
+    reverse_proxy 127.0.0.1:7401
+}
+```
 
-Set `BT_PUBLIC_ORIGIN` to the installation's HTTPS origin and `BT_AUTHORLINK_ISSUER` to the HTTPS origin of the author.link service. The issuer must register the exact callback at `BT_PUBLIC_ORIGIN/auth/callback`. Set `BT_INITIAL_OWNER` to the first owner's ORCID iD and `BT_HOST_STATE` to a private directory for this installation. Then run `.venv/bin/python deploy/reference-host/gateway.py` behind an HTTPS reverse proxy. The gateway binds to loopback on port 7401 by default. Override it with `BT_PORT`.
+Open the public URL and sign in as the designated owner. The first sign-in creates the initial workspace. Send a **workspace invitation** to a colleague. They sign in with their own ORCID and accept it.
 
-The owner's first verified sign-in creates the initial workspace exactly once. Other people join by invitation. A fresh install starts with an empty chat list. The original pilot's one-time history import stays in its deployment.
-
-`BT_CONNECTION` selects the chat connection offered by the gateway and defaults to `local`. `BT_SERVER_BIN` and `BT_WORKER_IMAGE` select the native binary and worker image. The defaults match the build commands above.
-
-This directory is the executable reference for the planned Rust team host. Its sign-in adapter implements author.link's ORCID handoff. Generic institutional OIDC and worker replacement are later stages of the [team installation plan](../../docs/planning/team-installation.md).
+For unattended setup, set `BT_PUBLIC_ORIGIN`, `BT_INITIAL_OWNER`, `BT_ORCID_CLIENT_ID`, and `BT_ORCID_CLIENT_SECRET_FILE` (a file containing the secret). Optional inputs are `BT_ORCID_ENVIRONMENT` (`production` or `sandbox`), `BT_CONNECTION`, and `BT_PORT`. Setup reads these when it creates the site settings. Sandbox uses its own ORCID registration and a separate state directory.
 
 ## Provider keys
 
-The installation administrator supplies the model and tool keys. To use OpenRouter for chat and Exa for search, set `BT_CONNECTION=openrouter` in the gateway's environment. Run the following as the service account with `BT_HOST_STATE` set to the gateway's state directory and the `belltower` launcher on your path.
+Run the native launcher through `bt-host provider` to keep this installation's credentials separate from your personal CLI. For OpenRouter chat and Exa search:
 
 ```sh
-install -d -m 700 "$BT_HOST_STATE/provider"
-BELLTOWER_CONFIG_DIR="$BT_HOST_STATE/provider" belltower login openrouter --storage file
-BELLTOWER_CONFIG_DIR="$BT_HOST_STATE/provider" belltower web login exa --storage file
+./deploy/reference-host/bt-host provider login openrouter
+./deploy/reference-host/bt-host provider web login exa
+./deploy/reference-host/bt-host provider web configure exa
+./deploy/reference-host/bt-host provider web status
 ```
 
-Controllers read the installation's `provider/auth.json` when resolving credentials. A workspace can also have its own operator-managed `config/auth.json`. The worker container mounts the project's files. Keys entered through these prompts stay on the controller. Workspace members use the configured providers across chats. The web host has no per-person key entry or billing.
+Use `openai` in the two web commands for OpenAI search. Direct HTTP fetch works without a key. For an environment-backed credential, use e.g. `provider login openrouter --api-key-env LAB_MODEL_TOKEN` and supply that variable to the running service. These are installation-wide keys used by native controllers. The Docker worker sees the workspace volume.
 
-Set the search provider and model endpoint in `provider/config.toml`. Restart the controllers after changing settings. An OpenAI search key uses the separate `web login openai` slot. A local model and direct HTTP fetch can both run without a key. [Connection examples](../../docs/install.md#choose-providers) · [Web tool settings](../../docs/subsystems/tools-context-and-approvals.md#web-retrieval-providers)
+The `local` connection defaults to `http://127.0.0.1:11434/v1` on the controller host. For another compatible model service, set its endpoint and default model in the site's `provider/config.toml`. Use that connection name in the site settings and restart the gateway. [Model connection examples](../../docs/install.md#choose-providers) · [Web adapters and fetch settings](../../docs/subsystems/tools-context-and-approvals.md#web-retrieval-providers)
+
+## Site data and operation
+
+`BT_HOST_STATE` selects a private directory outside the checkout. The default is `$XDG_STATE_HOME/belltower-host` or `~/.local/state/belltower-host`. Set it for every `bt-host` command and for the service. Give a second site its own directory, ORCID client, hostname and loopback port.
+
+| Location | Contents |
+| --- | --- |
+| `host.json` | Site origin, owner, connection, port and ORCID credentials. Owner-readable only. |
+| `provider/` | Native model and tool configuration and credential store. |
+| `access.sqlite` | Verified accounts, browser sessions, invitations and chat audiences. |
+| `<workspace-id>/` | The native journal and private controller configuration. |
+| Docker volume `bt-space-<workspace-id>-files` | Project files shared by the people and agents in the workspace. |
+
+Supervise the foreground `bt-host serve` command with your service manager under the setup account. `GET /health` checks the gateway. To update the checkout, stop the gateway, update Git, run setup again, and restart it. Setup reuses saved settings and credentials. New workers use the image tagged with the checkout revision. Keep existing containers and their volumes together because the journal verifies the worker's container ID.
+
+## Test from a checkout
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r deploy/reference-host/requirements.txt
+BT_TEST_INSTALL=1 .venv/bin/python -m unittest discover -v -s deploy/reference-host -p test_installation.py
+BT_TEST_DOCKER=1 BT_SERVER_BIN="$PWD/target/release/bt-server" \
+  BT_WORKER_IMAGE="belltower-workspace:$(git rev-parse --short=12 HEAD)" \
+  .venv/bin/python -m unittest discover -v -s deploy/reference-host
+```
+
+The first test installs twice into disposable state, configures separate model and search credentials, starts the installed gateway, and checks its ORCID redirect. The remaining tests exercise the token exchange with a controlled identity service, collaboration, chat privacy, shared files, and trace viewing. The Linux installation workflow also compares a known assay in a local directory and a container, then checks the exported evidence byte for byte.
+
+## Existing author.link integrations
+
+A deployment using the handoff adapter can still start `gateway.py` with `BT_AUTHORLINK_ISSUER`, `BT_PUBLIC_ORIGIN`, `BT_INITIAL_OWNER`, and its own `BT_HOST_STATE`. Register the exact `/auth/callback` URL with the issuer. Its existing `BT_SERVER_BIN`, `BT_CONNECTION`, `BT_WORKER_IMAGE`, and `BT_PORT` settings select the controller. The adapter also refreshes verified public display names. Direct ORCID uses the name returned at sign-in.
 
 ## Give workspace commands public web access
 

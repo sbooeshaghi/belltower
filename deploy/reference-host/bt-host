@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Install and run the optional team host from a Belltower checkout."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from site_config import configure_site
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+USAGE = """Usage: bt-host setup | serve | provider <belltower arguments>
+
+  setup      Configure sign-in, install the gateway, and build the workspace image
+  serve      Start the configured gateway on loopback
+  provider   Run the native launcher with this installation's provider settings
+
+BT_HOST_STATE selects the installation directory (default: ~/.local/state/belltower-host)."""
+
+
+def main(args):
+    if not args or args == ["--help"] or args == ["-h"]:
+        print(USAGE)
+        return
+    command = args[0]
+    if (
+        command not in ("setup", "serve", "provider")
+        or (command != "provider" and len(args) != 1)
+        or (command == "provider" and len(args) < 2)
+    ):
+        raise ValueError(USAGE)
+    os.umask(0o077)
+    state_home = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+    state = (
+        Path(os.environ.get("BT_HOST_STATE", state_home / "belltower-host"))
+        .expanduser()
+        .resolve()
+    )
+    if state.is_relative_to(REPO):
+        raise ValueError("Choose a BT_HOST_STATE directory outside the checkout.")
+    python = state / "venv/bin/python"
+    binaries = REPO / "target/release"
+    env = dict(os.environ, BT_HOST_STATE=str(state))
+    if command == "provider":
+        if (
+            not (state / "host.json").is_file()
+            or not (binaries / "belltower").is_file()
+        ):
+            raise ValueError("Run bt-host setup first.")
+        env.update(
+            BELLTOWER_CONFIG_DIR=str(state / "provider"), BELLTOWER_AUTH_STORE="file"
+        )
+        os.execve(binaries / "belltower", ["belltower", *args[1:]], env)
+    revision = subprocess.check_output(
+        ["git", "rev-parse", "--short=12", "HEAD"], cwd=REPO, text=True
+    ).strip()
+    image = "belltower-workspace:" + revision
+    if command == "serve":
+        if (
+            not (state / "host.json").is_file()
+            or not python.is_file()
+            or not (binaries / "bt-server").is_file()
+        ):
+            raise ValueError("Run bt-host setup first.")
+        env.update(BT_SERVER_BIN=str(binaries / "bt-server"), BT_WORKER_IMAGE=image)
+        os.execve(python, [str(python), str(HERE / "gateway.py")], env)
+
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if state.stat().st_mode & 0o077:
+        raise ValueError(f"Use a private state directory, or run chmod 700 '{state}'.")
+    site = configure_site(state)
+    (state / "provider").mkdir(mode=0o700, exist_ok=True)
+    subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"], check=True)
+    if not python.is_file():
+        subprocess.run([sys.executable, "-m", "venv", str(state / "venv")], check=True)
+    subprocess.run(
+        [str(python), "-m", "pip", "install", "-r", str(HERE / "requirements.txt")],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--release",
+            "--locked",
+            "--target-dir",
+            str(binaries.parent),
+            "--bin",
+            "belltower",
+            "--bin",
+            "bt-server",
+            "--bin",
+            "bt-record",
+        ],
+        cwd=REPO,
+        check=True,
+    )
+    subprocess.run(
+        [
+            "docker",
+            "build",
+            "-f",
+            "containers/workspace/Dockerfile",
+            "-t",
+            image,
+            ".",
+        ],
+        cwd=REPO,
+        check=True,
+    )
+    print(f"Installed for {site['origin']}. Forward HTTPS to 127.0.0.1:{site['port']}.")
+    if site["connection"] != "local":
+        print(
+            f"For a model key, run: deploy/reference-host/bt-host provider login {site['connection']}"
+        )
+    print("Start the site: deploy/reference-host/bt-host serve")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as exc:
+        sys.exit(str(exc))

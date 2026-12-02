@@ -8,6 +8,9 @@ import uuid
 from contextlib import contextmanager
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS signin_issuer (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), issuer TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS accounts (
     subject TEXT PRIMARY KEY, name TEXT NOT NULL
 );
@@ -56,6 +59,14 @@ class Store:
                 yield db
         finally:
             db.close()
+
+    def bind_issuer(self, issuer):
+        """Separate sandbox and production identities even when their iDs match."""
+        with self.connect() as db:
+            db.execute("INSERT OR IGNORE INTO signin_issuer VALUES (1, ?)", (issuer,))
+            stored = db.execute("SELECT issuer FROM signin_issuer WHERE singleton=1").fetchone()[0]
+            if stored != issuer:
+                raise ValueError("This state belongs to another sign-in issuer. Use a separate BT_HOST_STATE.")
 
     def login(self, subject, name, *, initial_owner=None):
         """Called only after the identity provider verifies this subject."""
