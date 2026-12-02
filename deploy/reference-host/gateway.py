@@ -598,7 +598,7 @@ if __name__ == "__main__":
     )
     web.run_app(
         app,
-        host="127.0.0.1",
+        host=os.environ.get("BT_GATEWAY_BIND", "127.0.0.1"),
         port=port,
         access_log=None,
     )

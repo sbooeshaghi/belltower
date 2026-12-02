@@ -1,0 +1,31 @@
+name: Team host images
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the team host and workspace for this revision
+        run: |
+          revision=$(git rev-parse --short=12 HEAD)
+          docker build --build-arg CARGO_BUILD_JOBS=4 -f deploy/reference-host/Dockerfile -t "belltower-team:$revision" .
+          docker build -f containers/workspace/Dockerfile -t "belltower-workspace:$revision" .
+          docker run --rm --network none "belltower-team:$revision" belltower --version
+          docker run --rm --network none "belltower-team:$revision" bt-record --help > /dev/null
+          printf '%s\n' '{"operation":"validate"}' | docker run --rm -i --network none "belltower-workspace:$revision" bt-workspace | jq -e . >/dev/null
+          docker save "belltower-team:$revision" "belltower-workspace:$revision" | gzip -1 > team-images.tar.gz
+          sha256sum team-images.tar.gz > team-images.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: belltower-team-linux-amd64
+          path: |
+            team-images.tar.gz
+            team-images.sha256
+          compression-level: 0
+          retention-days: 2

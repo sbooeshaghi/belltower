@@ -70,6 +70,8 @@ The first test installs twice into disposable state, configures separate model a
 
 ## Existing author.link integrations
 
+See [Container installation](#container-installation) for a second site on a shared server.
+
 A deployment using the handoff adapter can still start `gateway.py` with `BT_AUTHORLINK_ISSUER`, `BT_PUBLIC_ORIGIN`, `BT_INITIAL_OWNER`, and its own `BT_HOST_STATE`. Register the exact `/auth/callback` URL with the issuer. Its existing `BT_SERVER_BIN`, `BT_CONNECTION`, `BT_WORKER_IMAGE`, and `BT_PORT` settings select the controller. The adapter also refreshes verified public display names. Direct ORCID uses the name returned at sign-in.
 
 ## Give workspace commands public web access
@@ -92,3 +94,27 @@ BT_TEST_WEB_NETWORK=1 .venv/bin/python -m unittest discover -s deploy/reference-
 ```
 
 The live test uses two disposable workers to check public retrieval, peer isolation, restart, and switching back to offline. The controller manages the separate credentials for ranked `web_search`. Direct `web_fetch` accepts a public URL and needs no search key. [Web tool configuration](../../docs/subsystems/tools-context-and-approvals.md#web-retrieval-providers)
+
+## Container installation
+
+Give the site a dedicated Linux account with its own rootless Docker engine. The team container runs the gateway and private native controllers. Each workspace gets a worker on that same engine. Point Docker commands at the site's Unix socket. The container's startup check requires a rootless engine. [Docker rootless setup](https://docs.docker.com/engine/security/rootless/)
+
+From the checkout, as the site account:
+
+```sh
+export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/docker.sock"
+revision=$(git rev-parse --short=12 HEAD)
+export BT_GATEWAY_IMAGE="belltower-team:$revision" BT_WORKER_IMAGE="belltower-workspace:$revision"
+export BT_HOST_STATE="$HOME/site" BT_PORT=7412
+install -d -m 700 "$BT_HOST_STATE" "$BT_HOST_STATE/provider"
+docker build -f deploy/reference-host/Dockerfile -t "$BT_GATEWAY_IMAGE" .
+docker build -f containers/workspace/Dockerfile -t "$BT_WORKER_IMAGE" .
+docker run --rm -it -v "$BT_HOST_STATE:/state" -e BT_PORT "$BT_GATEWAY_IMAGE" \
+  python -c 'import sys; sys.path.insert(0,"deploy/reference-host"); from pathlib import Path; from site_config import configure_site; configure_site(Path("/state"))'
+docker compose -f deploy/reference-host/compose.yaml up -d
+docker compose -f deploy/reference-host/compose.yaml exec gateway belltower login openrouter --storage file
+```
+
+The optional **Team host images** GitHub Actions workflow builds the two Linux amd64 images off-host. Download its artifact, verify it with `sha256sum -c team-images.sha256`, and run `docker load -i team-images.tar.gz` on the site's engine in place of the two build commands. Use the workflow's checkout revision for both image tags.
+
+Point the site's HTTPS reverse proxy to `127.0.0.1:$BT_PORT`. Use the same port in `host.json`. The gateway runs with a read-only root filesystem. Workspace commands start offline. Model requests, configured web search, and direct web fetch run on the controller. The filtered bridge for a system Docker engine applies only inside that engine's own network namespace.

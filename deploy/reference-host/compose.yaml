@@ -1,0 +1,32 @@
+services:
+  gateway:
+    image: ${BT_GATEWAY_IMAGE:?set the gateway image}
+    ports:
+      - "127.0.0.1:${BT_PORT:?set the port from host.json}:${BT_PORT}"
+    environment:
+      BT_WORKER_IMAGE: ${BT_WORKER_IMAGE:?set the workspace image}
+    volumes:
+      - type: bind
+        source: ${BT_HOST_STATE:?set the site state directory}
+        target: /state
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${XDG_RUNTIME_DIR:?run as the site service account}/docker.sock
+        target: /run/site-engine.sock
+        bind:
+          create_host_path: false
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=128m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 256
+    mem_limit: 1536m
+    cpus: 1.5
+    restart: unless-stopped
+    logging:
+      options:
+        max-size: "5m"
+        max-file: "2"

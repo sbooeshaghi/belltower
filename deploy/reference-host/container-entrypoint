@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+security=$(docker info --format '{{range .SecurityOptions}}{{println .}}{{end}}')
+if ! printf '%s\n' "$security" | grep -Fxq 'name=rootless'; then
+    echo 'The team host needs a dedicated rootless Docker engine.' >&2
+    exit 1
+fi
+exec python /opt/belltower/deploy/reference-host/gateway.py

@@ -5,3 +5,8 @@
 !crates/**
 !data/
 !data/**
+!deploy/
+!deploy/reference-host/
+!deploy/reference-host/*.py
+!deploy/reference-host/requirements.txt
+!deploy/reference-host/container-entrypoint
