@@ -398,6 +398,8 @@ impl BelltowerRuntime {
                 })
             })
             .collect::<Vec<_>>();
+        let file_versions =
+            bt_tools::FileVersions::from_messages(context_messages.iter().map(|r| &r.message));
         let messages = context_messages
             .into_iter()
             .map(|record| record.message)
@@ -491,6 +493,7 @@ impl BelltowerRuntime {
             context_boundary_seq_id,
             message_sources,
             request: output.request,
+            file_versions,
             compaction,
         })
     }

@@ -3,10 +3,7 @@ use bt_core::{BelltowerConfig, RelatedSessionMessageStatus, Role, SessionToolMod
 use tempfile::NamedTempFile;
 
 fn context() -> ToolContext {
-    ToolContext {
-        project_root: "/tmp/project".into(),
-        cancellation: None,
-    }
+    ToolContext::new("/tmp/project".into())
 }
 
 fn fixture() -> (

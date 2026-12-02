@@ -294,9 +294,27 @@ shipped defaults in [00-core.md](../../data/prompts/00-core.md) and
 
 The workspace prompt tells the agent to read an existing file and preserve
 collaborators' edits. If the target text is missing or occurs more than once,
-the `edit` tool asks the agent to reread the current file. A whole-file
-`write` can replace the latest contents regardless of which version the agent
-read. The November 2025 Codex prompt also addresses edits made by other
+the `edit` tool asks the agent to reread the current file. Successful `read`
+and `write` results record a `content_hash` over the exact file bytes, even
+when the read returns a line range. Text reads within the output limit retain
+the file's line endings. A whole-file `write` checks the version
+recorded in that branch before the model requested the change. A new path
+can be created immediately. If the file exists without a recorded version,
+or its contents changed, the tool returns a conflict and asks for a fresh
+read. File tools accept workspace-relative paths and the in-workspace paths
+returned by `read` and `list`. The exported tool history shows the conflict
+and any retry.
+
+The local and container backends use the same check. Native file mutations
+through one workspace controller are serialized. Shell commands and external
+editors have their own write behavior. The current fingerprint is SHA-256,
+encoded as `sha256:` followed by 64 lowercase hex digits. If hashing large
+files becomes a measured bottleneck, a workspace backend could use its own
+revision token while keeping the same read and conditional-write behavior.
+If traces show frequent conflicts between independent edits, revisit targeted
+patches or a three-way merge that reports overlapping changes.
+
+The November 2025 Codex prompt also addresses edits made by other
 people. Claude Code 1.0.0 put its instruction to reread a changed file in the
 write tool's response.
 [Codex prompt](https://github.com/openai/codex/blob/daf77b845230c35c325500ff73fe72a78f3b7416/codex-rs/core/gpt_5_codex_prompt.md#L12-L16) · [Claude Code 1.0.0](https://www.npmjs.com/package/@anthropic-ai/claude-code/v/1.0.0)

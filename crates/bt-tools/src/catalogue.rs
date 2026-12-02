@@ -245,10 +245,7 @@ mod tests {
         let result = tool
             .execute(
                 json!({"call_id": "call-1", "query": "trace"}),
-                ToolContext {
-                    project_root: camino::Utf8PathBuf::from("."),
-                    cancellation: None,
-                },
+                ToolContext::new(camino::Utf8PathBuf::from(".")),
             )
             .await
             .expect("catalogue result");

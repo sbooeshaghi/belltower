@@ -49,6 +49,7 @@ pub struct PreparedTurnContext {
     pub context_boundary_seq_id: Option<i64>,
     pub message_sources: Vec<bt_core::ContextMessageSourceRef>,
     pub request: bt_core::CompletionRequest,
+    pub(crate) file_versions: bt_tools::FileVersions,
     pub compaction: Option<ContextCompactionReport>,
 }
 
@@ -142,6 +143,7 @@ pub struct ResumableToolCall {
     pub requested_seq_id: i64,
     pub settings_revision_id: u64,
     pub tool_call: ToolCall,
+    pub expected_file_hash: Option<bt_core::PortableHash>,
     pub approval_request_snapshot: Option<bt_core::ApprovalRequestSnapshot>,
 }
 

@@ -101,7 +101,7 @@ pub(super) async fn run_shell_command(
     // Admission is durable. Keep bounded execution and its terminal write alive
     // even when the requesting HTTP connection is dropped.
     tokio::spawn(async move {
-        match execute_tool_call(&state, &session, branch.branch_id, None, &tool_call).await {
+        match execute_tool_call(&state, &session, branch.branch_id, None, &tool_call, None).await {
             Ok(tool_result) => {
                 let output = format_shell_command_output(&tool_result);
                 let success = !tool_result.is_error;

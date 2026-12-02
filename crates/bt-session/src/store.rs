@@ -2868,6 +2868,29 @@ impl SqliteSessionStore {
         Ok(events)
     }
 
+    /// Journal boundary of the model request that produced a pending call.
+    pub fn model_request_before(
+        &self,
+        session_id: SessionId,
+        branch_id: BranchId,
+        turn_id: TurnId,
+        requested_seq_id: i64,
+    ) -> Result<Option<i64>> {
+        self.connection
+            .query_row(
+                "SELECT MAX(recorded_seq_id) FROM context_manifest_projection
+             WHERE session_id = ?1 AND branch_id = ?2 AND turn_id = ?3 AND recorded_seq_id < ?4",
+                params![
+                    session_id.to_string(),
+                    branch_id.to_string(),
+                    turn_id.to_string(),
+                    requested_seq_id
+                ],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)
+    }
+
     pub fn load_turn_context_manifests(
         &self,
         session_id: SessionId,

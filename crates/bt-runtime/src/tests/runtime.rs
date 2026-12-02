@@ -5894,6 +5894,140 @@ fn session_execution_reports_turn_start_provenance() {
 }
 
 #[test]
+fn pending_write_uses_the_observation_before_its_model_request() {
+    let db = NamedTempFile::new().unwrap();
+    let runtime =
+        BelltowerRuntime::open(BelltowerConfig::from_embedded().unwrap(), db.path()).unwrap();
+    let (session, branch) = runtime
+        .create_session(
+            "/workspace".into(),
+            ConnectionId::new("openai"),
+            Some("o4-mini".into()),
+            SessionToolMode::Standard,
+            None,
+            None,
+        )
+        .unwrap();
+    let (sid, bid, tid) = (session.session_id, branch.branch_id, TurnId::new());
+    let args = json!({"path": "settings", "content": "replacement"});
+    let observe = |id: &str, hash: &bt_core::PortableHash| {
+        let call = ToolCall {
+            call_id: id.into(),
+            tool_name: "read".into(),
+            arguments: json!({"path": "settings"}),
+        };
+        runtime
+            .append_raw_message(
+                &session,
+                &branch,
+                Message::from_part(Role::Assistant, MessagePart::ToolCall { call }),
+                None,
+            )
+            .unwrap();
+        let result = ToolResultEnvelope {
+            call_id: ToolCallId::new(id),
+            tool_name: "read".into(),
+            is_error: false,
+            output: json!({"path": "/workspace/settings", "content_hash": hash, "content": "calibration sample\n".repeat(800)}),
+            duration_ms: None,
+        };
+        runtime
+            .append_raw_message(
+                &session,
+                &branch,
+                Message::from_part(Role::Tool, MessagePart::ToolResult { result }),
+                None,
+            )
+            .unwrap();
+    };
+    let first = bt_core::PortableHash::from_sha256_hex("a".repeat(64));
+    observe("before", &first);
+    runtime
+        .append_message(
+            &session,
+            &branch,
+            Role::User,
+            "earlier conversation ".repeat(1000),
+        )
+        .unwrap();
+    runtime
+        .append_message(&session, &branch, Role::Assistant, "Acknowledged.")
+        .unwrap();
+    runtime
+        .append_message(&session, &branch, Role::User, "Update the settings.")
+        .unwrap();
+    let prepared = runtime
+        .compact_branch_context(&session, &branch, None, Vec::new(), None)
+        .unwrap();
+    assert!(prepared.compaction.is_some());
+    assert!(
+        !prepared
+            .request
+            .messages
+            .iter()
+            .any(|m| m.tool_result().is_some())
+    );
+    assert_eq!(
+        prepared
+            .file_versions
+            .for_write(&session.project_root, &args),
+        Some(first.clone())
+    );
+    runtime
+        .record_turn_started(
+            sid,
+            bid,
+            tid,
+            "openai-compatible".into(),
+            "test".into(),
+            1,
+            session.settings_revision_id,
+            TurnStartSource::UserMessage,
+            None,
+        )
+        .unwrap();
+    runtime
+        .record_context_manifest(
+            sid,
+            bid,
+            ContextManifest::from_completion_request(
+                tid,
+                bid,
+                1,
+                "openai-compatible",
+                "test",
+                session.settings_revision_id,
+                prepared.context_boundary_seq_id,
+                &prepared.request,
+                false,
+                &prepared.message_sources,
+            ),
+        )
+        .unwrap();
+    // A sibling tool can finish before the pending write is even dispatched.
+    observe(
+        "sibling",
+        &bt_core::PortableHash::from_sha256_hex("b".repeat(64)),
+    );
+    let call = ToolCallId::new("pending-write");
+    runtime
+        .record_tool_call_requested(sid, bid, call.clone(), "write".into(), args, Some(tid))
+        .unwrap();
+    runtime
+        .record_approval_requested(sid, bid, call.clone(), "write".into(), Some(tid))
+        .unwrap();
+    observe(
+        "after",
+        &bt_core::PortableHash::from_sha256_hex("c".repeat(64)),
+    );
+    let pending = runtime
+        .resumable_approval_call(sid, call, "write")
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.expected_file_hash, Some(first));
+}
+
+#[test]
 fn session_execution_includes_projected_context_manifests() {
     let config = BelltowerConfig::from_embedded().expect("config");
     let file = NamedTempFile::new().expect("tempfile");

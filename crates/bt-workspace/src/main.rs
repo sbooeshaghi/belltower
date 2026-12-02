@@ -1,6 +1,6 @@
 //! One request per invocation. Keeping stdin open leases the operation to its caller.
 #![forbid(unsafe_code)]
-use bt_core::{BelltowerConfig, CancellationSignal, SessionToolMode, ToolContext};
+use bt_core::{BelltowerConfig, CancellationSignal, PortableHash, SessionToolMode, ToolContext};
 use bt_tools::BuiltInToolRegistry;
 use bt_workspace::{CONTAINER_ROOT, PROJECT_TOOLS, WorkspaceRequest};
 use camino::Utf8Path;
@@ -23,30 +23,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             name,
             arguments,
             timeout_seconds,
-        } => {
-            if !PROJECT_TOOLS.contains(&name.as_str()) {
-                return Err("unknown workspace operation".into());
-            }
-            let mut config = BelltowerConfig::from_embedded()?;
-            config.approval.shell_timeout_seconds = timeout_seconds;
-            let tool = BuiltInToolRegistry::new_with_config(SessionToolMode::Standard, &config)
-                .get(&name)
-                .ok_or("unknown tool")?;
-            let signal = CancellationSignal::new();
-            let closed = signal.clone();
-            std::thread::spawn(move || {
-                let _ = io::stdin().read(&mut [0]);
-                closed.cancel();
-            });
-            serde_json::to_value(
-                tool.execute(
-                    arguments,
-                    ToolContext::new(root.into()).with_cancellation(signal),
-                )
-                .await?,
-            )?
-        }
+        } => execute(&name, arguments, timeout_seconds, None).await?,
+        WorkspaceRequest::Write {
+            arguments,
+            expected_hash,
+            timeout_seconds,
+        } => execute("write", arguments, timeout_seconds, expected_hash).await?,
     };
     serde_json::to_writer(io::stdout().lock(), &value)?;
     Ok(())
+}
+
+async fn execute(
+    name: &str,
+    arguments: serde_json::Value,
+    timeout_seconds: u64,
+    expected_file_hash: Option<PortableHash>,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    if !PROJECT_TOOLS.contains(&name) {
+        return Err("unknown workspace operation".into());
+    }
+    let mut config = BelltowerConfig::from_embedded()?;
+    config.approval.shell_timeout_seconds = timeout_seconds;
+    let tool = BuiltInToolRegistry::new_with_config(SessionToolMode::Standard, &config)
+        .get(name)
+        .ok_or("unknown tool")?;
+    let signal = CancellationSignal::new();
+    let closed = signal.clone();
+    std::thread::spawn(move || {
+        let _ = io::stdin().read(&mut [0]);
+        closed.cancel();
+    });
+    let mut context = ToolContext::new(CONTAINER_ROOT.into()).with_cancellation(signal);
+    context.expected_file_hash = expected_file_hash;
+    Ok(serde_json::to_value(
+        tool.execute(arguments, context).await?,
+    )?)
 }

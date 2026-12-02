@@ -41,6 +41,8 @@ impl CancellationSignal {
 pub struct ToolContext {
     pub project_root: camino::Utf8PathBuf,
     pub cancellation: Option<CancellationSignal>,
+    /// Version observed by this branch before requesting a whole-file write.
+    pub expected_file_hash: Option<crate::PortableHash>,
 }
 
 impl ToolContext {
@@ -49,6 +51,7 @@ impl ToolContext {
         Self {
             project_root,
             cancellation: None,
+            expected_file_hash: None,
         }
     }
 

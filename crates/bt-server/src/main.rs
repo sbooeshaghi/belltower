@@ -934,7 +934,7 @@ async fn run_resumed_approval_turn(
                 &turn_session,
                 branch.branch_id,
                 Some(resumed.turn_id()),
-                &resumable.tool_call,
+                &resumable,
                 decision,
             )
             .await

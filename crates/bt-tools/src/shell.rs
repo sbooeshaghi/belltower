@@ -263,10 +263,7 @@ mod tests {
                     "call_id": "call-1",
                     "timeout_seconds": 1
                 }),
-                ToolContext {
-                    project_root: root.clone(),
-                    cancellation: None,
-                },
+                ToolContext::new(root.clone()),
             )
             .await
             .expect("shell result");

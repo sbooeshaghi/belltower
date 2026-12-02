@@ -3,17 +3,20 @@ use crate::{
     text::{MAX_TOOL_RESULT_BYTES, MAX_TOOL_RESULT_LINES, truncate_text},
 };
 use bt_core::{
-    ApprovalRequirement, BelltowerError, Result, ToolContext, ToolDisplayGroup, ToolExecutionMode,
-    ToolExecutor, ToolInterruptBehavior, ToolMetadata, ToolResultEnvelope, ToolRiskClass, ToolSpec,
+    ApprovalRequirement, BelltowerError, PortableHash, Result, ToolContext, ToolDisplayGroup,
+    ToolExecutionMode, ToolExecutor, ToolInterruptBehavior, ToolMetadata, ToolResultEnvelope,
+    ToolRiskClass, ToolSpec,
 };
 use camino::{Utf8Path, Utf8PathBuf};
 use ignore::WalkBuilder;
 use regex::Regex;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::fs;
 use std::future::Future;
-use std::io::{BufRead, BufReader, Read};
-use std::path::{Component, Path};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::Component;
 use std::pin::Pin;
 
 type ToolFuture<'a> = Pin<Box<dyn Future<Output = Result<ToolResultEnvelope>> + Send + 'a>>;
@@ -63,15 +66,27 @@ impl ToolExecutor for ReadTool {
             let start_line = arguments.get("start_line").and_then(Value::as_u64);
             let end_line = arguments.get("end_line").and_then(Value::as_u64);
             let resolved = resolve_within_root(&context.project_root, &path)?;
-            let bytes = fs::read(&resolved)?;
-            let output = if is_binary(&bytes) {
+            let bytes = match fs::read(&resolved) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(tool_result(
+                        call_id,
+                        "read",
+                        true,
+                        json!({
+                            "path": resolved, "exists": false, "error": error.to_string(),
+                        }),
+                    ));
+                }
+                bytes => bytes?,
+            };
+            let mut output = if is_binary(&bytes) {
                 json!({
                     "path": resolved.to_string(),
                     "binary": true,
                     "size_bytes": bytes.len(),
                 })
             } else {
-                let text = String::from_utf8_lossy(&bytes).into_owned();
+                let text = String::from_utf8_lossy(&bytes);
                 let sliced = slice_lines(&text, start_line, end_line);
                 json!({
                     "path": resolved.to_string(),
@@ -79,6 +94,7 @@ impl ToolExecutor for ReadTool {
                     "content": truncate_text(&sliced, MAX_TOOL_RESULT_LINES, MAX_TOOL_RESULT_BYTES),
                 })
             };
+            output["content_hash"] = json!(content_hash(&bytes));
             Ok(tool_result(call_id, "read", false, output))
         })
     }
@@ -88,7 +104,7 @@ impl ToolExecutor for WriteTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "write".to_owned(),
-            description: "Write a file relative to the project root.".to_owned(),
+            description: "Create a file or replace its entire contents. Read an existing file first. If it changes, reread it before retrying.".to_owned(),
             parameters_schema: json!({
                 "type": "object",
                 "required": ["path", "content", "call_id"],
@@ -126,16 +142,95 @@ impl ToolExecutor for WriteTool {
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
             let resolved = resolve_within_root(&context.project_root, &path)?;
-            let output = with_file_mutation_queue(&resolved, async {
-                if create_parent && let Some(parent) = resolved.parent() {
-                    fs::create_dir_all(parent)?;
+            with_file_mutation_queue(&resolved, async {
+                let conflict = if let Some(expected) = &context.expected_file_hash {
+                    let replaced = replace_observed_file(
+                        &context.project_root, &resolved, expected, content.as_bytes(),
+                    )?;
+                    (!replaced).then_some(("file_changed", "The file changed since your last read or write."))
+                } else {
+                    let created = create_file(&resolved, content.as_bytes(), create_parent)?;
+                    (!created).then_some(("file_not_read", "The file already exists."))
+                };
+                if let Some((code, reason)) = conflict {
+                    let root = context.project_root.canonicalize_utf8()?;
+                    let read_path = resolved.strip_prefix(&root).unwrap_or(&resolved);
+                    let read_args = json!({"path": read_path});
+                    let message = format!("{reason} Call `read` with {read_args}, then base your next write on its current contents.");
+                    return Ok(tool_result(call_id, "write", true, json!({
+                        "path": read_path, "error": { "code": code, "message": message },
+                    })));
                 }
-                fs::write(&resolved, content)?;
-                Ok::<_, BelltowerError>(json!({"path": resolved.to_string(), "written": true}))
+                Ok(tool_result(call_id, "write", false, json!({
+                    "path": resolved, "written": true, "content_hash": content_hash(content.as_bytes()),
+                })))
             })
-            .await?;
-            Ok(tool_result(call_id, "write", false, output))
+            .await
         })
+    }
+}
+
+/// A false result is a version conflict. I/O failures keep their original error.
+fn replace_observed_file(
+    project_root: &Utf8Path,
+    path: &Utf8Path,
+    expected: &PortableHash,
+    content: &[u8],
+) -> Result<bool> {
+    // Replace the target so a symlink used to reach it remains a symlink.
+    let target = match path.canonicalize_utf8() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        target => target?,
+    };
+    if !target.starts_with(project_root.canonicalize_utf8()?) {
+        return Err(BelltowerError::InvalidState(format!(
+            "path `{path}` escapes the project root"
+        )));
+    }
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&target)?;
+    let mut digest = Sha256::new();
+    io::copy(&mut file, &mut digest)?;
+    if PortableHash::from_sha256_hex(format!("{:x}", digest.finalize())) != *expected {
+        return Ok(false);
+    }
+    let parent = target
+        .parent()
+        .ok_or_else(|| io::Error::other("missing file parent"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(content)?;
+    temp.as_file()
+        .set_permissions(file.metadata()?.permissions())?;
+    temp.persist(target).map_err(|e| e.error)?;
+    Ok(true)
+}
+
+fn create_file(path: &Utf8Path, content: &[u8], create_parent: bool) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("missing file parent"))?;
+    if create_parent {
+        fs::create_dir_all(parent)?;
+    }
+    let mut staging = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        staging.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut temp = staging.tempfile_in(parent)?;
+    temp.write_all(content)?;
+    match temp.persist_noclobber(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e.error),
     }
 }
 
@@ -356,7 +451,7 @@ where
 
 fn resolve_within_root(project_root: &Utf8Path, input: &str) -> Result<Utf8PathBuf> {
     let canonical_root = project_root.canonicalize_utf8()?;
-    let resolved = resolve_relative_path(&canonical_root, input)?;
+    let resolved = workspace_path(project_root, &canonical_root, input)?;
     let existing = nearest_existing_ancestor(&resolved)?;
     let canonical_existing = existing.canonicalize_utf8()?;
     if !canonical_existing.starts_with(&canonical_root) {
@@ -368,17 +463,26 @@ fn resolve_within_root(project_root: &Utf8Path, input: &str) -> Result<Utf8PathB
     Ok(resolved)
 }
 
-fn resolve_relative_path(project_root: &Utf8Path, input: &str) -> Result<Utf8PathBuf> {
-    let input_path = Path::new(input);
-    if input_path.is_absolute() {
-        return Err(BelltowerError::InvalidState(format!(
-            "path `{input}` escapes the project root"
-        )));
-    }
-
-    let root_depth = project_root.components().count();
-    let mut resolved = project_root.to_owned();
-    for component in input_path.components() {
+pub(super) fn workspace_path(
+    project_root: &Utf8Path,
+    canonical_root: &Utf8Path,
+    input: &str,
+) -> Result<Utf8PathBuf> {
+    let requested = Utf8Path::new(input);
+    let relative = if requested.is_absolute() {
+        // Native reads and listings return absolute paths inside the workspace.
+        requested
+            .strip_prefix(canonical_root)
+            .or_else(|_| requested.strip_prefix(project_root))
+            .map_err(|_| {
+                BelltowerError::InvalidState(format!("path `{input}` escapes the project root"))
+            })?
+    } else {
+        requested
+    };
+    let root_depth = canonical_root.components().count();
+    let mut resolved = canonical_root.to_owned();
+    for component in relative.as_std_path().components() {
         match component {
             Component::CurDir => {}
             Component::Normal(part) => resolved.push(
@@ -425,6 +529,10 @@ fn required_string(arguments: &Value, key: &str) -> Result<String> {
         .and_then(Value::as_str)
         .map(ToOwned::to_owned)
         .ok_or_else(|| BelltowerError::InvalidState(format!("missing string argument `{key}`")))
+}
+
+fn content_hash(bytes: &[u8]) -> PortableHash {
+    PortableHash::from_sha256_hex(format!("{:x}", Sha256::digest(bytes)))
 }
 
 fn tool_result(
@@ -536,16 +644,18 @@ fn is_binary(bytes: &[u8]) -> bool {
     bytes.iter().take(1024).any(|byte| *byte == 0)
 }
 
-fn slice_lines(input: &str, start_line: Option<u64>, end_line: Option<u64>) -> String {
+fn slice_lines(input: &str, start_line: Option<u64>, end_line: Option<u64>) -> Cow<'_, str> {
+    if start_line.is_none() && end_line.is_none() {
+        return Cow::Borrowed(input);
+    }
     let start = start_line.unwrap_or(1).saturating_sub(1) as usize;
     let end = end_line.map_or(usize::MAX, |value| value as usize);
     input
-        .lines()
-        .enumerate()
-        .filter(|(index, _)| *index >= start && (*index + 1) <= end)
-        .map(|(_, line)| line)
-        .collect::<Vec<_>>()
-        .join("\n")
+        .split_inclusive('\n')
+        .skip(start)
+        .take(end.saturating_sub(start))
+        .collect::<String>()
+        .into()
 }
 
 #[cfg(test)]
@@ -591,6 +701,145 @@ mod tests {
             .and_then(|value| value.as_str())
             .expect("content");
         assert!(content.contains("belltower"));
+    }
+
+    #[tokio::test]
+    async fn write_checks_the_full_file_even_after_a_ranged_read() {
+        let dir = TempDir::new().unwrap();
+        let root = camino::Utf8Path::from_path(dir.path()).unwrap();
+        let path = root.join("settings");
+        std::fs::write(&path, b"a\r\nb \r\n").unwrap();
+        let ctx = ToolContext::new(root.to_owned());
+        let read = ReadTool
+            .execute(
+                json!({"path": "./settings", "end_line": 1, "call_id": "r"}),
+                ctx.clone(),
+            )
+            .await
+            .unwrap();
+        let hash = "sha256:ee21b5d0aee856ce0eb71097610b00feefd4184f66ba2ab05f878a3f87e45612";
+        assert_eq!(read.output["content"], "a\r\n");
+        let full = ReadTool
+            .execute(
+                json!({"path": read.output["path"], "call_id": "full"}),
+                ctx.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(full.output["content"], "a\r\nb \r\n");
+        assert_eq!(read.output["content_hash"], hash);
+        let args = json!({"path": read.output["path"], "content": "updated", "call_id": "w", "expected_hash": hash});
+        let unread = WriteTool.execute(args.clone(), ctx.clone()).await.unwrap();
+        assert_eq!(unread.output["error"]["code"], "file_not_read");
+
+        let mut versions = crate::FileVersions::default();
+        versions.observe(&read);
+        let mut observed = ctx.clone();
+        observed.expected_file_hash = versions.for_write(root, &args);
+        std::fs::write(&path, b"a\r\nb!\r\n").unwrap();
+        let stale = WriteTool
+            .execute(args.clone(), observed.clone())
+            .await
+            .unwrap();
+        assert_eq!(stale.output["error"]["code"], "file_changed");
+        assert!(
+            stale.output["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(r#"{"path":"settings"}"#)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"a\r\nb!\r\n");
+
+        std::fs::remove_file(&path).unwrap();
+        let deleted = WriteTool.execute(args.clone(), observed).await.unwrap();
+        assert_eq!(deleted.output["error"]["code"], "file_changed");
+        assert!(!path.exists());
+        let missing = ReadTool
+            .execute(
+                json!({"path": "settings", "call_id": "missing"}),
+                ctx.clone(),
+            )
+            .await
+            .unwrap();
+        versions.observe(&missing);
+        assert!(versions.for_write(root, &args).is_none());
+        let created = WriteTool.execute(args, ctx).await.unwrap();
+        assert!(!created.is_error);
+        assert_eq!(std::fs::read(&path).unwrap(), b"updated");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_one_writer_can_claim_an_absent_path_or_the_same_version() {
+        let dir = TempDir::new().unwrap();
+        let root = camino::Utf8Path::from_path(dir.path()).unwrap();
+        let mut context = ToolContext::new(root.to_owned());
+        for expected_error in ["file_not_read", "file_changed"] {
+            let start = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+            let mut writers = tokio::task::JoinSet::new();
+            for name in ["first", "second"] {
+                let ctx = context.clone();
+                let start = start.clone();
+                let content = format!("{expected_error}:{name}");
+                writers.spawn(async move {
+                    start.wait().await;
+                    let result = WriteTool
+                        .execute(
+                            json!({"path": "shared", "content": content, "call_id": name}),
+                            ctx,
+                        )
+                        .await
+                        .unwrap();
+                    (content, result)
+                });
+            }
+            let mut outcomes = writers.join_all().await;
+            outcomes.sort_by_key(|(_, result)| result.is_error);
+            let [(winner, written), (_, conflict)] = outcomes.as_slice() else {
+                panic!("two writers")
+            };
+            assert!(!written.is_error);
+            assert!(conflict.is_error);
+            assert_eq!(conflict.output["error"]["code"], expected_error);
+            assert_eq!(
+                std::fs::read_to_string(root.join("shared")).unwrap(),
+                *winner
+            );
+            context.expected_file_hash =
+                Some(serde_json::from_value(written.output["content_hash"].clone()).unwrap());
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn replacing_through_a_symlink_preserves_the_link_and_executable_mode() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = TempDir::new().unwrap();
+        let root = camino::Utf8Path::from_path(dir.path()).unwrap();
+        let file = root.join("program");
+        std::fs::write(&file, "before").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o750)).unwrap();
+        symlink(&file, root.join("alias")).unwrap();
+        let mut context = ToolContext::new(root.to_owned());
+        let read = ReadTool
+            .execute(json!({"path": "alias", "call_id": "r"}), context.clone())
+            .await
+            .unwrap();
+        context.expected_file_hash =
+            Some(serde_json::from_value(read.output["content_hash"].clone()).unwrap());
+        let write = WriteTool
+            .execute(
+                json!({"path": "alias", "content": "after", "call_id": "w"}),
+                context,
+            )
+            .await
+            .unwrap();
+        assert!(!write.is_error);
+        assert!(root.join("alias").is_symlink());
+        assert_eq!(std::fs::read(&file).unwrap(), b"after");
+        assert_eq!(
+            std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
+            0o750
+        );
     }
 
     #[tokio::test]
@@ -644,23 +893,25 @@ mod tests {
     #[tokio::test]
     async fn write_rejects_parent_escape_for_missing_path() {
         let dir = TempDir::new().expect("tempdir");
-        let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
-        let context = ToolContext::new(root);
-
-        let write = WriteTool;
-        let error = write
-            .execute(
-                json!({
-                    "path": "../escape.txt",
-                    "content": "unsafe",
-                    "call_id": "call-1"
-                }),
-                context,
-            )
-            .await
-            .expect_err("escape should fail");
-
-        assert!(error.to_string().contains("escapes the project root"));
+        let base = camino::Utf8Path::from_path(dir.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir(&root).unwrap();
+        for path in [
+            camino::Utf8PathBuf::from("../outside.txt"),
+            root.join("../outside.txt"),
+            base.join("project-other/file"),
+        ] {
+            let error = WriteTool
+                .execute(
+                    json!({"path": path, "content": "data", "call_id": "write"}),
+                    ToolContext::new(root.clone()),
+                )
+                .await
+                .expect_err("outside workspace");
+            assert!(error.to_string().contains("escapes the project root"));
+        }
+        assert!(!base.join("outside.txt").exists());
+        assert!(!base.join("project-other").exists());
     }
 
     #[tokio::test]

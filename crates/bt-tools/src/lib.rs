@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod catalogue;
+mod file_versions;
 mod filesystem;
 mod mutation;
 mod registry;
@@ -9,6 +10,7 @@ mod text;
 mod web;
 
 pub use catalogue::CatalogueTool;
+pub use file_versions::FileVersions;
 pub use filesystem::{EditTool, ListTool, ReadTool, SearchTool, WriteTool};
 pub use mutation::with_file_mutation_queue;
 pub use registry::BuiltInToolRegistry;

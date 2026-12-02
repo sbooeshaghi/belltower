@@ -1234,11 +1234,32 @@ impl BelltowerRuntime {
         })?;
         let session = self.session_for_settings_revision(&session, settings_revision_id)?;
 
+        let expected_file_hash = if tool_name == "write" {
+            let store = self.store.lock().map_err(|_| {
+                bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned())
+            })?;
+            // A sibling read or a later turn cannot change an outstanding proposal.
+            if let Some(boundary) =
+                store.model_request_before(session_id, branch_id, turn_id, requested_seq_id)?
+            {
+                let history = store.load_context_messages(session_id, branch_id)?;
+                let prior = history
+                    .iter()
+                    .filter(|record| record.visible_seq_id.is_some_and(|seq| seq < boundary));
+                bt_tools::FileVersions::from_messages(prior.map(|record| &record.message))
+                    .for_write(&session.project_root, &arguments)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         Ok(Some(ResumableToolCall {
             session,
             branch,
             turn_id,
             requested_seq_id,
+            expected_file_hash,
             settings_revision_id,
             tool_call: ToolCall {
                 tool_name: inspection.tool_name,

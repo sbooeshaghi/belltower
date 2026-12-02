@@ -2,8 +2,8 @@
 #![forbid(unsafe_code)]
 
 use bt_core::{
-    ApprovalRequirement, BelltowerError, CancellationSignal, InstructionDocument, Result,
-    ToolContext, ToolExecutor, ToolSpec,
+    ApprovalRequirement, BelltowerError, CancellationSignal, InstructionDocument, PortableHash,
+    Result, ToolContext, ToolExecutor, ToolSpec,
 };
 use bt_tools::BuiltInToolRegistry;
 use camino::Utf8Path;
@@ -33,6 +33,12 @@ pub enum WorkspaceRequest {
     Execute {
         name: String,
         arguments: Value,
+        timeout_seconds: u64,
+    },
+    // A distinct operation makes an older worker reject a guarded write.
+    Write {
+        arguments: Value,
+        expected_hash: Option<PortableHash>,
         timeout_seconds: u64,
     },
 }
@@ -181,6 +187,9 @@ impl Container {
         let timeout = match request {
             WorkspaceRequest::Execute {
                 timeout_seconds, ..
+            }
+            | WorkspaceRequest::Write {
+                timeout_seconds, ..
             } => *timeout_seconds,
             _ => 10,
         };
@@ -266,16 +275,20 @@ impl ToolExecutor for ContainerTool {
             {
                 return Err(BelltowerError::Tool("workspace operation cancelled".into()));
             }
-            self.container
-                .request(
-                    &WorkspaceRequest::Execute {
-                        name,
-                        arguments,
-                        timeout_seconds: self.timeout_seconds,
-                    },
-                    context.cancellation,
-                )
-                .await
+            let request = if name == "write" {
+                WorkspaceRequest::Write {
+                    arguments,
+                    expected_hash: context.expected_file_hash,
+                    timeout_seconds: self.timeout_seconds,
+                }
+            } else {
+                WorkspaceRequest::Execute {
+                    name,
+                    arguments,
+                    timeout_seconds: self.timeout_seconds,
+                }
+            };
+            self.container.request(&request, context.cancellation).await
         })
     }
 }

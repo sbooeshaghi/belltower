@@ -27,12 +27,21 @@ pub(super) async fn resolve_tool_after_approval(
     session: &SessionRecord,
     branch_id: bt_core::BranchId,
     turn_id: Option<TurnId>,
-    tool_call: &ToolCall,
+    pending: &bt_runtime::ResumableToolCall,
     decision: ApprovalDecision,
 ) -> Result<ToolResultEnvelope, ApiError> {
+    let tool_call = &pending.tool_call;
     match decision {
         ApprovalDecision::Approved { .. } => {
-            execute_tool_call(state, session, branch_id, turn_id, tool_call).await
+            execute_tool_call(
+                state,
+                session,
+                branch_id,
+                turn_id,
+                tool_call,
+                pending.expected_file_hash.clone(),
+            )
+            .await
         }
         ApprovalDecision::Denied { reason, .. } => Ok(ToolResultEnvelope {
             call_id: bt_core::ToolCallId::new(tool_call.call_id.clone()),
@@ -53,6 +62,7 @@ pub(super) async fn execute_tool_call(
     branch_id: bt_core::BranchId,
     turn_id: Option<TurnId>,
     tool_call: &ToolCall,
+    expected_file_hash: Option<bt_core::PortableHash>,
 ) -> Result<ToolResultEnvelope, ApiError> {
     let tool_span = tool_scope_span(session, branch_id, turn_id, tool_call);
     async {
@@ -82,6 +92,7 @@ pub(super) async fn execute_tool_call(
             ToolContext {
                 project_root: session.project_root.clone(),
                 cancellation: cancellation.clone(),
+                expected_file_hash,
             },
         );
         if matches!(
@@ -177,7 +188,8 @@ fn validation_surfaces_were_inspected(
             let MessagePart::ToolResult { result } = part else {
                 return false;
             };
-            result.tool_name == "read"
+            !result.is_error
+                && result.tool_name == "read"
                 && result_path_relative_to_root(project_root, &result.output).is_some_and(|path| {
                     validation_surfaces.iter().any(|surface| {
                         path == *surface || surface.ends_with('/') && path.starts_with(surface)
@@ -193,7 +205,8 @@ fn validation_surfaces_were_inspected_in_results(
     results: &[ToolResultEnvelope],
 ) -> bool {
     results.iter().any(|result| {
-        result.tool_name == "read"
+        !result.is_error
+            && result.tool_name == "read"
             && result_path_relative_to_root(project_root, &result.output).is_some_and(|path| {
                 validation_surfaces.iter().any(|surface| {
                     path == *surface || surface.ends_with('/') && path.starts_with(surface)
@@ -595,6 +608,31 @@ mod tests {
             &project_root,
             &["tests/".to_owned()],
             &messages,
+        ));
+    }
+
+    #[test]
+    fn missing_files_do_not_count_as_inspected_validation_surfaces() {
+        let root = Utf8PathBuf::from("/tmp/project");
+        let surfaces = ["tests/".to_owned()];
+        let result = ToolResultEnvelope {
+            call_id: ToolCallId::new("missing"),
+            tool_name: "read".into(),
+            is_error: true,
+            output: json!({"path": "/tmp/project/tests/missing", "exists": false}),
+            duration_ms: None,
+        };
+        assert!(!super::validation_surfaces_were_inspected_in_results(
+            &root,
+            &surfaces,
+            std::slice::from_ref(&result)
+        ));
+        let history = [Message::from_part(
+            Role::Tool,
+            MessagePart::ToolResult { result },
+        )];
+        assert!(!validation_surfaces_were_inspected(
+            &root, &surfaces, &history
         ));
     }
 

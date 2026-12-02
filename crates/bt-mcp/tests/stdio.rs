@@ -40,10 +40,7 @@ async fn stdio_registry_discovers_and_executes_tools() {
                 "call_id": "call-1",
                 "text": "hello from belltower"
             }),
-            ToolContext {
-                project_root: Utf8PathBuf::from("/tmp"),
-                cancellation: None,
-            },
+            ToolContext::new(Utf8PathBuf::from("/tmp")),
         )
         .await
         .expect("tool execution");
@@ -175,10 +172,7 @@ async fn http_registry_discovers_and_executes_tools() {
                 "call_id": "call-http",
                 "text": "hello over http"
             }),
-            ToolContext {
-                project_root: Utf8PathBuf::from("/tmp"),
-                cancellation: None,
-            },
+            ToolContext::new(Utf8PathBuf::from("/tmp")),
         )
         .await
         .expect("http tool execution");

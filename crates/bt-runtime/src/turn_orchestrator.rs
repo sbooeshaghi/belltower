@@ -631,6 +631,7 @@ impl TurnOrchestrator<'_> {
                         instructions,
                         built_system_prompt,
                         prepared.settings_revision_id,
+                        prepared.file_versions,
                         context_compaction,
                         connection,
                         model_id,
@@ -656,6 +657,7 @@ impl TurnOrchestrator<'_> {
                     instructions,
                     built_system_prompt,
                     prepared_settings_revision_id,
+                    file_versions,
                     context_compaction,
                     connection,
                     model_id,
@@ -740,7 +742,8 @@ impl TurnOrchestrator<'_> {
 
                     let started = Instant::now();
                     let turn_loop =
-                        TurnLoop::new(provider.clone(), tools, self.runtime.approval_evaluator());
+                        TurnLoop::new(provider.clone(), tools, self.runtime.approval_evaluator())
+                            .with_file_versions(file_versions);
                     let mut tool_lifecycle = RuntimeToolLifecycleObserver {
                         runtime: self.runtime,
                         session_id: turn_session.session_id,

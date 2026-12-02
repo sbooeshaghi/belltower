@@ -350,6 +350,13 @@ Important semantic rule:
 - `write` means "I know the whole desired file content"
 - it is distinct from `edit`
 
+A whole-file replacement is conditional on the version this chat branch last
+read or wrote. The workspace compares that version under the same lock used
+for native file mutations. A write without an observed version can only
+create a new file. On a conflict, the tool preserves the file and asks the
+agent to reread it. Approval authorizes the tool call with its original
+precondition.
+
 ### `edit`
 
 Purpose:

@@ -7,7 +7,7 @@ use bt_core::{
     ToolInterruptBehavior, ToolResultEnvelope, push_message_part,
     traits::{ApprovalEvaluator, Provider},
 };
-use bt_tools::BuiltInToolRegistry;
+use bt_tools::{BuiltInToolRegistry, FileVersions};
 use camino::Utf8PathBuf;
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -18,6 +18,7 @@ pub struct TurnLoop {
     provider: Arc<dyn Provider>,
     tools: BuiltInToolRegistry,
     approvals: Arc<dyn ApprovalEvaluator>,
+    prior_file_versions: Option<FileVersions>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -215,7 +216,15 @@ impl TurnLoop {
             provider,
             tools,
             approvals,
+            prior_file_versions: None,
         }
+    }
+
+    /// The runtime can supply the branch's observations before model-context compaction.
+    #[must_use]
+    pub fn with_file_versions(mut self, versions: FileVersions) -> Self {
+        self.prior_file_versions = Some(versions);
+        self
     }
 
     pub async fn run_turn(&self, turn: TurnRequest) -> Result<TurnResult> {
@@ -308,6 +317,10 @@ impl TurnLoop {
         let mut approval_requests = Vec::new();
         let mut input_requests = Vec::new();
         let mut llm_call_ordinal = 0_u32;
+        let mut file_versions = self
+            .prior_file_versions
+            .clone()
+            .unwrap_or_else(|| FileVersions::from_messages(&turn.request.messages));
 
         loop {
             if cancellation
@@ -493,6 +506,7 @@ impl TurnLoop {
                 });
             }
 
+            let batch_start = tool_results.len();
             for tool_call in response.tool_calls {
                 let parsed = parse_tool_call(turn.session_id, &tool_call)?;
                 let tool_call_message = tool_call_message(&parsed);
@@ -569,8 +583,13 @@ impl TurnLoop {
                     };
                 let result = match approval_outcome {
                     ApprovalOutcome::NotNeeded => {
-                        self.execute_tool_call(&parsed, &turn.project_root, cancellation.clone())
-                            .await
+                        self.execute_tool_call(
+                            &parsed,
+                            &turn.project_root,
+                            &file_versions,
+                            cancellation.clone(),
+                        )
+                        .await
                     }
                     ApprovalOutcome::Approved(request, decision) => {
                         let approval = TurnApproval {
@@ -584,8 +603,13 @@ impl TurnLoop {
                             return Err(error);
                         }
                         approvals.push(approval);
-                        self.execute_tool_call(&parsed, &turn.project_root, cancellation.clone())
-                            .await
+                        self.execute_tool_call(
+                            &parsed,
+                            &turn.project_root,
+                            &file_versions,
+                            cancellation.clone(),
+                        )
+                        .await
                     }
                     ApprovalOutcome::Denied(request, decision) => {
                         let approval = TurnApproval {
@@ -655,6 +679,11 @@ impl TurnLoop {
                         approvals,
                     ));
                 }
+            }
+            // Sibling calls were chosen together. Their results become
+            // observations only when sent back to the model.
+            for result in &tool_results[batch_start..] {
+                file_versions.observe(result);
             }
         }
     }
@@ -782,6 +811,7 @@ impl TurnLoop {
         &self,
         tool_call: &ParsedToolCall,
         project_root: &Utf8PathBuf,
+        file_versions: &FileVersions,
         cancellation: Option<bt_core::CancellationSignal>,
     ) -> ToolExecutionOutcome {
         let tool_span = info_span!(
@@ -812,6 +842,11 @@ impl TurnLoop {
                 ToolContext {
                     project_root: project_root.clone(),
                     cancellation: cancellation.clone(),
+                    expected_file_hash: if tool_call.tool_name == "write" {
+                        file_versions.for_write(project_root, &tool_call.arguments)
+                    } else {
+                        None
+                    },
                 },
             );
             if matches!(interrupt_behavior, ToolInterruptBehavior::Immediate)
@@ -2057,6 +2092,54 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(project_root.join("note.txt").as_std_path()).expect("file"),
             "hello"
+        );
+    }
+
+    #[tokio::test]
+    async fn sibling_read_cannot_authorize_a_write_until_the_model_sees_its_result() {
+        let dir = TempDir::new().unwrap();
+        let project_root = Utf8PathBuf::from_path_buf(dir.path().into()).unwrap();
+        std::fs::write(project_root.join("settings.toml"), "exposure_ms = 3\n").unwrap();
+        let args = json!({"path": "settings.toml", "content": "exposure_ms = 5\n"});
+        let provider = MockProvider::new(vec![
+            vec![
+                tool_call_chunk("read", "read", json!({"path": "settings.toml"})),
+                tool_call_chunk("blind", "write", args.clone()),
+            ],
+            vec![tool_call_chunk("retry", "write", args)],
+            vec![text_chunk("done")],
+        ]);
+        let tools = BuiltInToolRegistry::new();
+        let request = CompletionRequest {
+            provider_endpoint: None,
+            connection_id: ConnectionId::new("local"),
+            model: "test".into(),
+            system_prompt: None,
+            messages: vec![bt_core::Message::text(Role::User, "update settings")],
+            tools: tools.specs(),
+            structured_output: None,
+            max_tokens: None,
+            seed: None,
+            temperature: None,
+            thinking: None,
+        };
+        let turn = TurnLoop::new(Arc::new(provider), tools, Arc::new(AlwaysApproveEvaluator))
+            .run_turn(TurnRequest {
+                session_id: SessionId::new(),
+                project_root,
+                request,
+            })
+            .await
+            .unwrap();
+        let [read, blind, retry] = turn.tool_results.as_slice() else {
+            panic!("three tool results")
+        };
+        assert!(!read.is_error);
+        assert_eq!(blind.output["error"]["code"], "file_not_read");
+        assert!(!retry.is_error);
+        assert_eq!(
+            std::fs::read(dir.path().join("settings.toml")).unwrap(),
+            b"exposure_ms = 5\n"
         );
     }
 
