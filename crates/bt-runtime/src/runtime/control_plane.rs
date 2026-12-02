@@ -4,6 +4,40 @@ use super::support::*;
 use super::*;
 
 impl BelltowerRuntime {
+    pub(crate) fn active_followups(
+        &self,
+        session: SessionId,
+        branch: BranchId,
+        turn: TurnId,
+        revision: u64,
+    ) -> Result<Vec<Message>> {
+        let mut messages = Vec::new();
+        {
+            let mut store = self
+                .store
+                .lock()
+                .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
+            for (event, seq) in store.admit_active_followups(session, branch, turn, revision)? {
+                if let EventPayload::MessageAppended { message } = &event.payload {
+                    messages.push(message.clone());
+                }
+                self.publish_committed_event(event, seq);
+            }
+        }
+        if let Some(last) = messages.last_mut()
+            && let Some(names) = self.participant_directory(session)?
+        {
+            last.parts.push(bt_core::MessagePart::Text {
+                text: format!(
+                    "{}{}",
+                    bt_core::CHAT_DIRECTORY_PREFIX,
+                    serde_json::to_string(&names)?
+                ),
+            });
+        }
+        Ok(messages)
+    }
+
     pub fn steer_session(
         &self,
         session_id: SessionId,

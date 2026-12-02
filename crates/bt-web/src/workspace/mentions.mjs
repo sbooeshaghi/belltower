@@ -33,6 +33,11 @@ export function mentionParts(text, choices) {
   return parts;
 }
 
+// A leading person mention addresses a colleague; mentions in a question are references.
+export function addressesPerson(parts) {
+  return !!parts.find(part => part.target || part.text.trim())?.target;
+}
+
 export function bindMentions(input, trigger, list, choices, onInput) {
   let items = [], active = 0, start = 0;
   const close = () => {

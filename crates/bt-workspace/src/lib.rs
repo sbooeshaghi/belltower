@@ -17,7 +17,9 @@ use tokio::{
 };
 
 mod download;
+mod file_download;
 mod files;
+pub use file_download::write_download;
 pub use files::{FILE_LIMIT, FilePreview};
 
 pub const CONTAINER_ROOT: &str = "/workspace";
@@ -224,7 +226,7 @@ impl Container {
                 let status = child.wait().await?;
                 if !status.success() {
                     return Err(BelltowerError::Tool(format!(
-                        "workspace worker failed: {}",
+                        "workspace worker failed ({status}): {}",
                         String::from_utf8_lossy(&errors).trim()
                     )));
                 }

@@ -8,6 +8,7 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
     let mut settings = schemars::generate::SchemaSettings::draft2020_12();
     settings.definitions_path = "/components/schemas".into();
     let mut generator = settings.into_generator();
+    generator.subschema_for::<bt_core::SessionLocation>();
     generator.subschema_for::<crate::CreateSessionRequest>();
     generator.subschema_for::<crate::ModelEndpointsResponse>();
     generator.subschema_for::<crate::CreateSessionResponse>();
@@ -131,6 +132,10 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
     schemas.insert(
         "SessionLineageResponse".to_owned(),
         single_inspection_response("SessionLineageInspection"),
+    );
+    schemas.insert(
+        "TaskApprovalEvents".into(),
+        json!({"type":"array","items": ref_schema("EventEnvelope")}),
     );
     schemas.insert(
         "SessionWorkflowResponse".to_owned(),

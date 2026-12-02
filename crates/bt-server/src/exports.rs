@@ -21,21 +21,37 @@ use reqwest::header::{
 };
 use url::Url;
 
+pub(super) fn file_body(file: std::fs::File) -> axum::body::Body {
+    use tokio::io::AsyncReadExt;
+    axum::body::Body::from_stream(async_stream::stream! {
+        let mut file = tokio::fs::File::from_std(file);
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            match file.read(&mut buffer).await {
+                Ok(0) => break,
+                Ok(size) => yield Ok::<_, std::io::Error>(axum::body::Bytes::copy_from_slice(&buffer[..size])),
+                Err(error) => { yield Err(error); break; }
+            }
+        }
+    })
+}
+
 pub(super) async fn task_archive(
     State(state): State<AppState>,
     Path(root): Path<SessionId>,
 ) -> Result<impl axum::response::IntoResponse, ApiError> {
-    let bytes = tokio::task::spawn_blocking(move || -> bt_core::Result<Vec<u8>> {
+    let (stage, file) = tokio::task::spawn_blocking(move || -> bt_core::Result<_> {
         let stage = tempfile::tempdir()?;
         let out = stage.path().join("archive.bttrace");
         bt_recorder::pack_native_task(root, &out, |directory| {
             state.runtime.freeze_task_evidence(root, directory)
         })
         .map_err(|e| bt_core::BelltowerError::Storage(e.to_string()))?;
-        Ok(std::fs::read(out)?)
+        Ok((stage, std::fs::File::open(out)?))
     })
     .await
     .map_err(|e| bt_core::BelltowerError::Runtime(e.to_string()))??;
+    drop(stage);
     Ok((
         [
             (
@@ -47,7 +63,7 @@ pub(super) async fn task_archive(
                 format!("attachment; filename=\"{root}.bttrace\""),
             ),
         ],
-        bytes,
+        file_body(file),
     ))
 }
 

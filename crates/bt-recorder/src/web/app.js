@@ -1,7 +1,8 @@
+import {renderProse} from './prose.mjs';
 import {formatInput,formatOutput,formatFileChange} from './tool-format.mjs';
 import {mentionOptions,mentionParts} from './mentions.mjs';
 import {model,filterEvents,elapsed,conversation,toolPairs,activityRows,activityIssues,childLinks} from './timeline.js';
-import {recordedResponse,renderProse,textPreview,searchPreview,highlightText} from './submission.js';
+import {recordedResponse,textPreview,searchPreview,highlightText} from './submission.js';
 
 const $ = id => document.getElementById(id);
 const CHAT_PAGE = 40;

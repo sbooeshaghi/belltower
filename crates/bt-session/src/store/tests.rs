@@ -7900,3 +7900,63 @@ fn durable_recorder_store_uses_full_sync() {
         .unwrap();
     assert_eq!(sync, 2);
 }
+
+#[test]
+fn a_busy_turn_claims_compatible_followups_once_and_preserves_the_author() {
+    let (session, branch) = sample_session();
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    store.create_session(&session, &branch).unwrap();
+    let turn = TurnId::new();
+    store
+        .append_event(&turn_started_event(&session, &branch, turn))
+        .unwrap();
+    let mut first = queued_message_event(&session, &branch, "check the result");
+    let second = queued_message_event(&session, &branch, "report your check");
+    if let EventPayload::SessionQueuedMessageEnqueued { message, .. } = &mut first.payload {
+        message.participant = Some("Mira".to_owned().try_into().unwrap());
+    }
+    let mut next_model = queued_message_event(&session, &branch, "ask another model");
+    if let EventPayload::SessionQueuedMessageEnqueued {
+        settings_revision_id,
+        ..
+    } = &mut next_model.payload
+    {
+        *settings_revision_id += 1;
+    }
+    store.append_events(&[first, second, next_model]).unwrap();
+    assert!(
+        store
+            .admit_active_followups(session.session_id, branch.branch_id, TurnId::new(), 1)
+            .is_err()
+    );
+    let claimed = store
+        .admit_active_followups(
+            session.session_id,
+            branch.branch_id,
+            turn,
+            session.settings_revision_id,
+        )
+        .unwrap();
+    assert_eq!(claimed.len(), 4);
+    assert!(
+        matches!(&claimed[1].0.payload,EventPayload::MessageAppended { message } if message.participant.as_ref().is_some_and(|name| name.to_string()=="Mira"))
+    );
+    assert!(
+        store
+            .admit_active_followups(
+                session.session_id,
+                branch.branch_id,
+                turn,
+                session.settings_revision_id
+            )
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .load_pending_queued_messages(session.session_id)
+            .unwrap()
+            .len(),
+        1
+    );
+}

@@ -29,7 +29,7 @@ sha2.workspace = true
 tempfile.workspace = true
 time.workspace = true
 tokio.workspace = true
-zip.workspace = true
+zip = { workspace = true, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 rusqlite.workspace = true

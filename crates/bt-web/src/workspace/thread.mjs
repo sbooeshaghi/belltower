@@ -38,6 +38,7 @@ export function conversation(events) {
   const completions = new Map();
   const models = new Map();
   const ordinals = new Map();
+  const summaryFailures = new Map();
   let paused = false;
   let activity;
   let turn;
@@ -87,7 +88,9 @@ export function conversation(events) {
           });
           const details = [call.stop && `provider stopped with ${call.stop}`,
             proposals.length && `proposed ${proposals.join(', ')}`].filter(Boolean);
-          add({type:'failure', event, text:`Model call ${data.llm_call_ordinal} failed${details.length ? ' · ' + details.join(' · ') : ''}`});
+          const block = {type:'failure', event, text:`Model call ${data.llm_call_ordinal} failed${details.length ? ' · ' + details.join(' · ') : ''}`};
+          add(block);
+          if (data.llm_call_ordinal === 0) summaryFailures.set(event.turn_id, block);
         }
         completions.delete(key);
       }
@@ -143,6 +146,13 @@ export function conversation(events) {
       if (['instruction', 'result', 'progress'].includes(message.kind)) {
         add({type:'handoff', event, session:message.source_session_id, turn:message.caused_by_turn_id,
           text:message.text, report:message.kind === 'result'});
+      }
+    } else if (tag === 'ContextCompacted' && data.reason?.includes('summary=fallback_digest')) {
+      const failed = summaryFailures.get(event.turn_id);
+      if (failed) {
+        failed.type = 'notice';
+        failed.text = 'Context summary used a fallback. The turn continued.';
+        summaryFailures.delete(event.turn_id);
       }
     } else if (tag === 'SessionError') {
       add({type:'notice', event, text:data.message});

@@ -4948,6 +4948,25 @@
         ],
         "type": "object"
       },
+      "SessionLocation": {
+        "properties": {
+          "active_branch_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root_session_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "root_session_id"
+        ],
+        "type": "object"
+      },
       "SessionMessagesResponse": {
         "properties": {
           "branch_id": {
@@ -5509,6 +5528,12 @@
           "message"
         ],
         "type": "object"
+      },
+      "TaskApprovalEvents": {
+        "items": {
+          "$ref": "#/components/schemas/EventEnvelope"
+        },
+        "type": "array"
       },
       "ThinkingConfig": {
         "additionalProperties": false,
@@ -6818,6 +6843,51 @@
         ]
       }
     },
+    "/sessions/{session_id}/approvals": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskApprovalEvents"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Belltower error response"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "List pending human tool approval events for this session and its descendants.",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
     "/sessions/{session_id}/approve": {
       "post": {
         "parameters": [
@@ -8050,7 +8120,7 @@
             "BearerAuth": []
           }
         ],
-        "summary": "Read up to 8 MiB of a workspace file. X-Workspace-File-Size gives its full size.",
+        "summary": "Preview up to 8 MiB or use download=file or download=folder to retrieve a complete file or ZIP.",
         "tags": [
           "sessions"
         ]
@@ -8198,6 +8268,51 @@
         "summary": "Inspect session lineage.",
         "tags": [
           "inspection"
+        ]
+      }
+    },
+    "/sessions/{session_id}/location": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionLocation"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Belltower error response"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Find the root chat and active branch for workspace authorization.",
+        "tags": [
+          "sessions"
         ]
       }
     },

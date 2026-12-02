@@ -8,6 +8,8 @@ use axum::{
     routing::get,
 };
 
+pub const PROSE_JS: &str = include_str!("workspace/prose.mjs");
+
 pub const MENTIONS_JS: &str = include_str!("workspace/mentions.mjs");
 
 fn asset(mime: &'static str, body: &'static str) -> Response {
@@ -55,6 +57,7 @@ pub fn router() -> Router {
                     "app.mjs" => include_str!("workspace/app.mjs"),
                     "preview.mjs" => include_str!("workspace/preview.mjs"),
                     "mentions.mjs" => MENTIONS_JS,
+                    "prose.mjs" => PROSE_JS,
                     "live.mjs" => include_str!("workspace/live.mjs"),
                     "file-browser.mjs" => include_str!("workspace/file-browser.mjs"),
                     "files.mjs" => include_str!("workspace/files.mjs"),

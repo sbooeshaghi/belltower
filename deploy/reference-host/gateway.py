@@ -20,7 +20,7 @@ FLOW = "__Host-bt-login"
 ID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 ORCID = r"[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]"
 GET = re.compile(
-    r"(?:approval-mode|workflow|chat/history|events/stream|directory|file|task\.bttrace|branches/"
+    r"(?:approval-mode|approvals|workflow|chat/history|events/stream|directory|file|task\.bttrace|branches/"
     + ID
     + "/turns/"
     + ID
@@ -315,6 +315,7 @@ async def asset(request):
         "app.mjs",
         "live.mjs",
         "mentions.mjs",
+        "prose.mjs",
         "preview.mjs",
         "file-browser.mjs",
         "files.mjs",
@@ -399,29 +400,22 @@ async def proxy(request):
             or (method == "POST" and POST.fullmatch(action))
         ):
             raise web.HTTPNotFound()
-        workflow = None
+        location = None
         if session not in roots or (method == "POST" and action != "file"):
-            workflow = (await native_json("sessions/" + session + "/workflow"))[
-                "inspection"
-            ]
-            if workflow["root_session_id"] not in roots:
+            location = await native_json("sessions/" + session + "/location")
+            if location["root_session_id"] not in roots:
                 raise PermissionError()
         if method == "POST" and action != "file":
             body = await request.json()
             if not isinstance(body, dict) or "execution" in body:
                 raise web.HTTPBadRequest()
-            root = workflow["root_session_id"]
+            root = location["root_session_id"]
             readers = store.audience(space, root, subject)
             request.app["workers"].set_participants(
                 space, root, workspace_members if readers is None else readers
             )
-            branches = {
-                node["active_branch_id"]
-                for node in workflow["nodes"]
-                if node["session"]["session_id"] == session
-            }
             for field in ("branch_id", "parent_branch_id"):
-                if field in body and body[field] not in branches:
+                if field in body and body[field] != location["active_branch_id"]:
                     raise PermissionError()
             if action in ("chat", "spawn", "approval-mode"):
                 body["participant"] = subject
@@ -515,7 +509,7 @@ async def viewer(request):
 
 async def viewer_asset(request):
     name = request.match_info["file"]
-    if name == "mentions.mjs":
+    if name in {"mentions.mjs", "prose.mjs"}:
         return await asset(request)
     files = {
         "app.css": "app.css",

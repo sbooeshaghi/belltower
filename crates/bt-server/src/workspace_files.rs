@@ -13,10 +13,15 @@ use std::io;
 #[derive(Deserialize)]
 pub(super) struct FileQuery {
     path: String,
+    download: Option<String>,
 }
 
 fn file_error(error: io::Error) -> Response {
     let (status, message) = match error.kind() {
+        io::ErrorKind::FileTooLarge => (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Folder exceeds the workspace download limit.",
+        ),
         io::ErrorKind::AlreadyExists => (
             StatusCode::CONFLICT,
             "A file with this name already exists.",
@@ -47,6 +52,39 @@ pub(super) async fn preview(
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
+    if let Some(kind) = query.download.as_deref() {
+        let folder = match kind {
+            "folder" => true,
+            "file" => false,
+            _ => return file_error(io::ErrorKind::InvalidInput.into()),
+        };
+        let file = match state
+            .runtime
+            .workspace()
+            .download_file(&session.project_root, &query.path, folder)
+            .await
+        {
+            Ok(file) => file,
+            Err(error) => return file_error(error),
+        };
+        return (
+            [
+                (header::CONTENT_DISPOSITION, "attachment"),
+                (header::CACHE_CONTROL, "private, no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (
+                    header::CONTENT_TYPE,
+                    if folder {
+                        "application/zip"
+                    } else {
+                        "application/octet-stream"
+                    },
+                ),
+            ],
+            super::exports::file_body(file),
+        )
+            .into_response();
+    }
     let known = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())

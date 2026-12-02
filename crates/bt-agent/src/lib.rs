@@ -102,6 +102,14 @@ pub enum ToolCallRequestDisposition {
 /// Returning an error aborts the turn. In particular, a request error prevents
 /// execution and a result error prevents the result from entering model context.
 pub trait ToolLifecycleObserver {
+    fn model_message(&self, message: Message) -> Message {
+        message
+    }
+
+    fn followups_before_next_call(&mut self) -> Result<Vec<Message>> {
+        Ok(Vec::new())
+    }
+
     fn assistant_message(&mut self, _message: &Message) -> Result<()> {
         Ok(())
     }
@@ -333,6 +341,14 @@ impl TurnLoop {
                     usage,
                     approvals,
                 ));
+            }
+            if llm_call_ordinal > 0 {
+                let followups = tool_lifecycle.followups_before_next_call()?;
+                turn.request.messages.extend(
+                    followups
+                        .into_iter()
+                        .map(|message| tool_lifecycle.model_message(message)),
+                );
             }
             let provider_id = self.provider.provider_id().to_owned();
             let connection_id = turn.request.connection_id.to_string();
@@ -664,7 +680,9 @@ impl TurnLoop {
                 };
                 let message = tool_result_message(result.clone());
                 tool_lifecycle.tool_execution_finished(&result, &message)?;
-                turn.request.messages.push(message.clone());
+                turn.request
+                    .messages
+                    .push(tool_lifecycle.model_message(message.clone()));
                 emitted_messages.push(message);
                 tool_results.push(result);
                 if cancelled_during_tool

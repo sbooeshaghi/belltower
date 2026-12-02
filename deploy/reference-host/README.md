@@ -2,6 +2,8 @@
 
 This gateway serves the workspace UI, verifies an author.link ORCID handoff, and checks membership before forwarding a browser request to a private native Belltower server. Each workspace gets a controller, a SQLite journal, and a Docker worker with a persistent files volume. Workers start offline by default. A chat can have a narrower audience than the files it produces.
 
+The workspace image includes Bash, curl, wget, Git, fd, ripgrep, Python with pip and venv, Rust and Cargo, and the C/C++ build tools including Make and CMake. The worker runs as an unprivileged user with a read-only system and a persistent home under `/workspace`. Install project packages there, for example with `python -m venv .venv`. Add system-wide apt packages when building the image.
+
 ## Test from a checkout
 
 Run these commands at the repository root on Linux with Docker running, Rust from `rust-toolchain.toml`, and Python 3.12 or newer.

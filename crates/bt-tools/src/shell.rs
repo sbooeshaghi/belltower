@@ -33,14 +33,14 @@ impl ToolExecutor for ShellTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "shell".to_owned(),
-            description: "Run a shell command from the project root.".to_owned(),
+            description: if cfg!(windows) { "Run a command with cmd.exe from the project root." } else { "Run a POSIX /bin/sh command from the project root. Use bash explicitly for Bash syntax." }.to_owned(),
             parameters_schema: json!({
                 "type": "object",
                 "required": ["command", "call_id"],
                 "properties": {
                     "command": {"type": "string"},
                     "call_id": {"type": "string"},
-                    "timeout_seconds": {"type": "integer"}
+                    "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": self.timeout_seconds}
                 }
             }),
             metadata: ToolMetadata {

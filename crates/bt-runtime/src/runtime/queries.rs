@@ -200,6 +200,36 @@ impl BelltowerRuntime {
         Ok(visible)
     }
 
+    pub(crate) fn preceding_turn_model(
+        &self,
+        session: SessionId,
+        branch: BranchId,
+        turn: TurnId,
+    ) -> Result<Option<String>> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .preceding_turn_model(session, branch, turn)
+    }
+
+    pub fn task_pending_approvals(&self, id: SessionId) -> Result<Vec<EventEnvelope>> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .task_pending_approvals(id)
+    }
+
+    pub fn session_location(&self, session: SessionRecord) -> Result<bt_core::SessionLocation> {
+        let active_branch_id = self
+            .default_branch(session.session_id)?
+            .map(|branch| branch.branch_id);
+        let root = super::support::lineage_root_session(self, session)?;
+        Ok(bt_core::SessionLocation {
+            root_session_id: root.session_id,
+            active_branch_id,
+        })
+    }
+
     pub fn load_branches(&self, session_id: SessionId) -> Result<Vec<BranchRecord>> {
         self.store
             .lock()

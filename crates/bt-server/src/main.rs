@@ -254,13 +254,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+type ModelCatalog = Arc<
+    std::collections::HashMap<
+        bt_core::ConnectionId,
+        tokio::sync::Mutex<Option<(std::time::Instant, bt_core::ConnectionModelInventory)>>,
+    >,
+>;
+
 fn build_app(state: AppState) -> Router {
+    let catalogs: ModelCatalog = Arc::new(
+        state
+            .runtime
+            .connections()
+            .into_iter()
+            .map(|connection| (connection.id, tokio::sync::Mutex::new(None)))
+            .collect(),
+    );
     let protected = Router::new()
         .route("/chats", get(list_chats))
         .route("/sessions", post(create_session).get(list_sessions))
         .route(
             "/sessions/{session_id}",
             get(get_session).post(update_session),
+        )
+        .route("/sessions/{session_id}/location", get(session_location))
+        .route(
+            "/sessions/{session_id}/approvals",
+            get(task_pending_approvals),
         )
         .route("/sessions/{session_id}/name", post(rename_session))
         .route("/sessions/{session_id}/files", get(session_files))
@@ -394,6 +414,7 @@ fn build_app(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .merge(protected)
+        .layer(axum::Extension(catalogs))
         .with_state(state)
 }
 
@@ -640,6 +661,25 @@ async fn spawn_session(
         child_session,
         child_branch,
     }))
+}
+
+async fn session_location(
+    State(state): State<AppState>,
+    Path(id): Path<SessionId>,
+) -> Result<Json<bt_core::SessionLocation>, ApiError> {
+    Ok(Json(
+        state
+            .runtime
+            .session_location(require_session(&state, id)?)?,
+    ))
+}
+
+async fn task_pending_approvals(
+    State(state): State<AppState>,
+    Path(id): Path<SessionId>,
+) -> Result<Json<Vec<bt_core::EventEnvelope>>, ApiError> {
+    require_session(&state, id)?;
+    Ok(Json(state.runtime.task_pending_approvals(id)?))
 }
 
 async fn get_session(
@@ -1722,11 +1762,31 @@ async fn connection_models(
 async fn connection_model_inventory(
     State(state): State<AppState>,
     Path(connection_id): Path<bt_core::ConnectionId>,
+    axum::Extension(catalogs): axum::Extension<ModelCatalog>,
 ) -> Result<Json<ConnectionModelsResponse>, ApiError> {
+    let slot = catalogs.get(&connection_id).ok_or_else(|| {
+        bt_core::BelltowerError::Config(format!("connection `{connection_id}` not found"))
+    })?;
+    let mut cache = slot.lock().await;
+    let fresh = cache
+        .as_ref()
+        .is_some_and(|(stamp, _)| stamp.elapsed() < std::time::Duration::from_secs(300));
+    if !fresh {
+        let result =
+            inspect_connection_model_inventory(state.runtime.config(), &connection_id).await;
+        match result {
+            Ok(value) if value.probe_ready => *cache = Some((std::time::Instant::now(), value)),
+            Ok(value) if cache.is_none() => {
+                return Ok(Json(ConnectionModelsResponse {
+                    connections: vec![value],
+                }));
+            }
+            Err(error) if cache.is_none() => return Err(error.into()),
+            _ => {}
+        }
+    }
     Ok(Json(ConnectionModelsResponse {
-        connections: vec![
-            inspect_connection_model_inventory(state.runtime.config(), &connection_id).await?,
-        ],
+        connections: vec![cache.as_ref().expect("cached inventory").1.clone()],
     }))
 }
 

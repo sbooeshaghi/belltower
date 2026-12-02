@@ -1304,25 +1304,28 @@ fn flatten_units(units: &[MessageUnit]) -> Vec<Message> {
 fn normalize_messages(messages: Vec<Message>, max_lines: usize, max_bytes: usize) -> Vec<Message> {
     messages
         .into_iter()
-        .map(|mut message| {
-            if message.role == Role::User
-                && let Some(participant) = &message.participant
-            {
-                message.parts.insert(
-                    0,
-                    MessagePart::Text {
-                        text: format!("[{participant}] "),
-                    },
-                );
-            }
-            for part in &mut message.parts {
-                if let MessagePart::ToolResult { result } = part {
-                    result.output = truncate_tool_output(&result.output, max_lines, max_bytes);
-                }
-            }
-            message
-        })
+        .map(|m| model_message(m, max_lines, max_bytes))
         .collect()
+}
+
+/// Apply the same model-facing limits and authorship at admission and between tool calls.
+pub fn model_message(mut message: Message, max_lines: usize, max_bytes: usize) -> Message {
+    if message.role == Role::User
+        && let Some(participant) = &message.participant
+    {
+        message.parts.insert(
+            0,
+            MessagePart::Text {
+                text: format!("[{participant}] "),
+            },
+        );
+    }
+    for part in &mut message.parts {
+        if let MessagePart::ToolResult { result } = part {
+            result.output = truncate_tool_output(&result.output, max_lines, max_bytes);
+        }
+    }
+    message
 }
 
 fn truncate_tool_output(output: &Value, max_lines: usize, max_bytes: usize) -> Value {
@@ -1330,7 +1333,7 @@ fn truncate_tool_output(output: &Value, max_lines: usize, max_bytes: usize) -> V
         Value::Object(map) => {
             let mut truncated = Map::new();
             for (key, value) in map {
-                let next = if matches!(key.as_str(), "content" | "stdout" | "stderr") {
+                let next = if matches!(key.as_str(), "content" | "stdout" | "stderr" | "body") {
                     match value {
                         Value::String(text) => {
                             Value::String(truncate_text(text, max_lines, max_bytes))

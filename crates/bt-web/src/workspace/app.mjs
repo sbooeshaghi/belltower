@@ -1,7 +1,8 @@
-import {bindMentions, mentionOptions, mentionParts} from './mentions.mjs';
+import {renderProse} from './prose.mjs';
+import {addressesPerson, bindMentions, mentionOptions, mentionParts} from './mentions.mjs';
 import {previewSpaces, bindSpaces, audienceLabel, chooseAudience} from './preview.mjs';
 import {fileBrowser} from './file-browser.mjs';
-import {fileView} from './files.mjs';
+import {fileView, treeEntries} from './files.mjs';
 import {activitySummary, appendChunk, conversation, kind, reportExcerpt, timestamp, toolLabel, toolOutcome} from './thread.mjs';
 import {agentActivity, modelFeatures, modelLatency, modelModality, modelRate, mentionsAgent, liveClient, messageId, wireTime} from './live.mjs';
 
@@ -96,6 +97,11 @@ function highlight(node, text, query) {
   node.append(document.createTextNode(text.slice(from)));
 }
 
+function saveBlob(blob, name) {
+  const url = URL.createObjectURL(blob), anchor = element('a');
+  anchor.href = url; anchor.download = name; document.body.append(anchor);
+  anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
 let activePreview;
 function closeFile() {
   if (!activePreview) return;
@@ -116,9 +122,9 @@ function inspect(title, meta, text) {
   body.scrollTop = 0;
 }
 
-function inspectFile(path, read, live = false) {
+function inspectFile(path, read, live = false, downloadFile) {
   closeFile();
-  activePreview = {path,read,live};
+  activePreview = {path,read,live,downloadFile};
   $('file-body').textContent = 'Opening file…';
   $('file-meta').textContent = '';
   $('details-body').hidden = true;
@@ -140,8 +146,12 @@ async function refreshPreview(view) {
       $('file-body').replaceChildren(fragment);
       view.url = url;
       const download = $('file-download');
-      download.hidden = !url;
+      download.hidden = !url && !view.downloadFile;
+      download.onclick = view.downloadFile && !url ? event => {
+        event.preventDefault(); view.downloadFile().catch(error => { $('file-meta').textContent = error.message; });
+      } : null;
       if (url) { download.href = url; download.download = view.path.split('/').pop(); }
+      else if (view.downloadFile) download.href = '#';
       else download.removeAttribute('href');
       if (previous) URL.revokeObjectURL(previous);
       view.etag = etag;
@@ -178,15 +188,7 @@ function messageText(text, query, className, mentions) {
     }
   }
   const node = element('div', null, className);
-  let offset = 0;
-  for (const match of text.matchAll(/`([^`\n]+)`|\*\*([^*\n]+)\*\*/g)) {
-    inline(node, text.slice(offset, match.index));
-    const part = element(match[1] ? 'code' : 'strong');
-    highlight(part, match[1] || match[2], query);
-    node.append(part);
-    offset = match.index + match[0].length;
-  }
-  inline(node,text.slice(offset));
+  renderProse(node, text, inline, (target, value) => highlight(target,value,query));
   return node;
 }
 
@@ -335,7 +337,7 @@ async function connect(hosted) {
 const recordedTags = new Set([
   'CompletionRequested', 'TurnStarted', 'MessageAppended', 'ToolCallRequested', 'ToolExecutionFinished',
   'ToolApprovalRequested', 'ToolApprovalResolved', 'SessionSpawned',
-  'SessionQueuedMessageEnqueued', 'SessionQueuedMessageResolved', 'CompletionFinished', 'RelatedSessionMessageRecorded', 'SessionError', 'TurnFinished'
+  'SessionQueuedMessageEnqueued', 'SessionQueuedMessageResolved', 'CompletionFinished', 'RelatedSessionMessageRecorded', 'SessionError', 'ContextCompacted', 'TurnFinished'
 ]);
 
 async function start() {
@@ -391,6 +393,7 @@ async function start() {
   let fileTimer;
   let fileVersion = 0;
   let listingKey, listingSession, lastDirectoryRoot, folder = '', cursors = [''], fileNotice = '';
+  const expandedFolders = new Set();
   const browser = fileBrowser((path,isFolder) => {
     if (isFolder) {
       closeFile();
@@ -406,7 +409,7 @@ async function start() {
         if (!file) throw new Error('File not found in this recording.');
         const blob = new Blob([file.text]);
         return {blob,size:blob.size};
-      },Boolean(live));
+      },Boolean(live), live ? () => downloadPath(root.session.session_id,path,false) : null);
     }
   });
   function showRecordedFolder() {
@@ -425,6 +428,10 @@ async function start() {
     }));
   }
   const fileUrl = (id,path) => '/sessions/'+id+'/file?'+new URLSearchParams({path});
+  async function downloadPath(id, path, folder) {
+    const data = await live.download(fileUrl(id,path) + '&download=' + (folder ? 'folder' : 'file'));
+    saveBlob(data,path.split('/').pop() + (folder ? '.zip' : ''));
+  }
   async function loadFiles(force = false) {
     if (!live || !root) return;
     const id = root.session.session_id;
@@ -436,6 +443,7 @@ async function start() {
     if (lastDirectoryRoot !== undefined && lastDirectoryRoot !== directory) {
       lastDirectoryRoot = directory;
       listingKey = null; fileNotice = ''; cursors = [''];
+      expandedFolders.clear();
       browser.reset();
       return;
     }
@@ -454,25 +462,20 @@ async function start() {
       if (version !== fileVersion || root?.session.session_id !== id) return;
       const key = JSON.stringify([id,path,after,entries]);
       if (listingKey !== key) {
-        const row = (label,click,title) => {
-          const item = element('li');
-          const open = button(null,click,'file-link');
-          const glyph = document.createElementNS('http://www.w3.org/2000/svg','svg');
-          glyph.setAttribute('class','glyph');
-          glyph.setAttribute('aria-hidden','true');
-          const use = document.createElementNS(glyph.namespaceURI,'use');
-          use.setAttribute('href',label.endsWith('/') ? '#i-folder' : label === '↑ Parent folder' ? '#i-back' : '#i-file');
-          glyph.append(use);
-          open.append(glyph,element('span',label));
-          open.title = title;
-          item.append(open); return item;
-        };
-        suggestPaths(path ? path+'/' : '',entries);
-        list.replaceChildren(...entries.map(name => {
-          const relative = (path ? path+'/' : '')+name;
-          return row(name,() => browser.open(relative),relative);
-        }));
-        if (path) list.prepend(row('↑ Parent folder',() => browser.open(path.slice(0,path.lastIndexOf('/')+1)),'Parent folder'));
+        const prefix = path ? path+'/' : '';
+        suggestPaths(prefix,entries);
+        list.replaceChildren();
+        if (path) {
+          const parent = element('li');
+          parent.append(button('↑ Parent folder',() => browser.open(path.slice(0,path.lastIndexOf('/')+1)),'file-link'));
+          list.append(parent);
+        }
+        treeEntries(list,entries,prefix,{
+          open:subpath => browser.open(subpath),
+          children:(subpath,after) => live.json('/sessions/'+id+'/directory?'+new URLSearchParams({path:subpath,after})),
+          download:(subpath,folder) => downloadPath(id,subpath,folder),
+          report:error => { status.textContent = error.message; },
+        }, expandedFolders);
         listingKey = key;
       }
       const label = mode.project_root ? 'Shared files' : 'Project files';
@@ -671,6 +674,7 @@ async function start() {
       for (const controller of streams.values()) controller.abort();
       streams.clear();
       if (selected) drafts.set(selected.session.session_id, input.value);
+      childRequests = [];
       sessions.clear();
       sessionPositions.clear();
       mergeWorkflow(inspection.nodes);
@@ -721,7 +725,7 @@ async function start() {
   }
 
   function watchTask() {
-    const watching = new Set([root, selected]);
+    const watching = new Set([root,selected]);
     for (const [view, controller] of streams) {
       if (watching.has(view)) continue;
       controller.abort();
@@ -886,10 +890,24 @@ async function start() {
     }
   }
 
-  let actionsKey;
+  let actionsKey, inboxBusy = false, childRequests = [];
+  async function refreshChildRequests() {
+    if (!live || !root || selected !== root || sessions.size < 2 || document.hidden || inboxBusy) return;
+    const target = root;
+    inboxBusy = true;
+    try {
+      const events = await live.json('/sessions/' + target.session.session_id + '/approvals');
+      if (root === target) {
+        childRequests = events.filter(event => event.session_id !== target.session.session_id);
+        renderLiveActions();
+      }
+    } catch (error) { if (root === target && error.status !== 401) setStatus(error.message); }
+    finally { inboxBusy = false; }
+  }
   function renderLiveActions() {
     const container = $('live-actions');
     const approvals = [...(selected?.approvals?.values() || [])].filter(event => event.branch_id === selected.branch);
+    if (selected === root) approvals.push(...childRequests.filter(e => sessions.get(e.session_id)?.branch === e.branch_id));
     const ask = selected?.ask?.branch_id === selected?.branch ? selected?.ask : null;
     const key = approvals.map(event => event.event_id).concat(ask?.event_id || '').join();
     if (actionsKey === key) return;
@@ -899,10 +917,11 @@ async function start() {
     for (const event of approvals) {
       const {call_id, tool_name} = event.payload.ToolApprovalRequested;
       const sessionPath = `/sessions/${event.session_id}`;
-      const call = selected.tools.get(call_id)?.payload.ToolCallRequested;
+      const approvingView = sessions.get(event.session_id);
+      const call = approvingView.tools.get(call_id)?.payload.ToolCallRequested;
+      const args = call?.arguments || event.payload.ToolApprovalRequested.snapshot?.redacted_arguments_preview;
       const row = element('div', null, 'live-action');
       const actions = element('div', null, 'action-buttons');
-      const approvingView = selected;
       const resolve = async (approved, automatic = false) => {
         actions.querySelectorAll('button').forEach(item => { item.disabled = true; });
         let modeChanged = false;
@@ -912,15 +931,16 @@ async function start() {
             decision:{[approved ? 'Approved' : 'Denied']:{decided_at:wireTime(),
               decided_by:state.name, scope:'Once', source:{kind:'human'}}}
           });
-          setStatus('');
+          childRequests = childRequests.filter(request => request.event_id !== event.event_id);
+          renderLiveActions(); setStatus('');
         } catch (error) {
           setStatus(modeChanged ? 'Automatic approval is on. Current request: '+error.message : error.message);
         } finally { actions.querySelectorAll('button').forEach(item => { item.disabled = false; }); }
       };
-      actions.append(button('Approve once', () => resolve(true), 'control'), button('Always approve in this chat', () => resolve(true,true), 'control'), button('Deny', () => resolve(false), 'control'));
-      row.append(element('strong', `Approval requested · ${tool_name}`));
-      if (call?.arguments) {
-        const inspectCall = button('Tool request', () => inspect('Tool request', tool_name, pretty(call.arguments)), 'text-button');
+      actions.append(button('Approve once', () => resolve(true), 'control'), button(approvingView === selected ? 'Always approve in this chat' : 'Always approve for this agent', () => resolve(true,true), 'control'), button('Deny', () => resolve(false), 'control'));
+      row.append(element('strong', `${approvingView === selected ? "Approval requested" : approvingView.name + " requests approval"} · ${tool_name}`));
+      if (args) {
+        const inspectCall = button('Tool request', () => inspect('Tool request', tool_name, pretty(args)), 'text-button');
         row.append(inspectCall);
       }
       row.append(actions);
@@ -1431,8 +1451,9 @@ async function start() {
     if (live) {
       const view = selected;
       if (!view?.branch || sending) return;
-      const outgoing = mentionParts(text,chatMentions()).map(part => part.target?.token ?? part.text).join('');
-      const chat = !mentionsAgent(outgoing);
+      const parts = mentionParts(text,chatMentions());
+      const outgoing = parts.map(part => part.target?.token ?? part.text).join('');
+      const chat = !mentionsAgent(outgoing) && addressesPerson(parts);
       const participant = state.name;
       const branch = view.branch;
       // A lost acknowledgement must not duplicate a retried team message.
@@ -1454,7 +1475,7 @@ async function start() {
         const queued = result.outcome === 'queued' &&
           !view.events.some(event => event.payload.MessageAppended?.message.message_id === id);
         if (queued) view.queuedMessage = id;
-        if (selected === view) setStatus(queued ? `Queued · position ${result.position}` : '');
+        if (selected === view) setStatus(queued ? 'Queued for the next model call' : '');
       } catch (error) {
         setStatus(error.message);
       } finally {
@@ -1815,7 +1836,7 @@ async function start() {
     try {
       let options;
       if (live) {
-        const inventory = await live.json('/models/connections/' + encodeURIComponent(connection));
+        const inventory = await live.catalog(connection);
         if (!active()) return;
         const {models, default_model, provider} = inventory.connections[0];
         hasProviders = provider === 'openrouter';
@@ -1962,12 +1983,19 @@ async function start() {
       else if (detailsOpen) void loadFiles();
     };
     setInterval(refreshFiles,5000);
+    setInterval(refreshChildRequests,3000);
     document.addEventListener('visibilitychange',refreshFiles);
     $('shared-files-title').textContent = mode.project_root ? 'Files shared across chats' : 'Project files';
     scope.querySelector('code').textContent = mode.project_root || '';
     scope.title = mode.project_root ? 'Every chat can access everything in this directory. Open a folder to browse its files.' : 'Everyone here can access these chats.';
     $('chats-title').textContent = 'Shared chats';
-    input.placeholder = 'Message the team, or @agent…';
+    input.placeholder = 'Ask the agent, or @mention a teammate…';
+    const warmCatalog = () => {
+      const connection = selected?.session.connection_id || live.connections[0]?.id;
+      if (connection && !document.hidden) Promise.resolve(live.catalog(connection)).catch(() => {});
+    };
+    warmCatalog();
+    setInterval(warmCatalog, 300_000);
     $('mention-agent').hidden = false;
     refreshMentionMenu = bindMentions(input, $('mention-agent'), $('mention-options'), chatMentions, updateComposer);
     if (hosted) {
@@ -1990,7 +2018,7 @@ async function start() {
       if (!id || exportButton.disabled) return;
       clearTimeout(dismissExport);
       exportButton.disabled = true;
-      exportStatus.textContent = 'Preparing trace…';
+      exportStatus.textContent = 'Preparing trace… You can keep chatting.';
       try {
         const blob = await live.download(`/sessions/${id}/task.bttrace`);
         const link = element('a');
@@ -2011,7 +2039,7 @@ async function start() {
         exportStatus.textContent = 'Export failed · ' + error.message;
       } finally {
         exportButton.disabled = false;
-        dismissExport = setTimeout(() => { exportStatus.textContent = ''; }, 6500);
+        if (exportedChats.has(id) && !exportStatus.textContent.startsWith('Export failed')) dismissExport = setTimeout(() => { exportStatus.textContent = ''; }, 12000);
       }
     };
     $('share-task').onclick = async () => {

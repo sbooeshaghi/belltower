@@ -1412,6 +1412,64 @@ impl SqliteSessionStore {
         Ok(SessionTurnAdmission::Started { seq_ids })
     }
 
+    /// Consume a compatible FIFO prefix between provider calls. Resolving the queue
+    /// and appending the original participant messages is one journal transaction.
+    pub fn admit_active_followups(
+        &mut self,
+        session_id: SessionId,
+        branch_id: BranchId,
+        turn_id: TurnId,
+        revision: u64,
+    ) -> Result<Vec<(EventEnvelope, i64)>> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        Self::ensure_active_turn_owner_in_tx(&tx, session_id, branch_id, turn_id)?;
+        let mut events = Vec::new();
+        {
+            let mut stmt = tx.prepare_cached("SELECT queue_event_id, branch_id, settings_revision_id, message_json
+                FROM queued_message_projection WHERE session_id=?1 AND status='pending' ORDER BY source_seq")
+                .map_err(storage_error)?;
+            let mut rows = stmt
+                .query([session_id.to_string()])
+                .map_err(storage_error)?;
+            while let Some(row) = rows.next().map_err(storage_error)? {
+                let branch: String = row.get(1).map_err(storage_error)?;
+                let settings: u64 = row.get(2).map_err(storage_error)?;
+                if settings != revision || branch != branch_id.to_string() {
+                    break;
+                }
+                let id: String = row.get(0).map_err(storage_error)?;
+                let json: String = row.get(3).map_err(storage_error)?;
+                let message = serde_json::from_str(&json)?;
+                for payload in [
+                    EventPayload::SessionQueuedMessageResolved {
+                        queue_event_id: id.parse().map_err(|_| {
+                            BelltowerError::Storage("invalid queued event ID".into())
+                        })?,
+                        outcome: bt_core::QueuedMessageResolutionOutcome::Dispatched,
+                        reason: Some("Delivered before the active turn's next model call.".into()),
+                    },
+                    EventPayload::MessageAppended { message },
+                ] {
+                    events.push(
+                        EventEnvelope::new(
+                            session_id,
+                            branch_id,
+                            bt_core::SpanKind::Agent,
+                            payload,
+                        )
+                        .with_turn_id(turn_id),
+                    );
+                }
+            }
+        }
+        let sequences = Self::append_events_in_tx(&tx, &events)?;
+        tx.commit().map_err(storage_error)?;
+        Ok(events.into_iter().zip(sequences).collect())
+    }
+
     pub fn claim_queued_continuation(
         &mut self,
         session_id: SessionId,
@@ -2591,6 +2649,7 @@ impl SqliteSessionStore {
                  'completion.finished','session.error','tool.call.requested','tool.execution.finished',
                  'tool.approval.requested','tool.approval.resolved','session.spawned','session.settings.updated',
                  'session.queued_message.enqueued','session.queued_message.resolved','session.related_message.recorded')
+               OR (e.event_kind='context.compacted' AND instr(e.event_json,'summary=fallback_digest'))
                OR (e.event_kind='completion.chunk' AND (
                  instr(e.event_json,'"Finished"') OR instr(e.event_json,'"OpenToolCall"')
                  OR instr(e.event_json,'"AppendToolCallArguments"') OR EXISTS (
@@ -2957,6 +3016,37 @@ impl SqliteSessionStore {
     /// `turn_projection` read model, ordered by each turn's first event
     /// sequence. This is the projection behind turn history; it never
     /// replays the event log.
+    pub fn preceding_turn_model(
+        &self,
+        session: SessionId,
+        branch: BranchId,
+        turn: TurnId,
+    ) -> Result<Option<String>> {
+        self.connection.query_row(
+            "SELECT model FROM turn_projection WHERE session_id=?1 AND branch_id=?2 AND turn_id<>?3 AND model<>'' ORDER BY event_seq_start DESC LIMIT 1",
+            params![session.to_string(), branch.to_string(), turn.to_string()], |row| row.get(0))
+            .optional().map_err(storage_error)
+    }
+
+    pub fn task_pending_approvals(&self, root: SessionId) -> Result<Vec<EventEnvelope>> {
+        let mut stmt = self.connection.prepare_cached(
+            "WITH RECURSIVE tree(id) AS (SELECT ?1 UNION SELECT session_id FROM sessions JOIN tree ON parent_session_id = tree.id)
+             SELECT e.seq_id, e.event_json FROM tree JOIN approval_projection a ON a.session_id = tree.id
+             JOIN events e ON e.seq_id = a.requested_seq_id
+             WHERE a.status='pending' AND e.event_kind='tool.approval.requested' ORDER BY e.seq_id"
+        ).map_err(storage_error)?;
+        let rows = stmt
+            .query_map([root.to_string()], |row| {
+                let mut event: EventEnvelope =
+                    serde_json::from_str(&row.get::<_, String>(1)?).map_err(to_sql_conversion)?;
+                event.seq_id = Some(row.get(0)?);
+                Ok(event)
+            })
+            .map_err(storage_error)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(storage_error)
+    }
+
     pub fn load_turn_projections(&self, session_id: SessionId) -> Result<Vec<TurnInspection>> {
         crate::turn_projection::load_turn_projections_ordered(
             &self.connection,

@@ -6661,7 +6661,7 @@ async fn event_stream_replays_across_process_restart_without_duplicates() {
 // source-specific reconstruction logic.
 #[tokio::test]
 async fn same_turn_continuation_manifest_uses_committed_tool_messages() {
-    let mock_provider = spawn_mock_safe_tool_provider().await;
+    let mock_provider = spawn_mock_safe_tool_provider(None).await;
     let server = spawn_server(config_for_mock_provider(&mock_provider.base_url)).await;
     let client = api_client(&server);
     let project_root = tempfile::TempDir::new().expect("project root");
@@ -9877,6 +9877,124 @@ async fn answer_resume_keeps_paused_settings_revision_after_session_model_change
 }
 
 #[tokio::test]
+async fn followup_reaches_the_next_provider_call_in_the_same_turn() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let provider = spawn_mock_safe_tool_provider(Some(gate.clone())).await;
+    let server = spawn_server(config_for_mock_provider(&provider.base_url)).await;
+    let api = api_client(&server);
+    let project = TempDir::new().unwrap();
+    let created = api
+        .create_session(
+            &serde_json::from_value(json!({
+                "project_root":project.path(), "connection_id":"local", "model_id":"fixture-model"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let id = created.session.session_id;
+    let send = |mut message: Message, participant: &str| {
+        message.participant = Some(participant.to_owned().try_into().unwrap());
+        SendMessageRequest {
+            branch_id: created.branch.branch_id,
+            message,
+        }
+    };
+    api.send_message(
+        id,
+        &send(Message::text(Role::User, "list the files"), "Ada"),
+    )
+    .await
+    .unwrap();
+    let queued = api
+        .send_message(
+            id,
+            &send(Message::text(Role::User, "check the CSV too"), "Lin"),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(queued.outcome, SendMessageOutcome::Queued { .. }));
+    gate.notify_one();
+    settle(&api, id).await;
+    assert_eq!(api.session_turns(id).await.unwrap().turns.len(), 1);
+    let requests = provider.requests.as_ref().unwrap().lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let continuation = requests[1]["messages"].as_array().unwrap();
+    assert_eq!(continuation.last().unwrap()["role"], "user");
+    assert!(
+        continuation.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("[Lin] check the CSV too")
+    );
+    assert!(continuation.iter().any(|message| message["role"] == "tool"));
+}
+
+#[tokio::test]
+async fn root_inbox_shows_child_approval_and_the_child_owns_the_human_decision() {
+    let provider = spawn_mock_approval_provider().await;
+    let server = spawn_server(config_for_mock_provider(&provider.base_url)).await;
+    let api = api_client(&server);
+    let project = TempDir::new().unwrap();
+    let root = api
+        .create_session(
+            &serde_json::from_value(json!({
+                "project_root":project.path(), "connection_id":"local"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let id = root.session.session_id;
+    let child = api.spawn_session(id, &serde_json::from_value(json!({
+        "parent_branch_id":root.branch.branch_id, "objective":"run a command", "dispatch":false
+    })).unwrap()).await.unwrap();
+    let cid = child.child_session.session_id;
+    api.send_message(
+        cid,
+        &SendMessageRequest {
+            branch_id: child.child_branch.branch_id,
+            message: Message::text(Role::User, "run a command"),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        settle(&api, cid).await,
+        SessionRuntimeState::WaitingOnApproval
+    );
+    let client = Client::new();
+    let inbox = || server.request(&client, Method::GET, &format!("sessions/{id}/approvals"));
+    let pending: Vec<bt_core::EventEnvelope> = inbox().send().await.unwrap().json().await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].session_id, cid);
+    let decision = ApproveToolRequest {
+        call_id: ToolCallId::new("call-approval"),
+        tool_name: "shell".into(),
+        scope: bt_core::ApprovalScope::Once,
+        decision: bt_core::ApprovalDecision::Approved {
+            decided_at: time::OffsetDateTime::UNIX_EPOCH,
+            decided_by: "Lin".into(),
+            scope: bt_core::ApprovalScope::Once,
+            source: bt_core::ApprovalDecisionSource::Human,
+        },
+    };
+    assert!(api.approve_tool(id, &decision).await.is_err());
+    api.approve_tool(cid, &decision).await.unwrap();
+    settle(&api, cid).await;
+    assert!(
+        inbox()
+            .send()
+            .await
+            .unwrap()
+            .json::<Vec<bt_core::EventEnvelope>>()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn busy_session_send_returns_queued_outcome() {
     let mock_provider = spawn_mock_interrupt_provider(150, &["initial"]).await;
     let server = spawn_server(config_for_mock_provider(&mock_provider.base_url)).await;
@@ -10879,17 +10997,25 @@ struct MockApprovalProviderState {
     requests: Arc<Mutex<Vec<Value>>>,
 }
 
-async fn spawn_mock_safe_tool_provider() -> MockProvider {
+async fn spawn_mock_safe_tool_provider(gate: Option<Arc<tokio::sync::Notify>>) -> MockProvider {
     async fn models() -> &'static str {
         "{\"data\":[]}"
     }
 
     async fn completions(
-        axum::extract::State(state): axum::extract::State<MockInspectionProviderState>,
+        axum::extract::State((state, gate)): axum::extract::State<(
+            MockInspectionProviderState,
+            Option<Arc<tokio::sync::Notify>>,
+        )>,
         Json(payload): Json<Value>,
     ) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
         state.requests.lock().expect("requests lock").push(payload);
         let request_index = state.counter.fetch_add(1, Ordering::SeqCst);
+        if request_index == 0
+            && let Some(gate) = gate
+        {
+            gate.notified().await;
+        }
         let events = if request_index == 0 {
             vec![
                 Event::default().data(
@@ -10921,7 +11047,7 @@ async fn spawn_mock_safe_tool_provider() -> MockProvider {
     let app = Router::new()
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(completions))
-        .with_state(state.clone());
+        .with_state((state.clone(), gate));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
     let addr = listener.local_addr().expect("mock addr");
     let handle = tokio::spawn(async move {

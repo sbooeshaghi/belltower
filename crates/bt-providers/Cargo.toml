@@ -9,6 +9,7 @@ homepage.workspace = true
 publish = false
 
 [dependencies]
+tokio.workspace = true
 async-stream.workspace = true
 bt-core = { version = "0.1.0", path = "../bt-core" }
 futures-util.workspace = true
@@ -19,5 +20,4 @@ url.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
-tokio.workspace = true
 time.workspace = true

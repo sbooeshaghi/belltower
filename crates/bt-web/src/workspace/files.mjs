@@ -83,3 +83,50 @@ export async function fileView(path, blob, size) {
   }
   return {fragment,url,caption};
 }
+
+// Each expanded folder owns its listing. Opening a sibling leaves it in place.
+export function treeEntries(list, names, prefix, {open, children, download, report}, expanded) {
+  const controls = {open, children, download, report};
+  for (const name of names) {
+    const folder = name.endsWith('/');
+    const path = prefix + (folder ? name.slice(0,-1) : name);
+    const item = node('li'), line = node('div'), toggle = node('button'), save = node('button','↓');
+    line.className = 'tree-row'; toggle.className = 'file-link'; save.className = 'file-save';
+    toggle.type = save.type = 'button';
+    const icon = node('span',folder ? '▸' : '·');
+    icon.setAttribute('aria-hidden','true');
+    toggle.append(icon,node('span',folder ? name.slice(0,-1) : name));
+    toggle.title = path; save.title = 'Download ' + path + (folder ? ' as ZIP' : '');
+    save.setAttribute('aria-label',save.title);
+    save.onclick = () => download(path,folder).catch(report);
+    line.append(toggle, save); item.append(line); list.append(item);
+    if (!folder) { toggle.onclick = () => open(path); continue; }
+    const branch = node('ul'); branch.hidden = true; item.append(branch);
+    toggle.setAttribute('aria-expanded','false');
+    let generation = 0;
+    async function populate(after = '') {
+      const current = ++generation;
+      try {
+        const {entries,more} = await children(path,after);
+        if (current !== generation || !branch.isConnected || branch.hidden) return;
+        if (!after) branch.replaceChildren();
+        treeEntries(branch,entries,path+'/',controls,expanded);
+        if (more) {
+          const li = node('li'), next = node('button','More files');
+          next.type = 'button'; next.className = 'text-button';
+          next.onclick = async () => { next.disabled = true; if (await populate(entries.at(-1))) li.remove(); else next.disabled = false; };
+          li.append(next); branch.append(li);
+        }
+        if (!entries.length && !after) branch.append(node('li','Empty folder'));
+        return true;
+      } catch (error) { if (current === generation) report(error); return false; }
+    }
+    const setOpen = on => {
+      generation++;
+      branch.hidden = !on; toggle.setAttribute('aria-expanded',String(on)); icon.textContent = on ? '▾' : '▸';
+      if (on) { expanded.add(path); void populate(); } else { expanded.delete(path); branch.replaceChildren(); }
+    };
+    toggle.onclick = () => setOpen(branch.hidden);
+    if (expanded.has(path)) setOpen(true);
+  }
+}

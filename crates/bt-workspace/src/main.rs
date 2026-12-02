@@ -9,6 +9,24 @@ use std::io::{self, BufRead, Read};
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = Utf8Path::new(CONTAINER_ROOT);
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [op, path] = args.as_slice() {
+        let folder = match op.as_str() {
+            "download-file" => false,
+            "download-folder" => true,
+            _ => return Err("unknown transfer operation".into()),
+        };
+        bt_workspace::write_download(root, path, folder, io::stdout().lock()).unwrap_or_else(
+            |error| {
+                std::process::exit(match error.kind() {
+                    io::ErrorKind::FileTooLarge => 4,
+                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => 3,
+                    _ => 1,
+                })
+            },
+        );
+        return Ok(());
+    }
     let mut line = String::new();
     io::stdin().lock().read_line(&mut line)?;
     let request = serde_json::from_str(&line)?;

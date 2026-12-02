@@ -887,3 +887,18 @@ dialog pre {
 #mention-options button:is(:hover, [aria-selected=true]) { background: var(--tint); }
 .person-mention { font-weight: 600; }
 .mentioned-you .person-mention { text-decoration: underline; text-underline-offset: 2px; }
+
+.code-block { margin: .65em 0; border: 1px solid #dddcd8; border-radius: 8px; background: #f7f7f5; color: #242422; overflow: hidden; }
+.code-block small { display: block; padding: 5px 12px; border-bottom: 1px solid #e3e2df; font: 12px system-ui; }
+.code-block pre { margin: 0; max-height: 24rem; padding: 10px 12px; overflow: auto; white-space: pre; overflow-wrap: normal; }
+.code-block pre code { padding: 0; background: transparent; font: inherit; }
+.message-body, .long-text { white-space: normal; min-width: 0; }
+.message-body p, .long-text p { margin: .55em 0; }
+.message-body > :first-child, .long-text > :first-child { margin-top: 0; }
+.message-body > :last-child, .long-text > :last-child { margin-bottom: 0; }
+
+#project-files ul { padding-inline-start: 14px; margin: 0 0 0 9px; list-style: none; border-inline-start: 1px solid var(--line); }
+.tree-row { display: flex; align-items: center; }
+.tree-row .file-link { min-width: 0; }
+.file-save { margin-inline-start: auto; padding: 4px 7px; border: 0; color: var(--muted); background: transparent; cursor: pointer; }
+.file-save:hover, .file-save:focus-visible { color: var(--ink); background: var(--tint); }

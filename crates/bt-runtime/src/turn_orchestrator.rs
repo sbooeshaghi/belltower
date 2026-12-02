@@ -116,10 +116,29 @@ struct RuntimeToolLifecycleObserver<'runtime> {
     session_id: SessionId,
     branch_id: BranchId,
     turn_id: TurnId,
+    settings_revision_id: u64,
     pending_terminal: Option<ToolResultEnvelope>,
 }
 
 impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
+    fn model_message(&self, message: Message) -> Message {
+        let limits = &self.runtime.config().context;
+        bt_context::model_message(
+            message,
+            limits.max_tool_result_lines,
+            limits.max_tool_result_bytes,
+        )
+    }
+
+    fn followups_before_next_call(&mut self) -> Result<Vec<Message>> {
+        self.runtime.active_followups(
+            self.session_id,
+            self.branch_id,
+            self.turn_id,
+            self.settings_revision_id,
+        )
+    }
+
     fn assistant_message(&mut self, message: &Message) -> Result<()> {
         self.runtime.append_turn_result_messages_unless_cancelled(
             self.session_id,
@@ -373,7 +392,7 @@ impl TurnOrchestrator<'_> {
         let collection = collect_summarization_with_cancel_precedence(cancellation, async {
             let mut stream = provider.stream_completion(request).await?;
             let mut summary_text = String::new();
-            let mut complete = true;
+            let mut terminal = None;
             while let Some(chunk) = stream.next().await {
                 let mut chunk = chunk?;
                 chunk.llm_call_ordinal = Some(bt_core::CONTEXT_MAINTENANCE_LLM_CALL_ORDINAL);
@@ -393,16 +412,20 @@ impl TurnOrchestrator<'_> {
                 for delta in chunk.deltas {
                     match delta {
                         CompletionDelta::AppendText { text } => summary_text.push_str(&text),
-                        CompletionDelta::Finished { reason, .. }
-                            if reason != FinishReason::Stop =>
-                        {
-                            complete = false;
-                        }
+                        CompletionDelta::Finished { reason, .. } => terminal = Some(reason),
                         _ => {}
                     }
                 }
             }
-            if !complete || summary_text.trim().is_empty() {
+            if let Some(reason) = terminal
+                .as_ref()
+                .filter(|reason| **reason != FinishReason::Stop)
+            {
+                return Err(BelltowerError::Provider(format!(
+                    "context summary ended with {reason:?}; continuing with a deterministic digest"
+                )));
+            }
+            if summary_text.trim().is_empty() {
                 return Err(BelltowerError::Provider(
                     "summarization completion returned no text".into(),
                 ));
@@ -559,6 +582,7 @@ impl TurnOrchestrator<'_> {
                     let built_system_prompt = build_turn_system_prompt(
                         self.runtime,
                         &turn_session,
+                        current_branch.branch_id, turn_id,
                         &tool_specs,
                         &instructions,
                         plan.as_ref(),
@@ -749,6 +773,7 @@ impl TurnOrchestrator<'_> {
                         session_id: turn_session.session_id,
                         branch_id: current_branch.branch_id,
                         turn_id,
+                        settings_revision_id: prepared_settings_revision_id,
                         pending_terminal: None,
                     };
                     let result = match turn_loop
@@ -1054,6 +1079,8 @@ struct BuiltTurnSystemPrompt {
 async fn build_turn_system_prompt(
     runtime: &BelltowerRuntime,
     session: &SessionRecord,
+    branch: BranchId,
+    turn: TurnId,
     tools: &[ToolSpec],
     instructions: &[InstructionDocument],
     plan: Option<&PlanInspection>,
@@ -1072,7 +1099,7 @@ async fn build_turn_system_prompt(
             .validation(&session.project_root)
             .await?
     };
-    let prompt = SystemPromptBuilder::build_with_validation(
+    let mut prompt = SystemPromptBuilder::build_with_validation(
         SystemPromptInput {
             session,
             provider_family: &connection.provider,
@@ -1084,6 +1111,18 @@ async fn build_turn_system_prompt(
         },
         &surfaces,
     );
+
+    let model = session
+        .model_id
+        .as_deref()
+        .unwrap_or(&connection.default_model);
+    prompt.push_str(&format!("\n\nYou are {model} on connection {} for this turn. Earlier replies can come from other models. Verify their claims against the work.", connection.id));
+
+    if let Some(previous) = runtime.preceding_turn_model(session.session_id, branch, turn)?
+        && previous != model
+    {
+        prompt.push_str(&format!(" The preceding turn used {previous}."));
+    }
 
     Ok(BuiltTurnSystemPrompt {
         prompt,

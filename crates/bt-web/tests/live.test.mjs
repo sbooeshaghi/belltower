@@ -138,3 +138,38 @@ test('catalog rates distinguish zero, fractional, missing and variable prices', 
   assert.equal(modelLatency(0), '0 ms');
   for (const value of [undefined, null, -1]) assert.equal(modelLatency(value), '—');
 });
+
+test('a leading person mention addresses the team; an explicit agent mention can also invoke the model', async () => {
+  const {addressesPerson, mentionParts, mentionOptions} = await import('../src/workspace/mentions.mjs');
+  const people = mentionOptions([{name:'Fil',subject:'fil'}]);
+  const team = text => addressesPerson(mentionParts(text,people)) && !mentionsAgent(text);
+  assert.equal(team('prove the result'),false);
+  assert.equal(team('@Fil, check my work'),true);
+  assert.equal(team('review the work by @Fil'),false);
+  assert.equal(team('@Fil ask @agent to prove it'),false);
+  assert.equal(team('`@Fil` appears in a file'),false);
+});
+
+test('opening the model picker twice shares one inventory request', async t => {
+  let count = 0;
+  t.mock.method(globalThis,'fetch',async () => {
+    count++; return Response.json({connections:[{probe_ready:true,models:[]}]});
+  });
+  const client = liveClient('test');
+  const [a,b] = await Promise.all([client.catalog('one'),client.catalog('one')]);
+  assert.deepEqual(a,b);
+  assert.deepEqual(client.catalog('one'),a);
+  await client.catalog('two');
+  assert.equal(count,2);
+});
+
+test('the transcript distinguishes a recovered summary failure from a failed answer', () => {
+  const event = payload => ({turn_id:'t', payload});
+  const error = ordinal => event({CompletionFinished:{llm_call_ordinal:ordinal, finish_reason:'Error'}});
+  const fallback = event({ContextCompacted:{reason:'token_budget; summary=fallback_digest'}});
+  const [summary, reply] = conversation([error(0), fallback, error(2)]);
+  assert.equal(summary.type, 'notice');
+  assert.match(summary.text, /turn continued/);
+  assert.equal(reply.type, 'failure');
+  assert.equal(conversation([error(0)])[0].type, 'failure');
+});

@@ -7,7 +7,14 @@ RUN cargo build --locked --release --bin bt-workspace
 
 FROM python:3.12-slim-bookworm
 COPY --from=build /src/target/release/bt-workspace /usr/local/bin/bt-workspace
-RUN useradd --create-home scientist && install -d -o scientist -g scientist /workspace
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        bash ca-certificates curl wget git fd-find ripgrep unzip xz-utils zstd \
+        build-essential cmake pkg-config rustc cargo \
+    && ln -s /usr/bin/fdfind /usr/local/bin/fd \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home scientist && install -d -o scientist -g scientist /workspace
+ENV HOME=/workspace
+ENV PATH="/workspace/.local/bin:/workspace/.cargo/bin:${PATH}"
 USER scientist
 WORKDIR /workspace
 CMD ["sleep", "infinity"]

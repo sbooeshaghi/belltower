@@ -329,6 +329,10 @@ fn assets() -> Router {
             }),
         )
         .route(
+            "/prose.mjs",
+            get(|| async { content("text/javascript; charset=utf-8", bt_web::PROSE_JS) }),
+        )
+        .route(
             "/mentions.mjs",
             get(|| async { content("text/javascript; charset=utf-8", bt_web::MENTIONS_JS) }),
         )

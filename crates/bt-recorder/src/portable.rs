@@ -21,7 +21,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 const MAX_TOTAL: u64 = 256 * 1024 * 1024;
 const MAX_FILE: u64 = 128 * 1024 * 1024;
 const MAX_JSON: u64 = 64 * 1024 * 1024;
-const MAX_FILES: usize = 16_384;
+// Each unique provider chunk is a separate, hashed entry in a native task.
+const MAX_FILES: usize = u16::MAX as usize;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 pub enum ArchiveFormat {

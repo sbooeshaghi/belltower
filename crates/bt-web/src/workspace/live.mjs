@@ -21,7 +21,25 @@ export function liveClient(token, expired, prefix = '') {
     return response;
   }
 
+  const catalogs = new Map();
+  function catalog(connection) {
+    const entry = catalogs.get(connection) || {};
+    catalogs.set(connection, entry);
+    if (!entry.pending && (!entry.value || Date.now() - entry.updated >= 300_000)) {
+      entry.pending = request('/models/connections/' + encodeURIComponent(connection))
+        .then(response => response.json()).then(value => {
+          if (value.connections?.[0]?.probe_ready || !entry.value) {
+            entry.value = value; entry.updated = Date.now();
+          }
+          return entry.value;
+        }).finally(() => { entry.pending = null; });
+      if (entry.value) entry.pending.catch(() => {});
+    }
+    return entry.value ?? entry.pending;
+  }
+
   return {
+    catalog,
     async file(path, etag) {
       const response = await request(path,{headers:etag ? {'If-None-Match':etag} : {}});
       if (response.status === 304) return null;

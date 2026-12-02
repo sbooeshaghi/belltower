@@ -1662,6 +1662,12 @@ pub struct WorkflowStatusCounts {
     pub abandoned: u32,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionLocation {
+    pub root_session_id: SessionId,
+    pub active_branch_id: Option<BranchId>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkflowSessionNode {
     pub session: SessionRecord,

@@ -29,7 +29,10 @@ The host establishes who may enter a workspace or chat. The native harness recor
 ## Implemented shared sessions
 
 Two clients may send user messages to one session. Admission atomically starts
-one turn and queues the other. Each message optionally carries a validated
+one turn and records the other in the durable queue. A compatible follow-up
+can join the active branch at its next model request after tool results.
+Messages submitted for a different settings revision wait for their own turn.
+An in-flight provider response or tool execution runs to its normal boundary. Each message optionally carries a validated
 `participant` identifier, including on queue entries and canonical
 `MessageAppended` events. The optional field travels in the v1 bundle and
 live event schemas. Older messages render using their role. In the model
@@ -37,6 +40,14 @@ context, named prompts include the participant label. The canonical text
 remains the submitted text.
 
 A local server accepts participants over its trusted connection. In a team installation the host verifies the person, checks workspace membership and the root chat's audience, and supplies their stable ID for messages and decisions. Child sessions inherit that audience. The host owns membership records and invitations. [Team host reference](../../deploy/reference-host/README.md)
+
+The workspace composer addresses the agent by default. Addressing a person
+at the start of a message posts to the shared chat. An explicit `@agent`
+also requests a model reply. The native chat and model-message operations
+remain separately available to other clients. The active turn's model ID and
+connection identify the responder in the model context. Tool approvals belong
+to the session that requested them. A parent chat can present a child's
+request to its human operators and record the decision against that child.
 
 ## Portable participant names
 

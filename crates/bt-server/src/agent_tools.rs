@@ -21,8 +21,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-const DEFAULT_WAIT_SECONDS: u64 = 5;
-const MAX_WAIT_SECONDS: u64 = 30;
+const DEFAULT_WAIT_SECONDS: u64 = 30;
+const MAX_WAIT_SECONDS: u64 = 120;
 const MAX_RETURNED_MESSAGES: usize = 100;
 
 type ToolFuture<'a> = Pin<Box<dyn Future<Output = Result<ToolResultEnvelope>> + Send + 'a>>;
@@ -425,7 +425,7 @@ impl ToolExecutor for WaitAgentTool {
     fn spec(&self) -> ToolSpec {
         read_tool_spec(
             "wait_agent",
-            "Wait for a bounded interval for a related session in this tree to send a durable message. This observes activity; it does not join or cancel the other agent.",
+            "Wait for a new message from a related session. Use next_after_seq_id for subsequent waits. Reports can wake the parent automatically; finish your own work without polling unless you need the result now.",
             json!({
                 "type": "object",
                 "required": ["call_id"],
@@ -499,10 +499,7 @@ impl ToolExecutor for WaitAgentTool {
                     )?;
                 }
                 if !messages.is_empty() || tokio::time::Instant::now() >= deadline {
-                    let workflow = self
-                        .runtime
-                        .session_workflow(self.session_id)?
-                        .ok_or_else(|| BelltowerError::NotFound("session workflow".to_owned()))?;
+                    let cursor = messages.last().map_or(after_seq_id, |record| record.seq_id);
                     return Ok(ToolResultEnvelope {
                         call_id,
                         tool_name: "wait_agent".to_owned(),
@@ -510,7 +507,7 @@ impl ToolExecutor for WaitAgentTool {
                         output: json!({
                             "timed_out": messages.is_empty(),
                             "messages": messages,
-                            "workflow": workflow
+                            "next_after_seq_id": cursor
                         }),
                         duration_ms: None,
                     });
@@ -654,20 +651,17 @@ fn matching_received_messages(
     target_session_id: Option<SessionId>,
     after_seq_id: i64,
 ) -> Result<Vec<bt_core::RelatedSessionMessageRecord>> {
-    Ok(latest_messages(
-        runtime
-            .related_session_messages(session_id)?
-            .into_iter()
-            .filter(|record| {
-                record.direction == RelatedSessionMessageDirection::Received
-                    && record.seq_id > after_seq_id
-                    && record.message.destination_branch_id == branch_id
-                    && target_session_id
-                        .is_none_or(|target| record.message.source_session_id == target)
-            })
-            .collect(),
-        MAX_RETURNED_MESSAGES,
-    ))
+    Ok(runtime
+        .related_session_messages(session_id)?
+        .into_iter()
+        .filter(|record| {
+            record.direction == RelatedSessionMessageDirection::Received
+                && record.seq_id > after_seq_id
+                && record.message.destination_branch_id == branch_id
+                && target_session_id.is_none_or(|target| record.message.source_session_id == target)
+        })
+        .take(MAX_RETURNED_MESSAGES)
+        .collect())
 }
 
 fn latest_messages(
