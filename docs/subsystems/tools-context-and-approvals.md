@@ -302,8 +302,9 @@ recorded in that branch before the model requested the change. A new path
 can be created immediately. If the file exists without a recorded version,
 or its contents changed, the tool returns a conflict and asks for a fresh
 read. File tools accept workspace-relative paths and the in-workspace paths
-returned by `read` and `list`. The exported tool history shows the conflict
-and any retry.
+returned by `read` and `list`. After a retry succeeds, the workspace prompt
+asks the agent to reopen the saved file and check both edits. The trace shows
+whether that check occurred before the final reply.
 
 The local and container backends use the same check. Native file mutations
 through one workspace controller are serialized. Shell commands and external
