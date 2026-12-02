@@ -9877,6 +9877,58 @@ async fn answer_resume_keeps_paused_settings_revision_after_session_model_change
 }
 
 #[tokio::test]
+async fn a_model_switch_names_both_models_in_the_next_provider_request() {
+    let provider = spawn_mock_interrupt_provider(0, &["first", "second"]).await;
+    let server = spawn_server(config_for_mock_provider(&provider.base_url)).await;
+    let api = api_client(&server);
+    let project = TempDir::new().unwrap();
+    let created = api
+        .create_session(
+            &serde_json::from_value(json!({
+                "project_root":project.path(), "connection_id":"local"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let id = created.session.session_id;
+    let branch = created.branch.branch_id;
+    let send = |text| SendMessageRequest {
+        branch_id: branch,
+        message: Message::text(Role::User, text),
+    };
+    api.send_message(id, &send("Start the calculation."))
+        .await
+        .unwrap();
+    settle(&api, id).await;
+    api.update_session(
+        id,
+        &UpdateSessionRequest {
+            branch_id: branch,
+            connection_id: None,
+            model_id: Some("other-model".into()),
+            provider_endpoint: None,
+            tool_mode: None,
+            reset_model_to_default: false,
+        },
+    )
+    .await
+    .unwrap();
+    api.send_message(id, &send("Check the calculation."))
+        .await
+        .unwrap();
+    settle(&api, id).await;
+    let requests = provider.requests.as_ref().unwrap().lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let first = requests[0]["messages"][0]["content"].as_str().unwrap();
+    let second = requests[1]["messages"][0]["content"].as_str().unwrap();
+    assert!(first.contains("You are o4-mini on connection local"));
+    assert_eq!(requests[1]["model"], "other-model");
+    assert!(second.contains("You are other-model on connection local"));
+    assert!(second.contains("The preceding turn used o4-mini."));
+}
+
+#[tokio::test]
 async fn followup_reaches_the_next_provider_call_in_the_same_turn() {
     let gate = Arc::new(tokio::sync::Notify::new());
     let provider = spawn_mock_safe_tool_provider(Some(gate.clone())).await;
