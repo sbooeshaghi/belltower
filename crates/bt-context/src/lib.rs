@@ -559,9 +559,14 @@ fn render_runtime_context(
     ));
     if tools.iter().any(|tool| tool.name == "shell") {
         lines.push("- shell commands run from this cwd/project root.".to_owned());
-        lines.push(
-            "- Use paths relative to this cwd for read, write, edit, list and search.".into(),
-        );
+    }
+    if tools.iter().any(|tool| {
+        matches!(
+            tool.name.as_str(),
+            "read" | "write" | "edit" | "list" | "search"
+        )
+    }) {
+        lines.push("- Use workspace-relative paths for file operations.".to_owned());
     }
 
     if !validation_surfaces.is_empty() {
@@ -724,10 +729,7 @@ fn render_tool_guidance(tools: &[ToolSpec]) -> Option<String> {
             "shell",
             "use only when the structured tools are not the right fit",
         ),
-        (
-            "web_search",
-            "discover external web sources before fetching specific URLs",
-        ),
+        ("web_search", "discover external web sources by topic"),
         ("web_fetch", ""),
         ("plan", "track multi-step work explicitly when it helps"),
         (
@@ -1872,7 +1874,9 @@ mod tests {
         });
         assert!(chat.contains("Tools are disabled"));
         assert!(!chat.contains("cwd:") && !chat.contains("validation surfaces"));
+        assert!(!chat.contains("workspace-relative paths"));
         assert!(!prompt.contains("shell commands run"));
+        assert!(prompt.contains("workspace-relative paths"));
         assert!(prompt.contains("- validation surfaces detected:"));
         assert!(prompt.contains("  - README.md"));
         assert!(prompt.contains("  - schemas/"));

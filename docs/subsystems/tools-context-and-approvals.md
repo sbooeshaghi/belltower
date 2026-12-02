@@ -284,36 +284,22 @@ Important invariants copied from `pi` in spirit:
 
 ## Instructions and Skills
 
-v1 should stay minimal:
+The workspace prompt tells the agent how to interpret speakers and mentions,
+inspect shared files, match data by identifier, and check its work. It directs
+the agent to return formatted answers in chat and write a file when requested.
+The shorter conversation prompt applies when a turn has no tools. It asks the
+agent to answer from supplied evidence and identify missing observations. Edit the
+shipped defaults in [00-core.md](../../data/prompts/00-core.md) and
+[00-conversation.md](../../data/prompts/00-conversation.md).
 
-- managed built-in harness prompt assets
-- generated runtime context
-- generated tool-guidance sections
-- global markdown skills
-- project markdown skills
-- deterministic composition
-- reconstructable active instruction set
-
-The built-in harness prompt also carries a validation discipline: for
-file-producing, data-processing, and exact-output tasks, the agent should inspect
-local instructions, tests, schemas, fixtures, or expected-output files when they
-exist. When runtime context lists validation surfaces, the agent should inspect
-the relevant surfaces before using `write` or `edit` for exact-output artifacts,
-then run the smallest relevant validation command before finalizing. This is not
-benchmark-specific behavior; it is part of Belltower's reproducibility contract
-for scientific and engineering work.
-
-For tabular or structured scientific data, the prompt also tells the agent to
-align records by explicit identifiers such as dates, sample IDs, filenames, or
-primary keys rather than assuming row order means correspondence. That rule is
-part of the same reproducibility contract: it keeps data-processing behavior
-general without hardcoding benchmark-specific answers.
+The controller reads these assets at startup. Each turn combines its selected
+prompt with the session objective, available tools or a tools-disabled notice,
+provider notes, enabled global and project instructions, and the active plan.
+Keep project conventions in `.belltower/skills/*.md` in the workspace.
 
 The generated runtime context may also list detected validation surfaces such as
 `README.md`, `tests/`, `schemas/`, `fixtures/`, or expected/golden-output files.
-This is intentionally a hint inside the canonical prompt, not hidden execution:
-the agent still uses normal tools to inspect those files and the rendered prompt
-is captured in `turn.instructions.recorded`.
+The agent uses its normal workspace tools to read the relevant files.
 
 Validation-surface detection is deliberately bounded and path-only. `bt-context`
 walks a small deterministic subset of the project tree, skips generated or
@@ -334,11 +320,10 @@ history. That preflight is intentionally outside `bt-tools`: it depends on
 session and turn history, while the built-in file tools remain mechanical
 filesystem operations.
 
-Each turn now records canonical instruction provenance in
-`turn.instructions.recorded`. That event stores the resolved core prompt,
-provider overlay, ordered markdown instructions, and exact rendered system
-prompt used for the request. Reconstruction reads the session event log rather
-than rereading mutable prompt or skills files from disk.
+Each turn stores its selected prompt, provider overlay, and ordered Markdown
+instructions in `turn.instructions.recorded`. To see the exact system prompt
+for a past turn, read `TurnInstructionProvenanceRecorded.provenance.rendered_system_prompt`
+in the exported trace.
 
 `cwd` in the prompt means the session working directory, which in v1 is `session.project_root` because shell execution is rooted there.
 

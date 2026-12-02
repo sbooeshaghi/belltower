@@ -362,7 +362,8 @@ v1 includes a minimal markdown-based instruction system:
 
 The built-in harness layer is separate from user/project instruction overlays:
 
-- `data/prompts/00-core.md` is the required core harness prompt
+- [00-core.md](../../data/prompts/00-core.md) is the required workspace prompt.
+- [00-conversation.md](../../data/prompts/00-conversation.md) supplies the shorter prompt when a turn has no tools. A custom installation can omit this file to use its core prompt for both modes.
 - `data/prompts/provider/*.md` provides optional provider-family overlays
 - global and project markdown instructions remain composable overlays loaded at runtime
 

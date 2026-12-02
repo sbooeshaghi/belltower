@@ -7563,31 +7563,18 @@ async fn built_system_prompt_includes_runtime_context_instructions_and_plan() {
     .expect("prompt");
     let prompt = &built_prompt.prompt;
 
-    assert!(prompt.contains("You are operating through Belltower"));
     assert!(
         built_prompt
             .core_prompt
             .source
             .ends_with("data/prompts/00-core.md")
     );
+    assert_eq!(
+        built_prompt.core_prompt.body,
+        include_str!("../../../data/prompts/00-core.md")
+    );
+    assert!(prompt.starts_with(built_prompt.core_prompt.body.trim()));
     assert!(built_prompt.provider_overlay.is_some());
-    assert!(
-        prompt.contains(
-            "After receiving tool results, continue the turn and answer the user directly"
-        )
-    );
-    assert!(prompt.contains(
-        "If a tool returns an error, inspect the error, adjust the call if recovery is obvious"
-    ));
-    assert!(prompt.contains(
-        "For file-producing, data-processing, or exact-output tasks, inspect local instructions"
-    ));
-    assert!(prompt.contains("inspect the relevant surfaces before using write/edit"));
-    assert!(
-        prompt.contains(
-            "For tabular or structured data tasks, align records by explicit identifiers"
-        )
-    );
     assert!(prompt.contains("Objective:\nSummarize the workspace honestly."));
     assert!(prompt.contains("- cwd: "));
     assert!(prompt.contains(&project_root.to_string()));
@@ -7608,6 +7595,24 @@ async fn built_system_prompt_includes_runtime_context_instructions_and_plan() {
     assert!(prompt.contains("Prefer precise summaries."));
     assert!(prompt.contains("Active plan:"));
     assert!(prompt.contains("Read Cargo.toml"));
+
+    let chat =
+        build_session_system_prompt_with_provenance(&state, &session, &[], &instructions, None)
+            .await
+            .expect("conversation prompt");
+    assert!(
+        chat.core_prompt
+            .source
+            .ends_with("data/prompts/00-conversation.md")
+    );
+    assert_eq!(
+        chat.core_prompt.body,
+        include_str!("../../../data/prompts/00-conversation.md")
+    );
+    assert!(chat.prompt.starts_with(chat.core_prompt.body.trim()));
+    assert!(chat.prompt.contains("Tools are disabled"));
+    assert!(!chat.prompt.contains("Tool guidance:"));
+    assert!(!chat.prompt.contains("Runtime context:"));
 }
 
 #[tokio::test]
