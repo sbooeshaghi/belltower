@@ -11,6 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         bash ca-certificates curl wget git fd-find ripgrep unzip xz-utils zstd \
         build-essential cmake pkg-config rustc cargo \
     && ln -s /usr/bin/fdfind /usr/local/bin/fd \
+    && printf '%s\n' 'export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"' > /etc/profile.d/belltower-tools.sh \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home scientist && install -d -o scientist -g scientist /workspace
 ENV HOME=/workspace
