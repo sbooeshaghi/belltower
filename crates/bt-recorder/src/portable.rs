@@ -70,15 +70,20 @@ fn safe_name(name: &str) -> bool {
         })
 }
 fn check_size(name: &str, size: u64, total: &mut u64) -> Result<()> {
-    let limit = if name.ends_with(".json") || name.ends_with(".jsonl") {
+    // A JSONL journal contains many independent records; its budget is per file.
+    let limit = if name.ends_with(".json") {
         MAX_JSON
     } else {
         MAX_FILE
     };
-    *total = total.checked_add(size).ok_or("archive size overflow")?;
-    if size > limit || *total > MAX_TOTAL {
-        return Err("trace archive exceeds size limits".into());
+    if size > limit {
+        return Err(format!("trace entry {name} is {size} bytes; limit is {limit}").into());
     }
+    let expanded = total.checked_add(size).ok_or("archive size overflow")?;
+    if expanded > MAX_TOTAL {
+        return Err(format!("expanded trace exceeds {MAX_TOTAL} bytes at {name}").into());
+    }
+    *total = expanded;
     Ok(())
 }
 fn unpack(path: &Path, out: &Path) -> Result<BTreeMap<String, FileDigest>> {
@@ -567,9 +572,11 @@ mod tests {
         }
         assert!(safe_name("evidence/session/raw/abc.bin"));
         assert!(check_size("task.json", MAX_JSON + 1, &mut 0).is_err());
+        assert!(check_size("evidence/session/events.jsonl", MAX_JSON + 1, &mut 0).is_ok());
+        assert!(check_size("evidence/session/events.jsonl", MAX_FILE + 1, &mut 0).is_err());
         assert!(check_size("raw.bin", MAX_FILE + 1, &mut 0).is_err());
         let mut total = MAX_TOTAL;
-        assert!(check_size("raw.bin", 1, &mut total).is_err());
+        assert!(check_size("evidence/session/events.jsonl", 1, &mut total).is_err());
     }
     #[test]
     fn publication_checks_the_finished_zip_against_the_frozen_inventory() {

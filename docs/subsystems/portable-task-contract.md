@@ -128,9 +128,11 @@ document shapes need a new format version; changes to projection semantics need
 an adapter version and a corresponding reader. Older reader implementations
 reject versions they do not understand.
 
-Limits: 256 MiB compressed archive and total expanded files; 128 MiB per file;
-64 MiB per JSON/JSONL file; 16,384 entries; 256 task members; ASCII archive paths
-up to 512 bytes and 12 components. ZIP entries must be regular files using
+The compressed archive and the sum of its expanded entries each have a 256 MiB
+limit. Each JSON document can use up to 64 MiB. JSONL journals and other files
+can use up to 128 MiB each. A task can contain up to 65,535 entries and 256
+sessions. ASCII archive paths allow up to 512 bytes and 12 components.
+ZIP entries must be regular files using
 Stored or Deflate compression. Links, traversal, aliases, duplicate names,
 encryption and special files are rejected. Oversized evidence fails explicitly;
 the packer does not silently truncate it. These are ingestion bounds, not a
