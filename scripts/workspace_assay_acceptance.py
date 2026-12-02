@@ -400,6 +400,8 @@ def main():
         .strip()
     )
     try:
+        check = EXAMPLE.parents[1] / "containers/workspace/check-tools.sh"
+        run("docker", "exec", container, "/bin/sh", "-lc", check.read_text())
         remote = analyze(out / "container", bins, container)
     finally:
         run("docker", "rm", "--force", "--volumes", container)

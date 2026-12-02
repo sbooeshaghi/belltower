@@ -10,6 +10,8 @@ Belltower is a standalone Rust agent harness. Its browser and terminal share a v
 
 The `bt-workspace` crate owns the local and container execution adapters and the worker binary. It uses the tool registry and project discovery code. The agent loop depends on the tool registry independently of workspace placement.
 
+The [workspace image](../../containers/workspace/Dockerfile) supplies common shell, data and build tools. Projects install their own scientific libraries and specialist toolchains in the writable workspace. The same agent tools also operate on a local directory using the programs installed there.
+
 Collaborators attach to one server and branch. The server commits each turn to
 its SQLite journal. Local execution uses the session's project directory. A
 container-backed server runs project tools and project discovery inside one
