@@ -647,6 +647,7 @@ mod tests {
         let file = NamedTempFile::new().expect("tempfile");
         let mut store = SqliteSessionStore::open(file.path()).expect("open store");
         let session = SessionRecord {
+            provider_endpoint: None,
             session_id: SessionId::new(),
             project_root: "/tmp/belltower-sync".into(),
             connection_id: ConnectionId::new("local"),

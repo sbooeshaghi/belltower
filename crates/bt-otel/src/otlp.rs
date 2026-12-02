@@ -49,6 +49,7 @@ struct OtlpTurnSpan {
 
 #[derive(Clone, Debug)]
 struct OtlpLlmSpan {
+    serving_provider: Option<String>,
     ordinal: u32,
     otlp_span_id: String,
     start: time::OffsetDateTime,
@@ -331,6 +332,7 @@ fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan>
                     turn.input_messages = input_messages.clone();
                 }
                 turn.llm_spans.push(OtlpLlmSpan {
+                    serving_provider: None,
                     ordinal: *llm_call_ordinal,
                     otlp_span_id: otlp_span_id_from_bytes(&event.span_id.0.as_bytes()[..8]),
                     start: event.occurred_at,
@@ -364,6 +366,7 @@ fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan>
                 }
             }
             EventPayload::CompletionFinished {
+                serving_provider,
                 llm_call_ordinal,
                 provider,
                 model,
@@ -380,6 +383,7 @@ fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan>
                     span.end = event.occurred_at;
                     span.provider = Some(provider.clone());
                     span.model = Some(model.clone());
+                    span.serving_provider.clone_from(serving_provider);
                     span.usage = Some(usage.clone());
                     span.cost = cost.clone();
                     span.finish_reason = Some(finish_reason.clone());
@@ -1022,6 +1026,9 @@ fn llm_span_attributes(llm: &OtlpLlmSpan, session: &SessionRecord, turn_id: Turn
         attributes.push(string_attr(oi_attrs::LLM_PROVIDER, provider));
         attributes.push(string_attr(oi_attrs::LLM_SYSTEM, provider));
         attributes.push(string_attr("gen_ai.system", provider));
+    }
+    if let Some(name) = &llm.serving_provider {
+        attributes.push(string_attr("belltower.llm.serving_provider", name));
     }
     if let Some(model) = &llm.model {
         attributes.push(string_attr(oi_attrs::LLM_MODEL_NAME, model));

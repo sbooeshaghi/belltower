@@ -176,6 +176,7 @@ pub struct SessionSettingsRevisionProjection {
     pub settings_revision_id: u64,
     pub connection_id: bt_core::ConnectionId,
     pub model_id: Option<String>,
+    pub provider_endpoint: Option<String>,
     pub tool_mode: SessionToolMode,
     pub updated_at: OffsetDateTime,
 }

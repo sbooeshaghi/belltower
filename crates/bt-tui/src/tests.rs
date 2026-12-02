@@ -125,6 +125,7 @@ fn apply_session_metadata_updates_selection_without_readiness_inventory() {
 
     let now = OffsetDateTime::now_utc();
     let session = SessionRecord {
+        provider_endpoint: None,
         session_id,
         project_root: "/tmp/belltower".into(),
         connection_id: chatgpt.clone(),
@@ -607,6 +608,7 @@ fn finalized_stream_history_consolidates_to_markdown_source_for_reset() {
     app.apply_stream_event(event(
         3,
         EventPayload::CompletionFinished {
+            serving_provider: None,
             llm_call_ordinal: 0,
             provider: "openai".to_owned(),
             model: "o4-mini".to_owned(),
@@ -1100,6 +1102,7 @@ fn provider_completion_keeps_pending_tool_live_until_execution_result() {
     app.apply_stream_event(event(
         2,
         EventPayload::CompletionFinished {
+            serving_provider: None,
             llm_call_ordinal: 1,
             provider: "openai".to_owned(),
             model: "o4-mini".to_owned(),
@@ -4175,6 +4178,7 @@ async fn enqueued_settings_update_keeps_its_invocation_branch() {
         let now = OffsetDateTime::now_utc();
         let response = bt_protocol::CreateSessionResponse {
             session: SessionRecord {
+                provider_endpoint: None,
                 session_id,
                 project_root: "/tmp/belltower".into(),
                 connection_id: ConnectionId::new("local"),

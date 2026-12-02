@@ -909,6 +909,7 @@ impl BelltowerRuntime {
         turn_id: TurnId,
     ) -> Result<i64> {
         let CompletionSummary {
+            serving_provider,
             provider,
             model,
             finish_reason,
@@ -925,6 +926,7 @@ impl BelltowerRuntime {
             branch_id,
             SpanKind::Llm,
             EventPayload::CompletionFinished {
+                serving_provider,
                 llm_call_ordinal,
                 provider,
                 model,

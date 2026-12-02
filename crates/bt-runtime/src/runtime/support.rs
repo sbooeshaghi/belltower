@@ -335,13 +335,13 @@ pub(super) fn build_trace_turns(
                 turn.llm_call_count += 1;
             }
             EventPayload::CompletionFinished {
-                llm_call_ordinal: _,
                 provider,
                 model,
                 usage,
                 cost,
                 finish_reason,
                 latency_ms,
+                ..
             } => {
                 if turn.provider.is_empty() {
                     turn.provider = provider.clone();

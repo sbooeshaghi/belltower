@@ -262,6 +262,7 @@ impl Recorder {
                 redaction,
             };
             let session = SessionRecord {
+                provider_endpoint: None,
                 session_id: id,
                 project_root: path.parent().unwrap().to_str().unwrap().into(),
                 connection_id: ConnectionId::new(format!("observed:{}", format.name())),

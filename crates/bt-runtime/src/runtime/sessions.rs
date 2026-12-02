@@ -63,9 +63,10 @@ impl BelltowerRuntime {
                 ));
             }
         }
-        self.ensure_connection_configured(&connection_id)?;
+        self.configured_connection(&connection_id)?;
 
         let session = SessionRecord {
+            provider_endpoint: None,
             session_id: SessionId::new(),
             project_root: project_root.clone(),
             connection_id: connection_id.clone(),
@@ -512,7 +513,7 @@ impl BelltowerRuntime {
         } else {
             None
         };
-        self.ensure_connection_configured(&child_connection_id)?;
+        self.configured_connection(&child_connection_id)?;
         if let Some(options) = &execution {
             let connection = self
                 .connection(&child_connection_id)
@@ -532,6 +533,7 @@ impl BelltowerRuntime {
         }
 
         let child_session = SessionRecord {
+            provider_endpoint: None,
             session_id: SessionId::new(),
             project_root: parent_session.project_root.clone(),
             connection_id: child_connection_id.clone(),
@@ -691,6 +693,7 @@ impl BelltowerRuntime {
         connection_id: Option<ConnectionId>,
         model_id: Option<Option<String>>,
         tool_mode: Option<SessionToolMode>,
+        provider_endpoint: Option<String>,
     ) -> Result<SessionRecord> {
         let target_connection_id = match connection_id.as_ref() {
             Some(connection_id) => connection_id.clone(),
@@ -702,7 +705,22 @@ impl BelltowerRuntime {
                     .connection_id
             }
         };
-        self.ensure_connection_configured(&target_connection_id)?;
+        let connection = self.configured_connection(&target_connection_id)?;
+        let connection_id = if let Some(tag) = &provider_endpoint {
+            if model_id
+                .as_ref()
+                .and_then(Option::as_deref)
+                .is_none_or(|id| id.trim().is_empty())
+            {
+                return Err(bt_core::BelltowerError::Protocol(
+                    "a provider endpoint requires a model ID".into(),
+                ));
+            }
+            bt_core::model_capability::validate_provider_endpoint(&connection.provider, tag)?;
+            Some(target_connection_id)
+        } else {
+            connection_id
+        };
         self.ensure_session_started_for(session_id, branch_id)?;
         self.take_store_append_fault_for_test()?;
         let mut store = self
@@ -715,13 +733,17 @@ impl BelltowerRuntime {
             connection_id,
             model_id,
             tool_mode,
+            provider_endpoint,
         )?;
         self.publish_committed_event(committed.event, committed.seq_id);
         Ok(committed.session)
     }
 
-    fn ensure_connection_configured(&self, connection_id: &ConnectionId) -> Result<()> {
-        if self.connection(connection_id).is_none() {
+    pub(super) fn configured_connection(
+        &self,
+        connection_id: &ConnectionId,
+    ) -> Result<bt_core::ConnectionDescriptor> {
+        self.connection(connection_id).ok_or_else(|| {
             // Callers are often models guessing an id; naming the valid
             // options makes a wrong guess self-correcting.
             let mut configured = self
@@ -730,12 +752,11 @@ impl BelltowerRuntime {
                 .map(|connection| connection.id.to_string())
                 .collect::<Vec<_>>();
             configured.sort();
-            return Err(bt_core::BelltowerError::Config(format!(
+            bt_core::BelltowerError::Config(format!(
                 "connection `{connection_id}` is not configured (configured connections: {})",
                 configured.join(", ")
-            )));
-        }
-        Ok(())
+            ))
+        })
     }
 
     pub fn update_session_parent(

@@ -36,18 +36,27 @@ impl ReasoningDetails {
         }
     }
 
-    pub(super) fn replay(self, model: &str) -> Option<CompletionDelta> {
+    pub(super) fn replay(
+        self,
+        model: &str,
+        provider_endpoint: Option<&str>,
+    ) -> Option<CompletionDelta> {
         if self.0.is_empty() {
             return None;
+        }
+        let redacted = self
+            .0
+            .iter()
+            .all(|detail| detail["type"] == "reasoning.encrypted");
+        let mut replay = json!({"provider":"openrouter", "model":model, "details":self.0});
+        if let Some(tag) = provider_endpoint {
+            replay["provider_endpoint"] = json!(tag);
         }
         Some(CompletionDelta::AppendReasoning {
             text: None,
             summary: false,
-            redacted: self
-                .0
-                .iter()
-                .all(|detail| detail["type"] == "reasoning.encrypted"),
-            opaque_replay: Some(json!({"provider":"openrouter", "model":model, "details":self.0})),
+            redacted,
+            opaque_replay: Some(replay),
         })
     }
 }

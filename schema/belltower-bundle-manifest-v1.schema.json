@@ -345,6 +345,12 @@
           "description": "UTF-8 project root path, serialized as a plain string.",
           "type": "string"
         },
+        "provider_endpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "session_id": {
           "format": "uuid",
           "type": "string"

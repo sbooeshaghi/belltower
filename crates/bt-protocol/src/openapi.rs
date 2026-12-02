@@ -159,6 +159,7 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
                 ("connection_id", nullable(string_schema())),
                 ("model_id", nullable(string_schema())),
                 ("tool_mode", nullable(ref_schema("SessionToolMode"))),
+                ("provider_endpoint", nullable(string_schema())),
                 ("reset_model_to_default", boolean_schema()),
             ],
             ["branch_id", "reset_model_to_default"],

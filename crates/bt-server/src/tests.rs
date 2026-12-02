@@ -2453,6 +2453,7 @@ async fn session_settings_can_be_updated() {
             &format!("sessions/{}", created.session.session_id),
         )
         .json(&UpdateSessionRequest {
+            provider_endpoint: None,
             branch_id: created.branch.branch_id,
             connection_id: Some(ConnectionId::new("openai")),
             model_id: Some("o4-mini".to_owned()),
@@ -2615,6 +2616,7 @@ async fn settings_and_budget_updates_preserve_explicit_branch_provenance_across_
             &format!("sessions/{}", created.session.session_id),
         )
         .json(&UpdateSessionRequest {
+            provider_endpoint: None,
             branch_id: child.branch.branch_id,
             connection_id: Some(ConnectionId::new("openai")),
             model_id: Some("o4-mini".to_owned()),
@@ -2741,6 +2743,7 @@ async fn settings_and_budget_updates_preserve_explicit_branch_provenance_across_
             &format!("sessions/{}", created.session.session_id),
         )
         .json(&UpdateSessionRequest {
+            provider_endpoint: None,
             branch_id: unrelated.branch.branch_id,
             connection_id: Some(ConnectionId::new("local")),
             model_id: None,
@@ -3229,6 +3232,7 @@ async fn proactive_compaction_records_model_summary_and_session_continues() {
             matches!(
                 event.payload,
                 EventPayload::CompletionFinished {
+                    serving_provider: None,
                     llm_call_ordinal: 0,
                     ..
                 }
@@ -4012,6 +4016,7 @@ async fn live_otlp_push_to_arize_preserves_session_correlation_across_turn_trace
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                serving_provider: None,
                 provider: "openai".to_owned(),
                 model: "o4-mini".to_owned(),
                 finish_reason: FinishReason::Stop,
@@ -4122,6 +4127,7 @@ async fn live_otlp_push_to_arize_preserves_session_correlation_across_turn_trace
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                serving_provider: None,
                 provider: "openai".to_owned(),
                 model: "o4-mini".to_owned(),
                 finish_reason: FinishReason::ToolUse,
@@ -4235,6 +4241,7 @@ async fn live_otlp_push_to_arize_preserves_session_correlation_across_turn_trace
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                serving_provider: None,
                 provider: "openai".to_owned(),
                 model: "o4-mini".to_owned(),
                 finish_reason: FinishReason::ToolUse,
@@ -4339,6 +4346,7 @@ async fn live_otlp_push_to_arize_preserves_session_correlation_across_turn_trace
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                serving_provider: None,
                 provider: "openai".to_owned(),
                 model: "o4-mini".to_owned(),
                 finish_reason: FinishReason::Stop,
@@ -8430,6 +8438,7 @@ async fn approval_resume_keeps_paused_settings_revision_after_session_model_chan
             &format!("sessions/{}", created.session.session_id),
         )
         .json(&UpdateSessionRequest {
+            provider_endpoint: None,
             branch_id: created.branch.branch_id,
             connection_id: None,
             model_id: Some("updated-model".to_owned()),
@@ -9803,6 +9812,7 @@ async fn answer_resume_keeps_paused_settings_revision_after_session_model_change
             &format!("sessions/{}", created.session.session_id),
         )
         .json(&UpdateSessionRequest {
+            provider_endpoint: None,
             branch_id: created.branch.branch_id,
             connection_id: None,
             model_id: Some("updated-model".to_owned()),

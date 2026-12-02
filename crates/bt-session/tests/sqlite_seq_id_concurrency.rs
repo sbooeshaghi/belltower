@@ -212,6 +212,7 @@ fn concurrent_settings_updates_allocate_unique_immutable_revisions() {
                         None,
                         Some(Some(format!("model-{writer_index}"))),
                         None,
+                        None,
                     )
                     .expect("commit settings update")
                     .session
@@ -332,6 +333,7 @@ fn turn_started_event(
 
 fn sample_session() -> (SessionRecord, BranchRecord) {
     let session = SessionRecord {
+        provider_endpoint: None,
         session_id: bt_core::SessionId::new(),
         project_root: "/tmp/project".into(),
         connection_id: ConnectionId::new("local"),

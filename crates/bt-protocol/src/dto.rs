@@ -213,6 +213,8 @@ pub struct SessionTreeResponse {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UpdateSessionRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_endpoint: Option<String>,
     pub branch_id: BranchId,
     pub connection_id: Option<ConnectionId>,
     pub model_id: Option<String>,

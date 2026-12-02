@@ -22,6 +22,7 @@ use serde_json::Value;
 
 fn session() -> SessionRecord {
     SessionRecord {
+        provider_endpoint: None,
         session_id: SessionId::new(),
         project_root: Utf8PathBuf::from("/tmp/project"),
         connection_id: ConnectionId::new("local"),
@@ -194,6 +195,7 @@ fn mirrored_fields_capture_completion_and_turn_metadata() {
         branch_id,
         SpanKind::Llm,
         EventPayload::CompletionFinished {
+            serving_provider: None,
             llm_call_ordinal: 1,
             provider: "openai-compatible".to_owned(),
             model: "o4-mini".to_owned(),
@@ -611,6 +613,7 @@ fn otlp_export_sets_openinference_span_kinds_and_llm_io() {
             branch_id,
             SpanKind::Llm,
             EventPayload::CompletionFinished {
+                serving_provider: None,
                 llm_call_ordinal: 1,
                 provider: "openai".to_owned(),
                 model: "o4-mini".to_owned(),
@@ -820,6 +823,7 @@ fn otlp_turn_root_input_stays_turn_local_when_history_exists() {
             branch_id,
             SpanKind::Llm,
             EventPayload::CompletionFinished {
+                serving_provider: None,
                 llm_call_ordinal: 1,
                 provider: "openai".to_owned(),
                 model: "o4-mini".to_owned(),

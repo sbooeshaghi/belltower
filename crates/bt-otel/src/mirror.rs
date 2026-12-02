@@ -24,6 +24,7 @@ pub(crate) struct MirroredEventFields {
     pub(crate) occurred_at: String,
     pub(crate) attributes_json: String,
     pub(crate) provider: Option<String>,
+    pub(crate) serving_provider: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) tool_name: Option<String>,
     pub(crate) call_id: Option<String>,
@@ -91,6 +92,7 @@ pub fn mirror_event(event: &EventEnvelope) {
         occurred_at = %fields.occurred_at,
         attributes_json = %fields.attributes_json,
         provider = ?fields.provider,
+        serving_provider = ?fields.serving_provider,
         model = ?fields.model,
         tool_name = ?fields.tool_name,
         call_id = ?fields.call_id,
@@ -157,6 +159,7 @@ pub(crate) fn mirrored_event_fields(event: &EventEnvelope) -> MirroredEventField
         occurred_at: format_timestamp(event.occurred_at),
         attributes_json: preview_json(&event.attributes),
         provider: None,
+        serving_provider: None,
         model: None,
         tool_name: None,
         call_id: None,
@@ -456,6 +459,7 @@ pub(crate) fn mirrored_event_fields(event: &EventEnvelope) -> MirroredEventField
             fields.delta_tool_call_preview = completion_delta_tool_preview(deltas);
         }
         EventPayload::CompletionFinished {
+            serving_provider,
             llm_call_ordinal,
             provider,
             model,
@@ -467,6 +471,7 @@ pub(crate) fn mirrored_event_fields(event: &EventEnvelope) -> MirroredEventField
             fields.llm_call_ordinal = Some(*llm_call_ordinal);
             fields.provider = Some(provider.clone());
             fields.model = Some(model.clone());
+            fields.serving_provider.clone_from(serving_provider);
             fields.finish_reason = Some(finish_reason.clone());
             fields.latency_ms = Some(*latency_ms);
             if usage.reported == Some(true) {

@@ -545,6 +545,7 @@ async fn update_session(
             request.model_id.map(Some)
         },
         request.tool_mode,
+        request.provider_endpoint,
     )?;
     let branch = require_branch(&state, session_id, request.branch_id, "branch")?;
     Ok(Json(CreateSessionResponse { session, branch }))

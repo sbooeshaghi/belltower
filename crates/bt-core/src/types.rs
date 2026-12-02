@@ -897,6 +897,8 @@ pub struct DetectionResult {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CompletionRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_endpoint: Option<String>,
     pub connection_id: ConnectionId,
     pub model: String,
     pub system_prompt: Option<String>,
@@ -1024,6 +1026,8 @@ pub enum CompletionDelta {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CompletionChunk {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serving_provider: Option<String>,
     pub llm_call_ordinal: Option<u32>,
     pub deltas: Vec<CompletionDelta>,
     pub usage: Option<TokenUsage>,
@@ -1041,6 +1045,8 @@ pub enum FinishReason {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CompletionSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serving_provider: Option<String>,
     pub provider: String,
     pub model: String,
     pub finish_reason: FinishReason,
@@ -1832,6 +1838,7 @@ mod tests {
     #[test]
     fn context_manifest_preserves_request_and_source_references() {
         let request = CompletionRequest {
+            provider_endpoint: None,
             connection_id: ConnectionId::new("local"),
             model: "qwen3.5:latest".to_owned(),
             system_prompt: Some("system prompt".to_owned()),

@@ -234,6 +234,7 @@ impl ContextAssembler {
 
         ContextBuildOutput {
             request: CompletionRequest {
+                provider_endpoint: None,
                 connection_id,
                 model: model.to_owned(),
                 system_prompt,
@@ -1557,6 +1558,7 @@ mod tests {
 
     fn test_session() -> SessionRecord {
         SessionRecord {
+            provider_endpoint: None,
             session_id: bt_core::SessionId::new(),
             project_root: Utf8PathBuf::from("/tmp/workspace"),
             connection_id: ConnectionId::new("local"),

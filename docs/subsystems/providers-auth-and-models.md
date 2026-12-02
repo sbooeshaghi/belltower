@@ -34,20 +34,24 @@ OpenRouter uses the compatible HTTP adapter with `OPENROUTER_API_KEY`. The
 published DeepSeek V3.2 profile uses this adapter. Signed and encrypted details are retained
 in the raw evidence. [OpenRouter reasoning contract](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
 
-OpenRouter chooses the serving endpoint and applies the model's reasoning defaults.
+OpenRouter chooses the serving endpoint by default and applies the model's reasoning defaults.
 An explicit thinking setting requests the chosen effort, token budget, or disabled
 state. An assistant answer or tool call may arrive with reasoning text, a
 provider-written summary, encrypted details, or no reasoning. All four are valid.
 The live and offline chat label summaries. Token usage alone supplies no text.
 
 The browser model picker lists OpenRouter's model-level input and output prices
-in USD per million tokens. Selecting a model shows its providers below the list.
+in USD per million tokens. Selecting a model opens its provider page.
 Each row gives endpoint prices, median time to first token over the last
 30 minutes when available, model modality, and advertised reasoning support.
 OpenRouter publishes modality for the model and reasoning controls per endpoint.
-Some aliases publish an empty endpoint list. **Use model** applies the choice to
-the next request. OpenRouter continues to choose the serving route.
-The gateway's response and raw request are the evidence for an individual call.
+**Automatic** leaves routing to OpenRouter, including for aliases with no listed
+endpoints. Choosing a named endpoint pins its exact tag with fallbacks disabled.
+The choice is saved with the chat's model settings. Queued work uses its admitted
+settings revision. A model or connection change starts with automatic routing.
+The raw request records the routing instruction. The optional `serving_provider`
+on `completion.finished` comes from the gateway response and can also be present
+on automatically routed calls.
 [OpenRouter endpoint catalog](https://openrouter.ai/docs/api/api-reference/endpoints/list-all-endpoints-for-a-model) · [OpenRouter reasoning contract](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
 
 In December 2026 checks, `amazon/ergo-1.0` through Bedrock returned a summary
@@ -57,10 +61,10 @@ supplied text for the first call of a pilot turn and only a signature for the
 next. Explicit high effort still produced encrypted-only tool calls in separate
 Gemini tests. These observations describe individual calls and routes.
 
-When the same OpenRouter model ID continues after a tool call, the adapter sends
-back its original typed reasoning blocks, including signatures. A switch to
-another model carries conversation text and tool results and omits those
-model-specific blocks. A normal stop still needs an answer, refusal, structured
+When the same OpenRouter model and routing choice continue after a tool call,
+the adapter sends back its original typed reasoning blocks, including signatures.
+Switching either preserves conversation text and tool results and drops those
+backend-specific blocks from the outgoing history. A normal stop still needs an answer, refusal, structured
 result, or tool action. Interrupted streams and upstream failures retain their
 original error and evidence.
 

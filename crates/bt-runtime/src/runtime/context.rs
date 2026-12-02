@@ -203,10 +203,11 @@ impl BelltowerRuntime {
         settings_revision_id: u64,
         force_compaction: bool,
     ) -> Result<PreparedTurnContext> {
+        let session = self.session_for_settings_revision(session, settings_revision_id)?;
         let (connection, model_id) =
-            self.resolve_turn_settings(session.session_id, settings_revision_id)?;
+            self.resolve_model(&session.connection_id, session.model_id.as_deref())?;
         self.prepare_turn_context_for_resolved_settings(
-            session,
+            &session,
             branch,
             connection,
             model_id,
@@ -403,7 +404,7 @@ impl BelltowerRuntime {
             .collect::<Vec<_>>();
         let context = ContextAssembler::new(self.config.clone())?;
         let build_started = Instant::now();
-        let output = context.build_request_with_options(
+        let mut output = context.build_request_with_options(
             connection.id.clone(),
             &connection.provider,
             &model_id,
@@ -420,6 +421,10 @@ impl BelltowerRuntime {
                 summary_override: compaction_inputs.summary_override,
             },
         );
+        output
+            .request
+            .provider_endpoint
+            .clone_from(&session.provider_endpoint);
         let build_latency_ms =
             u64::try_from(build_started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let mut compaction = output.compaction.map(|compaction| {

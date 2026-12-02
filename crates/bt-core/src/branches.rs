@@ -24,6 +24,8 @@ pub struct SessionRecord {
     pub project_root: Utf8PathBuf,
     pub connection_id: ConnectionId,
     pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_endpoint: Option<String>,
     pub tool_mode: SessionToolMode,
     #[serde(default = "default_settings_revision_id")]
     pub settings_revision_id: u64,
@@ -46,6 +48,8 @@ pub struct SessionSettingsSnapshot {
     pub settings_revision_id: u64,
     pub connection_id: ConnectionId,
     pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_endpoint: Option<String>,
     pub tool_mode: SessionToolMode,
     pub updated_at: OffsetDateTime,
 }
@@ -58,6 +62,7 @@ impl SessionRecord {
             settings_revision_id: self.settings_revision_id,
             connection_id: self.connection_id.clone(),
             model_id: self.model_id.clone(),
+            provider_endpoint: self.provider_endpoint.clone(),
             tool_mode: self.tool_mode,
             updated_at: self.updated_at,
         }
@@ -68,6 +73,7 @@ impl SessionRecord {
         Self {
             connection_id: snapshot.connection_id.clone(),
             model_id: snapshot.model_id.clone(),
+            provider_endpoint: snapshot.provider_endpoint.clone(),
             tool_mode: snapshot.tool_mode,
             settings_revision_id: snapshot.settings_revision_id,
             updated_at: snapshot.updated_at,

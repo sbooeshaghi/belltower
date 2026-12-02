@@ -1331,6 +1331,7 @@ fn session_inspection_reports_cost_summary() {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                serving_provider: None,
                 provider: "openai-compatible".to_owned(),
                 model: "gpt-5.4-mini".to_owned(),
                 finish_reason: FinishReason::Stop,
@@ -1424,6 +1425,7 @@ fn checkpoint_session_budget_is_restart_safe_and_does_not_double_count_resumed_t
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                serving_provider: None,
                 provider: "openai-compatible".to_owned(),
                 model: "gpt-5.4-mini".to_owned(),
                 finish_reason: FinishReason::ToolUse,
@@ -1471,6 +1473,7 @@ fn checkpoint_session_budget_is_restart_safe_and_does_not_double_count_resumed_t
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                serving_provider: None,
                 provider: "openai-compatible".to_owned(),
                 model: "gpt-5.4-mini".to_owned(),
                 finish_reason: FinishReason::Stop,
@@ -1565,6 +1568,7 @@ fn cost_budget_admits_fresh_work_and_stops_on_unknown_completion_cost() {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                serving_provider: None,
                 provider: "openai-compatible".to_owned(),
                 model: "qwen3.5:latest".to_owned(),
                 finish_reason: FinishReason::Stop,
@@ -1615,6 +1619,73 @@ fn cost_budget_admits_fresh_work_and_stops_on_unknown_completion_cost() {
 }
 
 #[test]
+fn pinned_route_is_part_of_the_admitted_settings_revision() {
+    let file = NamedTempFile::new().unwrap();
+    let config = BelltowerConfig::from_embedded().unwrap();
+    let runtime = BelltowerRuntime::open(config, file.path()).unwrap();
+    let (session, branch) = runtime
+        .create_session(
+            "/tmp/project".into(),
+            ConnectionId::new("openrouter"),
+            Some("amazon/ergo-1.0".into()),
+            SessionToolMode::Standard,
+            None,
+            None,
+        )
+        .unwrap();
+    let settings = |model: Option<&str>, route: Option<&str>, tools| {
+        runtime.update_session_settings(
+            session.session_id,
+            branch.branch_id,
+            None,
+            model.map(|m| Some(m.into())),
+            tools,
+            route.map(str::to_owned),
+        )
+    };
+    assert_eq!(session.provider_endpoint, None);
+    let morph = settings(Some("amazon/ergo-1.0"), Some("morph/fp4"), None).unwrap();
+    assert_eq!(
+        settings(None, None, Some(SessionToolMode::Extended))
+            .unwrap()
+            .provider_endpoint,
+        morph.provider_endpoint
+    );
+    let bedrock = settings(Some("amazon/ergo-1.0"), Some("amazon-bedrock/global"), None).unwrap();
+    let auto = settings(Some("amazon/ergo-1.0"), None, None).unwrap();
+    for selection in [morph, bedrock, auto] {
+        let prepared = runtime
+            .prepare_turn_context(
+                &session,
+                &branch,
+                None,
+                vec![],
+                None,
+                None,
+                selection.settings_revision_id,
+            )
+            .unwrap();
+        assert_eq!(
+            prepared.request.provider_endpoint,
+            selection.provider_endpoint
+        );
+    }
+    assert!(settings(None, Some("morph/fp4"), None).is_err());
+    assert!(
+        runtime
+            .update_session_settings(
+                session.session_id,
+                branch.branch_id,
+                Some(ConnectionId::new("local")),
+                Some(Some("local-model".into())),
+                None,
+                Some("morph/fp4".into())
+            )
+            .is_err()
+    );
+}
+
+#[test]
 fn runtime_updates_session_connection_and_model() {
     let config = BelltowerConfig::from_embedded().expect("config");
     let file = NamedTempFile::new().expect("tempfile");
@@ -1638,13 +1709,21 @@ fn runtime_updates_session_connection_and_model() {
             Some(ConnectionId::new("openai")),
             Some(Some("o4-mini".to_owned())),
             None,
+            None,
         )
         .expect("update session");
     assert_eq!(updated.connection_id, ConnectionId::new("openai"));
     assert_eq!(updated.model_id.as_deref(), Some("o4-mini"));
 
     let reset = runtime
-        .update_session_settings(session.session_id, branch.branch_id, None, Some(None), None)
+        .update_session_settings(
+            session.session_id,
+            branch.branch_id,
+            None,
+            Some(None),
+            None,
+            None,
+        )
         .expect("reset model");
     assert_eq!(reset.connection_id, ConnectionId::new("openai"));
     assert_eq!(reset.model_id, None);
@@ -1673,6 +1752,7 @@ fn runtime_rejects_unconfigured_connection_before_settings_update() {
             branch.branch_id,
             Some(ConnectionId::new("missing")),
             Some(Some("ghost-model".to_owned())),
+            None,
             None,
         )
         .expect_err("unconfigured connection should fail");
@@ -2393,6 +2473,7 @@ fn queued_follow_up_keeps_enqueued_settings_revision_after_later_change() {
             Some(ConnectionId::new("local")),
             None,
             None,
+            None,
         )
         .expect("update session");
     assert_eq!(
@@ -2603,6 +2684,7 @@ fn resumed_approval_turn_keeps_paused_settings_revision_after_later_change() {
             session.session_id,
             branch.branch_id,
             Some(ConnectionId::new("local")),
+            None,
             None,
             None,
         )
@@ -5691,6 +5773,7 @@ fn session_execution_summarizes_tool_approval_flow() {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                serving_provider: None,
                 provider: "openai-compatible".to_owned(),
                 model: "o4-mini".to_owned(),
                 finish_reason: FinishReason::Stop,
@@ -5855,6 +5938,7 @@ fn session_execution_includes_projected_context_manifests() {
         )
         .expect("turn started");
     let request = CompletionRequest {
+        provider_endpoint: None,
         connection_id: session.connection_id.clone(),
         model: "o4-mini".to_owned(),
         system_prompt: Some("system".to_owned()),
@@ -5945,6 +6029,7 @@ fn observed_provider_usage_triggers_proactive_compaction_with_window_chain() {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                serving_provider: None,
                 provider: "openai-compatible".to_owned(),
                 model: "qwen3:latest".to_owned(),
                 finish_reason: FinishReason::Stop,
@@ -6056,6 +6141,7 @@ fn compaction_trigger_fraction_config_gates_observed_usage() {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                serving_provider: None,
                 provider: "openai-compatible".to_owned(),
                 model: "qwen3:latest".to_owned(),
                 finish_reason: FinishReason::Stop,
@@ -6132,6 +6218,7 @@ fn model_downshift_triggers_pre_turn_compaction_under_new_window() {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                serving_provider: None,
                 provider: "openai-compatible".to_owned(),
                 model: "o4-mini".to_owned(),
                 finish_reason: FinishReason::Stop,
@@ -6174,6 +6261,7 @@ fn model_downshift_triggers_pre_turn_compaction_under_new_window() {
             branch.branch_id,
             None,
             Some(Some("qwen3:latest".to_owned())),
+            None,
             None,
         )
         .expect("downshift to a smaller-window model");

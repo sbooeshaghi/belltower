@@ -1276,6 +1276,7 @@ impl SqliteSessionStore {
         connection_id: Option<ConnectionId>,
         model_id: Option<Option<String>>,
         tool_mode: Option<SessionToolMode>,
+        provider_endpoint: Option<String>,
     ) -> Result<CommittedSessionSettingsUpdate> {
         let tx = self
             .connection
@@ -1283,7 +1284,7 @@ impl SqliteSessionStore {
             .map_err(storage_error)?;
         let current = tx
             .query_row(
-                "SELECT connection_id, model_id, tool_mode, settings_revision_id
+                "SELECT connection_id, model_id, tool_mode, settings_revision_id, provider_endpoint
                  FROM sessions WHERE session_id = ?1",
                 params![session_id.to_string()],
                 |row| {
@@ -1292,6 +1293,7 @@ impl SqliteSessionStore {
                         row.get::<_, Option<String>>(1)?,
                         parse_session_tool_mode(row.get::<_, String>(2)?),
                         row.get::<_, i64>(3)?.max(1) as u64,
+                        row.get::<_, Option<String>>(4)?,
                     ))
                 },
             )
@@ -1304,6 +1306,13 @@ impl SqliteSessionStore {
         i64::try_from(settings_revision_id).map_err(|_| {
             BelltowerError::InvalidState("session settings revision exhausted".to_owned())
         })?;
+        // A model selection (including selecting the same model) specifies its
+        // complete route. Other settings edits retain the current route.
+        let provider_endpoint = if model_id.is_some() || connection_id.is_some() {
+            provider_endpoint
+        } else {
+            current.4
+        };
         let connection_id = connection_id.unwrap_or(current.0);
         let model_id = model_id.unwrap_or(current.1);
         let tool_mode = tool_mode.unwrap_or(current.2);
@@ -1315,6 +1324,7 @@ impl SqliteSessionStore {
                 settings_revision_id,
                 connection_id: connection_id.to_string(),
                 model_id: model_id.clone(),
+                provider_endpoint,
                 tool_mode: session_tool_mode_to_str(tool_mode).to_owned(),
             },
         );
@@ -1323,7 +1333,7 @@ impl SqliteSessionStore {
             .query_row(
                 "SELECT session_id, project_root, connection_id, model_id, tool_mode,
                         settings_revision_id, created_at, updated_at, status, display_name,
-                        objective, parent_session_id, parent_branch_id, parent_turn_id
+                        objective, parent_session_id, parent_branch_id, parent_turn_id, provider_endpoint
                  FROM sessions WHERE session_id = ?1",
                 params![session_id.to_string()],
                 parse_session_record,
@@ -2202,8 +2212,8 @@ impl SqliteSessionStore {
     fn insert_session_in_tx(tx: &Transaction<'_>, session: &SessionRecord) -> Result<()> {
         tx.execute(
             "INSERT INTO sessions (
-                session_id, project_root, connection_id, model_id, tool_mode, settings_revision_id, created_at, updated_at, status, display_name, objective, parent_session_id, parent_branch_id, parent_turn_id
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                session_id, project_root, connection_id, model_id, tool_mode, settings_revision_id, created_at, updated_at, status, display_name, objective, parent_session_id, parent_branch_id, parent_turn_id, provider_endpoint
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 session.session_id.to_string(),
                 session.project_root.as_str(),
@@ -2219,6 +2229,7 @@ impl SqliteSessionStore {
                 session.parent_session_id.map(|id| id.to_string()),
                 session.parent_branch_id.map(|id| id.to_string()),
                 session.parent_turn_id.map(|id| id.to_string()),
+                session.provider_endpoint,
             ],
         )
         .map_err(storage_error)?;
@@ -2231,8 +2242,8 @@ impl SqliteSessionStore {
     ) -> Result<()> {
         tx.execute(
             "INSERT INTO session_settings_revision_projection (
-                session_id, settings_revision_id, connection_id, model_id, tool_mode, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                session_id, settings_revision_id, connection_id, model_id, tool_mode, updated_at, provider_endpoint
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 session.session_id.to_string(),
                 session.settings_revision_id as i64,
@@ -2240,6 +2251,7 @@ impl SqliteSessionStore {
                 session.model_id,
                 session_tool_mode_to_str(session.tool_mode),
                 format_time(session.updated_at)?,
+                session.provider_endpoint,
             ],
         )
         .map_err(storage_error)?;
@@ -2289,7 +2301,7 @@ impl SqliteSessionStore {
 
     pub fn load_session(&self, session_id: SessionId) -> Result<Option<SessionRecord>> {
         let mut statement = self.connection.prepare(
-            "SELECT session_id, project_root, connection_id, model_id, tool_mode, settings_revision_id, created_at, updated_at, status, display_name, objective, parent_session_id, parent_branch_id, parent_turn_id
+            "SELECT session_id, project_root, connection_id, model_id, tool_mode, settings_revision_id, created_at, updated_at, status, display_name, objective, parent_session_id, parent_branch_id, parent_turn_id, provider_endpoint
              FROM sessions
              WHERE session_id = ?1",
         ).map_err(storage_error)?;
@@ -2302,7 +2314,7 @@ impl SqliteSessionStore {
 
     pub fn list_sessions(&self) -> Result<Vec<SessionRecord>> {
         let mut statement = self.connection.prepare(
-            "SELECT session_id, project_root, connection_id, model_id, tool_mode, settings_revision_id, created_at, updated_at, status, display_name, objective, parent_session_id, parent_branch_id, parent_turn_id
+            "SELECT session_id, project_root, connection_id, model_id, tool_mode, settings_revision_id, created_at, updated_at, status, display_name, objective, parent_session_id, parent_branch_id, parent_turn_id, provider_endpoint
              FROM sessions
              ORDER BY created_at ASC",
         ).map_err(storage_error)?;
@@ -2317,7 +2329,7 @@ impl SqliteSessionStore {
     /// existing unnamed roots with activity, so TUI sessions can be joined.
     pub fn list_chats(&self) -> Result<Vec<SessionRecord>> {
         let mut statement = self.connection.prepare(
-            "SELECT session_id, project_root, connection_id, model_id, tool_mode, settings_revision_id, created_at, updated_at, status, display_name, objective, parent_session_id, parent_branch_id, parent_turn_id
+            "SELECT session_id, project_root, connection_id, model_id, tool_mode, settings_revision_id, created_at, updated_at, status, display_name, objective, parent_session_id, parent_branch_id, parent_turn_id, provider_endpoint
              FROM sessions
              WHERE parent_session_id IS NULL AND
                    (display_name IS NOT NULL OR EXISTS (SELECT 1 FROM events WHERE events.session_id = sessions.session_id))
@@ -2382,7 +2394,7 @@ impl SqliteSessionStore {
 
     pub fn load_child_sessions(&self, parent_session_id: SessionId) -> Result<Vec<SessionRecord>> {
         let mut statement = self.connection.prepare(
-            "SELECT session_id, project_root, connection_id, model_id, tool_mode, settings_revision_id, created_at, updated_at, status, display_name, objective, parent_session_id, parent_branch_id, parent_turn_id
+            "SELECT session_id, project_root, connection_id, model_id, tool_mode, settings_revision_id, created_at, updated_at, status, display_name, objective, parent_session_id, parent_branch_id, parent_turn_id, provider_endpoint
              FROM sessions
              WHERE parent_session_id = ?1
              ORDER BY created_at ASC",
@@ -3285,7 +3297,7 @@ impl SqliteSessionStore {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT session_id, settings_revision_id, connection_id, model_id, tool_mode, updated_at
+                "SELECT session_id, settings_revision_id, connection_id, model_id, tool_mode, updated_at, provider_endpoint
                  FROM session_settings_revision_projection
                  WHERE session_id = ?1 AND settings_revision_id = ?2",
             )
@@ -3303,6 +3315,7 @@ impl SqliteSessionStore {
                         settings_revision_id: row.get::<_, i64>(1)?.max(1) as u64,
                         connection_id: bt_core::ConnectionId::new(row.get::<_, String>(2)?),
                         model_id: row.get(3)?,
+                        provider_endpoint: row.get(6)?,
                         tool_mode: parse_session_tool_mode(row.get::<_, String>(4)?),
                         updated_at: parse_time(row.get::<_, String>(5)?)?,
                     })
@@ -3411,6 +3424,7 @@ impl SqliteSessionStore {
                 settings_revision_id: projection.settings_revision_id,
                 connection_id: projection.connection_id,
                 model_id: projection.model_id,
+                provider_endpoint: projection.provider_endpoint,
                 tool_mode: projection.tool_mode,
                 updated_at: projection.updated_at,
             }))

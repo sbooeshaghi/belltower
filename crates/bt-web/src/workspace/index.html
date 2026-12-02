@@ -186,22 +186,25 @@
     </form>
   </dialog>
   <dialog id="model-dialog" aria-labelledby="model-title">
-    <header class="dialog-header"><h2 id="model-title">Change model</h2>
-      <button class="control" id="close-model" type="button">Close</button></header>
-    <form class="preferences" id="model-form">
-      <input type="search" id="model-search" aria-label="Search models" placeholder="Search models…" autocomplete="off" spellcheck="false" autofocus>
-      <fieldset id="model-choice">
-        <legend id="model-label">Model for the next request</legend>
+    <header class="dialog-header">
+      <button class="control" id="back-models" type="button" aria-label="Back to models" title="Back to models" hidden>←</button>
+      <h2 id="model-title">Change model</h2>
+      <button class="control" id="close-model" type="button">Close</button>
+    </header>
+    <div class="preferences" id="model-form">
+      <section id="model-choice" aria-label="Models">
+        <input type="search" id="model-search" aria-label="Search models" placeholder="Search models…" autocomplete="off" spellcheck="false" autofocus>
+        <div id="model-label"></div>
         <div id="model-list"></div>
-      </fieldset>
-      <p id="model-error" role="status"></p>
-      <section id="model-endpoints" aria-labelledby="endpoint-heading" hidden>
-        <h3 id="endpoint-heading">Providers <small id="endpoint-model"></small></h3>
-        <p id="endpoint-status" role="status"></p>
-        <div id="endpoint-table"></div>
       </section>
-      <button class="control" id="save-model" type="submit">Use model</button>
-    </form>
+      <section id="model-endpoints" aria-label="Provider selection" hidden>
+        <button type="button" class="route-default" id="automatic-route">Automatic <small>OpenRouter chooses the provider</small></button>
+        <div id="endpoint-heading">Providers · USD per million tokens</div>
+        <div id="endpoint-table"></div>
+        <p id="endpoint-status" role="status"></p>
+      </section>
+      <p id="model-error" role="alert"></p>
+    </div>
   </dialog>
   <dialog id="profile-dialog" aria-labelledby="profile-title">
     <header class="dialog-header">

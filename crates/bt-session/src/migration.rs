@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     project_root    TEXT NOT NULL,
     connection_id   TEXT NOT NULL,
     model_id        TEXT,
+    provider_endpoint TEXT,
     tool_mode       TEXT NOT NULL DEFAULT 'extended',
     settings_revision_id INTEGER NOT NULL DEFAULT 1,
     created_at      TEXT NOT NULL,
@@ -295,6 +296,7 @@ CREATE TABLE IF NOT EXISTS session_settings_revision_projection (
     settings_revision_id INTEGER NOT NULL,
     connection_id   TEXT NOT NULL,
     model_id        TEXT,
+    provider_endpoint TEXT,
     tool_mode       TEXT NOT NULL,
     updated_at      TEXT NOT NULL,
     PRIMARY KEY (session_id, settings_revision_id)
@@ -472,6 +474,13 @@ pub fn apply_migrations(connection: &Connection) -> rusqlite::Result<()> {
              PRIMARY KEY (session_id, turn_id, llm_call_ordinal)
          );",
     )?;
+    ensure_column(connection, "sessions", "provider_endpoint", "TEXT")?;
+    ensure_column(
+        connection,
+        "session_settings_revision_projection",
+        "provider_endpoint",
+        "TEXT",
+    )?;
     connection.execute(
         "UPDATE sessions SET settings_revision_id = 1 WHERE settings_revision_id <= 0",
         [],
@@ -495,9 +504,9 @@ pub fn apply_migrations(connection: &Connection) -> rusqlite::Result<()> {
     )?;
     connection.execute(
         "INSERT OR IGNORE INTO session_settings_revision_projection (
-             session_id, settings_revision_id, connection_id, model_id, tool_mode, updated_at
+             session_id, settings_revision_id, connection_id, model_id, tool_mode, updated_at, provider_endpoint
          )
-         SELECT session_id, settings_revision_id, connection_id, model_id, tool_mode, updated_at
+         SELECT session_id, settings_revision_id, connection_id, model_id, tool_mode, updated_at, provider_endpoint
          FROM sessions",
         [],
     )?;

@@ -266,6 +266,7 @@ fn native_participant_lists_are_optional_and_derived_from_evidence() {
     use time::OffsetDateTime;
 
     let session = SessionRecord {
+        provider_endpoint: None,
         session_id: bt_core::SessionId::new(),
         project_root: "/tmp/project".into(),
         connection_id: ConnectionId::new("local"),

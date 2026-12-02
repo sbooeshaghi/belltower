@@ -30,6 +30,7 @@ use time::OffsetDateTime;
 
 fn sample_session() -> (SessionRecord, BranchRecord) {
     let session = SessionRecord {
+        provider_endpoint: None,
         session_id: bt_core::SessionId::new(),
         project_root: "/tmp/project".into(),
         connection_id: ConnectionId::new("local"),
@@ -2036,6 +2037,7 @@ fn committed_settings_updates_allocate_immutable_revisions() {
             Some(ConnectionId::new("remote")),
             Some(Some("model-a".to_owned())),
             None,
+            Some("morph/fp4".into()),
         )
         .expect("first settings update");
     assert_eq!(first.session.settings_revision_id, 2);
@@ -2046,6 +2048,7 @@ fn committed_settings_updates_allocate_immutable_revisions() {
         branch.branch_id,
         SpanKind::Session,
         EventPayload::SessionSettingsUpdated {
+            provider_endpoint: None,
             settings_revision_id: 2,
             connection_id: "different".to_owned(),
             model_id: Some("different-model".to_owned()),
@@ -2063,6 +2066,7 @@ fn committed_settings_updates_allocate_immutable_revisions() {
         .expect("revision exists");
     assert_eq!(snapshot.connection_id, ConnectionId::new("remote"));
     assert_eq!(snapshot.model_id.as_deref(), Some("model-a"));
+    assert_eq!(snapshot.provider_endpoint.as_deref(), Some("morph/fp4"));
     assert_eq!(snapshot.tool_mode, SessionToolMode::Extended);
 
     let second = store
@@ -2072,6 +2076,7 @@ fn committed_settings_updates_allocate_immutable_revisions() {
             None,
             Some(Some("model-b".to_owned())),
             Some(SessionToolMode::Standard),
+            None,
         )
         .expect("second settings update");
     assert_eq!(second.session.settings_revision_id, 3);
@@ -2094,6 +2099,7 @@ fn committed_settings_updates_allocate_immutable_revisions() {
         .expect("session exists");
     assert_eq!(current.settings_revision_id, 3);
     assert_eq!(current.model_id.as_deref(), Some("model-b"));
+    assert_eq!(current.provider_endpoint, None);
     let replayed = store
         .load_session_settings_revision(session.session_id, 2)
         .expect("load replayed revision")
@@ -2214,6 +2220,7 @@ fn context_manifest_projection_preserves_model_visible_message_sources() {
         ))
         .expect("append message");
     let request = CompletionRequest {
+        provider_endpoint: None,
         connection_id: session.connection_id.clone(),
         model: "qwen3.5:latest".to_owned(),
         system_prompt: Some("system".to_owned()),
@@ -3244,6 +3251,7 @@ fn completion_updates_cost_projection() {
         branch.branch_id,
         SpanKind::Llm,
         EventPayload::CompletionFinished {
+            serving_provider: None,
             llm_call_ordinal: 1,
             provider: "openai-compatible".to_owned(),
             model: "o4-mini".to_owned(),
@@ -3292,6 +3300,7 @@ fn unpriced_completion_updates_counter_without_cost() {
         branch.branch_id,
         SpanKind::Llm,
         EventPayload::CompletionFinished {
+            serving_provider: None,
             llm_call_ordinal: 1,
             provider: "openai-compatible".to_owned(),
             model: "unpriced-model".to_owned(),
@@ -3335,6 +3344,7 @@ fn reprojection_repairs_cost_summary_without_mutating_events() {
         branch.branch_id,
         SpanKind::Llm,
         EventPayload::CompletionFinished {
+            serving_provider: None,
             llm_call_ordinal: 1,
             provider: "openai-compatible".to_owned(),
             model: "newly-priced-model".to_owned(),
@@ -6656,6 +6666,7 @@ fn turn_projection_fixture(
         envelope(
             SpanKind::Llm,
             EventPayload::CompletionFinished {
+                serving_provider: None,
                 llm_call_ordinal: 1,
                 provider: "test".to_owned(),
                 model: "test-model".to_owned(),

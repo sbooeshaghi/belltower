@@ -810,6 +810,7 @@ async fn control_surface_methods_cover_current_release_candidate_routes() {
         .update_session(
             created.session.session_id,
             &UpdateSessionRequest {
+                provider_endpoint: None,
                 branch_id: created.branch.branch_id,
                 connection_id: Some(ConnectionId::new("local")),
                 model_id: Some("qwen2.5-coder:7b".to_owned()),
@@ -855,6 +856,7 @@ fn sample_create_session_response() -> CreateSessionResponse {
     let session_id = SessionId::new();
     CreateSessionResponse {
         session: SessionRecord {
+            provider_endpoint: None,
             session_id,
             project_root: "/tmp/project".into(),
             connection_id: ConnectionId::new("openai"),

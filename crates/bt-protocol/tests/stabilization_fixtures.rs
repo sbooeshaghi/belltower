@@ -188,6 +188,7 @@ fn session_control_fixtures() -> SessionControlFixtures {
             branch: branch_record(),
         },
         update_session_request: UpdateSessionRequest {
+            provider_endpoint: None,
             branch_id: branch_id(),
             connection_id: Some(connection_id("local")),
             model_id: Some("qwen2.5-coder:7b".to_owned()),
@@ -627,6 +628,7 @@ fn stream_fixtures() -> StreamFixtures {
 
 fn session_record() -> SessionRecord {
     SessionRecord {
+        provider_endpoint: None,
         session_id: session_id(),
         project_root: Utf8PathBuf::from("/tmp/belltower/project"),
         connection_id: connection_id("openai"),
@@ -646,6 +648,7 @@ fn session_record() -> SessionRecord {
 
 fn child_session_record() -> SessionRecord {
     SessionRecord {
+        provider_endpoint: None,
         session_id: child_session_id(),
         project_root: Utf8PathBuf::from("/tmp/belltower/project"),
         connection_id: connection_id("anthropic"),

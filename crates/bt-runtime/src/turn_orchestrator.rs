@@ -321,6 +321,10 @@ impl TurnOrchestrator<'_> {
         };
 
         let request = CompletionRequest {
+            provider_endpoint: session
+                .provider_endpoint
+                .clone()
+                .filter(|_| session.model_id.as_deref() == Some(&summarization.summarizer_model)),
             connection_id: connection.id.clone(),
             model: summarization.summarizer_model.clone(),
             system_prompt: Some(bt_core::COMPACTION_SUMMARY_PROMPT.to_owned()),
@@ -364,6 +368,7 @@ impl TurnOrchestrator<'_> {
         )?;
         let started = Instant::now();
         let mut usage = None;
+        let mut serving_provider = None;
         let mut record_failed = false;
         let collection = collect_summarization_with_cancel_precedence(cancellation, async {
             let mut stream = provider.stream_completion(request).await?;
@@ -378,6 +383,9 @@ impl TurnOrchestrator<'_> {
                 {
                     record_failed = true;
                     return Err(error);
+                }
+                if let Some(name) = chunk.serving_provider {
+                    serving_provider = Some(name);
                 }
                 if let Some(value) = chunk.usage {
                     usage = Some(value);
@@ -419,6 +427,7 @@ impl TurnOrchestrator<'_> {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                serving_provider,
                 provider: connection.provider.clone(),
                 model: summarization.summarizer_model.clone(),
                 finish_reason,
@@ -556,7 +565,7 @@ impl TurnOrchestrator<'_> {
                     ).await?;
                     let (connection, model_id) = self
                         .runtime
-                        .resolve_turn_settings(turn_session.session_id, settings_revision_id)?;
+                        .resolve_model(&turn_session.connection_id, turn_session.model_id.as_deref())?;
                     let provider = tokio::select! {
                         provider = adapters.provider_for_connection(&connection) => provider?,
                         () = wait_for_cancellation(&cancellation) => return Ok(None),

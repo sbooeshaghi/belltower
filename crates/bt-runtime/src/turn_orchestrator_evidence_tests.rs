@@ -32,6 +32,7 @@ impl Provider for PartialProvider {
                 match step {
                     0 => Some((
                         Ok(CompletionChunk {
+                            serving_provider: None,
                             llm_call_ordinal: None,
                             deltas: vec![CompletionDelta::AppendText {
                                 text: "partial 科学 🧬".into(),

@@ -26,6 +26,7 @@ fn kimi_profile_and_readiness_do_not_depend_on_connection_name() {
 
 fn request() -> CompletionRequest {
     CompletionRequest {
+        provider_endpoint: None,
         connection_id: ConnectionId::new("arbitrary-name"),
         model: "kimi-k3".into(),
         system_prompt: Some("system evidence".into()),
@@ -331,7 +332,7 @@ async fn openrouter_accepts_plain_answers_summaries_text_and_encrypted_evidence(
             delta["reasoning"] = json!("mirrored header");
             delta["reasoning_details"] = details.clone();
         }
-        let event = json!({"choices":[{"delta":delta,"finish_reason":"stop"}]});
+        let event = json!({"provider":"Observed upstream","choices":[{"delta":delta,"finish_reason":"stop"}]});
         let bytes = format!("data: {event}\n\ndata: [DONE]\n\n").into_bytes();
         let (provider, sent, server) = fixture_for("openrouter", bytes.clone(), 200).await;
         let mut req = request();
@@ -344,6 +345,12 @@ async fn openrouter_accepts_plain_answers_summaries_text_and_encrypted_evidence(
             .await
             .unwrap();
         assert_eq!(response_bytes(&chunks), bytes);
+        assert!(
+            chunks
+                .iter()
+                .any(|c| c.serving_provider.as_deref() == Some("Observed upstream"))
+        );
+        assert!(sent.lock().unwrap()[0].get("provider").is_none());
         let mut displayed = Vec::new();
         for d in chunks.iter().flat_map(|c| &c.deltas) {
             if let CompletionDelta::AppendReasoning {
@@ -368,7 +375,7 @@ async fn openrouter_accepts_plain_answers_summaries_text_and_encrypted_evidence(
 }
 
 #[tokio::test]
-async fn openrouter_tool_continuation_replays_signed_details_only_to_the_originating_model() {
+async fn openrouter_replays_signed_details_only_to_the_originating_model_and_route() {
     let frames = [
         json!({"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.summary","index":0,"summary":"Checked "}]}}]}),
         json!({"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.summary","index":0,"summary":"units."},{"type":"reasoning.encrypted","index":1,"id":"sig","data":"opaque"}],
@@ -382,6 +389,7 @@ async fn openrouter_tool_continuation_replays_signed_details_only_to_the_origina
     let (provider, sent, server) = fixture_for("openrouter", body.as_bytes().to_vec(), 200).await;
     let mut req = request();
     req.model = "example/model".into();
+    req.provider_endpoint = Some("morph/fp4".into());
     req.thinking = Some(ThinkingConfig {
         enabled: true,
         effort: Some(ThinkingEffort::High),
@@ -439,8 +447,14 @@ async fn openrouter_tool_continuation_replays_signed_details_only_to_the_origina
         }],
     ));
     req = serde_json::from_value(serde_json::to_value(req).unwrap()).unwrap();
-    for model in ["example/model", "example/other"] {
+    for (model, tag) in [
+        ("example/model", Some("morph/fp4")),
+        ("example/model", Some("amazon-bedrock/global")),
+        ("example/model", None),
+        ("example/other", Some("morph/fp4")),
+    ] {
         req.model = model.into();
+        req.provider_endpoint = tag.map(str::to_owned);
         let mut stream = provider.stream_completion(req.clone()).await.unwrap();
         let first = stream.next().await.unwrap().unwrap();
         let wire = &first.raw.as_ref().unwrap()["body"];
@@ -449,7 +463,15 @@ async fn openrouter_tool_continuation_replays_signed_details_only_to_the_origina
         assert_eq!(assistant["tool_calls"][0]["id"], "one");
         assert_eq!(wire["messages"][3]["tool_call_id"], "one");
         assert!(assistant.get("reasoning").is_none());
-        if model == "example/model" {
+        if let Some(tag) = tag {
+            assert_eq!(
+                wire["provider"],
+                json!({"only":[tag],"allow_fallbacks":false})
+            );
+        } else {
+            assert!(wire.get("provider").is_none());
+        }
+        if model == "example/model" && tag == Some("morph/fp4") {
             assert_eq!(
                 assistant["reasoning_details"],
                 json!([

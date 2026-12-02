@@ -16,6 +16,7 @@ use super::RawChunkRecord;
 
 pub(super) fn parse_session_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
     Ok(SessionRecord {
+        provider_endpoint: row.get("provider_endpoint")?,
         session_id: bt_core::SessionId(
             row.get::<_, String>(0)?
                 .parse()

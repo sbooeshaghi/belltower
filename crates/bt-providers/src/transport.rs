@@ -14,6 +14,7 @@ pub(crate) enum SseItem {
 
 pub(crate) fn evidence(raw: Value) -> CompletionChunk {
     CompletionChunk {
+        serving_provider: None,
         llm_call_ordinal: None,
         deltas: Vec::new(),
         usage: None,
@@ -23,6 +24,7 @@ pub(crate) fn evidence(raw: Value) -> CompletionChunk {
 
 pub(crate) fn finished(reason: FinishReason, provider_reason: &str) -> CompletionChunk {
     CompletionChunk {
+        serving_provider: None,
         llm_call_ordinal: None,
         deltas: vec![CompletionDelta::Finished {
             reason,

@@ -67,6 +67,8 @@ macro_rules! define_event_payload {
                 settings_revision_id: u64,
                 connection_id: String,
                 model_id: Option<String>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                provider_endpoint: Option<String>,
                 tool_mode: String,
             },
             SessionEnded => "session.ended" {
@@ -118,6 +120,8 @@ macro_rules! define_event_payload {
                 $($delta_ref)*
             },
             CompletionFinished => "completion.finished" {
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                serving_provider: Option<String>,
                 llm_call_ordinal: u32,
                 provider: String,
                 model: String,

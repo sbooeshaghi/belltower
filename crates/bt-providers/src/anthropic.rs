@@ -126,6 +126,9 @@ impl Provider for AnthropicProvider {
         request: CompletionRequest,
     ) -> BoxFuture<'_, Result<BoxStream<Result<CompletionChunk>>>> {
         Box::pin(async move {
+            if let Some(tag) = &request.provider_endpoint {
+                bt_core::model_capability::validate_provider_endpoint("anthropic", tag)?;
+            }
             if request.seed.is_some() {
                 return Err(BelltowerError::Unsupported(
                     "seed is not supported by this provider profile".into(),
@@ -428,6 +431,7 @@ impl AnthropicStreamState {
             .filter_map(|index| {
                 self.finish_tool_use(index)
                     .map(|(delta, source_raw)| CompletionChunk {
+                        serving_provider: None,
                         llm_call_ordinal: None,
                         deltas: vec![delta],
                         usage: None,
@@ -591,6 +595,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                 .and_then(Value::as_str)
             {
                 chunks.push(CompletionChunk {
+                    serving_provider: None,
                     llm_call_ordinal: None,
                     deltas: vec![CompletionDelta::AppendRefusal {
                         text: None,
@@ -614,6 +619,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                             && !text.is_empty()
                         {
                             chunks.push(CompletionChunk {
+                                serving_provider: None,
                                 llm_call_ordinal: None,
                                 deltas: vec![CompletionDelta::AppendText {
                                     text: text.to_owned(),
@@ -628,6 +634,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                         state.start_thinking(index, text);
                         if !text.is_empty() {
                             chunks.push(CompletionChunk {
+                                serving_provider: None,
                                 llm_call_ordinal: None,
                                 deltas: vec![CompletionDelta::AppendReasoning {
                                     text: Some(text.to_owned()),
@@ -653,6 +660,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                             })
                         });
                         chunks.push(CompletionChunk {
+                            serving_provider: None,
                             llm_call_ordinal: None,
                             deltas: vec![CompletionDelta::AppendReasoning {
                                 text: None,
@@ -667,6 +675,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                     Some("tool_use") => {
                         if let Some(delta) = state.start_tool_use(index, block, &raw_json) {
                             chunks.push(CompletionChunk {
+                                serving_provider: None,
                                 llm_call_ordinal: None,
                                 deltas: vec![delta],
                                 usage: None,
@@ -688,6 +697,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                     Some("text_delta") => {
                         if let Some(text) = delta.get("text").and_then(Value::as_str) {
                             chunks.push(CompletionChunk {
+                                serving_provider: None,
                                 llm_call_ordinal: None,
                                 deltas: vec![CompletionDelta::AppendText {
                                     text: text.to_owned(),
@@ -701,6 +711,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                         if let Some(text) = delta.get("thinking").and_then(Value::as_str) {
                             state.push_thinking(index, text);
                             chunks.push(CompletionChunk {
+                                serving_provider: None,
                                 llm_call_ordinal: None,
                                 deltas: vec![CompletionDelta::AppendReasoning {
                                     text: Some(text.to_owned()),
@@ -725,6 +736,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                                 state.push_tool_input(index, partial_json, &raw_json)
                         {
                             chunks.push(CompletionChunk {
+                                serving_provider: None,
                                 llm_call_ordinal: None,
                                 deltas: vec![delta],
                                 usage: None,
@@ -743,6 +755,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                 .unwrap_or_default() as usize;
             if let Some((chunk, _source_raw)) = state.finish_tool_use(index) {
                 chunks.push(CompletionChunk {
+                    serving_provider: None,
                     llm_call_ordinal: None,
                     deltas: vec![chunk],
                     usage: None,
@@ -753,6 +766,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                 // The signed block closes as a discrete replay-bearing part
                 // (opaque parts never coalesce with the streamed text part).
                 chunks.push(CompletionChunk {
+                    serving_provider: None,
                     llm_call_ordinal: None,
                     deltas: vec![CompletionDelta::AppendReasoning {
                         text: None,
@@ -778,6 +792,7 @@ pub(crate) fn completion_chunks_from_sse_event(
         )
     }) {
         chunks.push(CompletionChunk {
+            serving_provider: None,
             llm_call_ordinal: None,
             deltas: Vec::new(),
             usage: Some(usage),
@@ -787,6 +802,7 @@ pub(crate) fn completion_chunks_from_sse_event(
 
     if chunks.is_empty() {
         chunks.push(CompletionChunk {
+            serving_provider: None,
             llm_call_ordinal: None,
             deltas: Vec::new(),
             usage: None,
@@ -1302,6 +1318,7 @@ mod tests {
         .expect("provider");
 
         let request = CompletionRequest {
+            provider_endpoint: None,
             connection_id: ConnectionId::new("anthropic"),
             model: "claude-sonnet-4-20250514".to_owned(),
             system_prompt: Some("system prompt".to_owned()),

@@ -59,7 +59,7 @@ export function conversation(events) {
     const data = event.payload[tag];
     if (data.llm_call_ordinal != null) ordinals.set(event.turn_id, data.llm_call_ordinal);
     if (event.turn_id && data.model && ['CompletionRequested','CompletionFinished','TurnStarted'].includes(tag)) {
-      models.set(event.turn_id, data.model);
+      models.set(event.turn_id, [data.model, data.serving_provider].filter(Boolean).join(' · '));
     }
     if (tag === 'CompletionChunk' || tag === 'CompletionFinished') {
       const key = event.turn_id + '/' + data.llm_call_ordinal;

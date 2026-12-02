@@ -134,6 +134,9 @@ impl Provider for OpenAiCompatibleProvider {
         request: CompletionRequest,
     ) -> BoxFuture<'_, Result<BoxStream<Result<CompletionChunk>>>> {
         Box::pin(async move {
+            if let Some(tag) = &request.provider_endpoint {
+                bt_core::model_capability::validate_provider_endpoint(&self.provider_id, tag)?;
+            }
             if request.structured_output.is_some() && !supports_structured_output(&self.provider_id)
             {
                 return Err(BelltowerError::Unsupported(format!(
@@ -171,6 +174,7 @@ impl Provider for OpenAiCompatibleProvider {
                 .clone()
                 .map(StructuredOutputAccumulator::new);
             let replay_model = (self.provider_id == "openrouter").then(|| request.model.clone());
+            let provider_endpoint = request.provider_endpoint.clone();
             let body = serde_json::to_value(self.build_request(request))?;
             let request = self.authorized(self.http.post(self.chat_completions_url()?));
             let mut transport = crate::transport::stream_sse(request, body);
@@ -202,9 +206,9 @@ impl Provider for OpenAiCompatibleProvider {
                 }
 
                 if let (Some(details), Some(model)) = (reasoning_details, replay_model)
-                    && let Some(delta) = details.replay(&model)
+                    && let Some(delta) = details.replay(&model, provider_endpoint.as_deref())
                 {
-                    yield CompletionChunk { llm_call_ordinal: None, deltas: vec![delta], usage: None, raw: None };
+                    yield CompletionChunk { llm_call_ordinal: None, deltas: vec![delta], usage: None, raw: None, serving_provider: None };
                 }
 
                 if let Some(structured_output) = structured_output.take() {
@@ -339,6 +343,7 @@ impl StructuredOutputAccumulator {
         let source_raw = self.raw_evidence.last().cloned();
 
         Ok(Some(CompletionChunk {
+            serving_provider: None,
             llm_call_ordinal: None,
             deltas: vec![CompletionDelta::SetStructuredOutput {
                 schema_name: self.schema_name,
@@ -373,7 +378,11 @@ fn capture_structured_output_chunk(
         structured_output.raw_evidence.push(raw.clone());
     }
     chunk.deltas = filtered_deltas;
-    if chunk.deltas.is_empty() && chunk.usage.is_none() && chunk.raw.is_none() {
+    if chunk.deltas.is_empty()
+        && chunk.usage.is_none()
+        && chunk.raw.is_none()
+        && chunk.serving_provider.is_none()
+    {
         return Ok(None);
     }
     Ok(Some(chunk))
@@ -400,6 +409,7 @@ fn completion_chunks_from_sse_event(
     for mut choice in parsed.choices {
         for delta in reasoning::visible_deltas(&mut choice.delta, replay.as_deref_mut()) {
             chunks.push(CompletionChunk {
+                serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: vec![delta],
                 usage: None,
@@ -409,6 +419,7 @@ fn completion_chunks_from_sse_event(
 
         if let Some(content) = choice.delta.content.filter(|value| !value.is_empty()) {
             chunks.push(CompletionChunk {
+                serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: vec![CompletionDelta::AppendText { text: content }],
                 usage: None,
@@ -418,6 +429,7 @@ fn completion_chunks_from_sse_event(
 
         if let Some(refusal) = choice.delta.refusal.filter(|value| !value.is_empty()) {
             chunks.push(CompletionChunk {
+                serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: vec![CompletionDelta::AppendRefusal {
                     text: Some(refusal),
@@ -433,6 +445,7 @@ fn completion_chunks_from_sse_event(
             for delta in deltas {
                 for semantic_delta in apply_tool_call_delta(tool_calls, delta, &raw_json) {
                     chunks.push(CompletionChunk {
+                        serving_provider: None,
                         llm_call_ordinal: None,
                         deltas: vec![semantic_delta],
                         usage: None,
@@ -465,6 +478,7 @@ fn completion_chunks_from_sse_event(
 
     if let Some(usage) = usage {
         chunks.push(CompletionChunk {
+            serving_provider: None,
             llm_call_ordinal: None,
             deltas: Vec::new(),
             usage: Some(usage),
@@ -474,6 +488,7 @@ fn completion_chunks_from_sse_event(
 
     if chunks.is_empty() {
         chunks.push(CompletionChunk {
+            serving_provider: None,
             llm_call_ordinal: None,
             deltas: Vec::new(),
             usage: None,
@@ -481,6 +496,12 @@ fn completion_chunks_from_sse_event(
         });
     }
 
+    if replay.is_some() {
+        chunks[0].serving_provider = raw_json["provider"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+    }
     Ok(attach_raw_to_all(chunks, raw_json))
 }
 
@@ -546,6 +567,7 @@ fn flush_tool_calls(accumulators: &mut Vec<ToolCallAccumulator>) -> Vec<Completi
         }
         deltas.push(CompletionDelta::CloseToolCall { call_id: id });
         chunks.push(CompletionChunk {
+            serving_provider: None,
             llm_call_ordinal: None,
             deltas,
             usage: None,
@@ -639,6 +661,7 @@ mod tests {
         .expect("provider");
 
         let request = CompletionRequest {
+            provider_endpoint: None,
             connection_id: ConnectionId::new("local"),
             model: "qwen3:latest".to_owned(),
             system_prompt: None,
@@ -669,6 +692,7 @@ mod tests {
         .expect("provider");
 
         let request = CompletionRequest {
+            provider_endpoint: None,
             connection_id: ConnectionId::new("openai"),
             model: "gpt-5.4".to_owned(),
             system_prompt: None,
@@ -702,6 +726,7 @@ mod tests {
         .expect("provider");
 
         let request = CompletionRequest {
+            provider_endpoint: None,
             connection_id: ConnectionId::new("openai"),
             model: "gpt-5.4-mini".to_owned(),
             system_prompt: None,
@@ -733,6 +758,7 @@ mod tests {
         .expect("provider");
 
         let request = CompletionRequest {
+            provider_endpoint: None,
             connection_id: ConnectionId::new("local"),
             model: "qwen3:latest".to_owned(),
             system_prompt: Some("follow instructions".to_owned()),
@@ -760,6 +786,7 @@ mod tests {
         let translated = message_to_openai(
             "openai",
             "model",
+            None,
             &Message {
                 participant: None,
                 message_id: bt_core::MessageId::new(),
@@ -791,6 +818,7 @@ mod tests {
         let translated = message_to_openai(
             "local",
             "model",
+            None,
             &Message {
                 participant: None,
                 message_id: bt_core::MessageId::new(),
@@ -822,6 +850,7 @@ mod tests {
         let translated = message_to_openai(
             "local",
             "model",
+            None,
             &Message {
                 participant: None,
                 message_id: bt_core::MessageId::new(),
@@ -847,6 +876,7 @@ mod tests {
         let translated = message_to_openai(
             "openai",
             "model",
+            None,
             &Message {
                 participant: None,
                 message_id: bt_core::MessageId::new(),
@@ -872,6 +902,7 @@ mod tests {
         let translated = message_to_openai(
             "openai",
             "model",
+            None,
             &Message {
                 participant: None,
                 message_id: bt_core::MessageId::new(),
@@ -932,6 +963,7 @@ mod tests {
         .expect("provider");
 
         let request = CompletionRequest {
+            provider_endpoint: None,
             connection_id: ConnectionId::new("local"),
             model: "qwen3:latest".to_owned(),
             system_prompt: None,
@@ -973,6 +1005,7 @@ mod tests {
         .expect("provider");
 
         let request = CompletionRequest {
+            provider_endpoint: None,
             connection_id: ConnectionId::new("openai"),
             model: "o4-mini".to_owned(),
             system_prompt: None,
@@ -1000,6 +1033,7 @@ mod tests {
         .expect("provider");
 
         let request = CompletionRequest {
+            provider_endpoint: None,
             connection_id: ConnectionId::new("openai"),
             model: "o4-mini".to_owned(),
             system_prompt: None,
@@ -1026,6 +1060,7 @@ mod tests {
         .expect("provider");
 
         let request = CompletionRequest {
+            provider_endpoint: None,
             connection_id: ConnectionId::new("openai"),
             model: "gpt-5.1".to_owned(),
             system_prompt: None,
@@ -1071,6 +1106,7 @@ mod tests {
 
         let first = capture_structured_output_chunk(
             bt_core::CompletionChunk {
+                serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: vec![CompletionDelta::AppendText {
                     text: "{\"answer\":".to_owned(),
@@ -1087,6 +1123,7 @@ mod tests {
 
         let second = capture_structured_output_chunk(
             bt_core::CompletionChunk {
+                serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: vec![CompletionDelta::AppendText {
                     text: "\"hello\"}".to_owned(),
@@ -1114,6 +1151,7 @@ mod tests {
 
         let usage_only = capture_structured_output_chunk(
             bt_core::CompletionChunk {
+                serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: Vec::new(),
                 usage: Some(bt_core::TokenUsage {
@@ -1156,6 +1194,7 @@ mod tests {
 
         let chunk = capture_structured_output_chunk(
             bt_core::CompletionChunk {
+                serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: vec![CompletionDelta::AppendRefusal {
                     text: Some("I can't comply.".to_owned()),
@@ -1301,6 +1340,7 @@ mod tests {
         .expect("provider");
 
         let request = CompletionRequest {
+            provider_endpoint: None,
             connection_id: ConnectionId::new("local"),
             model: "qwen3:latest".to_owned(),
             system_prompt: None,

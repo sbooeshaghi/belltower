@@ -90,3 +90,15 @@ test('Qwen report preview includes the recorded result after the working', () =>
   const inline = "**Conclusion:** The difference is 5.\nFurther details follow.";
   assert.equal(reportExcerpt(inline), inline);
 });
+
+test('successive replies identify the serving provider reported for each call', () => {
+  const events = ['Morph','Amazon Bedrock',undefined].flatMap((serving_provider, i) => {
+    const turn_id = 'turn-' + i;
+    return [
+      {turn_id, ...event('CompletionFinished', {llm_call_ordinal:1, model:'amazon/ergo-1.0', serving_provider})},
+      {turn_id, ...event('MessageAppended', {message:{role:'Assistant', parts:[{Text:{text:'33'}}]}})}
+    ];
+  });
+  assert.deepEqual(conversation(events).filter(b => b.type === 'message').map(b => b.model),
+    ['amazon/ergo-1.0 · Morph', 'amazon/ergo-1.0 · Amazon Bedrock', 'amazon/ergo-1.0']);
+});

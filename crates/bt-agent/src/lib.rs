@@ -344,6 +344,7 @@ impl TurnLoop {
             })?;
             let started_at = std::time::Instant::now();
             let mut observed_usage = None;
+            let mut serving_provider = None;
             let response_future = async {
                 let stream = self
                     .provider
@@ -354,6 +355,9 @@ impl TurnLoop {
                     next_llm_call_ordinal,
                     &mut |chunk: &CompletionChunk| {
                         on_chunk(chunk)?;
+                        if let Some(name) = &chunk.serving_provider {
+                            serving_provider = Some(name.clone());
+                        }
                         if let Some(usage) = &chunk.usage {
                             observed_usage = Some(usage.clone());
                         }
@@ -384,6 +388,7 @@ impl TurnLoop {
                     on_llm_call_finished(&LlmCallFinished {
                         ordinal: next_llm_call_ordinal,
                         summary: CompletionSummary {
+                            serving_provider,
                             provider: provider_id,
                             model: model_id,
                             finish_reason: FinishReason::Error,
@@ -398,6 +403,7 @@ impl TurnLoop {
             };
             let Some(response) = response else {
                 let summary = CompletionSummary {
+                    serving_provider,
                     provider: provider_id,
                     model: model_id,
                     finish_reason: FinishReason::Cancelled,
@@ -421,6 +427,7 @@ impl TurnLoop {
                 .is_some_and(bt_core::CancellationSignal::is_cancelled)
             {
                 let summary = CompletionSummary {
+                    serving_provider,
                     provider: provider_id,
                     model: model_id,
                     finish_reason: FinishReason::Cancelled,
@@ -441,6 +448,7 @@ impl TurnLoop {
             }
             llm_call_ordinal = next_llm_call_ordinal;
             let summary = CompletionSummary {
+                serving_provider,
                 provider: provider_id,
                 model: model_id,
                 finish_reason: response.finish_reason.clone(),
@@ -1175,6 +1183,7 @@ mod tests {
         );
         let chunks = vec![
             CompletionChunk {
+                serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: vec![
                     CompletionDelta::OpenToolCall {
@@ -1191,6 +1200,7 @@ mod tests {
                 raw: None,
             },
             CompletionChunk {
+                serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: vec![CompletionDelta::Finished {
                     reason: bt_core::FinishReason::MaxTokens,
@@ -1576,6 +1586,7 @@ mod tests {
         arguments: serde_json::Value,
     ) -> CompletionChunk {
         CompletionChunk {
+            serving_provider: None,
             llm_call_ordinal: None,
             deltas: vec![
                 CompletionDelta::OpenToolCall {
@@ -1594,6 +1605,7 @@ mod tests {
 
     fn text_chunk(text: &str) -> CompletionChunk {
         CompletionChunk {
+            serving_provider: None,
             llm_call_ordinal: None,
             deltas: vec![CompletionDelta::AppendText {
                 text: text.to_owned(),
@@ -1627,6 +1639,7 @@ mod tests {
                     session_id: SessionId::new(),
                     project_root: project_root.clone(),
                     request: CompletionRequest {
+                        provider_endpoint: None,
                         connection_id: ConnectionId::new("local"),
                         model: "test".to_owned(),
                         system_prompt: None,
@@ -1723,6 +1736,7 @@ mod tests {
                     session_id: SessionId::new(),
                     project_root: project_root.clone(),
                     request: CompletionRequest {
+                        provider_endpoint: None,
                         connection_id: ConnectionId::new("local"),
                         model: "test".to_owned(),
                         system_prompt: None,
@@ -1787,6 +1801,7 @@ mod tests {
                     session_id: SessionId::new(),
                     project_root: project_root.clone(),
                     request: CompletionRequest {
+                        provider_endpoint: None,
                         connection_id: ConnectionId::new("local"),
                         model: "test".to_owned(),
                         system_prompt: None,
@@ -1850,6 +1865,7 @@ mod tests {
                     session_id: SessionId::new(),
                     project_root,
                     request: CompletionRequest {
+                        provider_endpoint: None,
                         connection_id: ConnectionId::new("local"),
                         model: "test".to_owned(),
                         system_prompt: None,
@@ -1908,6 +1924,7 @@ mod tests {
                 session_id: SessionId::new(),
                 project_root: Utf8PathBuf::from("."),
                 request: CompletionRequest {
+                    provider_endpoint: None,
                     connection_id: ConnectionId::new("local"),
                     model: "test".to_owned(),
                     system_prompt: None,
@@ -1962,6 +1979,7 @@ mod tests {
                 session_id: SessionId::new(),
                 project_root: Utf8PathBuf::from("."),
                 request: CompletionRequest {
+                    provider_endpoint: None,
                     connection_id: ConnectionId::new("local"),
                     model: "test".to_owned(),
                     system_prompt: None,
@@ -2018,6 +2036,7 @@ mod tests {
                 session_id: SessionId::new(),
                 project_root: project_root.clone(),
                 request: CompletionRequest {
+                    provider_endpoint: None,
                     connection_id: ConnectionId::new("local"),
                     model: "test".to_owned(),
                     system_prompt: None,
@@ -2069,6 +2088,7 @@ mod tests {
                 session_id: SessionId::new(),
                 project_root: project_root.clone(),
                 request: CompletionRequest {
+                    provider_endpoint: None,
                     connection_id: ConnectionId::new("local"),
                     model: "test".to_owned(),
                     system_prompt: None,
@@ -2105,6 +2125,7 @@ mod tests {
             Utf8PathBuf::from_path_buf(root.path().to_path_buf()).expect("utf8 path");
         let provider = Arc::new(MockProvider::new(vec![
             vec![CompletionChunk {
+                serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: vec![
                     CompletionDelta::OpenToolCall {
@@ -2131,6 +2152,7 @@ mod tests {
                 raw: None,
             }],
             vec![CompletionChunk {
+                serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: vec![CompletionDelta::AppendText {
                     text: "done".to_owned(),
@@ -2160,6 +2182,7 @@ mod tests {
                     session_id: SessionId::new(),
                     project_root,
                     request: CompletionRequest {
+                        provider_endpoint: None,
                         connection_id: ConnectionId::new("local"),
                         model: "test".to_owned(),
                         system_prompt: None,
@@ -2208,6 +2231,7 @@ mod tests {
                 session_id: SessionId::new(),
                 project_root: Utf8PathBuf::from("."),
                 request: CompletionRequest {
+                    provider_endpoint: None,
                     connection_id: ConnectionId::new("local"),
                     model: "test".to_owned(),
                     system_prompt: None,
@@ -2270,6 +2294,7 @@ mod tests {
                 session_id: SessionId::new(),
                 project_root: Utf8PathBuf::from("."),
                 request: CompletionRequest {
+                    provider_endpoint: None,
                     connection_id: ConnectionId::new("local"),
                     model: "test".to_owned(),
                     system_prompt: None,
@@ -2317,6 +2342,7 @@ mod tests {
                     session_id: SessionId::new(),
                     project_root: Utf8PathBuf::from("."),
                     request: CompletionRequest {
+                        provider_endpoint: None,
                         connection_id: ConnectionId::new("local"),
                         model: "test".to_owned(),
                         system_prompt: None,
@@ -2368,6 +2394,7 @@ mod tests {
                     session_id: SessionId::new(),
                     project_root: Utf8PathBuf::from("."),
                     request: CompletionRequest {
+                        provider_endpoint: None,
                         connection_id: ConnectionId::new("local"),
                         model: "test".to_owned(),
                         system_prompt: None,
@@ -2430,6 +2457,7 @@ mod tests {
                     session_id: SessionId::new(),
                     project_root: Utf8PathBuf::from("."),
                     request: CompletionRequest {
+                        provider_endpoint: None,
                         connection_id: ConnectionId::new("local"),
                         model: "test".to_owned(),
                         system_prompt: None,
@@ -2481,6 +2509,7 @@ mod tests {
                     session_id: SessionId::new(),
                     project_root: Utf8PathBuf::from("."),
                     request: CompletionRequest {
+                        provider_endpoint: None,
                         connection_id: ConnectionId::new("local"),
                         model: "test".to_owned(),
                         system_prompt: None,

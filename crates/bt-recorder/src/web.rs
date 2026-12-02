@@ -106,10 +106,15 @@ fn reply_models(
             if entry.kind == "usage" && entry.title == "completion.finished" {
                 let record: bt_session::SessionBundleEventRecord =
                     serde_json::from_slice(&source[entry.start..entry.end])?;
-                if let bt_session::PortableEventPayload::CompletionFinished { model, .. } =
-                    record.event.payload
+                if let bt_session::PortableEventPayload::CompletionFinished {
+                    model,
+                    serving_provider,
+                    ..
+                } = record.event.payload
                 {
-                    turns.insert(turn, model);
+                    let label = serving_provider
+                        .map_or_else(|| model.clone(), |name| format!("{model} · {name}"));
+                    turns.insert(turn, label);
                 }
             } else if entry.kind == "assistant"
                 && let Some(model) = turns.get(turn)

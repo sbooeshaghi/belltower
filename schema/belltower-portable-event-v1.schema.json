@@ -1862,6 +1862,12 @@
                     "null"
                   ]
                 },
+                "provider_endpoint": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "settings_revision_id": {
                   "default": 1,
                   "format": "uint64",
@@ -2225,6 +2231,12 @@
                 },
                 "provider": {
                   "type": "string"
+                },
+                "serving_provider": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "usage": {
                   "$ref": "#/$defs/TokenUsage"

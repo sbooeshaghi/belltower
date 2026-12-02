@@ -33,12 +33,14 @@ pub(super) fn build_chat_request(
             reasoning_details: Vec::new(),
         });
     }
-    messages.extend(
-        request
-            .messages
-            .iter()
-            .map(|message| message_to_openai(provider_id, &request.model, message)),
-    );
+    messages.extend(request.messages.iter().map(|message| {
+        message_to_openai(
+            provider_id,
+            &request.model,
+            request.provider_endpoint.as_deref(),
+            message,
+        )
+    }));
 
     if matches!(provider_id, "kimi" | "openrouter") {
         messages = coalesce_tool_history(messages);
@@ -66,6 +68,9 @@ pub(super) fn build_chat_request(
     };
     OpenAiChatRequest {
         model: request.model,
+        provider: request
+            .provider_endpoint
+            .map(|tag| json!({"only":[tag], "allow_fallbacks":false})),
         reasoning: request
             .thinking
             .as_ref()
@@ -138,6 +143,8 @@ fn openai_reasoning_effort(
 #[derive(Debug, Serialize)]
 pub(super) struct OpenAiChatRequest {
     pub(super) model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) provider: Option<Value>,
     pub(super) messages: Vec<OpenAiMessage>,
     pub(super) stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -229,6 +236,7 @@ pub(super) struct OpenAiJsonSchema {
 pub(super) fn message_to_openai(
     provider_id: &str,
     model: &str,
+    provider_endpoint: Option<&str>,
     message: &Message,
 ) -> OpenAiMessage {
     let role = match message.role {
@@ -270,7 +278,9 @@ pub(super) fn message_to_openai(
                 && let Some(details) = replay["details"].as_array()
             {
                 typed_history = true;
-                if replay["model"] == model {
+                if replay["model"] == model
+                    && replay["provider_endpoint"].as_str() == provider_endpoint
+                {
                     reasoning_details.extend_from_slice(details);
                 }
             }

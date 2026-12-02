@@ -583,6 +583,7 @@ mod tests {
                     session.session_id,
                     branch.branch_id,
                     CompletionSummary {
+                        serving_provider: None,
                         provider: "openai-compatible".to_owned(),
                         model: "o4-mini".to_owned(),
                         finish_reason: FinishReason::Stop,

@@ -2345,6 +2345,12 @@
                       "null"
                     ]
                   },
+                  "provider_endpoint": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "settings_revision_id": {
                     "default": 1,
                     "format": "uint64",
@@ -2706,6 +2712,12 @@
                   },
                   "provider": {
                     "type": "string"
+                  },
+                  "serving_provider": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "usage": {
                     "$ref": "#/components/schemas/TokenUsage"
@@ -5128,6 +5140,12 @@
             "description": "UTF-8 project root path, serialized as a plain string.",
             "type": "string"
           },
+          "provider_endpoint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session_id": {
             "format": "uuid",
             "type": "string"
@@ -5921,6 +5939,16 @@
             ]
           },
           "model_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provider_endpoint": {
             "anyOf": [
               {
                 "type": "string"

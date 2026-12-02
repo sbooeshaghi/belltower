@@ -7,6 +7,22 @@
 
 use crate::types::ThinkingEffort;
 
+/// A routing tag is an opaque catalog identifier, never a URL to contact.
+pub fn validate_provider_endpoint(provider: &str, tag: &str) -> crate::Result<()> {
+    if provider != "openrouter" {
+        return Err(crate::BelltowerError::Unsupported(format!(
+            "provider endpoint selection is unavailable for {provider}"
+        )));
+    }
+    if tag.is_empty() || tag.len() > 256 || tag.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(crate::BelltowerError::Protocol(
+            "invalid provider endpoint tag".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Models in the OpenAI reasoning family accept a `reasoning_effort` request
 /// parameter and take their completion budget via `max_completion_tokens`.
 #[must_use]

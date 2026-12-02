@@ -342,6 +342,7 @@ impl BelltowerRuntime {
                     branch_id,
                     SpanKind::Llm,
                     EventPayload::CompletionFinished {
+                        serving_provider: None,
                         llm_call_ordinal: ordinal,
                         provider,
                         model,
@@ -1085,17 +1086,17 @@ impl BelltowerRuntime {
             }
             session.settings_snapshot()
         };
-        let connection = self.connection(&snapshot.connection_id).ok_or_else(|| {
-            bt_core::BelltowerError::Config(format!(
-                "connection `{}` is not configured",
-                snapshot.connection_id
-            ))
-        })?;
-        let model_id = snapshot
-            .model_id
-            .clone()
-            .unwrap_or_else(|| connection.default_model.clone());
-        Ok((connection, model_id))
+        self.resolve_model(&snapshot.connection_id, snapshot.model_id.as_deref())
+    }
+
+    pub(crate) fn resolve_model(
+        &self,
+        connection_id: &ConnectionId,
+        model_id: Option<&str>,
+    ) -> Result<(ConnectionDescriptor, String)> {
+        let connection = self.configured_connection(connection_id)?;
+        let model = model_id.unwrap_or(&connection.default_model).to_owned();
+        Ok((connection, model))
     }
 
     pub fn session_for_settings_revision(

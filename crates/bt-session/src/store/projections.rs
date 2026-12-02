@@ -558,6 +558,7 @@ impl SqliteSessionStore {
                 settings_revision_id,
                 connection_id,
                 model_id,
+                provider_endpoint,
                 tool_mode,
             } => {
                 if *settings_revision_id == 0 {
@@ -580,7 +581,7 @@ impl SqliteSessionStore {
                 let tool_mode = tool_mode.clone();
                 let existing = tx
                     .query_row(
-                        "SELECT connection_id, model_id, tool_mode
+                        "SELECT connection_id, model_id, tool_mode, provider_endpoint
                          FROM session_settings_revision_projection
                          WHERE session_id = ?1 AND settings_revision_id = ?2",
                         params![event.session_id.to_string(), *settings_revision_id as i64,],
@@ -589,13 +590,21 @@ impl SqliteSessionStore {
                                 row.get::<_, String>(0)?,
                                 row.get::<_, Option<String>>(1)?,
                                 row.get::<_, String>(2)?,
+                                row.get::<_, Option<String>>(3)?,
                             ))
                         },
                     )
                     .optional()
                     .map_err(storage_error)?;
                 if let Some(existing) = existing {
-                    if existing != (connection_id.clone(), model_id.clone(), tool_mode.clone()) {
+                    if existing
+                        != (
+                            connection_id.clone(),
+                            model_id.clone(),
+                            tool_mode.clone(),
+                            provider_endpoint.clone(),
+                        )
+                    {
                         return Err(BelltowerError::InvalidState(format!(
                             "session settings revision {} is immutable",
                             settings_revision_id
@@ -604,8 +613,8 @@ impl SqliteSessionStore {
                 } else {
                     tx.execute(
                         "INSERT INTO session_settings_revision_projection (
-                            session_id, settings_revision_id, connection_id, model_id, tool_mode, updated_at
-                        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                            session_id, settings_revision_id, connection_id, model_id, tool_mode, updated_at, provider_endpoint
+                        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                         params![
                             event.session_id.to_string(),
                             *settings_revision_id as i64,
@@ -613,6 +622,7 @@ impl SqliteSessionStore {
                             model_id,
                             tool_mode,
                             format_time(event.occurred_at)?,
+                            provider_endpoint,
                         ],
                     )
                     .map_err(storage_error)?;
@@ -621,7 +631,7 @@ impl SqliteSessionStore {
                     tx.execute(
                         "UPDATE sessions
                          SET connection_id = ?1, model_id = ?2, tool_mode = ?3,
-                             settings_revision_id = ?4, updated_at = ?5
+                             settings_revision_id = ?4, updated_at = ?5, provider_endpoint = ?7
                          WHERE session_id = ?6",
                         params![
                             connection_id,
@@ -630,6 +640,7 @@ impl SqliteSessionStore {
                             *settings_revision_id as i64,
                             format_time(event.occurred_at)?,
                             event.session_id.to_string(),
+                            provider_endpoint,
                         ],
                     )
                     .map_err(storage_error)?;
