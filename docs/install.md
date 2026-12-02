@@ -34,6 +34,10 @@ For a version with a published release archive, use the following steps.
 3. Add that directory to `PATH`.
 4. Keep the four binaries together in that directory.
 
+The server includes the default agent prompts. To supply your own, set
+`BELLTOWER_DATA_DIR` to a directory containing `prompts/00-core.md`.
+[Prompt files and selection](subsystems/tools-context-and-approvals.md#instructions-and-skills)
+
 On macOS, if Gatekeeper marks the downloaded binaries as quarantined,
 remove the quarantine attribute after you have verified the download:
 

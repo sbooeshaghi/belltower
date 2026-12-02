@@ -367,6 +367,10 @@ The built-in harness layer is separate from user/project instruction overlays:
 - `data/prompts/provider/*.md` provides optional provider-family overlays
 - global and project markdown instructions remain composable overlays loaded at runtime
 
+Standalone binaries embed the shipped Markdown prompts. A source checkout
+loads the same files from disk. Setting `BELLTOWER_DATA_DIR` explicitly selects
+an installation's `prompts/` directory and requires its core prompt to exist.
+
 Hooks are a separate later concept.
 
 They should eventually exist as runtime or plugin lifecycle callbacks around session, LLM, tool, and error boundaries.

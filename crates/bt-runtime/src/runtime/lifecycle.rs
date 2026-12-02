@@ -33,7 +33,6 @@ impl BelltowerRuntime {
         trace.mark("store.open.done");
         let (event_bus, _) = broadcast::channel(1024);
         let global_skills = bt_core::config_dir().join("skills");
-        let prompt_assets = bt_core::data_dir().join("prompts");
         let approvals = Arc::new(ApprovalState::default());
         trace.mark("approval.rehydrate.start");
         rehydrate_approval_state(&store, &approvals)?;
@@ -52,7 +51,7 @@ impl BelltowerRuntime {
             connections: ConnectionRegistry::from_config(&config),
             mcp: McpRegistry::from_config(&config),
             models: LocalModelManager::from_config(&config)?,
-            instructions: MarkdownInstructionResolver::new(global_skills, prompt_assets)?,
+            instructions: MarkdownInstructionResolver::installed(global_skills)?,
             config,
             store: Mutex::new(store),
             #[cfg(any(test, feature = "test-support"))]

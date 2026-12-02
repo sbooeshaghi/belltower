@@ -292,7 +292,9 @@ agent to answer from supplied evidence and identify missing observations. Edit t
 shipped defaults in [00-core.md](../../data/prompts/00-core.md) and
 [00-conversation.md](../../data/prompts/00-conversation.md).
 
-The controller reads these assets at startup. Each turn combines its selected
+The controller selects these assets at startup. It reads them from a source
+checkout or an explicit `BELLTOWER_DATA_DIR/prompts/` directory. A standalone
+binary carries the same defaults. Each turn combines its selected
 prompt with the session objective, available tools or a tools-disabled notice,
 provider notes, enabled global and project instructions, and the active plan.
 Keep project conventions in `.belltower/skills/*.md` in the workspace.

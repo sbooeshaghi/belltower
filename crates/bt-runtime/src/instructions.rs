@@ -13,6 +13,39 @@ pub struct MarkdownInstructionResolver {
 }
 
 impl MarkdownInstructionResolver {
+    pub(crate) fn installed(global_dir: Utf8PathBuf) -> Result<Self> {
+        let prompts_dir = bt_core::data_dir().join("prompts");
+        if std::env::var_os("BELLTOWER_DATA_DIR").is_some() || prompts_dir.is_dir() {
+            return Self::new(global_dir, prompts_dir);
+        }
+        Ok(Self::bundled(global_dir))
+    }
+
+    fn bundled(global_dir: Utf8PathBuf) -> Self {
+        // The same path selects the Markdown bytes and identifies them in the trace.
+        macro_rules! prompt {
+            ($path:literal) => {
+                InstructionDocument {
+                    source: concat!("builtin:data/prompts/", $path).to_owned(),
+                    title: Utf8Path::new($path)
+                        .file_stem()
+                        .expect("prompt filename")
+                        .to_owned(),
+                    body: include_str!(concat!("../../../data/prompts/", $path)).to_owned(),
+                }
+            };
+        }
+        Self::from_documents(
+            global_dir,
+            prompt!("00-core.md"),
+            Some(prompt!("00-conversation.md")),
+            [
+                prompt!("provider/anthropic.md"),
+                prompt!("provider/openai-compatible.md"),
+            ],
+        )
+    }
+
     pub fn new(global_dir: Utf8PathBuf, prompts_dir: Utf8PathBuf) -> Result<Self> {
         let core_prompt = load_required_markdown_file(&prompts_dir.join("00-core.md"))?;
         let conversation_path = prompts_dir.join("00-conversation.md");
@@ -20,30 +53,29 @@ impl MarkdownInstructionResolver {
             .exists()
             .then(|| load_required_markdown_file(&conversation_path))
             .transpose()?;
-        let provider_overlays = load_markdown_dir(&prompts_dir.join("provider"))?
-            .into_iter()
-            .map(|doc| {
-                let provider = doc
-                    .source
-                    .rsplit('/')
-                    .next()
-                    .and_then(|name| name.strip_suffix(".md"))
-                    .ok_or_else(|| {
-                        bt_core::BelltowerError::Config(format!(
-                            "invalid provider prompt asset source `{}`",
-                            doc.source
-                        ))
-                    })?;
-                Ok((provider.to_owned(), doc))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
-
-        Ok(Self {
+        Ok(Self::from_documents(
+            global_dir,
             core_prompt,
             conversation_prompt,
-            provider_overlays,
+            load_markdown_dir(&prompts_dir.join("provider"))?,
+        ))
+    }
+
+    fn from_documents(
+        global_dir: Utf8PathBuf,
+        core_prompt: InstructionDocument,
+        conversation_prompt: Option<InstructionDocument>,
+        overlays: impl IntoIterator<Item = InstructionDocument>,
+    ) -> Self {
+        Self {
             global_dir,
-        })
+            core_prompt,
+            conversation_prompt,
+            provider_overlays: overlays
+                .into_iter()
+                .map(|doc| (doc.title.clone(), doc))
+                .collect(),
+        }
     }
 
     pub fn resolve(&self, project_root: Option<&Utf8Path>) -> Result<Vec<InstructionDocument>> {
@@ -139,6 +171,7 @@ mod tests {
         let instructions = resolver.resolve(Some(&project_root)).expect("instructions");
 
         assert_eq!(core.body, "Core rules");
+        assert_eq!(resolver.core_prompt(false), core);
         assert_eq!(overlay.body, "Provider notes");
         assert_eq!(
             instructions
@@ -157,5 +190,34 @@ mod tests {
             .expect_err("missing core");
 
         assert!(error.to_string().contains("00-core.md"));
+    }
+
+    #[test]
+    fn bundled_defaults_match_the_shipped_markdown_and_all_provider_overlays() {
+        let prompts = Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/prompts");
+        let bundled = MarkdownInstructionResolver::bundled(Utf8PathBuf::default());
+        let source = MarkdownInstructionResolver::new(Utf8PathBuf::default(), prompts)
+            .expect("shipped Markdown");
+        let check = |binary: &bt_core::InstructionDocument, file: &bt_core::InstructionDocument| {
+            assert_eq!(binary.title, file.title);
+            assert_eq!(binary.body, file.body);
+            let relative = binary
+                .source
+                .strip_prefix("builtin:")
+                .expect("bundled source");
+            assert!(camino::Utf8Path::new(&file.source).ends_with(relative));
+        };
+        for tools in [false, true] {
+            check(&bundled.core_prompt(tools), &source.core_prompt(tools));
+        }
+        assert!(
+            bundled
+                .provider_overlays
+                .keys()
+                .eq(source.provider_overlays.keys())
+        );
+        for (family, overlay) in &source.provider_overlays {
+            check(&bundled.provider_overlays[family], overlay);
+        }
     }
 }

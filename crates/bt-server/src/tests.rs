@@ -7563,12 +7563,7 @@ async fn built_system_prompt_includes_runtime_context_instructions_and_plan() {
     .expect("prompt");
     let prompt = &built_prompt.prompt;
 
-    assert!(
-        built_prompt
-            .core_prompt
-            .source
-            .ends_with("data/prompts/00-core.md")
-    );
+    assert!(std::path::Path::new(&built_prompt.core_prompt.source).ends_with("prompts/00-core.md"));
     assert_eq!(
         built_prompt.core_prompt.body,
         include_str!("../../../data/prompts/00-core.md")
@@ -7600,11 +7595,7 @@ async fn built_system_prompt_includes_runtime_context_instructions_and_plan() {
         build_session_system_prompt_with_provenance(&state, &session, &[], &instructions, None)
             .await
             .expect("conversation prompt");
-    assert!(
-        chat.core_prompt
-            .source
-            .ends_with("data/prompts/00-conversation.md")
-    );
+    assert!(std::path::Path::new(&chat.core_prompt.source).ends_with("prompts/00-conversation.md"));
     assert_eq!(
         chat.core_prompt.body,
         include_str!("../../../data/prompts/00-conversation.md")
