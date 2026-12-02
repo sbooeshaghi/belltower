@@ -193,6 +193,7 @@ class HostedTests(unittest.IsolatedAsyncioTestCase):
             ("/viewer/?space=" + space, "crates/bt-recorder/src/web/index.html"),
             ("/viewer/app.js", "crates/bt-recorder/src/web/app.js"),
             ("/viewer/mentions.mjs", "crates/bt-web/src/workspace/mentions.mjs"),
+            ("/viewer/prose.mjs", "crates/bt-web/src/workspace/prose.mjs"),
         ]:
             async with self.client.get(route, headers=headers) as response:
                 self.assertEqual(response.status, 200, route)
@@ -226,11 +227,8 @@ class HostedTests(unittest.IsolatedAsyncioTestCase):
         self.store.register_chat(space, root, "owner", [])
         updates = []
 
-        async def workflow(request):
-            node = {"session": {"session_id": root}, "active_branch_id": branch}
-            return web.json_response(
-                {"inspection": {"root_session_id": root, "nodes": [node]}}
-            )
+        async def location(request):
+            return web.json_response({"root_session_id": root, "active_branch_id": branch})
 
         async def mode(request):
             if request.method == "POST":
@@ -245,7 +243,7 @@ class HostedTests(unittest.IsolatedAsyncioTestCase):
             }
 
         native = web.Application()
-        native.router.add_get("/sessions/" + root + "/workflow", workflow)
+        native.router.add_get("/sessions/" + root + "/location", location)
         native.router.add_route("*", "/sessions/" + root + "/approval-mode", mode)
         async with TestServer(native) as upstream:
             endpoint = str(upstream.make_url("/")).rstrip("/")
