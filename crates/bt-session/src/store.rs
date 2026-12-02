@@ -556,10 +556,6 @@ impl SqliteSessionStore {
             || settlement_event.turn_id != Some(*settling_turn_id)
             || reply.caused_by_turn_id != Some(*settling_turn_id)
             || reply.in_reply_to != Some(obligation_message_id)
-            || !matches!(
-                reply.kind,
-                RelatedSessionMessageKind::Result | RelatedSessionMessageKind::Error
-            )
         {
             return Err(BelltowerError::InvalidState(
                 "related-session settlement events do not describe one terminal reply".to_owned(),
@@ -593,6 +589,11 @@ impl SqliteSessionStore {
                 ))
             })?;
 
+        if !obligation.message.accepts_terminal_reply(reply.kind) {
+            return Err(BelltowerError::InvalidState(
+                "reply kind cannot settle this related-session message".to_owned(),
+            ));
+        }
         if let Some(existing) = obligation.settlement {
             let reply_receipt = Self::load_related_message_receipt_in_tx(
                 &tx,
@@ -617,10 +618,6 @@ impl SqliteSessionStore {
 
         if obligation.status != RelatedSessionMessageStatus::Claimed
             || obligation.resulting_turn_id.is_none()
-            || !matches!(
-                obligation.message.kind,
-                RelatedSessionMessageKind::Instruction | RelatedSessionMessageKind::Question
-            )
             || reply.source_session_id != obligation.message.destination_session_id
             || reply.source_branch_id != obligation.message.destination_branch_id
             || reply.destination_session_id != obligation.message.source_session_id
@@ -1742,9 +1739,11 @@ impl SqliteSessionStore {
                 return Ok(ContinuationClaim::Stale);
             };
             let message: RelatedSessionMessage = serde_json::from_str(&message_json)?;
-            if status != "pending"
-                || message.delivery_mode != RelatedSessionDeliveryMode::Wake
-                || message.destination_session_id != session_id
+            if !matches!(
+                (status.as_str(), message.delivery_mode),
+                ("pending", RelatedSessionDeliveryMode::Wake)
+                    | ("delivered", RelatedSessionDeliveryMode::Notify)
+            ) || message.destination_session_id != session_id
                 || message.destination_branch_id != branch_id
             {
                 return Ok(ContinuationClaim::Stale);
@@ -2489,6 +2488,35 @@ impl SqliteSessionStore {
             .map_err(storage_error)
     }
 
+    /// Unclaimed wakes and notifications that arrived after initial context assembly.
+    pub fn load_active_related_messages(
+        &self,
+        session_id: SessionId,
+        branch_id: BranchId,
+        initial_context_seq: i64,
+    ) -> Result<Vec<RelatedSessionMessage>> {
+        let mut statement = self
+            .connection
+            .prepare_cached(
+                "SELECT message_json FROM related_session_message_projection
+             WHERE session_id = ?1 AND destination_branch_id = ?2 AND direction = 'received'
+               AND (status = 'pending' OR (status = 'delivered' AND source_seq > ?3))
+             ORDER BY source_seq",
+            )
+            .map_err(storage_error)?;
+        let rows = statement
+            .query_map(
+                params![
+                    session_id.to_string(),
+                    branch_id.to_string(),
+                    initial_context_seq
+                ],
+                |row| serde_json::from_str(&row.get::<_, String>(0)?).map_err(to_sql_conversion),
+            )
+            .map_err(storage_error)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(storage_error)
+    }
+
     pub fn load_pending_related_session_messages(
         &self,
         session_id: SessionId,
@@ -2550,12 +2578,20 @@ impl SqliteSessionStore {
                  FROM related_session_message_projection
                  WHERE direction = 'received'
                    AND status = 'claimed'
+                   AND delivery_mode = ?1 AND kind IN (?2, ?3)
                    AND settlement_event_id IS NULL
                  ORDER BY source_seq ASC",
             )
             .map_err(storage_error)?;
         let rows = statement
-            .query_map([], parse_related_message_record)
+            .query_map(
+                params![
+                    serde_json::to_string(&RelatedSessionDeliveryMode::Wake)?,
+                    serde_json::to_string(&RelatedSessionMessageKind::Instruction)?,
+                    serde_json::to_string(&RelatedSessionMessageKind::Question)?,
+                ],
+                parse_related_message_record,
+            )
             .map_err(storage_error)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(storage_error)

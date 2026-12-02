@@ -3,22 +3,22 @@ use super::support::*;
 use super::*;
 use std::time::Instant;
 
-fn related_message_context_text(message: &RelatedSessionMessage) -> String {
-    if message.delivery_mode == RelatedSessionDeliveryMode::Wake
-        && matches!(
-            message.kind,
-            RelatedSessionMessageKind::Instruction | RelatedSessionMessageKind::Question
-        )
-    {
-        return format!(
+pub(super) fn related_context_message(message: &RelatedSessionMessage) -> Message {
+    let text = if message.requests_reply() {
+        format!(
             "[Assignment {} from session {}, branch {}. Your final answer is delivered automatically. Use progress only for a new interim update.]\n{}",
             message.message_id, message.source_session_id, message.source_branch_id, message.text
-        );
-    }
-    format!(
-        "[related-session message from {} ({:?})]\n{}",
-        message.source_session_id, message.kind, message.text
-    )
+        )
+    } else {
+        format!(
+            "[related-session message from {} ({:?})]\n{}",
+            message.source_session_id, message.kind, message.text
+        )
+    };
+    let mut context = Message::text(Role::User, text);
+    context.message_id = message.context_message_id;
+    context.created_at = message.created_at;
+    context
 }
 
 /// Observed-context input for a prepare call: compute from the store now, or
@@ -561,13 +561,10 @@ impl BelltowerRuntime {
                         && record.message.destination_branch_id == branch_id
                 })
                 .map(|record| {
-                    if turn_id.is_some() && record.resulting_turn_id == turn_id {
+                    let wake = record.message.delivery_mode == RelatedSessionDeliveryMode::Wake;
+                    if wake && turn_id.is_some() && record.resulting_turn_id == turn_id {
                         trigger = Some(record.message.context_message_id);
                     }
-                    let mut message =
-                        Message::text(Role::User, related_message_context_text(&record.message));
-                    message.message_id = record.message.context_message_id;
-                    message.created_at = record.message.created_at;
                     ContextMessageRecord {
                         visible_seq_id: Some(
                             claims
@@ -575,7 +572,7 @@ impl BelltowerRuntime {
                                 .copied()
                                 .unwrap_or(record.seq_id),
                         ),
-                        message,
+                        message: related_context_message(&record.message),
                         source_branch_id: Some(branch_id),
                         source_seq_id: Some(record.seq_id),
                     }

@@ -61,6 +61,22 @@ pub struct RelatedSessionMessage {
     pub created_at: OffsetDateTime,
 }
 
+impl RelatedSessionMessage {
+    pub fn requests_reply(&self) -> bool {
+        self.delivery_mode == RelatedSessionDeliveryMode::Wake
+            && matches!(
+                self.kind,
+                RelatedSessionMessageKind::Instruction | RelatedSessionMessageKind::Question
+            )
+    }
+
+    pub fn accepts_terminal_reply(&self, reply: RelatedSessionMessageKind) -> bool {
+        use RelatedSessionMessageKind::{Answer, Error, Question, Result};
+        self.requests_reply()
+            && (matches!(reply, Result | Error) || (reply == Answer && self.kind == Question))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelatedSessionMessageReceipt {
     pub message_id: RelatedSessionMessageId,

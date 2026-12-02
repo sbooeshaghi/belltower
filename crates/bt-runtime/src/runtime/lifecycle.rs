@@ -118,16 +118,7 @@ impl BelltowerRuntime {
     }
 
     fn repair_related_session_reply_settlements(&self) -> Result<()> {
-        for obligation in self
-            .all_unsettled_related_session_obligations()?
-            .into_iter()
-            .filter(|record| {
-                matches!(
-                    record.message.kind,
-                    RelatedSessionMessageKind::Instruction | RelatedSessionMessageKind::Question
-                )
-            })
-        {
+        for obligation in self.all_unsettled_related_session_obligations()? {
             let original_turn_id = obligation.resulting_turn_id.ok_or_else(|| {
                 bt_core::BelltowerError::InvalidState(format!(
                     "claimed related-session obligation {} has no resulting turn",

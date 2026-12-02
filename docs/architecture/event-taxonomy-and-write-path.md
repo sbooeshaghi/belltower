@@ -291,11 +291,12 @@ The control-plane rule is now explicit:
   session-and-branch edge; neither runtime nor the store may infer a later
   default branch. Resolution projection updates use that same exact endpoint
   pair and cannot mutate an unrelated lineage that happens to reuse an id.
-  A terminal `Result` or `Error` reply and the recipient-local settlement event
-  commit in one transaction. The settlement names the exact obligation, reply,
-  outcome kind, and settling turn, so retries and startup repair cannot produce
-  a second terminal reply
-- `wake` messages remain pending while the destination is busy. An idle claim
+  A result or error settles a claimed assignment. An answer can also settle a
+  claimed question. The reply and settlement event commit in one transaction.
+  The settlement identifies the original assignment, reply, outcome kind, and
+  settling turn so retries and startup repair return the same receipt
+- A busy recipient claims pending wakes and new notifications after its current
+  tool batch, before its next model call. An idle claim
   consumes the oldest pending message and atomically appends its `Claimed`
   resolution plus `turn.started { source: related_session_message }` using the
   destination's current settings revision. `notify` messages are durable

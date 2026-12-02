@@ -525,8 +525,9 @@ Related-session messages do not become transcript messages. Received messages
 are projected into model context with explicit source provenance only after
 delivery or claim. A `wake` message starts work through the same admitted-turn
 path as other continuations, and queued wakes are considered after cancel and
-steer but before ordinary queued user follow-ups. `notify` messages remain
-durable context for a later turn.
+steer but before ordinary queued user follow-ups. A busy recipient can also
+claim mail between tool batches and the next provider call. Progress arrives
+at that same boundary without waking an idle recipient.
 
 Every new related-session message names its destination branch explicitly.
 The model-facing tool obtains that identity from `list_agents`; runtime never
@@ -538,15 +539,15 @@ same rule in the atomic delivery transaction so a concurrent default-branch
 change cannot redirect durable evidence.
 
 A model sending a `result` or `error` may omit the assignment ID when exactly
-one claimed instruction or question matches the return route. The runtime
-records its ID in the reply. A retry on the same turn returns the existing
-receipt. Multiple matches require an explicit `in_reply_to`.
+one claimed instruction or question matches the return route. An `answer`
+can likewise settle a claimed question. The runtime records its ID in the reply.
+A retry on the same turn returns the existing receipt. Multiple matches require
+an explicit `in_reply_to`.
 
-`wait_agent` is an observation and consumption boundary. When the calling turn
-observes pending `wake` messages, `bt-session` atomically resolves those exact
-messages into that active turn before the tool returns them. They are not left
-pending for a second continuation. The server wake pump rechecks durable work
-after relevant unblock transitions, but it does not own mailbox or turn state.
+The runtime and `wait_agent` use the same active-turn claim. `bt-session`
+atomically records which messages the active turn took. Context reconstruction
+and live delivery use the same message identity and receipt. The server rechecks
+pending work when a session becomes available.
 
 Child sessions have independent settings revisions, approvals, queues, cancel,
 steer, and budgets. A child may use a different configured connection and model
@@ -559,8 +560,8 @@ per idle destination through the ordinary related-message admission path. If
 the process restarts after a related message was claimed, runtime terminalizes
 the interrupted turn and settles the exact claimed obligation with one typed
 error instead of retrying possible tool side effects. The runtime settles a
-claimed assignment when the agent explicitly replies with a correlated
-`Result` or `Error`, or at the turn boundary if the assignment is still open. The reply's paired session events and the
+claimed assignment on an explicit result or error, a direct answer to a
+question, or completion of a turn with an open assignment. The reply's paired session events and the
 recipient-local `session.related_message.settled` event commit atomically.
 Runtime reopening repairs a missing settlement after either a completed or
 failed terminal turn, and repeated recovery is idempotent. This applies to any

@@ -85,7 +85,7 @@ impl ToolExecutor for SpawnAgentTool {
         ToolSpec {
             name: "spawn_agent".to_owned(),
             description: format!(
-                "Spawn a child agent session for a bounded objective. Its final answer is automatically returned to the requester. The child may use a different configured connection and model. Children currently share the parent's project root, so allow_shared_workspace must be explicitly true and human approval is always required. Configured connections: {inventory}."
+                "Start an agent on a bounded objective and continue your own work. Its final answer returns automatically. The child may use another configured connection and model. Children share the parent's project root, so allow_shared_workspace must be explicitly true and human approval is required. Configured connections: {inventory}."
             ),
             parameters_schema: json!({
                 "type": "object",
@@ -204,16 +204,17 @@ impl ToolExecutor for SpawnAgentTool {
                     true,
                 )?;
             }
-            let admitted = self
+            let status = if let Some(admitted) = self
                 .state
                 .runtime
                 .claim_next_related_session_message(child.session_id)?
-                .ok_or_else(|| {
-                    BelltowerError::InvalidState(
-                        "new child session could not claim its initial objective".to_owned(),
-                    )
-                })?;
-            dispatch_agent_turn(self.state.clone(), admitted)?;
+            {
+                dispatch_agent_turn(self.state.clone(), admitted)?;
+                "running"
+            } else {
+                // The objective is durable. The wake dispatcher can claim it first.
+                "submitted"
+            };
 
             Ok(ToolResultEnvelope {
                 call_id,
@@ -227,7 +228,7 @@ impl ToolExecutor for SpawnAgentTool {
                     "objective": child.objective,
                     "message_id": receipt.message_id,
                     "wait_after_seq_id": receipt.sent_seq_id,
-                    "status": "running"
+                    "status": status
                 }),
                 duration_ms: None,
             })
@@ -245,7 +246,7 @@ impl ToolExecutor for SendAgentMessageTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "send_agent_message".to_owned(),
-            description: "Send a message to an agent in this session tree. Use progress for new interim information. Your final answer automatically goes to the requester. For an explicit result or error, the runtime links the single matching assignment. Use in_reply_to to choose among multiple assignments. Address the receiving session and branch. list_agents shows branch IDs and mailboxes. notify supplies context for a future turn. wake also requests a turn when the recipient is idle.".to_owned(),
+            description: "Message another agent and continue working. list_agents shows session and branch IDs. The recipient sees the message at its next model call. Direct messages wake an idle agent by default. Progress is a quiet update. Your final answer automatically returns to the requester. An explicit answer can resolve a question. Use in_reply_to to disambiguate multiple assignments.".to_owned(),
             parameters_schema: json!({
                 "type": "object",
                 "required": ["target_session_id", "target_branch_id", "kind", "text", "call_id"],
@@ -263,7 +264,8 @@ impl ToolExecutor for SendAgentMessageTool {
                     },
                     "delivery_mode": {
                         "type": "string",
-                        "enum": ["notify", "wake"]
+                        "enum": ["notify", "wake"],
+                        "description": "Optional. wake starts an idle recipient; notify leaves it idle. Progress defaults to notify, other messages to wake. A final assignment report always wakes its requester."
                     },
                     "in_reply_to": {
                         "type": "string",
@@ -300,8 +302,10 @@ impl ToolExecutor for SendAgentMessageTool {
             let target_session_id = parse_session_id(&arguments, "target_session_id")?;
             ensure_same_lineage(&self.state.runtime, self.session_id, target_session_id)?;
             let kind = parse_message_kind(&required_string(&arguments, "kind")?)?;
-            let delivery_mode =
-                parse_delivery_mode(optional_string(&arguments, "delivery_mode").as_deref())?;
+            let delivery_mode = parse_delivery_mode(
+                optional_string(&arguments, "delivery_mode").as_deref(),
+                kind,
+            )?;
             let in_reply_to = optional_string(&arguments, "in_reply_to")
                 .map(|value| parse_related_message_id(&value))
                 .transpose()?;
@@ -464,39 +468,35 @@ impl ToolExecutor for WaitAgentTool {
                 .unwrap_or(DEFAULT_WAIT_SECONDS)
                 .clamp(1, MAX_WAIT_SECONDS);
             let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_seconds);
+            let mut events = self.runtime.subscribe();
             loop {
-                let mut messages = matching_received_messages(
+                let messages = matching_received_messages(
                     &self.runtime,
                     self.session_id,
                     self.branch_id,
                     target_session_id,
                     after_seq_id,
                 )?;
-                let pending_wake_ids = messages
+                let unclaimed_ids = messages
                     .iter()
                     .filter(|record| {
-                        record.status == RelatedSessionMessageStatus::Pending
-                            && record.message.delivery_mode == RelatedSessionDeliveryMode::Wake
+                        matches!(
+                            record.status,
+                            RelatedSessionMessageStatus::Pending
+                                | RelatedSessionMessageStatus::Delivered
+                        )
                     })
                     .map(|record| record.message.message_id)
                     .collect::<Vec<_>>();
-                if !pending_wake_ids.is_empty() {
+                if !unclaimed_ids.is_empty() {
                     let turn_id = active_turn_id(&self.runtime, self.session_id, self.branch_id)?;
-                    if !self.runtime.claim_related_messages_for_active_turn(
+                    self.runtime.claim_related_messages_for_active_turn(
                         self.session_id,
                         self.branch_id,
                         turn_id,
-                        &pending_wake_ids,
-                    )? {
-                        continue;
-                    }
-                    messages = matching_received_messages(
-                        &self.runtime,
-                        self.session_id,
-                        self.branch_id,
-                        target_session_id,
-                        after_seq_id,
+                        &unclaimed_ids,
                     )?;
+                    continue; // Reread the committed claims, including any racing deliveries.
                 }
                 if !messages.is_empty() || tokio::time::Instant::now() >= deadline {
                     let cursor = messages.last().map_or(after_seq_id, |record| record.seq_id);
@@ -512,7 +512,20 @@ impl ToolExecutor for WaitAgentTool {
                         duration_ms: None,
                     });
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                // The subscription only wakes this reader; the journal supplies the result.
+                let arrival = async {
+                    while let Ok(event) = events.recv().await {
+                        if event.session_id == self.session_id
+                            && event.branch_id == self.branch_id
+                            && matches!(event.payload, EventPayload::RelatedSessionMessageRecorded {
+                                direction: RelatedSessionMessageDirection::Received, ref message, ..
+                            } if target_session_id.is_none_or(|id| id == message.source_session_id))
+                        {
+                            break;
+                        }
+                    }
+                };
+                let _ = tokio::time::timeout_at(deadline, arrival).await;
             }
         })
     }
@@ -810,11 +823,17 @@ fn parse_message_kind(raw: &str) -> Result<RelatedSessionMessageKind> {
     }
 }
 
-fn parse_delivery_mode(raw: Option<&str>) -> Result<RelatedSessionDeliveryMode> {
-    match raw.unwrap_or("notify") {
-        "notify" => Ok(RelatedSessionDeliveryMode::Notify),
-        "wake" => Ok(RelatedSessionDeliveryMode::Wake),
-        value => Err(BelltowerError::Tool(format!(
+fn parse_delivery_mode(
+    raw: Option<&str>,
+    kind: RelatedSessionMessageKind,
+) -> Result<RelatedSessionDeliveryMode> {
+    match raw {
+        None if kind == RelatedSessionMessageKind::Progress => {
+            Ok(RelatedSessionDeliveryMode::Notify)
+        }
+        None | Some("wake") => Ok(RelatedSessionDeliveryMode::Wake),
+        Some("notify") => Ok(RelatedSessionDeliveryMode::Notify),
+        Some(value) => Err(BelltowerError::Tool(format!(
             "unsupported related-session delivery mode `{value}`"
         ))),
     }

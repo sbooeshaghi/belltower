@@ -386,6 +386,14 @@ async fn agent_message_is_bound_to_the_active_sender_turn() {
         )
         .await
         .expect("send causal message");
+    assert_eq!(result.output["dispatched"], false);
+    assert!(
+        state
+            .runtime
+            .turn_history(child.session_id)
+            .unwrap()
+            .is_empty()
+    );
     let message_id =
         parse_related_message_id(result.output["message_id"].as_str().expect("message id"))
             .expect("parse message id");
@@ -622,8 +630,14 @@ async fn terminal_report_requires_a_choice_between_two_claimed_assignments_on_on
             .all(|r| r.direction != bt_core::RelatedSessionMessageDirection::Received)
     );
 
-    args["in_reply_to"] = json!(second.message_id);
+    // Only the question accepts an answer, even when an instruction is also open.
+    args["kind"] = json!("answer");
     let result = send.execute(args.clone(), context()).await.unwrap();
+    args["in_reply_to"] = json!(second.message_id);
+    assert_eq!(
+        send.execute(args.clone(), context()).await.unwrap().output,
+        result.output
+    );
     let mailbox = runtime.related_session_messages(child.session_id).unwrap();
     let assignment = |id| mailbox.iter().find(|r| r.message.message_id == id).unwrap();
     assert!(assignment(first.message_id).settlement.is_none());
@@ -639,12 +653,32 @@ async fn terminal_report_requires_a_choice_between_two_claimed_assignments_on_on
     );
     // A retry of the settled assignment could otherwise settle the other one by mistake.
     args.as_object_mut().unwrap().remove("in_reply_to");
+    args["kind"] = json!("error");
     assert!(
         send.execute(args, context())
             .await
             .unwrap_err()
             .to_string()
             .contains("in_reply_to")
+    );
+    assert_eq!(
+        runtime
+            .record_related_turn_outcome(
+                child.session_id,
+                child_branch.branch_id,
+                turn.turn_id(),
+                bt_runtime::TurnRunStopReason::Complete
+            )
+            .unwrap(),
+        1
+    );
+    let replies = runtime.related_session_messages(parent.session_id).unwrap();
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|r| r.message.in_reply_to == Some(second.message_id))
+            .count(),
+        1
     );
 }
 

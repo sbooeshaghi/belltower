@@ -39,7 +39,7 @@ Extended-tool sessions expose four model-facing operations:
 - `send_agent_message` sends a typed message to an explicitly addressed branch
   of any distinct same-lineage session
 - `list_agents` reads lineage, runtime status, and recent durable mailbox state
-- `wait_agent` waits for mailbox activity for at most 30 seconds; it does not join, cancel, or hide another turn
+- `wait_agent` explicitly waits for mailbox activity when the caller needs a reply to proceed (30 seconds by default, up to 120 seconds)
 
 The child connection and model are independent session settings. Omitting both
 inherits the parent settings; providing them allows mixed-provider workflows
@@ -53,16 +53,19 @@ references. New messages require `target_branch_id`; the model discovers the
 current branch through `list_agents` rather than relying on a server-side
 default. A reply's `in_reply_to` record is authoritative: source and target
 must reverse the original session-and-branch edge exactly, even if a default
-branch changes later. `notify` makes evidence available to a later turn.
-`wake` also asks an idle destination session to claim the oldest pending
-message and begin an ordinary runtime-owned turn. It never interrupts active
-work.
+branch changes later. The sender can keep working immediately. A busy
+recipient receives new mail after its current tool batch, before its next
+model call. An idle recipient starts a turn for a `wake` message. A
+`notify` message stays in the conversation for the next call and never
+starts work by itself. The send tool defaults to `wake` for questions,
+instructions and replies, and `notify` for progress.
 
-If an active turn calls `wait_agent` and observes one or more pending `wake`
-messages, the store atomically claims those exact messages into that active
-turn before returning them. The wake pump can therefore never start a second
-turn for evidence the caller already observed. A claim that loses active-turn
-ownership fails without appending an ambiguous resolution.
+Automatic delivery and an explicit `wait_agent` use the same journal claim.
+The next model request can cite the original receipt. A message already
+returned by an explicit wait does not also trigger automatic delivery into
+that turn. Only a waking instruction or question creates an obligation to
+reply. A child's final answer settles that assignment once. A direct answer
+to a claimed question settles the question immediately.
 
 This is intentionally bounded:
 
@@ -255,9 +258,9 @@ reply records one recipient-local `session.related_message.settled` event that
 names the exact obligation, reply, result kind, and settling turn. The reply
 pair and settlement commit atomically, and the first terminal settlement wins.
 A model names the kind of each mailbox send. Its final answer automatically
-returns to the requester. An explicit result or error replying to the claimed
-assignment settles it through the same transaction. When the model leaves out
-`in_reply_to`, a terminal send on an active turn uses the single claimed
+returns to the requester. An explicit result or error settles a claimed
+assignment. An answer settles a claimed question on the same route. When the
+model leaves out `in_reply_to`, a terminal send on an active turn uses the single claimed
 assignment on the exact return route. A settlement from that same turn is
 also a candidate so that a retry returns its original receipt. If more than
 one assignment matches, the caller must name one. A terminal send with no
@@ -309,16 +312,12 @@ durable in both participants' logs, and any session in the tree can inspect
 another's mailbox on demand through `list_agents { target_session_id }`
 (pull, not push).
 
-Reply settlement is a turn-run invariant, not a dispatch-path courtesy: at the
-end of every turn run on a child session, each claimed `instruction`/`question`
-message without a terminal reply receives one derived from the outcome. A
-child that pauses for approval and is resumed by the operator therefore still
-reports its eventual result. Terminal replies (`result`/`error`) are sent with
-`wake` delivery so an idle parent runs a turn to consume them; waking cannot
-ping-pong because a woken turn claims a `result`/`error` message, which never
-creates a reply obligation. A server-side wake pump subscribed to the event
-bus dispatches any `wake` message whose destination was idle when it arrived;
-claims are atomic, so racing dispatchers resolve to one turn.
+At the end of a turn, each claimed waking instruction or question still awaiting
+a reply receives one derived from the outcome. This also applies when a human
+resumes a child after granting approval. An answer that settles a question, a
+result, or an error wakes an idle requester. Only instructions and questions
+can require a reply. The server listens for pending wakes and uses an atomic
+claim so concurrent dispatchers start a single turn.
 
 At minimum it should support:
 

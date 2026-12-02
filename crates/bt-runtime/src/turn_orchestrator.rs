@@ -117,6 +117,7 @@ struct RuntimeToolLifecycleObserver<'runtime> {
     branch_id: BranchId,
     turn_id: TurnId,
     settings_revision_id: u64,
+    initial_context_seq: i64,
     pending_terminal: Option<ToolResultEnvelope>,
 }
 
@@ -136,6 +137,7 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
             self.branch_id,
             self.turn_id,
             self.settings_revision_id,
+            self.initial_context_seq,
         )
     }
 
@@ -656,6 +658,7 @@ impl TurnOrchestrator<'_> {
                         built_system_prompt,
                         prepared.settings_revision_id,
                         prepared.file_versions,
+                        prepared.context_boundary_seq_id.unwrap_or_default(),
                         context_compaction,
                         connection,
                         model_id,
@@ -682,6 +685,7 @@ impl TurnOrchestrator<'_> {
                     built_system_prompt,
                     prepared_settings_revision_id,
                     file_versions,
+                    initial_context_seq,
                     context_compaction,
                     connection,
                     model_id,
@@ -774,6 +778,7 @@ impl TurnOrchestrator<'_> {
                         branch_id: current_branch.branch_id,
                         turn_id,
                         settings_revision_id: prepared_settings_revision_id,
+                        initial_context_seq,
                         pending_terminal: None,
                     };
                     let result = match turn_loop

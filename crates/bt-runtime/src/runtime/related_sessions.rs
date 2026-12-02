@@ -2,13 +2,9 @@ use super::*;
 use crate::TurnRunStopReason;
 use std::collections::HashSet;
 
-fn is_claimed_assignment(record: &RelatedSessionMessageRecord) -> bool {
+fn is_claimed_receipt(record: &RelatedSessionMessageRecord) -> bool {
     record.direction == RelatedSessionMessageDirection::Received
         && record.status == RelatedSessionMessageStatus::Claimed
-        && matches!(
-            record.message.kind,
-            RelatedSessionMessageKind::Instruction | RelatedSessionMessageKind::Question
-        )
 }
 
 impl BelltowerRuntime {
@@ -86,21 +82,27 @@ impl BelltowerRuntime {
                 "related-session message cannot be empty".to_owned(),
             ));
         }
-        let terminal = matches!(
-            kind,
-            RelatedSessionMessageKind::Result | RelatedSessionMessageKind::Error
-        );
-        let terminal_turn = caused_by_turn_id.filter(|_| terminal);
+        let reply_turn = caused_by_turn_id.filter(|_| {
+            matches!(
+                kind,
+                RelatedSessionMessageKind::Result
+                    | RelatedSessionMessageKind::Error
+                    | RelatedSessionMessageKind::Answer
+            )
+        });
         let reply_to = self.resolve_related_session_reply(
             source_session_id,
             source_branch_id,
             destination_session_id,
             destination_branch_id,
             in_reply_to,
-            terminal_turn,
+            reply_turn.map(|turn| (turn, kind)),
         )?;
-        let settling_turn =
-            terminal_turn.filter(|_| reply_to.as_ref().is_some_and(is_claimed_assignment));
+        let settling_turn = reply_turn.filter(|_| {
+            reply_to.as_ref().is_some_and(|record| {
+                is_claimed_receipt(record) && record.message.accepts_terminal_reply(kind)
+            })
+        });
         let in_reply_to = reply_to.map(|record| record.message.message_id);
         let delivery_mode = if settling_turn.is_some() {
             RelatedSessionDeliveryMode::Wake
@@ -221,9 +223,9 @@ impl BelltowerRuntime {
         destination_session_id: SessionId,
         requested_destination_branch_id: BranchId,
         in_reply_to: Option<RelatedSessionMessageId>,
-        terminal_turn: Option<TurnId>,
+        reply_turn: Option<(TurnId, RelatedSessionMessageKind)>,
     ) -> Result<Option<RelatedSessionMessageRecord>> {
-        let reply = match (in_reply_to, terminal_turn) {
+        let reply = match (in_reply_to, reply_turn) {
             (Some(reply_id), _) => {
                 let original = self
                     .related_session_messages(source_session_id)?
@@ -256,12 +258,13 @@ impl BelltowerRuntime {
                 }
                 Some(original)
             }
-            (None, Some(turn)) => {
+            (None, Some((turn, kind))) => {
                 let mut candidates = self
                     .related_session_messages(source_session_id)?
                     .into_iter()
                     .filter(|record| {
-                        is_claimed_assignment(record)
+                        is_claimed_receipt(record)
+                            && record.message.accepts_terminal_reply(kind)
                             && record.message.destination_branch_id == source_branch_id
                             && record.message.source_session_id == destination_session_id
                             && record.message.source_branch_id == requested_destination_branch_id
@@ -426,7 +429,8 @@ impl BelltowerRuntime {
         let obligations = records
             .iter()
             .filter(|record| {
-                is_claimed_assignment(record)
+                is_claimed_receipt(record)
+                    && record.message.requests_reply()
                     && record.settlement.is_none()
                     && record.message.destination_branch_id == branch_id
             })
@@ -529,6 +533,32 @@ impl BelltowerRuntime {
         Ok(receipt)
     }
 
+    pub(super) fn active_mailbox_followups(
+        &self,
+        session_id: SessionId,
+        branch_id: BranchId,
+        turn_id: TurnId,
+        initial_context_seq: i64,
+    ) -> Result<Vec<Message>> {
+        loop {
+            let mail = self
+                .store
+                .lock()
+                .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+                .load_active_related_messages(session_id, branch_id, initial_context_seq)?;
+            if mail.is_empty() {
+                return Ok(Vec::new());
+            }
+            let ids = mail.iter().map(|m| m.message_id).collect::<Vec<_>>();
+            if self.claim_related_messages_for_active_turn(session_id, branch_id, turn_id, &ids)? {
+                return Ok(mail
+                    .iter()
+                    .map(super::context::related_context_message)
+                    .collect());
+            }
+        }
+    }
+
     pub fn claim_related_messages_for_active_turn(
         &self,
         session_id: SessionId,
@@ -547,7 +577,7 @@ impl BelltowerRuntime {
                         message_id: *message_id,
                         status: RelatedSessionMessageStatus::Claimed,
                         resulting_turn_id: Some(turn_id),
-                        reason: Some("Observed by wait_agent in the active turn.".to_owned()),
+                        reason: Some("Received by the active turn.".to_owned()),
                     },
                 )
                 .with_turn_id(turn_id)
@@ -573,7 +603,7 @@ impl BelltowerRuntime {
             }
             ContinuationClaim::Stale => Ok(false),
             ContinuationClaim::Busy => Err(bt_core::BelltowerError::InvalidState(
-                "wait_agent caller no longer owns the active turn".to_owned(),
+                "mailbox recipient no longer owns the active turn".to_owned(),
             )),
             ContinuationClaim::BudgetExhausted | ContinuationClaim::CancelPending => {
                 Err(bt_core::BelltowerError::InvalidState(

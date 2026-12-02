@@ -9983,6 +9983,203 @@ async fn followup_reaches_the_next_provider_call_in_the_same_turn() {
 }
 
 #[tokio::test]
+async fn a_busy_agent_receives_progress_and_the_childs_final_answer_without_waiting() {
+    use bt_core::{
+        RelatedSessionMessageDirection as Direction, RelatedSessionMessageKind as Kind,
+        RelatedSessionMessageStatus as Status,
+    };
+
+    const NOTE: &str = "One measurement is missing.";
+    const REPORT: &str = "blocked";
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let parent_model = spawn_mock_safe_tool_provider(Some(gate.clone())).await;
+    let mut child_model = spawn_controlled_stream_provider().await;
+    let mut config = config_for_mock_provider(&parent_model.base_url);
+    let mut reviewer = config
+        .connections
+        .iter()
+        .find(|c| c.id == ConnectionId::new("local"))
+        .unwrap()
+        .clone();
+    reviewer.id = ConnectionId::new("reviewer");
+    reviewer.base_url = child_model.base_url.parse().unwrap();
+    config.connections.push(reviewer);
+    let server = spawn_server(config).await;
+    let api = api_client(&server);
+    let project = TempDir::new().unwrap();
+    let parent = api
+        .create_session(
+            &serde_json::from_value(json!({
+                "project_root": project.path(), "connection_id": "local"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let id = parent.session.session_id;
+    let branch = parent.branch.branch_id;
+    let child = api
+        .spawn_session(
+            id,
+            &serde_json::from_value(json!({
+                "parent_branch_id": branch, "objective": "Review the measurements",
+                "connection_id": "reviewer", "dispatch": false
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let child_id = child.child_session.session_id;
+    let child_branch = child.child_branch.branch_id;
+    let mut events = server.runtime.subscribe();
+    api.send_message(
+        id,
+        &SendMessageRequest {
+            branch_id: branch,
+            message: Message::text(Role::User, "List the files while the reviewer checks."),
+        },
+    )
+    .await
+    .unwrap();
+
+    // Keep the parent's first provider call in flight while the child answers.
+    let exchange = async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if event.session_id == id
+                && matches!(event.payload, EventPayload::CompletionRequested { .. })
+            {
+                break;
+            }
+        }
+        let state = AppState {
+            runtime: server.runtime.clone(),
+            token: Arc::new(server.token.clone()),
+        };
+        let messenger = |id, branch| {
+            let mut tools = bt_tools::BuiltInToolRegistry::default();
+            crate::agent_tools::register_agent_tools(&mut tools, state.clone(), id, branch);
+            tools.get("send_agent_message").unwrap()
+        };
+        let context = || bt_core::ToolContext::new(project.path().to_str().unwrap().into());
+        messenger(id, branch).execute(json!({
+            "call_id": "ask-reviewer", "kind": "question", "text": "Can we finish the analysis?",
+            "target_session_id": child_id, "target_branch_id": child_branch
+        }), context()).await.unwrap();
+        child_model
+            .request_seen
+            .wait_for(|seen| *seen)
+            .await
+            .unwrap();
+        messenger(child_id, child_branch)
+            .execute(
+                json!({
+                    "call_id": "send-progress", "kind": "progress", "text": NOTE,
+                    "target_session_id": id, "target_branch_id": branch
+                }),
+                context(),
+            )
+            .await
+            .unwrap();
+        child_model.release_stream.send_replace(true);
+        loop {
+            let event = events.recv().await.unwrap();
+            if event.session_id == id
+                && matches!(&event.payload,
+                EventPayload::RelatedSessionMessageRecorded { direction: Direction::Received, message, .. }
+                if message.kind == Kind::Result && message.text == REPORT)
+            {
+                break;
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), exchange)
+        .await
+        .expect("child answers while parent is busy");
+    gate.notify_one();
+    settle(&api, id).await;
+    assert_eq!(api.session_turns(id).await.unwrap().turns.len(), 1);
+    assert_eq!(api.session_turns(child_id).await.unwrap().turns.len(), 1);
+    {
+        let wire = parent_model.requests.as_ref().unwrap().lock().unwrap();
+        assert_eq!(wire.len(), 2);
+        let messages = wire[1]["messages"].as_array().unwrap();
+        let at = messages.iter().position(|m| m["role"] == "tool").unwrap();
+        assert_eq!(messages.len(), at + 3);
+        for (message, expected) in messages[at + 1..].iter().zip([NOTE, REPORT]) {
+            assert!(message["content"].as_str().unwrap().contains(expected));
+        }
+    }
+    let received: Vec<_> = server
+        .runtime
+        .related_session_messages(id)
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.direction == Direction::Received)
+        .collect();
+    assert_eq!(received.len(), 2);
+    let history = server.runtime.all_events(id).unwrap();
+    let (manifest, turn) = history
+        .iter()
+        .find_map(|e| match &e.payload {
+            EventPayload::TurnContextManifestRecorded { manifest }
+                if manifest.llm_call_ordinal == 2 =>
+            {
+                Some((manifest, e.turn_id))
+            }
+            _ => None,
+        })
+        .unwrap();
+    for record in received {
+        assert_eq!(record.status, Status::Claimed);
+        assert_eq!(record.resulting_turn_id, turn);
+        assert!(
+            manifest
+                .messages
+                .iter()
+                .any(|m| m.message_id == record.message.context_message_id
+                    && m.source_seq_id == Some(record.seq_id))
+        );
+    }
+    assert!(!history.iter().any(|e| matches!(&e.payload, EventPayload::ToolCallRequested { tool_name, .. } if tool_name == "wait_agent")));
+
+    let bytes = server
+        .request(
+            &Client::new(),
+            Method::GET,
+            &format!("sessions/{id}/task.bttrace"),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let archive = project.path().join("review.bttrace");
+    std::fs::write(&archive, bytes).unwrap();
+    let offline = bt_recorder::ingest(&archive).unwrap();
+    assert_eq!(offline.task.members.len(), 2);
+    let chat = offline
+        .sessions
+        .iter()
+        .find(|s| s.session_id == id)
+        .unwrap();
+    let replies: Vec<_> = chat
+        .events
+        .iter()
+        .map(|e| &e.entry)
+        .filter(|e| e.title.starts_with("Received · "))
+        .map(|e| (e.title.as_str(), e.text.as_str()))
+        .collect();
+    assert_eq!(
+        replies,
+        [("Received · Progress", NOTE), ("Received · Result", REPORT)]
+    );
+}
+
+#[tokio::test]
 async fn root_inbox_shows_child_approval_and_the_child_owns_the_human_decision() {
     let provider = spawn_mock_approval_provider().await;
     let server = spawn_server(config_for_mock_provider(&provider.base_url)).await;

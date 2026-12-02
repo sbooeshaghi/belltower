@@ -10,6 +10,7 @@ impl BelltowerRuntime {
         branch: BranchId,
         turn: TurnId,
         revision: u64,
+        initial_context_seq: i64,
     ) -> Result<Vec<Message>> {
         let mut messages = Vec::new();
         {
@@ -24,6 +25,12 @@ impl BelltowerRuntime {
                 self.publish_committed_event(event, seq);
             }
         }
+        messages.extend(self.active_mailbox_followups(
+            session,
+            branch,
+            turn,
+            initial_context_seq,
+        )?);
         if let Some(last) = messages.last_mut()
             && let Some(names) = self.participant_directory(session)?
         {
