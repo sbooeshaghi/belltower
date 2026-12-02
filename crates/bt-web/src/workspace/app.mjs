@@ -58,7 +58,7 @@ function endpointTable(endpoints, model, currentTag, choose) {
     if (route.tag && route.tag === currentTag) pick.setAttribute('aria-current', 'true');
     if (route.tag) row.onclick = e => { if (!pick.contains(e.target)) pick.click(); };
     provider.scope = 'row';
-    if (route.tag) pick.append(element('small', route.tag));
+    if (route.tag) pick.append(' ', element('small', route.tag));
     provider.append(pick);
     row.append(provider);
     const reasoning = route.supported_parameters.some(p => ['reasoning','include_reasoning','reasoning_effort'].includes(p));
