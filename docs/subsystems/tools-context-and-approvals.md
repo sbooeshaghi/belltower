@@ -292,12 +292,37 @@ agent to answer from supplied evidence and identify missing observations. Edit t
 shipped defaults in [00-core.md](../../data/prompts/00-core.md) and
 [00-conversation.md](../../data/prompts/00-conversation.md).
 
+The workspace prompt tells the agent to read an existing file and preserve
+collaborators' edits. If the target text is missing or occurs more than once,
+the `edit` tool asks the agent to reread the current file. A whole-file
+`write` can replace the latest contents regardless of which version the agent
+read. The November 2025 Codex prompt also addresses edits made by other
+people. Claude Code 1.0.0 put its instruction to reread a changed file in the
+write tool's response.
+[Codex prompt](https://github.com/openai/codex/blob/daf77b845230c35c325500ff73fe72a78f3b7416/codex-rs/core/gpt_5_codex_prompt.md#L12-L16) · [Claude Code 1.0.0](https://www.npmjs.com/package/@anthropic-ai/claude-code/v/1.0.0)
+
+After an edit, exercise the result the way a collaborator will use it.
+For a configuration change, its parser can establish both that the file
+loads and that the requested setting has the intended value.
+[Anthropic's 2025 Claude Code workflows](https://www.anthropic.com/research/claude-code-best-practices)
+
+One check for proposed clarification prompts is a chat where two labs report
+1 of 2 and 8 of 10 samples passing. Equal weight per lab gives 65%. Equal
+weight per sample gives 75%. After a participant chooses the weighting, the
+agent can give a single answer. OpenAI's deep-research cookbook describes
+clarification in ChatGPT and publishes a sample prompt for API developers.
+[OpenAI deep-research cookbook](https://developers.openai.com/cookbook/examples/deep_research_api/introduction_to_deep_research_api#clarifying-questions-in-chatgpt-vs-the-deep-research-api)
+
 The controller selects these assets at startup. It reads them from a source
 checkout or an explicit `BELLTOWER_DATA_DIR/prompts/` directory. A standalone
 binary carries the same defaults. Each turn combines its selected
 prompt with the session objective, available tools or a tools-disabled notice,
 provider notes, enabled global and project instructions, and the active plan.
 Keep project conventions in `.belltower/skills/*.md` in the workspace.
+
+Tool-specific guidance follows the active tool list. Early ChatGPT plugins
+likewise supplied model-facing usage instructions with each enabled tool.
+[ChatGPT plugins](https://openai.com/index/chatgpt-plugins/) · [2023 retrieval plugin manifest](https://github.com/openai/chatgpt-retrieval-plugin/blob/c445cb3542ccc35785532acd942b101a4d4a6e50/.well-known/ai-plugin.json)
 
 The generated runtime context may also list detected validation surfaces such as
 `README.md`, `tests/`, `schemas/`, `fixtures/`, or expected/golden-output files.

@@ -183,7 +183,7 @@ impl ToolExecutor for EditTool {
                 let matches = content.matches(&search).count();
                 if matches != 1 {
                     return Err(BelltowerError::InvalidState(format!(
-                        "edit requires exactly one match, found {matches}"
+                        "edit requires exactly one match, found {matches}. Use `read` on this file, then retry `edit` with a unique `search` string from its current contents."
                     )));
                 }
                 let updated = content.replacen(&search, &replace, 1);
@@ -591,6 +591,30 @@ mod tests {
             .and_then(|value| value.as_str())
             .expect("content");
         assert!(content.contains("belltower"));
+    }
+
+    #[tokio::test]
+    async fn edit_preserves_current_contents_when_the_target_is_missing_or_ambiguous() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
+        let context = ToolContext::new(root);
+        let file = dir.path().join("notes.txt");
+        let current = "run A: pending\nrun B: pending\nreviewer: Mira\n";
+        std::fs::write(&file, current).expect("write current notes");
+
+        for (search, matches) in [("run A: draft", 0), ("pending", 2)] {
+            let error = EditTool
+                .execute(
+                    json!({"path": "notes.txt", "search": search, "replace": "accepted", "call_id": "edit"}),
+                    context.clone(),
+                )
+                .await
+                .expect_err("edit needs a unique target");
+            let message = error.to_string();
+            assert!(message.contains(&format!("found {matches}")), "{message}");
+            assert!(message.contains("Use `read`"), "{message}");
+            assert_eq!(std::fs::read_to_string(&file).expect("read notes"), current);
+        }
     }
 
     #[tokio::test]
