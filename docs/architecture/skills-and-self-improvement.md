@@ -31,6 +31,12 @@ Today Belltower has only a minimal markdown-based instruction system:
 - project markdown instructions under `.belltower/skills`
 - deterministic composition into the system prompt
 
+A workspace can use a short top-level Markdown instruction to point to a
+longer guide. The bundled [PDF skill](../subsystems/tools-context-and-approvals.md#pdf-skill)
+uses this pattern. Instruction provenance records the pointer. An ordinary
+`read` records the guide text if the agent opens it. The skill uses the same
+workspace tools and approvals as the rest of the task.
+
 This is useful, but it is still flatter than a real skill system.
 
 Right now there is no first-class distinction between:

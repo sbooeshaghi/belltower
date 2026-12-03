@@ -1,1 +1,1 @@
-When working with a PDF, first use the `read` tool with `{"path":".belltower/skills/pdf/SKILL.md"}`. The scientific workspace image includes `pdfinfo`, `pdftotext`, and `pdftoppm`. When visual verification is needed and you cannot view the rendered page, share it with the reviewer.
+For PDF tasks, use `read` with `{"path":".belltower/skills/pdf/SKILL.md"}`. When available, use `pdfinfo` for metadata, `pdftotext` for text, and `pdftoppm` to render pages. If you cannot inspect a rendered page yourself, share it with the reviewer.

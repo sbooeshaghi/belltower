@@ -1,6 +1,10 @@
 pub const MAX_TOOL_RESULT_LINES: usize = 2_000;
 pub const MAX_TOOL_RESULT_BYTES: usize = 51_200;
 
+pub(crate) fn is_binary(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(1024)].contains(&0)
+}
+
 #[must_use]
 pub fn truncate_text(input: &str, max_lines: usize, max_bytes: usize) -> String {
     let bytes = input.as_bytes();

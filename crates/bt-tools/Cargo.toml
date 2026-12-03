@@ -12,6 +12,7 @@ publish = false
 bt-core = { version = "0.1.0", path = "../bt-core" }
 camino.workspace = true
 ignore.workspace = true
+infer.workspace = true
 processkit.workspace = true
 regex.workspace = true
 reqwest.workspace = true

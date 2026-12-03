@@ -2,7 +2,7 @@ mod exa;
 mod fetch_result;
 mod openai;
 
-use crate::text::{MAX_TOOL_RESULT_BYTES, MAX_TOOL_RESULT_LINES, truncate_text};
+use crate::text::MAX_TOOL_RESULT_BYTES;
 use bt_core::{
     ApprovalRequirement, BelltowerConfig, BelltowerError, Result, ToolCallId, ToolContext,
     ToolDisplayGroup, ToolExecutionMode, ToolExecutor, ToolFuture, ToolInterruptBehavior,
@@ -11,6 +11,7 @@ use bt_core::{
     WebSearchRequest, WebSearchResponse,
 };
 use exa::ExaBackend;
+use fetch_result::FetchResult;
 use openai::OpenAiSearchBackend;
 use reqwest::header::{CONTENT_TYPE, LOCATION};
 use reqwest::{Client, Response, Url};
@@ -43,7 +44,7 @@ trait WebFetchBackend: Send + Sync {
         url: &'a str,
         format: WebFetchFormat,
         max_bytes: usize,
-    ) -> BackendFuture<'a, WebFetchResponse>;
+    ) -> BackendFuture<'a, FetchResult>;
 }
 
 #[derive(Clone)]
@@ -295,7 +296,7 @@ impl ToolExecutor for WebFetchTool {
                     return Ok(web_tool_error("web_fetch", call_id, backend.name(), error));
                 }
             };
-            fetch_result::into_tool_result(call_id, response)
+            response.into_tool_result(call_id)
         })
     }
 }
@@ -580,7 +581,7 @@ impl WebFetchBackend for DirectHttpFetchBackend {
         url: &'a str,
         format: WebFetchFormat,
         max_bytes: usize,
-    ) -> BackendFuture<'a, WebFetchResponse> {
+    ) -> BackendFuture<'a, FetchResult> {
         Box::pin(async move {
             let requested = parse_public_http_url(url)?;
             let (final_url, status, content_type, bytes, truncated_by_bytes, verified_https) =
@@ -610,33 +611,22 @@ impl WebFetchBackend for DirectHttpFetchBackend {
                     ))
                 })
                 .await?;
-            let raw_text = String::from_utf8_lossy(&bytes).into_owned();
-            let title = content_type
-                .as_deref()
-                .filter(|content_type| content_type.contains("html"))
-                .and_then(|_| extract_html_title(&raw_text));
-            let normalized = match format {
-                WebFetchFormat::Text | WebFetchFormat::Raw => raw_text,
-                WebFetchFormat::Markdown => html_to_text(&raw_text),
-            };
-            let body = truncate_text(&normalized, MAX_TOOL_RESULT_LINES, max_bytes);
-            let truncated = truncated_by_bytes || body != normalized;
-
-            Ok(WebFetchResponse {
+            let receipt = WebFetchResponse {
                 backend: self.name().to_owned(),
                 requested_url: requested.to_string(),
                 final_url: Some(final_url),
                 status: Some(status),
                 source_url: None,
                 content_type,
-                title,
+                title: None,
                 format,
-                body,
+                body: String::new(),
                 bytes: bytes.len() as u64,
-                truncated,
+                truncated: truncated_by_bytes,
                 content_digest: stable_content_digest(&bytes),
                 verified_https,
-            })
+            };
+            Ok(FetchResult::from_http(receipt, &bytes, max_bytes))
         })
     }
 }
@@ -913,48 +903,6 @@ fn is_globally_routable_ipv6(ip: Ipv6Addr) -> bool {
         || ip.is_multicast())
 }
 
-fn extract_html_title(html: &str) -> Option<String> {
-    let lower = html.to_ascii_lowercase();
-    let start_tag = lower.find("<title")?;
-    let content_start = lower[start_tag..].find('>')? + start_tag + 1;
-    let content_end = lower[content_start..].find("</title>")? + content_start;
-    Some(collapse_whitespace(&decode_basic_html_entities(
-        &html[content_start..content_end],
-    )))
-    .filter(|title| !title.is_empty())
-}
-
-fn html_to_text(html: &str) -> String {
-    let mut text = String::with_capacity(html.len());
-    let mut in_tag = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => {
-                in_tag = true;
-                text.push(' ');
-            }
-            '>' => in_tag = false,
-            _ if !in_tag => text.push(ch),
-            _ => {}
-        }
-    }
-    collapse_whitespace(&decode_basic_html_entities(&text))
-}
-
-fn decode_basic_html_entities(value: &str) -> String {
-    value
-        .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-}
-
-fn collapse_whitespace(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 fn stable_content_digest(bytes: &[u8]) -> String {
     let mut hash = 0xcbf29ce484222325_u64;
     for byte in bytes {
@@ -985,10 +933,10 @@ fn json_error(error: serde_json::Error) -> BelltowerError {
 mod tests {
     use super::{
         DirectHttpFetchBackend, HostResolver, ResolvedTarget, ResolverFuture, WebFetchBackend,
-        WebFetchTool, WebSearchTool, append_limited_bytes, extract_html_title, is_blocked_ip,
-        parse_public_http_url, pinned_client, read_response_body_limited, reqwest_error,
-        resolve_public_target, send_with_safe_redirects, stable_content_digest,
-        validated_redirect_url, with_fetch_timeout,
+        WebFetchTool, WebSearchTool, append_limited_bytes, is_blocked_ip, parse_public_http_url,
+        pinned_client, read_response_body_limited, reqwest_error, resolve_public_target,
+        send_with_safe_redirects, stable_content_digest, validated_redirect_url,
+        with_fetch_timeout,
     };
     use bt_core::{ApprovalRequirement, ToolRiskClass, traits::ToolExecutor};
     use serde_json::json;
@@ -1413,9 +1361,7 @@ mod tests {
     }
 
     #[test]
-    fn fetch_helpers_capture_title_and_stable_digest() {
-        let html = "<html><head><title> Test &amp; Demo </title></head></html>";
-        assert_eq!(extract_html_title(html).as_deref(), Some("Test & Demo"));
+    fn fetch_digest_is_stable() {
         assert_eq!(stable_content_digest(b"abc"), "fnv1a64:e71fa2190541574b");
     }
 

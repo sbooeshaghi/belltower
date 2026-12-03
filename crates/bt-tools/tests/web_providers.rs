@@ -119,6 +119,11 @@ async fn openai_text_without_a_completed_search_is_an_attributed_error() {
 #[tokio::test]
 async fn exa_fetch_records_bounded_extracted_text_and_honors_request_semantics() {
     const URL: &str = "https://1.1.1.1/paper";
+    // An extractor can describe a file signature as ordinary text.
+    const HEADER: &str = "%PDF-1.7 in a file header.\n";
+    fn excerpt() -> String {
+        HEADER.to_owned() + &"x".repeat(1023 - HEADER.len())
+    }
     async fn respond(headers: HeaderMap, Json(body): Json<Value>) -> Json<Value> {
         assert_eq!(headers["x-api-key"], "test-exa");
         assert!(!headers.contains_key("authorization"));
@@ -128,7 +133,7 @@ async fn exa_fetch_records_bounded_extracted_text_and_honors_request_semantics()
         );
         Json(json!({
             "statuses": [{"status": "success", "id": URL}],
-            "results": [{"title": "Paper", "url": URL, "text": "x".repeat(1023) + "δtail"}]
+            "results": [{"title": "Paper", "url": URL, "text": excerpt() + "δtail"}]
         }))
     }
     let app = Router::new().route("/v1/contents", post(respond));
@@ -141,7 +146,7 @@ async fn exa_fetch_records_bounded_extracted_text_and_honors_request_semantics()
     .await;
     assert!(!result.is_error);
     assert_eq!(result.output["backend"], "exa");
-    assert_eq!(result.output["body"], "x".repeat(1023));
+    assert_eq!(result.output["body"], excerpt());
     assert_eq!(result.output["bytes"], 1023);
     assert_eq!(result.output["truncated"], true);
     assert_eq!(result.output["source_url"], URL);

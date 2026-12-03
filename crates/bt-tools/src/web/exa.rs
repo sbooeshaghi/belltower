@@ -1,6 +1,6 @@
 //! Exa search and extraction of text from a known public URL.
 use super::{
-    BackendFuture, SystemHostResolver, WEB_FETCH_CONNECT_TIMEOUT, WebFetchBackend,
+    BackendFuture, FetchResult, SystemHostResolver, WEB_FETCH_CONNECT_TIMEOUT, WebFetchBackend,
     WebSearchBackend, WebSearchCredential, domain_constraint, parse_public_http_url, provider_json,
     provider_post, resolve_public_target, stable_content_digest, web_api_key, with_fetch_timeout,
 };
@@ -78,7 +78,7 @@ impl WebFetchBackend for ExaBackend {
         url: &'a str,
         format: WebFetchFormat,
         max_bytes: usize,
-    ) -> BackendFuture<'a, WebFetchResponse> {
+    ) -> BackendFuture<'a, FetchResult> {
         Box::pin(async move {
             if format == WebFetchFormat::Raw {
                 return Err(BelltowerError::Tool(
@@ -123,7 +123,7 @@ impl WebFetchBackend for ExaBackend {
                 .ok_or_else(|| BelltowerError::Tool("Exa Contents returned no page text".into()))?;
             let kept = &text[..text.floor_char_boundary(max_bytes.min(text.len()))];
             let body = truncate_text(kept, MAX_TOOL_RESULT_LINES, max_bytes);
-            Ok(WebFetchResponse {
+            Ok(FetchResult::Excerpt(WebFetchResponse {
                 backend: self.backend_id.clone(),
                 requested_url: url.into(),
                 final_url: None,
@@ -137,7 +137,7 @@ impl WebFetchBackend for ExaBackend {
                 content_digest: stable_content_digest(kept.as_bytes()),
                 verified_https: Vec::new(),
                 body,
-            })
+            }))
         })
     }
 }

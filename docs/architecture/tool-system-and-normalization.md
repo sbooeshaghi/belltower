@@ -454,6 +454,14 @@ its backend and records the bounded content delivered to the agent. Origin HTTP
 status and redirect destination are recorded only when observed. The journal's
 existing tool result and subsequent model request capture both sides of delivery.
 
+Each fetch adapter owns the representation it returns. The direct HTTP adapter
+examines the origin's media type and bytes before interpreting a text excerpt.
+It converts HTML to readable text for Markdown requests and preserves plain
+text, including source code. Binary content gets a download instruction and
+the origin receipt. Extraction providers return the text they obtained.
+Saving original bytes belongs to the workspace. Procedures for interpreting a
+downloaded file belong in workspace skills and use ordinary recorded tools.
+
 Current policy direction:
 
 - `web_fetch` should not be treated as universally safe

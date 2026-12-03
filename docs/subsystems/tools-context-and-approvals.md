@@ -122,11 +122,15 @@ default and needs no key. It reports the origin status and final URL and checks
 each redirect. Exa Contents supplies extracted text and its source URL. Use
 direct HTTP when you need the raw response format.
 
-For a PDF, direct text and Markdown fetches return `pdf_requires_download`
-with the origin's HTTP status and a digest of the received bytes. Save the
-original with `{"url":"https://example.org/paper.pdf","save_to":"paper.pdf"}`.
-The download receipt contains the SHA-256 of the complete file. Exa Contents
-can return extracted text. An explicit `raw` excerpt gives a bounded preview.
+Direct HTTP uses the origin media type and byte signatures to distinguish
+HTML, source text, and binary files. Markdown requests convert HTML to text
+and preserve line breaks, indentation, and operators in source files.
+For a successful binary response, a text or Markdown request returns
+`binary_requires_download` with the origin status and excerpt digest.
+Earlier traces used `pdf_requires_download` for PDFs. An explicit `raw`
+excerpt returns a bounded, lossy text preview. To save the original bytes,
+send `{"url":"https://example.org/paper.pdf","save_to":"paper.pdf"}`.
+The download receipt records the SHA-256 of the complete file.
 
 Choose each backend independently in Belltower's `config.toml`. These settings
 also apply when the chat model runs locally or through another provider.

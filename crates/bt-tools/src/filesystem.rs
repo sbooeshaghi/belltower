@@ -1,6 +1,6 @@
 use crate::{
     mutation::with_file_mutation_queue,
-    text::{MAX_TOOL_RESULT_BYTES, MAX_TOOL_RESULT_LINES, truncate_text},
+    text::{MAX_TOOL_RESULT_BYTES, MAX_TOOL_RESULT_LINES, is_binary, truncate_text},
 };
 use bt_core::{
     ApprovalRequirement, BelltowerError, PortableHash, Result, ToolContext, ToolDisplayGroup,
@@ -638,10 +638,6 @@ fn is_binary_file(path: &Utf8Path) -> Result<bool> {
     let mut sample = [0u8; 1024];
     let read = file.read(&mut sample)?;
     Ok(is_binary(&sample[..read]))
-}
-
-fn is_binary(bytes: &[u8]) -> bool {
-    bytes.iter().take(1024).any(|byte| *byte == 0)
 }
 
 fn slice_lines(input: &str, start_line: Option<u64>, end_line: Option<u64>) -> Cow<'_, str> {
