@@ -1,4 +1,5 @@
 mod exa;
+mod fetch_result;
 mod openai;
 
 use crate::text::{MAX_TOOL_RESULT_BYTES, MAX_TOOL_RESULT_LINES, truncate_text};
@@ -294,17 +295,7 @@ impl ToolExecutor for WebFetchTool {
                     return Ok(web_tool_error("web_fetch", call_id, backend.name(), error));
                 }
             };
-            let is_error = response
-                .status
-                .is_some_and(|status| !(200..400).contains(&status));
-
-            Ok(ToolResultEnvelope {
-                call_id: ToolCallId::new(call_id),
-                tool_name: "web_fetch".to_owned(),
-                is_error,
-                output: serde_json::to_value(response).map_err(json_error)?,
-                duration_ms: None,
-            })
+            fetch_result::into_tool_result(call_id, response)
         })
     }
 }

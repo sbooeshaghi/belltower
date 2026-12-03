@@ -122,6 +122,12 @@ default and needs no key. It reports the origin status and final URL and checks
 each redirect. Exa Contents supplies extracted text and its source URL. Use
 direct HTTP when you need the raw response format.
 
+For a PDF, direct text and Markdown fetches return `pdf_requires_download`
+with the origin's HTTP status and a digest of the received bytes. Save the
+original with `{"url":"https://example.org/paper.pdf","save_to":"paper.pdf"}`.
+The download receipt contains the SHA-256 of the complete file. Exa Contents
+can return extracted text. An explicit `raw` excerpt gives a bounded preview.
+
 Choose each backend independently in Belltower's `config.toml`. These settings
 also apply when the chat model runs locally or through another provider.
 
@@ -338,6 +344,28 @@ binary carries the same defaults. Each turn combines its selected
 prompt with the session objective, available tools or a tools-disabled notice,
 provider notes, enabled global and project instructions, and the active plan.
 Keep project conventions in `.belltower/skills/*.md` in the workspace.
+
+### PDF skill
+
+The standard workspace image seeds new empty workspace volumes with the
+[OpenAI PDF skill](https://github.com/openai/skills/tree/49f948faa9258a0c61caceaf225e179651397431/skills/.curated/pdf)
+and includes Poppler for extracting text and rendering pages. A short
+[`pdf.md`](../../data/skills/pdf.md) points the agent to the full guide. The
+instruction loader reads only top-level Markdown files. Opening the guide
+with the ordinary `read` tool records its contents in the session trace.
+
+To enable the same skill in a local project or an existing workspace, run
+these commands from its root with the Belltower checkout path substituted:
+
+```sh
+mkdir -p .belltower/skills
+cp -R /path/to/belltower/data/skills/pdf /path/to/belltower/data/skills/pdf.md .belltower/skills/
+```
+
+With Poppler installed, `pdftotext -f 2 -l 2 -layout paper.pdf -` extracts
+page 2 and `pdftoppm -f 2 -l 2 -singlefile -png paper.pdf page-2` renders
+it for visual review. The upstream guide and its Apache-2.0 license are
+distributed together in [data/skills/pdf](../../data/skills/pdf).
 
 Tool-specific guidance follows the active tool list. Early ChatGPT plugins
 likewise supplied model-facing usage instructions with each enabled tool.

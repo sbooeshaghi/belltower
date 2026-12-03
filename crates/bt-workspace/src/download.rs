@@ -21,9 +21,10 @@ impl WorkspaceFetch {
             BelltowerError::Tool("Expected a relative file name in save_to".into())
         })?;
         if args.get("format").is_some() || args.get("max_bytes").is_some() {
-            return Err(BelltowerError::Tool(
-                "Use format and max_bytes only when reading excerpts.".into(),
-            ));
+            let retry = json!({ "url": url, "save_to": path });
+            return Err(BelltowerError::Tool(format!(
+                "format and max_bytes apply only to excerpts. To save the whole file, retry web_fetch with exactly {retry}"
+            )));
         }
         files::validate(path, true)?;
         let check_cancelled = || {
@@ -54,7 +55,7 @@ impl WorkspaceFetch {
 impl ToolExecutor for WorkspaceFetch {
     fn spec(&self) -> ToolSpec {
         let mut spec = self.reader.spec();
-        spec.description = "Set save_to to a new relative workspace path to download a whole file and get its SHA-256. Set save_to to null to read a text excerpt.".into();
+        spec.description = "Set save_to to a new relative workspace path to download a whole file and get its SHA-256. Send only url and save_to for a download. Set save_to to null to read a text excerpt.".into();
         spec.parameters_schema["required"] = json!(["url", "save_to", "call_id"]);
         spec.parameters_schema["properties"]["save_to"] = json!({
             "type":["string","null"], "description":format!("File path for the original HTTPS response (up to {FILE_LIMIT} bytes), or null for a text excerpt. format and max_bytes apply only to excerpts.")
@@ -102,6 +103,30 @@ impl ToolExecutor for WorkspaceFetch {
 mod tests {
     use super::*;
     use bt_tools::BuiltInToolRegistry;
+
+    #[tokio::test]
+    async fn invalid_download_options_show_the_exact_retry_before_contacting_the_origin() {
+        let mut registry = BuiltInToolRegistry::new();
+        Workspace::Local.route_tools(&mut registry, 10);
+        let tool = registry.get("web_fetch").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let url = "https://example.invalid/figure?a=1&b=2";
+        let path = "figure 1.jpg";
+        let args =
+            json!({"url":url,"save_to":path,"format":"raw","max_bytes":1024,"call_id":"test"});
+        let result = tool
+            .execute(args, ToolContext::new(root.path().to_str().unwrap().into()))
+            .await
+            .unwrap();
+        assert!(result.is_error);
+        let message = result.output["error"]["message"].as_str().unwrap();
+        let (_, arguments) = message.split_once("retry web_fetch with exactly ").unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(arguments).unwrap(),
+            json!({"url":url,"save_to":path})
+        );
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
 
     #[tokio::test]
     async fn failed_or_cancelled_download_never_publishes_a_file() {
