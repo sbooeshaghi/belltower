@@ -6898,6 +6898,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Sequence of the displayed approval request",
+            "in": "query",
+            "name": "request_seq",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Enable automatic approval in this chat if this human approval succeeds",
+            "in": "query",
+            "name": "automatic_for_chat",
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
           }
         ],
         "requestBody": {

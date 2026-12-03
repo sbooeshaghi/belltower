@@ -1781,7 +1781,7 @@ impl SqliteSessionStore {
             return Ok(ContinuationClaim::Busy);
         }
         let pending = match kind {
-            ResumedContinuationKind::Approval => tx.query_row(
+            ResumedContinuationKind::Approval | ResumedContinuationKind::ApprovalForChat => tx.query_row(
                 "SELECT EXISTS(
                     SELECT 1 FROM approval_projection
                     WHERE session_id = ?1 AND call_id = ?2 AND tool_name = ?3 AND status = 'pending'
@@ -1813,6 +1813,13 @@ impl SqliteSessionStore {
             kind,
             events,
         )?;
+        if kind == ResumedContinuationKind::ApprovalForChat {
+            tx.execute(
+                "INSERT OR IGNORE INTO chat_auto_approvals (session_id) VALUES (?1)",
+                params![session_id.to_string()],
+            )
+            .map_err(storage_error)?;
+        }
         let seq_ids = Self::append_events_in_tx(&tx, events)?;
         tx.commit().map_err(storage_error)?;
         Ok(ContinuationClaim::Claimed { seq_ids })
@@ -2961,6 +2968,82 @@ impl SqliteSessionStore {
             )?);
         }
         Ok(events)
+    }
+
+    /// The native proposal messages for this exact tool run, in model order.
+    /// Historical single-call requests have no parent batch span.
+    pub fn tool_batch_proposals(
+        &self,
+        session_id: SessionId,
+        branch_id: BranchId,
+        call_id: &ToolCallId,
+    ) -> Result<Vec<EventEnvelope>> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT m.event_json, m.seq_id FROM tool_run_projection r
+             JOIN events request ON request.seq_id = r.requested_seq_id
+             JOIN events m ON m.session_id = r.session_id AND m.branch_id = r.branch_id
+               AND m.span_id = request.parent_span_id AND m.event_kind = 'message.appended'
+             WHERE r.session_id = ?1 AND r.branch_id = ?2 AND r.call_id = ?3
+             ORDER BY m.seq_id",
+            )
+            .map_err(storage_error)?;
+        let rows = statement
+            .query_map(
+                params![
+                    session_id.to_string(),
+                    branch_id.to_string(),
+                    call_id.to_string()
+                ],
+                |row| {
+                    let raw: String = row.get(0)?;
+                    let mut event: EventEnvelope =
+                        serde_json::from_str(&raw).map_err(to_sql_conversion)?;
+                    event.seq_id = Some(row.get(1)?);
+                    Ok(event)
+                },
+            )
+            .map_err(storage_error)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(storage_error)
+    }
+
+    /// Calls proposed after the last tool reached by a stopped turn. If a
+    /// human can still resume that tool, its siblings stay pending with it.
+    pub fn unstarted_batch_calls(
+        &self,
+        session_id: SessionId,
+        branch_id: BranchId,
+        turn_id: TurnId,
+    ) -> Result<Vec<bt_core::ToolCall>> {
+        let last = self.connection.query_row(
+            "SELECT r.call_id, COALESCE(a.status = 'pending', 0)
+                               OR (r.tool_name = 'ask' AND r.status = 'requested')
+             FROM turn_projection t
+             JOIN events start ON start.seq_id = t.event_seq_start
+             JOIN tool_run_projection r ON r.session_id = t.session_id AND r.branch_id = t.branch_id
+             LEFT JOIN approval_projection a ON a.session_id = r.session_id AND a.call_id = r.call_id
+             WHERE t.session_id = ?1 AND t.branch_id = ?2 AND t.turn_id = ?3
+               AND (r.turn_id = t.turn_id OR
+                    (r.requested_seq_id < start.seq_id AND r.call_id =
+                     json_extract(start.event_json, '$.payload.TurnStarted.resumed_from_call_id')))
+             ORDER BY r.requested_seq_id DESC LIMIT 1",
+            params![session_id.to_string(), branch_id.to_string(), turn_id.to_string()],
+            |row| Ok((ToolCallId::new(row.get::<_, String>(0)?), row.get::<_, bool>(1)?)),
+        ).optional().map_err(storage_error)?;
+        let Some((call_id, false)) = last else {
+            return Ok(Vec::new());
+        };
+        let mut proposals = self
+            .tool_batch_proposals(session_id, branch_id, &call_id)?
+            .into_iter()
+            .filter_map(|event| match event.payload {
+                EventPayload::MessageAppended { message } => message.tool_call().cloned(),
+                _ => None,
+            });
+        proposals.find(|call| call.call_id == call_id.0);
+        Ok(proposals.collect())
     }
 
     /// Journal boundary of the model request that produced a pending call.

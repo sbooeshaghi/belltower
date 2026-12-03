@@ -1358,6 +1358,10 @@ impl BelltowerRuntime {
             &events,
         )?;
         if let ContinuationClaim::Claimed { seq_ids } = &outcome {
+            if kind == bt_session::ResumedContinuationKind::ApprovalForChat {
+                self.approval_evaluator
+                    .set_auto_approval(session_id, true, false);
+            }
             for (event, seq_id) in events.into_iter().zip(seq_ids.iter().copied()) {
                 self.publish_committed_event(event, seq_id);
             }

@@ -1,0 +1,287 @@
+use super::*;
+
+#[derive(Clone, Default)]
+struct Weather {
+    model_inputs: Arc<Mutex<Vec<Value>>>,
+    fetches: Arc<AtomicUsize>,
+    searches: Arc<AtomicUsize>,
+}
+
+const SOURCE: &str = "https://1.1.1.1/berkeley";
+
+async fn weather_model(
+    State(weather): State<Weather>,
+    Json(request): Json<Value>,
+) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+    let has_results = request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["role"] == "tool");
+    weather.model_inputs.lock().unwrap().push(request);
+    let (delta, finish) = if has_results {
+        (json!({"content":"The two sources agree."}), "stop")
+    } else {
+        let call = |index, id, name, args: Value| {
+            json!({
+                "index": index, "id": id, "type": "function",
+                "function": {"name": name, "arguments": args.to_string()}
+            })
+        };
+        (
+            json!({"tool_calls": [
+                call(0, "fetch", "web_fetch", json!({"url": SOURCE, "save_to": null})),
+                call(1, "search", "web_search", json!({"query": "Berkeley weather"}))
+            ]}),
+            "tool_calls",
+        )
+    };
+    let chunks = [
+        json!({"choices":[{"delta":delta,"finish_reason":finish}]}).to_string(),
+        "[DONE]".to_owned(),
+    ];
+    Sse::new(futures_util::stream::iter(
+        chunks.map(|c| Ok(Event::default().data(c))),
+    ))
+}
+
+async fn fixture_fetch(State(weather): State<Weather>, Json(body): Json<Value>) -> Json<Value> {
+    assert_eq!(body["urls"], json!([SOURCE]));
+    weather.fetches.fetch_add(1, Ordering::SeqCst);
+    Json(json!({"results":[{"url":SOURCE,"text":"Berkeley station measured 18 C."}]}))
+}
+
+async fn fixture_search(State(weather): State<Weather>, Json(body): Json<Value>) -> Json<Value> {
+    assert_eq!(body["input"], "Berkeley weather");
+    weather.searches.fetch_add(1, Ordering::SeqCst);
+    Json(json!({
+        "status": "completed",
+        "output": [{
+            "type": "web_search_call", "status": "completed",
+            "action": {"type": "search", "sources": [{
+                "type": "url", "url": "https://example.org/berkeley-observations", "title": "Station log"
+            }]}
+        }]
+    }))
+}
+
+#[tokio::test]
+async fn two_clients_resume_weather_batch_after_restart_and_export_both_results() {
+    let weather = Weather::default();
+    let router = Router::new()
+        .route("/v1/models", get(|| async { Json(json!({"data":[]})) }))
+        .route("/v1/chat/completions", post(weather_model))
+        .route("/v1/contents", post(fixture_fetch))
+        .route("/v1/responses", post(fixture_search))
+        .with_state(weather.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1/", listener.local_addr().unwrap());
+    let service = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("live.sqlite");
+    let key = directory.path().join("test-key");
+    std::fs::write(&key, "fixture-only").unwrap();
+    let mut config = config_for_mock_provider(&url);
+    for backend in &mut config.web.backends {
+        backend.id = format!("fixture-{}", backend.id);
+        backend.base_url = url.parse().unwrap();
+        backend.auth_sources = vec![format!("file:{}", key.display())];
+        backend.enabled = true;
+    }
+    config.web.search_backend = Some("fixture-openai".into());
+    config.web.fetch_backend = "fixture-exa".into();
+    let first_server = spawn_server_with_database_path(config.clone(), &db, None).await;
+    let api = api_client(&first_server);
+    let create = CreateSessionRequest {
+        project_root: directory.path().display().to_string(),
+        connection_id: ConnectionId::new("local"),
+        execution: None,
+        approval_mode: Some("prompt".into()),
+        model_id: None,
+        tool_mode: Some(bt_core::SessionToolMode::Extended),
+        display_name: None,
+        objective: None,
+        budget: None,
+    };
+    let chat = api.create_session(&create).await.unwrap();
+    let id = chat.session.session_id;
+    api.send_message(
+        id,
+        &SendMessageRequest {
+            branch_id: chat.branch.branch_id,
+            message: Message::text(
+                Role::User,
+                "Check the Berkeley weather against two sources.",
+            ),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        settle(&api, id).await,
+        SessionRuntimeState::WaitingOnApproval
+    );
+    let proposals: Vec<_> = api
+        .session_messages(id)
+        .await
+        .unwrap()
+        .messages
+        .into_iter()
+        .filter_map(|message| message.tool_call().map(|call| call.call_id.clone()))
+        .collect();
+    assert_eq!(proposals, ["fetch", "search"]);
+    let original = first_server.runtime.task_pending_approvals(id).unwrap();
+    assert_eq!(original.len(), 1);
+    drop(first_server);
+    let server = spawn_server_with_database_path(config.clone(), &db, None).await;
+    let (sina, fil) = (Client::new(), Client::new());
+    let approvals = format!("sessions/{id}/approvals");
+    for client in [&sina, &fil] {
+        let current: Vec<bt_core::EventEnvelope> = server
+            .request(client, Method::GET, &approvals)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(current, original);
+    }
+    let seq = original[0].seq_id.unwrap();
+    let decide = |client: &Client, name: &str, request_seq: i64, choice: &str| {
+        let path =
+            format!("sessions/{id}/approve?request_seq={request_seq}&automatic_for_chat=true");
+        let body = json!({
+            "call_id": "fetch", "tool_name": "web_fetch", "scope": "Once",
+            "decision": { (choice): {
+                "decided_at": time::OffsetDateTime::now_utc(), "decided_by": name,
+                "scope": "Once", "source": {"kind": "human"}
+            }}
+        });
+        server
+            .request(client, Method::POST, &path)
+            .json(&body)
+            .send()
+    };
+    assert_eq!(
+        decide(&fil, "Fil", seq - 1, "Approved")
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        decide(&fil, "Fil", seq, "Denied").await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert!(!server.runtime.session_approval_is_auto(id));
+    let (sina_decision, fil_decision) = tokio::join!(
+        decide(&sina, "Sina", seq, "Approved"),
+        decide(&fil, "Fil", seq, "Approved")
+    );
+    let winner = match (
+        sina_decision.unwrap().status(),
+        fil_decision.unwrap().status(),
+    ) {
+        (StatusCode::ACCEPTED, StatusCode::NOT_FOUND) => "Sina",
+        (StatusCode::NOT_FOUND, StatusCode::ACCEPTED) => "Fil",
+        responses => {
+            panic!("expected one accepted decision and one stale decision, got {responses:?}")
+        }
+    };
+    let api = api_client(&server);
+    settle(&api, id).await;
+    assert!(server.runtime.session_approval_is_auto(id));
+    let other = api.create_session(&create).await.unwrap();
+    assert!(
+        !server
+            .runtime
+            .session_approval_is_auto(other.session.session_id)
+    );
+    assert_eq!(weather.fetches.load(Ordering::SeqCst), 1);
+    assert_eq!(weather.searches.load(Ordering::SeqCst), 1);
+    {
+        let requests = weather.model_inputs.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let messages = requests[1]["messages"].as_array().unwrap();
+        let batches: Vec<_> = messages
+            .iter()
+            .filter_map(|m| m["tool_calls"].as_array())
+            .collect();
+        assert_eq!(batches.len(), 1, "one assistant response on the wire");
+        let calls: Vec<_> = batches[0]
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(calls, ["fetch", "search"]);
+        let outputs: Vec<_> = messages.iter().filter(|m| m["role"] == "tool").collect();
+        assert_eq!(outputs.len(), 2);
+        assert_eq!(outputs[0]["tool_call_id"], "fetch");
+        assert!(
+            outputs[0]["content"]
+                .to_string()
+                .contains("Berkeley station measured 18 C.")
+        );
+        assert_eq!(outputs[1]["tool_call_id"], "search");
+        assert!(
+            outputs[1]["content"]
+                .to_string()
+                .contains("example.org/berkeley-observations")
+        );
+    }
+    let archive = directory.path().join("weather.bttrace");
+    let bytes = server
+        .request(&fil, Method::GET, &format!("sessions/{id}/task.bttrace"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    std::fs::write(&archive, bytes).unwrap();
+    drop(server);
+    service.abort();
+    let offline = bt_recorder::ingest(&archive).unwrap();
+    let session = &offline.sessions[0];
+    assert_eq!(session.health.pending_tools, 0);
+    for key in ["fetch", "search"] {
+        let entries: Vec<_> = session
+            .events
+            .iter()
+            .map(|e| &e.entry)
+            .filter(|e| e.call_id.as_deref() == Some(key))
+            .collect();
+        assert_eq!(entries.iter().filter(|e| e.kind == "tool_call").count(), 1);
+        let results: Vec<_> = entries.iter().filter(|e| e.kind == "tool_result").collect();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].status.as_deref(), Some("success"));
+    }
+    let imported = directory.path().join("offline.sqlite");
+    bt_recorder::Recorder::open(&imported)
+        .unwrap()
+        .import(&archive)
+        .unwrap();
+    let store = BelltowerRuntime::open(config, &imported).unwrap();
+    let journal = store.replay_events_after(id, None, 500).unwrap();
+    let humans: Vec<_> = journal
+        .iter()
+        .filter_map(|e| match &e.payload {
+            EventPayload::ToolApprovalResolved {
+                decision:
+                    bt_core::ApprovalDecision::Approved {
+                        source: bt_core::ApprovalDecisionSource::Human,
+                        decided_by,
+                        ..
+                    },
+                ..
+            } => Some((
+                decided_by.as_str(),
+                e.attributes.get("approval.automatic_for_chat"),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(humans, [(winner, Some(&json!(true)))]);
+}

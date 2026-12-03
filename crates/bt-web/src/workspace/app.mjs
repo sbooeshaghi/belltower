@@ -924,17 +924,18 @@ async function start() {
       const actions = element('div', null, 'action-buttons');
       const resolve = async (approved, automatic = false) => {
         actions.querySelectorAll('button').forEach(item => { item.disabled = true; });
-        let modeChanged = false;
         try {
-          if (automatic) modeChanged = await setApprovalMode(approvingView,true);
-          await live.json(`${sessionPath}/approve`, {call_id, tool_name, scope:'Once',
+          const options = new URLSearchParams();
+          if (event.seq_id != null) options.set('request_seq', event.seq_id);
+          if (automatic) options.set('automatic_for_chat', 'true');
+          await live.json(`${sessionPath}/approve?${options}`, {call_id, tool_name, scope:'Once',
             decision:{[approved ? 'Approved' : 'Denied']:{decided_at:wireTime(),
               decided_by:state.name, scope:'Once', source:{kind:'human'}}}
           });
           childRequests = childRequests.filter(request => request.event_id !== event.event_id);
           renderLiveActions(); setStatus('');
         } catch (error) {
-          setStatus(modeChanged ? 'Automatic approval is on. Current request: '+error.message : error.message);
+          setStatus(error.status === 404 ? 'This approval has already been resolved.' : error.message);
         } finally { actions.querySelectorAll('button').forEach(item => { item.disabled = false; }); }
       };
       actions.append(button('Approve once', () => resolve(true), 'control'), button(approvingView === selected ? 'Always approve in this chat' : 'Always approve for this agent', () => resolve(true,true), 'control'), button('Deny', () => resolve(false), 'control'));
@@ -1702,6 +1703,7 @@ async function start() {
     if (partial.text) {
       if (!reply) {
         reply = renderBlock({...partial, text:''}, '');
+        reply.querySelector('.message-body').replaceChildren(document.createTextNode(''));
         reply.dataset.streaming = '';
         thread.append(reply);
       }

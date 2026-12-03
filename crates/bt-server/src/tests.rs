@@ -1,5 +1,7 @@
 //! Tests for bt-server HTTP contracts, SSE replay, exports, prompts, and helper behavior.
 
+mod approval_batch;
+
 use super::{
     AppState, build_app, build_session_system_prompt_with_provenance, build_tool_registry,
     queue_message_input, raw_sse_payload, run_resumed_approval_turn, status_for_error,
@@ -8142,6 +8144,42 @@ async fn approval_resume_suspends_sibling_tool_calls_from_same_response() {
         .await
         .expect("approve first tool");
     assert_eq!(first_approval.status(), StatusCode::ACCEPTED);
+    assert_eq!(
+        settle(&api, created.session.session_id).await,
+        SessionRuntimeState::WaitingOnApproval
+    );
+    assert_eq!(
+        mock_provider
+            .requests
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .len(),
+        1
+    );
+    let second = server
+        .request(
+            &client,
+            Method::POST,
+            &format!("sessions/{}/approve", created.session.session_id),
+        )
+        .json(&ApproveToolRequest {
+            call_id: bt_core::ToolCallId::new("call-approval-two"),
+            tool_name: "shell".into(),
+            scope: bt_core::ApprovalScope::Once,
+            decision: bt_core::ApprovalDecision::Denied {
+                decided_at: time::OffsetDateTime::now_utc(),
+                decided_by: "Fil".into(),
+                reason: Some("skip second".into()),
+                scope: bt_core::ApprovalScope::Once,
+                source: bt_core::ApprovalDecisionSource::Human,
+            },
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(second.status(), StatusCode::ACCEPTED);
     settle(&api, created.session.session_id).await;
 
     {
@@ -8162,10 +8200,12 @@ async fn approval_resume_suspends_sibling_tool_calls_from_same_response() {
             "resumed provider request is missing first tool output"
         );
         assert!(
-            !resumed_messages.iter().any(|message| {
-                message["role"] == "tool" && message["tool_call_id"] == "call-approval-two"
+            resumed_messages.iter().any(|message| {
+                message["role"] == "tool"
+                    && message["tool_call_id"] == "call-approval-two"
+                    && message["content"].to_string().contains("skip second")
             }),
-            "sibling tool call should not be recorded before approval resumes the turn"
+            "the model receives the denied sibling result"
         );
     }
 

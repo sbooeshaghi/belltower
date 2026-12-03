@@ -1,6 +1,6 @@
 use bt_core::{
-    BelltowerError, BranchId, EventEnvelope, EventPayload, Result, Role, SessionId, ToolCallId,
-    TurnId, TurnStartSource,
+    ApprovalDecision, ApprovalDecisionSource, BelltowerError, BranchId, EventEnvelope,
+    EventPayload, Result, Role, SessionId, ToolCallId, TurnId, TurnStartSource,
 };
 
 use super::types::ResumedContinuationKind;
@@ -260,7 +260,9 @@ pub(super) fn validate_resumed_continuation_events(
 ) -> Result<()> {
     validate_event_scope(session_id, branch_id, events)?;
     let expected_source = match kind {
-        ResumedContinuationKind::Approval => TurnStartSource::ApprovalResume,
+        ResumedContinuationKind::Approval | ResumedContinuationKind::ApprovalForChat => {
+            TurnStartSource::ApprovalResume
+        }
         ResumedContinuationKind::Input => TurnStartSource::InputResume,
     };
     let mut turn_id = None;
@@ -287,8 +289,30 @@ pub(super) fn validate_resumed_continuation_events(
             }
             EventPayload::ToolApprovalResolved {
                 call_id: resolved_call_id,
+                decision,
                 ..
-            } if kind == ResumedContinuationKind::Approval && resolved_call_id == call_id => {
+            } if matches!(
+                kind,
+                ResumedContinuationKind::Approval | ResumedContinuationKind::ApprovalForChat
+            ) && resolved_call_id == call_id =>
+            {
+                if kind == ResumedContinuationKind::ApprovalForChat
+                    && !(matches!(
+                        decision,
+                        ApprovalDecision::Approved {
+                            source: ApprovalDecisionSource::Human,
+                            ..
+                        }
+                    ) && event
+                        .attributes
+                        .get("approval.automatic_for_chat")
+                        .and_then(|value| value.as_bool())
+                        == Some(true))
+                {
+                    return Err(invalid_transition(
+                        "automatic approval for this chat requires a recorded human grant",
+                    ));
+                }
                 resolution_count += 1;
             }
             EventPayload::ToolExecutionFinished {

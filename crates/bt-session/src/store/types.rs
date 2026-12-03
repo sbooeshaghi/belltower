@@ -257,6 +257,7 @@ pub enum ContinuationClaim {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResumedContinuationKind {
     Approval,
+    ApprovalForChat,
     Input,
 }
 

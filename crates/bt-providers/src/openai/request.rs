@@ -33,14 +33,29 @@ pub(super) fn build_chat_request(
             reasoning_details: Vec::new(),
         });
     }
-    messages.extend(request.messages.iter().map(|message| {
-        message_to_openai(
+    for message in &request.messages {
+        let mut translated = message_to_openai(
             provider_id,
             &request.model,
             request.provider_endpoint.as_deref(),
             message,
-        )
-    }));
+        );
+        // One native message per proposal, one assistant tool_calls array on the wire.
+        if message.role == Role::Assistant
+            && message
+                .parts
+                .iter()
+                .all(|part| matches!(part, MessagePart::ToolCall { .. }))
+            && let Some(previous) = messages
+                .last_mut()
+                .and_then(|message| message.tool_calls.as_mut())
+            && let Some(calls) = translated.tool_calls.take()
+        {
+            previous.extend(calls);
+        } else {
+            messages.push(translated);
+        }
+    }
 
     if matches!(provider_id, "kimi" | "openrouter") {
         messages = coalesce_tool_history(messages);

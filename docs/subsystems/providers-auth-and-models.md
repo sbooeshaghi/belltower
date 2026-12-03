@@ -27,6 +27,10 @@ optionally a model inventory. Implementations normalize disclosed reasoning,
 assistant text, tool calls and usage. The runtime owns completion accounting.
 Pricing comes from the shared catalog.
 
+The session records each tool proposal separately. When a response requests
+several tools, the OpenAI-compatible adapter sends those proposals back in
+one assistant `tool_calls` array followed by the corresponding tool results.
+
 Web search and fetch use their own adapters and credentials. A chat can use
 them through any model connection. [Web retrieval providers](tools-context-and-approvals.md#web-retrieval-providers)
 

@@ -154,9 +154,9 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
     fn tool_call_requested(
         &mut self,
         request: &TurnToolCallRequest,
-        message: &bt_core::Message,
+        _message: &bt_core::Message,
     ) -> Result<ToolCallRequestDisposition> {
-        let recorded = self.runtime.record_tool_request_transition(
+        let recorded = self.runtime.record_tool_batch_transition(
             self.session_id,
             self.branch_id,
             self.turn_id,
@@ -170,7 +170,8 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
                 execution_mode: Some(request.metadata.execution_mode),
                 artifact_refs: Vec::new(),
             },
-            message.clone(),
+            request.batch_span,
+            request.new_proposals,
         )?;
         Ok(if recorded {
             ToolCallRequestDisposition::Recorded
@@ -549,6 +550,7 @@ impl TurnOrchestrator<'_> {
     {
         let session_span = session_scope_span(&request.session, request.branch.branch_id);
         async {
+            let mut pending_batch = request.admitted_turn.pending_batch;
             let mut current_branch = request.branch;
             let mut next_turn_id = Some(request.admitted_turn.turn_id);
             let mut next_settings_revision_id = request.admitted_turn.settings_revision_id;
@@ -603,7 +605,7 @@ impl TurnOrchestrator<'_> {
                     // freezes the provider-observed context size so the
                     // recorded summarization completion cannot shift the
                     // trigger decision for the build below.
-                    let context_plan = self.runtime.plan_turn_context_compaction(
+                    let mut context_plan = self.runtime.plan_turn_context_compaction(
                         &turn_session,
                         &current_branch,
                         &connection,
@@ -612,6 +614,11 @@ impl TurnOrchestrator<'_> {
                         false,
                         Some(turn_id),
                     )?;
+                    // The unresolved proposals form the newest indivisible context unit.
+                    // Use local compaction until every result can reach the next model step.
+                    if pending_batch.is_some() {
+                        context_plan.summarization = None;
+                    }
                     let compaction_inputs = self
                         .run_planned_summarization(
                             provider.as_ref(),
@@ -771,7 +778,8 @@ impl TurnOrchestrator<'_> {
                     let started = Instant::now();
                     let turn_loop =
                         TurnLoop::new(provider.clone(), tools, self.runtime.approval_evaluator())
-                            .with_file_versions(file_versions);
+                            .with_file_versions(file_versions)
+                            .with_pending_batch(pending_batch.take());
                     let mut tool_lifecycle = RuntimeToolLifecycleObserver {
                         runtime: self.runtime,
                         session_id: turn_session.session_id,

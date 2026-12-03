@@ -96,6 +96,29 @@ impl BelltowerRuntime {
         approval_request: &ApprovalRequest,
         decision: ApprovalDecision,
     ) -> Result<AdmittedTurn> {
+        self.resume_approval(resumable, approval_request, decision, false)
+    }
+
+    pub fn resume_approval(
+        &self,
+        resumable: &ResumableToolCall,
+        approval_request: &ApprovalRequest,
+        decision: ApprovalDecision,
+        automatic_for_chat: bool,
+    ) -> Result<AdmittedTurn> {
+        if automatic_for_chat
+            && !matches!(
+                decision,
+                ApprovalDecision::Approved {
+                    source: bt_core::ApprovalDecisionSource::Human,
+                    ..
+                }
+            )
+        {
+            return Err(bt_core::BelltowerError::Protocol(
+                "Only a human approval can enable automatic approval for this chat".into(),
+            ));
+        }
         let turn_id = TurnId::new();
         let (connection, model_id) = self
             .resolve_turn_settings(resumable.session.session_id, resumable.settings_revision_id)?;
@@ -113,6 +136,33 @@ impl BelltowerRuntime {
             combine_steer_messages(pending_steers.iter().map(|steer| steer.message.clone()))
         });
         let message_count = current_message_count as u32 + 1 + u32::from(combined_steer.is_some());
+        let mut resolution = apply_turn_id(
+            EventEnvelope::new(
+                resumable.session.session_id,
+                resumable.branch.branch_id,
+                SpanKind::Tool,
+                EventPayload::ToolApprovalResolved {
+                    call_id: approval_request.call_id.clone(),
+                    tool_name: approval_request.tool_name.clone(),
+                    request_fingerprint: Some(approval_request_fingerprint(approval_request)),
+                    resolution: Some(bt_core::ApprovalResolution::from_request(
+                        approval_request,
+                        decision.clone(),
+                    )),
+                    decision: decision.clone(),
+                },
+            ),
+            Some(turn_id),
+        );
+        let kind = if automatic_for_chat {
+            resolution.attributes.insert(
+                "approval.automatic_for_chat".into(),
+                serde_json::Value::Bool(true),
+            );
+            bt_session::ResumedContinuationKind::ApprovalForChat
+        } else {
+            bt_session::ResumedContinuationKind::Approval
+        };
         let mut events = vec![
             self.turn_started_event(
                 resumable.session.session_id,
@@ -125,24 +175,7 @@ impl BelltowerRuntime {
                 TurnStartSource::ApprovalResume,
                 Some(approval_request.call_id.clone()),
             ),
-            apply_turn_id(
-                EventEnvelope::new(
-                    resumable.session.session_id,
-                    resumable.branch.branch_id,
-                    SpanKind::Tool,
-                    EventPayload::ToolApprovalResolved {
-                        call_id: approval_request.call_id.clone(),
-                        tool_name: approval_request.tool_name.clone(),
-                        request_fingerprint: Some(approval_request_fingerprint(approval_request)),
-                        resolution: Some(bt_core::ApprovalResolution::from_request(
-                            approval_request,
-                            decision.clone(),
-                        )),
-                        decision: decision.clone(),
-                    },
-                ),
-                Some(turn_id),
-            ),
+            resolution,
         ];
         self.append_resumed_control_events(
             &mut events,
@@ -160,7 +193,7 @@ impl BelltowerRuntime {
             resumable.turn_id,
             resumable.requested_seq_id,
             resumable.settings_revision_id,
-            bt_session::ResumedContinuationKind::Approval,
+            kind,
             events,
         )?)?;
         self.approvals.seed_reusable_decision(
@@ -168,12 +201,14 @@ impl BelltowerRuntime {
             approval_request_fingerprint(approval_request),
             decision,
         )?;
-        Ok(AdmittedTurn::new(
+        let mut admitted = AdmittedTurn::new(
             resumable.session.session_id,
             resumable.branch.branch_id,
             turn_id,
             resumable.settings_revision_id,
-        ))
+        );
+        admitted.pending_batch = resumable.pending_batch.clone();
+        Ok(admitted)
     }
 
     pub fn record_tool_terminal_transition(
@@ -559,12 +594,14 @@ impl BelltowerRuntime {
             bt_session::ResumedContinuationKind::Input,
             events,
         )?)?;
-        Ok(AdmittedTurn::new(
+        let mut admitted = AdmittedTurn::new(
             resumable.session.session_id,
             resumable.branch.branch_id,
             turn_id,
             resumable.settings_revision_id,
-        ))
+        );
+        admitted.pending_batch = resumable.pending_batch.clone();
+        Ok(admitted)
     }
 
     pub fn queue_message(
@@ -1211,7 +1248,7 @@ impl BelltowerRuntime {
         let session = self
             .load_session(session_id)?
             .ok_or_else(|| bt_core::BelltowerError::InvalidState("session not found".to_owned()))?;
-        let request_identity = {
+        let Some(request_identity) = ({
             let store = self.store.lock().map_err(|_| {
                 bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned())
             })?;
@@ -1241,12 +1278,9 @@ impl BelltowerRuntime {
                     })
                     .map(|run| (run.branch_id, run.turn_id, run.requested_seq_id)),
             }
-        }
-        .ok_or_else(|| {
-            bt_core::BelltowerError::InvalidState(format!(
-                "tool call `{call_id}` changed before resume identity could be loaded"
-            ))
-        })?;
+        }) else {
+            return Ok(None);
+        };
         let branch_id = request_identity.0.ok_or_else(|| {
             bt_core::BelltowerError::InvalidState(format!(
                 "tool call `{call_id}` is missing canonical branch metadata"
@@ -1275,27 +1309,75 @@ impl BelltowerRuntime {
         })?;
         let session = self.session_for_settings_revision(&session, settings_revision_id)?;
 
-        let expected_file_hash = if tool_name == "write" {
-            let store = self.store.lock().map_err(|_| {
-                bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned())
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
+        let proposals = store.tool_batch_proposals(session_id, branch_id, &call_id)?;
+        let (mut source_turn, mut source_seq) = (turn_id, requested_seq_id);
+        let mut pending_batch = None;
+        if let Some(first) = proposals.first() {
+            source_turn = first.turn_id.ok_or_else(|| {
+                bt_core::BelltowerError::InvalidState("tool batch has no source turn".into())
             })?;
-            // A sibling read or a later turn cannot change an outstanding proposal.
-            if let Some(boundary) =
-                store.model_request_before(session_id, branch_id, turn_id, requested_seq_id)?
-            {
-                let history = store.load_context_messages(session_id, branch_id)?;
-                let prior = history
-                    .iter()
-                    .filter(|record| record.visible_seq_id.is_some_and(|seq| seq < boundary));
-                bt_tools::FileVersions::from_messages(prior.map(|record| &record.message))
-                    .for_write(&session.project_root, &arguments)
-            } else {
-                None
+            source_seq = first.seq_id.ok_or_else(|| {
+                bt_core::BelltowerError::InvalidState("tool batch has no journal sequence".into())
+            })?;
+            let span_id = first.span_id;
+            let mut messages = proposals
+                .into_iter()
+                .filter_map(|event| match event.payload {
+                    EventPayload::MessageAppended { message } => Some(message),
+                    _ => None,
+                });
+            messages
+                .find(|message| {
+                    message
+                        .tool_call()
+                        .is_some_and(|call| call.call_id == call_id.0)
+                })
+                .ok_or_else(|| {
+                    bt_core::BelltowerError::InvalidState(
+                        "pending call is missing from its proposal batch".into(),
+                    )
+                })?;
+            let remaining: Vec<_> = messages.collect();
+            if !remaining.is_empty() {
+                pending_batch = Some(bt_agent::PendingToolBatch {
+                    span_id,
+                    messages: remaining,
+                    file_versions: Default::default(),
+                });
             }
-        } else {
-            None
-        };
+        }
+        let mut versions = bt_tools::FileVersions::default();
+        if (tool_name == "write"
+            || pending_batch.as_ref().is_some_and(|batch| {
+                batch.messages.iter().any(|message| {
+                    message
+                        .tool_call()
+                        .is_some_and(|call| call.tool_name == "write")
+                })
+            }))
+            && let Some(boundary) =
+                store.model_request_before(session_id, branch_id, source_turn, source_seq)?
+        {
+            let history = store.load_context_messages(session_id, branch_id)?;
+            versions = bt_tools::FileVersions::from_messages(
+                history
+                    .iter()
+                    .filter(|record| record.visible_seq_id.is_some_and(|seq| seq < boundary))
+                    .map(|record| &record.message),
+            );
+        }
+        let expected_file_hash = (tool_name == "write")
+            .then(|| versions.for_write(&session.project_root, &arguments))
+            .flatten();
+        if let Some(batch) = &mut pending_batch {
+            batch.file_versions = versions;
+        }
         Ok(Some(ResumableToolCall {
+            pending_batch,
             session,
             branch,
             turn_id,
@@ -1404,7 +1486,7 @@ fn require_resumed_continuation_claim(outcome: ContinuationClaim) -> Result<()> 
     }
 }
 
-fn tool_terminal_events(
+pub(super) fn tool_terminal_events(
     session_id: SessionId,
     branch_id: bt_core::BranchId,
     turn_id: TurnId,

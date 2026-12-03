@@ -862,9 +862,17 @@ async fn set_chat_approval_mode(
     Ok(Json(request.automatic))
 }
 
+#[derive(Deserialize)]
+struct ApprovalOptions {
+    request_seq: Option<i64>,
+    #[serde(default)]
+    automatic_for_chat: bool,
+}
+
 async fn approve_tool(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
+    Query(options): Query<ApprovalOptions>,
     ApiJson(request): ApiJson<ApproveToolRequest>,
 ) -> Result<StatusCode, ApiError> {
     let session = require_session(&state, session_id)?;
@@ -874,6 +882,11 @@ async fn approve_tool(
     let resumable = state
         .runtime
         .resumable_approval_call(session.session_id, call_id.clone(), &tool_name)?
+        .filter(|pending| {
+            options
+                .request_seq
+                .is_none_or(|seq| pending.requested_seq_id == seq)
+        })
         .ok_or_else(|| not_found_error("pending approval"))?;
     let branch = resumable.branch.clone();
 
@@ -900,11 +913,30 @@ async fn approve_tool(
                 requested_at: time::OffsetDateTime::now_utc(),
             }
         };
-        let resumed = state.runtime.bootstrap_resumed_approval_turn(
+        let resumed = match state.runtime.resume_approval(
             &resumable,
             &approval_request,
             request.decision,
-        )?;
+            options.automatic_for_chat,
+        ) {
+            Ok(turn) => turn,
+            Err(error) => {
+                // Another client can win after this handler read the prompt.
+                if options.request_seq.is_some()
+                    && !state
+                        .runtime
+                        .task_pending_approvals(session_id)?
+                        .iter()
+                        .any(|e| {
+                            e.session_id == session_id
+                                && e.seq_id == Some(resumable.requested_seq_id)
+                        })
+                {
+                    return Err(ApiError(not_found_error("pending approval")));
+                }
+                return Err(error.into());
+            }
+        };
         let turn_session = state
             .runtime
             .session_for_settings_revision(&resumable.session, resumed.settings_revision_id())?;

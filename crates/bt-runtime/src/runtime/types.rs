@@ -65,8 +65,9 @@ pub enum SpawnActor {
     Runtime,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct AdmittedTurn {
+    pub(crate) pending_batch: Option<bt_agent::PendingToolBatch>,
     pub(crate) session_id: SessionId,
     pub(crate) branch_id: bt_core::BranchId,
     pub(crate) turn_id: TurnId,
@@ -81,6 +82,7 @@ impl AdmittedTurn {
         settings_revision_id: u64,
     ) -> Self {
         Self {
+            pending_batch: None,
             session_id,
             branch_id,
             turn_id,
@@ -109,7 +111,7 @@ impl AdmittedTurn {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum UserMessageAdmission {
     Started(AdmittedTurn),
     Queued { position: usize },
@@ -137,6 +139,7 @@ pub(crate) struct PendingToolCallContext {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResumableToolCall {
+    pub(crate) pending_batch: Option<bt_agent::PendingToolBatch>,
     pub session: SessionRecord,
     pub branch: BranchRecord,
     pub turn_id: TurnId,

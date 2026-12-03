@@ -3268,16 +3268,31 @@ fn reopened_runtime_closes_interrupted_user_message_turns() {
             None,
         )
         .expect("turn started");
+    let proposals = ["call-list", "not-started"].map(|id| {
+        Message::from_part(
+            Role::Assistant,
+            MessagePart::ToolCall {
+                call: ToolCall {
+                    call_id: id.into(),
+                    tool_name: "list".into(),
+                    arguments: json!({"path":"."}),
+                },
+            },
+        )
+    });
     runtime
-        .record_tool_call_requested(
+        .record_tool_batch_transition(
             session.session_id,
             branch.branch_id,
+            turn_id,
             ToolCallId::new("call-list"),
-            "list".to_owned(),
-            json!({ "path": "." }),
-            Some(turn_id),
+            "list".into(),
+            json!({"path":"."}),
+            ToolOperationContext::default(),
+            Some(bt_core::SpanId::new()),
+            &proposals,
         )
-        .expect("tool call requested");
+        .unwrap();
     drop(runtime);
 
     let reopened = BelltowerRuntime::open(config, file.path()).expect("reopened runtime");
@@ -3311,6 +3326,19 @@ fn reopened_runtime_closes_interrupted_user_message_turns() {
         result.output["error"]["code"],
         "tool_outcome_unknown_after_restart"
     );
+    let unstarted: Vec<_> = reopened
+        .all_events(session.session_id)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.payload {
+            EventPayload::ToolExecutionFinished {
+                call_id, result, ..
+            } if call_id.0 == "not-started" => Some(result),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(unstarted.len(), 1);
+    assert_eq!(unstarted[0].output["error"]["code"], "tool_not_started");
 }
 
 #[test]

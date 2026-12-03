@@ -209,20 +209,22 @@ user message
 -> turn.finished
 ```
 
-The tool request and terminal result boundaries are synchronous. The operation
-metadata, request event, and corresponding model-visible assistant tool-call
-message are one runtime-owned atomic transition. Failure to persist that
-transition prevents execution. The terminal event and corresponding
-model-visible tool-result message form a second atomic transition; failure to
-persist it prevents the result from entering context or triggering another
-provider call. Both transitions prove that the exact session/branch/turn still
-owns the active slot before appending, so an already-recovered stale runtime
-cannot add tool lifecycle evidence. Persistence and provider context share the exact tool-call and
-tool-result message identities; the following context manifest points back to
-those canonical message rows and sequence identifiers. Final turn-result
-persistence filters lifecycle-owned tool-call and tool-result messages while
-persisting the remaining transcript messages, so the lifecycle observer cannot
-create duplicate rows.
+Before the first tool runs, the runtime commits every assistant tool-call
+message from the model response together with the first tool's operation
+metadata and request event. Multiple proposals share one span, in model order.
+Each later tool records its own operation and request against that span when
+it reaches the front of the batch. A reviewer can distinguish what the model
+proposed from what actually ran.
+
+The terminal event and model-visible result for each tool commit together.
+Both request and result transactions require the exact active turn owner.
+The next model step sees the same message identities that appear in the
+context manifest. Final turn persistence skips those already-recorded messages.
+
+An approval or input resumes the remaining proposals in order under the
+chat's current permissions and the original model request's file observations.
+Only the collaborator who claims the pending request can resolve it.
+
 Runtime refreshes source branch and sequence references immediately before each
 provider call, including same-turn continuations after safe tools that require
 no approval. It does not reuse the pre-tool manifest boundary for later calls.

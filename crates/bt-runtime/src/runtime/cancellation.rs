@@ -145,9 +145,59 @@ impl BelltowerRuntime {
         operation: bt_core::ToolOperationContext,
         message: Message,
     ) -> Result<bool> {
-        let events = tool_request_events(
-            session_id, branch_id, turn_id, call_id, tool_name, arguments, operation, message,
+        self.record_tool_batch_transition(
+            session_id,
+            branch_id,
+            turn_id,
+            call_id,
+            tool_name,
+            arguments,
+            operation,
+            None,
+            &[message],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_tool_batch_transition(
+        &self,
+        session_id: SessionId,
+        branch_id: bt_core::BranchId,
+        turn_id: TurnId,
+        call_id: ToolCallId,
+        tool_name: String,
+        arguments: serde_json::Value,
+        operation: bt_core::ToolOperationContext,
+        batch_span: Option<bt_core::SpanId>,
+        proposals: &[Message],
+    ) -> Result<bool> {
+        let mut events = tool_operation_request_events(
+            session_id,
+            branch_id,
+            call_id,
+            tool_name,
+            arguments,
+            operation,
+            Some(turn_id),
         );
+        for event in &mut events {
+            event.parent_span_id = batch_span;
+        }
+        for message in proposals {
+            let mut event = EventEnvelope::new(
+                session_id,
+                branch_id,
+                SpanKind::Agent,
+                EventPayload::MessageAppended {
+                    message: message.clone(),
+                },
+            )
+            .with_turn_id(turn_id);
+            if let Some(span) = batch_span {
+                event.span_id = span;
+            }
+            events.push(event);
+        }
         self.ensure_session_started_for(session_id, branch_id)?;
         self.take_store_append_fault_for_test()?;
         let mut store = self
@@ -188,37 +238,6 @@ impl BelltowerRuntime {
             .load_session_control(session_id)?
             .is_some_and(|state| state.cancel_requested))
     }
-}
-
-fn tool_request_events(
-    session_id: SessionId,
-    branch_id: bt_core::BranchId,
-    turn_id: TurnId,
-    call_id: ToolCallId,
-    tool_name: String,
-    arguments: serde_json::Value,
-    operation: bt_core::ToolOperationContext,
-    message: Message,
-) -> Vec<EventEnvelope> {
-    let mut events = tool_operation_request_events(
-        session_id,
-        branch_id,
-        call_id,
-        tool_name,
-        arguments,
-        operation,
-        Some(turn_id),
-    );
-    events.push(apply_turn_id(
-        EventEnvelope::new(
-            session_id,
-            branch_id,
-            SpanKind::Agent,
-            EventPayload::MessageAppended { message },
-        ),
-        Some(turn_id),
-    ));
-    events
 }
 
 #[allow(clippy::too_many_arguments)]

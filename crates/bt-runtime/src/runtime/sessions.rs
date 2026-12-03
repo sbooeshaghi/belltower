@@ -291,7 +291,7 @@ impl BelltowerRuntime {
                 bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned())
             })?;
             let mut terminal_events = terminal_events;
-            let cancelled = apply_cancel_precedence(&store, session_id, &mut terminal_events)?;
+            let cancelled = prepare_terminal_events(&store, session_id, &mut terminal_events)?;
             let seq_ids = store.commit_turn_terminal_transition(
                 session_id,
                 branch_id,
@@ -313,7 +313,7 @@ impl BelltowerRuntime {
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
         let mut terminal_events = terminal_events;
-        let cancelled = apply_cancel_precedence(&store, session_id, &mut terminal_events)?;
+        let cancelled = prepare_terminal_events(&store, session_id, &mut terminal_events)?;
         let committed = store.commit_budget_terminal_transition(
             &checkpoint,
             &cancellation,
@@ -892,6 +892,48 @@ impl BelltowerRuntime {
         );
         self.append_event(event)
     }
+}
+
+fn prepare_terminal_events(
+    store: &SqliteSessionStore,
+    session_id: SessionId,
+    events: &mut Vec<EventEnvelope>,
+) -> Result<bool> {
+    let cancelled = apply_cancel_precedence(store, session_id, events)?;
+    if let Some(finish) = events.last()
+        && let EventPayload::TurnFinished {
+            turn_id, status, ..
+        } = &finish.payload
+        && matches!(status.as_str(), "cancelled" | "failed")
+    {
+        let branch = finish.branch_id;
+        let turn = *turn_id;
+        let skipped = store
+            .unstarted_batch_calls(session_id, branch, turn)?
+            .into_iter()
+            .flat_map(|call| {
+                let result = ToolResultEnvelope {
+                    call_id: ToolCallId::new(call.call_id),
+                    tool_name: call.tool_name,
+                    is_error: true,
+                    duration_ms: None,
+                    output: serde_json::json!({"error": {
+                        "code": "tool_not_started",
+                        "message": "The turn stopped before this tool ran."
+                    }}),
+                };
+                super::control_plane::tool_terminal_events(
+                    session_id,
+                    branch,
+                    turn,
+                    result.clone(),
+                    tool_result_message(result),
+                )
+            });
+        let before_finish = events.len() - 1;
+        events.splice(before_finish..before_finish, skipped);
+    }
+    Ok(cancelled)
 }
 
 fn apply_cancel_precedence(
