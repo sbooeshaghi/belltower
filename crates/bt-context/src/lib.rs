@@ -1353,14 +1353,20 @@ fn truncate_tool_output(output: &Value, max_lines: usize, max_bytes: usize) -> V
 }
 
 fn truncate_text(text: &str, max_lines: usize, max_bytes: usize) -> String {
-    let mut lines = text.lines().take(max_lines).collect::<Vec<_>>().join("\n");
-    if lines.len() > max_bytes {
-        lines.truncate(lines.floor_char_boundary(max_bytes));
+    let byte_end = text.floor_char_boundary(max_bytes.min(text.len()));
+    let end: usize = text[..byte_end]
+        .split_inclusive('\n')
+        .take(max_lines)
+        .map(str::len)
+        .sum();
+    let mut output = text[..end].to_owned();
+    if end < text.len() {
+        if !output.is_empty() && !output.ends_with('\n') {
+            output.push('\n');
+        }
+        output.push_str("...[truncated]");
     }
-    if lines != text {
-        lines.push_str("\n...[truncated]");
-    }
-    lines
+    output
 }
 
 fn collect_file_activity(messages: &[Message]) -> FileActivity {
@@ -1560,6 +1566,25 @@ mod tests {
     };
     use camino::Utf8PathBuf;
     use serde_json::json;
+
+    #[test]
+    fn tool_output_marks_truncation_only_when_bytes_are_omitted() {
+        for text in [
+            "sample,value\nA,17\nB,28\n",
+            "a\r\nb\r\n",
+            "\n\n",
+            "last line",
+            "",
+        ] {
+            let raw = json!({"content": text});
+            assert_eq!(
+                super::truncate_tool_output(&raw, text.lines().count(), text.len()),
+                raw
+            );
+        }
+        assert_eq!(super::truncate_text("a\nb\n", 1, 32), "a\n...[truncated]");
+        assert_eq!(super::truncate_text("xβz", 2, 2), "x\n...[truncated]");
+    }
 
     fn test_session() -> SessionRecord {
         SessionRecord {
