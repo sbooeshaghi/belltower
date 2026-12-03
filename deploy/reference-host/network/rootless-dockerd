@@ -1,0 +1,49 @@
+#!/usr/bin/python3
+"""Load the workspace firewall in RootlessKit's namespace before starting Docker."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from install import public_dns, public_resolvers, render
+
+
+def main():
+    uid_map = Path("/proc/self/uid_map").read_text().splitlines()[0].split()
+    if (
+        os.geteuid() != 0
+        or uid_map[0] != "0"
+        or uid_map[1] == "0"
+        or os.environ.get("_DOCKERD_ROOTLESS_CHILD") != "1"
+        or os.environ.get("DOCKERD_ROOTLESS_ROOTLESSKIT_NET") != "slirp4netns"
+        or os.environ.get("DOCKERD_ROOTLESS_ROOTLESSKIT_DISABLE_HOST_LOOPBACK")
+        != "true"
+    ):
+        raise SystemExit(
+            "Expected a rootless slirp4netns engine with host loopback disabled."
+        )
+    directory = Path(os.environ["XDG_RUNTIME_DIR"]) / "belltower-workspace-web"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    ready = directory / "ready"
+    ready.unlink(missing_ok=True)
+    if not Path(f"/run/belltower-web-host-{uid_map[1]}/ready").is_file():
+        raise SystemExit("Install the physical-host guard for this site account first.")
+    resolvers = public_dns(public_resolvers())
+    route = json.loads(
+        subprocess.check_output(["ip", "-j", "-4", "route", "get", resolvers[0]])
+    )
+    subprocess.run(
+        ["/usr/sbin/nft", "-f", "-"],
+        input=render(route[0]["dev"], resolvers),
+        text=True,
+        check=True,
+    )
+    ready.touch(mode=0o600)
+    dns = [arg for resolver in resolvers for arg in ("--dns", resolver)]
+    os.execvp("dockerd", ["dockerd", *dns, *sys.argv[1:]])
+
+
+if __name__ == "__main__":
+    main()

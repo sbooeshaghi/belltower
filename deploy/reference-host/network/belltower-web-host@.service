@@ -1,0 +1,12 @@
+[Unit]
+Description=Keep Belltower site UID %i away from this host's web ports
+After=nftables.service
+Before=user@%i.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=belltower-web-host-%i
+ExecStart=/usr/sbin/nft -f /etc/belltower/rootless-web-%i.nft
+ExecStartPost=/usr/bin/touch /run/belltower-web-host-%i/ready
+ExecReload=/usr/sbin/nft -f /etc/belltower/rootless-web-%i.nft

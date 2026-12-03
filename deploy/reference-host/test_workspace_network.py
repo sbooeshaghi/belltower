@@ -124,7 +124,7 @@ class LiveNetworkTests(unittest.TestCase):
         # data belonging to another user are used for this isolation check.
         denied = """import socket, sys
 try:
-    s = socket.create_connection((sys.argv[1], 80), timeout=2)
+    s = socket.create_connection((sys.argv[1], int(sys.argv[2]) if len(sys.argv)>2 else 80), timeout=2)
 except OSError:
     print('blocked')
 else:
@@ -144,6 +144,10 @@ with urllib.request.urlopen(url, timeout=15) as r:
             )
             self.assertEqual(python(worker, denied, peer_ip), "blocked")
             self.assertEqual(python(worker, denied, gateway), "blocked")
+            # Use a known listening public HTTPS address of this physical host.
+            # In a rootless engine it is outside the bridge's network namespace.
+            if host := os.environ.get("BT_TEST_WEB_HOST"):
+                self.assertEqual(python(worker, denied, host, "443"), "blocked")
         network.start_worker(worker, "offline")
         self.assertEqual(python(worker, denied, "1.1.1.1"), "blocked")
         self.assertEqual(

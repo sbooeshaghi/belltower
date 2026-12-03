@@ -1,0 +1,11 @@
+services:
+  gateway:
+    environment:
+      BT_WORKSPACE_NETWORK: public-web
+    volumes:
+      - type: bind
+        source: ${XDG_RUNTIME_DIR:?run as the site service account}/belltower-workspace-web
+        target: /run/belltower-workspace-web
+        read_only: true
+        bind:
+          create_host_path: false

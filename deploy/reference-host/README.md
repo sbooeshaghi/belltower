@@ -117,4 +117,29 @@ docker compose -f deploy/reference-host/compose.yaml exec gateway belltower logi
 
 The optional **Team host images** GitHub Actions workflow builds the two Linux amd64 images off-host. Download its artifact, verify it with `sha256sum -c team-images.sha256`, and run `docker load -i team-images.tar.gz` on the site's engine in place of the two build commands. Use the workflow's checkout revision for both image tags.
 
-Point the site's HTTPS reverse proxy to `127.0.0.1:$BT_PORT`. Use the same port in `host.json`. The gateway runs with a read-only root filesystem. Workspace commands start offline. Model requests, configured web search, and direct web fetch run on the controller. The filtered bridge for a system Docker engine applies only inside that engine's own network namespace.
+Point the site's HTTPS reverse proxy to `127.0.0.1:$BT_PORT`. Use the same port in `host.json`. The gateway runs with a read-only root filesystem. Workspace commands start offline. Model requests, configured web search, and direct web fetch run on the controller.
+
+### Public web access with rootless Docker
+
+Use a dedicated Linux site account, a systemd user Docker service, and the `slirp4netns` network driver. Two short rulesets enforce the same workspace policy described above. The bridge firewall runs inside the engine's network namespace before Docker starts. A host rule blocks connections from the site account to web ports on all of the machine's own addresses, including addresses added later.
+
+1. As an administrator, run `sudo python3 -I deploy/reference-host/network/install.py --rootless-user SITE_ACCOUNT`. This orders the site account's user manager after the host firewall at boot.
+2. As the site account, set the following in a `systemctl --user edit docker.service` drop-in. Give `DOCKERD` the absolute path to the executable in a persistent checkout.
+
+   ```ini
+   [Service]
+   Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_NET=slirp4netns
+   Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_DISABLE_HOST_LOOPBACK=true
+   Environment=DOCKERD=/absolute/path/to/belltower/deploy/reference-host/network/rootless-dockerd
+   ```
+
+3. Once the site is idle, restart its engine. With the same site environment as the container installation, provision the bridge, then start the gateway with the network overlay.
+
+   ```sh
+   systemctl --user restart docker.service
+   docker compose -f deploy/reference-host/compose.yaml -f deploy/reference-host/compose.public-web.yaml \
+     run --rm --no-deps gateway python /opt/belltower/deploy/reference-host/workspace_network.py provision
+   docker compose -f deploy/reference-host/compose.yaml -f deploy/reference-host/compose.public-web.yaml up -d
+   ```
+
+Use both Compose files on subsequent releases. The gateway checks firewall readiness when opening each workspace. To test host isolation, set `BT_TEST_WEB_HOST` to a public IPv4 address on which this machine serves HTTPS when running the two-worker test. The independent host rule can also be tested as an unprivileged Linux user with `unshare --map-root-user --net python3 deploy/reference-host/network/test-rootless-host.py`.

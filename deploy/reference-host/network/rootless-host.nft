@@ -1,0 +1,10 @@
+# slirp4netns opens outward sockets as the site account. Match the kernel's
+# current local addresses here, before a published Docker port can be DNATed.
+add table inet belltower_web_host___UID__
+delete table inet belltower_web_host___UID__
+table inet belltower_web_host___UID__ {
+    chain output {
+        type filter hook output priority -110; policy accept;
+        meta skuid __UID__ ct direction original fib daddr type local tcp dport { 80, 443 } counter reject
+    }
+}
