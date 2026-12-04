@@ -2,6 +2,7 @@
 
 use axum::{
     Router,
+    body::Body,
     extract::Path,
     http::{StatusCode, header},
     response::{IntoResponse, Response},
@@ -14,7 +15,20 @@ pub const PROSE_JS: &str = include_str!("workspace/prose.mjs");
 
 pub const MENTIONS_JS: &str = include_str!("workspace/mentions.mjs");
 
-fn asset(mime: &'static str, body: &'static str) -> Response {
+async fn asset(mime: &'static str, name: &str, embedded: &'static str) -> Response {
+    let body = if cfg!(debug_assertions) && std::env::var("BELLTOWER_WEB_DEV").as_deref() == Ok("1")
+    {
+        // The router only passes names of shipped assets.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/workspace")
+            .join(name);
+        match tokio::fs::read(path).await {
+            Ok(bytes) => Body::from(bytes),
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    } else {
+        Body::from(embedded)
+    };
     (
         [
             (header::CONTENT_TYPE, mime),
@@ -36,18 +50,20 @@ pub fn router() -> Router {
     Router::new()
         .route(
             "/workspace",
-            get(|| async {
+            get(|| {
                 asset(
                     "text/html; charset=utf-8",
+                    "index.html",
                     include_str!("workspace/index.html"),
                 )
             }),
         )
         .route(
             "/workspace.css",
-            get(|| async {
+            get(|| {
                 asset(
                     "text/css; charset=utf-8",
+                    "style.css",
                     include_str!("workspace/style.css"),
                 )
             }),
@@ -69,7 +85,7 @@ pub fn router() -> Router {
                     "thread.mjs" => include_str!("workspace/thread.mjs"),
                     _ => return StatusCode::NOT_FOUND.into_response(),
                 };
-                asset("text/javascript; charset=utf-8", body)
+                asset("text/javascript; charset=utf-8", &file, body).await
             }),
         )
 }

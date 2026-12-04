@@ -129,6 +129,13 @@ original browser implementation, not the proprietary desktop UI source.
 
 ## Live scientific workspace
 
+For local UI development, run the debug server with
+`BELLTOWER_WEB_DEV=1 cargo run -p bt-server -- --web` and open
+`/workspace`. Refresh after editing HTML, CSS, or JavaScript in
+`crates/bt-web/src/workspace/`. The running session and its journal stay open
+during edits. The same setting works with `bt-record serve --workspace` for a
+recorded example. Release binaries embed the client.
+
 The session usage control reads completed calls and turn durations from the native journal, including context summarization. Its latency is the mean duration of a completed model call. Costs use the amounts recorded by the harness and flag calls with missing prices. Use the arrows or Enter and Shift+Enter to move between message search results. Earlier pages load while you search. A stop request names the active turn so a delayed click cannot cancel a subsequent turn.
 
 Scientific prose in live chat and the portable viewer uses the same renderer. It loads a bundled MIT-licensed KaTeX module on the first formula and produces browser-native MathML. Code and the original message text remain available in the trace.
