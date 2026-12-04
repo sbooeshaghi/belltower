@@ -22,7 +22,7 @@ impl BelltowerRuntime {
                 if let EventPayload::MessageAppended { message } = &event.payload {
                     messages.push(message.clone());
                 }
-                self.publish_committed_event(event, seq);
+                self.publish_committed_event(&store, event, seq);
             }
         }
         messages.extend(self.active_mailbox_followups(
@@ -86,7 +86,7 @@ impl BelltowerRuntime {
             )));
         }
         let seq_id = store.append_event(&event)?;
-        self.publish_committed_event(event, seq_id);
+        self.publish_committed_event(&store, event, seq_id);
         Ok(seq_id)
     }
 

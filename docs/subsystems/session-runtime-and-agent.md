@@ -145,7 +145,9 @@ Important design rules:
 - budget policy is also a session-scoped projection, but every
   `budget.configured` event records the operator's explicit invocation branch;
   neither settings nor budget updates infer the default branch
-- canonical events are committed before any SSE or tracing projection is emitted
+- tracing and live delivery follow the canonical commit. Live subscribers
+  receive events in journal order. The HTTP stream
+  replays from the last delivered sequence number when a notification skips ahead.
 - if the canonical store is unavailable, canonical turn progression stops rather than silently degrading into a non-durable mode
 
 Model-visible turn input is also store-owned. Runtime context preparation loads

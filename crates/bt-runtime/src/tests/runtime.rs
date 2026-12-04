@@ -73,9 +73,27 @@ fn concurrent_runtime_commits_publish_in_canonical_sequence_order() {
             None,
         )
         .expect("session creation");
+    let turn = TurnId::new();
     runtime
-        .append_message(&session, &branch, Role::Assistant, "seed")
-        .expect("seed canonical stream");
+        .record_turn_started(
+            session.session_id,
+            branch.branch_id,
+            turn,
+            "openai".into(),
+            "o4-mini".into(),
+            1,
+            session.settings_revision_id,
+            TurnStartSource::UserMessage,
+            None,
+        )
+        .unwrap();
+    let cursor = runtime
+        .all_events(session.session_id)
+        .unwrap()
+        .last()
+        .unwrap()
+        .seq_id;
+    let connection = runtime.connection(&session.connection_id).unwrap();
     let mut receiver = runtime.subscribe();
 
     let writer_count = 32;
@@ -86,34 +104,61 @@ fn concurrent_runtime_commits_publish_in_canonical_sequence_order() {
             let barrier = Arc::clone(&barrier);
             let session = session.clone();
             let branch = branch.clone();
+            let connection = connection.clone();
             thread::spawn(move || {
                 barrier.wait();
-                runtime
-                    .append_message(
-                        &session,
-                        &branch,
-                        Role::Assistant,
-                        format!("concurrent-{index}"),
-                    )
-                    .expect("append concurrent event")
+                let text = format!("concurrent-{index}");
+                match index % 3 {
+                    0 => {
+                        runtime
+                            .append_message(&session, &branch, Role::User, text)
+                            .unwrap();
+                    }
+                    1 => {
+                        runtime
+                            .record_raw_chunk(
+                                session.session_id,
+                                branch.branch_id,
+                                connection.provider,
+                                "response".into(),
+                                Some(1),
+                                text.as_bytes(),
+                                Some(turn),
+                            )
+                            .unwrap();
+                    }
+                    _ => {
+                        runtime
+                            .record_live_completion_chunk(
+                                &session,
+                                &branch,
+                                &connection,
+                                turn,
+                                &bt_core::CompletionChunk {
+                                    serving_provider: None,
+                                    llm_call_ordinal: Some(1),
+                                    deltas: vec![bt_core::CompletionDelta::AppendText {
+                                        text: text.clone(),
+                                    }],
+                                    usage: None,
+                                    raw: Some(json!({"content": text})),
+                                },
+                            )
+                            .unwrap();
+                    }
+                }
             })
         })
         .collect::<Vec<_>>();
 
-    let mut committed = handles
-        .into_iter()
-        .map(|handle| handle.join().expect("writer thread"))
-        .collect::<Vec<_>>();
-    committed.sort_unstable();
-    let published = (0..writer_count)
-        .map(|_| {
-            receiver
-                .blocking_recv()
-                .expect("receive committed event")
-                .seq_id
-                .expect("published sequence id")
-        })
-        .collect::<Vec<_>>();
+    for handle in handles {
+        handle.join().expect("writer thread");
+    }
+    let committed = runtime
+        .replay_events_after(session.session_id, cursor, 100)
+        .unwrap();
+    assert_eq!(committed.len(), writer_count + writer_count / 3);
+    let published: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok()).collect();
     assert_eq!(published, committed);
 }
 

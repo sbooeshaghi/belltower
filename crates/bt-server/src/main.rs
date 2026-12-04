@@ -1244,6 +1244,7 @@ async fn stream_session_events(
 
     let stream = stream! {
         let mut last_seen = last_event_id;
+        let mut observed = last_event_id.unwrap_or_default();
         let mut replay_required = true;
 
         loop {
@@ -1271,20 +1272,30 @@ async fn stream_session_events(
                         break;
                     }
                 }
+                observed = observed.max(last_seen.unwrap_or_default());
                 replay_required = false;
             }
 
             match receiver.recv().await {
                 Ok(event) => {
+                    let Some(seq_id) = event.seq_id else {
+                        replay_required = true;
+                        continue;
+                    };
+                    if seq_id <= observed {
+                        continue;
+                    }
+                    // The bus covers all sessions. Contiguous notifications need no database read.
+                    let gap = seq_id != observed + 1;
+                    observed = seq_id;
+                    if gap {
+                        replay_required = true;
+                        continue;
+                    }
                     if event.session_id != session_id {
                         continue;
                     }
-                    if let (Some(seen), Some(seq_id)) = (last_seen, event.seq_id)
-                        && seq_id <= seen
-                    {
-                        continue;
-                    }
-                    last_seen = event.seq_id.or(last_seen);
+                    last_seen = Some(seq_id);
                     yield Ok::<Event, Infallible>(sse_event_for(event));
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {

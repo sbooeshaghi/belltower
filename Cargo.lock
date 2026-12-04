@@ -495,6 +495,7 @@ dependencies = [
  "bt-readiness",
  "bt-recorder",
  "bt-runtime",
+ "bt-session",
  "bt-tools",
  "bt-web",
  "bt-workspace",

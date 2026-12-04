@@ -120,7 +120,7 @@ impl BelltowerRuntime {
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
         let seq_ids = store.create_session_with_events(&session, &branch, &events)?;
         for (event, seq_id) in events.into_iter().zip(seq_ids) {
-            self.publish_committed_event(event, seq_id);
+            self.publish_committed_event(&store, event, seq_id);
         }
 
         Ok((session, branch))
@@ -153,9 +153,9 @@ impl BelltowerRuntime {
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
         let committed = store.commit_budget_configuration(&configuration, &cancellation)?;
-        self.publish_committed_event(configuration, committed.configuration_seq_id);
+        self.publish_committed_event(&store, configuration, committed.configuration_seq_id);
         if let Some(seq_id) = committed.cancellation_seq_id {
-            self.publish_committed_event(cancellation, seq_id);
+            self.publish_committed_event(&store, cancellation, seq_id);
         }
         drop(store);
         Ok(committed.configuration_seq_id)
@@ -257,9 +257,9 @@ impl BelltowerRuntime {
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
         let committed = store.commit_budget_checkpoint(&checkpoint, &cancellation)?;
-        self.publish_committed_event(checkpoint, committed.checkpoint_seq_id);
+        self.publish_committed_event(&store, checkpoint, committed.checkpoint_seq_id);
         if let Some(seq_id) = committed.cancellation_seq_id {
-            self.publish_committed_event(cancellation, seq_id);
+            self.publish_committed_event(&store, cancellation, seq_id);
         }
         drop(store);
 
@@ -299,7 +299,7 @@ impl BelltowerRuntime {
                 &terminal_events,
             )?;
             for (event, seq_id) in terminal_events.into_iter().zip(seq_ids.iter().copied()) {
-                self.publish_committed_event(event, seq_id);
+                self.publish_committed_event(&store, event, seq_id);
             }
             drop(store);
             return Ok(ActiveTurnFinishOutcome {
@@ -319,15 +319,15 @@ impl BelltowerRuntime {
             &cancellation,
             &terminal_events,
         )?;
-        self.publish_committed_event(checkpoint, committed.checkpoint_seq_id);
+        self.publish_committed_event(&store, checkpoint, committed.checkpoint_seq_id);
         if let Some(seq_id) = committed.cancellation_seq_id {
-            self.publish_committed_event(cancellation, seq_id);
+            self.publish_committed_event(&store, cancellation, seq_id);
         }
         for (event, seq_id) in terminal_events
             .into_iter()
             .zip(committed.terminal_seq_ids.iter().copied())
         {
-            self.publish_committed_event(event, seq_id);
+            self.publish_committed_event(&store, event, seq_id);
         }
         drop(store);
 
@@ -669,7 +669,6 @@ impl BelltowerRuntime {
                 &events[3],
             )?
         };
-        drop(store);
         let receipt =
             initial_message.map(|(message, sent, received)| RelatedSessionMessageReceipt {
                 message_id: message.message_id,
@@ -680,7 +679,7 @@ impl BelltowerRuntime {
                 status: RelatedSessionMessageStatus::Pending,
             });
         for (event, seq_id) in events.into_iter().zip(seq_ids) {
-            self.publish_committed_event(event, seq_id);
+            self.publish_committed_event(&store, event, seq_id);
         }
 
         Ok((child_session, child_branch, receipt))
@@ -735,7 +734,7 @@ impl BelltowerRuntime {
             tool_mode,
             provider_endpoint,
         )?;
-        self.publish_committed_event(committed.event, committed.seq_id);
+        self.publish_committed_event(&store, committed.event, committed.seq_id);
         Ok(committed.session)
     }
 

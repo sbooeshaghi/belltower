@@ -134,8 +134,8 @@ impl BelltowerRuntime {
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
         let receipt = store.commit_related_session_message(&sent, &received)?;
         if receipt.message_id == message.message_id {
-            self.publish_committed_event(sent, receipt.sent_seq_id);
-            self.publish_committed_event(received, receipt.received_seq_id);
+            self.publish_committed_event(&store, sent, receipt.sent_seq_id);
+            self.publish_committed_event(&store, received, receipt.received_seq_id);
         }
         Ok(receipt)
     }
@@ -520,15 +520,24 @@ impl BelltowerRuntime {
         )
         .with_turn_id(turn_id);
         self.take_store_append_fault_for_test()?;
-        let receipt = self
+        let mut store = self
             .store
             .lock()
-            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?
-            .settle_related_session_message(obligation_id, &sent, &received, &settlement_event)?;
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
+        let receipt = store.settle_related_session_message(
+            obligation_id,
+            &sent,
+            &received,
+            &settlement_event,
+        )?;
         if receipt.newly_committed {
-            self.publish_committed_event(sent, receipt.reply.sent_seq_id);
-            self.publish_committed_event(received, receipt.reply.received_seq_id);
-            self.publish_committed_event(settlement_event, receipt.settlement.settlement_seq_id);
+            self.publish_committed_event(&store, sent, receipt.reply.sent_seq_id);
+            self.publish_committed_event(&store, received, receipt.reply.received_seq_id);
+            self.publish_committed_event(
+                &store,
+                settlement_event,
+                receipt.settlement.settlement_seq_id,
+            );
         }
         Ok(receipt)
     }
@@ -583,21 +592,21 @@ impl BelltowerRuntime {
                 .with_turn_id(turn_id)
             })
             .collect::<Vec<_>>();
-        let claim = self
+        let mut store = self
             .store
             .lock()
-            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?
-            .claim_related_messages_for_active_turn(
-                session_id,
-                branch_id,
-                turn_id,
-                message_ids,
-                &events,
-            )?;
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
+        let claim = store.claim_related_messages_for_active_turn(
+            session_id,
+            branch_id,
+            turn_id,
+            message_ids,
+            &events,
+        )?;
         match claim {
             ContinuationClaim::Claimed { seq_ids } => {
                 for (event, seq_id) in events.into_iter().zip(seq_ids) {
-                    self.publish_committed_event(event, seq_id);
+                    self.publish_committed_event(&store, event, seq_id);
                 }
                 Ok(true)
             }
@@ -673,22 +682,19 @@ impl BelltowerRuntime {
                 ),
             ];
             self.take_store_append_fault_for_test()?;
-            let claim = self
-                .store
-                .lock()
-                .map_err(|_| {
-                    bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned())
-                })?
-                .claim_related_message_continuation(
-                    session_id,
-                    pending.message.message_id,
-                    settings_revision_id,
-                    &events,
-                )?;
+            let mut store = self.store.lock().map_err(|_| {
+                bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned())
+            })?;
+            let claim = store.claim_related_message_continuation(
+                session_id,
+                pending.message.message_id,
+                settings_revision_id,
+                &events,
+            )?;
             match claim {
                 ContinuationClaim::Claimed { seq_ids } => {
                     for (event, seq_id) in events.into_iter().zip(seq_ids) {
-                        self.publish_committed_event(event, seq_id);
+                        self.publish_committed_event(&store, event, seq_id);
                     }
                     return Ok(Some(AdmittedTurn::new(
                         session_id,

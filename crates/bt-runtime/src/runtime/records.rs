@@ -76,7 +76,7 @@ impl BelltowerRuntime {
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
         if let Some((event, seq)) = store.record_participants(session, branch, names)? {
-            self.publish_committed_event(event, seq);
+            self.publish_committed_event(&store, event, seq);
         }
         Ok(())
     }
@@ -123,7 +123,7 @@ impl BelltowerRuntime {
         if let Some(names) = participants
             && let Some((event, seq)) = store.record_participants(session_id, branch_id, names)?
         {
-            self.publish_committed_event(event, seq);
+            self.publish_committed_event(&store, event, seq);
         }
         let mut event = EventEnvelope::new(
             session_id,
@@ -133,7 +133,7 @@ impl BelltowerRuntime {
         );
         event.event_id = event_id;
         let seq = store.append_event(&event)?;
-        self.publish_committed_event(event, seq);
+        self.publish_committed_event(&store, event, seq);
         Ok(event_id)
     }
 
@@ -213,7 +213,7 @@ impl BelltowerRuntime {
         }
         let seq_ids = store.commit_active_turn_events(session_id, branch_id, turn_id, &events)?;
         for (event, seq_id) in events.into_iter().zip(seq_ids.iter().copied()) {
-            self.publish_committed_event(event, seq_id);
+            self.publish_committed_event(&store, event, seq_id);
         }
         Ok(false)
     }
@@ -678,38 +678,36 @@ impl BelltowerRuntime {
         self.ensure_session_started(&preview_event)?;
         self.take_store_append_fault_for_test()?;
 
-        let (chunk_index, mut event, seq_id) = self
+        let mut store = self
             .store
             .lock()
-            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?
-            .append_raw_chunk_with_event(
-                session_id,
-                branch_id,
-                turn_id,
-                llm_call_ordinal,
-                &provider,
-                &stream,
-                content,
-                |chunk_index| {
-                    Ok(apply_turn_id(
-                        EventEnvelope::new(
-                            session_id,
-                            branch_id,
-                            SpanKind::Llm,
-                            EventPayload::RawChunkPersisted {
-                                provider: provider.clone(),
-                                chunk_index,
-                                stream: stream.clone(),
-                                llm_call_ordinal,
-                            },
-                        ),
-                        turn_id,
-                    ))
-                },
-            )?;
-        event.seq_id = Some(seq_id);
-        bt_otel::mirror_event(&event);
-        let _ = self.event_bus.send(event);
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
+        let (chunk_index, event, seq_id) = store.append_raw_chunk_with_event(
+            session_id,
+            branch_id,
+            turn_id,
+            llm_call_ordinal,
+            &provider,
+            &stream,
+            content,
+            |chunk_index| {
+                Ok(apply_turn_id(
+                    EventEnvelope::new(
+                        session_id,
+                        branch_id,
+                        SpanKind::Llm,
+                        EventPayload::RawChunkPersisted {
+                            provider: provider.clone(),
+                            chunk_index,
+                            stream: stream.clone(),
+                            llm_call_ordinal,
+                        },
+                    ),
+                    turn_id,
+                ))
+            },
+        )?;
+        self.publish_committed_event(&store, event, seq_id);
         Ok(chunk_index)
     }
 
@@ -743,54 +741,54 @@ impl BelltowerRuntime {
         self.ensure_session_started(&probe_event)?;
         self.take_store_append_fault_for_test()?;
 
-        let (_, events) = self
+        // Keep the writer lock through publication, as for messages and other event batches.
+        let mut store = self
             .store
             .lock()
-            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?
-            .append_live_completion_chunk(
-                session_id,
-                branch_id,
-                Some(turn_id),
-                llm_call_ordinal,
-                &provider,
-                "completion",
-                raw_content.as_deref(),
-                |chunk_index| {
-                    Ok(apply_turn_id(
-                        EventEnvelope::new(
-                            session_id,
-                            branch_id,
-                            SpanKind::Llm,
-                            EventPayload::RawChunkPersisted {
-                                provider: provider.clone(),
-                                chunk_index,
-                                stream: "completion".to_owned(),
-                                llm_call_ordinal,
-                            },
-                        ),
-                        Some(turn_id),
-                    ))
-                },
-                |raw_chunk_index| {
-                    Ok(apply_turn_id(
-                        EventEnvelope::new(
-                            session_id,
-                            branch_id,
-                            SpanKind::Llm,
-                            EventPayload::CompletionChunk {
-                                llm_call_ordinal,
-                                deltas: chunk.deltas.clone(),
-                                raw_chunk_index,
-                            },
-                        ),
-                        Some(turn_id),
-                    ))
-                },
-            )?;
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
+        let (_, events) = store.append_live_completion_chunk(
+            session_id,
+            branch_id,
+            Some(turn_id),
+            llm_call_ordinal,
+            &provider,
+            "completion",
+            raw_content.as_deref(),
+            |chunk_index| {
+                Ok(apply_turn_id(
+                    EventEnvelope::new(
+                        session_id,
+                        branch_id,
+                        SpanKind::Llm,
+                        EventPayload::RawChunkPersisted {
+                            provider: provider.clone(),
+                            chunk_index,
+                            stream: "completion".to_owned(),
+                            llm_call_ordinal,
+                        },
+                    ),
+                    Some(turn_id),
+                ))
+            },
+            |raw_chunk_index| {
+                Ok(apply_turn_id(
+                    EventEnvelope::new(
+                        session_id,
+                        branch_id,
+                        SpanKind::Llm,
+                        EventPayload::CompletionChunk {
+                            llm_call_ordinal,
+                            deltas: chunk.deltas.clone(),
+                            raw_chunk_index,
+                        },
+                    ),
+                    Some(turn_id),
+                ))
+            },
+        )?;
 
         for event in events {
-            bt_otel::mirror_event(&event);
-            let _ = self.event_bus.send(event);
+            self.publish_sequenced_event(&store, event);
         }
         Ok(())
     }
@@ -1192,12 +1190,26 @@ impl BelltowerRuntime {
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
         let seq_id = commit(&mut store, &event)?;
-        self.publish_committed_event(event, seq_id);
+        self.publish_committed_event(&store, event, seq_id);
         Ok(seq_id)
     }
 
-    pub(super) fn publish_committed_event(&self, mut event: EventEnvelope, seq_id: i64) {
+    pub(super) fn publish_committed_event(
+        &self,
+        writer: &std::sync::MutexGuard<'_, SqliteSessionStore>,
+        mut event: EventEnvelope,
+        seq_id: i64,
+    ) {
         event.seq_id = Some(seq_id);
+        self.publish_sequenced_event(writer, event);
+    }
+
+    // Requiring the writer guard keeps concurrent commits and notifications in the same order.
+    fn publish_sequenced_event(
+        &self,
+        _writer: &std::sync::MutexGuard<'_, SqliteSessionStore>,
+        event: EventEnvelope,
+    ) {
         bt_otel::mirror_event(&event);
         let _ = self.event_bus.send(event);
     }
@@ -1215,7 +1227,7 @@ impl BelltowerRuntime {
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
         let seq_ids = store.append_events(&events)?;
         for (event, seq_id) in events.into_iter().zip(seq_ids.iter().copied()) {
-            self.publish_committed_event(event, seq_id);
+            self.publish_committed_event(&store, event, seq_id);
         }
         Ok(seq_ids)
     }
@@ -1237,7 +1249,7 @@ impl BelltowerRuntime {
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
         let seq_ids = store.commit_active_turn_events(session_id, branch_id, turn_id, &events)?;
         for (event, seq_id) in events.into_iter().zip(seq_ids.iter().copied()) {
-            self.publish_committed_event(event, seq_id);
+            self.publish_committed_event(&store, event, seq_id);
         }
         Ok(seq_ids)
     }
@@ -1273,12 +1285,12 @@ impl BelltowerRuntime {
                 }
                 events.extend(started_events);
                 for (event, seq_id) in events.into_iter().zip(seq_ids.iter().copied()) {
-                    self.publish_committed_event(event, seq_id);
+                    self.publish_committed_event(&store, event, seq_id);
                 }
             }
             SessionTurnAdmission::Queued { seq_ids, .. } => {
                 for (event, seq_id) in queued_events.into_iter().zip(seq_ids.iter().copied()) {
-                    self.publish_committed_event(event, seq_id);
+                    self.publish_committed_event(&store, event, seq_id);
                 }
             }
             SessionTurnAdmission::RetryWithSettings { .. }
@@ -1301,7 +1313,7 @@ impl BelltowerRuntime {
         let outcome = store.claim_queued_continuation(session_id, queue_event_id, &events)?;
         if let ContinuationClaim::Claimed { seq_ids } = &outcome {
             for (event, seq_id) in events.into_iter().zip(seq_ids.iter().copied()) {
-                self.publish_committed_event(event, seq_id);
+                self.publish_committed_event(&store, event, seq_id);
             }
         }
         Ok(outcome)
@@ -1323,7 +1335,7 @@ impl BelltowerRuntime {
             store.claim_steer_continuation(session_id, branch_id, steer_event_ids, &events)?;
         if let ContinuationClaim::Claimed { seq_ids } = &outcome {
             for (event, seq_id) in events.into_iter().zip(seq_ids.iter().copied()) {
-                self.publish_committed_event(event, seq_id);
+                self.publish_committed_event(&store, event, seq_id);
             }
         }
         Ok(outcome)
@@ -1363,7 +1375,7 @@ impl BelltowerRuntime {
                     .set_auto_approval(session_id, true, false);
             }
             for (event, seq_id) in events.into_iter().zip(seq_ids.iter().copied()) {
-                self.publish_committed_event(event, seq_id);
+                self.publish_committed_event(&store, event, seq_id);
             }
         }
         Ok(outcome)
@@ -1450,9 +1462,8 @@ impl BelltowerRuntime {
                 },
             );
             self.record_workspace(&mut started_event);
-            started_event.seq_id = Some(store.append_event(&started_event)?);
-            bt_otel::mirror_event(&started_event);
-            let _ = self.event_bus.send(started_event);
+            let seq = store.append_event(&started_event)?;
+            self.publish_committed_event(&store, started_event, seq);
         }
         Ok(())
     }

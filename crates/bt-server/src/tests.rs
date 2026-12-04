@@ -6220,6 +6220,48 @@ async fn event_stream_replays_from_last_event_id_and_delivers_live_updates() {
         EventPayload::SessionSteered { ref message, .. } if message == "replayed"
     ));
 
+    // Simulate a committed model event whose live notification was delayed.
+    let db = server
+        ._temp_dir
+        .as_ref()
+        .unwrap()
+        .path()
+        .join("belltower.sqlite");
+    let mut store = bt_session::SqliteSessionStore::open(db).unwrap();
+    let delayed = EventEnvelope::new(
+        created.session.session_id,
+        created.branch.branch_id,
+        bt_core::SpanKind::Llm,
+        EventPayload::MessageAppended {
+            message: Message::text(Role::Assistant, "interleaved answer"),
+        },
+    );
+    let delayed_seq = store.append_event(&delayed).unwrap();
+
+    let (other, other_branch) = server
+        .runtime
+        .create_session(
+            "/tmp/project".into(),
+            ConnectionId::new("local"),
+            None,
+            SessionToolMode::Extended,
+            None,
+            None,
+        )
+        .unwrap();
+    server
+        .runtime
+        .append_message(&other, &other_branch, Role::User, "another chat")
+        .unwrap();
+    let recovered = tokio::time::timeout(std::time::Duration::from_secs(5), reader.next())
+        .await
+        .unwrap();
+    let recovered_event: EventEnvelope = serde_json::from_value(recovered.data).unwrap();
+    assert_eq!(
+        (recovered.id, recovered_event.event_id),
+        (delayed_seq, delayed.event_id)
+    );
+
     let live_steer = server
         .request(
             &client,
@@ -6236,6 +6278,7 @@ async fn event_stream_replays_from_last_event_id_and_delivers_live_updates() {
     assert_eq!(live_steer.status(), StatusCode::ACCEPTED);
 
     let live = reader.next().await;
+    assert!(live.id > recovered.id);
     let live_event: EventEnvelope = serde_json::from_value(live.data).expect("live event payload");
     assert!(matches!(
         live_event.payload,

@@ -57,7 +57,7 @@ impl BelltowerRuntime {
         {
             entry.signal.cancel();
         }
-        self.publish_committed_event(event, seq_id);
+        self.publish_committed_event(&store, event, seq_id);
         drop(store);
         Ok(seq_id)
     }
@@ -212,7 +212,7 @@ impl BelltowerRuntime {
         }
         let seq_ids = store.commit_active_turn_events(session_id, branch_id, turn_id, &events)?;
         for (event, seq_id) in events.into_iter().zip(seq_ids.iter().copied()) {
-            self.publish_committed_event(event, seq_id);
+            self.publish_committed_event(&store, event, seq_id);
         }
         Ok(true)
     }
