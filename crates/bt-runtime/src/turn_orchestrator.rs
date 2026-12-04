@@ -122,6 +122,26 @@ struct RuntimeToolLifecycleObserver<'runtime> {
 }
 
 impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
+    fn capture_tool_images(&self, result: &mut ToolResultEnvelope) -> Result<()> {
+        self.runtime.capture_images(
+            self.session_id,
+            self.branch_id,
+            Some(self.turn_id),
+            result.images.iter_mut(),
+        )
+    }
+
+    fn hydrate_images(&self, request: &mut CompletionRequest) -> Result<()> {
+        for image in request
+            .messages
+            .iter_mut()
+            .flat_map(bt_core::Message::images_mut)
+        {
+            image.hydrate(&self.runtime.image_bytes(self.session_id, &image.hash)?)?;
+        }
+        Ok(())
+    }
+
     fn model_message(&self, message: Message) -> Message {
         let limits = &self.runtime.config().context;
         bt_context::model_message(

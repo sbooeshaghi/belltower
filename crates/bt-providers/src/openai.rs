@@ -135,6 +135,7 @@ impl Provider for OpenAiCompatibleProvider {
         request: CompletionRequest,
     ) -> BoxFuture<'_, Result<BoxStream<Result<CompletionChunk>>>> {
         Box::pin(async move {
+            request.validate_image_inputs()?;
             if let Some(tag) = &request.provider_endpoint {
                 bt_core::model_capability::validate_provider_endpoint(&self.provider_id, tag)?;
             }
@@ -920,6 +921,7 @@ mod tests {
                 role: Role::Tool,
                 parts: vec![MessagePart::ToolResult {
                     result: bt_core::ToolResultEnvelope {
+                        images: Vec::new(),
                         call_id: bt_core::ToolCallId::new("call-1"),
                         tool_name: "shell".to_owned(),
                         is_error: false,

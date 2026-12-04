@@ -162,6 +162,23 @@ function prosePreview(parent,text,compact = false) {
     parent.append(more);
   }
 }
+function attachedImages(parent, event) {
+  for (const hash of task.chat_labels?.images?.[event.session.session_id]?.[event.entry.id] || []) {
+    const attachment = task.images?.[hash];
+    if (!attachment) continue;
+    const detail = node('details');
+    detail.append(node('summary','View image'));
+    detail.ontoggle = () => {
+      if (!detail.open || detail.querySelector('img')) return;
+      const image = node('img'); image.alt = 'Recorded image'; image.className = 'trace-image';
+      image.src = 'data:' + attachment.media_type + ';base64,' + attachment.data;
+      detail.append(image, node('code',hash));
+      for (const request of task.chat_labels.image_requests?.[event.session.session_id]?.[hash] || [])
+        detail.append(node('div','Model request · ' + request, 'activity-meta'));
+    };
+    parent.append(detail);
+  }
+}
 function activityRecord(e, pairedResult = null) {
   const row = node('div',undefined,'activity-row'); row.dataset.key = e.key;
   const details = node('details',undefined,'activity-record');
@@ -205,6 +222,7 @@ function activityRecord(e, pairedResult = null) {
         }; body.append(more);
       }
     }
+    attachedImages(body,event);
     details.append(body);
 
   }
@@ -238,7 +256,8 @@ function renderConversation() {
       if (replyModel) meta.append(node('span',replyModel,'reply-model'));
       article.append(meta);
       const bubble = node('div',undefined,'message-bubble');
-      prosePreview(bubble,e.entry.text,e.entry.kind === 'user' && e.entry.text.length > 1800);
+      if (!task.chat_labels?.images?.[e.session.session_id]?.[e.entry.id]) prosePreview(bubble,e.entry.text,e.entry.kind === 'user' && e.entry.text.length > 1800);
+      attachedImages(bubble,e);
       article.append(bubble); thread.append(article);
     } else {
       const group = node('details',undefined,'activity-group'); group.dataset.key = e.key;

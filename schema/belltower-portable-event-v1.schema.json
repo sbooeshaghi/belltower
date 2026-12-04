@@ -983,6 +983,28 @@
       ],
       "type": "string"
     },
+    "ImageInput": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hash": {
+          "$ref": "#/$defs/PortableHash"
+        },
+        "media_type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "hash",
+        "media_type"
+      ],
+      "type": "object"
+    },
     "InstructionDocument": {
       "additionalProperties": false,
       "properties": {
@@ -1103,6 +1125,27 @@
     },
     "MessagePart": {
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "Image": {
+              "additionalProperties": false,
+              "properties": {
+                "image": {
+                  "$ref": "#/$defs/ImageInput"
+                }
+              },
+              "required": [
+                "image"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Image"
+          ],
+          "type": "object"
+        },
         {
           "additionalProperties": false,
           "properties": {
@@ -3444,6 +3487,12 @@
             "integer",
             "null"
           ]
+        },
+        "images": {
+          "items": {
+            "$ref": "#/$defs/ImageInput"
+          },
+          "type": "array"
         },
         "is_error": {
           "type": "boolean"

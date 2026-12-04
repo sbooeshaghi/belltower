@@ -126,6 +126,7 @@ impl Provider for AnthropicProvider {
         request: CompletionRequest,
     ) -> BoxFuture<'_, Result<BoxStream<Result<CompletionChunk>>>> {
         Box::pin(async move {
+            request.validate_image_inputs()?;
             if let Some(tag) = &request.provider_endpoint {
                 bt_core::model_capability::validate_provider_endpoint("anthropic", tag)?;
             }
@@ -315,8 +316,13 @@ fn anthropic_replay_block(replay: &Value) -> Option<Value> {
         .flatten()
 }
 
+fn image_block(image: &bt_core::ImageInput) -> Value {
+    json!({"type":"image", "source":{"type":"base64","media_type":image.media_type,"data":image.data}})
+}
+
 fn message_part_to_anthropic_blocks(part: &MessagePart, include_thinking: bool) -> Vec<Value> {
     match part {
+        MessagePart::Image { image } => vec![image_block(image)],
         MessagePart::Text { text } => vec![json!({
             "type": "text",
             "text": text,
@@ -331,7 +337,11 @@ fn message_part_to_anthropic_blocks(part: &MessagePart, include_thinking: bool) 
             "type": "tool_result",
             "tool_use_id": result.call_id,
             "is_error": result.is_error,
-            "content": render_value_as_text(&result.output),
+            "content": if result.images.is_empty() { json!(render_value_as_text(&result.output)) } else {
+                let mut blocks = vec![json!({"type":"text","text":render_value_as_text(&result.output)})];
+                blocks.extend(result.images.iter().map(image_block));
+                Value::Array(blocks)
+            },
         })],
         MessagePart::Refusal {
             text: Some(text), ..
@@ -358,6 +368,7 @@ fn message_part_to_anthropic_blocks(part: &MessagePart, include_thinking: bool) 
 
 fn render_message_part_as_text(part: &MessagePart) -> Option<String> {
     match part {
+        MessagePart::Image { image } => Some(image.label()),
         MessagePart::Text { text } => Some(text.clone()),
         MessagePart::ToolCall { call } => Some(format!(
             "Tool call {}({})",
@@ -1040,6 +1051,7 @@ mod tests {
                     role: Role::Tool,
                     parts: vec![MessagePart::ToolResult {
                         result: ToolResultEnvelope {
+                            images: Vec::new(),
                             call_id: bt_core::ToolCallId::new("call-1"),
                             tool_name: "read".to_owned(),
                             is_error: false,

@@ -246,6 +246,7 @@ fn mirrored_fields_capture_tool_and_operator_previews() {
             call_id: ToolCallId::new("call_1"),
             tool_name: "shell".to_owned(),
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: ToolCallId::new("call_1"),
                 tool_name: "shell".to_owned(),
                 is_error: false,
@@ -903,6 +904,7 @@ fn otlp_export_sets_tool_io_and_event_previews() {
         Role::Tool,
         MessagePart::ToolResult {
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: call_id.clone(),
                 tool_name: "read".to_owned(),
                 is_error: false,
@@ -964,6 +966,7 @@ fn otlp_export_sets_tool_io_and_event_previews() {
                 call_id: call_id.clone(),
                 tool_name: "read".to_owned(),
                 result: ToolResultEnvelope {
+                    images: Vec::new(),
                     call_id,
                     tool_name: "read".to_owned(),
                     is_error: false,
@@ -1105,6 +1108,7 @@ fn otlp_export_preserves_resumed_turn_provenance_and_tool_input() {
                 call_id: call_id.clone(),
                 tool_name: "read".to_owned(),
                 result: ToolResultEnvelope {
+                    images: Vec::new(),
                     call_id: call_id.clone(),
                     tool_name: "read".to_owned(),
                     is_error: false,

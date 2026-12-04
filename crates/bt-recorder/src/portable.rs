@@ -269,13 +269,22 @@ pub(crate) struct ReviewArchive {
     pub document: TaskDocument,
     pub report: Verification,
     pub sources: BTreeMap<SessionId, Vec<u8>>,
+    pub images: BTreeMap<PortableHash, bt_core::ImageInput>,
 }
 /// The viewer reads from the validator's private native store, never source paths.
 pub(crate) fn review_archive(
     path: &Path,
-    observe: impl FnMut(&bt_session::PortableEventEnvelope),
+    mut observe: impl FnMut(&bt_session::PortableEventEnvelope),
 ) -> Result<ReviewArchive> {
-    let prepared = prepare(path, observe)?;
+    let mut references = BTreeMap::new();
+    let prepared = prepare(path, |event| {
+        for image in event.payload.images() {
+            references
+                .entry((event.session_id, image.hash.clone()))
+                .or_insert_with(|| image.clone());
+        }
+        observe(event);
+    })?;
     let probe = Recorder::open(&prepared._temporary.path().join("probe.sqlite"))?;
     let sources = prepared
         .document
@@ -297,11 +306,21 @@ pub(crate) fn review_archive(
             Ok((id, bytes))
         })
         .collect::<Result<_>>()?;
+    let mut images = BTreeMap::new();
+    for ((session, hash), mut image) in references {
+        let bytes = probe
+            .store
+            .load_image_bytes(session, &hash)?
+            .ok_or("missing session image bytes")?;
+        image.hydrate(&bytes)?;
+        images.insert(hash, image);
+    }
     drop(probe);
     Ok(ReviewArchive {
         document: prepared.document,
         report: prepared.report,
         sources,
+        images,
     })
 }
 impl Recorder {

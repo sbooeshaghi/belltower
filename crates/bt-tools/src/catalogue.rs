@@ -122,6 +122,7 @@ impl ToolExecutor for CatalogueTool {
                 .collect::<Vec<_>>();
 
             Ok(ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: bt_core::ToolCallId::new(call_id),
                 tool_name: "catalogue".to_owned(),
                 is_error: false,

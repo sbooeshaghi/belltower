@@ -89,6 +89,7 @@ impl ToolExecutor for WorkspaceFetch {
                 .ok_or_else(|| BelltowerError::Tool("Missing call_id".into()))?;
             let result = self.save(&args, context).await;
             Ok(ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: ToolCallId::new(call_id),
                 tool_name: "web_fetch".into(),
                 is_error: result.is_err(),

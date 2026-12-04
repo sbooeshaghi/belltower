@@ -128,7 +128,9 @@ fn responses(route: &RouteSpec) -> Value {
     let mut responses = Map::new();
     let archive = route.path == "/sessions/{session_id}/task.bttrace";
     let file = route.path.ends_with("/file");
-    let success = if file && route.method == HttpMethod::Get {
+    let success = if route.path.ends_with("/images/{hash}") {
+        json!({"description":"Exact session image bytes","content":{"image/*":{"schema":{"type":"string","format":"binary"}}}})
+    } else if file && route.method == HttpMethod::Get {
         json!({"description":"Original file bytes (up to 8 MiB)", "headers":{"X-Workspace-File-Size":{"schema":{"type":"integer"}}},"content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}})
     } else if archive {
         json!({"description":"Portable task archive","content":{"application/zip":{"schema":{"type":"string","format":"binary"}}}})
@@ -327,6 +329,15 @@ const ROUTES: &[RouteSpec] = &[
         summary: "Read recent chat activity, or an older page through an inclusive sequence.",
         request: None,
         response: Some("ChatHistoryResponse"),
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Get,
+        path: "/sessions/{session_id}/images/{hash}",
+        tag: "sessions",
+        summary: "Read a recorded session image by its prefixed SHA-256 digest.",
+        request: None,
+        response: None,
         auth_required: true,
     },
     RouteSpec {

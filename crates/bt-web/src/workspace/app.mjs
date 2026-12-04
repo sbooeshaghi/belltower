@@ -1,3 +1,4 @@
+import {imageInput} from './live.mjs';
 import {renderProse} from './prose.mjs';
 import {addressesPerson, bindMentions, mentionOptions, mentionParts} from './mentions.mjs';
 import {previewSpaces, bindSpaces, audienceLabel, chooseAudience} from './preview.mjs';
@@ -215,7 +216,27 @@ function prose(text, query, excerpt = text, toggle = 'Read full message', mentio
   return wrap;
 }
 
-function tool(item, query) {
+function imagePreviews(parent, images, session, live) {
+  for (const image of images || []) {
+    const details = element('details',null,'recorded-image');
+    details.append(element('summary','View image'));
+    details.ontoggle = async () => {
+      if (!details.open || details.childElementCount > 1 || !live) return;
+      const picture = element('img'); picture.alt = 'Recorded image';
+      details.append(picture);
+      try {
+        const blob = await live.download('/sessions/' + session + '/images/' + image.hash);
+        if (!details.isConnected) return;
+        const url = URL.createObjectURL(blob);
+        picture.onload = picture.onerror = () => URL.revokeObjectURL(url);
+        picture.src = url;
+      } catch (error) { picture.replaceWith(element('span',error.message)); }
+    };
+    parent.append(details);
+  }
+}
+
+function tool(item, query, live) {
   const {data, event, result} = item;
   const outcome = toolOutcome(item);
   const details = element('section', null, 'tool');
@@ -247,6 +268,7 @@ function tool(item, query) {
       content.append(element('div', 'Output', 'part-label'), plainBlock(typeof output?.content === 'string' ? output.content : pretty(output), query));
     }
   }
+  imagePreviews(content, outcome?.images, event.session_id, live);
   content.append(evidence(event, item.type === 'result' ? 'Result event' : 'Call event'));
   if (result) content.append(evidence(result, 'Result event'));
   if (item.policyApproval) content.append(evidence(item.policyApproval, 'Policy approval'));
@@ -260,7 +282,7 @@ function activityMatches(item, query) {
     || pretty(item.result?.payload || '').toLowerCase().includes(query);
 }
 
-function renderActivity(block, query) {
+function renderActivity(block, query, live) {
   const group = element('details', null, 'activity');
   const {label, failed, missing} = activitySummary(block.items);
   const heading = element('summary', label);
@@ -268,7 +290,7 @@ function renderActivity(block, query) {
   if (missing) heading.append(element('span', `${missing} without result`, 'tool-state'));
   heading.append(time(block.event));
   const body = element('div', null, 'activity-body');
-  body.append(...block.items.map(item => tool(item, query)));
+  body.append(...block.items.map(item => tool(item, query, live)));
   group.append(heading, body);
   group.open = Boolean(query);
   return group;
@@ -380,6 +402,7 @@ async function start() {
 
   const sessionPositions = new Map();
   const drafts = new Map();
+  const imageDrafts = new Map();
   if (preview && !root && !state.chats.length) {
     state.chats.push({id:messageId(), title:'New chat', messages:[]});
     save();
@@ -1436,8 +1459,29 @@ async function start() {
   }
 
   function updateComposer() {
-    $('send-message').disabled = !input.value.trim() || (live && (!selected?.branch || sending));
+    const attachment = imageDrafts.get(selected?.session.session_id);
+    $('attach-image').hidden = !live || !selected?.branch;
+    $('remove-image').hidden = !attachment;
+    if (attachment) {
+      $('remove-image').textContent = attachment.name + ' ×';
+      $('remove-image').setAttribute('aria-label','Remove ' + attachment.name);
+    }
+    $('send-message').disabled = (!input.value.trim() && !attachment) || (live && (!selected?.branch || sending));
   }
+  $('attach-image').onclick = () => $('image-file').click();
+  $('image-file').onchange = async event => {
+    const file = event.target.files[0], id = selected?.session.session_id;
+    event.target.value = '';
+    if (!file || !id) return;
+    try {
+      const image = await imageInput(file);
+      imageDrafts.set(id,{name:file.name,image});
+      if (id === selected?.session.session_id) updateComposer();
+    } catch (error) { setStatus(error.message); }
+  };
+  $('remove-image').onclick = () => {
+    imageDrafts.delete(selected?.session.session_id); updateComposer(); input.focus();
+  };
   input.addEventListener('input', updateComposer);
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && state.enterToSend) {
@@ -1448,7 +1492,8 @@ async function start() {
   $('composer').onsubmit = async event => {
     event.preventDefault();
     const text = input.value.trim();
-    if (!text) return;
+    const attachment = imageDrafts.get(selected?.session.session_id);
+    if (!text && !attachment) return;
     if (live) {
       const view = selected;
       if (!view?.branch || sending) return;
@@ -1459,18 +1504,19 @@ async function start() {
       const branch = view.branch;
       // A lost acknowledgement must not duplicate a retried team message.
       const pending = view.pendingPost;
-      const id = chat && pending?.text === text && pending.participant === participant
+      const id = chat && pending?.text === text && pending.attachment === attachment && pending.participant === participant
         && pending.branch === branch ? pending.id : messageId();
-      if (chat) view.pendingPost = {text, participant, branch, id};
+      if (chat) view.pendingPost = {text, attachment, participant, branch, id};
       sending = true;
       updateComposer();
       try {
         const session = `/sessions/${view.session.session_id}`;
         const result = chat
-          ? await live.json(session + '/chat', {branch_id:branch, message_id:id, participant, text:outgoing})
+          ? await live.json(session + '/chat', {branch_id:branch, message_id:id, participant, text:outgoing, ...(attachment ? {images:[attachment.image]} : {})})
           : await live.json(session + '/message', {branch_id:branch,
-            message:{role:'User', message_id:id, created_at:wireTime(), participant, parts:[{Text:{text:outgoing}}]}});
+            message:{role:'User', message_id:id, created_at:wireTime(), participant, parts:[...(outgoing ? [{Text:{text:outgoing}}] : []), ...(attachment ? [{Image:{image:attachment.image}}] : [])]}});
         if (chat) view.pendingPost = null;
+        if (imageDrafts.get(view.session.session_id) === attachment) imageDrafts.delete(view.session.session_id);
         drafts.delete(view.session.session_id);
         if (selected === view && input.value.trim() === text) input.value = '';
         const queued = result.outcome === 'queued' &&
@@ -1537,7 +1583,7 @@ async function start() {
 
   function renderBlock(block, query) {
     const {event} = block;
-    if (block.type === 'activity') return renderActivity(block, query);
+    if (block.type === 'activity') return renderActivity(block, query, live);
     if (block.type === 'reasoning') return reasoningDetails(event, block.text, query, true, block.summary);
     if (block.type === 'turn') {
       const node = element('div', null, 'turn');
@@ -1622,6 +1668,7 @@ async function start() {
     const body = element('div', null, 'bubble');
     body.append(live ? messageText(block.text, query, 'message-body', user ? chatMentions() : undefined)
       : prose(block.text, query));
+    imagePreviews(body,block.images,event.session_id,live);
     if (user && live && mentionParts(block.text,chatMentions()).some(part => part.target?.subject === state.name)) {
       node.classList.add('mentioned-you');
     }

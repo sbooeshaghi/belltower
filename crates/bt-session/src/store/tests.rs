@@ -2612,6 +2612,7 @@ fn reused_call_id_projects_only_the_latest_request_instance() {
             call_id: call_id.clone(),
             tool_name: "shell".to_owned(),
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: call_id.clone(),
                 tool_name: "shell".to_owned(),
                 is_error: false,
@@ -6315,6 +6316,7 @@ fn session_history_search_returns_canonical_references() {
             call_id: call_id.clone(),
             tool_name: "read".to_owned(),
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: call_id.clone(),
                 tool_name: "read".to_owned(),
                 is_error: false,
@@ -6610,6 +6612,7 @@ fn turn_projection_fixture(
                 call_id: shell_call.clone(),
                 tool_name: "shell".to_owned(),
                 result: ToolResultEnvelope {
+                    images: Vec::new(),
                     call_id: shell_call.clone(),
                     tool_name: "shell".to_owned(),
                     is_error: false,

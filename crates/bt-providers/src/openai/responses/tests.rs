@@ -100,6 +100,7 @@ fn streamed_content_and_terminal_items_are_delivered_once_with_usage() {
     let mut result = Message::text(Role::Tool, "");
     result.parts = vec![MessagePart::ToolResult {
         result: ToolResultEnvelope {
+            images: Vec::new(),
             call_id: ToolCallId::new(call_id.clone()),
             tool_name: tool_name.clone(),
             is_error: false,

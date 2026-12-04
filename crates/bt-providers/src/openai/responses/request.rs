@@ -13,6 +13,7 @@ pub(super) fn body(request: &CompletionRequest) -> Result<Value> {
             Role::Tool => "tool",
         };
         let mut text = String::new();
+        let mut blocks = Vec::new();
         for part in &message.parts {
             let item = match part {
                 MessagePart::Text { text: fragment }
@@ -27,13 +28,24 @@ pub(super) fn body(request: &CompletionRequest) -> Result<Value> {
                     text.push_str(&stringify_openai_message_value(value));
                     continue;
                 }
+                MessagePart::Image { image } => {
+                    if !text.is_empty() {
+                        blocks.push(json!({"type":"input_text","text":std::mem::take(&mut text)}));
+                    }
+                    blocks.push(responses_image(image));
+                    continue;
+                }
                 MessagePart::ToolCall { call } => json!({
                     "type":"function_call", "name":call.tool_name, "call_id":call.call_id,
                     "arguments":serde_json::to_string(&call.arguments)?
                 }),
                 MessagePart::ToolResult { result } => json!({
                     "type":"function_call_output", "call_id":result.call_id,
-                    "output":stringify_openai_message_value(&result.output)
+                    "output":if result.images.is_empty() { json!(stringify_openai_message_value(&result.output)) } else {
+                        let mut blocks = vec![json!({"type":"input_text","text":stringify_openai_message_value(&result.output)})];
+                        blocks.extend(result.images.iter().map(responses_image));
+                        Value::Array(blocks)
+                    }
                 }),
                 MessagePart::Reasoning {
                     opaque_replay: Some(replay),
@@ -49,14 +61,10 @@ pub(super) fn body(request: &CompletionRequest) -> Result<Value> {
                 }
                 MessagePart::Reasoning { .. } | MessagePart::Refusal { text: None, .. } => continue,
             };
-            if !text.is_empty() {
-                input.push(json!({"role":role,"content":std::mem::take(&mut text)}));
-            }
+            flush_content(&mut input, role, &mut text, &mut blocks);
             input.push(item);
         }
-        if !text.is_empty() {
-            input.push(json!({"role":role,"content":text}));
-        }
+        flush_content(&mut input, role, &mut text, &mut blocks);
     }
     let mut out = json!({"model":request.model, "input":input, "stream":true, "store":false});
     if let Some(instructions) = request.system_prompt.as_deref().filter(|s| !s.is_empty()) {
@@ -113,4 +121,21 @@ pub(super) fn body(request: &CompletionRequest) -> Result<Value> {
             "name":spec.schema_name.as_deref().unwrap_or("belltower_structured_output"), "schema":spec.schema}});
     }
     Ok(out)
+}
+
+fn flush_content(input: &mut Vec<Value>, role: &str, text: &mut String, blocks: &mut Vec<Value>) {
+    if blocks.is_empty() {
+        if !text.is_empty() {
+            input.push(json!({"role":role,"content":std::mem::take(text)}));
+        }
+    } else {
+        if !text.is_empty() {
+            blocks.push(json!({"type":"input_text","text":std::mem::take(text)}));
+        }
+        input.push(json!({"role":role,"content":std::mem::take(blocks)}));
+    }
+}
+
+fn responses_image(image: &bt_core::ImageInput) -> Value {
+    json!({"type":"input_image","image_url":image.data_url()})
 }

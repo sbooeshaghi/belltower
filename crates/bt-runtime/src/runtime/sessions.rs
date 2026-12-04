@@ -897,6 +897,7 @@ fn prepare_terminal_events(
             .into_iter()
             .flat_map(|call| {
                 let result = ToolResultEnvelope {
+                    images: Vec::new(),
                     call_id: ToolCallId::new(call.call_id),
                     tool_name: call.tool_name,
                     is_error: true,

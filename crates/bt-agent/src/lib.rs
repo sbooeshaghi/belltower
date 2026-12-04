@@ -107,6 +107,14 @@ pub enum ToolCallRequestDisposition {
 /// Returning an error aborts the turn. In particular, a request error prevents
 /// execution and a result error prevents the result from entering model context.
 pub trait ToolLifecycleObserver {
+    fn capture_tool_images(&self, _result: &mut ToolResultEnvelope) -> Result<()> {
+        Ok(())
+    }
+
+    fn hydrate_images(&self, _request: &mut CompletionRequest) -> Result<()> {
+        Ok(())
+    }
+
     fn model_message(&self, message: Message) -> Message {
         message
     }
@@ -161,6 +169,7 @@ async fn wait_for_cancellation(signal: &bt_core::CancellationSignal) {
 
 fn cancelled_tool_result(tool_call: &ParsedToolCall) -> ToolResultEnvelope {
     ToolResultEnvelope {
+        images: Vec::new(),
         call_id: tool_call.call_id.clone(),
         tool_name: tool_call.tool_name.clone(),
         is_error: true,
@@ -323,6 +332,7 @@ impl TurnLoop {
             finish_reason: FinishReason::Cancelled,
         };
         let mut llm_call_ordinal = 0_u32;
+        let mut accepts_images = None;
         let mut file_versions = self
             .prior_file_versions
             .clone()
@@ -379,21 +389,49 @@ impl TurnLoop {
                 tool_count = turn.request.tools.len(),
             );
             let next_llm_call_ordinal = llm_call_ordinal + 1;
+            let mut outbound = turn.request.clone();
+            let has_images = outbound
+                .messages
+                .iter()
+                .any(|message| message.images().next().is_some());
+            if has_images && accepts_images.is_none() {
+                let discovery = self.provider.model_options();
+                let options = match &cancellation {
+                    Some(signal) => tokio::select! {
+                        _ = wait_for_cancellation(signal) => return Ok(result),
+                        options = discovery => options,
+                    },
+                    None => discovery.await,
+                };
+                // An endpoint without modality metadata gets the native image request.
+                accepts_images = Some(
+                    options
+                        .unwrap_or_default()
+                        .into_iter()
+                        .find(|option| option.model_id == model_id)
+                        .and_then(|option| option.details)
+                        .is_none_or(|details| {
+                            details.input_modalities.is_empty()
+                                || details.input_modalities.iter().any(|s| s == "image")
+                        }),
+                );
+            }
+            if has_images && accepts_images == Some(false) {
+                outbound.omit_unsupported_images();
+            }
             on_llm_call_started(&LlmCallStarted {
                 ordinal: next_llm_call_ordinal,
                 provider: provider_id.clone(),
                 model: model_id.clone(),
                 message_count,
-                request: turn.request.clone(),
+                request: outbound.clone(),
             })?;
             let started_at = std::time::Instant::now();
             let mut observed_usage = None;
             let mut serving_provider = None;
             let response_future = async {
-                let stream = self
-                    .provider
-                    .stream_completion(turn.request.clone())
-                    .await?;
+                tool_lifecycle.hydrate_images(&mut outbound)?;
+                let stream = self.provider.stream_completion(outbound).await?;
                 self.collect_response(
                     stream,
                     next_llm_call_ordinal,
@@ -701,11 +739,12 @@ impl TurnLoop {
                     return Ok(Some(FinishReason::ToolUse));
                 }
             };
-            let (result, cancelled_during_tool) = match result {
+            let (mut result, cancelled_during_tool) = match result {
                 ToolExecutionOutcome::Finished(result) => (result, false),
                 ToolExecutionOutcome::Cancelled(result) => (result, true),
                 ToolExecutionOutcome::Failed(error) => (tool_error_result(&parsed, error), false),
             };
+            tool_lifecycle.capture_tool_images(&mut result)?;
             let message = tool_result_message(result.clone());
             tool_lifecycle.tool_execution_finished(&result, &message)?;
             turn.request
@@ -1065,6 +1104,7 @@ fn tool_error_result(
     error: bt_core::BelltowerError,
 ) -> ToolResultEnvelope {
     ToolResultEnvelope {
+        images: Vec::new(),
         call_id: tool_call.call_id.clone(),
         tool_name: tool_call.tool_name.clone(),
         is_error: true,
@@ -1082,6 +1122,7 @@ where
     O: ToolLifecycleObserver + ?Sized,
 {
     let result = ToolResultEnvelope {
+        images: Vec::new(),
         call_id: tool_call.call_id.clone(),
         tool_name: tool_call.tool_name.clone(),
         is_error: true,

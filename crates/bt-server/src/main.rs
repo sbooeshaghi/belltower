@@ -297,6 +297,7 @@ fn build_app(state: AppState) -> Router {
                 )),
         )
         .route("/sessions/{session_id}/budget", post(update_session_budget))
+        .route("/sessions/{session_id}/images/{hash}", get(session_image))
         .route("/sessions/{session_id}/chat", post(post_chat))
         .route("/sessions/{session_id}/chat/history", get(chat_history))
         .route("/sessions/{session_id}/message", post(send_message))
@@ -706,18 +707,37 @@ async fn list_sessions(
     Ok(Json(ListSessionsResponse { sessions }))
 }
 
+async fn session_image(
+    State(state): State<AppState>,
+    Path((session, hash)): Path<(SessionId, bt_core::PortableHash)>,
+) -> Result<impl IntoResponse, ApiError> {
+    require_session(&state, session)?;
+    let bytes = state.runtime.image_bytes(session, &hash)?;
+    let mime =
+        bt_core::ImageInput::media_type_for(&bytes).ok_or_else(|| not_found_error("image"))?;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, mime),
+            (axum::http::header::CACHE_CONTROL, "private, no-store"),
+            (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    ))
+}
+
 async fn post_chat(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
     ApiJson(request): ApiJson<bt_protocol::PostChatRequest>,
 ) -> Result<Json<bt_protocol::PostChatResponse>, ApiError> {
     require_branch(&state, session_id, request.branch_id, "branch")?;
-    let event_id = state.runtime.post_chat(
+    let event_id = state.runtime.post_chat_with_images(
         session_id,
         request.branch_id,
         request.message_id,
         request.participant,
         request.text,
+        request.images,
     )?;
     Ok(Json(bt_protocol::PostChatResponse { event_id }))
 }

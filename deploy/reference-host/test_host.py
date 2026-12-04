@@ -224,6 +224,36 @@ class HostedTests(HostedCase):
                 self.assertEqual(response.status, 200)
                 self.assertEqual(await response.json(), {"model_id": model, "endpoints": []})
 
+    async def test_recorded_image_uses_the_chat_audience(self):
+        owner = self.store.login("owner", "Mira")
+        other = self.store.login("other", "Lin")
+        space = self.store.create("owner", "Microscopy")
+        self.store.redeem(self.store.invite(space, "owner"), "other")
+        chat = str(uuid.uuid4())
+        self.store.register_chat(space, chat, "owner", [])
+        pixels = b"GIF89a"
+        route = "/sessions/" + chat + "/images/sha256:" + hashlib.sha256(pixels).hexdigest()
+
+        async def image(request):
+            return web.Response(body=pixels, content_type="image/gif")
+
+        async def location(request):
+            return web.json_response({"root_session_id": chat})
+
+        native = web.Application()
+        native.router.add_get(route, image)
+        native.router.add_get("/sessions/" + chat + "/location", location)
+        async with TestServer(native) as upstream:
+            endpoint = str(upstream.make_url("/")).rstrip("/")
+            with patch.object(self.app["workers"], "get", return_value=(endpoint, "fixture")):
+                for cookie, expected in [(owner, 200), (other, 404)]:
+                    response = await self.client.get("/w/" + space + route, headers={
+                        "Cookie": COOKIE + "=" + cookie, "X-Belltower-Workspace": "1",
+                    })
+                    self.assertEqual(response.status, expected)
+                    if expected == 200:
+                        self.assertEqual(await response.read(), pixels)
+
     async def test_private_chat_approval_uses_verified_participant(self):
         owner = self.store.login("owner", "Mira")
         teammate = self.store.login("other", "Lin")

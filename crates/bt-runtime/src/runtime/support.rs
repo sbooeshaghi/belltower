@@ -619,6 +619,7 @@ pub(super) fn branch_depth(
 pub(super) fn latest_message_preview(messages: &[Message]) -> Option<String> {
     messages.iter().rev().find_map(|message| {
         message.parts.iter().find_map(|part| match part {
+            MessagePart::Image { image } => Some(image.label()),
             MessagePart::Text { text } => Some(truncate_preview(text)),
             MessagePart::ToolCall { call } => Some(format!(
                 "tool_call {} {}",

@@ -510,6 +510,7 @@ impl BelltowerRuntime {
         latency_ms: u64,
     ) -> Result<ActiveTurnFinishOutcome> {
         let result = ToolResultEnvelope {
+            images: Vec::new(),
             call_id: ToolCallId::new(tool_call.call_id.clone()),
             tool_name: tool_call.tool_name.clone(),
             is_error: true,
@@ -608,8 +609,9 @@ impl BelltowerRuntime {
         &self,
         session_id: SessionId,
         branch_id: bt_core::BranchId,
-        message: Message,
+        mut message: Message,
     ) -> Result<usize> {
+        self.capture_images(session_id, branch_id, None, message.images_mut())?;
         let settings_revision_id = self
             .load_session(session_id)?
             .ok_or_else(|| bt_core::BelltowerError::InvalidState("session not found".to_owned()))?
@@ -630,8 +632,14 @@ impl BelltowerRuntime {
         &self,
         session: &SessionRecord,
         branch: &BranchRecord,
-        message: Message,
+        mut message: Message,
     ) -> Result<UserMessageAdmission> {
+        self.capture_images(
+            session.session_id,
+            branch.branch_id,
+            None,
+            message.images_mut(),
+        )?;
         self.record_participants(session.session_id, branch.branch_id)?;
         let mut settings_revision_id = session.settings_revision_id;
         for _ in 0..8 {

@@ -1,1 +1,1 @@
-For PDF tasks, use `read` with `{"path":".belltower/skills/pdf/SKILL.md"}`. When available, use `pdfinfo` for metadata, `pdftotext` for text, and `pdftoppm` to render pages. If you cannot inspect a rendered page yourself, share it with the reviewer.
+For PDF tasks, use `read` with `{"path":".belltower/skills/pdf/SKILL.md"}`. When available, use `pdfinfo` for metadata, `pdftotext` for text, and `pdftoppm` to render pages. Use `read` on the rendered PNG to inspect the pixels with a vision-capable model.

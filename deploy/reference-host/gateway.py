@@ -19,7 +19,7 @@ COOKIE = "__Host-bt-user"
 FLOW = "__Host-bt-login"
 ID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 GET = re.compile(
-    r"(?:approval-mode|approvals|workflow|chat/history|events/stream|directory|file|task\.bttrace|branches/"
+    r"(?:approval-mode|approvals|workflow|chat/history|events/stream|images/sha256:[0-9a-f]{64}|directory|file|task\.bttrace|branches/"
     + ID
     + "/turns/"
     + ID
@@ -371,9 +371,12 @@ async def proxy(request):
                     or not isinstance(msg["parts"], list)
                     or not all(
                         isinstance(p, dict)
-                        and set(p) == {"Text"}
-                        and isinstance(p["Text"], dict)
-                        and isinstance(p["Text"].get("text"), str)
+                        and (
+                            (set(p) == {"Text"} and isinstance(p["Text"], dict)
+                             and isinstance(p["Text"].get("text"), str))
+                            or (set(p) == {"Image"} and isinstance(p["Image"], dict)
+                                and set(p["Image"]) == {"image"})
+                        )
                         for p in msg["parts"]
                     )
                 ):

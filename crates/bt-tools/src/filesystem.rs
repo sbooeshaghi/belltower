@@ -31,7 +31,7 @@ impl ToolExecutor for ReadTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "read".to_owned(),
-            description: "Read file contents with optional line ranges.".to_owned(),
+            description: "Read text with optional line ranges, or attach a PNG, JPEG, GIF, or WebP to the model. To inspect a PDF figure, render its page to PNG first.".to_owned(),
             parameters_schema: json!({
                 "type": "object",
                 "required": ["path", "call_id"],
@@ -66,7 +66,7 @@ impl ToolExecutor for ReadTool {
             let start_line = arguments.get("start_line").and_then(Value::as_u64);
             let end_line = arguments.get("end_line").and_then(Value::as_u64);
             let resolved = resolve_within_root(&context.project_root, &path)?;
-            let bytes = match fs::read(&resolved) {
+            let file = match fs::File::open(&resolved) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     return Ok(tool_result(
                         call_id,
@@ -77,13 +77,32 @@ impl ToolExecutor for ReadTool {
                         }),
                     ));
                 }
-                bytes => bytes?,
+                file => file?,
             };
-            let mut output = if is_binary(&bytes) {
+            let mut source = BufReader::new(file);
+            let header = source.fill_buf()?;
+            let image_type = bt_core::ImageInput::media_type_for(header);
+            let pdf = header.starts_with(b"%PDF-");
+            // A complete fingerprint is needed for edits. Stream the part of a binary
+            // file we will not send to a model instead of allocating its full size.
+            let retained = if pdf {
+                0
+            } else if image_type.is_some() {
+                bt_core::MAX_IMAGE_BYTES as u64
+            } else {
+                u64::MAX
+            };
+            let mut bytes = Vec::new();
+            source.by_ref().take(retained).read_to_end(&mut bytes)?;
+            let mut hasher = Sha256::new();
+            hasher.update(&bytes);
+            let size = bytes.len() as u64 + io::copy(&mut source, &mut hasher)?;
+            let hash = PortableHash::from_sha256_hex(format!("{:x}", hasher.finalize()));
+            let mut output = if image_type.is_some() || pdf || is_binary(&bytes) {
                 json!({
                     "path": resolved.to_string(),
                     "binary": true,
-                    "size_bytes": bytes.len(),
+                    "size_bytes": size,
                 })
             } else {
                 let text = String::from_utf8_lossy(&bytes);
@@ -94,8 +113,28 @@ impl ToolExecutor for ReadTool {
                     "content": truncate_text(&sliced, MAX_TOOL_RESULT_LINES, MAX_TOOL_RESULT_BYTES),
                 })
             };
-            output["content_hash"] = json!(content_hash(&bytes));
-            Ok(tool_result(call_id, "read", false, output))
+            output["content_hash"] = json!(hash);
+            let mut result = tool_result(call_id, "read", false, output);
+            if image_type.is_some() {
+                if start_line.is_some() || end_line.is_some() {
+                    result.is_error = true;
+                    result.output["error"] = json!(
+                        "Images have no line ranges. Read the file without start_line or end_line."
+                    );
+                } else if size > bt_core::MAX_IMAGE_BYTES as u64 {
+                    result.is_error = true;
+                    result.output["error"] = json!(
+                        "Image exceeds 1 MiB. Crop it or render a smaller copy, then read that file."
+                    );
+                } else {
+                    result.images.push(bt_core::ImageInput::from_bytes(&bytes)?);
+                }
+            } else if pdf {
+                result.output["hint"] = json!(
+                    "For text, use pdftotext. For a figure, render the selected page with pdftoppm -png and read the PNG."
+                );
+            }
+            Ok(result)
         })
     }
 }
@@ -542,6 +581,7 @@ fn tool_result(
     output: Value,
 ) -> ToolResultEnvelope {
     ToolResultEnvelope {
+        images: Vec::new(),
         call_id: bt_core::ToolCallId::new(call_id),
         tool_name: tool_name.to_owned(),
         is_error,
@@ -662,6 +702,42 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn read_retains_pixels_only_for_bounded_rasters_and_fingerprints_the_entire_file() {
+        let dir = TempDir::new().unwrap();
+        let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_owned()).unwrap();
+        let gif = b"GIF89a\x01\0\x01\0".to_vec();
+        let mut large = gif.clone();
+        large.resize(bt_core::MAX_IMAGE_BYTES + 77, 2);
+        for (name, bytes) in [
+            ("small.gif", gif),
+            ("large.gif", large),
+            ("paper.pdf", b"%PDF-1.7 ASCII stream".to_vec()),
+        ] {
+            std::fs::write(dir.path().join(name), &bytes).unwrap();
+            let result = ReadTool
+                .execute(
+                    json!({"path":name,"call_id":"read"}),
+                    ToolContext::new(root.clone()),
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.output["binary"], true);
+            assert_eq!(result.output["size_bytes"], bytes.len());
+            assert_eq!(
+                result.output["content_hash"],
+                json!(super::content_hash(&bytes))
+            );
+            assert!(result.output.get("content").is_none());
+            if name == "small.gif" {
+                assert_eq!(result.images[0].decode().unwrap(), bytes);
+            } else {
+                assert!(result.images.is_empty());
+            }
+            assert_eq!(result.is_error, name == "large.gif");
+        }
+    }
 
     #[tokio::test]
     async fn read_write_and_edit_tools_work() {

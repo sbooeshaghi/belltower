@@ -110,6 +110,7 @@ impl ToolExecutor for SessionSearchTool {
         Box::pin(async move {
             let call_id = ToolCallId::new(required_string(&arguments, "call_id")?);
             Ok(ToolResultEnvelope {
+                images: Vec::new(),
                 call_id,
                 tool_name: "session_search".to_owned(),
                 is_error: false,

@@ -1,7 +1,7 @@
 import {appendChunk, conversation} from '../src/workspace/thread.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {agentActivity, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
+import {imageInput, agentActivity, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
 
 test('the event stream resumes from the last applied event after disconnect', async t => {
   const requests = [];
@@ -172,4 +172,18 @@ test('the transcript distinguishes a recovered summary failure from a failed ans
   assert.match(summary.text, /turn continued/);
   assert.equal(reply.type, 'failure');
   assert.equal(conversation([error(0)])[0].type, 'failure');
+});
+
+test('image-only posts stay visible and the composer hashes the original bytes', async () => {
+  const file = new File(['GIF89a'], 'figure.gif', {type:'image/gif'});
+  const image = await imageInput(file);
+  assert.equal(image.data, 'R0lGODlh');
+  const {createHash} = await import('node:crypto');
+  assert.equal(image.hash,'sha256:' + createHash('sha256').update('GIF89a').digest('hex'));
+  const {hash, media_type} = image;
+  const message = {role:'User',participant:'Ada',parts:[{Image:{image:{hash,media_type}}}]};
+  const blocks = conversation([{payload:{MessageAppended:{message}}}]);
+  assert.equal(blocks[0].author, 'Ada');
+  assert.deepEqual(blocks[0].images, [{hash,media_type}]);
+  await assert.rejects(imageInput(new File(['text'], 'x.svg', {type:'image/svg+xml'})));
 });

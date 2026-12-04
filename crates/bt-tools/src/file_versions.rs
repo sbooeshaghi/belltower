@@ -72,6 +72,7 @@ mod tests {
                 role,
                 vec![MessagePart::ToolResult {
                     result: ToolResultEnvelope {
+                        images: Vec::new(),
                         call_id: ToolCallId::new("call"),
                         tool_name: name.into(),
                         is_error: false,

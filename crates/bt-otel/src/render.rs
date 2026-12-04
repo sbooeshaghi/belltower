@@ -31,6 +31,7 @@ fn reasoning_label(summary: bool) -> &'static str {
 
 pub(crate) fn render_message_part_text(part: &MessagePart) -> String {
     match part {
+        MessagePart::Image { image } => image.label(),
         MessagePart::Text { text } => text.clone(),
         MessagePart::Reasoning {
             text: Some(text),
@@ -77,6 +78,7 @@ pub(crate) fn render_message_part_text(part: &MessagePart) -> String {
 
 pub(crate) fn message_part_preview_text(part: &MessagePart) -> Option<String> {
     match part {
+        MessagePart::Image { image } => Some(image.label()),
         MessagePart::Text { text } => Some(text.clone()),
         MessagePart::Reasoning {
             text: Some(text),

@@ -44,6 +44,7 @@ pub(super) async fn resolve_tool_after_approval(
             .await
         }
         ApprovalDecision::Denied { reason, .. } => Ok(ToolResultEnvelope {
+            images: Vec::new(),
             call_id: bt_core::ToolCallId::new(tool_call.call_id.clone()),
             tool_name: tool_call.tool_name.clone(),
             is_error: true,
@@ -65,7 +66,7 @@ pub(super) async fn execute_tool_call(
     expected_file_hash: Option<bt_core::PortableHash>,
 ) -> Result<ToolResultEnvelope, ApiError> {
     let tool_span = tool_scope_span(session, branch_id, turn_id, tool_call);
-    async {
+    let mut result: ToolResultEnvelope = async {
         let tools = build_tool_registry(state, session, branch_id).await?;
         let tool = tools.get(&tool_call.tool_name).ok_or_else(|| {
             bt_core::BelltowerError::Tool(format!("unknown tool `{}`", tool_call.tool_name))
@@ -85,7 +86,7 @@ pub(super) async fn execute_tool_call(
             .as_ref()
             .is_some_and(bt_core::CancellationSignal::is_cancelled)
         {
-            return Ok(cancelled_tool_result(tool_call));
+            return Ok::<_, ApiError>(cancelled_tool_result(tool_call));
         }
         let execution = tool.execute(
             tool_call_execution_arguments(tool_call),
@@ -109,7 +110,14 @@ pub(super) async fn execute_tool_call(
         Ok(execution.await?)
     }
     .instrument(tool_span)
-    .await
+    .await?;
+    state.runtime.capture_images(
+        session.session_id,
+        branch_id,
+        turn_id,
+        result.images.iter_mut(),
+    )?;
+    Ok(result)
 }
 
 async fn wait_for_cancellation(signal: &bt_core::CancellationSignal) {
@@ -120,6 +128,7 @@ async fn wait_for_cancellation(signal: &bt_core::CancellationSignal) {
 
 pub(super) fn cancelled_tool_result(tool_call: &ToolCall) -> ToolResultEnvelope {
     ToolResultEnvelope {
+        images: Vec::new(),
         call_id: bt_core::ToolCallId::new(tool_call.call_id.clone()),
         tool_name: tool_call.tool_name.clone(),
         is_error: true,
@@ -139,6 +148,7 @@ pub(super) fn tool_execution_error_result(
     error: &bt_core::BelltowerError,
 ) -> ToolResultEnvelope {
     ToolResultEnvelope {
+        images: Vec::new(),
         call_id: bt_core::ToolCallId::new(tool_call.call_id.clone()),
         tool_name: tool_call.tool_name.clone(),
         is_error: true,
@@ -318,6 +328,7 @@ fn validation_preflight_warning_result(
     unread: Vec<String>,
 ) -> ToolResultEnvelope {
     ToolResultEnvelope {
+        images: Vec::new(),
         call_id: bt_core::ToolCallId::new(tool_call_id),
         tool_name: tool_name.to_owned(),
         is_error: true,
@@ -586,6 +597,7 @@ mod tests {
             Role::Tool,
             MessagePart::ToolResult {
                 result: ToolResultEnvelope {
+                    images: Vec::new(),
                     call_id: ToolCallId::new("call-read"),
                     tool_name: "read".to_owned(),
                     is_error: false,
@@ -616,6 +628,7 @@ mod tests {
         let root = Utf8PathBuf::from("/tmp/project");
         let surfaces = ["tests/".to_owned()];
         let result = ToolResultEnvelope {
+            images: Vec::new(),
             call_id: ToolCallId::new("missing"),
             tool_name: "read".into(),
             is_error: true,
@@ -643,6 +656,7 @@ mod tests {
             Role::Tool,
             MessagePart::ToolResult {
                 result: ToolResultEnvelope {
+                    images: Vec::new(),
                     call_id: ToolCallId::new("call-read"),
                     tool_name: "read".to_owned(),
                     is_error: false,
@@ -670,6 +684,7 @@ mod tests {
             Role::Tool,
             MessagePart::ToolResult {
                 result: ToolResultEnvelope {
+                    images: Vec::new(),
                     call_id: ToolCallId::new("call-read"),
                     tool_name: "read".to_owned(),
                     is_error: false,
@@ -707,6 +722,7 @@ mod tests {
 
         assert!(!context.allows_mutation());
         context.record_result(&ToolResultEnvelope {
+            images: Vec::new(),
             call_id: ToolCallId::new("call-read"),
             tool_name: "read".to_owned(),
             is_error: false,

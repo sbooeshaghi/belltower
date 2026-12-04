@@ -710,6 +710,7 @@ async fn shared_chat_posts_are_attributed_and_retryable_without_starting_a_turn(
         message_id: bt_core::MessageId::new(),
         participant: ada,
         text: "First reading: 8".into(),
+        images: Vec::new(),
     };
     let (first, retry) = tokio::join!(api.post_chat(session, &post), api.post_chat(session, &post));
     assert_eq!(first.unwrap(), retry.unwrap());
@@ -4171,6 +4172,7 @@ async fn live_otlp_push_to_arize_preserves_session_correlation_across_turn_trace
         )
         .expect("list tool requested");
     let list_result = ToolResultEnvelope {
+        images: Vec::new(),
         call_id: list_call_id.clone(),
         tool_name: "list".to_owned(),
         is_error: false,
@@ -4285,6 +4287,7 @@ async fn live_otlp_push_to_arize_preserves_session_correlation_across_turn_trace
         )
         .expect("read tool requested");
     let read_result = ToolResultEnvelope {
+        images: Vec::new(),
         call_id: read_call_id.clone(),
         tool_name: "read".to_owned(),
         is_error: false,

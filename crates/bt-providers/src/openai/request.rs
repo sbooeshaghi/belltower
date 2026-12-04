@@ -24,6 +24,7 @@ pub(super) fn build_chat_request(
         .filter(|value| !value.trim().is_empty())
     {
         messages.push(OpenAiMessage {
+            tool_images: Vec::new(),
             role: "system".to_owned(),
             content: Some(json!(system_prompt)),
             tool_calls: None,
@@ -72,6 +73,9 @@ pub(super) fn build_chat_request(
         }
     }
 
+    if messages.iter().any(|m| !m.tool_images.is_empty()) {
+        messages = append_tool_images(messages);
+    }
     let uses_reasoning_token_budget =
         uses_openai_reasoning_token_budget(provider_id, &request.model);
     let reasoning_effort =
@@ -191,6 +195,8 @@ pub(super) struct OpenAiStreamOptions {
 
 #[derive(Debug, Serialize)]
 pub(super) struct OpenAiMessage {
+    #[serde(skip)]
+    tool_images: Vec<Value>,
     pub(super) role: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) content: Option<Value>,
@@ -261,7 +267,32 @@ pub(super) fn message_to_openai(
         Role::Tool => "tool",
     };
 
-    let content = render_message_text_for_openai(&message.parts);
+    let mut tool_images = Vec::new();
+    if let Some(result) = message.tool_result()
+        && !result.images.is_empty()
+    {
+        tool_images.push(
+            json!({"type":"text","text":format!("Images from tool call {}", result.call_id)}),
+        );
+        tool_images.extend(result.images.iter().map(chat_image_block));
+    }
+    let content = if message.role == Role::User && message.images().next().is_some() {
+        Value::Array(
+            message
+                .parts
+                .iter()
+                .filter_map(|part| {
+                    if let MessagePart::Image { image } = part {
+                        return Some(chat_image_block(image));
+                    }
+                    let text = render_message_text_for_openai(std::slice::from_ref(part));
+                    (!text.is_empty()).then(|| json!({"type":"text","text":text}))
+                })
+                .collect(),
+        )
+    } else {
+        json!(render_message_text_for_openai(&message.parts))
+    };
     let tool_calls = message
         .parts
         .iter()
@@ -302,8 +333,9 @@ pub(super) fn message_to_openai(
         }
     }
     OpenAiMessage {
+        tool_images,
         role: role.to_owned(),
-        content: Some(json!(content)),
+        content: Some(content),
         tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
         tool_call_id,
         reasoning: None,
@@ -329,6 +361,40 @@ pub(super) fn message_to_openai(
     }
 }
 
+fn chat_image_block(image: &bt_core::ImageInput) -> Value {
+    json!({"type":"image_url","image_url":{"url":image.data_url()}})
+}
+
+// Chat Completions accepts pictures on user messages. Keep the complete batch
+// of tool replies contiguous, then attach the pictures with their call IDs.
+fn append_tool_images(messages: Vec<OpenAiMessage>) -> Vec<OpenAiMessage> {
+    let mut output = Vec::with_capacity(messages.len());
+    let mut images = Vec::new();
+    let flush = |output: &mut Vec<OpenAiMessage>, images: &mut Vec<Value>| {
+        if !images.is_empty() {
+            output.push(OpenAiMessage {
+                role: "user".into(),
+                content: Some(Value::Array(std::mem::take(images))),
+                tool_calls: None,
+                tool_call_id: None,
+                reasoning_content: None,
+                reasoning: None,
+                reasoning_details: Vec::new(),
+                tool_images: Vec::new(),
+            });
+        }
+    };
+    for mut message in messages {
+        if message.role != "tool" {
+            flush(&mut output, &mut images);
+        }
+        images.append(&mut message.tool_images);
+        output.push(message);
+    }
+    flush(&mut output, &mut images);
+    output
+}
+
 fn render_message_text_for_openai(parts: &[MessagePart]) -> String {
     parts
         .iter()
@@ -341,7 +407,8 @@ fn render_message_text_for_openai(parts: &[MessagePart]) -> String {
                 text: Some(text), ..
             } => Some(text.clone()),
             MessagePart::Structured { value, .. } => Some(stringify_openai_message_value(value)),
-            MessagePart::Reasoning { .. }
+            MessagePart::Image { .. }
+            | MessagePart::Reasoning { .. }
             | MessagePart::ToolCall { .. }
             | MessagePart::Refusal { text: None, .. } => None,
         })

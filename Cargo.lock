@@ -310,11 +310,14 @@ dependencies = [
 name = "bt-core"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "camino",
  "futures-core",
+ "infer",
  "schemars",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "time",

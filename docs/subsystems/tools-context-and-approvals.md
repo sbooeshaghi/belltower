@@ -377,7 +377,7 @@ cp -R /path/to/belltower/data/skills/pdf /path/to/belltower/data/skills/pdf.md .
 
 With Poppler installed, `pdftotext -f 2 -l 2 -layout paper.pdf -` extracts
 page 2 and `pdftoppm -f 2 -l 2 -singlefile -png paper.pdf page-2` renders
-it for visual review. The upstream guide and its Apache-2.0 license are
+it for visual review. Use `read` on the rendered PNG to give its pixels to the selected model. Attachments and raster reads accept up to 1 MiB per image. Crop the figure or lower the rendering resolution for larger pages. The upstream guide and its Apache-2.0 license are
 distributed together in [data/skills/pdf](../../data/skills/pdf).
 
 Tool-specific guidance follows the active tool list. Early ChatGPT plugins

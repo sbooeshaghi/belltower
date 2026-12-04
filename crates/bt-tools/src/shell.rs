@@ -128,6 +128,7 @@ impl ToolExecutor for ShellTool {
                     let (stderr, stderr_truncated) = bounded_text(result.stderr());
                     let capture_truncated = result.truncated();
                     Ok(ToolResultEnvelope {
+                        images: Vec::new(),
                         call_id: bt_core::ToolCallId::new(call_id),
                         tool_name: "shell".to_owned(),
                         is_error: !result.is_success(),
@@ -147,6 +148,7 @@ impl ToolExecutor for ShellTool {
                 }
                 Err(error) if error.kind() == processkit::ErrorKind::Cancelled => {
                     Ok(ToolResultEnvelope {
+                        images: Vec::new(),
                         call_id: bt_core::ToolCallId::new(call_id),
                         tool_name: "shell".to_owned(),
                         is_error: true,

@@ -322,6 +322,7 @@ fn unavailable_or_timed_out_checks_are_unknown_not_zero_or_pass() {
         (json!({"status":null}), true, "error"),
     ] {
         let result = ToolResultEnvelope {
+            images: Vec::new(),
             call_id: ToolCallId::new("check"),
             tool_name: "shell".into(),
             is_error,

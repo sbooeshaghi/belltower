@@ -450,6 +450,7 @@ impl ToolExecutor for McpToolExecutor {
             let (call_id, arguments) = split_call_id(arguments, &descriptor.qualified_name);
             let outcome = server.call_tool(&original_name, arguments).await?;
             Ok(ToolResultEnvelope {
+                images: Vec::new(),
                 call_id,
                 tool_name: descriptor.qualified_name,
                 is_error: outcome.is_error,

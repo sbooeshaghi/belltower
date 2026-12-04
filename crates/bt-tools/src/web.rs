@@ -185,6 +185,7 @@ impl ToolExecutor for WebSearchTool {
                 }
             };
             Ok(ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: ToolCallId::new(call_id),
                 tool_name: "web_search".to_owned(),
                 is_error: false,
@@ -427,6 +428,7 @@ fn web_tool_error(
     error: BelltowerError,
 ) -> ToolResultEnvelope {
     ToolResultEnvelope {
+        images: Vec::new(),
         call_id: ToolCallId::new(call_id),
         tool_name: tool.to_owned(),
         is_error: true,

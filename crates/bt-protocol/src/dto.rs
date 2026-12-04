@@ -234,6 +234,8 @@ pub struct PostChatRequest {
     pub message_id: MessageId,
     pub participant: bt_core::ParticipantName,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<bt_core::ImageInput>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

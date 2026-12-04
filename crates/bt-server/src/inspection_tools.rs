@@ -343,6 +343,7 @@ impl ToolExecutor for InspectionTool {
             let query = parse_query(&arguments)?;
             let output = self.execute_inner(query, arguments).await?;
             Ok(ToolResultEnvelope {
+                images: Vec::new(),
                 call_id,
                 tool_name: "inspect".to_owned(),
                 is_error: false,
@@ -712,6 +713,7 @@ mod tests {
                 session.session_id,
                 branch.branch_id,
                 bt_core::ToolResultEnvelope {
+                    images: Vec::new(),
                     call_id: call_id.clone(),
                     tool_name: "list".to_owned(),
                     is_error: false,

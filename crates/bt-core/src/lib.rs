@@ -9,6 +9,8 @@ mod config;
 mod error;
 mod events;
 mod ids;
+mod image;
+pub use image::*;
 mod messages;
 pub mod model_capability;
 mod prompts;

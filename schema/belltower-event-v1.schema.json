@@ -2595,6 +2595,28 @@
       ],
       "type": "string"
     },
+    "ImageInput": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hash": {
+          "$ref": "#/$defs/PortableHash"
+        },
+        "media_type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "hash",
+        "media_type"
+      ],
+      "type": "object"
+    },
     "InstructionDocument": {
       "additionalProperties": false,
       "properties": {
@@ -2715,6 +2737,27 @@
     },
     "MessagePart": {
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "Image": {
+              "additionalProperties": false,
+              "properties": {
+                "image": {
+                  "$ref": "#/$defs/ImageInput"
+                }
+              },
+              "required": [
+                "image"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "Image"
+          ],
+          "type": "object"
+        },
         {
           "additionalProperties": false,
           "properties": {
@@ -2896,6 +2939,11 @@
         "completed",
         "blocked"
       ],
+      "type": "string"
+    },
+    "PortableHash": {
+      "description": "Portable content hash: `sha256:` followed by 64 lowercase hex characters.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
       "type": "string"
     },
     "QueuedMessageResolutionOutcome": {
@@ -3356,6 +3404,12 @@
             "integer",
             "null"
           ]
+        },
+        "images": {
+          "items": {
+            "$ref": "#/$defs/ImageInput"
+          },
+          "type": "array"
         },
         "is_error": {
           "type": "boolean"

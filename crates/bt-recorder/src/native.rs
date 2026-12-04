@@ -108,7 +108,12 @@ pub(crate) fn document(
                         _ => continue,
                     };
                     for (part, content) in message.parts.iter().enumerate() {
+                        let image_label;
                         let (kind, text) = match content {
+                            MessagePart::Image { image } => {
+                                image_label = image.label();
+                                (role, &image_label)
+                            }
                             MessagePart::Text { text } => (role, text),
                             MessagePart::Refusal {
                                 text: Some(text), ..

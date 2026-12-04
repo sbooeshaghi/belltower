@@ -217,6 +217,7 @@ impl ToolExecutor for SpawnAgentTool {
             };
 
             Ok(ToolResultEnvelope {
+                images: Vec::new(),
                 call_id,
                 tool_name: "spawn_agent".to_owned(),
                 is_error: false,
@@ -339,6 +340,7 @@ impl ToolExecutor for SendAgentMessageTool {
                 dispatched = true;
             }
             Ok(ToolResultEnvelope {
+                images: Vec::new(),
                 call_id,
                 tool_name: "send_agent_message".to_owned(),
                 is_error: false,
@@ -405,6 +407,7 @@ impl ToolExecutor for ListAgentsTool {
                 MAX_RETURNED_MESSAGES,
             );
             Ok(ToolResultEnvelope {
+                images: Vec::new(),
                 call_id,
                 tool_name: "list_agents".to_owned(),
                 is_error: false,
@@ -501,6 +504,7 @@ impl ToolExecutor for WaitAgentTool {
                 if !messages.is_empty() || tokio::time::Instant::now() >= deadline {
                     let cursor = messages.last().map_or(after_seq_id, |record| record.seq_id);
                     return Ok(ToolResultEnvelope {
+                        images: Vec::new(),
                         call_id,
                         tool_name: "wait_agent".to_owned(),
                         is_error: false,

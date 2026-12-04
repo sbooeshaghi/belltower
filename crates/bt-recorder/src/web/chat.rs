@@ -9,6 +9,10 @@ use std::collections::BTreeMap;
 pub(super) struct ChatLabels {
     participants: BTreeMap<SessionId, BTreeMap<String, String>>,
     peers: BTreeMap<EventId, SessionId>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    images: BTreeMap<SessionId, BTreeMap<String, Vec<bt_core::PortableHash>>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    image_requests: BTreeMap<SessionId, BTreeMap<String, Vec<String>>>,
     #[serde(skip)]
     user_parts: BTreeMap<(SessionId, String), usize>,
 }
@@ -18,10 +22,28 @@ impl ChatLabels {
         let session = event.session_id;
         match &event.payload {
             P::MessageAppended { message } if message.role == Role::User => {
+                for (index, part) in message.parts.iter().enumerate() {
+                    if let bt_core::MessagePart::Image { image } = part {
+                        self.images.entry(session).or_default().insert(
+                            format!("{}-{index}", event.event_id),
+                            vec![image.hash.clone()],
+                        );
+                    }
+                }
                 // The normalized model request also has a separate speaker prefix.
                 let count = message.parts.len() + usize::from(message.participant.is_some());
                 self.user_parts
                     .insert((session, message.message_id.to_string()), count);
+            }
+            P::ToolExecutionFinished { result, .. } if !result.images.is_empty() => {
+                self.images.entry(session).or_default().insert(
+                    event.event_id.to_string(),
+                    result
+                        .images
+                        .iter()
+                        .map(|image| image.hash.clone())
+                        .collect(),
+                );
             }
             P::RelatedSessionMessageRecorded {
                 direction, message, ..
@@ -37,6 +59,38 @@ impl ChatLabels {
                 self.peers.insert(event.event_id, peer);
             }
             P::TurnContextManifestRecorded { manifest } => {
+                if !self.images.is_empty()
+                    && manifest.llm_call_ordinal > 0
+                    && let Some(messages) = manifest
+                        .request
+                        .as_ref()
+                        .and_then(|r| r["messages"].as_array())
+                {
+                    let mut hashes = std::collections::BTreeSet::new();
+                    for part in messages
+                        .iter()
+                        .filter_map(|m| m["parts"].as_array())
+                        .flatten()
+                    {
+                        if let Some(hash) = part["Image"]["image"]["hash"].as_str() {
+                            hashes.insert(hash);
+                        }
+                        if let Some(images) = part["ToolResult"]["result"]["images"].as_array() {
+                            hashes.extend(images.iter().filter_map(|image| image["hash"].as_str()));
+                        }
+                    }
+                    for hash in hashes {
+                        self.image_requests
+                            .entry(session)
+                            .or_default()
+                            .entry(hash.to_owned())
+                            .or_default()
+                            .push(format!(
+                                "{} · turn {} · call {}",
+                                manifest.model, manifest.turn_id, manifest.llm_call_ordinal
+                            ));
+                    }
+                }
                 let Some(last_user) = manifest
                     .request
                     .as_ref()

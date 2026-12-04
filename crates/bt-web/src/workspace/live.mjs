@@ -169,3 +169,19 @@ export function modelLatency(ms) {
 export function modelFeatures(details) {
   return details ? [modelModality(details), details.reasoning && 'Reasoning'].filter(Boolean).join(' · ') : '';
 }
+
+
+// Encode only a file the participant selected. The server checks its signature and digest.
+export async function imageInput(file) {
+  if (file.size > 1024 * 1024) throw new Error('Crop or resize the image to 1 MiB or less.');
+  if (!['image/png','image/jpeg','image/gif','image/webp'].includes(file.type))
+    throw new Error('Choose a PNG, JPEG, GIF, or WebP image.');
+  if (!globalThis.crypto?.subtle) throw new Error('Image attachments require HTTPS or localhost.');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  const hash = 'sha256:' + Array.from(digest, b => b.toString(16).padStart(2,'0')).join('');
+  let binary = '';
+  for (let start = 0; start < bytes.length; start += 8192)
+    binary += String.fromCharCode(...bytes.subarray(start,start + 8192));
+  return {hash, media_type:file.type, data:btoa(binary)};
+}

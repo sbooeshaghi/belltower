@@ -1178,6 +1178,7 @@ fn render_message_for_transcript(message: &Message) -> String {
         .parts
         .iter()
         .filter_map(|part| match part {
+            MessagePart::Image { image } => Some(image.label()),
             MessagePart::Text { text } => Some(text.clone()),
             MessagePart::ToolCall { call } => Some(format!(
                 "[tool_call {} {}]",
@@ -1492,8 +1493,13 @@ fn estimate_message_tokens(message: &Message) -> u64 {
     message.parts.iter().map(estimate_message_part_tokens).sum()
 }
 
+const IMAGE_TOKEN_ESTIMATE: u64 = 1024;
+
 fn estimate_message_part_tokens(part: &MessagePart) -> u64 {
     match part {
+        // Images have a provider-specific token cost. Reserve an estimate per
+        // image; observed usage corrects it on the following call.
+        MessagePart::Image { .. } => IMAGE_TOKEN_ESTIMATE,
         MessagePart::Text { text } => estimate_text_tokens(text),
         MessagePart::ToolCall { call } => {
             estimate_text_tokens(&call.tool_name)
@@ -1502,6 +1508,7 @@ fn estimate_message_part_tokens(part: &MessagePart) -> u64 {
         MessagePart::ToolResult { result } => {
             estimate_text_tokens(&result.tool_name)
                 + estimate_text_tokens(&result.output.to_string())
+                + IMAGE_TOKEN_ESTIMATE * result.images.len() as u64
         }
         MessagePart::Refusal {
             text: Some(text), ..
@@ -1515,6 +1522,7 @@ fn render_message_parts_for_summary(parts: &[MessagePart]) -> String {
     let rendered = parts
         .iter()
         .filter_map(|part| match part {
+            MessagePart::Image { image } => Some(image.label()),
             MessagePart::Text { text } => Some(text.clone()),
             MessagePart::Refusal {
                 text: Some(text), ..
@@ -1979,6 +1987,7 @@ mod tests {
             role: Role::Tool,
             parts: vec![MessagePart::ToolResult {
                 result: ToolResultEnvelope {
+                    images: Vec::new(),
                     call_id: bt_core::ToolCallId::new("call-1"),
                     tool_name: "read".to_owned(),
                     is_error: false,
@@ -2030,6 +2039,7 @@ mod tests {
                 role: Role::Tool,
                 parts: vec![MessagePart::ToolResult {
                     result: ToolResultEnvelope {
+                        images: Vec::new(),
                         call_id: bt_core::ToolCallId::new("read-1"),
                         tool_name: "read".to_owned(),
                         is_error: false,
@@ -2045,6 +2055,7 @@ mod tests {
                 role: Role::Tool,
                 parts: vec![MessagePart::ToolResult {
                     result: ToolResultEnvelope {
+                        images: Vec::new(),
                         call_id: bt_core::ToolCallId::new("edit-1"),
                         tool_name: "edit".to_owned(),
                         is_error: false,
@@ -2232,6 +2243,7 @@ mod tests {
             Role::Tool,
             MessagePart::ToolResult {
                 result: ToolResultEnvelope {
+                    images: Vec::new(),
                     call_id: bt_core::ToolCallId::new("call-delayed"),
                     tool_name: "shell".to_owned(),
                     is_error: false,

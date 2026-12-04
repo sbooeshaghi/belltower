@@ -562,6 +562,7 @@ pub(super) fn render_message_part_with_options(
     transcript_density: TranscriptDensity,
 ) -> String {
     match part {
+        MessagePart::Image { image } => image.label(),
         MessagePart::Text { text } => text.clone(),
         MessagePart::Reasoning {
             text: Some(text),

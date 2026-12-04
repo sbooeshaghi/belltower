@@ -39,8 +39,10 @@ use tokio::sync::broadcast;
 
 mod budget;
 mod cancellation;
+mod chat;
 mod context;
 mod control_plane;
+mod images;
 mod inspection;
 mod lifecycle;
 mod lineage;

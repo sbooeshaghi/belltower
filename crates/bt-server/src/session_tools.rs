@@ -54,6 +54,7 @@ pub fn try_build_ask_response(tool_call: &ToolCall, response: Value) -> Result<T
         .unwrap_or_default();
 
     Ok(ToolResultEnvelope {
+        images: Vec::new(),
         call_id: ToolCallId::new(tool_call.call_id.clone()),
         tool_name: "ask".to_owned(),
         is_error: false,
@@ -200,6 +201,7 @@ impl ToolExecutor for PlanTool {
             let call_id = ToolCallId::new(required_string(&arguments, "call_id")?);
             let output = self.execute_inner(arguments)?;
             Ok(ToolResultEnvelope {
+                images: Vec::new(),
                 call_id,
                 tool_name: "plan".to_owned(),
                 is_error: false,

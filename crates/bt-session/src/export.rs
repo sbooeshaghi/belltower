@@ -605,6 +605,7 @@ pub fn validate_session_bundle_directory(
         &manifest,
     )?;
     validate_raw_chunk_refs(&raw_chunk_refs, &manifest, &event_infos)?;
+    validate_image_references(bundle_dir, &event_records, &raw_chunk_refs)?;
     validate_manifest_branches(&manifest, &event_infos)?;
     validate_event_ranges(&manifest, &event_infos)?;
     validate_manifest_artifacts(&manifest, &manifest_content_hashes, &event_infos)?;
@@ -618,6 +619,46 @@ pub fn validate_session_bundle_directory(
         content_count: manifest_content_hashes.len(),
         artifact_count: manifest.artifacts.len(),
     })
+}
+
+/// A digest in a message must resolve to an image captured in this session.
+fn validate_image_references(
+    dir: &Path,
+    events: &[SessionBundleEventRecord],
+    refs: &[SessionBundleRawChunkRef],
+) -> Result<()> {
+    let mut captures = BTreeMap::new();
+    for raw in refs.iter().filter(|raw| raw.provider == "belltower") {
+        if let Some(hash) = raw.stream_name.strip_prefix("image/") {
+            if hash != raw.content.hash.as_str() {
+                return Err(invalid_bundle(
+                    "captured image stream and content hashes differ",
+                ));
+            }
+            captures.insert(&raw.content.hash, &raw.content);
+        }
+    }
+    let mut checked = BTreeSet::new();
+    for image in events.iter().flat_map(|e| e.event.payload.images()) {
+        if image.data.is_some() {
+            return Err(invalid_bundle("journal image contains inline data"));
+        }
+        if !checked.insert((&image.hash, &image.media_type)) {
+            continue;
+        }
+        let content = captures
+            .get(&image.hash)
+            .ok_or_else(|| invalid_bundle("missing captured session image"))?;
+        if content.size_bytes > bt_core::MAX_IMAGE_BYTES as u64 {
+            return Err(invalid_bundle("oversized captured session image"));
+        }
+        let path = content
+            .path
+            .as_ref()
+            .ok_or_else(|| invalid_bundle("missing image path"))?;
+        image.verify(&fs::read(dir.join(path))?)?;
+    }
+    Ok(())
 }
 
 fn import_session_bundle_directory(
@@ -1656,6 +1697,22 @@ impl PortableEventEnvelope {
 }
 
 impl PortableEventPayload {
+    pub fn images(&self) -> impl Iterator<Item = &bt_core::ImageInput> {
+        let message = match self {
+            Self::MessageAppended { message }
+            | Self::SessionQueuedMessageEnqueued { message, .. } => Some(message),
+            _ => None,
+        };
+        let tool_images = match self {
+            Self::ToolExecutionFinished { result, .. } => result.images.as_slice(),
+            _ => &[],
+        };
+        message
+            .into_iter()
+            .flat_map(Message::images)
+            .chain(tool_images)
+    }
+
     fn from_live(
         payload: &EventPayload,
         raw_chunk_hashes_by_local_id: &HashMap<i64, PortableHash>,

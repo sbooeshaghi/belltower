@@ -188,6 +188,7 @@ mod tests {
         ) -> bt_core::traits::ToolFuture<'_> {
             Box::pin(async move {
                 Ok(ToolResultEnvelope {
+                    images: Vec::new(),
                     call_id: bt_core::ToolCallId::new("call-1"),
                     tool_name: "external_lookup".to_owned(),
                     is_error: false,

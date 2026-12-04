@@ -29,6 +29,9 @@ pub struct ToolCall {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub enum MessagePart {
+    Image {
+        image: crate::ImageInput,
+    },
     Text {
         text: String,
     },
@@ -148,6 +151,22 @@ impl Message {
         })
     }
 
+    pub fn images_mut(&mut self) -> impl Iterator<Item = &mut crate::ImageInput> {
+        self.parts.iter_mut().flat_map(|part| match part {
+            MessagePart::Image { image } => std::slice::from_mut(image),
+            MessagePart::ToolResult { result } => result.images.as_mut_slice(),
+            _ => &mut [],
+        })
+    }
+
+    pub fn images(&self) -> impl Iterator<Item = &crate::ImageInput> {
+        self.parts.iter().flat_map(|part| match part {
+            MessagePart::Image { image } => std::slice::from_ref(image),
+            MessagePart::ToolResult { result } => result.images.as_slice(),
+            _ => &[],
+        })
+    }
+
     pub fn text_parts(&self) -> impl Iterator<Item = &str> {
         self.parts.iter().filter_map(MessagePart::visible_text)
     }
@@ -255,6 +274,7 @@ pub fn render_queue_message_input(message: &Message) -> String {
 
 fn render_message_part_for_queue(part: &MessagePart) -> String {
     match part {
+        MessagePart::Image { image } => image.label(),
         MessagePart::Text { text } => text.clone(),
         MessagePart::Reasoning { text, redacted, .. } => {
             if *redacted {

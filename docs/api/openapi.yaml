@@ -3516,6 +3516,28 @@
         ],
         "type": "object"
       },
+      "ImageInput": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hash": {
+            "$ref": "#/components/schemas/PortableHash"
+          },
+          "media_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "hash",
+          "media_type"
+        ],
+        "type": "object"
+      },
       "InstructionDocument": {
         "additionalProperties": false,
         "properties": {
@@ -3711,6 +3733,27 @@
       },
       "MessagePart": {
         "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "Image": {
+                "additionalProperties": false,
+                "properties": {
+                  "image": {
+                    "$ref": "#/components/schemas/ImageInput"
+                  }
+                },
+                "required": [
+                  "image"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "Image"
+            ],
+            "type": "object"
+          },
           {
             "additionalProperties": false,
             "properties": {
@@ -4008,11 +4051,22 @@
         ],
         "type": "string"
       },
+      "PortableHash": {
+        "description": "Portable content hash: `sha256:` followed by 64 lowercase hex characters.",
+        "pattern": "^sha256:[0-9a-f]{64}$",
+        "type": "string"
+      },
       "PostChatRequest": {
         "properties": {
           "branch_id": {
             "format": "uuid",
             "type": "string"
+          },
+          "images": {
+            "items": {
+              "$ref": "#/components/schemas/ImageInput"
+            },
+            "type": "array"
           },
           "message_id": {
             "format": "uuid",
@@ -5802,6 +5856,12 @@
               "integer",
               "null"
             ]
+          },
+          "images": {
+            "items": {
+              "$ref": "#/components/schemas/ImageInput"
+            },
+            "type": "array"
           },
           "is_error": {
             "type": "boolean"
@@ -8249,6 +8309,60 @@
           }
         ],
         "summary": "Preview files visible in the session project directory.",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/sessions/{session_id}/images/{hash}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "hash",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "image/*": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Exact session image bytes"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Belltower error response"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Read a recorded session image by its prefixed SHA-256 digest.",
         "tags": [
           "sessions"
         ]

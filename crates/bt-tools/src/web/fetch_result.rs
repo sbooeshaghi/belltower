@@ -68,6 +68,7 @@ impl FetchResult {
                 json!({"class":"tool", "code":code, "retryable":false, "message":message});
         }
         Ok(ToolResultEnvelope {
+            images: Vec::new(),
             call_id: ToolCallId::new(call_id),
             tool_name: "web_fetch".into(),
             is_error,

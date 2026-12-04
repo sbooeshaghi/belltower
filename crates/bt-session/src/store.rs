@@ -2067,6 +2067,17 @@ impl SqliteSessionStore {
             .map_err(storage_error)
     }
 
+    pub fn load_image_bytes(
+        &self,
+        session_id: SessionId,
+        hash: &bt_core::PortableHash,
+    ) -> Result<Option<Vec<u8>>> {
+        self.connection.query_row(
+            "SELECT content FROM raw_chunks WHERE session_id = ?1 AND provider = 'belltower' AND stream_name = ?2 LIMIT 1",
+            params![session_id.to_string(), format!("image/{hash}")], |row| row.get(0),
+        ).optional().map_err(storage_error)
+    }
+
     pub fn load_all_raw_chunks(&self, session_id: SessionId) -> Result<Vec<RawChunkRecord>> {
         let mut statement = self
             .connection

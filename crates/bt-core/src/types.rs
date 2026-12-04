@@ -1,6 +1,7 @@
 use crate::{
-    BranchId, BranchRecord, ConnectionId, ErrorClass, EventId, Role, SessionId, SessionRecord,
-    SessionStatus, SpanKind, ToolCallId, TurnId, TurnStartSource, default_settings_revision_id,
+    BranchId, BranchRecord, ConnectionId, ErrorClass, EventId, MessagePart, Role, SessionId,
+    SessionRecord, SessionStatus, SpanKind, ToolCallId, TurnId, TurnStartSource,
+    default_settings_revision_id,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -521,6 +522,8 @@ impl ToolOperationContext {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ToolResultEnvelope {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<crate::ImageInput>,
     pub call_id: ToolCallId,
     pub tool_name: String,
     pub is_error: bool,
@@ -912,6 +915,73 @@ pub struct CompletionRequest {
     pub thinking: Option<ThinkingConfig>,
 }
 
+impl CompletionRequest {
+    /// Preserve the canonical message and explain omissions in the model's own context.
+    pub fn omit_unsupported_images(&mut self) {
+        let omitted = |image: &crate::ImageInput| {
+            format!(
+                "{} was not sent to {} because this model does not accept image input.",
+                image.label(),
+                self.model
+            )
+        };
+        for message in &mut self.messages {
+            for part in &mut message.parts {
+                match part {
+                    MessagePart::Image { image } => {
+                        *part = MessagePart::Text {
+                            text: omitted(image),
+                        }
+                    }
+                    MessagePart::ToolResult { result } if !result.images.is_empty() => {
+                        let reasons: Vec<_> = result
+                            .images
+                            .drain(..)
+                            .map(|image| omitted(&image))
+                            .collect();
+                        if let Some(object) = result.output.as_object_mut() {
+                            object.insert("images_omitted".into(), serde_json::json!(reasons));
+                        } else {
+                            result.output = serde_json::json!({"output":result.output,"images_omitted":reasons});
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Standalone provider callers and runtime-hydrated requests share this check.
+    pub fn validate_image_inputs(&self) -> crate::Result<()> {
+        for message in &self.messages {
+            for part in &message.parts {
+                match part {
+                    MessagePart::Image { image } if message.role == Role::User => {
+                        image.decode()?;
+                    }
+                    MessagePart::ToolResult { result } if message.role == Role::Tool => {
+                        for image in &result.images {
+                            image.decode()?;
+                        }
+                    }
+                    MessagePart::Image { .. } => {
+                        return Err(crate::BelltowerError::Protocol(
+                            "Image attachments require the user role".into(),
+                        ));
+                    }
+                    MessagePart::ToolResult { result } if !result.images.is_empty() => {
+                        return Err(crate::BelltowerError::Protocol(
+                            "A tool image requires a tool result".into(),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl ContextManifest {
     #[must_use]
     pub fn from_completion_request(
@@ -926,9 +996,26 @@ impl ContextManifest {
         compacted: bool,
         message_sources: &[ContextMessageSourceRef],
     ) -> Self {
+        let mut canonical = std::borrow::Cow::Borrowed(request);
+        if request
+            .messages
+            .iter()
+            .flat_map(crate::Message::images)
+            .any(|image| image.data.is_some())
+        {
+            for image in canonical
+                .to_mut()
+                .messages
+                .iter_mut()
+                .flat_map(crate::Message::images_mut)
+            {
+                image.data = None;
+            }
+        }
         Self {
             request: Some(
-                serde_json::to_value(request).expect("completion request is serializable"),
+                serde_json::to_value(canonical.as_ref())
+                    .expect("completion request is serializable"),
             ),
             turn_id,
             branch_id,

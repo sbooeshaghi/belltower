@@ -59,6 +59,76 @@ fn assert_cost_close(actual: f64, expected: f64) {
 }
 
 #[test]
+fn chat_image_survives_restart_and_bundle_import_and_stays_scoped_to_its_session() {
+    use bt_session::{
+        PortableSessionBundleExporter, PortableSessionBundleImporter, SqliteSessionStore,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("session.sqlite");
+    let config = BelltowerConfig::from_embedded().unwrap();
+    let runtime = BelltowerRuntime::open(config.clone(), &path).unwrap();
+    let create = || {
+        runtime
+            .create_session(
+                "/tmp/project".into(),
+                ConnectionId::new("openai"),
+                None,
+                SessionToolMode::Extended,
+                None,
+                None,
+            )
+            .unwrap()
+    };
+    let (one, branch) = create();
+    let (two, _) = create();
+    let bytes = b"GIF89a\x01\0\x01\0";
+    let image = bt_core::ImageInput::from_bytes(bytes).unwrap();
+    let id = bt_core::MessageId::new();
+    let post = || {
+        runtime.post_chat_with_images(
+            one.session_id,
+            branch.branch_id,
+            id,
+            "Ada".to_owned().try_into().unwrap(),
+            String::new(),
+            vec![image.clone()],
+        )
+    };
+    assert_eq!(post().unwrap(), post().unwrap());
+    let history = runtime
+        .messages(one.session_id, Some(branch.branch_id))
+        .unwrap();
+    let recorded = history.iter().flat_map(Message::images).next().unwrap();
+    assert_eq!(recorded.hash, image.hash);
+    assert!(recorded.data.is_none());
+    assert!(runtime.image_bytes(two.session_id, &recorded.hash).is_err());
+    drop(runtime);
+    let reopened = BelltowerRuntime::open(config, &path).unwrap();
+    assert_eq!(
+        reopened
+            .image_bytes(one.session_id, &recorded.hash)
+            .unwrap(),
+        bytes
+    );
+    drop(reopened);
+    let source = SqliteSessionStore::open(&path).unwrap();
+    assert_eq!(source.load_all_raw_chunks(one.session_id).unwrap().len(), 1);
+    let bundle = temp.path().join("bundle");
+    source
+        .export_session_bundle_directory(one.session_id, &bundle)
+        .unwrap();
+    let mut imported = SqliteSessionStore::open_in_memory().unwrap();
+    imported.import_session_bundle_directory(&bundle).unwrap();
+    assert_eq!(
+        imported
+            .load_image_bytes(one.session_id, &image.hash)
+            .unwrap()
+            .unwrap(),
+        bytes
+    );
+}
+
+#[test]
 fn concurrent_runtime_commits_publish_in_canonical_sequence_order() {
     let config = BelltowerConfig::from_embedded().expect("config");
     let file = NamedTempFile::new().expect("tempfile");
@@ -1161,6 +1231,7 @@ fn operator_tool_terminal_recovery_closes_requested_operation() {
         )
         .expect("operator request");
     let result = ToolResultEnvelope {
+        images: Vec::new(),
         call_id: call_id.clone(),
         tool_name: "shell".to_owned(),
         is_error: false,
@@ -2419,6 +2490,7 @@ fn completed_tool_calls_are_not_resumable() {
             session.session_id,
             branch.branch_id,
             ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: ToolCallId::new("call-ask"),
                 tool_name: "ask".to_owned(),
                 is_error: false,
@@ -3001,6 +3073,7 @@ fn pending_cancellation_blocks_resumed_input_without_clearing_control_state() {
         .bootstrap_resumed_input_turn(
             &resumable,
             ToolResultEnvelope {
+                images: Vec::new(),
                 call_id,
                 tool_name: "ask".to_owned(),
                 is_error: false,
@@ -3232,6 +3305,7 @@ fn reopened_runtime_closes_interrupted_resumed_input_turns() {
         .bootstrap_resumed_input_turn(
             &resumable,
             ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: ToolCallId::new("call-ask"),
                 tool_name: "ask".to_owned(),
                 is_error: false,
@@ -3476,6 +3550,7 @@ fn recovered_runtime_rejects_tool_writes_for_an_interrupted_turn() {
     );
 
     let result = ToolResultEnvelope {
+        images: Vec::new(),
         call_id,
         tool_name: "read".to_owned(),
         is_error: false,
@@ -3541,6 +3616,7 @@ fn recovered_runtime_rejects_tool_writes_for_an_interrupted_turn() {
             session.session_id,
             branch.branch_id,
             ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: ToolCallId::new("legacy-result-after-recovery"),
                 tool_name: "read".to_owned(),
                 is_error: false,
@@ -3820,6 +3896,7 @@ fn reused_call_id_inspection_and_resume_target_latest_pending_request() {
         )
         .expect("first approval resolution");
     let first_result = ToolResultEnvelope {
+        images: Vec::new(),
         call_id: call_id.clone(),
         tool_name: "shell".to_owned(),
         is_error: false,
@@ -3987,6 +4064,7 @@ fn same_turn_reused_call_id_resets_turn_and_trace_summaries() {
             session.session_id,
             branch.branch_id,
             ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: call_id.clone(),
                 tool_name: "shell".to_owned(),
                 is_error: false,
@@ -4075,6 +4153,7 @@ fn reopened_runtime_scopes_recovery_to_reused_call_request() {
         )
         .expect("historical tool request");
     let historical_result = ToolResultEnvelope {
+        images: Vec::new(),
         call_id: ToolCallId::new("call-reused"),
         tool_name: "list".to_owned(),
         is_error: false,
@@ -5923,6 +6002,7 @@ fn session_execution_summarizes_tool_approval_flow() {
             session.session_id,
             branch.branch_id,
             ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: call_id.clone(),
                 tool_name: "shell".to_owned(),
                 is_error: false,
@@ -6111,6 +6191,7 @@ fn pending_write_uses_the_observation_before_its_model_request() {
             )
             .unwrap();
         let result = ToolResultEnvelope {
+            images: Vec::new(),
             call_id: ToolCallId::new(id),
             tool_name: "read".into(),
             is_error: false,

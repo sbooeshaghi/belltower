@@ -188,6 +188,7 @@ impl BelltowerRuntime {
             operation.operation.initiator == bt_core::ToolOperationInitiator::Human
         }) {
             let result = ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: operation.call_id.clone(),
                 tool_name: operation.tool_name.clone(),
                 is_error: true,
@@ -356,6 +357,7 @@ fn interrupted_tool_results(
                 })
             {
                 return Some(ToolResultEnvelope {
+                    images: Vec::new(),
                     call_id: candidate.call_id,
                     tool_name: candidate.tool_name.clone(),
                     is_error: true,
@@ -366,6 +368,7 @@ fn interrupted_tool_results(
                 });
             }
             Some(ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: candidate.call_id,
                 tool_name: candidate.tool_name,
                 is_error: true,

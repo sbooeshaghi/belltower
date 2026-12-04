@@ -220,6 +220,7 @@ async fn kimi_efforts_reasoning_and_multiple_tool_results_are_replayed() {
                 Role::Tool,
                 vec![MessagePart::ToolResult {
                     result: ToolResultEnvelope {
+                        images: Vec::new(),
                         call_id: ToolCallId::new(id),
                         tool_name: "lookup".into(),
                         is_error: false,
@@ -438,6 +439,7 @@ async fn openrouter_replays_signed_details_only_to_the_originating_model_and_rou
         Role::Tool,
         vec![MessagePart::ToolResult {
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: ToolCallId::new("one"),
                 tool_name: "lookup".into(),
                 is_error: false,
@@ -486,4 +488,128 @@ async fn openrouter_replays_signed_details_only_to_the_originating_model_and_rou
     }
     assert_eq!(sent.lock().unwrap().len(), 1);
     server.abort();
+}
+
+#[tokio::test]
+async fn images_are_encoded_in_order_for_each_native_endpoint() {
+    let url: url::Url = "http://127.0.0.1:1/".parse().unwrap();
+    let providers: Vec<(&str, Box<dyn Provider>)> = vec![
+        (
+            "chat",
+            Box::new(OpenAiCompatibleProvider::new("openrouter", url.clone(), None).unwrap()),
+        ),
+        (
+            "responses",
+            Box::new(OpenAiCompatibleProvider::new("openai", url.clone(), None).unwrap()),
+        ),
+        (
+            "messages",
+            Box::new(
+                bt_providers::AnthropicProvider::new("anthropic", url, Some("fixture".into()))
+                    .unwrap(),
+            ),
+        ),
+    ];
+    let image = bt_core::ImageInput::from_bytes(b"GIF89a\x01\0\x01\0").unwrap();
+    for (endpoint, provider) in providers {
+        let mut req = request();
+        req.model = if endpoint == "responses" {
+            "gpt-6-astra"
+        } else {
+            "vision"
+        }
+        .into();
+        req.thinking = None;
+        req.temperature = None;
+        req.seed = None;
+        req.messages = vec![Message::new(
+            Role::User,
+            vec![
+                MessagePart::Text {
+                    text: "before".into(),
+                },
+                MessagePart::Image {
+                    image: image.clone(),
+                },
+                MessagePart::Text {
+                    text: "after".into(),
+                },
+            ],
+        )];
+        req.messages.push(Message::new(
+            Role::Assistant,
+            ["first", "second"]
+                .map(|id| MessagePart::ToolCall {
+                    call: ToolCall {
+                        tool_name: "read".into(),
+                        call_id: id.into(),
+                        arguments: json!({"path":"chart.gif"}),
+                    },
+                })
+                .into(),
+        ));
+        for id in ["first", "second"] {
+            req.messages.push(Message::from_part(
+                Role::Tool,
+                MessagePart::ToolResult {
+                    result: ToolResultEnvelope {
+                        call_id: ToolCallId::new(id),
+                        tool_name: "read".into(),
+                        output: json!({"path":"chart.gif"}),
+                        duration_ms: None,
+                        is_error: false,
+                        images: vec![image.clone()],
+                    },
+                },
+            ));
+        }
+        let mut projected = req.clone();
+        projected.omit_unsupported_images();
+        let mut stream = provider.stream_completion(projected).await.unwrap();
+        let raw = stream.next().await.unwrap().unwrap().raw.unwrap();
+        let body = raw["body"].to_string();
+        assert!(!body.contains(image.data.as_deref().unwrap()));
+        assert!(body.contains(image.hash.as_str()));
+        assert!(body.contains("does not accept image input"));
+        assert!(body.contains("images_omitted"));
+
+        // The first stream item is the exact, pre-transport HTTP request evidence.
+        let mut response = provider.stream_completion(req).await.unwrap();
+        let raw = response.next().await.unwrap().unwrap().raw.unwrap();
+        let body = &raw["body"];
+        match endpoint {
+            "chat" => {
+                let m = body["messages"].as_array().unwrap();
+                let user = m.iter().position(|v| v["role"] == "user").unwrap();
+                assert_eq!(
+                    m[user]["content"][1]["image_url"]["url"],
+                    image.data_url().unwrap()
+                );
+                assert_eq!(m[user + 2]["tool_call_id"], "first");
+                assert_eq!(m[user + 3]["tool_call_id"], "second");
+                assert_eq!(
+                    m[user + 4]["content"][3]["image_url"]["url"],
+                    image.data_url().unwrap()
+                );
+            }
+            "responses" => {
+                let m = &body["input"];
+                assert_eq!(m[0]["content"][1]["image_url"], image.data_url().unwrap());
+                assert_eq!(m[0]["content"][2]["text"], "after");
+                assert_eq!(m[4]["output"][1]["image_url"], image.data_url().unwrap());
+            }
+            _ => {
+                let m = &body["messages"];
+                assert_eq!(
+                    m[0]["content"][1]["source"]["data"],
+                    image.data.as_deref().unwrap()
+                );
+                assert_eq!(m[2]["content"][1]["tool_use_id"], "second");
+                assert_eq!(
+                    m[2]["content"][1]["content"][1]["source"]["data"],
+                    image.data.as_deref().unwrap()
+                );
+            }
+        }
+    }
 }

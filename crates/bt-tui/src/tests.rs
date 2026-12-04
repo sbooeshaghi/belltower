@@ -208,6 +208,7 @@ fn assistant_tool_result_message(
         role: Role::Assistant,
         parts: vec![MessagePart::ToolResult {
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: ToolCallId::new(call_id),
                 tool_name: tool_name.to_owned(),
                 is_error: false,
@@ -226,6 +227,7 @@ fn tool_result_message(tool_name: &str, call_id: &str, output: serde_json::Value
         role: Role::Tool,
         parts: vec![MessagePart::ToolResult {
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: ToolCallId::new(call_id),
                 tool_name: tool_name.to_owned(),
                 is_error: false,
@@ -657,6 +659,7 @@ fn exploration_tool_stays_live_until_assistant_text_starts() {
             call_id: call_id.clone(),
             tool_name: "list".to_owned(),
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id,
                 tool_name: "list".to_owned(),
                 is_error: false,
@@ -739,6 +742,7 @@ fn canonical_tool_call_message_reconciles_live_tool_without_duplicate_history() 
             call_id: call_id.clone(),
             tool_name: "list".to_owned(),
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id,
                 tool_name: "list".to_owned(),
                 is_error: false,
@@ -775,6 +779,7 @@ fn canonical_tool_messages_do_not_duplicate_completed_live_tool() {
             call_id: call_id.clone(),
             tool_name: "list".to_owned(),
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: call_id.clone(),
                 tool_name: "list".to_owned(),
                 is_error: false,
@@ -997,6 +1002,7 @@ fn late_canonical_tool_messages_do_not_reprint_flushed_live_history() {
             call_id: call_id.clone(),
             tool_name: "list".to_owned(),
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: call_id.clone(),
                 tool_name: "list".to_owned(),
                 is_error: false,
@@ -1069,6 +1075,7 @@ fn final_work_separator_waits_until_active_cells_flush() {
             call_id,
             tool_name: "list".to_owned(),
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: ToolCallId::new("call_list"),
                 tool_name: "list".to_owned(),
                 is_error: false,
@@ -1152,6 +1159,7 @@ fn provider_completion_keeps_pending_tool_live_until_execution_result() {
             call_id: call_id.clone(),
             tool_name: "shell".to_owned(),
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id,
                 tool_name: "shell".to_owned(),
                 is_error: false,
@@ -1208,6 +1216,7 @@ fn write_tool_calls_render_live_and_commit_sequentially() {
             call_id: first.clone(),
             tool_name: "write".to_owned(),
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: first,
                 tool_name: "write".to_owned(),
                 is_error: false,
@@ -1233,6 +1242,7 @@ fn write_tool_calls_render_live_and_commit_sequentially() {
             call_id: second.clone(),
             tool_name: "write".to_owned(),
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: second,
                 tool_name: "write".to_owned(),
                 is_error: false,
@@ -1408,6 +1418,7 @@ fn tool_block_commits_before_later_summary_text_streams() {
             call_id: call_id.clone(),
             tool_name: "read".to_owned(),
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id,
                 tool_name: "read".to_owned(),
                 is_error: false,
@@ -1574,6 +1585,7 @@ fn tool_only_turn_emits_final_work_separator_on_completion() {
             call_id: call_id.clone(),
             tool_name: "list".to_owned(),
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id,
                 tool_name: "list".to_owned(),
                 is_error: false,
@@ -1659,6 +1671,7 @@ fn canonical_assistant_summary_waits_for_tool_and_only_emits_unseen_suffix() {
             call_id: call_id.clone(),
             tool_name: "list".to_owned(),
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id,
                 tool_name: "list".to_owned(),
                 is_error: false,
@@ -1720,6 +1733,7 @@ fn streamed_assistant_lines_do_not_commit_ahead_of_live_tool_cells() {
             call_id: call_id.clone(),
             tool_name: "list".to_owned(),
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id,
                 tool_name: "list".to_owned(),
                 is_error: false,
@@ -1774,6 +1788,7 @@ fn grouped_exploration_commits_after_all_grouped_tools_finish() {
             call_id: first.clone(),
             tool_name: "list".to_owned(),
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: first,
                 tool_name: "list".to_owned(),
                 is_error: false,
@@ -1814,6 +1829,7 @@ fn grouped_exploration_commits_after_all_grouped_tools_finish() {
             call_id: second.clone(),
             tool_name: "read".to_owned(),
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id: second,
                 tool_name: "read".to_owned(),
                 is_error: false,
@@ -2153,6 +2169,7 @@ fn completed_tool_block_renders_call_header_and_result() {
         "call_list",
         Some("2 entries"),
         Some(&ToolResultEnvelope {
+            images: Vec::new(),
             call_id: ToolCallId::new("call_list"),
             tool_name: "list".to_owned(),
             output: json!({ "entries": ["a", "b"] }),
@@ -2625,6 +2642,7 @@ fn ask_tool_result_does_not_commit_tool_block() {
             call_id: call_id.clone(),
             tool_name: "ask".to_owned(),
             result: ToolResultEnvelope {
+                images: Vec::new(),
                 call_id,
                 tool_name: "ask".to_owned(),
                 is_error: false,

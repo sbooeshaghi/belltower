@@ -106,7 +106,8 @@ export function conversation(events) {
         if (text) add({type:'reasoning', event, text, summary, ordinal:ordinals.get(event.turn_id)});
       }
       const text = parts(message, 'Text') || parts(message, 'Refusal');
-      if (text) add({type:'message', event, text, role:message.role, author:message.participant, model:message.role === 'Assistant' ? models.get(event.turn_id) : null});
+      const images = message.parts.flatMap(part => part.Image ? [part.Image.image] : []);
+      if (text || images.length) add({type:'message', event, text, ...(images.length ? {images} : {}), role:message.role, author:message.participant, model:message.role === 'Assistant' ? models.get(event.turn_id) : null});
     } else if (tag === 'ToolCallRequested') {
       const call = {type:'tool', event, data};
       calls.set(data.call_id, calls.has(data.call_id) ? null : call);
