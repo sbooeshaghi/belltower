@@ -143,3 +143,4 @@ Use a dedicated Linux site account, a systemd user Docker service, and the `slir
    ```
 
 Use both Compose files on subsequent releases. The gateway checks firewall readiness when opening each workspace. To test host isolation, set `BT_TEST_WEB_HOST` to a public IPv4 address on which this machine serves HTTPS when running the two-worker test. The independent host rule can also be tested as an unprivileged Linux user with `unshare --map-root-user --net python3 deploy/reference-host/network/test-rootless-host.py`.
+Native controllers stage trace exports in the private workspace state directory on the host disk. Allow space for the uncompressed evidence and its ZIP during export. The analysis container cannot access this directory.

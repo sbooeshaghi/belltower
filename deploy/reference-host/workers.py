@@ -66,6 +66,10 @@ class Workers:
             folder = self.root / space
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
             config = self.controller_config(space)
+            # A native trace freezes uncompressed evidence before packing the ZIP.
+            # Keep controller scratch on the site's private disk, outside /workspace.
+            scratch = folder / "tmp"
+            scratch.mkdir(mode=0o700, exist_ok=True)
             container = "bt-space-" + space
             if await self.docker("container", "inspect", container):
                 result = await self.docker(
@@ -133,6 +137,7 @@ class Workers:
                     str(token_file),
                     env={
                         **os.environ,
+                        "TMPDIR": str(scratch),
                         "BELLTOWER_CONFIG_DIR": str(config),
                         "BELLTOWER_PARTICIPANT_DIR": str(config / "chat-participants"),
                         "BELLTOWER_DATA_DIR": str(REPO / "data"),
