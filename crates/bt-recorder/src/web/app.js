@@ -163,7 +163,7 @@ function prosePreview(parent,text,compact = false) {
   }
 }
 function attachedImages(parent, event) {
-  for (const hash of task.chat_labels?.images?.[event.session.session_id]?.[event.entry.id] || []) {
+  for (const {hash,requests} of task.chat_labels?.images?.[event.session.session_id]?.[event.entry.id] || []) {
     const attachment = task.images?.[hash];
     if (!attachment) continue;
     const detail = node('details');
@@ -173,8 +173,8 @@ function attachedImages(parent, event) {
       const image = node('img'); image.alt = 'Recorded image'; image.className = 'trace-image';
       image.src = 'data:' + attachment.media_type + ';base64,' + attachment.data;
       detail.append(image, node('code',hash));
-      for (const request of task.chat_labels.image_requests?.[event.session.session_id]?.[hash] || [])
-        detail.append(node('div','Model request · ' + request, 'activity-meta'));
+      for (const request of requests || [])
+        detail.append(node('div','Prepared for ' + request, 'activity-meta'));
     };
     parent.append(detail);
   }
@@ -184,8 +184,8 @@ function activityRecord(e, pairedResult = null) {
   const details = node('details',undefined,'activity-record');
   const summary = node('summary');
   const change = formatFileChange(e.entry,e.session.harness);
-  const input = change || (e.entry.kind === 'tool_call' ? formatInput(e.entry) : null);
   const result = e.entry.kind === 'tool_call' ? formatOutput(pairedResult?.entry || pairs.get(e.key)?.entry) : e.entry.kind === 'tool_result' ? formatOutput(e.entry) : null;
+  const input = change || (e.entry.kind === 'tool_call' ? formatInput(e.entry,result) : null);
   const heading = node('span',input?.title || title(e),'activity-name');
   heading.title = input?.title || title(e);
   summary.append(heading);

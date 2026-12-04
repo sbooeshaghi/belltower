@@ -188,11 +188,11 @@ pub struct CommittedSessionSettingsUpdate {
     pub seq_id: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CommittedBudgetCheckpoint {
     pub checkpoint_seq_id: i64,
     pub cancellation_seq_id: Option<i64>,
-    pub terminal_seq_ids: Vec<i64>,
+    pub terminal: super::JournalCommit,
     pub exhausted: bool,
 }
 
@@ -237,11 +237,18 @@ pub struct SessionInspectionMetrics {
     pub active_turn_count: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SessionTurnAdmission {
-    Started { seq_ids: Vec<i64> },
-    Queued { seq_ids: Vec<i64>, position: usize },
-    RetryWithSettings { settings_revision_id: u64 },
+    Started {
+        commit: super::JournalCommit,
+    },
+    Queued {
+        commit: super::JournalCommit,
+        position: usize,
+    },
+    RetryWithSettings {
+        settings_revision_id: u64,
+    },
     BudgetExhausted,
 }
 

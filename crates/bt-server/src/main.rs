@@ -1838,7 +1838,13 @@ async fn connection_model_inventory(
         let result =
             inspect_connection_model_inventory(state.runtime.config(), &connection_id).await;
         match result {
-            Ok(value) if value.probe_ready => *cache = Some((std::time::Instant::now(), value)),
+            Ok(value) if value.probe_ready => {
+                state
+                    .runtime
+                    .image_capabilities()
+                    .observe(&connection_id, &value.models);
+                *cache = Some((std::time::Instant::now(), value));
+            }
             Ok(value) if cache.is_none() => {
                 return Ok(Json(ConnectionModelsResponse {
                     connections: vec![value],

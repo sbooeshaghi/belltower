@@ -127,7 +127,13 @@ impl ToolExecutor for ReadTool {
                         "Image exceeds 1 MiB. Crop it or render a smaller copy, then read that file."
                     );
                 } else {
-                    result.images.push(bt_core::ImageInput::from_bytes(&bytes)?);
+                    match bt_core::ImageInput::from_bytes(&bytes) {
+                        Ok(image) => result.images.push(image),
+                        Err(error) => {
+                            result.is_error = true;
+                            result.output["error"] = json!(error.to_string());
+                        }
+                    }
                 }
             } else if pdf {
                 result.output["hint"] = json!(
@@ -707,12 +713,13 @@ mod tests {
     async fn read_retains_pixels_only_for_bounded_rasters_and_fingerprints_the_entire_file() {
         let dir = TempDir::new().unwrap();
         let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_owned()).unwrap();
-        let gif = b"GIF89a\x01\0\x01\0".to_vec();
+        let gif = include_bytes!("../../../fixtures/images/pixel.gif").to_vec();
         let mut large = gif.clone();
         large.resize(bt_core::MAX_IMAGE_BYTES + 77, 2);
         for (name, bytes) in [
             ("small.gif", gif),
             ("large.gif", large),
+            ("truncated.gif", b"GIF89a\x01\0\x01\0".to_vec()),
             ("paper.pdf", b"%PDF-1.7 ASCII stream".to_vec()),
         ] {
             std::fs::write(dir.path().join(name), &bytes).unwrap();
@@ -735,7 +742,10 @@ mod tests {
             } else {
                 assert!(result.images.is_empty());
             }
-            assert_eq!(result.is_error, name == "large.gif");
+            assert_eq!(
+                result.is_error,
+                matches!(name, "large.gif" | "truncated.gif")
+            );
         }
     }
 

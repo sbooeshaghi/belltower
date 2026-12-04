@@ -58,6 +58,7 @@ impl BelltowerRuntime {
             store_append_fault: Mutex::new(None),
             approval_evaluator,
             approvals,
+            image_capabilities: Arc::default(),
             event_bus,
             active_cancellations: Mutex::new(HashMap::new()),
         };

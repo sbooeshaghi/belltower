@@ -91,7 +91,7 @@ pub(super) fn render_transcript_message_with_options(
     if message.role == Role::User
         && let Some(name) = &message.participant
     {
-        let body = user_message_history_entry(message)?;
+        let body = user_transcript_body(&message.parts)?;
         return Some(render_labeled_transcript_entry(
             &format!("{name} › "),
             &body,
@@ -115,9 +115,7 @@ pub(super) fn render_transcript_parts_with_options(
     view_width: u16,
 ) -> Option<String> {
     let rendered = match role {
-        Role::User => {
-            render_user_transcript_parts(parts, show_reasoning, transcript_density, view_width)
-        }
+        Role::User => render_user_transcript_parts(parts, view_width),
         Role::Assistant => {
             render_assistant_transcript_parts(parts, show_reasoning, transcript_density, view_width)
         }
@@ -308,29 +306,27 @@ fn render_tool_result_body(result: &bt_core::ToolResultEnvelope) -> String {
     }
 }
 
-fn render_user_transcript_parts(
-    parts: &[MessagePart],
-    _show_reasoning: bool,
-    _transcript_density: TranscriptDensity,
-    view_width: u16,
-) -> Option<String> {
-    let rendered = parts
+fn user_transcript_body(parts: &[MessagePart]) -> Option<String> {
+    let body = parts
         .iter()
         .filter_map(|part| match part {
-            MessagePart::Text { text } => Some(text.as_str()),
+            MessagePart::Text { text } => Some(text.to_owned()),
+            MessagePart::Image { image } => Some(image.label()),
             _ => None,
         })
         .collect::<Vec<_>>()
         .join("\n\n");
+    (!body.trim().is_empty()).then_some(body)
+}
 
-    (!rendered.trim().is_empty()).then(|| {
-        render_wrapped_prefixed_entry(
-            COMPOSER_PREFIX,
-            COMPOSER_CONTINUATION_PREFIX,
-            &rendered,
-            view_width,
-        )
-    })
+fn render_user_transcript_parts(parts: &[MessagePart], view_width: u16) -> Option<String> {
+    let body = user_transcript_body(parts)?;
+    Some(render_wrapped_prefixed_entry(
+        COMPOSER_PREFIX,
+        COMPOSER_CONTINUATION_PREFIX,
+        &body,
+        view_width,
+    ))
 }
 
 fn render_assistant_transcript_parts(
@@ -860,4 +856,52 @@ fn format_structured_output(schema_name: Option<&str>, value: &serde_json::Value
         .map(|name| format!("[Structured: {name}]"))
         .unwrap_or_else(|| "[Structured]".to_owned());
     format!("{prefix} {value}")
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    #[test]
+    fn transcript_keeps_images_in_order_and_recall_keeps_only_typed_text() {
+        let image =
+            bt_core::ImageInput::from_bytes(include_bytes!("../../../fixtures/images/pixel.gif"))
+                .unwrap();
+        let mut message = Message::from_part(
+            Role::User,
+            MessagePart::Image {
+                image: image.clone(),
+            },
+        );
+        for participant in [None, Some("Ada".to_owned().try_into().unwrap())] {
+            message.participant = participant;
+            let entry = render_transcript_message_with_options(
+                &message,
+                false,
+                TranscriptDensity::Normal,
+                200,
+            )
+            .unwrap();
+            assert!(entry.contains(&image.label()));
+            assert!(user_message_history_entry(&message).is_none());
+        }
+        message.parts.insert(
+            0,
+            MessagePart::Text {
+                text: "Before".into(),
+            },
+        );
+        message.parts.push(MessagePart::Text {
+            text: "After".into(),
+        });
+        let entry =
+            render_transcript_message_with_options(&message, false, TranscriptDensity::Normal, 200)
+                .unwrap();
+        assert!(entry.find("Before") < entry.find(&image.label()));
+        assert!(entry.find(&image.label()) < entry.find("After"));
+        assert_eq!(
+            user_message_history_entry(&message).as_deref(),
+            Some("Before\n\nAfter")
+        );
+    }
 }

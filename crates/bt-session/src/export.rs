@@ -17,7 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use time::OffsetDateTime;
 
 pub const LEGACY_SESSION_EXPORT_BUNDLE_SCHEMA_VERSION: u32 = 1;
-pub const SESSION_BT_SCHEMA_VERSION: u32 = 1;
+pub const SESSION_BT_SCHEMA_VERSION: u32 = 2;
 pub const SESSION_BT_MANIFEST: &str = "manifest.json";
 pub const SESSION_BT_EVENTS: &str = "events.jsonl";
 pub const SESSION_BT_RAW_CHUNK_REFS: &str = "raw_chunk_refs.jsonl";
@@ -211,6 +211,38 @@ impl From<&ContextManifest> for PortableContextManifest {
 }
 
 impl PortableContextManifest {
+    /// Only typed image positions in the recorded request are evidence references.
+    /// Other JSON, including tool arguments and outputs, belongs to its producer.
+    pub fn request_images(&self) -> Result<Vec<(MessageId, bt_core::ImageInput)>> {
+        let mut found = Vec::new();
+        let Some(messages) = self.request.as_ref().and_then(|r| r["messages"].as_array()) else {
+            return Ok(found);
+        };
+        for message in messages {
+            let Some(parts) = message["parts"].as_array() else {
+                continue;
+            };
+            for part in parts {
+                let images: &[Value] = if let Some(part) = part.get("Image") {
+                    std::slice::from_ref(&part["image"])
+                } else if let Some(images) = part.pointer("/ToolResult/result/images") {
+                    images
+                        .as_array()
+                        .ok_or_else(|| invalid_bundle("expected images in recorded tool result"))?
+                } else {
+                    continue;
+                };
+                for image in images {
+                    found.push((
+                        serde_json::from_value(message["message_id"].clone())?,
+                        serde_json::from_value(image.clone())?,
+                    ));
+                }
+            }
+        }
+        Ok(found)
+    }
+
     fn to_live(&self) -> ContextManifest {
         ContextManifest {
             request: self.request.clone(),
@@ -527,7 +559,7 @@ pub fn validate_session_bundle_directory(
     let bundle_dir = bundle_dir.as_ref();
     let manifest: SessionBundleManifest =
         read_json(&bundle_dir.join(SESSION_BT_MANIFEST), "manifest")?;
-    if manifest.schema_version != SESSION_BT_SCHEMA_VERSION {
+    if !(1..=SESSION_BT_SCHEMA_VERSION).contains(&manifest.schema_version) {
         return Err(invalid_bundle(format!(
             "unsupported manifest schema version {}",
             manifest.schema_version
@@ -545,10 +577,10 @@ pub fn validate_session_bundle_directory(
     }
     let checksums: SessionBundleChecksums =
         serde_json::from_slice(&checksums_bytes).map_err(BelltowerError::from)?;
-    if checksums.schema_version != SESSION_BT_SCHEMA_VERSION {
+    if checksums.schema_version != manifest.schema_version {
         return Err(invalid_bundle(format!(
-            "unsupported checksum schema version {}",
-            checksums.schema_version
+            "checksum schema version {} differs from manifest version {}",
+            checksums.schema_version, manifest.schema_version
         )));
     }
     validate_bundle_inventory_is_closed(bundle_dir, &manifest, &checksums)?;
@@ -639,12 +671,12 @@ fn validate_image_references(
         }
     }
     let mut checked = BTreeSet::new();
-    for image in events.iter().flat_map(|e| e.event.payload.images()) {
+    let mut check = |image: &bt_core::ImageInput| -> Result<()> {
         if image.data.is_some() {
             return Err(invalid_bundle("journal image contains inline data"));
         }
-        if !checked.insert((&image.hash, &image.media_type)) {
-            continue;
+        if !checked.insert((image.hash.clone(), image.media_type.clone())) {
+            return Ok(());
         }
         let content = captures
             .get(&image.hash)
@@ -656,7 +688,16 @@ fn validate_image_references(
             .path
             .as_ref()
             .ok_or_else(|| invalid_bundle("missing image path"))?;
-        image.verify(&fs::read(dir.join(path))?)?;
+        image.verify(&fs::read(dir.join(path))?)
+    };
+    for record in events {
+        let payload = &record.event.payload;
+        payload.images().try_for_each(&mut check)?;
+        if let PortableEventPayload::TurnContextManifestRecorded { manifest } = payload {
+            for (_, image) in manifest.request_images()? {
+                check(&image)?;
+            }
+        }
     }
     Ok(())
 }
@@ -750,6 +791,10 @@ fn import_session_bundle_directory(
     let event_records: Vec<SessionBundleEventRecord> =
         read_jsonl(&bundle_dir.join(SESSION_BT_EVENTS), "event records")?;
     let assets = ImportedBundleAssets {
+        original_encoding: Some(ImportedEncoding {
+            version: manifest.schema_version,
+            event_count: event_records.len(),
+        }),
         mode: manifest.artifact_mode.clone(),
         artifacts: manifest
             .artifacts
@@ -1170,6 +1215,7 @@ pub fn export_session_bundle_files(
     } else {
         None
     };
+    let original_encoding = imported_assets.as_ref().and_then(|a| a.original_encoding);
     let (artifact_mode, exported_artifacts) = if let Some(assets) = imported_assets {
         let mut exported = Vec::new();
         for artifact in assets.artifacts {
@@ -1207,8 +1253,27 @@ pub fn export_session_bundle_files(
     )?);
 
     checksums.sort_by(|left, right| left.path.cmp(&right.path));
+    // Text-only sessions retain their original checksum tree and bundle identity.
+    let mut schema_version = 1;
+    for record in &event_records {
+        let payload = &record.event.payload;
+        if payload.images().next().is_some()
+            || matches!(payload,
+            PortableEventPayload::TurnContextManifestRecorded { manifest } if !manifest.request_images()?.is_empty())
+        {
+            schema_version = SESSION_BT_SCHEMA_VERSION;
+            break;
+        }
+    }
+    // Verification re-exports an imported snapshot byte for byte, including early
+    // development snapshots that encoded images before v2 was introduced.
+    if let Some(original) =
+        original_encoding.filter(|original| original.event_count == event_records.len())
+    {
+        schema_version = original.version;
+    }
     let checksum_tree = SessionBundleChecksums {
-        schema_version: SESSION_BT_SCHEMA_VERSION,
+        schema_version,
         files: checksums,
     };
     let checksum_bytes = serde_json::to_vec_pretty(&checksum_tree)?;
@@ -1216,7 +1281,7 @@ pub fn export_session_bundle_files(
     write_bundle_file(emit, SESSION_BT_CHECKSUMS, &checksum_bytes)?;
 
     let mut manifest = SessionBundleManifest {
-        schema_version: SESSION_BT_SCHEMA_VERSION,
+        schema_version,
         bundle_hash: bundle_hash.clone(),
         session: session.clone(),
         branches: build_branch_manifests(&branches, &event_infos, Some(bundle_hash.clone())),
@@ -1371,8 +1436,15 @@ fn build_raw_chunk_refs(
 
 #[derive(Serialize, Deserialize)]
 struct ImportedBundleAssets {
+    #[serde(default)]
+    original_encoding: Option<ImportedEncoding>,
     mode: SessionBundleArtifactMode,
     artifacts: Vec<ImportedBundleAsset>,
+}
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct ImportedEncoding {
+    version: u32,
+    event_count: usize,
 }
 #[derive(Serialize, Deserialize)]
 struct ImportedBundleAsset {

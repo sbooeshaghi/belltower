@@ -61,7 +61,6 @@ impl BelltowerRuntime {
                 .into_iter()
                 .map(|image| bt_core::MessagePart::Image { image }),
         );
-        self.capture_images(session_id, branch_id, None, message.images_mut())?;
         message.message_id = message_id;
         message.participant = Some(participant);
         // The client keeps this UUID across retries. Serialize lookup and append
@@ -72,24 +71,6 @@ impl BelltowerRuntime {
             .store
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
-        if let Some(previous) = store.load_event(session_id, event_id)? {
-            if previous.branch_id == branch_id
-                && previous.turn_id.is_none()
-                && matches!(previous.payload, EventPayload::MessageAppended { message: ref recorded }
-                    if recorded.message_id == message_id && recorded.role == Role::User
-                        && recorded.participant == message.participant && recorded.parts == message.parts)
-            {
-                return Ok(event_id);
-            }
-            return Err(bt_core::BelltowerError::Protocol(
-                "chat message ID already used".into(),
-            ));
-        }
-        if let Some(names) = participants
-            && let Some((event, seq)) = store.record_participants(session_id, branch_id, names)?
-        {
-            self.publish_committed_event(&store, event, seq);
-        }
         let mut event = EventEnvelope::new(
             session_id,
             branch_id,
@@ -97,8 +78,8 @@ impl BelltowerRuntime {
             EventPayload::MessageAppended { message },
         );
         event.event_id = event_id;
-        let seq = store.append_event(&event)?;
-        self.publish_committed_event(&store, event, seq);
+        let commit = store.commit_chat_post(event, participants)?;
+        self.publish_commit(&store, commit);
         Ok(event_id)
     }
 }

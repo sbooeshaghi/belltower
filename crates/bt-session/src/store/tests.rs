@@ -1415,7 +1415,7 @@ fn turn_admission_starts_once_then_queues_and_claims_oldest_continuation() {
         .expect("admit first turn");
     assert!(matches!(
         admission,
-        SessionTurnAdmission::Started { ref seq_ids } if seq_ids.len() == 2
+        SessionTurnAdmission::Started { ref commit } if commit.seq_ids.len() == 2
     ));
 
     let second_turn_id = TurnId::new();
@@ -3810,8 +3810,8 @@ fn budget_terminal_transition_commits_checkpoint_cancel_and_finish_in_order() {
         .cancellation_seq_id
         .expect("budget cancellation must be committed");
     assert!(committed.checkpoint_seq_id < cancellation_seq_id);
-    assert_eq!(committed.terminal_seq_ids.len(), 1);
-    assert!(cancellation_seq_id < committed.terminal_seq_ids[0]);
+    assert_eq!(committed.terminal.seq_ids.len(), 1);
+    assert!(cancellation_seq_id < committed.terminal.seq_ids[0]);
     assert_eq!(
         store
             .load_session_inspection_metrics(session.session_id)
@@ -3900,10 +3900,10 @@ fn unbudgeted_terminal_transition_requires_the_exact_active_turn() {
         .expect("active owner can append turn evidence");
     let finish = turn_finished_event(&session, &branch, turn_id);
 
-    let seq_ids = store
+    let committed = store
         .commit_turn_terminal_transition(session.session_id, branch.branch_id, turn_id, &[finish])
         .expect("commit terminal transition");
-    assert_eq!(seq_ids.len(), 1);
+    assert_eq!(committed.seq_ids.len(), 1);
 
     let duplicate_finish = turn_finished_event(&session, &branch, turn_id);
     let error = store
@@ -8009,4 +8009,133 @@ fn a_busy_turn_claims_compatible_followups_once_and_preserves_the_author() {
             .len(),
         1
     );
+}
+
+#[test]
+fn historic_image_snapshot_reexports_exactly_and_new_work_uses_v2() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+    let append = |store: &mut SqliteSessionStore, message| {
+        store
+            .append_event(&EventEnvelope::new(
+                session.session_id,
+                branch.branch_id,
+                SpanKind::Session,
+                EventPayload::MessageAppended { message },
+            ))
+            .unwrap();
+    };
+    let image =
+        bt_core::ImageInput::from_bytes(include_bytes!("../../../../fixtures/images/pixel.gif"))
+            .unwrap();
+    append(
+        &mut store,
+        Message::from_part(Role::User, bt_core::MessagePart::Image { image }),
+    );
+    let historical = tempdir().unwrap();
+    let mut manifest = store
+        .export_session_bundle_directory(session.session_id, historical.path())
+        .unwrap();
+    assert_eq!(manifest.schema_version, 2);
+    // Recreate the encoding used by development builds before image events were versioned.
+    let checksums_path = historical.path().join(SESSION_BT_CHECKSUMS);
+    let mut checksums: crate::SessionBundleChecksums =
+        serde_json::from_slice(&fs::read(&checksums_path).unwrap()).unwrap();
+    checksums.schema_version = 1;
+    let bytes = serde_json::to_vec_pretty(&checksums).unwrap();
+    manifest.schema_version = 1;
+    manifest.bundle_hash = test_hash_bytes(&bytes);
+    manifest.branches[0].head.as_mut().unwrap().bundle_hash = Some(manifest.bundle_hash.clone());
+    fs::write(checksums_path, bytes).unwrap();
+    fs::write(
+        historical.path().join(SESSION_BT_MANIFEST),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let mut imported = SqliteSessionStore::open_in_memory().unwrap();
+    imported
+        .import_session_bundle_directory(historical.path())
+        .unwrap();
+    let copy = tempdir().unwrap();
+    imported
+        .export_session_bundle_directory(session.session_id, copy.path())
+        .unwrap();
+    assert_eq!(
+        continuous_export_dir_bytes(historical.path()),
+        continuous_export_dir_bytes(copy.path())
+    );
+    append(&mut imported, Message::text(Role::User, "Follow-up"));
+    let continued = tempdir().unwrap();
+    let next = imported
+        .export_session_bundle_directory(session.session_id, continued.path())
+        .unwrap();
+    assert_eq!(next.schema_version, 2);
+    assert!(
+        bundle_event_hashes(continued.path()).starts_with(&bundle_event_hashes(historical.path()))
+    );
+    validate_session_bundle_directory(continued.path()).unwrap();
+}
+
+#[test]
+fn portable_verification_checks_image_references_inside_recorded_requests() {
+    let image =
+        bt_core::ImageInput::from_bytes(include_bytes!("../../../../fixtures/images/pixel.gif"))
+            .unwrap();
+    let mut reference = image.clone();
+    reference.data = None;
+    let parts = [
+        (
+            serde_json::json!({"Image":{"image":reference}}),
+            Some("missing captured session image"),
+        ),
+        (
+            serde_json::json!({"ToolResult":{"result":{"images":[image]}}}),
+            Some("inline data"),
+        ),
+        (
+            serde_json::json!({"ToolResult":{"result":{"output":{"Image":{"image":image}}}}}),
+            None,
+        ),
+    ];
+    for (part, expected_error) in parts {
+        let mut store = SqliteSessionStore::open_in_memory().unwrap();
+        let (session, branch) = sample_session();
+        store.create_session(&session, &branch).unwrap();
+        let turn = TurnId::new();
+        let manifest: ContextManifest = serde_json::from_value(serde_json::json!({
+            "turn_id":turn, "branch_id":branch.branch_id, "llm_call_ordinal":1,
+            "model":"vision", "provider":"local", "messages":[], "tools":[], "compacted":false,
+            "system_prompt":{"present":false,"char_count":0},
+            "request":{"messages":[{"message_id":bt_core::MessageId::new(),"parts":[part]}]}
+        }))
+        .unwrap();
+        store
+            .append_event(
+                &EventEnvelope::new(
+                    session.session_id,
+                    branch.branch_id,
+                    SpanKind::Llm,
+                    EventPayload::TurnContextManifestRecorded { manifest },
+                )
+                .with_turn_id(turn),
+            )
+            .unwrap();
+        let dir = tempdir().unwrap();
+        let manifest = store
+            .export_session_bundle_directory(session.session_id, dir.path())
+            .unwrap();
+        assert_eq!(
+            manifest.schema_version,
+            if expected_error.is_some() { 2 } else { 1 }
+        );
+        let verified = validate_session_bundle_directory(dir.path());
+        match expected_error {
+            Some(expected) => assert!(verified.unwrap_err().to_string().contains(expected)),
+            None => {
+                verified.unwrap();
+            }
+        }
+    }
 }

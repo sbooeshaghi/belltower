@@ -18,14 +18,32 @@ pub struct ImageInput {
 
 impl ImageInput {
     pub fn media_type_for(bytes: &[u8]) -> Option<&'static str> {
-        infer::get(bytes)
-            .map(|kind| kind.mime_type())
-            .filter(|mime| {
+        image::guess_format(bytes)
+            .ok()
+            .filter(|format| {
                 matches!(
-                    *mime,
-                    "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+                    format,
+                    image::ImageFormat::Png
+                        | image::ImageFormat::Jpeg
+                        | image::ImageFormat::Gif
+                        | image::ImageFormat::WebP
                 )
             })
+            .map(|format| format.to_mime_type())
+    }
+
+    fn check_raster(bytes: &[u8], media_type: &str) -> Result<()> {
+        let format = image::ImageFormat::from_mime_type(media_type)
+            .ok_or_else(|| BelltowerError::Protocol("Unsupported image type".into()))?;
+        let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(16_384);
+        limits.max_image_height = Some(16_384);
+        limits.max_alloc = Some(64 * 1024 * 1024);
+        reader.limits(limits);
+        reader.decode().map(|_| ()).map_err(|error| {
+            BelltowerError::Protocol(format!("Cannot decode {media_type}: {error}"))
+        })
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
@@ -37,6 +55,7 @@ impl ImageInput {
                 "Image exceeds 1 MiB. Crop or resize it before attaching it.".into(),
             ));
         }
+        Self::check_raster(bytes, media_type)?;
         Ok(Self {
             hash: PortableHash::from_sha256_hex(format!("{:x}", Sha256::digest(bytes))),
             media_type: media_type.into(),
@@ -68,6 +87,7 @@ impl ImageInput {
             .decode(data)
             .map_err(|_| BelltowerError::Protocol("Invalid base64 image data".into()))?;
         self.verify(&bytes)?;
+        Self::check_raster(&bytes, &self.media_type)?;
         Ok(bytes)
     }
 
@@ -97,7 +117,8 @@ mod tests {
     use super::*;
     #[test]
     fn identity_is_checked_before_materializing_or_submitting_an_image() {
-        let bytes = b"GIF89a\x01\0\x01\0";
+        let bytes = include_bytes!("../../../fixtures/images/pixel.gif");
+        assert!(ImageInput::from_bytes(b"GIF89a\x01\0\x01\0").is_err());
         let original = ImageInput::from_bytes(bytes).unwrap();
         let mut image = original.clone();
         image.data = None;

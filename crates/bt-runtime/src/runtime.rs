@@ -75,6 +75,7 @@ pub struct BelltowerRuntime {
     store_append_fault: Mutex<Option<(usize, bt_core::BelltowerError)>>,
     approvals: Arc<ApprovalState>,
     approval_evaluator: Arc<PolicyApprovalEvaluator>,
+    image_capabilities: Arc<bt_agent::ImageCapabilities>,
     connections: ConnectionRegistry,
     mcp: McpRegistry,
     models: LocalModelManager,
@@ -121,3 +122,9 @@ impl Drop for ActiveTurnCancellation<'_> {
 
 #[cfg(test)]
 pub(crate) use context::TurnContextSummarizationPlan;
+
+impl BelltowerRuntime {
+    pub fn image_capabilities(&self) -> &Arc<bt_agent::ImageCapabilities> {
+        &self.image_capabilities
+    }
+}

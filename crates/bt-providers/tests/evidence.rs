@@ -510,7 +510,9 @@ async fn images_are_encoded_in_order_for_each_native_endpoint() {
             ),
         ),
     ];
-    let image = bt_core::ImageInput::from_bytes(b"GIF89a\x01\0\x01\0").unwrap();
+    let image =
+        bt_core::ImageInput::from_bytes(include_bytes!("../../../fixtures/images/pixel.gif"))
+            .unwrap();
     for (endpoint, provider) in providers {
         let mut req = request();
         req.model = if endpoint == "responses" {

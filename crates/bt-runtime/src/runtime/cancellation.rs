@@ -210,10 +210,8 @@ impl BelltowerRuntime {
         {
             return Ok(false);
         }
-        let seq_ids = store.commit_active_turn_events(session_id, branch_id, turn_id, &events)?;
-        for (event, seq_id) in events.into_iter().zip(seq_ids.iter().copied()) {
-            self.publish_committed_event(&store, event, seq_id);
-        }
+        let commit = store.commit_live_events(events, Some((session_id, branch_id, turn_id)))?;
+        self.publish_commit(&store, commit);
         Ok(true)
     }
 

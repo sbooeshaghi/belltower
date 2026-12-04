@@ -88,15 +88,9 @@ impl BelltowerRuntime {
         &self,
         session: &SessionRecord,
         branch: &BranchRecord,
-        mut message: Message,
+        message: Message,
         turn_id: Option<TurnId>,
     ) -> Result<i64> {
-        self.capture_images(
-            session.session_id,
-            branch.branch_id,
-            turn_id,
-            message.images_mut(),
-        )?;
         let event = EventEnvelope::new(
             session.session_id,
             branch.branch_id,
@@ -146,10 +140,8 @@ impl BelltowerRuntime {
         {
             return Ok(true);
         }
-        let seq_ids = store.commit_active_turn_events(session_id, branch_id, turn_id, &events)?;
-        for (event, seq_id) in events.into_iter().zip(seq_ids.iter().copied()) {
-            self.publish_committed_event(&store, event, seq_id);
-        }
+        let commit = store.commit_live_events(events, Some((session_id, branch_id, turn_id)))?;
+        self.publish_commit(&store, commit);
         Ok(false)
     }
 
@@ -483,10 +475,9 @@ impl BelltowerRuntime {
         &self,
         session_id: SessionId,
         branch_id: bt_core::BranchId,
-        mut result: ToolResultEnvelope,
+        result: ToolResultEnvelope,
         turn_id: Option<TurnId>,
     ) -> Result<i64> {
-        self.capture_images(session_id, branch_id, turn_id, result.images.iter_mut())?;
         let event = EventEnvelope::new(
             session_id,
             branch_id,
@@ -1078,7 +1069,7 @@ impl BelltowerRuntime {
     }
 
     pub(super) fn append_event(&self, event: EventEnvelope) -> Result<i64> {
-        self.append_event_with_store_mutation(event, |store, event| store.append_event(event))
+        self.append_events(vec![event]).map(|seqs| seqs[0])
     }
 
     fn append_optional_active_turn_event(
@@ -1161,11 +1152,19 @@ impl BelltowerRuntime {
             .store
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
-        let seq_ids = store.append_events(&events)?;
-        for (event, seq_id) in events.into_iter().zip(seq_ids.iter().copied()) {
-            self.publish_committed_event(&store, event, seq_id);
+        let commit = store.commit_live_events(events, None)?;
+        Ok(self.publish_commit(&store, commit))
+    }
+
+    pub(super) fn publish_commit(
+        &self,
+        store: &std::sync::MutexGuard<'_, SqliteSessionStore>,
+        commit: bt_session::JournalCommit,
+    ) -> Vec<i64> {
+        for (event, seq) in commit.events {
+            self.publish_committed_event(store, event, seq);
         }
-        Ok(seq_ids)
+        commit.seq_ids
     }
 
     pub(super) fn append_active_turn_events(
@@ -1183,11 +1182,8 @@ impl BelltowerRuntime {
             .store
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
-        let seq_ids = store.commit_active_turn_events(session_id, branch_id, turn_id, &events)?;
-        for (event, seq_id) in events.into_iter().zip(seq_ids.iter().copied()) {
-            self.publish_committed_event(&store, event, seq_id);
-        }
-        Ok(seq_ids)
+        let commit = store.commit_live_events(events, Some((session_id, branch_id, turn_id)))?;
+        Ok(self.publish_commit(&store, commit))
     }
 
     pub(super) fn commit_turn_admission(
@@ -1206,27 +1202,18 @@ impl BelltowerRuntime {
             .store
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
-        let outcome = store.admit_turn_or_queue(
+        let mut outcome = store.admit_turn_or_queue(
             session_id,
             expected_settings_revision_id,
             &cancel_clear_event,
             &started_events,
             &queued_events,
         )?;
-        match &outcome {
-            SessionTurnAdmission::Started { seq_ids } => {
-                let mut events = Vec::with_capacity(seq_ids.len());
-                if seq_ids.len() == started_events.len() + 1 {
-                    events.push(cancel_clear_event);
-                }
-                events.extend(started_events);
-                for (event, seq_id) in events.into_iter().zip(seq_ids.iter().copied()) {
-                    self.publish_committed_event(&store, event, seq_id);
-                }
-            }
-            SessionTurnAdmission::Queued { seq_ids, .. } => {
-                for (event, seq_id) in queued_events.into_iter().zip(seq_ids.iter().copied()) {
-                    self.publish_committed_event(&store, event, seq_id);
+        match &mut outcome {
+            SessionTurnAdmission::Started { commit }
+            | SessionTurnAdmission::Queued { commit, .. } => {
+                for (event, seq) in commit.events.drain(..) {
+                    self.publish_committed_event(&store, event, seq);
                 }
             }
             SessionTurnAdmission::RetryWithSettings { .. }

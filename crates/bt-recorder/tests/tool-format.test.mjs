@@ -104,3 +104,13 @@ test('errors, mixed exit codes and running processes never become success', () =
   const escaped=formatOutput(entry('result',JSON.stringify({exit_code:0,output:'literal \\n stays literal'})));
   assert.equal(escaped.sections[0].text,'literal \\n stays literal');
 });
+
+
+test('a web fetch is labeled from its receipt even when the literal requested path was null', () => {
+  const url = 'https://example.org/paper';
+  const input = entry('web_fetch', JSON.stringify({url,save_to:'null'}));
+  const receipt = output => formatOutput(entry('web_fetch', JSON.stringify(output)));
+  assert.equal(formatInput(input,receipt({backend:'direct_http',body:'Paper text'})).title,`Fetch ${url}`);
+  assert.equal(formatInput(input,receipt({backend:'direct_http',saved_to:'null',bytes:7})).title,'Download null');
+  assert.equal(formatInput(input).sections[0].text,input.text);
+});

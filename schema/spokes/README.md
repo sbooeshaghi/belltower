@@ -38,7 +38,7 @@ Current spokes:
 | Codex CLI | `codex-session.v1.schema.json` | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` + `session_index.jsonl` |
 | Hermes Agent | `hermes-session.v1.schema.json` | `~/.hermes/sessions/session_*.json` (single JSON document) |
 
-The hub's own schemas (`belltower-event-v1`, `belltower-bundle-manifest-v1`,
+The hub's own schemas (`belltower-event-v2`, `belltower-bundle-manifest-v2`,
 schemars-generated with a CI drift gate) are Phase 0 of the interop plan and
 live in `schema/` proper once generated; spokes validate against *their*
 schema on ingress, and every synthesized canonical log must pass the hub's

@@ -81,7 +81,7 @@ fn chat_image_survives_restart_and_bundle_import_and_stays_scoped_to_its_session
     };
     let (one, branch) = create();
     let (two, _) = create();
-    let bytes = b"GIF89a\x01\0\x01\0";
+    let bytes = include_bytes!("../../../../fixtures/images/pixel.gif");
     let image = bt_core::ImageInput::from_bytes(bytes).unwrap();
     let id = bt_core::MessageId::new();
     let post = || {
@@ -94,7 +94,68 @@ fn chat_image_survives_restart_and_bundle_import_and_stays_scoped_to_its_session
             vec![image.clone()],
         )
     };
+    let mut events = runtime.subscribe();
     assert_eq!(post().unwrap(), post().unwrap());
+    let committed: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+    let evidence = committed
+        .iter()
+        .position(|e| matches!(e.payload, EventPayload::RawChunkPersisted { .. }))
+        .unwrap();
+    assert!(
+        matches!(&committed[evidence + 1].payload, EventPayload::MessageAppended { message } if message.images().all(|image| image.data.is_none()))
+    );
+    let mut other_pixels = bytes.to_vec();
+    other_pixels[13] = 127; // Change the first palette entry in the valid one-pixel fixture.
+    let other_image = bt_core::ImageInput::from_bytes(&other_pixels).unwrap();
+    let attempt = |message_id, images| {
+        runtime.post_chat_with_images(
+            one.session_id,
+            branch.branch_id,
+            message_id,
+            "Ada".to_owned().try_into().unwrap(),
+            String::new(),
+            images,
+        )
+    };
+    assert!(attempt(id, vec![other_image.clone()]).is_err());
+    let mut invalid = image.clone();
+    invalid.hash = other_image.hash.clone();
+    assert!(
+        attempt(
+            bt_core::MessageId::new(),
+            vec![other_image.clone(), invalid]
+        )
+        .is_err()
+    );
+    assert!(events.try_recv().is_err());
+    runtime
+        .configure_session_budget(
+            one.session_id,
+            branch.branch_id,
+            BudgetConfig {
+                max_turns: Some(0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let rejected = Message::from_part(
+        Role::User,
+        MessagePart::Image {
+            image: other_image.clone(),
+        },
+    );
+    assert!(
+        runtime
+            .admit_user_message(&one, &branch, rejected)
+            .unwrap_err()
+            .to_string()
+            .contains("budget")
+    );
+    assert!(
+        runtime
+            .image_bytes(one.session_id, &other_image.hash)
+            .is_err()
+    );
     let history = runtime
         .messages(one.session_id, Some(branch.branch_id))
         .unwrap();
@@ -117,6 +178,15 @@ fn chat_image_survives_restart_and_bundle_import_and_stays_scoped_to_its_session
     source
         .export_session_bundle_directory(one.session_id, &bundle)
         .unwrap();
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(bundle.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["schema_version"], 2);
+    assert_eq!(
+        std::fs::read_dir(bundle.join("raw_chunks"))
+            .unwrap()
+            .count(),
+        1
+    );
     let mut imported = SqliteSessionStore::open_in_memory().unwrap();
     imported.import_session_bundle_directory(&bundle).unwrap();
     assert_eq!(
@@ -125,6 +195,107 @@ fn chat_image_survives_restart_and_bundle_import_and_stays_scoped_to_its_session
             .unwrap()
             .unwrap(),
         bytes
+    );
+}
+
+#[test]
+fn invalid_tool_media_closes_the_turn_and_keeps_a_queued_image() {
+    let file = NamedTempFile::new().unwrap();
+    let runtime =
+        BelltowerRuntime::open(BelltowerConfig::from_embedded().unwrap(), file.path()).unwrap();
+    let (session, branch) = runtime
+        .create_session(
+            "/tmp/project".into(),
+            ConnectionId::new("openai"),
+            Some("test".into()),
+            SessionToolMode::Extended,
+            None,
+            None,
+        )
+        .unwrap();
+    let UserMessageAdmission::Started(turn) = runtime
+        .admit_user_message(
+            &session,
+            &branch,
+            Message::text(Role::User, "Read the figure"),
+        )
+        .unwrap()
+    else {
+        panic!("expected an active turn")
+    };
+    let pixels = include_bytes!("../../../../fixtures/images/pixel.gif");
+    let image = bt_core::ImageInput::from_bytes(pixels).unwrap();
+    let queued = Message::from_part(
+        Role::User,
+        MessagePart::Image {
+            image: image.clone(),
+        },
+    );
+    assert!(matches!(
+        runtime
+            .admit_user_message(&session, &branch, queued)
+            .unwrap(),
+        UserMessageAdmission::Queued { position: 1 }
+    ));
+    let mut invalid = image.clone();
+    invalid.data = Some("invalid".into());
+    let result = ToolResultEnvelope {
+        images: vec![invalid],
+        call_id: ToolCallId::new("read-figure"),
+        tool_name: "read".into(),
+        is_error: false,
+        output: json!({"path":"figure.gif"}),
+        duration_ms: None,
+    };
+    let error = runtime
+        .record_tool_terminal_transition(
+            session.session_id,
+            branch.branch_id,
+            turn.turn_id(),
+            result.clone(),
+            Message::from_part(
+                Role::Tool,
+                MessagePart::ToolResult {
+                    result: result.clone(),
+                },
+            ),
+        )
+        .unwrap_err();
+    runtime
+        .record_turn_failure_transition(
+            session.session_id,
+            branch.branch_id,
+            "openai",
+            "test",
+            turn.turn_id(),
+            vec![result],
+            &error,
+            0,
+        )
+        .unwrap();
+    let history = runtime.all_events(session.session_id).unwrap();
+    let terminal: Vec<_> = history
+        .iter()
+        .filter_map(|event| match &event.payload {
+            EventPayload::ToolExecutionFinished { result, .. } => Some(result),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(terminal.len(), 1);
+    assert!(terminal[0].is_error && terminal[0].images.is_empty());
+    assert_eq!(terminal[0].output["reported_output"]["path"], "figure.gif");
+    assert!(history.iter().any(
+        |e| matches!(&e.payload, EventPayload::TurnFinished { status, .. } if status == "failed")
+    ));
+    assert!(history.iter().any(
+        |e| matches!(&e.payload, EventPayload::SessionQueuedMessageEnqueued { message, .. }
+        if message.images().any(|i| i.hash == image.hash && i.data.is_none()))
+    ));
+    assert_eq!(
+        runtime
+            .image_bytes(session.session_id, &image.hash)
+            .unwrap(),
+        pixels
     );
 }
 

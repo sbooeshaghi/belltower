@@ -1,5 +1,7 @@
 import {appendChunk, conversation} from '../src/workspace/thread.mjs';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import {imageInput, agentActivity, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
 
@@ -175,11 +177,11 @@ test('the transcript distinguishes a recovered summary failure from a failed ans
 });
 
 test('image-only posts stay visible and the composer hashes the original bytes', async () => {
-  const file = new File(['GIF89a'], 'figure.gif', {type:'image/gif'});
+  const bytes = await readFile(new URL('../../../fixtures/images/pixel.gif', import.meta.url));
+  const file = new File([bytes], 'figure.gif', {type:'image/gif'});
   const image = await imageInput(file);
-  assert.equal(image.data, 'R0lGODlh');
-  const {createHash} = await import('node:crypto');
-  assert.equal(image.hash,'sha256:' + createHash('sha256').update('GIF89a').digest('hex'));
+  assert.equal(image.data, bytes.toString('base64'));
+  assert.equal(image.hash,'sha256:' + createHash('sha256').update(bytes).digest('hex'));
   const {hash, media_type} = image;
   const message = {role:'User',participant:'Ada',parts:[{Image:{image:{hash,media_type}}}]};
   const blocks = conversation([{payload:{MessageAppended:{message}}}]);

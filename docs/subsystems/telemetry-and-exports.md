@@ -349,9 +349,9 @@ Portable-session direction:
   debug/display metadata, and validate portable `event_hash` values over
   documented canonical event bytes using `sha256:<lowercase-hex>` hashes
 - keep live and portable event contracts distinct. The live/store
-  `EventEnvelope` schema remains `schema/belltower-event-v1.schema.json`; each
+  `EventEnvelope` schema is published as `schema/belltower-event-v2.schema.json`. Each
   `events.jsonl` row is a strict `SessionBundleEventRecord` described by
-  `schema/belltower-portable-event-v1.schema.json`
+  `schema/belltower-portable-event-v2.schema.json`
 - canonicalize through typed portable payloads: omit only explicitly typed
   store-local sequence refs, rewrite only `CompletionChunk.raw_chunk_index` and
   `RawChunkPersisted.chunk_index`, and never traverse arbitrary tool arguments,

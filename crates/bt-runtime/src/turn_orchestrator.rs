@@ -122,15 +122,6 @@ struct RuntimeToolLifecycleObserver<'runtime> {
 }
 
 impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
-    fn capture_tool_images(&self, result: &mut ToolResultEnvelope) -> Result<()> {
-        self.runtime.capture_images(
-            self.session_id,
-            self.branch_id,
-            Some(self.turn_id),
-            result.images.iter_mut(),
-        )
-    }
-
     fn hydrate_images(&self, request: &mut CompletionRequest) -> Result<()> {
         for image in request
             .messages
@@ -223,8 +214,8 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
 
     fn tool_execution_finished(
         &mut self,
-        result: &ToolResultEnvelope,
-        message: &bt_core::Message,
+        result: &mut ToolResultEnvelope,
+        message: &mut bt_core::Message,
     ) -> Result<()> {
         self.pending_terminal = Some(result.clone());
         self.runtime.record_tool_terminal_transition(
@@ -234,6 +225,10 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
             result.clone(),
             message.clone(),
         )?;
+        // Subsequent requests hydrate these references from the committed journal.
+        for image in result.images.iter_mut().chain(message.images_mut()) {
+            image.data = None;
+        }
         self.pending_terminal = None;
         Ok(())
     }
@@ -796,6 +791,7 @@ impl TurnOrchestrator<'_> {
                     let started = Instant::now();
                     let turn_loop =
                         TurnLoop::new(provider.clone(), tools, self.runtime.approval_evaluator())
+                            .with_image_capabilities(self.runtime.image_capabilities().clone())
                             .with_file_versions(file_versions)
                             .with_pending_batch(pending_batch.take());
                     let mut tool_lifecycle = RuntimeToolLifecycleObserver {

@@ -1,18 +1,30 @@
 //! Presentation labels derived while verifying native journal events.
-use bt_core::{CHAT_DIRECTORY_PREFIX, EventId, RelatedSessionMessageDirection, Role, SessionId};
+use bt_core::{
+    BranchId, CHAT_DIRECTORY_PREFIX, EventId, MessageId, PortableHash,
+    RelatedSessionMessageDirection, Role, SessionId, ToolCallId, TurnId,
+};
 use bt_session::{PortableEventEnvelope, PortableEventPayload as P};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+
+#[derive(Serialize)]
+struct ChatImage {
+    hash: PortableHash,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    requests: Vec<String>,
+}
 
 #[derive(Default, Serialize)]
 pub(super) struct ChatLabels {
     participants: BTreeMap<SessionId, BTreeMap<String, String>>,
     peers: BTreeMap<EventId, SessionId>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    images: BTreeMap<SessionId, BTreeMap<String, Vec<bt_core::PortableHash>>>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    image_requests: BTreeMap<SessionId, BTreeMap<String, Vec<String>>>,
+    images: BTreeMap<SessionId, BTreeMap<String, Vec<ChatImage>>>,
+    #[serde(skip)]
+    image_entries: BTreeMap<(SessionId, BranchId, MessageId), Vec<String>>,
+    #[serde(skip)]
+    tool_entries: BTreeMap<(SessionId, BranchId, Option<TurnId>, ToolCallId), String>,
     #[serde(skip)]
     user_parts: BTreeMap<(SessionId, String), usize>,
 }
@@ -24,9 +36,17 @@ impl ChatLabels {
             P::MessageAppended { message } if message.role == Role::User => {
                 for (index, part) in message.parts.iter().enumerate() {
                     if let bt_core::MessagePart::Image { image } = part {
+                        let entry = format!("{}-{index}", event.event_id);
+                        self.image_entries
+                            .entry((session, event.branch_id, message.message_id))
+                            .or_default()
+                            .push(entry.clone());
                         self.images.entry(session).or_default().insert(
-                            format!("{}-{index}", event.event_id),
-                            vec![image.hash.clone()],
+                            entry,
+                            vec![ChatImage {
+                                hash: image.hash.clone(),
+                                requests: Vec::new(),
+                            }],
                         );
                     }
                 }
@@ -36,14 +56,45 @@ impl ChatLabels {
                     .insert((session, message.message_id.to_string()), count);
             }
             P::ToolExecutionFinished { result, .. } if !result.images.is_empty() => {
+                let entry = event.event_id.to_string();
+                self.tool_entries.insert(
+                    (
+                        session,
+                        event.branch_id,
+                        event.turn_id,
+                        result.call_id.clone(),
+                    ),
+                    entry.clone(),
+                );
                 self.images.entry(session).or_default().insert(
-                    event.event_id.to_string(),
+                    entry,
                     result
                         .images
                         .iter()
-                        .map(|image| image.hash.clone())
+                        .map(|image| ChatImage {
+                            hash: image.hash.clone(),
+                            requests: Vec::new(),
+                        })
                         .collect(),
                 );
+            }
+            P::MessageAppended { message } if message.role == Role::Tool => {
+                for part in &message.parts {
+                    if let bt_core::MessagePart::ToolResult { result } = part
+                        && !result.images.is_empty()
+                        && let Some(entry) = self.tool_entries.get(&(
+                            session,
+                            event.branch_id,
+                            event.turn_id,
+                            result.call_id.clone(),
+                        ))
+                    {
+                        self.image_entries
+                            .entry((session, event.branch_id, message.message_id))
+                            .or_default()
+                            .push(entry.clone());
+                    }
+                }
             }
             P::RelatedSessionMessageRecorded {
                 direction, message, ..
@@ -59,36 +110,35 @@ impl ChatLabels {
                 self.peers.insert(event.event_id, peer);
             }
             P::TurnContextManifestRecorded { manifest } => {
-                if !self.images.is_empty()
-                    && manifest.llm_call_ordinal > 0
-                    && let Some(messages) = manifest
-                        .request
-                        .as_ref()
-                        .and_then(|r| r["messages"].as_array())
+                if manifest.llm_call_ordinal > 0
+                    && let Some(entries) = self.images.get_mut(&session)
                 {
-                    let mut hashes = std::collections::BTreeSet::new();
-                    for part in messages
-                        .iter()
-                        .filter_map(|m| m["parts"].as_array())
-                        .flatten()
-                    {
-                        if let Some(hash) = part["Image"]["image"]["hash"].as_str() {
-                            hashes.insert(hash);
-                        }
-                        if let Some(images) = part["ToolResult"]["result"]["images"].as_array() {
-                            hashes.extend(images.iter().filter_map(|image| image["hash"].as_str()));
-                        }
-                    }
-                    for hash in hashes {
-                        self.image_requests
-                            .entry(session)
-                            .or_default()
-                            .entry(hash.to_owned())
-                            .or_default()
-                            .push(format!(
+                    // The verifier has checked all typed image slots before constructing this view.
+                    let selected = manifest
+                        .request_images()
+                        .expect("verified image references");
+                    for (message_id, selected_image) in selected {
+                        let branch = manifest
+                            .messages
+                            .iter()
+                            .find(|m| m.message_id == message_id)
+                            .and_then(|m| m.source_branch_id)
+                            .unwrap_or(manifest.branch_id);
+                        if let Some(ids) = self.image_entries.get(&(session, branch, message_id)) {
+                            let label = format!(
                                 "{} · turn {} · call {}",
                                 manifest.model, manifest.turn_id, manifest.llm_call_ordinal
-                            ));
+                            );
+                            for id in ids {
+                                for image in entries.get_mut(id).into_iter().flatten() {
+                                    if image.hash == selected_image.hash
+                                        && image.requests.last() != Some(&label)
+                                    {
+                                        image.requests.push(label.clone());
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 let Some(last_user) = manifest
@@ -140,5 +190,64 @@ mod tests {
             appended_directory(&message, 1).unwrap()["researcher"],
             "Reviewer"
         );
+    }
+
+    #[test]
+    fn repeated_pixels_are_attributed_to_the_selected_message_and_branch() {
+        use serde_json::json;
+        let mut labels = ChatLabels::default();
+        let session = SessionId::new();
+        let original = BranchId::new();
+        let fork = BranchId::new();
+        let turn = TurnId::new();
+        let mut image = bt_core::ImageInput::from_bytes(include_bytes!(
+            "../../../../fixtures/images/pixel.gif"
+        ))
+        .unwrap();
+        image.data = None;
+        let post = bt_core::Message::from_part(Role::User, bt_core::MessagePart::Image { image });
+        let event = |branch_id, payload| PortableEventEnvelope {
+            event_id: EventId::new(),
+            session_id: session,
+            branch_id,
+            turn_id: Some(turn),
+            span_id: bt_core::SpanId::new(),
+            parent_span_id: None,
+            span_kind: bt_core::SpanKind::Agent,
+            occurred_at: time::OffsetDateTime::now_utc(),
+            payload,
+            attributes: Default::default(),
+        };
+        let first = event(
+            original,
+            P::MessageAppended {
+                message: post.clone(),
+            },
+        );
+        let sibling = event(
+            fork,
+            P::MessageAppended {
+                message: post.clone(),
+            },
+        );
+        labels.observe(&first);
+        labels.observe(&sibling);
+        let manifest = serde_json::from_value(json!({
+            "turn_id":turn, "branch_id":fork, "llm_call_ordinal":1, "model":"vision", "provider":"local",
+            "system_prompt":{"present":false,"char_count":0}, "tools":[], "compacted":false,
+            "messages":[{"message_id":post.message_id,"role":"User","source_branch_id":original,"part_count":1,"visible_text_chars":0}],
+            "request":{"messages":[post]}
+        })).unwrap();
+        labels.observe(&event(fork, P::TurnContextManifestRecorded { manifest }));
+        let mut later = post;
+        later.message_id = MessageId::new();
+        let repost = event(original, P::MessageAppended { message: later });
+        labels.observe(&repost);
+        let requests = |event: &PortableEventEnvelope| {
+            &labels.images[&session][&format!("{}-0", event.event_id)][0].requests
+        };
+        assert_eq!(requests(&first).len(), 1);
+        assert!(requests(&sibling).is_empty());
+        assert!(requests(&repost).is_empty());
     }
 }

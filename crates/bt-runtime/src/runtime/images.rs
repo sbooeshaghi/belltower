@@ -1,7 +1,6 @@
-//! Capture attachments before publishing references. Hydrate only the request
-//! about to leave the harness, always from this session's journal.
-use super::{support::apply_turn_id, *};
-use bt_core::{BelltowerError, ImageInput};
+//! Read original image bytes from the owning session's journal.
+use super::*;
+use bt_core::BelltowerError;
 
 impl BelltowerRuntime {
     pub fn image_bytes(&self, session: SessionId, hash: &bt_core::PortableHash) -> Result<Vec<u8>> {
@@ -12,53 +11,27 @@ impl BelltowerRuntime {
             .ok_or_else(|| BelltowerError::NotFound(format!("Image {hash} in session {session}")))
     }
 
-    pub fn capture_images<'a>(
+    /// A failed turn must still close its tool call if the tool supplied invalid media.
+    pub(super) fn recover_tool_images(
         &self,
         session: SessionId,
-        branch: BranchId,
-        turn: Option<TurnId>,
-        images: impl Iterator<Item = &'a mut ImageInput>,
+        result: &mut ToolResultEnvelope,
     ) -> Result<()> {
-        for image in images {
-            if image.data.is_none() {
-                image.verify(&self.image_bytes(session, &image.hash)?)?;
-                continue;
+        let validation = result.images.iter().try_for_each(|image| {
+            if image.data.is_some() {
+                image.decode().map(|_| ())
+            } else {
+                image.verify(&self.image_bytes(session, &image.hash)?)
             }
-            let bytes = image.decode()?;
-            self.ensure_session_started_for(session, branch)?;
-            let mut store = self
-                .store
-                .lock()
-                .map_err(|_| BelltowerError::InvalidState("store lock poisoned".into()))?;
-            if store.load_image_bytes(session, &image.hash)?.is_none() {
-                let stream = image.stream_name();
-                let (_, event, seq) = store.append_raw_chunk_with_event(
-                    session,
-                    branch,
-                    turn,
-                    None,
-                    "belltower",
-                    &stream,
-                    &bytes,
-                    |chunk_index| {
-                        let event = EventEnvelope::new(
-                            session,
-                            branch,
-                            SpanKind::Chain,
-                            EventPayload::RawChunkPersisted {
-                                provider: "belltower".into(),
-                                stream: stream.clone(),
-                                chunk_index,
-                                llm_call_ordinal: None,
-                            },
-                        );
-                        Ok(apply_turn_id(event, turn))
-                    },
-                )?;
-                self.publish_committed_event(&store, event, seq);
+        });
+        match validation {
+            Err(error @ (BelltowerError::Protocol(_) | BelltowerError::NotFound(_))) => {
+                result.images.clear();
+                result.is_error = true;
+                result.output = serde_json::json!({"error": error.to_string(), "reported_output": result.output});
+                Ok(())
             }
-            image.data = None;
+            other => other,
         }
-        Ok(())
     }
 }

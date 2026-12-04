@@ -374,13 +374,14 @@ impl BelltowerRuntime {
         latency_ms: u64,
     ) -> Result<ActiveTurnFinishOutcome> {
         let terminal_at = time::OffsetDateTime::now_utc();
-        let mut events = terminal_results
-            .into_iter()
-            .flat_map(|result| {
-                let message = tool_result_message(result.clone());
-                tool_terminal_events(session_id, branch_id, turn_id, result, message)
-            })
-            .collect::<Vec<_>>();
+        let mut events = Vec::new();
+        for mut result in terminal_results {
+            self.recover_tool_images(session_id, &mut result)?;
+            let message = tool_result_message(result.clone());
+            events.extend(tool_terminal_events(
+                session_id, branch_id, turn_id, result, message,
+            ));
+        }
         let history = self
             .store
             .lock()
@@ -609,9 +610,8 @@ impl BelltowerRuntime {
         &self,
         session_id: SessionId,
         branch_id: bt_core::BranchId,
-        mut message: Message,
+        message: Message,
     ) -> Result<usize> {
-        self.capture_images(session_id, branch_id, None, message.images_mut())?;
         let settings_revision_id = self
             .load_session(session_id)?
             .ok_or_else(|| bt_core::BelltowerError::InvalidState("session not found".to_owned()))?
@@ -632,14 +632,8 @@ impl BelltowerRuntime {
         &self,
         session: &SessionRecord,
         branch: &BranchRecord,
-        mut message: Message,
+        message: Message,
     ) -> Result<UserMessageAdmission> {
-        self.capture_images(
-            session.session_id,
-            branch.branch_id,
-            None,
-            message.images_mut(),
-        )?;
         self.record_participants(session.session_id, branch.branch_id)?;
         let mut settings_revision_id = session.settings_revision_id;
         for _ in 0..8 {

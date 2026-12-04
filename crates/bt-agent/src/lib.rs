@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod image_capabilities;
+pub use image_capabilities::ImageCapabilities;
+
 use bt_core::{
     ApprovalDecision, ApprovalRequest, ApprovalRequirement, CompletionChunk, CompletionDelta,
     CompletionRequest, CompletionSummary, FinishReason, Message, MessagePart, Result, Role,
@@ -15,6 +18,7 @@ use std::sync::Arc;
 use tracing::{Instrument, info_span};
 
 pub struct TurnLoop {
+    image_capabilities: Arc<ImageCapabilities>,
     provider: Arc<dyn Provider>,
     tools: BuiltInToolRegistry,
     approvals: Arc<dyn ApprovalEvaluator>,
@@ -107,10 +111,6 @@ pub enum ToolCallRequestDisposition {
 /// Returning an error aborts the turn. In particular, a request error prevents
 /// execution and a result error prevents the result from entering model context.
 pub trait ToolLifecycleObserver {
-    fn capture_tool_images(&self, _result: &mut ToolResultEnvelope) -> Result<()> {
-        Ok(())
-    }
-
     fn hydrate_images(&self, _request: &mut CompletionRequest) -> Result<()> {
         Ok(())
     }
@@ -139,8 +139,8 @@ pub trait ToolLifecycleObserver {
 
     fn tool_execution_finished(
         &mut self,
-        result: &ToolResultEnvelope,
-        message: &Message,
+        result: &mut ToolResultEnvelope,
+        message: &mut Message,
     ) -> Result<()>;
 }
 
@@ -203,8 +203,8 @@ impl ToolLifecycleObserver for NoopToolLifecycleObserver {
 
     fn tool_execution_finished(
         &mut self,
-        _result: &ToolResultEnvelope,
-        _message: &Message,
+        _result: &mut ToolResultEnvelope,
+        _message: &mut Message,
     ) -> Result<()> {
         Ok(())
     }
@@ -221,9 +221,16 @@ impl TurnLoop {
             provider,
             tools,
             approvals,
+            image_capabilities: Arc::default(),
             prior_file_versions: None,
             pending_batch: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_image_capabilities(mut self, capabilities: Arc<ImageCapabilities>) -> Self {
+        self.image_capabilities = capabilities;
+        self
     }
 
     /// The runtime can supply the branch's observations before model-context compaction.
@@ -395,26 +402,18 @@ impl TurnLoop {
                 .iter()
                 .any(|message| message.images().next().is_some());
             if has_images && accepts_images.is_none() {
-                let discovery = self.provider.model_options();
-                let options = match &cancellation {
+                let lookup = self.image_capabilities.accepts(
+                    &outbound.connection_id,
+                    &model_id,
+                    self.provider.model_options(),
+                );
+                accepts_images = Some(match &cancellation {
                     Some(signal) => tokio::select! {
                         _ = wait_for_cancellation(signal) => return Ok(result),
-                        options = discovery => options,
+                        accepts = lookup => accepts,
                     },
-                    None => discovery.await,
-                };
-                // An endpoint without modality metadata gets the native image request.
-                accepts_images = Some(
-                    options
-                        .unwrap_or_default()
-                        .into_iter()
-                        .find(|option| option.model_id == model_id)
-                        .and_then(|option| option.details)
-                        .is_none_or(|details| {
-                            details.input_modalities.is_empty()
-                                || details.input_modalities.iter().any(|s| s == "image")
-                        }),
-                );
+                    None => lookup.await,
+                });
             }
             if has_images && accepts_images == Some(false) {
                 outbound.omit_unsupported_images();
@@ -654,9 +653,9 @@ impl TurnLoop {
                 .as_ref()
                 .is_some_and(bt_core::CancellationSignal::is_cancelled)
             {
-                let result = cancelled_tool_result(&parsed);
-                let message = tool_result_message(result.clone());
-                tool_lifecycle.tool_execution_finished(&result, &message)?;
+                let mut result = cancelled_tool_result(&parsed);
+                let mut message = tool_result_message(result.clone());
+                tool_lifecycle.tool_execution_finished(&mut result, &mut message)?;
                 outcome.messages.push(message);
                 outcome.tool_results.push(result);
                 return Ok(Some(FinishReason::Cancelled));
@@ -744,9 +743,8 @@ impl TurnLoop {
                 ToolExecutionOutcome::Cancelled(result) => (result, true),
                 ToolExecutionOutcome::Failed(error) => (tool_error_result(&parsed, error), false),
             };
-            tool_lifecycle.capture_tool_images(&mut result)?;
-            let message = tool_result_message(result.clone());
-            tool_lifecycle.tool_execution_finished(&result, &message)?;
+            let mut message = tool_result_message(result.clone());
+            tool_lifecycle.tool_execution_finished(&mut result, &mut message)?;
             turn.request
                 .messages
                 .push(tool_lifecycle.model_message(message.clone()));
@@ -1121,7 +1119,7 @@ fn observe_tool_lifecycle_failure<O>(
 where
     O: ToolLifecycleObserver + ?Sized,
 {
-    let result = ToolResultEnvelope {
+    let mut result = ToolResultEnvelope {
         images: Vec::new(),
         call_id: tool_call.call_id.clone(),
         tool_name: tool_call.tool_name.clone(),
@@ -1136,7 +1134,8 @@ where
         }),
         duration_ms: None,
     };
-    observer.tool_execution_finished(&result, &tool_result_message(result.clone()))
+    let mut message = tool_result_message(result.clone());
+    observer.tool_execution_finished(&mut result, &mut message)
 }
 
 fn tool_result_message(result: ToolResultEnvelope) -> Message {
@@ -1568,8 +1567,8 @@ mod tests {
 
         fn tool_execution_finished(
             &mut self,
-            result: &ToolResultEnvelope,
-            _message: &bt_core::Message,
+            result: &mut ToolResultEnvelope,
+            _message: &mut bt_core::Message,
         ) -> Result<()> {
             self.events
                 .lock()

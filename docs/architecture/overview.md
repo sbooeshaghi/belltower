@@ -32,7 +32,7 @@ its evidence. The turn fails because the researcher received no final output.
 
 ### Images in a conversation
 
-A user attachment and an image returned by a workspace tool identify the exact raster bytes by SHA-256 and media type. The journal owns those bytes. The workspace path describes where a tool found them and may change later. The context manifest identifies the images selected for each model call. Provider adapters translate those images into their API’s input format, and the raw HTTP request records what was sent. Export and offline review use the journal. PDF rendering remains a workspace operation, so any vision-capable model can inspect the same rendered page.
+A user attachment and an image returned by a workspace tool identify the exact raster bytes by SHA-256 and media type. The journal commits the original bytes and the first accepted event that references them in one transaction. A rejected message or turn contributes no attachment to the session. Matching bytes share storage, while each occurrence retains its own message and branch identity. The workspace path describes where a tool found them and may change later. The context manifest identifies the images selected for each model call. Provider adapters translate those images into their API’s input format, and the raw HTTP request records what was sent. Export and offline review use the journal. PDF rendering remains a workspace operation, so any vision-capable model can inspect the same rendered page.
 
 ## Core Principles
 

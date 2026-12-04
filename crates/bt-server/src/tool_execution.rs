@@ -66,7 +66,7 @@ pub(super) async fn execute_tool_call(
     expected_file_hash: Option<bt_core::PortableHash>,
 ) -> Result<ToolResultEnvelope, ApiError> {
     let tool_span = tool_scope_span(session, branch_id, turn_id, tool_call);
-    let mut result: ToolResultEnvelope = async {
+    async {
         let tools = build_tool_registry(state, session, branch_id).await?;
         let tool = tools.get(&tool_call.tool_name).ok_or_else(|| {
             bt_core::BelltowerError::Tool(format!("unknown tool `{}`", tool_call.tool_name))
@@ -110,14 +110,7 @@ pub(super) async fn execute_tool_call(
         Ok(execution.await?)
     }
     .instrument(tool_span)
-    .await?;
-    state.runtime.capture_images(
-        session.session_id,
-        branch_id,
-        turn_id,
-        result.images.iter_mut(),
-    )?;
-    Ok(result)
+    .await
 }
 
 async fn wait_for_cancellation(signal: &bt_core::CancellationSignal) {

@@ -286,15 +286,13 @@ impl BelltowerRuntime {
             })?;
             let mut terminal_events = terminal_events;
             let cancelled = prepare_terminal_events(&store, session_id, &mut terminal_events)?;
-            let seq_ids = store.commit_turn_terminal_transition(
+            let commit = store.commit_turn_terminal_transition(
                 session_id,
                 branch_id,
                 turn_id,
                 &terminal_events,
             )?;
-            for (event, seq_id) in terminal_events.into_iter().zip(seq_ids.iter().copied()) {
-                self.publish_committed_event(&store, event, seq_id);
-            }
+            self.publish_commit(&store, commit);
             drop(store);
             return Ok(ActiveTurnFinishOutcome {
                 budget: BudgetEnforcementOutcome::NotConfigured,
@@ -317,12 +315,7 @@ impl BelltowerRuntime {
         if let Some(seq_id) = committed.cancellation_seq_id {
             self.publish_committed_event(&store, cancellation, seq_id);
         }
-        for (event, seq_id) in terminal_events
-            .into_iter()
-            .zip(committed.terminal_seq_ids.iter().copied())
-        {
-            self.publish_committed_event(&store, event, seq_id);
-        }
+        self.publish_commit(&store, committed.terminal);
         drop(store);
 
         if committed.exhausted {

@@ -17,21 +17,21 @@ use schemars::generate::SchemaSettings;
 use serde_json::json;
 
 /// File name of the published canonical event schema inside `schema/`.
-pub const BELLTOWER_EVENT_SCHEMA_FILE: &str = "belltower-event-v1.schema.json";
+pub const BELLTOWER_EVENT_SCHEMA_FILE: &str = "belltower-event-v2.schema.json";
 /// File name of the published portable bundle event-record schema inside `schema/`.
-pub const BELLTOWER_PORTABLE_EVENT_SCHEMA_FILE: &str = "belltower-portable-event-v1.schema.json";
+pub const BELLTOWER_PORTABLE_EVENT_SCHEMA_FILE: &str = "belltower-portable-event-v2.schema.json";
 /// File name of the published bundle manifest schema inside `schema/`.
-pub const BELLTOWER_BUNDLE_MANIFEST_SCHEMA_FILE: &str = "belltower-bundle-manifest-v1.schema.json";
+pub const BELLTOWER_BUNDLE_MANIFEST_SCHEMA_FILE: &str = "belltower-bundle-manifest-v2.schema.json";
 
-const EVENT_SCHEMA_ID: &str = "https://belltower.dev/schemas/belltower-event/v1.json";
+const EVENT_SCHEMA_ID: &str = "https://belltower.dev/schemas/belltower-event/v2.json";
 const PORTABLE_EVENT_SCHEMA_ID: &str =
-    "https://belltower.dev/schemas/belltower-portable-event/v1.json";
+    "https://belltower.dev/schemas/belltower-portable-event/v2.json";
 const BUNDLE_MANIFEST_SCHEMA_ID: &str =
-    "https://belltower.dev/schemas/belltower-bundle-manifest/v1.json";
+    "https://belltower.dev/schemas/belltower-bundle-manifest/v2.json";
 
-const EVENT_SCHEMA_TITLE: &str = "Belltower canonical event envelope v1";
-const PORTABLE_EVENT_SCHEMA_TITLE: &str = "Belltower portable bundle event record v1";
-const BUNDLE_MANIFEST_SCHEMA_TITLE: &str = "Belltower session bundle manifest v1";
+const EVENT_SCHEMA_TITLE: &str = "Belltower canonical event envelope v2";
+const PORTABLE_EVENT_SCHEMA_TITLE: &str = "Belltower portable bundle event record v2";
+const BUNDLE_MANIFEST_SCHEMA_TITLE: &str = "Belltower session bundle manifest v2";
 
 const EVENT_SCHEMA_DESCRIPTION: &str = "Canonical live/store Belltower session event envelope, \
 exactly as serialized from bt_core::EventEnvelope. This shape is served verbatim by the live \
@@ -39,7 +39,7 @@ event API (GET /sessions/{session_id}/events, with the store-assigned seq_id pop
 not the session.bt portable event contract; portable event records have a separately generated \
 schema.";
 
-const PORTABLE_EVENT_SCHEMA_DESCRIPTION: &str = "One events.jsonl record in a schema_version 1 \
+const PORTABLE_EVENT_SCHEMA_DESCRIPTION: &str = "One events.jsonl record in a schema_version 2 \
 session.bt bundle, exactly as serialized from bt_session::SessionBundleEventRecord. The nested \
 portable event omits the live envelope seq_id and typed store-local context sequence refs. Only \
 the typed raw-chunk locality fields are rewritten: CompletionChunk.raw_chunk_index and \
@@ -50,12 +50,12 @@ the nested portable event.";
 
 const BUNDLE_MANIFEST_SCHEMA_DESCRIPTION: &str = "Belltower session.bt bundle manifest \
 (manifest.json at the bundle root), exactly as serialized from \
-bt_core::SessionBundleManifest at schema_version 1. `bundle_hash` is the sha256 of the \
+bt_core::SessionBundleManifest at schema_version 2. `bundle_hash` is the sha256 of the \
 bundle's checksums.json bytes; branch heads and artifact source nodes are SessionNodeRef \
 values that address canonical events by bundle ordinal and event_hash.";
 
 /// Render the published canonical event envelope schema
-/// (`schema/belltower-event-v1.schema.json`) as a deterministic pretty JSON
+/// (`schema/belltower-event-v2.schema.json`) as a deterministic pretty JSON
 /// document.
 #[must_use]
 pub fn belltower_event_schema_json() -> String {
@@ -67,7 +67,7 @@ pub fn belltower_event_schema_json() -> String {
 }
 
 /// Render the published portable bundle event-record schema
-/// (`schema/belltower-portable-event-v1.schema.json`).
+/// (`schema/belltower-portable-event-v2.schema.json`).
 #[must_use]
 pub fn belltower_portable_event_schema_json() -> String {
     render_schema::<SessionBundleEventRecord>(
@@ -78,7 +78,7 @@ pub fn belltower_portable_event_schema_json() -> String {
 }
 
 /// Render the published bundle manifest schema
-/// (`schema/belltower-bundle-manifest-v1.schema.json`) as a deterministic
+/// (`schema/belltower-bundle-manifest-v2.schema.json`) as a deterministic
 /// pretty JSON document.
 #[must_use]
 pub fn belltower_bundle_manifest_schema_json() -> String {

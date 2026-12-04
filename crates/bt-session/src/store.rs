@@ -122,6 +122,8 @@ mod admission;
 mod capture;
 mod paging;
 use paging::visible_branch_ranges;
+mod attachments;
+pub use attachments::JournalCommit;
 mod projections;
 mod search;
 use admission::{
@@ -1131,6 +1133,17 @@ impl SqliteSessionStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
+        let record = Self::record_participants_in_tx(&tx, session, branch, participants)?;
+        tx.commit().map_err(storage_error)?;
+        Ok(record)
+    }
+
+    fn record_participants_in_tx(
+        tx: &Transaction<'_>,
+        session: SessionId,
+        branch: BranchId,
+        participants: bt_core::ParticipantDirectory,
+    ) -> Result<Option<(EventEnvelope, i64)>> {
         let event = EventEnvelope::new(
             session,
             branch,
@@ -1146,26 +1159,16 @@ impl SqliteSessionStore {
         {
             return Ok(None);
         }
-        let seq = Self::append_event_in_tx(&tx, &event)?;
-        tx.commit().map_err(storage_error)?;
+        let seq = Self::append_event_in_tx(tx, &event)?;
         Ok(Some((event, seq)))
     }
 
     pub fn append_event(&mut self, event: &EventEnvelope) -> Result<i64> {
-        let tx = self.connection.transaction().map_err(storage_error)?;
-        let seq_id = Self::append_event_in_tx(&tx, event)?;
-        tx.commit().map_err(storage_error)?;
-        Ok(seq_id)
+        Ok(self.commit_live_events(vec![event.clone()], None)?.seq_ids[0])
     }
 
     pub fn append_events(&mut self, events: &[EventEnvelope]) -> Result<Vec<i64>> {
-        let tx = self.connection.transaction().map_err(storage_error)?;
-        let mut seq_ids = Vec::with_capacity(events.len());
-        for event in events {
-            seq_ids.push(Self::append_event_in_tx(&tx, event)?);
-        }
-        tx.commit().map_err(storage_error)?;
-        Ok(seq_ids)
+        Ok(self.commit_live_events(events.to_vec(), None)?.seq_ids)
     }
 
     pub fn commit_active_turn_events(
@@ -1175,15 +1178,9 @@ impl SqliteSessionStore {
         turn_id: TurnId,
         events: &[EventEnvelope],
     ) -> Result<Vec<i64>> {
-        Self::validate_active_turn_events(session_id, branch_id, turn_id, events)?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage_error)?;
-        Self::ensure_active_turn_owner_in_tx(&tx, session_id, branch_id, turn_id)?;
-        let seq_ids = Self::append_events_in_tx(&tx, events)?;
-        tx.commit().map_err(storage_error)?;
-        Ok(seq_ids)
+        Ok(self
+            .commit_live_events(events.to_vec(), Some((session_id, branch_id, turn_id)))?
+            .seq_ids)
     }
 
     pub fn commit_turn_terminal_transition(
@@ -1192,16 +1189,12 @@ impl SqliteSessionStore {
         branch_id: BranchId,
         turn_id: TurnId,
         terminal_events: &[EventEnvelope],
-    ) -> Result<Vec<i64>> {
+    ) -> Result<JournalCommit> {
         Self::validate_turn_terminal_events(session_id, branch_id, turn_id, terminal_events)?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage_error)?;
-        Self::ensure_active_turn_owner_in_tx(&tx, session_id, branch_id, turn_id)?;
-        let seq_ids = Self::append_events_in_tx(&tx, terminal_events)?;
-        tx.commit().map_err(storage_error)?;
-        Ok(seq_ids)
+        self.commit_event_batch(
+            terminal_events.to_vec(),
+            Some((session_id, branch_id, turn_id)),
+        )
     }
 
     pub fn commit_budget_checkpoint(
@@ -1287,12 +1280,15 @@ impl SqliteSessionStore {
         let cancellation_seq_id = exhausted
             .then(|| Self::append_event_in_tx(&tx, cancellation))
             .transpose()?;
-        let terminal_seq_ids = Self::append_events_in_tx(&tx, terminal_events)?;
+        let mut terminal = JournalCommit::default();
+        for event in terminal_events {
+            terminal.append(&tx, event.clone())?;
+        }
         tx.commit().map_err(storage_error)?;
         Ok(CommittedBudgetCheckpoint {
             checkpoint_seq_id,
             cancellation_seq_id,
-            terminal_seq_ids,
+            terminal,
             exhausted,
         })
     }
@@ -1456,8 +1452,11 @@ impl SqliteSessionStore {
             return Ok(SessionTurnAdmission::BudgetExhausted);
         }
 
+        let mut commit = JournalCommit::default();
         if Self::session_has_pending_work_in_tx(&tx, session_id)? {
-            let seq_ids = Self::append_events_in_tx(&tx, queued_events)?;
+            for event in queued_events {
+                commit.append(&tx, event.clone())?;
+            }
             let position = tx
                 .query_row(
                     "SELECT COUNT(*) FROM queued_message_projection
@@ -1468,18 +1467,17 @@ impl SqliteSessionStore {
                 .map_err(storage_error)?
                 .max(0) as usize;
             tx.commit().map_err(storage_error)?;
-            return Ok(SessionTurnAdmission::Queued { seq_ids, position });
+            return Ok(SessionTurnAdmission::Queued { commit, position });
         }
 
-        let mut seq_ids = Vec::with_capacity(started_events.len() + 1);
         if Self::cancel_requested_in_tx(&tx, session_id)? {
-            seq_ids.push(Self::append_event_in_tx(&tx, cancel_clear_event)?);
+            commit.append(&tx, cancel_clear_event.clone())?;
         }
         for event in started_events {
-            seq_ids.push(Self::append_event_in_tx(&tx, event)?);
+            commit.append(&tx, event.clone())?;
         }
         tx.commit().map_err(storage_error)?;
-        Ok(SessionTurnAdmission::Started { seq_ids })
+        Ok(SessionTurnAdmission::Started { commit })
     }
 
     /// Consume a compatible FIFO prefix between provider calls. Resolving the queue
@@ -2072,7 +2070,15 @@ impl SqliteSessionStore {
         session_id: SessionId,
         hash: &bt_core::PortableHash,
     ) -> Result<Option<Vec<u8>>> {
-        self.connection.query_row(
+        Self::image_bytes_in(&self.connection, session_id, hash)
+    }
+
+    fn image_bytes_in(
+        connection: &Connection,
+        session_id: SessionId,
+        hash: &bt_core::PortableHash,
+    ) -> Result<Option<Vec<u8>>> {
+        connection.query_row(
             "SELECT content FROM raw_chunks WHERE session_id = ?1 AND provider = 'belltower' AND stream_name = ?2 LIMIT 1",
             params![session_id.to_string(), format!("image/{hash}")], |row| row.get(0),
         ).optional().map_err(storage_error)
