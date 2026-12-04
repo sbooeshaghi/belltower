@@ -94,6 +94,7 @@ pub async fn grade(
                 participant: None,
                 execution: Some(bt_core::SessionExecutionConfig {
                     seed: None,
+                    reasoning_effort: None,
                     tools_enabled: false,
                     load_instructions: false,
                 }),
@@ -123,6 +124,7 @@ pub async fn grade(
         &session,
         &bt_core::SessionExecutionConfig {
             seed: None,
+            reasoning_effort: None,
             tools_enabled: false,
             load_instructions: false,
         },

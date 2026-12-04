@@ -267,6 +267,7 @@ async fn run_trial(
         &session,
         &SessionExecutionConfig {
             seed: spec.effective_seed,
+            reasoning_effort: None,
             tools_enabled: task.tools,
             load_instructions: false,
         },
@@ -385,6 +386,7 @@ pub(crate) async fn create_agent(
         .create_session(&CreateSessionRequest {
             execution: Some(SessionExecutionConfig {
                 seed,
+                reasoning_effort: None,
                 tools_enabled: tools,
                 load_instructions: false,
             }),

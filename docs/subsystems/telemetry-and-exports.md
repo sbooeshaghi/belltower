@@ -487,7 +487,10 @@ Native evaluations freeze portable bundles with task/rubric and selected outcome
 attachments. Imported attachment bytes and metadata now commit in the same SQLite
 transaction as the trace, and default re-export retains them. Execution options
 are typed `belltower.execution` metadata on SessionStarted, preserved through
-restart and import/export. Assessments reference immutable snapshot hashes; see
+restart and import/export. An optional `reasoning_effort` in that metadata
+records the pin. Each context manifest records its thinking configuration,
+and the captured HTTP request shows the settings actually sent.
+Assessments reference immutable snapshot hashes; see
 [Native evaluations](native-evaluations.md).
 
 ## External session capture

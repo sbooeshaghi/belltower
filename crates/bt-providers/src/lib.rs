@@ -48,13 +48,7 @@ pub fn provider_for_connection(
     match connection.provider.as_str() {
         "openai-compatible" | "openai" | "ollama" | "kimi" | "openrouter" => {
             Ok(Arc::new(OpenAiCompatibleProvider::new(
-                if connection.provider == "openai-compatible"
-                    && connection.base_url.host_str() == Some("api.openai.com")
-                {
-                    "openai"
-                } else {
-                    &connection.provider
-                },
+                connection.provider_profile(),
                 connection.base_url.clone(),
                 openai_auth_token(credential)?,
             )?))

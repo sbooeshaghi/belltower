@@ -35,6 +35,7 @@ Related docs:
 | Connection | Credentials | Execution |
 | --- | --- | --- |
 | OpenRouter | OpenRouter API key | Compatible HTTP with optional reasoning settings |
+| OpenAI API | OpenAI API key | Responses for GPT-5, GPT-6, o3-pro and codex-mini-latest. Chat Completions for legacy chat models. |
 | Local compatible endpoint, Ollama | Usually none | Compatible HTTP with optional reasoning |
 | Kimi | API key | Native K3 HTTP profile |
 | Anthropic API | API key | Messages API with optional thinking |

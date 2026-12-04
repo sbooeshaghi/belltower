@@ -42,6 +42,10 @@ cargo run --locked -p belltower -- workspace --port 7400
 3. Send `@agent read plate.csv and calculate the mean blank signal`. The two blank wells read 1 and 3, so the expected mean is **2**.
 4. Use **Export task trace** in the chat header to save the chat. To open it offline, run `cargo run --locked --bin bt-record -- serve` in another terminal and choose the exported file in the viewer.
 
+For a direct OpenAI run, choose a model and pin its effort with
+`belltower run --connection openai --model gpt-6-astra --reasoning-effort medium --prompt "What is 17 + 28?"`.
+The trace records the provider request for every tool round. [Model connections](docs/subsystems/providers-auth-and-models.md)
+
 ## Host it for a team
 
 From the clone on a Linux Docker host, run `./deploy/reference-host/bt-host setup`. It prints the callback to register with ORCID, asks for your site's credentials, and builds the native binaries and workspace image. Use `bt-host provider` to configure your model and optional web search, then `bt-host serve` behind your HTTPS proxy. The first owner signs in with ORCID and invites collaborators. [Installation commands and prerequisites](deploy/reference-host/README.md)

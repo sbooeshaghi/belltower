@@ -8,6 +8,8 @@ default_model = "gpt-5.4"
 auth_sources = ["env:OPENAI_API_KEY"]
 model_fallbacks = ["gpt-5.2-codex", "gpt-5.1-codex-max", "gpt-5.4-mini", "gpt-5.3-codex", "gpt-5.3-codex-spark", "gpt-5.2", "gpt-5.1-codex-mini"]
 discoverable_model_selectors = [
+  { kind = "prefix", value = "gpt-6-" },
+  { kind = "prefix", value = "gpt-6." },
   { kind = "exact", value = "gpt-5.4" },
   { kind = "exact", value = "gpt-5.2-codex" },
   { kind = "exact", value = "gpt-5.1-codex-max" },

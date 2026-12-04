@@ -1071,6 +1071,19 @@ pub struct ConnectionDescriptor {
     pub discoverable_model_selectors: Vec<ConnectionModelSelector>,
 }
 
+impl ConnectionDescriptor {
+    /// Use the official OpenAI profile on its API origin; compatible servers retain their own.
+    pub fn provider_profile(&self) -> &str {
+        if self.provider == "openai-compatible"
+            && self.base_url.host_str() == Some("api.openai.com")
+        {
+            "openai"
+        } else {
+            &self.provider
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ConnectionModelSelector {

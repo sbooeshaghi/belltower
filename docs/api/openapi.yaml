@@ -4861,6 +4861,16 @@
             "default": true,
             "type": "boolean"
           },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ThinkingEffort"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "seed": {
             "default": null,
             "format": "int64",

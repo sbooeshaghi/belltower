@@ -52,16 +52,10 @@ impl BelltowerRuntime {
             let connection = self
                 .connection(&connection_id)
                 .ok_or_else(|| bt_core::BelltowerError::Config("connection not found".into()))?;
-            if options.seed.is_some()
-                && !bt_core::model_capability::supports_seed(
-                    &connection.provider,
-                    model_id.as_deref().unwrap_or(&connection.default_model),
-                )
-            {
-                return Err(bt_core::BelltowerError::Unsupported(
-                    "seed is not supported by this provider profile".into(),
-                ));
-            }
+            options.validate_model(
+                &connection,
+                model_id.as_deref().unwrap_or(&connection.default_model),
+            )?;
         }
         self.configured_connection(&connection_id)?;
 
@@ -518,18 +512,12 @@ impl BelltowerRuntime {
             let connection = self
                 .connection(&child_connection_id)
                 .expect("validated connection");
-            if options.seed.is_some()
-                && !bt_core::model_capability::supports_seed(
-                    &connection.provider,
-                    child_model_id
-                        .as_deref()
-                        .unwrap_or(&connection.default_model),
-                )
-            {
-                return Err(bt_core::BelltowerError::Unsupported(
-                    "seed is not supported by this provider profile".into(),
-                ));
-            }
+            options.validate_model(
+                &connection,
+                child_model_id
+                    .as_deref()
+                    .unwrap_or(&connection.default_model),
+            )?;
         }
 
         let child_session = SessionRecord {
@@ -694,17 +682,20 @@ impl BelltowerRuntime {
         tool_mode: Option<SessionToolMode>,
         provider_endpoint: Option<String>,
     ) -> Result<SessionRecord> {
-        let target_connection_id = match connection_id.as_ref() {
-            Some(connection_id) => connection_id.clone(),
-            None => {
-                self.load_session(session_id)?
-                    .ok_or_else(|| {
-                        bt_core::BelltowerError::InvalidState("session not found".to_owned())
-                    })?
-                    .connection_id
-            }
-        };
+        let current = self
+            .load_session(session_id)?
+            .ok_or_else(|| bt_core::BelltowerError::InvalidState("session not found".to_owned()))?;
+        let target_connection_id = connection_id.clone().unwrap_or(current.connection_id);
         let connection = self.configured_connection(&target_connection_id)?;
+        if connection_id.is_some() || model_id.is_some() {
+            let target_model = model_id
+                .as_ref()
+                .unwrap_or(&current.model_id)
+                .as_deref()
+                .unwrap_or(&connection.default_model);
+            self.session_execution_config(session_id)?
+                .validate_model(&connection, target_model)?;
+        }
         let connection_id = if let Some(tag) = &provider_endpoint {
             if model_id
                 .as_ref()

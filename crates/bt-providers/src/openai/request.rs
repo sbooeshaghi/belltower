@@ -148,11 +148,11 @@ fn openai_reasoning_effort(
         return None;
     }
     let thinking = thinking?;
-    if !thinking.enabled {
-        return None;
+    if thinking.enabled {
+        thinking.effort
+    } else {
+        Some(ThinkingEffort::None)
     }
-    let effort = thinking.effort.unwrap_or(ThinkingEffort::High);
-    Some(bt_core::model_capability::clamp_openai_chat_reasoning_effort(effort))
 }
 
 #[derive(Debug, Serialize)]
@@ -349,7 +349,7 @@ fn render_message_text_for_openai(parts: &[MessagePart]) -> String {
         .join("")
 }
 
-fn stringify_openai_message_value(value: &Value) -> String {
+pub(super) fn stringify_openai_message_value(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         _ => value.to_string(),

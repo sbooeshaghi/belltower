@@ -1,6 +1,7 @@
 mod catalog;
 mod reasoning;
 mod request;
+mod responses;
 
 use self::request::{OpenAiChatRequest, build_chat_request, supports_structured_output};
 use async_stream::try_stream;
@@ -156,6 +157,16 @@ impl Provider for OpenAiCompatibleProvider {
                     "structured output is not supported together with tool calling yet".to_owned(),
                 ));
             }
+            if self.provider_id == "openai" {
+                bt_core::model_capability::validate_openai_thinking(
+                    &request.model,
+                    request.thinking.as_ref(),
+                )?;
+                if bt_core::model_capability::openai_uses_responses(&request.model) {
+                    let http = self.authorized(self.http.post(self.endpoint("responses")?));
+                    return responses::stream(http, request);
+                }
+            }
             if self.provider_id == "kimi" {
                 if request.model != "kimi-k3" {
                     return Err(BelltowerError::Unsupported(
@@ -281,15 +292,15 @@ struct OpenAiToolCallFunctionDelta {
 
 #[derive(Debug, Serialize, Deserialize)]
 struct OpenAiUsage {
-    #[serde(default)]
+    #[serde(default, alias = "input_tokens")]
     prompt_tokens: Option<u64>,
-    #[serde(default)]
+    #[serde(default, alias = "output_tokens")]
     completion_tokens: Option<u64>,
     #[serde(default)]
     total_tokens: Option<u64>,
-    #[serde(default)]
+    #[serde(default, alias = "input_tokens_details")]
     prompt_tokens_details: Option<OpenAiPromptTokensDetails>,
-    #[serde(default)]
+    #[serde(default, alias = "output_tokens_details")]
     completion_tokens_details: Option<OpenAiCompletionTokensDetails>,
 }
 
@@ -717,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn request_translation_clamps_xhigh_to_high_on_chat_completions() {
+    fn request_translation_preserves_an_explicit_effort() {
         let provider = OpenAiCompatibleProvider::new(
             "openai",
             Url::parse("https://api.openai.com/v1/").expect("url"),
@@ -745,7 +756,7 @@ mod tests {
         };
 
         let translated = provider.build_request(request);
-        assert_eq!(translated.reasoning_effort, Some(ThinkingEffort::High));
+        assert_eq!(translated.reasoning_effort, Some(ThinkingEffort::XHigh));
     }
 
     #[test]

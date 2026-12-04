@@ -23,26 +23,37 @@ pub fn validate_provider_endpoint(provider: &str, tag: &str) -> crate::Result<()
     Ok(())
 }
 
-/// Models in the OpenAI reasoning family accept a `reasoning_effort` request
-/// parameter and take their completion budget via `max_completion_tokens`.
+/// Official OpenAI model families served by the stateless Responses adapter.
+/// Other OpenAI-compatible providers choose their own protocol and model names.
+pub fn openai_uses_responses(model: &str) -> bool {
+    let name = model.to_ascii_lowercase();
+    ["gpt-5", "gpt-6", "o3-pro", "codex-mini-latest"]
+        .iter()
+        .any(|prefix| model_family(&name, prefix))
+}
+
+fn model_family(name: &str, family: &str) -> bool {
+    name.strip_prefix(family)
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(['.', '-']))
+}
+
+/// Models for which Belltower can request a reasoning effort.
 #[must_use]
 pub fn openai_reasoning_family(model: &str) -> bool {
     let model = model.to_ascii_lowercase();
     model.starts_with("o1")
         || model.starts_with("o3")
         || model.starts_with("o4")
-        || model.starts_with("gpt-5")
+        || (openai_uses_responses(&model) && !model.contains("-chat"))
 }
 
 /// Default reasoning effort to request when the operator did not set one.
 ///
-/// `xhigh` is only recognized for codex-max variants; newer general gpt-5.x
-/// releases reject it (observed: HTTP 400 from chat completions for
-/// gpt-5.4 with `reasoning_effort: "xhigh"`). Everything else in the
-/// reasoning family defaults to `high`.
+/// Preserve the launcher's historical defaults on the o-series and GPT-5.
+/// Newly supported GPT-6 models supply their own defaults.
 #[must_use]
 pub fn openai_default_reasoning_effort(model: &str) -> Option<ThinkingEffort> {
-    if !openai_reasoning_family(model) {
+    if !openai_reasoning_family(model) || model_family(&model.to_ascii_lowercase(), "gpt-6") {
         return None;
     }
     if model.to_ascii_lowercase().contains("codex-max") {
@@ -51,15 +62,38 @@ pub fn openai_default_reasoning_effort(model: &str) -> Option<ThinkingEffort> {
     Some(ThinkingEffort::High)
 }
 
-/// The OpenAI chat-completions endpoint accepts `reasoning_effort` values up
-/// to `high`; `xhigh` is only understood by the Codex/Responses backends.
-/// Clamp rather than let the request fail with HTTP 400.
-#[must_use]
-pub fn clamp_openai_chat_reasoning_effort(effort: ThinkingEffort) -> ThinkingEffort {
-    match effort {
-        ThinkingEffort::XHigh | ThinkingEffort::Max => ThinkingEffort::High,
-        other => other,
+/// Validate known restrictions without substituting a different effort.
+pub fn validate_openai_thinking(
+    model: &str,
+    thinking: Option<&crate::ThinkingConfig>,
+) -> crate::Result<()> {
+    let Some(thinking) = thinking else {
+        return Ok(());
+    };
+    if !openai_reasoning_family(model) || thinking.budget_tokens.is_some() {
+        return Err(crate::BelltowerError::Unsupported(format!(
+            "OpenAI model `{model}` requires a supported named reasoning effort"
+        )));
     }
+    let effort = if thinking.enabled {
+        thinking.effort
+    } else {
+        Some(ThinkingEffort::None)
+    };
+    let name = model.to_ascii_lowercase();
+    if (effort == Some(ThinkingEffort::None)
+        && ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"]
+            .iter()
+            .any(|family| model_family(&name, family)))
+        || (effort == Some(ThinkingEffort::Minimal) && model_family(&name, "gpt-6.1-sol"))
+        || (!openai_uses_responses(model)
+            && matches!(effort, Some(ThinkingEffort::Max | ThinkingEffort::XHigh)))
+    {
+        return Err(crate::BelltowerError::Unsupported(format!(
+            "the requested reasoning effort is unsupported for OpenAI model `{model}`; choose a supported effort"
+        )));
+    }
+    Ok(())
 }
 
 /// Anthropic models with extended thinking support: the claude-4 and claude-5
@@ -119,7 +153,7 @@ mod tests {
     }
 
     #[test]
-    fn default_effort_is_high_except_codex_max() {
+    fn established_defaults_are_preserved_and_new_models_choose_their_default() {
         assert_eq!(
             openai_default_reasoning_effort("gpt-5.4-mini"),
             Some(ThinkingEffort::High)
@@ -141,18 +175,41 @@ mod tests {
             Some(ThinkingEffort::High)
         );
         assert_eq!(openai_default_reasoning_effort("gpt-4o"), None);
+        assert_eq!(openai_default_reasoning_effort("gpt-6-astra"), None);
     }
 
     #[test]
-    fn chat_completions_clamp_downgrades_only_xhigh() {
-        assert_eq!(
-            clamp_openai_chat_reasoning_effort(ThinkingEffort::XHigh),
-            ThinkingEffort::High
-        );
-        assert_eq!(
-            clamp_openai_chat_reasoning_effort(ThinkingEffort::Low),
-            ThinkingEffort::Low
-        );
+    fn an_explicit_effort_is_preserved_or_rejected() {
+        let options = crate::SessionExecutionConfig {
+            reasoning_effort: Some(ThinkingEffort::Medium),
+            ..Default::default()
+        };
+        let medium = options.thinking();
+        assert!(validate_openai_thinking("gpt-6-astra", medium.as_ref()).is_ok());
+        assert!(validate_openai_thinking("gpt-4o", medium.as_ref()).is_err());
+        let none = crate::SessionExecutionConfig {
+            reasoning_effort: Some(ThinkingEffort::None),
+            ..options
+        }
+        .thinking();
+        assert!(validate_openai_thinking("gpt-6-astra", none.as_ref()).is_err());
+        assert!(validate_openai_thinking("gpt-6-astra", None).is_ok());
+    }
+
+    #[test]
+    fn responses_models_and_legacy_models_choose_their_own_wire_protocol() {
+        for model in [
+            "gpt-6-astra",
+            "GPT-6.2-Sol",
+            "gpt-5.4",
+            "gpt-5.2-codex",
+            "o3-pro",
+        ] {
+            assert!(openai_uses_responses(model), "{model}");
+        }
+        for model in ["gpt-4o", "o3-mini", "gpt-50", "openai/gpt-6-astra"] {
+            assert!(!openai_uses_responses(model), "{model}");
+        }
     }
 
     #[test]

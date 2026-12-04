@@ -206,6 +206,8 @@ impl BelltowerRuntime {
         let session = self.session_for_settings_revision(session, settings_revision_id)?;
         let (connection, model_id) =
             self.resolve_model(&session.connection_id, session.model_id.as_deref())?;
+        let execution = self.session_execution_config(session.session_id)?;
+        execution.validate_model(&connection, &model_id)?;
         self.prepare_turn_context_for_resolved_settings(
             &session,
             branch,
@@ -213,7 +215,7 @@ impl BelltowerRuntime {
             model_id,
             system_prompt,
             tools,
-            thinking,
+            execution.thinking().or(thinking),
             turn_id,
             settings_revision_id,
             force_compaction,

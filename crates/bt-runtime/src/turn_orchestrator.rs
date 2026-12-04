@@ -594,6 +594,7 @@ impl TurnOrchestrator<'_> {
                     let (connection, model_id) = self
                         .runtime
                         .resolve_model(&turn_session.connection_id, turn_session.model_id.as_deref())?;
+                    execution.validate_model(&connection, &model_id)?;
                     let provider = tokio::select! {
                         provider = adapters.provider_for_connection(&connection) => provider?,
                         () = wait_for_cancellation(&cancellation) => return Ok(None),
@@ -643,7 +644,7 @@ impl TurnOrchestrator<'_> {
                         model_id,
                         Some(built_system_prompt.prompt.clone()),
                         tool_specs,
-                        None,
+                        execution.thinking(),
                         Some(turn_id),
                         settings_revision_id,
                         false,
@@ -653,9 +654,6 @@ impl TurnOrchestrator<'_> {
                     let model_id = prepared.model_id;
                     let context_compaction = prepared.compaction.clone();
                     let mut completion_request = prepared.request;
-                    if execution.seed.is_some() && !bt_core::model_capability::supports_seed(&connection.provider, &model_id) {
-                        return Err(BelltowerError::Unsupported("session seed is unsupported after model/provider change".into()));
-                    }
                     completion_request.seed = execution.seed;
                     let observed_model = self.runtime.observe_model(&connection, &model_id).await;
                     Ok(Some((

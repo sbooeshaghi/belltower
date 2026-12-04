@@ -125,6 +125,10 @@ runtime/session telemetry as the TUI. Use `--json` when a caller needs
 the session id, branch id, selected connection/model, and assistant
 text as structured output.
 
+For a direct OpenAI or OpenRouter connection, add `--reasoning-effort medium`
+to request that effort for the full session. Each subsequent call after a tool
+uses the same setting. Supported values depend on the model.
+
 To run against an existing native server, pass its URL and join-token file.
 That server supplies the model and search credentials and interprets the project path.
 Omitting `--connection` uses the server's default. On the public team site,

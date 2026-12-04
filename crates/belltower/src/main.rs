@@ -116,6 +116,9 @@ struct RunArgs {
     connection: Option<ConnectionId>,
     #[arg(long)]
     model: Option<String>,
+    /// Pin the model's reasoning effort for all tool rounds in this session.
+    #[arg(long, value_parser = parse_reasoning_effort)]
+    reasoning_effort: Option<bt_core::ThinkingEffort>,
     #[arg(long)]
     project_root: Option<String>,
     #[arg(long)]
@@ -128,6 +131,11 @@ struct RunArgs {
     prompt_file: Option<PathBuf>,
     #[arg(long)]
     json: bool,
+}
+
+fn parse_reasoning_effort(value: &str) -> std::result::Result<bt_core::ThinkingEffort, String> {
+    serde_json::from_value(serde_json::Value::String(value.into()))
+        .map_err(|error| error.to_string())
 }
 
 #[derive(Args, Debug, Clone)]
@@ -933,7 +941,12 @@ async fn run_headless_turn(args: &RunArgs, prompt: &str, launch: &PreparedLaunch
     let client = headless_client(&launch.server_url, args.token_file.as_deref())?;
     let create_response = client
         .create_session(&CreateSessionRequest {
-            execution: None,
+            execution: args
+                .reasoning_effort
+                .map(|effort| bt_core::SessionExecutionConfig {
+                    reasoning_effort: Some(effort),
+                    ..Default::default()
+                }),
             project_root: launch.project_root.clone(),
             connection_id: launch.connection_id.clone(),
             model_id: args.model.clone(),

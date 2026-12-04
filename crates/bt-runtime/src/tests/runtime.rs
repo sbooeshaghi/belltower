@@ -6605,6 +6605,63 @@ fn model_downshift_triggers_pre_turn_compaction_under_new_window() {
 }
 
 #[test]
+fn an_incompatible_model_switch_preserves_the_previous_settings_and_effort() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = BelltowerRuntime::open(
+        BelltowerConfig::from_embedded().unwrap(),
+        temp.path().join("sessions.sqlite"),
+    )
+    .unwrap();
+    let execution = bt_core::SessionExecutionConfig {
+        reasoning_effort: Some(bt_core::ThinkingEffort::Medium),
+        ..Default::default()
+    };
+    let (session, branch) = runtime
+        .create_session_with_execution(
+            temp.path().to_str().unwrap().into(),
+            ConnectionId::new("openai"),
+            Some("gpt-6-astra".into()),
+            SessionToolMode::Standard,
+            None,
+            None,
+            Some(execution.clone()),
+        )
+        .unwrap();
+    assert!(
+        runtime
+            .update_session_settings(
+                session.session_id,
+                branch.branch_id,
+                None,
+                Some(Some("gpt-4o".into())),
+                None,
+                None
+            )
+            .is_err()
+    );
+    assert_eq!(
+        runtime
+            .load_session(session.session_id)
+            .unwrap()
+            .unwrap()
+            .model_id,
+        session.model_id
+    );
+    let prepared = runtime
+        .prepare_turn_context(
+            &session,
+            &branch,
+            None,
+            vec![],
+            None,
+            None,
+            session.settings_revision_id,
+        )
+        .unwrap();
+    assert_eq!(prepared.request.thinking, execution.thinking());
+}
+
+#[test]
 fn execution_policy_survives_restart_and_configured_child_spawn() {
     let config = BelltowerConfig::from_embedded().unwrap();
     let temp = tempfile::tempdir().unwrap();
@@ -6612,6 +6669,7 @@ fn execution_policy_survives_restart_and_configured_child_spawn() {
     let runtime = BelltowerRuntime::open(config.clone(), &database).unwrap();
     let options = bt_core::SessionExecutionConfig {
         seed: Some(42),
+        reasoning_effort: None,
         tools_enabled: false,
         load_instructions: false,
     };

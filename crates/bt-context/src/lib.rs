@@ -224,13 +224,14 @@ impl ContextAssembler {
         } else {
             (normalized_messages, None)
         };
-        let thinking = effective_thinking_config(
-            &connection_id,
-            provider,
-            model,
-            self.config.context.reserve_tokens,
-            thinking,
-        );
+        let profile = self
+            .config
+            .connections
+            .iter()
+            .find(|conn| conn.id == connection_id && conn.provider == provider)
+            .map_or(provider, bt_core::ConnectionDescriptor::provider_profile);
+        let thinking =
+            effective_thinking_config(profile, model, self.config.context.reserve_tokens, thinking);
 
         ContextBuildOutput {
             request: CompletionRequest {
@@ -405,7 +406,6 @@ fn effective_prompt_budget(
 }
 
 fn effective_thinking_config(
-    connection_id: &ConnectionId,
     provider: &str,
     model: &str,
     reserve_tokens: u64,
@@ -415,19 +415,7 @@ fn effective_thinking_config(
         return requested;
     }
 
-    if provider == "openai-chatgpt" && openai_reasoning_effort(model).is_some() {
-        return Some(ThinkingConfig {
-            enabled: true,
-            effort: openai_reasoning_effort(model),
-            budget_tokens: None,
-            include_summaries: true,
-        });
-    }
-
-    if provider == "openai-compatible"
-        && connection_id.0 == "openai"
-        && openai_reasoning_effort(model).is_some()
-    {
+    if matches!(provider, "openai" | "openai-chatgpt") && openai_reasoning_effort(model).is_some() {
         return Some(ThinkingConfig {
             enabled: true,
             effort: openai_reasoning_effort(model),

@@ -11,6 +11,12 @@ The closest `pi` analogue is `@mariozechner/pi-ai`, while Hermes provides the be
 
 ## Purpose
 
+`belltower run --reasoning-effort medium` pins the effort for a session.
+API clients can set the same optional `execution.reasoning_effort` on session
+creation. The runtime applies it to each model request, including follow-up
+calls after tools. Unsupported pins fail explicitly. Without a pin the normal
+provider defaults apply.
+
 This layer makes Belltower actually usable with real model backends.
 
 It is responsible for:
@@ -26,6 +32,16 @@ A provider supplies an ID, a connection probe, a streaming completion and
 optionally a model inventory. Implementations normalize disclosed reasoning,
 assistant text, tool calls and usage. The runtime owns completion accounting.
 Pricing comes from the shared catalog.
+
+On a direct OpenAI connection the adapter selects the wire protocol for the
+model. GPT-5 and GPT-6 reasoning models use Responses for the entire turn,
+including calls with no tools. A named reasoning effort and the output-token
+limit apply to each tool round. Belltower reconstructs the input from its own
+transcript, including matching call IDs and any same-model encrypted reasoning
+items. Transport requests, response bytes, and reported usage use the normal
+session evidence path. OpenAI-compatible servers keep their own protocol.
+A gateway that implements the OpenAI Responses contract can opt in with
+`provider = "openai"` and its own base URL.
 
 The session records each tool proposal separately. When a response requests
 several tools, the OpenAI-compatible adapter sends those proposals back in
