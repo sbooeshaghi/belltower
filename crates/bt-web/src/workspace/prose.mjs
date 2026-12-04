@@ -17,7 +17,7 @@ function math(parent, source, formula, display, appendText) {
 
 // A small safe prose renderer: paragraphs, lists, tables, code and link labels.
 // Links in summaries are not followed, and HTML is always text.
-export function renderProse(parent, text, appendText = (node, value) => node.append(document.createTextNode(value)), appendCode = (node, value) => { node.textContent = value; }) {
+export function renderProse(parent, text, appendText = (node, value) => node.append(document.createTextNode(value)), appendCode = (node, value) => { node.textContent = value; }, query = '') {
   parent.replaceChildren();
   const element = (tag, value) => { const n = document.createElement(tag); if (value !== undefined) n.textContent = value; return n; };
   function inline(n, value) {
@@ -28,7 +28,8 @@ export function renderProse(parent, text, appendText = (node, value) => node.app
       if (match[1]) { const code = element('code'); appendCode(code, match[1]); n.append(code); }
       else if (match[4]) { const strong = element('strong'); inline(strong,match[4]); n.append(strong); }
       else if (match[5] || match[6] || match[7] || match[8]) {
-        math(n, match[0], match[5] || match[6] || match[7] || match[8], Boolean(match[6] || match[7]), appendText);
+        if (query && match[0].toLowerCase().includes(query.toLowerCase())) appendText(n, match[0]);
+        else math(n, match[0], match[5] || match[6] || match[7] || match[8], Boolean(match[6] || match[7]), appendText);
       }
       else { const label = element('span', match[2]); label.title = match[3]; n.append(label); }
       cursor = match.index + match[0].length;

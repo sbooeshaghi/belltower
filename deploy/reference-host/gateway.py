@@ -298,7 +298,7 @@ async def remove_chat(request):
                                    headers={"Authorization": "Bearer " + token}) as response:
             response.raise_for_status()
             nodes = (await response.json())["inspection"]["nodes"]
-        if any(node["runtime_state"].lower() != "idle" for node in nodes):
+        if any(node["runtime_state"] not in ("Idle", "WaitingOnInput", "WaitingOnApproval") for node in nodes):
             raise web.HTTPConflict(text="Stop the active turn in this chat or its subagent before deleting.")
         store.delete_chat(space, root, subject)
         disconnect(app, space, root)
@@ -326,6 +326,8 @@ async def asset(request):
     if name not in {
         "style.css",
         "app.mjs",
+        "dom.mjs",
+        "model-picker.mjs",
         "live.mjs",
         "mentions.mjs",
         "prose.mjs",

@@ -57,6 +57,8 @@ pub fn router() -> Router {
             get(|Path(file): Path<String>| async move {
                 let body = match file.as_str() {
                     "app.mjs" => include_str!("workspace/app.mjs"),
+                    "dom.mjs" => include_str!("workspace/dom.mjs"),
+                    "model-picker.mjs" => include_str!("workspace/model-picker.mjs"),
                     "preview.mjs" => include_str!("workspace/preview.mjs"),
                     "mentions.mjs" => MENTIONS_JS,
                     "prose.mjs" => PROSE_JS,

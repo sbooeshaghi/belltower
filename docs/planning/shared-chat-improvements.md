@@ -15,3 +15,9 @@ The journal owns model calls, messages, timing and usage. The browser reads thos
 | Message search | Filtering removes surrounding conversation. Searching older history has no navigation or progress cue. | Find an earlier message, highlight matches and jump to its position in the conversation. |
 
 Use disposable chats for lifecycle tests. Private scientific chats and exported evidence stay outside the repository.
+
+## Verification
+
+In two independent Chrome clients connected to a native server, a participant switched models and another stopped the next turn during streaming. The first reply kept its original model. The second displayed the new model as it streamed. A deterministic provider reported 15 tokens for the completed call. The browser found two matching messages from before its initial history page and preserved the surrounding conversation. A fresh offline viewer read the exported archive, displayed both names and typeset the recorded fraction without external assets.
+
+The hosted lifecycle tests use disposable workspaces. Deleting a chat removes access to its thread and children while keeping the journal and shared files. Workspace deletion revokes membership and invitations and removes the controller, container, files and journal. Interrupted cleanup is retried. The case reported by the two researchers was inspected in the signed-in chat. Offline verification of that specific archive requires a successful server export.

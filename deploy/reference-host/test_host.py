@@ -9,7 +9,7 @@ import unittest
 import uuid
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
@@ -99,6 +99,38 @@ class HostedTests(HostedCase):
         self.assertEqual((config / "auth.json").read_text(), "rotated credential")
         self.assertEqual((private_config / "auth.json").read_text(), "workspace credential")
 
+    async def test_workspace_cleanup_can_retry_after_its_container_is_removed(self):
+        workers = self.app["workers"]
+        space, neighbour = str(uuid.uuid4()), str(uuid.uuid4())
+        for owner in (space, neighbour):
+            folder = self.base / owner
+            folder.mkdir()
+            (folder / "journal.sqlite").write_bytes(b"fixture")
+        name, other = "bt-space-" + space, "bt-space-" + neighbour
+        resources = {"container": {name, other}, "volume": {name+"-files", other+"-files"}}
+        async def listing(command, kind, action, *args, **kwargs):
+            self.assertEqual((command, action), ("docker", "ls"))
+            output = "\n".join(sorted(resources[kind])).encode()
+            return Mock(returncode=0, communicate=AsyncMock(return_value=(output, b"")))
+        async def remove(kind, action, *args):
+            self.assertEqual(action, "rm")
+            self.assertIn(args[-1], (name, name+"-files"))
+            resources[kind].remove(args[-1])
+            return 0
+        with patch("workers.asyncio.create_subprocess_exec", side_effect=listing):
+            async def fail_volume(kind, *args):
+                return 1 if kind == "volume" else await remove(kind, *args)
+            with patch.object(workers, "docker", side_effect=fail_volume):
+                with self.assertRaises(RuntimeError):
+                    await workers.remove(space)
+            self.assertTrue((self.base / space / "journal.sqlite").is_file())
+            with patch.object(workers, "docker", side_effect=remove):
+                await workers.remove(space)
+                await workers.remove(space)
+        self.assertFalse((self.base / space).exists())
+        self.assertEqual((self.base / neighbour / "journal.sqlite").read_bytes(), b"fixture")
+        self.assertEqual(resources, {"container": {other}, "volume": {other+"-files"}})
+
     async def test_removal_respects_chat_audiences_and_workspace_ownership(self):
         def account(subject):
             return {"Cookie": COOKIE + "=" + self.store.login(subject, subject), "Origin": ORIGIN, "X-Belltower-Workspace": "1"}
@@ -123,7 +155,7 @@ class HostedTests(HostedCase):
                 self.assertEqual((await self.client.post(chat(private), headers=owner)).status, 404)
                 self.assertEqual((await self.client.post(chat(shared), headers=member)).status, 404)
                 self.assertEqual((await self.client.post(chat(shared), headers=owner)).status, 409)
-                state = "Idle"
+                state = "WaitingOnApproval"
                 self.assertEqual((await self.client.post(chat(shared), headers=owner)).status, 200)
                 self.assertEqual(self.store.visible(space, "peer"), {private})
         with patch.object(self.app["workers"], "remove") as remove:
@@ -239,10 +271,13 @@ class HostedTests(HostedCase):
         for route, asset in [
             ("/workspace", "crates/bt-web/src/workspace/index.html"),
             ("/workspace/app.mjs", "crates/bt-web/src/workspace/app.mjs"),
+            ("/workspace/model-picker.mjs", "crates/bt-web/src/workspace/model-picker.mjs"),
+            ("/workspace/dom.mjs", "crates/bt-web/src/workspace/dom.mjs"),
             ("/viewer/?space=" + space, "crates/bt-recorder/src/web/index.html"),
             ("/viewer/app.js", "crates/bt-recorder/src/web/app.js"),
             ("/viewer/mentions.mjs", "crates/bt-web/src/workspace/mentions.mjs"),
             ("/viewer/prose.mjs", "crates/bt-web/src/workspace/prose.mjs"),
+            ("/viewer/katex.mjs", "crates/bt-web/src/workspace/katex.mjs"),
         ]:
             async with self.client.get(route, headers=headers) as response:
                 self.assertEqual(response.status, 200, route)
@@ -512,6 +547,18 @@ class HostedTests(HostedCase):
                 [(subject, message) for _, subject, message in messages],
             )
             self.assertFalse(any(entry["kind"] == "assistant" for entry in entries))
+            delete_headers = {"Cookie": COOKIE + "=" + a, "Origin": ORIGIN}
+            base = "/api/spaces/" + space
+            self.assertEqual((await self.client.post(base + "/chats/" + group["session"]["session_id"] + "/delete", headers=delete_headers)).status, 200)
+            await request(b, route + "/chat/history", status=404)
+            await request(a, private + "/chat/history")
+            self.assertEqual((await self.client.post(base + "/delete", headers=delete_headers)).status, 200)
+            self.assertFalse((self.base / space / "journal.sqlite").exists())
+            workers = self.app["workers"]
+            self.assertNotEqual(await workers.docker("container", "inspect", "bt-space-" + space), 0)
+            self.assertNotEqual(await workers.docker("volume", "inspect", "bt-space-" + space + "-files"), 0)
+            self.assertEqual(await workers.docker("container", "inspect", "bt-space-" + other), 0)
+
         finally:
             workers = self.app["workers"]
             await workers.close()

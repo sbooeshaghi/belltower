@@ -129,6 +129,10 @@ original browser implementation, not the proprietary desktop UI source.
 
 ## Live scientific workspace
 
+The session usage control reads completed calls and turn durations from the native journal, including context summarization. Its latency is the mean duration of a completed model call. Costs use the amounts recorded by the harness and flag calls with missing prices. Use the arrows or Enter and Shift+Enter to move between message search results. Earlier pages load while you search. A stop request names the active turn so a delayed click cannot cancel a subsequent turn.
+
+Scientific prose in live chat and the portable viewer uses the same renderer. It loads a bundled MIT-licensed KaTeX module on the first formula and produces browser-native MathML. Code and the original message text remain available in the trace.
+
 Run `bt-server --web` and open `/workspace` on the server address. The live
 client connects using the server bearer token and a display name. By default
 the server is local. For shared access, run it in a trusted environment with
