@@ -168,6 +168,12 @@ provider = "openai-compatible"
 model_pattern = "gpt-5.1-codex-mini"
 reason = "referenced fallback is not listed on the current public OpenAI API pricing page"
 
+# Discovery includes GPT-6 models. Estimates require verified model-specific rates.
+[[unpriced_models]]
+provider = "openai-compatible"
+model_pattern = "gpt-6"
+reason = "the discovered GPT-6 family has no single per-token rate in this catalog"
+
 # ChatGPT subscription-backed models do not expose per-token billing for
 # this connection, even when an API model with the same slug has a price.
 [[unpriced_models]]
