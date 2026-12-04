@@ -333,6 +333,15 @@ const ROUTES: &[RouteSpec] = &[
     },
     RouteSpec {
         method: HttpMethod::Get,
+        path: "/sessions/{session_id}/usage",
+        tag: "sessions",
+        summary: "Read usage and timings for completed model calls and turns in this session.",
+        request: None,
+        response: Some("SessionUsageSummary"),
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Get,
         path: "/sessions/{session_id}/images/{hash}",
         tag: "sessions",
         summary: "Read a recorded session image by its prefixed SHA-256 digest.",

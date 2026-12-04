@@ -696,6 +696,38 @@ async function start() {
     if (label.textContent !== (status || '')) label.textContent = status || '';
   }
 
+  function drawUsage(view) {
+    const panel = $('session-usage'), usage = view?.usage;
+    panel.hidden = !usage?.calls;
+    if (panel.hidden) return;
+    const seconds = ms => ms < 1000 ? Math.round(ms) + ' ms' :
+      (ms / 1000).toLocaleString(undefined, {maximumFractionDigits:1}) + ' s';
+    const tokens = usage.calls_without_usage === usage.calls ? 'Tokens unreported'
+      : usage.tokens.toLocaleString() + (usage.calls_without_usage ? '+ tokens' : ' tokens');
+    const cost = usage.unpriced_calls === usage.calls ? 'Cost unavailable' :
+      '~' + new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',maximumSignificantDigits:3}).format(usage.cost_usd) +
+      (usage.unpriced_calls ? ' + unpriced calls' : '');
+    panel.querySelector('summary').textContent = [tokens, cost, seconds(usage.turn_duration_ms) + ' in turns'].join(' · ');
+    const details = [usage.calls + (usage.calls === 1 ? ' model call' : ' model calls'),
+      seconds(usage.call_duration_ms / usage.calls) + ' average call duration', usage.models.join(', ')];
+    if (usage.calls_without_usage) details.push(usage.calls_without_usage + ' calls without token counts');
+    panel.querySelector('p').textContent = details.join(' · ');
+  }
+  function refreshUsage(view, delay = 0) {
+    if (!live || !view) return;
+    clearTimeout(view.usageTimer);
+    view.usageTimer = setTimeout(async () => {
+      if (selected !== view) return;
+      const version = view.usageVersion = (view.usageVersion || 0) + 1;
+      try {
+        const usage = await live.json('/sessions/' + view.session.session_id + '/usage');
+        if (version !== view.usageVersion) return;
+        view.usage = usage;
+        if (selected === view) drawUsage(view);
+      } catch { /* History stays readable on servers predating the usage endpoint. */ }
+    }, delay);
+  }
+
   function drawModel() {
     const session = selected?.session;
     const button = $('change-model');
@@ -812,6 +844,7 @@ async function start() {
         view.cursor = event.seq_id;
         const type = kind(event);
         const payload = event.payload[type];
+        if (!historical && selected === view && (type === 'CompletionFinished' || type === 'TurnFinished')) refreshUsage(view, 500);
         if (type === 'OperatorCommandRecorded' && payload.command_type === 'rename') {
           // The session record is authoritative, including when replaying historical commands.
           void syncChatNames();
@@ -1807,6 +1840,8 @@ async function start() {
   }
 
   function renderSession() {
+    drawUsage(selected);
+    refreshUsage(selected);
     const record = selected?.session;
     const readOnly = Boolean(!live && selected && selected !== root);
     $('session-header').hidden = !selected || sessions.size < 2;

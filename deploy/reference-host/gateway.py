@@ -19,7 +19,7 @@ COOKIE = "__Host-bt-user"
 FLOW = "__Host-bt-login"
 ID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 GET = re.compile(
-    r"(?:approval-mode|approvals|workflow|chat/history|events/stream|images/sha256:[0-9a-f]{64}|directory|file|task\.bttrace|branches/"
+    r"(?:approval-mode|approvals|workflow|usage|chat/history|events/stream|images/sha256:[0-9a-f]{64}|directory|file|task\.bttrace|branches/"
     + ID
     + "/turns/"
     + ID

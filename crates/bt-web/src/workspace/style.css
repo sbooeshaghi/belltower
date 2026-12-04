@@ -910,3 +910,7 @@ dialog pre {
 .endpoint-table [aria-sort=ascending] .sort-column::after { content: " ↑"; }
 .endpoint-table [aria-sort=descending] .sort-column::after { content: " ↓"; }
 #endpoint-prices { color: var(--muted); font-size: 13px; }
+
+#session-usage { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; margin: 2px 0 4px; }
+#session-usage summary { cursor: pointer; width: fit-content; }
+#session-usage p { margin: 4px 0; overflow-wrap: anywhere; }

@@ -3926,6 +3926,12 @@
       "ModelEndpoint": {
         "description": "One provider-advertised serving route for a model. Prices are USD per token.",
         "properties": {
+          "cache_read_usd_per_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "context_tokens": {
             "format": "uint64",
             "minimum": 0,
@@ -3964,6 +3970,12 @@
           },
           "provider": {
             "type": "string"
+          },
+          "quantization": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "supported_parameters": {
             "items": {
@@ -5425,6 +5437,63 @@
         "required": [
           "session_id",
           "turns"
+        ],
+        "type": "object"
+      },
+      "SessionUsageSummary": {
+        "description": "A read model of completed calls and turns in one session, including context maintenance.",
+        "properties": {
+          "call_duration_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "calls": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "calls_without_usage": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cost_usd": {
+            "format": "double",
+            "type": "number"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "turn_duration_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "unpriced_calls": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "tokens",
+          "calls_without_usage",
+          "cost_usd",
+          "unpriced_calls",
+          "call_duration_ms",
+          "turn_duration_ms",
+          "models"
         ],
         "type": "object"
       },
@@ -9121,6 +9190,51 @@
         "summary": "Inspect session turns.",
         "tags": [
           "inspection"
+        ]
+      }
+    },
+    "/sessions/{session_id}/usage": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionUsageSummary"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Belltower error response"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Read usage and timings for completed model calls and turns in this session.",
+        "tags": [
+          "sessions"
         ]
       }
     },

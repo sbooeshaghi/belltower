@@ -1655,6 +1655,14 @@ fn session_inspection_reports_cost_summary() {
         .inspect_session(session.session_id)
         .expect("inspect session")
         .expect("session inspection");
+    let usage = runtime.session_usage(session.session_id).expect("session usage");
+    assert_eq!(usage.calls, 1);
+    assert_eq!(usage.tokens, 2_000_000);
+    assert_eq!(usage.calls_without_usage, 0);
+    assert_eq!(usage.unpriced_calls, 0);
+    assert_cost_close(usage.cost_usd, 9.825);
+    assert_eq!((usage.call_duration_ms, usage.turn_duration_ms), (42, 42));
+    assert_eq!(usage.models.into_iter().collect::<Vec<_>>(), ["gpt-5.4-mini"]);
     let cost = inspection.cost_summary.expect("cost summary");
     assert_eq!(cost.prompt_tokens, 1_000_000);
     assert_eq!(cost.completion_tokens, 1_000_000);

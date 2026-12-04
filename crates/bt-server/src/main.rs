@@ -300,6 +300,7 @@ fn build_app(state: AppState) -> Router {
         .route("/sessions/{session_id}/images/{hash}", get(session_image))
         .route("/sessions/{session_id}/chat", post(post_chat))
         .route("/sessions/{session_id}/chat/history", get(chat_history))
+        .route("/sessions/{session_id}/usage", get(session_usage))
         .route("/sessions/{session_id}/message", post(send_message))
         .route("/sessions/{session_id}/spawn", post(spawn_session))
         .route(
@@ -1229,6 +1230,14 @@ async fn chat_history(
         cursor: page.newest_seq_id.unwrap_or(0),
         older: page.oldest_seq_id,
     }))
+}
+
+async fn session_usage(
+    State(state): State<AppState>,
+    Path(session_id): Path<SessionId>,
+) -> Result<Json<bt_core::SessionUsageSummary>, ApiError> {
+    require_session(&state, session_id)?;
+    Ok(Json(state.runtime.session_usage(session_id)?))
 }
 
 async fn session_events(

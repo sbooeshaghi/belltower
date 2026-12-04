@@ -1578,6 +1578,19 @@ pub struct SessionCostSummary {
     pub updated_at: OffsetDateTime,
 }
 
+/// A read model of completed calls and turns in one session, including context maintenance.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionUsageSummary {
+    pub calls: u64,
+    pub tokens: u64,
+    pub calls_without_usage: u64,
+    pub cost_usd: f64,
+    pub unpriced_calls: u64,
+    pub call_duration_ms: u64,
+    pub turn_duration_ms: u64,
+    pub models: std::collections::BTreeSet<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SessionBudgetInspection {
     pub budget: BudgetConfig,

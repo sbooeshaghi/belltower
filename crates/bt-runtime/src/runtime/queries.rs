@@ -26,6 +26,44 @@ impl BelltowerRuntime {
             .chat_history(session_id, through)
     }
 
+    pub fn session_usage(&self, session_id: SessionId) -> Result<bt_core::SessionUsageSummary> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
+        let mut summary = bt_core::SessionUsageSummary::default();
+        for event in store.load_events_of_kind(session_id, "completion.finished", None)? {
+            if let EventPayload::CompletionFinished {
+                model,
+                usage,
+                cost,
+                latency_ms,
+                ..
+            } = event.payload
+            {
+                summary.calls += 1;
+                if usage.reported.unwrap_or(usage.total_tokens > 0) {
+                    summary.tokens += usage.total_tokens;
+                } else {
+                    summary.calls_without_usage += 1;
+                }
+                if let Some(cost) = cost {
+                    summary.cost_usd += cost.total_usd;
+                } else {
+                    summary.unpriced_calls += 1;
+                }
+                summary.call_duration_ms += latency_ms;
+                summary.models.insert(model);
+            }
+        }
+        for event in store.load_events_of_kind(session_id, "turn.finished", None)? {
+            if let EventPayload::TurnFinished { latency_ms, .. } = event.payload {
+                summary.turn_duration_ms += latency_ms;
+            }
+        }
+        Ok(summary)
+    }
+
     pub fn all_events(&self, session_id: SessionId) -> Result<Vec<EventEnvelope>> {
         self.store
             .lock()

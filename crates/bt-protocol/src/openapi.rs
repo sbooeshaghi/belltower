@@ -21,6 +21,7 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
     generator.subschema_for::<crate::SendMessageResponse>();
     generator.subschema_for::<crate::ApproveToolRequest>();
     generator.subschema_for::<crate::ChatHistoryResponse>();
+    generator.subschema_for::<bt_core::SessionUsageSummary>();
     generator.subschema_for::<crate::SessionEventsResponse>();
     generator.subschema_for::<crate::BranchOperatorCommandsResponse>();
     generator.subschema_for::<crate::BranchMessagesPageResponse>();
