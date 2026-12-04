@@ -99,6 +99,49 @@ class HostedTests(HostedCase):
         self.assertEqual((config / "auth.json").read_text(), "rotated credential")
         self.assertEqual((private_config / "auth.json").read_text(), "workspace credential")
 
+    async def test_removal_respects_chat_audiences_and_workspace_ownership(self):
+        def account(subject):
+            return {"Cookie": COOKIE + "=" + self.store.login(subject, subject), "Origin": ORIGIN, "X-Belltower-Workspace": "1"}
+        owner, member = account(OWNER), account("peer")
+        space = self.store.create(OWNER, "Research")
+        other = self.store.create(OWNER, "Other")
+        self.store.redeem(self.store.invite(space, OWNER), "peer")
+        invitation = self.store.invite(space, OWNER)
+        shared, private = str(uuid.uuid4()), str(uuid.uuid4())
+        self.store.register_chat(space, shared, OWNER, None)
+        self.store.register_chat(space, private, "peer", [])
+        base = "/api/spaces/" + space
+        def chat(root): return base + "/chats/" + root + "/delete"
+        state = "Working"
+        async def workflow(request):
+            return web.json_response({"inspection": {"nodes": [{"runtime_state": state}]}})
+        native = web.Application()
+        native.router.add_get("/sessions/{id}/workflow", workflow)
+        async with TestServer(native) as upstream:
+            endpoint = str(upstream.make_url("/")).rstrip("/")
+            with patch.object(self.app["workers"], "get", return_value=(endpoint, "test-token")):
+                self.assertEqual((await self.client.post(chat(private), headers=owner)).status, 404)
+                self.assertEqual((await self.client.post(chat(shared), headers=member)).status, 404)
+                self.assertEqual((await self.client.post(chat(shared), headers=owner)).status, 409)
+                state = "Idle"
+                self.assertEqual((await self.client.post(chat(shared), headers=owner)).status, 200)
+                self.assertEqual(self.store.visible(space, "peer"), {private})
+        with patch.object(self.app["workers"], "remove") as remove:
+            self.assertEqual((await self.client.post(base + "/delete", headers=member)).status, 404)
+            self.assertEqual((await self.client.post(base + "/delete", headers=owner)).status, 200)
+            remove.assert_awaited_once_with(space)
+            self.assertEqual(self.store.pending_removals(), [])
+        self.assertEqual(self.store.workspaces("peer"), [])
+        self.assertEqual([w["id"] for w in self.store.workspaces(OWNER)], [other])
+        with self.assertRaises(ValueError):
+            self.store.redeem(invitation, "peer")
+        self.assertEqual((await self.client.get("/api/workspace?space=" + space, headers=owner)).status, 404)
+        self.store.delete_space(other, OWNER)
+        self.assertEqual(self.store.pending_removals(), [other])
+        response = await self.client.post("/api/spaces", json={"name": "Fresh"}, headers=owner)
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await self.client.post("/api/spaces", json={"name": "No"}, headers=member)).status, 404)
+
     async def test_browser_bound_signin(self):
         import base64
 

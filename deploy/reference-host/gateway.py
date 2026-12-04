@@ -164,6 +164,8 @@ async def home(request):
     if not account:
         return welcome(request)
     if not store.workspaces(account["subject"]):
+        if store.can_create(account["subject"]):
+            return page("Your workspaces", '<form method="post" action="/api/spaces"><label>Workspace name <input required maxlength="80" name="name"></label> <button class="control">Create workspace</button></form>')
         return page(
             "Workspace invitation needed",
             "<p>Ask a workspace owner for an invitation link, then open it while signed in.</p>",
@@ -229,14 +231,80 @@ async def workspace(request):
 async def spaces(request):
     user = identity(request)["subject"]
     store = request.app["store"]
-    if not store.workspaces(user):
+    if not store.can_create(user):
         raise PermissionError()
     with store.connect() as db:
         n = db.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
     if n >= int(os.environ.get("BT_WORKSPACE_LIMIT", "12")):
         raise web.HTTPConflict(text="Workspace limit reached.")
+    if request.content_type == "application/x-www-form-urlencoded":
+        form = await request.post()
+        raise web.HTTPSeeOther("/workspace?space=" + store.create(user, form["name"]))
     body = await request.json()
     return web.json_response({"id": store.create(user, body["name"])})
+
+
+def disconnect(app, space, root=None):
+    for task, (sid, chat, _) in list(app["workspace_requests"].items()):
+        if sid == space and (root is None or chat == root):
+            task.cancel()
+
+
+async def remove_space(request):
+    space, subject = request.match_info["space"], identity(request)["subject"]
+    store = request.app["store"]
+    store.delete_space(space, subject)
+    disconnect(request.app, space)
+    if space in store.pending_removals():
+        await request.app["workers"].remove(space)
+        store.finish_removal(space)
+    return web.json_response({"deleted": True})
+
+
+async def resume_removals(app):
+    async def clean():
+        while True:
+            for space in app["store"].pending_removals():
+                try:
+                    await app["workers"].remove(space)
+                    app["store"].finish_removal(space)
+                except (RuntimeError, OSError, asyncio.TimeoutError):
+                    continue
+            await asyncio.sleep(60)
+    job = asyncio.create_task(clean())
+    try:
+        yield
+    finally:
+        job.cancel()
+        await asyncio.gather(job, return_exceptions=True)
+
+
+async def remove_chat(request):
+    app, store = request.app, request.app["store"]
+    space, root = request.match_info["space"], request.match_info["chat"]
+    subject = identity(request)["subject"]
+    if not store.can_delete_chat(space, root, subject):
+        raise PermissionError()
+    key = space, root
+    if key in app["deleting_chats"] or any(
+        sid == space and chat in (None, root) and method == "POST"
+        for sid, chat, method in app["workspace_requests"].values()
+    ):
+        raise web.HTTPConflict(text="A chat request is in progress. Try again shortly.")
+    app["deleting_chats"].add(key)
+    try:
+        url, token = await app["workers"].get(space)
+        async with app["http"].get(url + "/sessions/" + root + "/workflow",
+                                   headers={"Authorization": "Bearer " + token}) as response:
+            response.raise_for_status()
+            nodes = (await response.json())["inspection"]["nodes"]
+        if any(node["runtime_state"].lower() != "idle" for node in nodes):
+            raise web.HTTPConflict(text="Stop the active turn in this chat or its subagent before deleting.")
+        store.delete_chat(space, root, subject)
+        disconnect(app, space, root)
+        return web.json_response({"deleted": True})
+    finally:
+        app["deleting_chats"].discard(key)
 
 
 async def invite(request):
@@ -274,6 +342,16 @@ async def asset(request):
 
 
 async def proxy(request):
+    task = asyncio.current_task()
+    registry = request.app["workspace_requests"]
+    registry[task] = request.match_info["space"], None, request.method
+    try:
+        return await proxy_workspace(request)
+    finally:
+        registry.pop(task, None)
+
+
+async def proxy_workspace(request):
     if request.headers.get("X-Belltower-Workspace") != "1":
         raise web.HTTPForbidden()
     subject = identity(request)["subject"]
@@ -339,7 +417,7 @@ async def proxy(request):
         session, action = match[1], match[2] or ""
         if action == "audience" and method == "GET":
             return web.json_response(
-                {"readers": store.audience(space, session, subject)}
+                {"readers": store.audience(space, session, subject), "can_delete": store.can_delete_chat(space, session, subject)}
             )
         if not (
             (method == "GET" and GET.fullmatch(action))
@@ -351,6 +429,10 @@ async def proxy(request):
             location = await native_json("sessions/" + session + "/location")
             if location["root_session_id"] not in roots:
                 raise PermissionError()
+        root = location["root_session_id"] if location else session
+        request.app["workspace_requests"][asyncio.current_task()] = space, root, method
+        if (space, root) in request.app["deleting_chats"] or root not in store.visible(space, subject):
+            raise PermissionError()
         if method == "POST" and action != "file":
             body = await request.json()
             if not isinstance(body, dict) or "execution" in body:
@@ -528,8 +610,10 @@ def application(store, resources, *, origin, signin, initial_owner, connection):
         assets=REPO / "crates/bt-web/src/workspace",
         viewer_assets=REPO / "crates/bt-recorder/src/web",
         flows={},
+        workspace_requests={},
+        deleting_chats=set(),
     )
-    app.cleanup_ctx.extend([resources, profile_refreshes])
+    app.cleanup_ctx.extend([resources, profile_refreshes, resume_removals])
     app.on_response_prepare.append(headers)
     app.add_routes(
         [
@@ -546,6 +630,8 @@ def application(store, resources, *, origin, signin, initial_owner, connection):
             web.get("/api/workspace", workspace),
             web.post("/api/spaces", spaces),
             web.post("/api/spaces/{space}/invite", invite),
+            web.post("/api/spaces/{space}/delete", remove_space),
+            web.post("/api/spaces/{space}/chats/{chat}/delete", remove_chat),
             web.get("/viewer/", viewer),
             web.head("/viewer/api/task", viewer_upload),
             web.post("/viewer/api/task", viewer_upload),

@@ -558,7 +558,16 @@ async function start() {
     const current = hosted.spaces.find(space => space.id === hosted.space);
     const accountClient = liveClient(null, () => location.reload());
     bindSpaces(current, () => hosted.spaces, name => accountClient.json('/api/spaces', {name}), null,
-      current.owner === hosted.account.subject ? () => accountClient.json('/api/spaces/'+current.id+'/invite', {}) : null);
+      current.owner === hosted.account.subject ? () => accountClient.json('/api/spaces/'+current.id+'/invite', {}) : null,
+      current.owner === hosted.account.subject ? () => accountClient.json('/api/spaces/'+current.id+'/delete', {}) : null);
+    $('delete-chat').onclick = async () => {
+      const id = activeChat;
+      if (!id || !confirm('Delete this chat and its subagent chats for everyone? Shared files stay in the workspace. The server retains the trace until workspace deletion.')) return;
+      try {
+        await accountClient.json('/api/spaces/'+current.id+'/chats/'+id+'/delete', {});
+        location.assign('/workspace?space='+encodeURIComponent(current.id));
+      } catch (error) { setStatus(error.message); }
+    };
     for (const item of $('space-form').querySelectorAll('[for=space-members], #space-members, small')) item.hidden = true;
     $('audience-form').querySelector('p').textContent = 'Files are shared across all chats in this workspace.';
     $('chat-audience').onclick = () => selectHostedAudience(readers);
@@ -708,6 +717,7 @@ async function start() {
       const {inspection} = await live.json(`/sessions/${id}/workflow`);
       const access = hosted ? await live.json('/sessions/'+inspection.root_session_id+'/audience') : null;
       if (version !== switchingTask) return;
+      $('delete-chat').hidden = !access?.can_delete;
       readers = access?.readers?.map(row => row.subject).filter(id => id !== state.name) ?? null;
       for (const controller of streams.values()) controller.abort();
       streams.clear();

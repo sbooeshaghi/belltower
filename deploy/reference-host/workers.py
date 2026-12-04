@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import shutil
 import socket
 import tempfile
 import uuid
@@ -167,6 +168,33 @@ class Workers:
                     proc.terminate()
                 await proc.wait()
                 raise
+
+    async def remove(self, space):
+        if str(uuid.UUID(space)) != space:
+            raise ValueError("Invalid workspace.")
+        async with self.lock:
+            current = self.active.pop(space, None)
+            if current and current[0].returncode is None:
+                current[0].terminate()
+                await current[0].wait()
+            name = "bt-space-" + space
+            for kind, resource in (("container", name), ("volume", name + "-files")):
+                # An empty, successful list also covers a workspace closed before first use.
+                proc = await asyncio.create_subprocess_exec(
+                    "docker", kind, "ls", *(["-a"] if kind == "container" else []),
+                    "--format", "{{.Names}}" if kind == "container" else "{{.Name}}",
+                    stdout=asyncio.subprocess.PIPE,
+                )
+                output, _ = await proc.communicate()
+                if proc.returncode:
+                    raise RuntimeError("Cannot list workspace resources.")
+                if resource in output.decode().splitlines():
+                    args = ["-f"] if kind == "container" else []
+                    if await self.docker(kind, "rm", *args, resource):
+                        raise RuntimeError("Workspace cleanup needs to be retried.")
+            folder = self.root / space
+            if folder.exists():
+                await asyncio.to_thread(shutil.rmtree, folder)
 
     async def close(self):
         for proc, _, _ in self.active.values():

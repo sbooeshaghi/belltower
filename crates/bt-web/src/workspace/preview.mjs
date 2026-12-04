@@ -23,7 +23,7 @@ export function previewSpaces(recording) {
   }};
 }
 
-export function bindSpaces(current, available, createSpace, defaultId, invite) {
+export function bindSpaces(current, available, createSpace, defaultId, invite, remove = null) {
     const dialog = $('spaces-dialog'), form = $('space-form'), list = $('space-list');
     const picker = $('workspace-picker');
     picker.hidden = false;
@@ -76,6 +76,18 @@ export function bindSpaces(current, available, createSpace, defaultId, invite) {
             button.replaceWith(link); link.select();
             await navigator.clipboard?.writeText(url).catch(() => {});
           } catch (error) { button.textContent = error.message; button.disabled = false; }
+        };
+        list.append(button);
+      }
+      if (remove) {
+        const button = document.createElement('button');
+        button.className = 'sidebar-item';
+        button.textContent = 'Delete this workspace…';
+        button.onclick = async () => {
+          if (!confirm('Delete “'+current.name+'” for everyone? Its chats, traces and shared files will be erased.')) return;
+          button.disabled = true;
+          try { await remove(); location.assign('/workspace'); }
+          catch (error) { button.textContent = error.message; button.disabled = false; }
         };
         list.append(button);
       }

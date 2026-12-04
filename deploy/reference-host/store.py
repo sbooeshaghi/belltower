@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, owner TEXT NOT NULL REFERENCES accounts
 );
+CREATE TABLE IF NOT EXISTS deleted_workspaces (
+    id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES accounts, purged INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS members (
     workspace TEXT NOT NULL REFERENCES workspaces, subject TEXT NOT NULL REFERENCES accounts,
     PRIMARY KEY(workspace, subject)
@@ -79,7 +82,7 @@ class Store:
             )
             if (
                 subject == initial_owner
-                and not db.execute("SELECT 1 FROM workspaces LIMIT 1").fetchone()
+                and not db.execute("SELECT id FROM workspaces UNION ALL SELECT id FROM deleted_workspaces LIMIT 1").fetchone()
             ):
                 self._create(db, subject, "Workspace")
             db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
@@ -120,6 +123,49 @@ class Store:
             raise ValueError("Enter a workspace name of up to 80 characters.")
         with self.connect() as db:
             return self._create(db, subject, name.strip())
+
+    def can_create(self, subject):
+        with self.connect() as db:
+            return bool(db.execute(
+                "SELECT 1 FROM members WHERE subject=? UNION ALL SELECT 1 FROM deleted_workspaces WHERE owner=? LIMIT 1",
+                (subject, subject),
+            ).fetchone())
+
+    def can_delete_chat(self, workspace, root, subject):
+        with self.connect() as db:
+            return bool(db.execute(
+                """SELECT 1 FROM chats c JOIN workspaces w ON c.workspace=w.id
+                WHERE w.id=? AND c.root=? AND (c.creator=? OR
+                (w.owner=? AND (c.shared=1 OR EXISTS(SELECT 1 FROM readers r WHERE r.root=c.root AND r.subject=?))))""",
+                (workspace, root, subject, subject, subject),
+            ).fetchone())
+
+    def delete_chat(self, workspace, root, subject):
+        if not self.can_delete_chat(workspace, root, subject):
+            raise PermissionError()
+        with self.connect() as db:
+            db.execute("DELETE FROM readers WHERE root=?", (root,))
+            db.execute("DELETE FROM chats WHERE workspace=? AND root=?", (workspace, root))
+
+    def delete_space(self, workspace, subject):
+        with self.connect() as db:
+            if db.execute("SELECT 1 FROM deleted_workspaces WHERE id=? AND owner=?", (workspace, subject)).fetchone():
+                return
+            if not db.execute("SELECT 1 FROM workspaces WHERE id=? AND owner=?", (workspace, subject)).fetchone():
+                raise PermissionError()
+            db.execute("INSERT INTO deleted_workspaces(id,owner) VALUES (?,?)", (workspace, subject))
+            db.execute("DELETE FROM readers WHERE root IN (SELECT root FROM chats WHERE workspace=?)", (workspace,))
+            for table in ("chats", "invites", "members"):
+                db.execute(f"DELETE FROM {table} WHERE workspace=?", (workspace,))
+            db.execute("DELETE FROM workspaces WHERE id=?", (workspace,))
+
+    def pending_removals(self):
+        with self.connect() as db:
+            return [r[0] for r in db.execute("SELECT id FROM deleted_workspaces WHERE purged=0")]
+
+    def finish_removal(self, workspace):
+        with self.connect() as db:
+            db.execute("UPDATE deleted_workspaces SET purged=1 WHERE id=?", (workspace,))
 
     def workspaces(self, subject):
         with self.connect() as db:
