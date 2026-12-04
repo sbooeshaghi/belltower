@@ -1,5 +1,5 @@
 use super::json_error;
-use crate::text::{MAX_TOOL_RESULT_LINES, is_binary, truncate_text};
+use crate::text::{MAX_TOOL_RESULT_LINES, is_binary};
 use bt_core::{Result, ToolCallId, ToolResultEnvelope, WebFetchFormat, WebFetchResponse};
 use serde_json::json;
 use std::borrow::Cow;
@@ -8,6 +8,7 @@ use std::borrow::Cow;
 pub(super) enum FetchResult {
     Excerpt(WebFetchResponse),
     DownloadRequired(WebFetchResponse),
+    EmptyHtml(WebFetchResponse),
 }
 
 impl FetchResult {
@@ -22,39 +23,54 @@ impl FetchResult {
             };
         }
 
-        let text = String::from_utf8_lossy(bytes);
+        let mut text = String::from_utf8_lossy(bytes);
         if media == Representation::Html {
-            receipt.title = extract_html_title(&text);
+            let (title, body) = super::html::read(&text, receipt.format != WebFetchFormat::Raw);
+            receipt.title = title;
+            if let Some(body) = body {
+                if body.is_empty() && matches!(receipt.status, Some(200..=299)) {
+                    return Self::EmptyHtml(receipt);
+                }
+                text = Cow::Owned(body);
+            }
         }
-        let text = if media == Representation::Html && receipt.format == WebFetchFormat::Markdown {
-            Cow::Owned(html_to_text(&text))
-        } else {
-            text
-        };
-        receipt.body = truncate_text(&text, MAX_TOOL_RESULT_LINES, limit);
-        receipt.truncated |= receipt.body != text;
+        let prefix = &text[..text.floor_char_boundary(limit.min(text.len()))];
+        receipt.body = prefix
+            .split_inclusive('\n')
+            .take(MAX_TOOL_RESULT_LINES)
+            .collect();
+        receipt.truncated |= receipt.body.len() < text.len();
         Self::Excerpt(receipt)
     }
 
     pub(super) fn into_tool_result(self, call_id: String) -> Result<ToolResultEnvelope> {
-        let (receipt, download_required) = match self {
-            Self::Excerpt(receipt) => (receipt, false),
-            Self::DownloadRequired(receipt) => (receipt, true),
+        let (receipt, error) = match self {
+            Self::Excerpt(receipt) => (receipt, None),
+            Self::DownloadRequired(receipt) => (
+                receipt,
+                Some((
+                    "binary_requires_download",
+                    "This resource is binary. To save the original in a workspace, call web_fetch with only an HTTPS url and a new save_to path. For PDFs, read the saved file with pdftotext when available.",
+                )),
+            ),
+            Self::EmptyHtml(receipt) => (
+                receipt,
+                Some((
+                    "no_readable_content",
+                    "The inspected HTML contains no readable body text. Try a plain-text version of the document or request raw to inspect its source.",
+                )),
+            ),
         };
-        let http_error = receipt.status.is_some_and(|s| !(200..400).contains(&s));
+        let is_error = error.is_some() || receipt.status.is_some_and(|s| !(200..400).contains(&s));
         let mut output = serde_json::to_value(receipt).map_err(json_error)?;
-        if download_required {
-            output["error"] = json!({
-                "class": "tool",
-                "code": "binary_requires_download",
-                "retryable": false,
-                "message": "This resource is binary. To save the original in a workspace, call web_fetch with only an HTTPS url and a new save_to path."
-            });
+        if let Some((code, message)) = error {
+            output["error"] =
+                json!({"class":"tool", "code":code, "retryable":false, "message":message});
         }
         Ok(ToolResultEnvelope {
             call_id: ToolCallId::new(call_id),
             tool_name: "web_fetch".into(),
-            is_error: http_error || download_required,
+            is_error,
             output,
             duration_ms: None,
         })
@@ -91,7 +107,11 @@ fn representation(header: Option<&str>, bytes: &[u8]) -> Representation {
     };
     match mime {
         "text/html" | "application/xhtml+xml" => Representation::Html,
-        mime if mime.starts_with("text/") || mime.ends_with("+xml") || mime.ends_with("+json") => {
+        mime if matches!(mime, "application/xml" | "application/json")
+            || mime.starts_with("text/")
+            || mime.ends_with("+xml")
+            || mime.ends_with("+json") =>
+        {
             Representation::Text
         }
         mime if infer::is_mime_supported(mime)
@@ -104,48 +124,6 @@ fn representation(header: Option<&str>, bytes: &[u8]) -> Representation {
         }
         _ => Representation::Text,
     }
-}
-
-fn extract_html_title(html: &str) -> Option<String> {
-    let lower = html.to_ascii_lowercase();
-    let start_tag = lower.find("<title")?;
-    let content_start = lower[start_tag..].find('>')? + start_tag + 1;
-    let content_end = lower[content_start..].find("</title>")? + content_start;
-    Some(collapse_whitespace(&decode_basic_html_entities(
-        &html[content_start..content_end],
-    )))
-    .filter(|title| !title.is_empty())
-}
-
-fn html_to_text(html: &str) -> String {
-    let mut text = String::with_capacity(html.len());
-    let mut in_tag = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => {
-                in_tag = true;
-                text.push(' ');
-            }
-            '>' => in_tag = false,
-            _ if !in_tag => text.push(ch),
-            _ => {}
-        }
-    }
-    collapse_whitespace(&decode_basic_html_entities(&text))
-}
-
-fn decode_basic_html_entities(value: &str) -> String {
-    value
-        .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-}
-
-fn collapse_whitespace(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -204,7 +182,7 @@ mod tests {
     }
 
     #[test]
-    fn markdown_only_normalizes_html() {
+    fn readable_formats_only_transform_html() {
         let source = "theorem t (a b : Nat) (h : a < b) :=\n  show a < b from h\n";
         for mime in [
             "text/plain; charset=utf-8",
@@ -224,9 +202,15 @@ mod tests {
         );
         let html = b"<!DOCTYPE html><html><title> A &amp; B </title><p>Proof</p></html>";
         for mime in ["TEXT/HTML; charset=UTF-8", "application/xhtml+xml", ""] {
-            let out = fetch(200, mime, html, Markdown).output;
-            assert_eq!(out["title"], "A & B");
-            assert_eq!(out["body"], "A & B Proof");
+            for format in [Text, Markdown] {
+                let out = fetch(200, mime, html, format).output;
+                assert_eq!(out["title"], "A & B");
+                assert_eq!(out["body"], "Proof");
+            }
+            assert_eq!(
+                fetch(200, mime, html, Raw).output["body"],
+                std::str::from_utf8(html).unwrap()
+            );
         }
     }
 
@@ -240,5 +224,52 @@ mod tests {
         assert_eq!(binary.output["status"], 403);
         assert_eq!(binary.output["body"], "");
         assert!(binary.output.get("error").is_none());
+    }
+
+    #[test]
+    fn long_html_head_does_not_consume_the_article_excerpt() {
+        let source = format!(
+            "<head><title>A &amp; B</title><style>{}</style></head><body><nav>Menu</nav><main><h1>Results</h1><script>tracking</script><p hidden>Hidden</p><p>The <em>rate</em> was 46%.</p><pre>x &lt; y\n  z</pre></main></body>",
+            "x".repeat(10_000)
+        );
+        let mime = "text/html; charset=utf-8";
+        assert!(crate::web::html::source_limit(Some(mime), Text, 1024) >= source.len());
+        assert_eq!(crate::web::html::source_limit(Some(mime), Raw, 1024), 1024);
+        for format in [Text, Markdown] {
+            let result = fetch(200, mime, source.as_bytes(), format);
+            assert!(!result.is_error);
+            assert_eq!(
+                result.output["body"],
+                "Results\nThe rate was 46%.\nx < y\n  z"
+            );
+            assert_eq!(result.output["title"], "A & B");
+            assert_eq!(
+                result.output["content_digest"],
+                stable_content_digest(source.as_bytes())
+            );
+            assert_eq!(result.output["truncated"], false);
+        }
+        let long = format!("<article>{}</article>", "é".repeat(1025));
+        let out = fetch(200, mime, long.as_bytes(), Text).output;
+        assert_eq!(out["body"].as_str().unwrap().len(), 1024);
+        assert_eq!(out["truncated"], true);
+    }
+
+    #[test]
+    fn html_without_visible_text_and_xml_have_distinct_results() {
+        let empty = b"<title>Loading</title><script>render()</script>";
+        let result = fetch(200, "text/html", empty, Text);
+        assert!(result.is_error);
+        assert_eq!(result.output["error"]["code"], "no_readable_content");
+        assert_eq!(
+            result.output["content_digest"],
+            stable_content_digest(empty)
+        );
+        let xml = "<?xml version=\"1.0\"?><article><p>46%</p></article>";
+        for format in [Text, Markdown, Raw] {
+            let result = fetch(200, "application/xml", xml.as_bytes(), format);
+            assert!(!result.is_error);
+            assert_eq!(result.output["body"], xml);
+        }
     }
 }

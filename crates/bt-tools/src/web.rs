@@ -1,5 +1,6 @@
 mod exa;
 mod fetch_result;
+mod html;
 mod openai;
 
 use crate::text::MAX_TOOL_RESULT_BYTES;
@@ -240,13 +241,13 @@ impl ToolExecutor for WebFetchTool {
                     "format": {
                         "type": "string",
                         "enum": ["text", "markdown", "raw"],
-                        "description": "Response normalization. Defaults to text."
+                        "description": "Text (default) and markdown return readable HTML or preserve plain text. Raw returns the original source excerpt."
                     },
                     "max_bytes": {
                         "type": "integer",
                         "minimum": 1024,
                         "maximum": MAX_TOOL_RESULT_BYTES,
-                        "description": "Maximum response bytes to keep in the tool result."
+                        "description": "Maximum excerpt bytes returned to the model. Readable HTML is extracted before this limit."
                     },
                     "call_id": {"type": "string"}
                 }
@@ -599,8 +600,10 @@ impl WebFetchBackend for DirectHttpFetchBackend {
                         .get(CONTENT_TYPE)
                         .and_then(|value| value.to_str().ok())
                         .map(ToOwned::to_owned);
+                    let source_limit =
+                        html::source_limit(content_type.as_deref(), format, max_bytes);
                     let (bytes, truncated_by_bytes) =
-                        read_response_body_limited(&mut response, max_bytes).await?;
+                        read_response_body_limited(&mut response, source_limit).await?;
                     Ok((
                         final_url,
                         status,

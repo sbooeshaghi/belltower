@@ -123,10 +123,19 @@ each redirect. Exa Contents supplies extracted text and its source URL. Use
 direct HTTP when you need the raw response format.
 
 Direct HTTP uses the origin media type and byte signatures to distinguish
-HTML, source text, and binary files. Markdown requests convert HTML to text
-and preserve line breaks, indentation, and operators in source files.
+HTML, source text, and binary files. For HTML, both the default text excerpt
+and Markdown read the visible document content. An HTML parser skips scripts,
+styles, and navigation and prefers the main content when the document marks
+it. The parser reads up to 1 MiB of source before applying the model's
+excerpt budget (at most 51,200 bytes and 2,000 lines). The receipt counts
+and hashes the source bytes actually read. Its `truncated` flag covers either
+limit. HTML with no visible body returns `no_readable_content`. An explicit
+`raw` fetch reads the original source prefix. Plain text, Markdown source,
+XML and code retain their line breaks, indentation, and operators.
 For a successful binary response, a text or Markdown request returns
-`binary_requires_download` with the origin status and excerpt digest.
+`binary_requires_download` with the origin status and source-prefix digest.
+For PDF text, save the document with `save_to` and read it with
+`pdftotext` in the workspace. The reference workspace includes Poppler.
 Earlier traces used `pdf_requires_download` for PDFs. An explicit `raw`
 excerpt returns a bounded, lossy text preview. To save the original bytes,
 send `{"url":"https://example.org/paper.pdf","save_to":"paper.pdf"}`.
