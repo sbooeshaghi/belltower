@@ -20,12 +20,14 @@ impl WorkspaceFetch {
         let path = args["save_to"].as_str().ok_or_else(|| {
             BelltowerError::Tool("Expected a relative file name in save_to".into())
         })?;
-        if args.get("format").is_some() || args.get("max_bytes").is_some() {
+        if !args["format"].is_null() || !args["max_bytes"].is_null() {
             let retry = json!({ "url": url, "save_to": path });
             return Err(BelltowerError::Tool(format!(
                 "format and max_bytes apply only to excerpts. To save the whole file, retry web_fetch with exactly {retry}"
             )));
         }
+        // Explicit ./null designates a real file. Keep the original spelling in retry instructions.
+        let path = path.strip_prefix("./").unwrap_or(path);
         files::validate(path, true)?;
         let check_cancelled = || {
             if context
@@ -55,10 +57,10 @@ impl WorkspaceFetch {
 impl ToolExecutor for WorkspaceFetch {
     fn spec(&self) -> ToolSpec {
         let mut spec = self.reader.spec();
-        spec.description = "Set save_to to a new relative workspace path to download a whole file and get its SHA-256. Send only url and save_to for a download. Set save_to to null to read a text excerpt.".into();
-        spec.parameters_schema["required"] = json!(["url", "save_to", "call_id"]);
+        spec.description = "Set save_to to a new relative workspace path to download a whole file and get its SHA-256. Send only url and save_to for a download. Omit save_to to read a text excerpt.".into();
+
         spec.parameters_schema["properties"]["save_to"] = json!({
-            "type":["string","null"], "description":format!("File path for the original HTTPS response (up to {FILE_LIMIT} bytes), or null for a text excerpt. format and max_bytes apply only to excerpts.")
+            "type":["string","null"], "description":format!("File path for the original HTTPS response (up to {FILE_LIMIT} bytes), or omit for a text excerpt. Use ./null for a file literally named null. format and max_bytes apply only to excerpts.")
         });
         spec.metadata.is_read_only = false;
         spec.metadata.is_concurrency_safe = false;
@@ -67,14 +69,17 @@ impl ToolExecutor for WorkspaceFetch {
 
     fn approval_requirement(&self, args: &Value) -> ApprovalRequirement {
         match (args["url"].as_str(), args["save_to"].as_str()) {
-            (Some(url), Some(path)) => ApprovalRequirement::Conditional {
+            (Some(url), Some(path)) if path != "null" => ApprovalRequirement::Conditional {
                 description: format!("Download {url} to workspace file {path}"),
             },
             _ => self.reader.approval_requirement(args),
         }
     }
 
-    fn execute(&self, args: Value, context: ToolContext) -> ToolFuture<'_> {
+    fn execute(&self, mut args: Value, context: ToolContext) -> ToolFuture<'_> {
+        if args["save_to"].as_str() == Some("null") {
+            args["save_to"] = Value::Null;
+        }
         if args["save_to"].is_null() {
             return self.reader.execute(args, context);
         }
@@ -103,6 +108,44 @@ impl ToolExecutor for WorkspaceFetch {
 mod tests {
     use super::*;
     use bt_tools::BuiltInToolRegistry;
+
+    #[tokio::test]
+    async fn an_excerpt_never_creates_or_overwrites_a_file_named_null() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("null"), "keep").unwrap();
+        let mut registry = BuiltInToolRegistry::new();
+        Workspace::Local.route_tools(&mut registry, 10);
+        let tool = registry.get("web_fetch").unwrap();
+        let context = ToolContext::new(root.path().to_str().unwrap().into());
+        // An invalid format makes the excerpt reader return before any network call.
+        for args in [
+            json!({"url":"https://example.invalid","format":"invalid","call_id":"c"}),
+            json!({"url":"https://example.invalid","format":"invalid","save_to":null,"call_id":"c"}),
+            json!({"url":"https://example.invalid","format":"invalid","save_to":"null","call_id":"c"}),
+        ] {
+            assert!(
+                !matches!(tool.approval_requirement(&args), ApprovalRequirement::Conditional { description } if description.contains("workspace file"))
+            );
+            let error = tool.execute(args, context.clone()).await.unwrap_err();
+            assert!(
+                error.to_string().to_lowercase().contains("format"),
+                "{error}"
+            );
+        }
+        let explicit = json!({"url":"http://example.invalid","save_to":"./null","call_id":"c"});
+        assert!(matches!(
+            tool.approval_requirement(&explicit),
+            ApprovalRequirement::Conditional { .. }
+        ));
+        let rejected = tool.execute(explicit, context).await.unwrap();
+        assert!(
+            rejected.output["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("HTTPS")
+        );
+        assert_eq!(std::fs::read(root.path().join("null")).unwrap(), b"keep");
+    }
 
     #[tokio::test]
     async fn invalid_download_options_show_the_exact_retry_before_contacting_the_origin() {
@@ -139,10 +182,7 @@ mod tests {
             .into_iter()
             .find(|s| s.name == "web_fetch")
             .unwrap();
-        assert_eq!(
-            spec.parameters_schema["required"],
-            json!(["url", "save_to"])
-        );
+        assert_eq!(spec.parameters_schema["required"], json!(["url"]));
         assert_eq!(
             spec.parameters_schema["properties"]["save_to"]["type"],
             json!(["string", "null"])
