@@ -9,7 +9,7 @@ use axum::{
     response::Response,
     routing::get,
 };
-use bt_core::{EventPayload, SessionId};
+use bt_core::{EventPayload, SessionId, SessionUsageSummary};
 use bt_session::{PortableSessionBundleImporter, SqliteSessionStore};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -90,9 +90,9 @@ impl Workspace {
             if !seen.insert(record.session_id) {
                 return Err("duplicate workspace session".into());
             }
-            let events = conversation_events(&store, record.session_id)?;
+            let (events, usage) = conversation(&store, record.session_id)?;
             sessions.push(json!({
-                "session": record, "events": events, "hash": report.bundle_hash,
+                "session": record, "events": events, "usage": usage, "hash": report.bundle_hash,
                 "eventCount": report.event_count,
             }));
         }
@@ -151,16 +151,20 @@ fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn conversation_events(
+fn conversation(
     store: &SqliteSessionStore,
     session: SessionId,
-) -> Result<Vec<bt_core::EventEnvelope>> {
+) -> Result<(Vec<bt_core::EventEnvelope>, SessionUsageSummary)> {
     let mut events = Vec::new();
+    let mut usage = SessionUsageSummary::default();
     let mut after = None;
     loop {
         let page = store.load_events_after(session, after, PAGE_SIZE)?;
         let count = page.len();
         after = page.last().and_then(|event| event.seq_id);
+        for event in &page {
+            usage.observe(event);
+        }
         events.extend(page.into_iter().filter(|e| {
             matches!(&e.payload, EventPayload::CompletionChunk { deltas, .. } if deltas.iter().any(|d| matches!(d, bt_core::CompletionDelta::Finished { .. } | bt_core::CompletionDelta::OpenToolCall { .. } | bt_core::CompletionDelta::AppendToolCallArguments { .. }))) || matches!(
                 e.payload,
@@ -180,7 +184,7 @@ fn conversation_events(
             )
         }));
         if count < PAGE_SIZE {
-            return Ok(events);
+            return Ok((events, usage));
         }
     }
 }
@@ -213,4 +217,35 @@ pub(super) fn router(manifest: &Path) -> Result<Router> {
         .route("/api/workspace/archive", get(archive))
         .with_state(workspace)
         .merge(bt_web::router()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recorded_workspace_exposes_usage_for_each_session() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/recording/multiplayer-plate-reader.bttrace");
+        let mut recorder = crate::Recorder::open(&dir.path().join("db"))?;
+        let root = recorder.import(&fixture)?.session_id;
+        let children = recorder.store.load_child_sessions(root)?;
+        recorder.export(root, &dir.path().join("main"))?;
+        recorder.export(children[0].session_id, &dir.path().join("review"))?;
+        let manifest = dir.path().join("workspace.json");
+        fs::write(&manifest, br#"{"bundles":["main","review"]}"#)?;
+
+        let document: serde_json::Value =
+            serde_json::from_slice(&Workspace::load(&manifest)?.document)?;
+        let sessions = document["sessions"].as_array().unwrap();
+        assert_eq!(sessions.len(), 2);
+        for (session, calls, tokens) in [(&sessions[0], 5, 21_340), (&sessions[1], 3, 11_314)] {
+            let usage: SessionUsageSummary = serde_json::from_value(session["usage"].clone())?;
+            assert_eq!((usage.calls, usage.tokens), (calls, tokens));
+            assert_eq!(usage.unpriced_calls, calls);
+            assert!(usage.turn_duration_ms > 0);
+        }
+        Ok(())
+    }
 }

@@ -194,7 +194,9 @@ bt-record serve --port 8788 --workspace \
 The command prints the local workspace URL. It imports the selected native
 session directories into an in-memory canonical store and uses committed
 message, tool, approval, queue, turn, and handoff events to render the recorded
-conversation. The left tray lists chats with a local profile and settings. The chat header shows
+conversation. The usage control above the composer shows the selected session's
+token counts, costs, and durations from its journal, just as it does in live chat.
+The left tray lists chats with a local profile and settings. The chat header shows
 task participants and opens their profiles or agent sessions. The right tray browses
 workspace files with file tabs, a workspace-relative address bar, and back/forward
 navigation. The Files tab also holds the recorded summary, checks, and trace download.
