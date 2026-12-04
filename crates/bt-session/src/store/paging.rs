@@ -14,6 +14,20 @@ use rusqlite::{OptionalExtension, params};
 
 use super::{ContextMessageRecord, RecordedOperatorCommandRecord, SequencedMessageRecord};
 
+pub(super) fn visible_branch_ranges(
+    lineage: &[BranchRecord],
+) -> impl DoubleEndedIterator<Item = (BranchId, Option<bt_core::EventId>)> {
+    lineage.iter().enumerate().filter_map(|(index, branch)| {
+        match lineage.get(index + 1) {
+            // An empty parent at fork time contributes no local events.
+            Some(child) => child
+                .parent_event_id
+                .map(|end| (branch.branch_id, Some(end))),
+            None => Some((branch.branch_id, None)),
+        }
+    })
+}
+
 impl SqliteSessionStore {
     pub(super) fn load_session_messages_flat(&self, session_id: SessionId) -> Result<Vec<Message>> {
         let mut statement = self
@@ -42,14 +56,10 @@ impl SqliteSessionStore {
     ) -> Result<Vec<Message>> {
         let lineage = self.branch_lineage(session_id, branch_id)?;
         let mut messages = Vec::new();
-        for index in 0..lineage.len() {
-            let branch = &lineage[index];
-            let upper_bound = lineage
-                .get(index + 1)
-                .and_then(|child| child.parent_event_id);
+        for (branch, upper_bound) in visible_branch_ranges(&lineage) {
             messages.extend(self.load_messages_for_exact_branch(
                 session_id,
-                branch.branch_id,
+                branch,
                 upper_bound,
             )?);
         }
@@ -75,14 +85,10 @@ impl SqliteSessionStore {
     ) -> Result<Vec<ContextMessageRecord>> {
         let lineage = self.branch_lineage(session_id, branch_id)?;
         let mut messages = Vec::new();
-        for index in 0..lineage.len() {
-            let branch = &lineage[index];
-            let upper_bound = lineage
-                .get(index + 1)
-                .and_then(|child| child.parent_event_id);
+        for (branch, upper_bound) in visible_branch_ranges(&lineage) {
             messages.extend(self.load_context_messages_for_exact_branch(
                 session_id,
-                branch.branch_id,
+                branch,
                 upper_bound,
             )?);
         }
@@ -279,14 +285,11 @@ impl SqliteSessionStore {
     ) -> Result<Vec<(BranchId, Option<i64>)>> {
         let lineage = self.branch_lineage(session_id, branch_id)?;
         let mut bounds = Vec::with_capacity(lineage.len());
-        for index in 0..lineage.len() {
-            let branch = &lineage[index];
-            let upper_bound = lineage
-                .get(index + 1)
-                .and_then(|child| child.parent_event_id)
-                .map(|event_id| self.event_seq_id(event_id))
-                .transpose()?;
-            bounds.push((branch.branch_id, upper_bound));
+        for (branch, end) in visible_branch_ranges(&lineage) {
+            bounds.push((
+                branch,
+                end.map(|event| self.event_seq_id(event)).transpose()?,
+            ));
         }
         Ok(bounds)
     }

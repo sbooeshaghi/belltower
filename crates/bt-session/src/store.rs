@@ -121,6 +121,7 @@ use codec::{
 mod admission;
 mod capture;
 mod paging;
+use paging::visible_branch_ranges;
 mod projections;
 mod search;
 use admission::{
@@ -1077,12 +1078,46 @@ impl SqliteSessionStore {
         branch: &BranchRecord,
         event: &EventEnvelope,
     ) -> Result<i64> {
+        let committed = self.fork_branch(branch, event.clone(), true)?;
+        Ok(committed.last().expect("fork records branch creation").1)
+    }
+
+    pub fn fork_branch(
+        &mut self,
+        branch: &BranchRecord,
+        created: EventEnvelope,
+        activate: bool,
+    ) -> Result<Vec<(EventEnvelope, i64)>> {
+        if created.session_id != branch.session_id || created.branch_id != branch.branch_id {
+            return Err(BelltowerError::InvalidState(
+                "event does not belong to new branch".into(),
+            ));
+        }
+        let mut events = Vec::new();
+        if let Some(parent) = branch.parent_branch_id
+            && let Some(items) =
+                self.plan_at_fork(branch.session_id, parent, branch.parent_event_id)?
+        {
+            events.push(EventEnvelope::new(
+                branch.session_id,
+                branch.branch_id,
+                SpanKind::Chain,
+                EventPayload::PlanUpdated { items },
+            ));
+        }
+        events.push(created);
         let tx = self.connection.transaction().map_err(storage_error)?;
         Self::insert_branch_in_tx(&tx, branch)?;
-        let seq_id = Self::append_event_in_tx(&tx, event)?;
-        Self::set_default_branch_in_tx(&tx, branch.session_id, branch.branch_id)?;
+        let mut committed = Vec::with_capacity(events.len());
+        for event in events {
+            let seq = Self::append_event_in_tx(&tx, &event)?;
+            committed.push((event, seq));
+        }
+        if activate {
+            Self::set_default_branch_in_tx(&tx, branch.session_id, branch.branch_id)?;
+        }
         tx.commit().map_err(storage_error)?;
-        Ok(seq_id)
+        Ok(committed)
     }
 
     /// Compare and record under one writer transaction, including across controllers.
@@ -2994,14 +3029,10 @@ impl SqliteSessionStore {
     ) -> Result<Vec<EventEnvelope>> {
         let lineage = self.branch_lineage(session_id, branch_id)?;
         let mut events = Vec::new();
-        for index in 0..lineage.len() {
-            let branch = &lineage[index];
-            let upper_bound = lineage
-                .get(index + 1)
-                .and_then(|child| child.parent_event_id);
+        for (branch, upper_bound) in visible_branch_ranges(&lineage) {
             events.extend(self.load_operator_command_events_for_exact_branch(
                 session_id,
-                branch.branch_id,
+                branch,
                 upper_bound,
             )?);
         }
@@ -3869,6 +3900,46 @@ impl SqliteSessionStore {
             .map_err(storage_error)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(storage_error)
+    }
+
+    /// Walk backwards from the selected fork event, respecting each ancestor's own fork point.
+    fn plan_at_fork(
+        &self,
+        session_id: SessionId,
+        branch_id: BranchId,
+        through: Option<bt_core::EventId>,
+    ) -> Result<Option<Vec<bt_core::PlanItem>>> {
+        let mut latest = self
+            .connection
+            .prepare_cached(
+                "SELECT event_json FROM events
+             WHERE session_id = ?1 AND branch_id = ?2 AND event_kind = 'plan.updated'
+               AND seq_id <= (SELECT seq_id FROM events WHERE event_id = ?3)
+             ORDER BY seq_id DESC LIMIT 1",
+            )
+            .map_err(storage_error)?;
+        let lineage = self.branch_lineage(session_id, branch_id)?;
+        for (branch, ancestor_end) in visible_branch_ranges(&lineage).rev() {
+            if let Some(end) = ancestor_end.or(through) {
+                let json: Option<String> = latest
+                    .query_row(
+                        params![session_id.to_string(), branch.to_string(), end.to_string()],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(storage_error)?;
+                if let Some(json) = json {
+                    let event: EventEnvelope = serde_json::from_str(&json)?;
+                    let EventPayload::PlanUpdated { items } = event.payload else {
+                        return Err(BelltowerError::Storage(
+                            "expected plan.updated payload".into(),
+                        ));
+                    };
+                    return Ok(Some(items));
+                }
+            }
+        }
+        Ok(None)
     }
 
     pub fn load_branch_plan(

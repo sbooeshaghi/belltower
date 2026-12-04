@@ -394,8 +394,10 @@ from the bundle's `event_hash`. Matching `event_id` alone is not sufficient.
 The same branch seam is used for local rewind. `CreateBranchRequest` may carry
 `from_event_id`; when present, the runtime creates the child branch with that
 event as `parent_event_id`. Reads and context preparation replay the parent
-lineage only through that boundary. No existing raw events are edited or
-deleted.
+lineage only through that boundary. Both rewind and bundle continuation inherit
+the most recent `plan.updated` visible at the fork event, including an explicitly
+cleared plan. A fork before the first plan starts without one. The new branch
+and its initial events commit together.
 
 ## Artifact Materialization
 

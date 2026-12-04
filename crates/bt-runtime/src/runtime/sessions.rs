@@ -822,20 +822,6 @@ impl BelltowerRuntime {
             is_default: false,
         };
 
-        let mut store = self
-            .store
-            .lock()
-            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
-        store.create_branch(&branch)?;
-        if activate {
-            store.set_default_branch(session_id, branch.branch_id)?;
-        }
-        drop(store);
-
-        if let Some(plan) = self.current_plan(session_id, source_branch.branch_id)? {
-            self.record_plan_updated(session_id, branch.branch_id, plan.items, None)?;
-        }
-
         let event = EventEnvelope::new(
             session_id,
             branch.branch_id,
@@ -845,7 +831,15 @@ impl BelltowerRuntime {
                 parent_event_id: branch.parent_event_id,
             },
         );
-        self.append_event(event)?;
+        self.ensure_session_started_for(session_id, from_branch_id)?;
+        self.take_store_append_fault_for_test()?;
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
+        for (event, seq) in store.fork_branch(&branch, event, activate)? {
+            self.publish_committed_event(&store, event, seq);
+        }
 
         Ok(BranchRecord {
             is_default: activate,

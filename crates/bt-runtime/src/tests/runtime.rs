@@ -4457,6 +4457,98 @@ fn current_plan_round_trips_and_new_branch_inherits_it() {
 }
 
 #[test]
+fn historical_forks_inherit_only_the_plan_visible_at_the_selected_event() {
+    let config = BelltowerConfig::from_embedded().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = BelltowerRuntime::open(config, dir.path().join("journal.sqlite")).unwrap();
+    let (session, root) = runtime
+        .create_session(
+            "/tmp/project".into(),
+            ConnectionId::new("local"),
+            None,
+            SessionToolMode::Extended,
+            None,
+            None,
+        )
+        .unwrap();
+    let id = session.session_id;
+    let head = |branch| {
+        runtime
+            .load_branch(id, branch)
+            .unwrap()
+            .unwrap()
+            .head_event_id
+            .unwrap()
+    };
+    let fork = |branch, at| {
+        runtime
+            .create_branch(id, branch, Some(at), false, None)
+            .unwrap()
+    };
+    let plan = |branch| runtime.current_plan(id, branch).unwrap().map(|p| p.items);
+    let first = vec![PlanItem {
+        id: "1".into(),
+        content: "Original plan".into(),
+        status: PlanStatus::Pending,
+    }];
+    let later = vec![PlanItem {
+        id: "2".into(),
+        content: "Revised plan".into(),
+        status: PlanStatus::Pending,
+    }];
+
+    let empty = runtime
+        .create_branch(id, root.branch_id, None, false, None)
+        .unwrap();
+    assert!(empty.parent_event_id.is_none());
+    runtime
+        .append_message(&session, &root, Role::User, "start")
+        .unwrap();
+    let before = head(root.branch_id);
+    runtime
+        .record_plan_updated(id, root.branch_id, first.clone(), None)
+        .unwrap();
+    let at_first = head(root.branch_id);
+    runtime
+        .append_message(&session, &root, Role::User, "continue")
+        .unwrap();
+    let after_first = head(root.branch_id);
+    runtime
+        .record_plan_updated(id, root.branch_id, vec![], None)
+        .unwrap();
+    let cleared = head(root.branch_id);
+    runtime
+        .record_plan_updated(id, root.branch_id, later.clone(), None)
+        .unwrap();
+
+    assert!(
+        runtime
+            .messages(id, Some(empty.branch_id))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        plan(fork(empty.branch_id, head(empty.branch_id)).branch_id),
+        None
+    );
+    assert_eq!(plan(fork(root.branch_id, before).branch_id), None);
+    assert_eq!(plan(fork(root.branch_id, cleared).branch_id), Some(vec![]));
+    assert_eq!(
+        plan(fork(root.branch_id, at_first).branch_id),
+        Some(first.clone())
+    );
+    let child = fork(root.branch_id, after_first);
+    let child_start = head(child.branch_id);
+    runtime
+        .record_plan_updated(id, child.branch_id, later, None)
+        .unwrap();
+    assert_eq!(
+        plan(fork(child.branch_id, child_start).branch_id),
+        Some(first)
+    );
+}
+
+#[test]
 fn session_errors_returns_canonical_errors_latest_last() {
     let config = BelltowerConfig::from_embedded().expect("config");
     let file = NamedTempFile::new().expect("tempfile");

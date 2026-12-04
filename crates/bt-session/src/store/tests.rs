@@ -5178,6 +5178,53 @@ fn portable_session_bundle_continue_from_mid_node_bounds_context() {
 }
 
 #[test]
+fn portable_continuation_uses_the_plan_at_the_selected_hash() {
+    let mut source = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, root) = sample_session();
+    let id = session.session_id;
+    source.create_session(&session, &root).unwrap();
+    let plan = vec![bt_core::PlanItem {
+        id: "one".into(),
+        content: "Check the input".into(),
+        status: bt_core::PlanStatus::Pending,
+    }];
+    for items in [plan.clone(), vec![]] {
+        source
+            .append_event(&EventEnvelope::new(
+                id,
+                root.branch_id,
+                SpanKind::Chain,
+                EventPayload::PlanUpdated { items },
+            ))
+            .unwrap();
+    }
+    let bundle = tempdir().unwrap();
+    source
+        .export_session_bundle_directory(id, bundle.path())
+        .unwrap();
+    let hashes = bundle_event_hashes(bundle.path());
+    let mut offline = SqliteSessionStore::open_in_memory().unwrap();
+    let fork =
+        continue_session_bundle_directory(&mut offline, bundle.path(), Some(&hashes[0])).unwrap();
+    assert_eq!(
+        offline
+            .load_branch_plan(id, fork.branch_id)
+            .unwrap()
+            .unwrap()
+            .items,
+        plan
+    );
+    assert!(
+        offline
+            .load_branch_plan(id, root.branch_id)
+            .unwrap()
+            .unwrap()
+            .items
+            .is_empty()
+    );
+}
+
+#[test]
 fn portable_session_bundle_validation_rejects_tampered_events() {
     let (bundle_dir, _) = export_portable_bundle_fixture();
     let events_path = bundle_dir.path().join(SESSION_BT_EVENTS);
