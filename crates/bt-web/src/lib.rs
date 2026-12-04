@@ -8,6 +8,8 @@ use axum::{
     routing::get,
 };
 
+pub const KATEX_JS: &str = include_str!("workspace/katex.mjs");
+
 pub const PROSE_JS: &str = include_str!("workspace/prose.mjs");
 
 pub const MENTIONS_JS: &str = include_str!("workspace/mentions.mjs");
@@ -58,6 +60,7 @@ pub fn router() -> Router {
                     "preview.mjs" => include_str!("workspace/preview.mjs"),
                     "mentions.mjs" => MENTIONS_JS,
                     "prose.mjs" => PROSE_JS,
+                    "katex.mjs" => KATEX_JS,
                     "live.mjs" => include_str!("workspace/live.mjs"),
                     "file-browser.mjs" => include_str!("workspace/file-browser.mjs"),
                     "files.mjs" => include_str!("workspace/files.mjs"),

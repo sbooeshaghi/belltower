@@ -1,15 +1,35 @@
+// KaTeX 0.19.1 (MIT, katex.LICENSE) renders to browser-native MathML.
+// Load it on the first formula. Plain text remains readable during loading.
+let mathModule;
+function math(parent, source, formula, display, appendText) {
+  const node = document.createElement('span');
+  appendText(node, source);
+  parent.append(node);
+  if (formula.length > 16384) return;
+  mathModule ??= import('./katex.mjs');
+  mathModule.then(({default:katex}) => {
+    try {
+      katex.render(formula, node, {output:'mathml', displayMode:display, trust:false,
+        throwOnError:true, maxExpand:500, maxSize:20});
+    } catch { node.replaceChildren(); appendText(node, source); }
+  }).catch(() => { mathModule = undefined; });
+}
+
 // A small safe prose renderer: paragraphs, lists, tables, code and link labels.
 // Links in summaries are not followed, and HTML is always text.
 export function renderProse(parent, text, appendText = (node, value) => node.append(document.createTextNode(value)), appendCode = (node, value) => { node.textContent = value; }) {
   parent.replaceChildren();
   const element = (tag, value) => { const n = document.createElement(tag); if (value !== undefined) n.textContent = value; return n; };
   function inline(n, value) {
-    const pattern = /`([^`]+)`|\[([^\]]+)\]\(([^)]+)\)|\*\*([^*]+)\*\*/g;
+    const pattern = /`([^`]+)`|\[([^\]]+)\]\(([^)]+)\)|\*\*([^*]+)\*\*|\\\((.+?)\\\)|\\\[(.+?)\\\]|(?<!\\)\$\$(.+?)(?<!\\)\$\$|(?<![\\$])\$(?![\s$])((?:\\.|[^$\\])+?)(?<!\s)\$(?![\w$])/g;
     let cursor = 0;
     for (const match of value.matchAll(pattern)) {
       appendText(n, value.slice(cursor, match.index));
       if (match[1]) { const code = element('code'); appendCode(code, match[1]); n.append(code); }
-      else if (match[4]) { const strong = element('strong'); appendText(strong,match[4]); n.append(strong); }
+      else if (match[4]) { const strong = element('strong'); inline(strong,match[4]); n.append(strong); }
+      else if (match[5] || match[6] || match[7] || match[8]) {
+        math(n, match[0], match[5] || match[6] || match[7] || match[8], Boolean(match[6] || match[7]), appendText);
+      }
       else { const label = element('span', match[2]); label.title = match[3]; n.append(label); }
       cursor = match.index + match[0].length;
     }

@@ -329,6 +329,10 @@ fn assets() -> Router {
             }),
         )
         .route(
+            "/katex.mjs",
+            get(|| async { content("text/javascript; charset=utf-8", bt_web::KATEX_JS) }),
+        )
+        .route(
             "/prose.mjs",
             get(|| async { content("text/javascript; charset=utf-8", bt_web::PROSE_JS) }),
         )

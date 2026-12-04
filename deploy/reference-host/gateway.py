@@ -261,6 +261,7 @@ async def asset(request):
         "live.mjs",
         "mentions.mjs",
         "prose.mjs",
+        "katex.mjs",
         "preview.mjs",
         "file-browser.mjs",
         "files.mjs",
@@ -459,7 +460,7 @@ async def viewer(request):
 
 async def viewer_asset(request):
     name = request.match_info["file"]
-    if name in {"mentions.mjs", "prose.mjs"}:
+    if name in {"mentions.mjs", "prose.mjs", "katex.mjs"}:
         return await asset(request)
     files = {
         "app.css": "app.css",
