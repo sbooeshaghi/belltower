@@ -751,6 +751,7 @@ fn turn_inspection() -> TurnInspection {
 
 fn trace_turn_inspection() -> TraceTurnInspection {
     TraceTurnInspection {
+        reported_cost_usd: None,
         turn_id: turn_id(),
         branch_id: branch_id(),
         settings_revision_id: default_settings_revision_id(),

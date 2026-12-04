@@ -529,6 +529,16 @@
         ],
         "type": "object"
       },
+      "AuthMethodKind": {
+        "enum": [
+          "api_key",
+          "oauth_browser",
+          "oauth_device_code",
+          "json_document",
+          "external_broker"
+        ],
+        "type": "string"
+      },
       "BranchInspection": {
         "description": "BranchInspection is defined in bt-core or bt-protocol and serialized through bt-protocol.",
         "type": "object"
@@ -1152,16 +1162,145 @@
           }
         ]
       },
+      "ConnectionAuthMethodDescriptor": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AuthMethodKind"
+          },
+          "label": {
+            "type": "string"
+          },
+          "source_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "supports_refresh": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "label"
+        ],
+        "type": "object"
+      },
+      "ConnectionAuthState": {
+        "enum": [
+          "NotRequired",
+          "Missing",
+          "Configured"
+        ],
+        "type": "string"
+      },
       "ConnectionDescriptor": {
         "description": "ConnectionDescriptor is defined in bt-core or bt-protocol and serialized through bt-protocol.",
         "type": "object"
       },
       "ConnectionModelInventory": {
-        "description": "ConnectionModelInventory is defined in bt-core or bt-protocol and serialized through bt-protocol.",
+        "properties": {
+          "auth_methods": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectionAuthMethodDescriptor"
+            },
+            "type": "array"
+          },
+          "auth_source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "auth_state": {
+            "$ref": "#/components/schemas/ConnectionAuthState"
+          },
+          "connection_id": {
+            "type": "string"
+          },
+          "default_model": {
+            "type": "string"
+          },
+          "discovered_source": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectionModelOption"
+            },
+            "type": "array"
+          },
+          "probe_ready": {
+            "type": "boolean"
+          },
+          "probe_status": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "readiness_state": {
+            "$ref": "#/components/schemas/ConnectionReadinessState",
+            "default": "unknown_state"
+          },
+          "support_state": {
+            "$ref": "#/components/schemas/ConnectionSupportState"
+          }
+        },
+        "required": [
+          "connection_id",
+          "provider",
+          "default_model",
+          "auth_state",
+          "support_state",
+          "probe_ready",
+          "probe_status",
+          "models"
+        ],
         "type": "object"
       },
+      "ConnectionModelOption": {
+        "properties": {
+          "details": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelCatalogDetails"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ConnectionModelSource"
+          }
+        },
+        "required": [
+          "model_id",
+          "source"
+        ],
+        "type": "object"
+      },
+      "ConnectionModelSource": {
+        "enum": [
+          "default",
+          "fallback",
+          "discovered"
+        ],
+        "type": "string"
+      },
       "ConnectionModelsResponse": {
-        "additionalProperties": false,
         "properties": {
           "connections": {
             "items": {
@@ -1174,6 +1313,28 @@
           "connections"
         ],
         "type": "object"
+      },
+      "ConnectionReadinessState": {
+        "enum": [
+          "unknown_state",
+          "ready",
+          "runtime_unsupported",
+          "missing_auth",
+          "unsupported_auth_method",
+          "degraded",
+          "unreachable",
+          "validation_failed",
+          "no_local_models_detected",
+          "configured_model_unavailable"
+        ],
+        "type": "string"
+      },
+      "ConnectionSupportState": {
+        "enum": [
+          "RuntimeSupported",
+          "Planned"
+        ],
+        "type": "string"
       },
       "ConnectionsResponse": {
         "additionalProperties": false,
@@ -3923,6 +4084,62 @@
         ],
         "type": "object"
       },
+      "ModelCatalogDetails": {
+        "description": "Provider-advertised capabilities and USD token rates at discovery time.",
+        "properties": {
+          "context_tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "input_modalities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "input_usd_per_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "output_modalities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "output_usd_per_token": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasoning": {
+            "type": "boolean"
+          },
+          "reasoning_coverage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReasoningCoverage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "reasoning",
+          "input_modalities",
+          "output_modalities"
+        ],
+        "type": "object"
+      },
       "ModelEndpoint": {
         "description": "One provider-advertised serving route for a model. Prices are USD per token.",
         "properties": {
@@ -3961,6 +4178,17 @@
               "integer",
               "null"
             ]
+          },
+          "observed_reasoning": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ObservedReasoning"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Evidence at the named-provider level, including when this exact route was not sampled."
           },
           "output_usd_per_token": {
             "type": [
@@ -4029,6 +4257,19 @@
           "report"
         ],
         "type": "object"
+      },
+      "ObservedReasoning": {
+        "description": "Observed response forms for a model at one named provider in a dated audit.",
+        "enum": [
+          "text",
+          "summary",
+          "text_or_none",
+          "text_without_answer_or_none",
+          "summary_or_none",
+          "none_readable",
+          "inconclusive"
+        ],
+        "type": "string"
       },
       "ParticipantName": {
         "description": "A self-declared display name on a shared session, never an access credential.",
@@ -4330,6 +4571,54 @@
             }
           }
         },
+        "type": "object"
+      },
+      "ReasoningCoverage": {
+        "description": "Counts are among sampled named providers. A variable provider contributes to each form seen.",
+        "properties": {
+          "inconclusive": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "observed_through": {
+            "type": "string"
+          },
+          "readable": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sampled": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "summary": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "without_readable": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "observed_through",
+          "sampled",
+          "readable",
+          "text",
+          "summary",
+          "without_readable",
+          "inconclusive"
+        ],
         "type": "object"
       },
       "RecordOperatorCommandRequest": {
@@ -5468,6 +5757,12 @@
             },
             "type": "array",
             "uniqueItems": true
+          },
+          "reported_cost_calls": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
           },
           "tokens": {
             "format": "uint64",

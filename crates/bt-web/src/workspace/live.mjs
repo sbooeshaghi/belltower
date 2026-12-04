@@ -40,8 +40,23 @@ export function liveClient(token, expired, prefix = '') {
     return entry.value ?? entry.pending;
   }
 
+  const routes = new Map();
+  function endpoints(connection, model) {
+    const path = '/models/connections/' + encodeURIComponent(connection) + '/endpoints?' + new URLSearchParams({model});
+    const cached = routes.get(path);
+    if (cached && Date.now() < cached.expires) return cached.pending;
+    const entry = {expires:Infinity};
+    entry.pending = request(path).then(response => response.json()).then(data => {
+      if (!Array.isArray(data.endpoints)) throw new Error('Missing provider list');
+      entry.expires = Date.now() + 300_000;
+      return data.endpoints;
+    }).catch(error => { routes.delete(path); throw error; });
+    routes.set(path, entry);
+    return entry.pending;
+  }
+
   return {
-    catalog,
+    catalog, endpoints,
     async file(path, etag) {
       const response = await request(path,{headers:etag ? {'If-None-Match':etag} : {}});
       if (response.status === 304) return null;
@@ -158,12 +173,19 @@ export function modelRate(raw) {
   const rate = fixedRate(raw);
   return rate === null ? '—' : '$' + (rate * 1e6).toLocaleString('en-US', {maximumSignificantDigits:8});
 }
-export function rateRange(routes, field) {
-  const known = routes.map(row => fixedRate(row[field])).filter(value => value !== null);
-  if (!known.length) return '—';
-  const lo = Math.min(...known), hi = Math.max(...known);
-  return modelRate(String(lo)) + (lo === hi ? '' : '–' + modelRate(String(hi)));
+export function routeRange(routes, field) {
+  const latency = field === 'latency_p50_ms';
+  const values = routes.map(row => latency ? row[field] : fixedRate(row[field]))
+    .filter(value => Number.isFinite(value) && value >= 0);
+  return values.length ? [Math.min(...values), Math.max(...values)] : null;
 }
+
+export function formatRange(range, format) {
+  if (!range) return '—';
+  const [lo, hi] = range;
+  return lo === hi ? format(lo) : format(lo) + '–' + format(hi);
+}
+export const tokenPrice = rate => modelRate(String(rate));
 export function sortedRows(rows, get, desc) {
   if (!get) return rows;
   return [...rows].sort((a, b) => {
@@ -186,10 +208,41 @@ export function modelLatency(ms) {
   return ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toLocaleString('en-US', {maximumFractionDigits:2}) + ' s';
 }
 
+const observedForms = {
+  text:'Reasoning text observed', summary:'Labeled summary observed',
+  text_or_none:'Varies · text or no readable reasoning', summary_or_none:'Varies · summary or no readable reasoning',
+  text_without_answer_or_none:'Varies · text with an empty answer, or no readable reasoning',
+  none_readable:'No readable reasoning observed', inconclusive:'Inconclusive'
+};
+export const reasoningForm = form => observedForms[form] || 'Not tested';
+
 export function modelFeatures(details) {
-  return details ? [modelModality(details), details.reasoning && 'Reasoning'].filter(Boolean).join(' · ') : '';
+  return details ? [modelModality(details), details.reasoning && 'Reasoning controls listed'].filter(Boolean).join(' · ') : '';
 }
 
+export function reasoningCoverage(c, detail = false) {
+  if (!c) return 'Reasoning not tested';
+  if (detail) {
+    const seen = [c.text + ' reasoning text', c.summary + ' labeled summary'];
+    if (c.without_readable) seen.push(c.without_readable + ' without readable reasoning');
+    if (c.inconclusive) seen.push(c.inconclusive + ' inconclusive');
+    return seen.join(' · ') + ' · Named providers tested through ' + c.observed_through;
+  }
+  const forms = [c.text && 'Reasoning text', c.summary && 'Labeled summary'].filter(Boolean).join(' + ');
+  const label = forms || (c.inconclusive === c.sampled ? 'Inconclusive' : 'No readable reasoning observed');
+  return label + ' · ' + c.readable + '/' + c.sampled + ' tested provider' + (c.sampled === 1 ? '' : 's') +
+    (c.inconclusive ? ' · ' + c.inconclusive + ' unknown' : '');
+}
+
+export function usagePrice(usage) {
+  const known = usage.calls - usage.unpriced_calls;
+  if (!known) return 'Cost unavailable';
+  const estimated = known > (usage.reported_cost_calls || 0);
+  const amount = usage.cost_usd.toLocaleString('en-US', {
+    style:'currency', currency:'USD', maximumFractionDigits:usage.cost_usd > 0 && usage.cost_usd < 0.01 ? 8 : 2
+  });
+  return (estimated ? '~' : '') + amount + (usage.unpriced_calls ? ' + unpriced calls' : '');
+}
 
 // Encode only a file the participant selected. The server checks its signature and digest.
 export async function imageInput(file) {

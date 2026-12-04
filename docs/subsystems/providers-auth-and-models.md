@@ -60,11 +60,27 @@ state. An assistant answer or tool call may arrive with reasoning text, a
 provider-written summary, encrypted details, or no reasoning. All four are valid.
 The live and offline chat label summaries. Token usage alone supplies no text.
 
-The browser model picker lists OpenRouter's model-level input and output prices
-in USD per million tokens. Selecting a model opens its provider page.
-Each row gives endpoint prices, median time to first token over the last
-30 minutes when available, model modality, and advertised reasoning support.
-OpenRouter publishes modality for the model and reasoning controls per endpoint.
+The OpenRouter picker shows the minimum and maximum input and output price in
+USD per million tokens, and the range of the serving routes' median time to
+first token over the previous 30 minutes. Equal bounds display as one value.
+A dash means the catalog omitted the measurement. OpenRouter requires
+authentication for latency statistics. A single model catalog quote is labeled
+“listed” until provider ranges are available. The browser loads visible models
+first. Sorting by a range compares all matching models, lowest minimum first
+or highest maximum first. The server caches route lookups for five minutes.
+
+Selecting a model shows its provider routes, including their advertised controls
+and the response forms observed in a separate audit. The December 1–3, 2026
+audit covered 926 model and named-provider pairs. Observations can be text,
+a labeled summary, a mix with no readable reasoning, no readable reasoning, or
+inconclusive. Missing pairs display as untested. Counts are by sampled named
+provider, even if the live catalog lists several tiers of that provider.
+The shipped observations work offline and do not influence routing. To update
+them, run `python3 scripts/import_reasoning_audit.py /path/to/model-providers.csv
+--through YYYY-MM-DD` on one line and write the result to
+`crates/bt-providers/data/openrouter-reasoning.json`. The importer checks the
+table's SHA-256 against the adjacent audit manifest.
+
 **Automatic** leaves routing to OpenRouter, including for aliases with no listed
 endpoints. Choosing a named endpoint pins its exact tag with fallbacks disabled.
 The choice is saved with the chat's model settings. Queued work uses its admitted

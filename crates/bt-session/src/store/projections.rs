@@ -12,9 +12,8 @@ use crate::turn_projection::{
     upsert_turn_projection,
 };
 use bt_core::{
-    BelltowerError, BudgetConfig, CostBreakdown, EventEnvelope, EventPayload,
-    RelatedSessionDeliveryMode, RelatedSessionMessageDirection, RelatedSessionMessageStatus,
-    Result, SessionId, TokenUsage,
+    BelltowerError, BudgetConfig, EventEnvelope, EventPayload, RelatedSessionDeliveryMode,
+    RelatedSessionMessageDirection, RelatedSessionMessageStatus, Result, SessionId, TokenUsage,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 use time::OffsetDateTime;
@@ -41,9 +40,9 @@ impl SqliteSessionStore {
         session_id: SessionId,
         occurred_at: OffsetDateTime,
         usage: &TokenUsage,
-        cost: Option<&CostBreakdown>,
+        cost_usd: Option<f64>,
     ) -> Result<()> {
-        let unpriced_completion_count = u64::from(cost.is_none());
+        let unpriced_completion_count = u64::from(cost_usd.is_none());
         tx.execute(
             "INSERT INTO cost_summary_projection (session_id, prompt_tokens, completion_tokens, total_tokens, total_cost_usd, unpriced_completion_count, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -59,7 +58,7 @@ impl SqliteSessionStore {
                 usage.prompt_tokens,
                 usage.completion_tokens,
                 usage.total_tokens,
-                cost.map_or(0.0, |cost| cost.total_usd),
+                cost_usd.unwrap_or(0.0),
                 unpriced_completion_count,
                 format_time(occurred_at)?
             ],
@@ -689,13 +688,13 @@ impl SqliteSessionStore {
                 )
                 .map_err(storage_error)?;
             }
-            EventPayload::CompletionFinished { usage, cost, .. } => {
+            EventPayload::CompletionFinished { usage, .. } => {
                 Self::refresh_cost_summary_projection(
                     tx,
                     event.session_id,
                     event.occurred_at,
                     usage,
-                    cost.as_ref(),
+                    event.completion_charge().map(|charge| charge.usd()),
                 )?;
             }
             EventPayload::BudgetConfigured { budget } => {

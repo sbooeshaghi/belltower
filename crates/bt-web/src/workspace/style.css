@@ -699,7 +699,7 @@ dialog pre {
   #mobile-files { display: block; max-width: 74vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border: 0; padding: 1px 0 3px; color: var(--muted); background: transparent; text-align: left; font-size: 12px; }
 }
 
-#model-dialog { width: min(740px, calc(100% - 24px)); }
+#model-dialog { width: min(850px, calc(100% - 24px)); }
 #model-form { grid-template-columns: minmax(0, 1fr); }
 #model-choice { border: 0; margin: 0; padding: 0; width: 100%; min-width: 0; }
 #model-label { font-size: 12px; color: var(--muted); padding: 0 0 5px; }
@@ -708,7 +708,7 @@ dialog pre {
   display: grid; grid-template-columns: minmax(0, 1fr); align-items: center;
   gap: 8px; padding: 8px; border-bottom: 1px solid var(--line);
 }
-#model-list.with-prices :is(.model-row, .model-columns) { grid-template-columns: minmax(0, 1fr) repeat(2, minmax(5ch, 0.18fr)); }
+#model-list.with-prices :is(.model-row, .model-columns) { grid-template-columns: minmax(0, 1fr) repeat(3, minmax(8ch, 0.24fr)); }
 .model-columns { position: sticky; top: 0; background: var(--paper); color: var(--muted); font-size: 12px; text-align: right; }
 .model-columns > :first-child { text-align: left; }
 .model-row, .route-name, .route-default { width: 100%; appearance: none; border: 0; background: transparent; color: inherit; text-align: left; font: inherit; cursor: pointer; }
@@ -733,6 +733,7 @@ dialog pre {
 #model-error:empty, #endpoint-status:empty { display: none; }
 #model-endpoints { width: 100%; min-width: 0; }
 #endpoint-heading { margin: 12px 0 5px; font-size: 14px; }
+#endpoint-reasoning { font-size: 12px; color: var(--muted); margin-block: 4px; }
 #endpoint-status { margin: 6px 0; color: var(--muted); font-size: 13px; }
 #endpoint-table { max-height: min(54dvh, 480px); overflow: auto; }
 .endpoint-table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -741,6 +742,11 @@ dialog pre {
 .endpoint-table small { display: block; color: var(--muted); font-weight: normal; overflow-wrap: anywhere; }
 .endpoint-table :is(th, td):is(:nth-child(2), :nth-child(3), :nth-child(4)) { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 @media (max-width: 560px) {
+  #model-list.with-prices .model-row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px 6px; }
+  #model-list.with-prices .model-name { grid-column: 1 / -1; }
+  #model-list.with-prices .model-columns { display: flex; justify-content: space-between; }
+  .model-price { text-align: left; }
+  .model-price::before { content: attr(data-label) " "; font-size: 11px; color: var(--muted); }
   .endpoint-table thead tr { display: flex; flex-wrap: wrap; }
   .endpoint-table thead th { position: static; }
   .endpoint-table tbody tr { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px 8px; border-bottom: 1px solid var(--line); padding: 6px 0; }

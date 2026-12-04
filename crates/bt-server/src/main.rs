@@ -2,6 +2,7 @@
 
 mod agent_tools;
 mod browser_session;
+mod endpoint_cache;
 mod exports;
 mod inspection_tools;
 mod metadata_routes;
@@ -417,6 +418,9 @@ fn build_app(state: AppState) -> Router {
         .route("/health", get(health))
         .merge(protected)
         .layer(axum::Extension(catalogs))
+        .layer(axum::Extension(Arc::new(
+            endpoint_cache::EndpointCache::default(),
+        )))
         .with_state(state)
 }
 
@@ -1877,10 +1881,15 @@ async fn model_endpoints(
     State(state): State<AppState>,
     Path(connection): Path<bt_core::ConnectionId>,
     Query(query): Query<ModelQuery>,
+    axum::Extension(cache): axum::Extension<Arc<endpoint_cache::EndpointCache>>,
 ) -> Result<Json<bt_protocol::ModelEndpointsResponse>, ApiError> {
-    let endpoints =
-        bt_readiness::inspect_model_endpoints(state.runtime.config(), &connection, &query.model)
-            .await?;
+    let slot = cache.slot(&connection, &query.model);
+    let endpoints = slot
+        .get_or_try_init(|| {
+            bt_readiness::inspect_model_endpoints(state.runtime.config(), &connection, &query.model)
+        })
+        .await?
+        .clone();
     Ok(Json(bt_protocol::ModelEndpointsResponse {
         model_id: query.model,
         endpoints,

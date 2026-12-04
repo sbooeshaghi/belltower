@@ -612,12 +612,9 @@ fn preview_export_content(content: &str, limit: usize) -> String {
     }
 }
 
-fn format_cost_or_na(cost: f64) -> String {
-    if cost > 0.0 {
-        format!("${cost:.6}")
-    } else {
-        "na".to_owned()
-    }
+fn format_cost_or_na(cost: Option<f64>) -> String {
+    cost.map(|usd| format!("${usd:.6}"))
+        .unwrap_or_else(|| "na".into())
 }
 
 pub(crate) fn render_queue_output(inspection: &SessionQueueInspection) -> String {

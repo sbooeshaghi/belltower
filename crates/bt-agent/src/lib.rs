@@ -427,6 +427,7 @@ impl TurnLoop {
             })?;
             let started_at = std::time::Instant::now();
             let mut observed_usage = None;
+            let mut reported_cost_usd = None;
             let mut serving_provider = None;
             let response_future = async {
                 tool_lifecycle.hydrate_images(&mut outbound)?;
@@ -436,6 +437,9 @@ impl TurnLoop {
                     next_llm_call_ordinal,
                     &mut |chunk: &CompletionChunk| {
                         on_chunk(chunk)?;
+                        if let Some(usd) = chunk.reported_cost_usd {
+                            reported_cost_usd = Some(usd);
+                        }
                         if let Some(name) = &chunk.serving_provider {
                             serving_provider = Some(name.clone());
                         }
@@ -469,6 +473,7 @@ impl TurnLoop {
                     on_llm_call_finished(&LlmCallFinished {
                         ordinal: next_llm_call_ordinal,
                         summary: CompletionSummary {
+                            reported_cost_usd,
                             serving_provider,
                             provider: provider_id,
                             model: model_id,
@@ -484,6 +489,7 @@ impl TurnLoop {
             };
             let Some(response) = response else {
                 let summary = CompletionSummary {
+                    reported_cost_usd,
                     serving_provider,
                     provider: provider_id,
                     model: model_id,
@@ -503,6 +509,7 @@ impl TurnLoop {
                 .is_some_and(bt_core::CancellationSignal::is_cancelled)
             {
                 let summary = CompletionSummary {
+                    reported_cost_usd,
                     serving_provider,
                     provider: provider_id,
                     model: model_id,
@@ -519,6 +526,7 @@ impl TurnLoop {
             }
             llm_call_ordinal = next_llm_call_ordinal;
             let summary = CompletionSummary {
+                reported_cost_usd,
                 serving_provider,
                 provider: provider_id,
                 model: model_id,
@@ -1267,6 +1275,7 @@ mod tests {
         );
         let chunks = vec![
             CompletionChunk {
+                reported_cost_usd: None,
                 serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: vec![
@@ -1284,6 +1293,7 @@ mod tests {
                 raw: None,
             },
             CompletionChunk {
+                reported_cost_usd: None,
                 serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: vec![CompletionDelta::Finished {
@@ -1670,6 +1680,7 @@ mod tests {
         arguments: serde_json::Value,
     ) -> CompletionChunk {
         CompletionChunk {
+            reported_cost_usd: None,
             serving_provider: None,
             llm_call_ordinal: None,
             deltas: vec![
@@ -1689,6 +1700,7 @@ mod tests {
 
     fn text_chunk(text: &str) -> CompletionChunk {
         CompletionChunk {
+            reported_cost_usd: None,
             serving_provider: None,
             llm_call_ordinal: None,
             deltas: vec![CompletionDelta::AppendText {
@@ -2257,6 +2269,7 @@ mod tests {
             Utf8PathBuf::from_path_buf(root.path().to_path_buf()).expect("utf8 path");
         let provider = Arc::new(MockProvider::new(vec![
             vec![CompletionChunk {
+                reported_cost_usd: Some(0.01),
                 serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: vec![
@@ -2283,23 +2296,30 @@ mod tests {
                 }),
                 raw: None,
             }],
-            vec![CompletionChunk {
-                serving_provider: None,
-                llm_call_ordinal: None,
-                deltas: vec![CompletionDelta::AppendText {
-                    text: "done".to_owned(),
-                }],
-                usage: Some(bt_core::TokenUsage {
-                    reported: Some(true),
-                    prompt_tokens: 4,
-                    completion_tokens: 6,
-                    total_tokens: 10,
-                    cache_read_tokens: Some(1),
-                    cache_write_tokens: None,
-                    reasoning_tokens: Some(2),
-                }),
-                raw: None,
-            }],
+            vec![
+                CompletionChunk {
+                    reported_cost_usd: Some(0.02),
+                    serving_provider: None,
+                    llm_call_ordinal: None,
+                    deltas: vec![CompletionDelta::AppendText {
+                        text: "done".to_owned(),
+                    }],
+                    usage: Some(bt_core::TokenUsage {
+                        reported: Some(true),
+                        prompt_tokens: 4,
+                        completion_tokens: 6,
+                        total_tokens: 10,
+                        cache_read_tokens: Some(1),
+                        cache_write_tokens: None,
+                        reasoning_tokens: Some(2),
+                    }),
+                    raw: None,
+                },
+                CompletionChunk {
+                    reported_cost_usd: Some(0.02),
+                    ..text_chunk("!")
+                },
+            ],
         ]));
         let turn_loop = TurnLoop::new(
             provider,
@@ -2308,8 +2328,9 @@ mod tests {
         );
 
         let mut ordinals = Vec::new();
+        let mut charges = Vec::new();
         let result = turn_loop
-            .run_turn_with_chunk_callback(
+            .run_turn_with_callbacks(
                 TurnRequest {
                     session_id: SessionId::new(),
                     project_root,
@@ -2327,8 +2348,13 @@ mod tests {
                         thinking: None,
                     },
                 },
+                |_| Ok(()),
                 |chunk| {
                     ordinals.push(chunk.llm_call_ordinal);
+                    Ok(())
+                },
+                |finished| {
+                    charges.push(finished.summary.reported_cost_usd);
                     Ok(())
                 },
             )
@@ -2341,7 +2367,8 @@ mod tests {
         assert_eq!(usage.total_tokens, 22);
         assert_eq!(usage.cache_read_tokens, Some(1));
         assert_eq!(usage.reasoning_tokens, Some(2));
-        assert_eq!(ordinals, vec![Some(1), Some(2)]);
+        assert_eq!(ordinals, vec![Some(1), Some(2), Some(2)]);
+        assert_eq!(charges, [Some(0.01), Some(0.02)]);
     }
 
     #[tokio::test]

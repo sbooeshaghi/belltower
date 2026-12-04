@@ -837,7 +837,7 @@ impl CredentialMetadata {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum AuthMethodKind {
     #[serde(rename = "api_key")]
     ApiKey,
@@ -851,7 +851,7 @@ pub enum AuthMethodKind {
     ExternalBroker,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ConnectionAuthMethodDescriptor {
     pub id: String,
     pub kind: AuthMethodKind,
@@ -1113,6 +1113,9 @@ pub enum CompletionDelta {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CompletionChunk {
+    /// Latest USD charge for this call, if disclosed by the billing provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_cost_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub serving_provider: Option<String>,
     pub llm_call_ordinal: Option<u32>,
@@ -1132,6 +1135,8 @@ pub enum FinishReason {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CompletionSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_cost_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub serving_provider: Option<String>,
     pub provider: String,
@@ -1243,7 +1248,7 @@ pub struct ModelBackendDescriptor {
     pub available_models: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionModelSource {
     Default,
@@ -1251,7 +1256,7 @@ pub enum ConnectionModelSource {
     Discovered,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ConnectionModelOption {
     pub model_id: String,
     pub source: ConnectionModelSource,
@@ -1269,10 +1274,37 @@ impl ConnectionModelOption {
     }
 }
 
+/// Observed response forms for a model at one named provider in a dated audit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ObservedReasoning {
+    Text,
+    Summary,
+    TextOrNone,
+    TextWithoutAnswerOrNone,
+    SummaryOrNone,
+    NoneReadable,
+    Inconclusive,
+}
+
+/// Counts are among sampled named providers. A variable provider contributes to each form seen.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ReasoningCoverage {
+    pub observed_through: String,
+    pub sampled: u32,
+    pub readable: u32,
+    pub text: u32,
+    pub summary: u32,
+    pub without_readable: u32,
+    pub inconclusive: u32,
+}
+
 /// Provider-advertised capabilities and USD token rates at discovery time.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ModelCatalogDetails {
     pub reasoning: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_coverage: Option<ReasoningCoverage>,
     pub input_usd_per_token: Option<String>,
     pub output_usd_per_token: Option<String>,
     pub input_modalities: Vec<String>,
@@ -1284,6 +1316,9 @@ pub struct ModelCatalogDetails {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ModelEndpoint {
     pub provider: String,
+    /// Evidence at the named-provider level, including when this exact route was not sampled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_reasoning: Option<ObservedReasoning>,
     pub tag: Option<String>,
     pub input_usd_per_token: Option<String>,
     pub output_usd_per_token: Option<String>,
@@ -1299,7 +1334,7 @@ pub struct ModelEndpoint {
     pub supported_parameters: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ConnectionModelInventory {
     pub connection_id: ConnectionId,
     pub provider: String,
@@ -1336,20 +1371,22 @@ pub struct ModelRecommendationsReport {
     pub recommendations: Vec<ModelRecommendation>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum ConnectionSupportState {
     RuntimeSupported,
     Planned,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum ConnectionAuthState {
     NotRequired,
     Missing,
     Configured,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionReadinessState {
     #[default]
@@ -1585,6 +1622,8 @@ pub struct SessionUsageSummary {
     pub tokens: u64,
     pub calls_without_usage: u64,
     pub cost_usd: f64,
+    #[serde(default)]
+    pub reported_cost_calls: u64,
     pub unpriced_calls: u64,
     pub call_duration_ms: u64,
     pub turn_duration_ms: u64,
@@ -1897,6 +1936,9 @@ pub struct TraceTurnInspection {
     pub event_counts: TraceEventCounts,
     pub usage: Option<TokenUsage>,
     pub cost: Option<CostBreakdown>,
+    /// Sum of charges reported directly by providers, separate from catalog estimates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_cost_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_manifests: Vec<ContextManifest>,
     pub tool_calls: Vec<TurnToolCallSummary>,

@@ -35,11 +35,11 @@ impl BelltowerRuntime {
                 EventPayload::TurnStarted { .. } => {
                     started_at = Some(event.occurred_at);
                 }
-                EventPayload::CompletionFinished { usage, cost, .. } => {
+                EventPayload::CompletionFinished { usage, .. } => {
                     window.delta_usage = sum_token_usage(&window.delta_usage, usage);
-                    if let Some(cost) = cost {
+                    if let Some(charge) = event.completion_charge() {
                         window.delta_cost_used_usd =
-                            Some(window.delta_cost_used_usd.unwrap_or(0.0) + cost.total_usd);
+                            Some(window.delta_cost_used_usd.unwrap_or(0.0) + charge.usd());
                     } else {
                         window.delta_cost_is_unknown = true;
                     }

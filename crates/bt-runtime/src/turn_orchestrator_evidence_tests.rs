@@ -35,6 +35,7 @@ impl Provider for PartialProvider {
                     match step {
                         0 => Some((
                             Ok(CompletionChunk {
+                                reported_cost_usd: None,
                                 serving_provider: None,
                                 llm_call_ordinal: None,
                                 deltas: vec![CompletionDelta::AppendText {
@@ -53,6 +54,7 @@ impl Provider for PartialProvider {
                                             reason: FinishReason::MaxTokens,
                                             provider_reason: "length".into(),
                                         }],
+                                        reported_cost_usd: None,
                                         serving_provider: None,
                                         llm_call_ordinal: None,
                                         usage: None,

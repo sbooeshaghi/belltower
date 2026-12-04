@@ -20,6 +20,8 @@ pub mod sse;
 mod startup_trace;
 pub mod traits;
 mod types;
+mod usage;
+pub use usage::CompletionCharge;
 
 pub use branches::*;
 pub use bundle::*;

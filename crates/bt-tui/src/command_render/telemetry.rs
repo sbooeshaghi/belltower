@@ -26,7 +26,7 @@ struct UsageAggregate {
     prompt_tokens: u64,
     completion_tokens: u64,
     total_tokens: u64,
-    total_cost_usd: f64,
+    total_cost_usd: Option<f64>,
     latency_sum_ms: u64,
     latency_count: u32,
 }
@@ -44,8 +44,8 @@ pub(crate) fn render_usage_output(execution: &SessionExecutionInspection, limit:
             totals.completion_tokens += usage.completion_tokens;
             totals.total_tokens += usage.total_tokens;
         }
-        if let Some(cost) = &turn.cost {
-            totals.total_cost_usd += cost.total_usd;
+        if let Some(cost) = turn.known_cost_usd() {
+            *totals.total_cost_usd.get_or_insert(0.0) += cost;
         }
         if let Some(latency_ms) = turn.latency_ms {
             totals.latency_sum_ms += latency_ms;
@@ -63,8 +63,8 @@ pub(crate) fn render_usage_output(execution: &SessionExecutionInspection, limit:
             entry.completion_tokens += usage.completion_tokens;
             entry.total_tokens += usage.total_tokens;
         }
-        if let Some(cost) = &turn.cost {
-            entry.total_cost_usd += cost.total_usd;
+        if let Some(cost) = turn.known_cost_usd() {
+            *entry.total_cost_usd.get_or_insert(0.0) += cost;
         }
         if let Some(latency_ms) = turn.latency_ms {
             entry.latency_sum_ms += latency_ms;
@@ -143,7 +143,7 @@ pub(crate) fn render_usage_output(execution: &SessionExecutionInspection, limit:
 
 fn render_usage_turn_entry(turn: &TraceTurnInspection) -> String {
     let total_tokens = turn.usage.as_ref().map(|usage| usage.total_tokens);
-    let total_cost = turn.cost.as_ref().map(|cost| cost.total_usd);
+    let total_cost = turn.known_cost_usd();
     format!(
         "- {} {} {} llm_calls={} tokens={} cost={} latency={} finish={}",
         short_id_string(&turn.turn_id.to_string()),

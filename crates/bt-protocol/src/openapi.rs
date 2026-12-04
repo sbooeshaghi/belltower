@@ -10,6 +10,7 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
     let mut generator = settings.into_generator();
     generator.subschema_for::<bt_core::SessionLocation>();
     generator.subschema_for::<crate::CreateSessionRequest>();
+    generator.subschema_for::<crate::ConnectionModelsResponse>();
     generator.subschema_for::<crate::ModelEndpointsResponse>();
     generator.subschema_for::<crate::CreateSessionResponse>();
     generator.subschema_for::<crate::SpawnSessionRequest>();
@@ -44,7 +45,6 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
     for name in [
         "BranchInspection",
         "ConnectionDescriptor",
-        "ConnectionModelInventory",
         "McpServerDescriptor",
         "McpToolDescriptor",
         "ModelBackendDescriptor",
@@ -474,16 +474,6 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
         object_schema(
             [("report", ref_schema("ModelRecommendationsReport"))],
             ["report"],
-        ),
-    );
-    schemas.insert(
-        "ConnectionModelsResponse".to_owned(),
-        object_schema(
-            [(
-                "connections",
-                array_schema(ref_schema("ConnectionModelInventory")),
-            )],
-            ["connections"],
         ),
     );
     schemas.insert(

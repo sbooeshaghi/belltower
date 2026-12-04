@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
-import {imageInput, agentActivity, fixedRate, rateRange, sortedRows, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
+import {imageInput, agentActivity, fixedRate, routeRange, formatRange, tokenPrice, reasoningCoverage, reasoningForm, usagePrice, sortedRows, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
 
 test('the event stream resumes from the last applied event after disconnect', async t => {
   const requests = [];
@@ -132,7 +132,7 @@ test('catalog rates distinguish zero, fractional, missing and variable prices', 
   for (const value of [null, '', '-1', 'unknown']) assert.equal(modelRate(value), '—');
   assert.equal(modelFeatures(null), '');
   assert.equal(modelFeatures({reasoning:true, input_modalities:['text','image'], output_modalities:['text'],
-    context_tokens:131072}), 'text, image → text · Reasoning');
+    context_tokens:131072}), 'text, image → text · Reasoning controls listed');
   assert.equal(modelModality({input_modalities:[],output_modalities:[]}), '');
   assert.equal(modelModality({input_modalities:['image'],output_modalities:[]}), 'image → —');
   assert.equal(modelLatency(245.5), '246 ms');
@@ -209,6 +209,51 @@ test('picker sorts numeric prices in either direction with unavailable rates las
   const prices = descending => sortedRows(routes, row => fixedRate(row.p), descending).map(r => r.p);
   assert.deepEqual(prices(false), ['0','0.000002','0.00001',null,'-1']);
   assert.deepEqual(prices(true), ['0.00001','0.000002','0',null,'-1']);
-  assert.equal(rateRange(routes,'p'),'$0–$10');
-  assert.equal(rateRange(routes,'missing'),'—');
+  assert.equal(formatRange(routeRange(routes,'p'), tokenPrice),'$0–$10');
+  assert.equal(formatRange(routeRange(routes,'missing'), tokenPrice),'—');
+});
+
+test('reports known, estimated, partial, zero and small USD charges', () => {
+  const cost = (calls, reported_cost_calls, unpriced_calls, cost_usd) =>
+    usagePrice({calls, reported_cost_calls, unpriced_calls, cost_usd});
+  assert.equal(cost(92, 92, 0, 3.1360765232), '$3.14');
+  assert.equal(cost(2, 1, 0, 1), '~$1.00');
+  assert.equal(cost(2, 1, 1, 0), '$0.00 + unpriced calls');
+  assert.equal(cost(1, 1, 0, 0.00019), '$0.00019');
+  assert.equal(cost(3, 0, 3, 0), 'Cost unavailable');
+});
+
+test('compares observed reasoning and route medians without filling missing measurements', () => {
+  const field = 'latency_p50_ms';
+  const range = rows => formatRange(routeRange(rows.map(ms => ({[field]:ms})), field), modelLatency);
+  assert.equal(range([null,-1]), '—');
+  assert.equal(range([0,null,0]), '0 ms');
+  assert.equal(range([null,112,1450]), '112 ms–1.45 s');
+  const c = {sampled:41,readable:40,text:39,summary:1,without_readable:2,inconclusive:1,observed_through:'2026-12-03'};
+  assert.match(reasoningCoverage(c), /Reasoning text \+ Labeled summary.*40\/41 tested providers.*1 unknown/);
+  assert.match(reasoningCoverage(c,true), /39 reasoning text.*1 labeled summary.*1 inconclusive.*2026-12-03/);
+  assert.equal(reasoningForm(null), 'Not tested');
+  assert.match(reasoningForm('summary_or_none'), /summary or no readable/);
+  assert.match(reasoningForm('inconclusive'), /Inconclusive/);
+});
+
+test('route lookups are shared between list and detail, expire and retry after failure', async t => {
+  let now = Date.now(), calls = 0;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    calls++;
+    assert.match(url, /\/models\/connections\/one\/endpoints\?model=lab%2Fa/);
+    return calls === 3 ? new Response('',{status:503}) : Response.json({endpoints:[{provider:'P'}]});
+  });
+  const live = liveClient('token');
+  const first = await Promise.all([live.endpoints('one','lab/a'),live.endpoints('one','lab/a')]);
+  assert.deepEqual(first[0], first[1]);
+  assert.equal(calls,1);
+  now += 300001;
+  assert.deepEqual(await live.endpoints('one','lab/a'), first[0]);
+  assert.equal(calls,2);
+  now += 300001;
+  await assert.rejects(live.endpoints('one','lab/a'));
+  assert.deepEqual(await live.endpoints('one','lab/a'), first[0]);
+  assert.equal(calls,4);
 });

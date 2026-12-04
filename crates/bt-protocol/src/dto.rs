@@ -544,7 +544,7 @@ pub struct ModelRecommendationsResponse {
     pub report: ModelRecommendationsReport,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ConnectionModelsResponse {
     pub connections: Vec<ConnectionModelInventory>,
 }

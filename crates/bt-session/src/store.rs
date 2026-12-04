@@ -4123,17 +4123,26 @@ impl SqliteSessionStore {
             };
 
             report.completion_events_scanned += 1;
-            let projected_cost =
-                reprojector.reproject_completion_cost(provider, model, usage, cost.as_ref())?;
-            if projected_cost.as_ref() != cost.as_ref() {
-                report.completion_costs_changed += 1;
-            }
+            let total = match stored.event.completion_charge() {
+                Some(bt_core::CompletionCharge::Reported(usd)) => Some(usd),
+                _ => {
+                    let projected = reprojector.reproject_completion_cost(
+                        provider,
+                        model,
+                        usage,
+                        cost.as_ref(),
+                    )?;
+                    report.completion_costs_changed +=
+                        u64::from(projected.as_ref() != cost.as_ref());
+                    projected.map(|c| c.total_usd)
+                }
+            };
             Self::refresh_cost_summary_projection(
                 &tx,
                 stored.event.session_id,
                 stored.event.occurred_at,
                 usage,
-                projected_cost.as_ref(),
+                total,
             )?;
         }
 

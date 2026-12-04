@@ -67,6 +67,7 @@ mod tests {
         let mut model = ConnectionModelOption::discovered("model".to_string());
         model.details = Some(ModelCatalogDetails {
             reasoning: false,
+            reasoning_coverage: None,
             input_usd_per_token: None,
             output_usd_per_token: None,
             input_modalities: vec!["text".into()],

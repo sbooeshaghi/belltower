@@ -464,7 +464,7 @@ pub(crate) fn mirrored_event_fields(event: &EventEnvelope) -> MirroredEventField
             provider,
             model,
             usage,
-            cost,
+            cost: _,
             finish_reason,
             latency_ms,
         } => {
@@ -479,7 +479,7 @@ pub(crate) fn mirrored_event_fields(event: &EventEnvelope) -> MirroredEventField
                 fields.completion_tokens = Some(usage.completion_tokens);
                 fields.total_tokens = Some(usage.total_tokens);
             }
-            fields.cost_total_usd = cost.as_ref().map(|cost| cost.total_usd);
+            fields.cost_total_usd = event.completion_charge().map(|charge| charge.usd());
         }
         EventPayload::SessionError {
             class,

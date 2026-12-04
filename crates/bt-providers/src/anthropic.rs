@@ -442,6 +442,7 @@ impl AnthropicStreamState {
             .filter_map(|index| {
                 self.finish_tool_use(index)
                     .map(|(delta, source_raw)| CompletionChunk {
+                        reported_cost_usd: None,
                         serving_provider: None,
                         llm_call_ordinal: None,
                         deltas: vec![delta],
@@ -606,6 +607,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                 .and_then(Value::as_str)
             {
                 chunks.push(CompletionChunk {
+                    reported_cost_usd: None,
                     serving_provider: None,
                     llm_call_ordinal: None,
                     deltas: vec![CompletionDelta::AppendRefusal {
@@ -630,6 +632,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                             && !text.is_empty()
                         {
                             chunks.push(CompletionChunk {
+                                reported_cost_usd: None,
                                 serving_provider: None,
                                 llm_call_ordinal: None,
                                 deltas: vec![CompletionDelta::AppendText {
@@ -645,6 +648,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                         state.start_thinking(index, text);
                         if !text.is_empty() {
                             chunks.push(CompletionChunk {
+                                reported_cost_usd: None,
                                 serving_provider: None,
                                 llm_call_ordinal: None,
                                 deltas: vec![CompletionDelta::AppendReasoning {
@@ -671,6 +675,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                             })
                         });
                         chunks.push(CompletionChunk {
+                            reported_cost_usd: None,
                             serving_provider: None,
                             llm_call_ordinal: None,
                             deltas: vec![CompletionDelta::AppendReasoning {
@@ -686,6 +691,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                     Some("tool_use") => {
                         if let Some(delta) = state.start_tool_use(index, block, &raw_json) {
                             chunks.push(CompletionChunk {
+                                reported_cost_usd: None,
                                 serving_provider: None,
                                 llm_call_ordinal: None,
                                 deltas: vec![delta],
@@ -708,6 +714,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                     Some("text_delta") => {
                         if let Some(text) = delta.get("text").and_then(Value::as_str) {
                             chunks.push(CompletionChunk {
+                                reported_cost_usd: None,
                                 serving_provider: None,
                                 llm_call_ordinal: None,
                                 deltas: vec![CompletionDelta::AppendText {
@@ -722,6 +729,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                         if let Some(text) = delta.get("thinking").and_then(Value::as_str) {
                             state.push_thinking(index, text);
                             chunks.push(CompletionChunk {
+                                reported_cost_usd: None,
                                 serving_provider: None,
                                 llm_call_ordinal: None,
                                 deltas: vec![CompletionDelta::AppendReasoning {
@@ -747,6 +755,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                                 state.push_tool_input(index, partial_json, &raw_json)
                         {
                             chunks.push(CompletionChunk {
+                                reported_cost_usd: None,
                                 serving_provider: None,
                                 llm_call_ordinal: None,
                                 deltas: vec![delta],
@@ -766,6 +775,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                 .unwrap_or_default() as usize;
             if let Some((chunk, _source_raw)) = state.finish_tool_use(index) {
                 chunks.push(CompletionChunk {
+                    reported_cost_usd: None,
                     serving_provider: None,
                     llm_call_ordinal: None,
                     deltas: vec![chunk],
@@ -777,6 +787,7 @@ pub(crate) fn completion_chunks_from_sse_event(
                 // The signed block closes as a discrete replay-bearing part
                 // (opaque parts never coalesce with the streamed text part).
                 chunks.push(CompletionChunk {
+                    reported_cost_usd: None,
                     serving_provider: None,
                     llm_call_ordinal: None,
                     deltas: vec![CompletionDelta::AppendReasoning {
@@ -803,6 +814,7 @@ pub(crate) fn completion_chunks_from_sse_event(
         )
     }) {
         chunks.push(CompletionChunk {
+            reported_cost_usd: None,
             serving_provider: None,
             llm_call_ordinal: None,
             deltas: Vec::new(),
@@ -813,6 +825,7 @@ pub(crate) fn completion_chunks_from_sse_event(
 
     if chunks.is_empty() {
         chunks.push(CompletionChunk {
+            reported_cost_usd: None,
             serving_provider: None,
             llm_call_ordinal: None,
             deltas: Vec::new(),

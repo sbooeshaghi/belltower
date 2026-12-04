@@ -1,5 +1,6 @@
 mod catalog;
 mod reasoning;
+mod reasoning_audit;
 mod request;
 mod responses;
 
@@ -126,7 +127,7 @@ impl Provider for OpenAiCompatibleProvider {
                 .map_err(reqwest_error)?
                 .error_for_status()
                 .map_err(reqwest_error)?;
-            catalog::parse_endpoints(response.json().await.map_err(reqwest_error)?)
+            catalog::parse_endpoints(model, response.json().await.map_err(reqwest_error)?)
         })
     }
 
@@ -220,7 +221,7 @@ impl Provider for OpenAiCompatibleProvider {
                 if let (Some(details), Some(model)) = (reasoning_details, replay_model)
                     && let Some(delta) = details.replay(&model, provider_endpoint.as_deref())
                 {
-                    yield CompletionChunk { llm_call_ordinal: None, deltas: vec![delta], usage: None, raw: None, serving_provider: None };
+                    yield CompletionChunk { llm_call_ordinal: None, deltas: vec![delta], usage: None, raw: None, serving_provider: None, reported_cost_usd: None };
                 }
 
                 if let Some(structured_output) = structured_output.take() {
@@ -355,6 +356,7 @@ impl StructuredOutputAccumulator {
         let source_raw = self.raw_evidence.last().cloned();
 
         Ok(Some(CompletionChunk {
+            reported_cost_usd: None,
             serving_provider: None,
             llm_call_ordinal: None,
             deltas: vec![CompletionDelta::SetStructuredOutput {
@@ -392,6 +394,7 @@ fn capture_structured_output_chunk(
     chunk.deltas = filtered_deltas;
     if chunk.deltas.is_empty()
         && chunk.usage.is_none()
+        && chunk.reported_cost_usd.is_none()
         && chunk.raw.is_none()
         && chunk.serving_provider.is_none()
     {
@@ -421,6 +424,7 @@ fn completion_chunks_from_sse_event(
     for mut choice in parsed.choices {
         for delta in reasoning::visible_deltas(&mut choice.delta, replay.as_deref_mut()) {
             chunks.push(CompletionChunk {
+                reported_cost_usd: None,
                 serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: vec![delta],
@@ -431,6 +435,7 @@ fn completion_chunks_from_sse_event(
 
         if let Some(content) = choice.delta.content.filter(|value| !value.is_empty()) {
             chunks.push(CompletionChunk {
+                reported_cost_usd: None,
                 serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: vec![CompletionDelta::AppendText { text: content }],
@@ -441,6 +446,7 @@ fn completion_chunks_from_sse_event(
 
         if let Some(refusal) = choice.delta.refusal.filter(|value| !value.is_empty()) {
             chunks.push(CompletionChunk {
+                reported_cost_usd: None,
                 serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: vec![CompletionDelta::AppendRefusal {
@@ -457,6 +463,7 @@ fn completion_chunks_from_sse_event(
             for delta in deltas {
                 for semantic_delta in apply_tool_call_delta(tool_calls, delta, &raw_json) {
                     chunks.push(CompletionChunk {
+                        reported_cost_usd: None,
                         serving_provider: None,
                         llm_call_ordinal: None,
                         deltas: vec![semantic_delta],
@@ -490,6 +497,7 @@ fn completion_chunks_from_sse_event(
 
     if let Some(usage) = usage {
         chunks.push(CompletionChunk {
+            reported_cost_usd: None,
             serving_provider: None,
             llm_call_ordinal: None,
             deltas: Vec::new(),
@@ -500,6 +508,7 @@ fn completion_chunks_from_sse_event(
 
     if chunks.is_empty() {
         chunks.push(CompletionChunk {
+            reported_cost_usd: None,
             serving_provider: None,
             llm_call_ordinal: None,
             deltas: Vec::new(),
@@ -509,6 +518,11 @@ fn completion_chunks_from_sse_event(
     }
 
     if replay.is_some() {
+        // OpenRouter's account charge includes any BYOK adjustment. Upstream
+        // cost_details describe a different amount and are kept in the raw SSE.
+        chunks[0].reported_cost_usd = raw_json["usage"]["cost"]
+            .as_f64()
+            .filter(|usd| usd.is_finite() && *usd >= 0.0);
         chunks[0].serving_provider = raw_json["provider"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -579,6 +593,7 @@ fn flush_tool_calls(accumulators: &mut Vec<ToolCallAccumulator>) -> Vec<Completi
         }
         deltas.push(CompletionDelta::CloseToolCall { call_id: id });
         chunks.push(CompletionChunk {
+            reported_cost_usd: None,
             serving_provider: None,
             llm_call_ordinal: None,
             deltas,
@@ -662,6 +677,40 @@ mod tests {
     use std::convert::Infallible;
     use tokio::net::TcpListener;
     use url::Url;
+
+    #[test]
+    fn only_openrouter_account_cost_is_a_reported_charge() {
+        for (usage, expected) in [
+            (
+                json!({"cost": 0.02135, "cost_details": {"upstream_inference_cost": 0.07}}),
+                Some(0.02135),
+            ),
+            (
+                json!({"cost": 0, "prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}),
+                Some(0.0),
+            ),
+            (
+                json!({"cost_details": {"upstream_inference_cost": 0.07}}),
+                None,
+            ),
+            (json!({"cost": -1}), None),
+            (json!({"cost": null}), None),
+        ] {
+            let data = json!({"choices": [], "usage": usage}).to_string();
+            let mut router = super::reasoning::ReasoningDetails::default();
+            let chunks =
+                completion_chunks_from_sse_event(&data, &mut vec![], Some(&mut router)).unwrap();
+            assert_eq!(
+                chunks
+                    .iter()
+                    .filter_map(|c| c.reported_cost_usd)
+                    .collect::<Vec<_>>(),
+                expected.into_iter().collect::<Vec<_>>()
+            );
+            let other = completion_chunks_from_sse_event(&data, &mut vec![], None).unwrap();
+            assert!(other.iter().all(|c| c.reported_cost_usd.is_none()));
+        }
+    }
 
     #[test]
     fn request_translation_keeps_messages() {
@@ -1119,6 +1168,7 @@ mod tests {
 
         let first = capture_structured_output_chunk(
             bt_core::CompletionChunk {
+                reported_cost_usd: None,
                 serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: vec![CompletionDelta::AppendText {
@@ -1136,6 +1186,7 @@ mod tests {
 
         let second = capture_structured_output_chunk(
             bt_core::CompletionChunk {
+                reported_cost_usd: None,
                 serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: vec![CompletionDelta::AppendText {
@@ -1164,6 +1215,7 @@ mod tests {
 
         let usage_only = capture_structured_output_chunk(
             bt_core::CompletionChunk {
+                reported_cost_usd: None,
                 serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: Vec::new(),
@@ -1207,6 +1259,7 @@ mod tests {
 
         let chunk = capture_structured_output_chunk(
             bt_core::CompletionChunk {
+                reported_cost_usd: None,
                 serving_provider: None,
                 llm_call_ordinal: None,
                 deltas: vec![CompletionDelta::AppendRefusal {

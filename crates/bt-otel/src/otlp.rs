@@ -60,6 +60,7 @@ struct OtlpLlmSpan {
     finish_reason: Option<String>,
     usage: Option<TokenUsage>,
     cost: Option<CostBreakdown>,
+    total_cost_usd: Option<f64>,
     chunk_count: u32,
     input_messages: Vec<Message>,
     output_messages: Vec<Message>,
@@ -343,6 +344,7 @@ fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan>
                     finish_reason: None,
                     usage: None,
                     cost: None,
+                    total_cost_usd: None,
                     chunk_count: 0,
                     input_messages,
                     output_messages: Vec::new(),
@@ -386,6 +388,7 @@ fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan>
                     span.serving_provider.clone_from(serving_provider);
                     span.usage = Some(usage.clone());
                     span.cost = cost.clone();
+                    span.total_cost_usd = event.completion_charge().map(|charge| charge.usd());
                     span.finish_reason = Some(finish_reason.clone());
                     span.events.push(span_event);
                 }
@@ -1083,13 +1086,15 @@ fn llm_span_attributes(llm: &OtlpLlmSpan, session: &SessionRecord, turn_id: Turn
             oi_attrs::LLM_COST_COMPLETION,
             cost.completion_usd,
         ));
-        attributes.push(double_attr(oi_attrs::LLM_COST_TOTAL, cost.total_usd));
         attributes.push(double_attr("belltower.cost.prompt_usd", cost.prompt_usd));
         attributes.push(double_attr(
             "belltower.cost.completion_usd",
             cost.completion_usd,
         ));
-        attributes.push(double_attr("belltower.cost.total_usd", cost.total_usd));
+    }
+    if let Some(usd) = llm.total_cost_usd {
+        attributes.push(double_attr(oi_attrs::LLM_COST_TOTAL, usd));
+        attributes.push(double_attr("belltower.cost.total_usd", usd));
     }
     push_message_bundle_attributes(
         &mut attributes,

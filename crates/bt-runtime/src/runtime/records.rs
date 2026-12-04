@@ -834,6 +834,7 @@ impl BelltowerRuntime {
         turn_id: TurnId,
     ) -> Result<i64> {
         let CompletionSummary {
+            reported_cost_usd,
             serving_provider,
             provider,
             model,
@@ -842,9 +843,11 @@ impl BelltowerRuntime {
             cost,
             latency_ms,
         } = summary;
-        let cost = match cost {
-            Some(cost) => Some(cost),
-            None => completion_cost_breakdown(&provider, &model, &usage)?,
+        let reported_cost_usd = reported_cost_usd.filter(|usd| usd.is_finite() && *usd >= 0.0);
+        let cost = match (reported_cost_usd, cost) {
+            (Some(_), _) => None,
+            (None, Some(estimate)) => Some(estimate),
+            (None, None) => completion_cost_breakdown(&provider, &model, &usage)?,
         };
         let event = EventEnvelope::new(
             session_id,
@@ -861,6 +864,10 @@ impl BelltowerRuntime {
                 latency_ms,
             },
         );
+        let event = match reported_cost_usd {
+            Some(usd) => event.with_attribute(bt_core::oi_attrs::LLM_COST_TOTAL, usd.into()),
+            None => event,
+        };
         let event = event.with_turn_id(turn_id);
         self.append_optional_active_turn_event(event, Some(turn_id))
     }

@@ -350,7 +350,16 @@ pub(super) fn build_trace_turns(
                     turn.model = model.clone();
                 }
                 turn.usage = Some(sum_optional_token_usage(turn.usage.as_ref(), usage));
-                turn.cost = merge_optional_cost_breakdown(turn.cost.as_ref(), cost.as_ref());
+                match event.completion_charge() {
+                    Some(bt_core::CompletionCharge::Reported(usd)) => {
+                        *turn.reported_cost_usd.get_or_insert(0.0) += usd;
+                    }
+                    Some(bt_core::CompletionCharge::Estimated(_)) => {
+                        turn.cost =
+                            merge_optional_cost_breakdown(turn.cost.as_ref(), cost.as_ref());
+                    }
+                    None => {}
+                }
                 turn.finish_reason = Some(finish_reason.clone());
                 turn.latency_ms = Some(turn.latency_ms.unwrap_or(0) + *latency_ms);
             }
@@ -533,6 +542,7 @@ pub(super) fn ensure_trace_turn<'a>(
     }
 
     turns.push(TraceTurnInspection {
+        reported_cost_usd: None,
         turn_id,
         branch_id: event.branch_id,
         settings_revision_id: default_settings_revision_id(),

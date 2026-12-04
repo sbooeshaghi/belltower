@@ -192,29 +192,24 @@ flatten child history into the parent bundle or invent a workflow transcript.
 
 ## Cost Accounting
 
-Cost accounting should be treated as a canonical projection over:
+The write path records the provider's total USD charge on the existing
+`completion.finished` event in `attributes["llm.cost.total"]`. For OpenRouter
+the source is the account's `usage.cost` in the response. A streaming provider
+may repeat its cumulative total. Only its last valid value prices the call.
+A charge can arrive without usable token counts. If the provider omits its charge,
+the runtime uses the catalog available when the event is committed. It estimates
+a cost only when the reported token classes can all be priced.
 
-- provider-reported or derived token usage
-- the Belltower pricing catalog in effect when the event is committed
+The core usage reader selects one amount per completed call. Session usage,
+budget checks, SQL projections, terminal inspection and OpenTelemetry use this
+reader. The web summary counts provider-priced, estimated and unpriced calls,
+including context maintenance. A zero charge is known. Calls in another
+session, including a reviewer, count toward that session's total.
 
-The important rule is that historical session cost surfaces should be stable.
-Later pricing-catalog changes should not silently rewrite old session cost totals in place.
-When a completion has no usable price, Belltower keeps
-`total_cost_usd` unchanged and increments the session's unpriced-completion
-counter so "free" and "not priced yet" remain distinguishable.
-
-Session inspection exposes the current cost summary, including token totals,
-priced dollar totals, and the unpriced-completion count. Runtime cost
-calculation includes cache-read, cache-write, and reasoning-token classes when
-the pricing catalog has rates for the reported class. If a provider reports a
-non-zero token class whose public rate is not configured, the completion stays
-unpriced instead of producing a misleading partial cost.
-
-`bt-session` owns a reusable event-log reprojection seam for repairing derived
-projection tables from stored canonical events. Cost reprojection rebuilds the
-cost summary from stored `completion.finished` events with caller-supplied
-pricing logic; it does not mutate the append-only event log or create synthetic
-repair events.
+Cost reprojection can recalculate estimates with caller-supplied pricing.
+It preserves observed charges and the append-only journal. Older exports may
+contain bills only in their raw responses. Opening them preserves their recorded
+events and never substitutes today's prices for a missing historical bill.
 
 ## Session History Search
 

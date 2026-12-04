@@ -376,6 +376,7 @@ fn concurrent_runtime_commits_publish_in_canonical_sequence_order() {
                                 &connection,
                                 turn,
                                 &bt_core::CompletionChunk {
+                                    reported_cost_usd: None,
                                     serving_provider: None,
                                     llm_call_ordinal: Some(1),
                                     deltas: vec![bt_core::CompletionDelta::AppendText {
@@ -1659,6 +1660,7 @@ fn session_inspection_reports_cost_summary() {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai-compatible".to_owned(),
                 model: "gpt-5.4-mini".to_owned(),
@@ -1700,6 +1702,7 @@ fn session_inspection_reports_cost_summary() {
         .session_usage(session.session_id)
         .expect("session usage");
     assert_eq!(usage.calls, 1);
+    assert_eq!(usage.reported_cost_calls, 0);
     assert_eq!(usage.tokens, 2_000_000);
     assert_eq!(usage.calls_without_usage, 0);
     assert_eq!(usage.unpriced_calls, 0);
@@ -1715,6 +1718,124 @@ fn session_inspection_reports_cost_summary() {
     assert_eq!(cost.total_tokens, 2_000_000);
     assert_cost_close(cost.total_cost_usd, 9.825);
     assert_eq!(cost.unpriced_completion_count, 0);
+}
+
+#[test]
+fn provider_bills_survive_restart_repricing_and_portable_import() {
+    use bt_session::{PortableSessionBundleExporter, PortableSessionBundleImporter};
+
+    let config = BelltowerConfig::from_embedded().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("journal.sqlite");
+    let runtime = BelltowerRuntime::open(config.clone(), &path).unwrap();
+    let (session, branch) = runtime
+        .create_session(
+            temp.path().to_str().unwrap().into(),
+            ConnectionId::new("local"),
+            None,
+            SessionToolMode::Extended,
+            None,
+            None,
+        )
+        .unwrap();
+    let sid = session.session_id;
+    let turn = TurnId::new();
+    runtime
+        .record_turn_started(
+            sid,
+            branch.branch_id,
+            turn,
+            "openrouter".into(),
+            "example/model".into(),
+            1,
+            session.settings_revision_id,
+            TurnStartSource::UserMessage,
+            None,
+        )
+        .unwrap();
+    for (ordinal, amount) in [Some(0.035), Some(0.0), None].into_iter().enumerate() {
+        runtime
+            .record_completion_finished(
+                sid,
+                branch.branch_id,
+                CompletionSummary {
+                    provider: "openrouter".into(),
+                    model: "example/model".into(),
+                    serving_provider: None,
+                    usage: TokenUsage::unavailable(),
+                    cost: None,
+                    reported_cost_usd: amount,
+                    latency_ms: 10,
+                    finish_reason: FinishReason::Stop,
+                },
+                ordinal as u32 + 1,
+                turn,
+            )
+            .unwrap();
+    }
+    drop(runtime);
+    let reopened = BelltowerRuntime::open(config, &path).unwrap();
+    let usage = reopened.session_usage(sid).unwrap();
+    assert_eq!(
+        (
+            usage.calls,
+            usage.reported_cost_calls,
+            usage.unpriced_calls,
+            usage.calls_without_usage
+        ),
+        (3, 2, 1, 3)
+    );
+    assert_eq!(usage.cost_usd, 0.035);
+    assert_eq!(
+        reopened.session_execution(sid).unwrap().unwrap().turns[0].known_cost_usd(),
+        Some(0.035)
+    );
+    drop(reopened);
+    let original = SqliteSessionStore::open(&path).unwrap();
+    let package = temp.path().join("trace");
+    original
+        .export_session_bundle_directory(sid, &package)
+        .unwrap();
+    let mut restored = SqliteSessionStore::open_in_memory().unwrap();
+    restored.import_session_bundle_directory(&package).unwrap();
+    let events = restored
+        .load_events_of_kind(sid, "completion.finished", None)
+        .unwrap();
+    assert_eq!(
+        events,
+        original
+            .load_events_of_kind(sid, "completion.finished", None)
+            .unwrap()
+    );
+    assert_eq!(
+        events[1].completion_charge(),
+        Some(bt_core::CompletionCharge::Reported(0.0))
+    );
+    assert_eq!(events[2].completion_charge(), None);
+    let repriced = restored
+        .reproject_completion_costs(
+            sid,
+            |_: &str, _: &str, _: &TokenUsage, _: Option<&bt_core::CostBreakdown>| {
+                Ok(Some(bt_core::CostBreakdown {
+                    total_usd: 0.1,
+                    prompt_usd: 0.09,
+                    completion_usd: 0.01,
+                    cache_read_usd: None,
+                    cache_write_usd: None,
+                    reasoning_usd: None,
+                }))
+            },
+        )
+        .unwrap();
+    assert_eq!(repriced.completion_costs_changed, 1);
+    assert_cost_close(
+        restored
+            .load_cost_summary(sid)
+            .unwrap()
+            .unwrap()
+            .total_cost_usd,
+        0.135,
+    );
 }
 
 #[test]
@@ -1766,6 +1887,7 @@ fn checkpoint_session_budget_is_restart_safe_and_does_not_double_count_resumed_t
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai-compatible".to_owned(),
                 model: "gpt-5.4-mini".to_owned(),
@@ -1814,6 +1936,7 @@ fn checkpoint_session_budget_is_restart_safe_and_does_not_double_count_resumed_t
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai-compatible".to_owned(),
                 model: "gpt-5.4-mini".to_owned(),
@@ -1909,6 +2032,7 @@ fn cost_budget_admits_fresh_work_and_stops_on_unknown_completion_cost() {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai-compatible".to_owned(),
                 model: "qwen3.5:latest".to_owned(),
@@ -6264,6 +6388,7 @@ fn session_execution_summarizes_tool_approval_flow() {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai-compatible".to_owned(),
                 model: "o4-mini".to_owned(),
@@ -6655,6 +6780,7 @@ fn observed_provider_usage_triggers_proactive_compaction_with_window_chain() {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai-compatible".to_owned(),
                 model: "qwen3:latest".to_owned(),
@@ -6767,6 +6893,7 @@ fn compaction_trigger_fraction_config_gates_observed_usage() {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai-compatible".to_owned(),
                 model: "qwen3:latest".to_owned(),
@@ -6844,6 +6971,7 @@ fn model_downshift_triggers_pre_turn_compaction_under_new_window() {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai-compatible".to_owned(),
                 model: "o4-mini".to_owned(),

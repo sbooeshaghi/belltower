@@ -18,7 +18,7 @@ pub(super) fn endpoints_url(mut url: Url, model: &str) -> Result<Url> {
     Ok(url)
 }
 
-pub(super) fn parse_endpoints(payload: Value) -> Result<Vec<ModelEndpoint>> {
+pub(super) fn parse_endpoints(model: &str, payload: Value) -> Result<Vec<ModelEndpoint>> {
     let rows = payload["data"]["endpoints"].as_array().ok_or_else(|| {
         BelltowerError::Provider("model catalog response has no endpoint list".into())
     })?;
@@ -32,6 +32,7 @@ pub(super) fn parse_endpoints(payload: Value) -> Result<Vec<ModelEndpoint>> {
                 })?;
             Ok(ModelEndpoint {
                 provider: provider.into(),
+                observed_reasoning: super::reasoning_audit::provider(model, provider),
                 tag: row["tag"].as_str().map(str::to_owned),
                 input_usd_per_token: row["pricing"]["prompt"].as_str().map(str::to_owned),
                 output_usd_per_token: row["pricing"]["completion"].as_str().map(str::to_owned),
@@ -82,6 +83,7 @@ pub(super) fn parse_model_options(payload: Value, openrouter: bool) -> Vec<Conne
                         .is_some_and(|p| p.iter().any(|v| v == "reasoning"));
                 option.details = Some(ModelCatalogDetails {
                     reasoning,
+                    reasoning_coverage: super::reasoning_audit::coverage(&option.model_id),
                     input_usd_per_token: model["pricing"]["prompt"].as_str().map(str::to_owned),
                     output_usd_per_token: model["pricing"]["completion"]
                         .as_str()
@@ -113,7 +115,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(alias.path(), "/v1/models/~example/latest/endpoints");
-        let rows = parse_endpoints(json!({"data":{"endpoints":[
+        let rows = parse_endpoints(model, json!({"data":{"endpoints":[
             {"provider_name":"Example","tag":"example/fast","pricing":{"prompt":"0","completion":"0.000001","input_cache_read":"0"},"quantization":"fp8",
              "latency_last_30m":{"p50":245.5,"p90":800},"context_length":2048,"max_completion_tokens":256,"supported_parameters":["temperature","tools"]},
             {"provider_name":"Example","tag":"example/large","supported_parameters":["reasoning"]}
@@ -135,10 +137,10 @@ mod tests {
         assert_eq!(rows[0].supported_parameters, ["temperature", "tools"]);
         assert_eq!(rows[1].supported_parameters, ["reasoning"]);
         assert!(
-            parse_endpoints(json!({"data":{"endpoints":[]}}))
+            parse_endpoints(model, json!({"data":{"endpoints":[]}}))
                 .unwrap()
                 .is_empty()
         );
-        assert!(parse_endpoints(json!({"data":{}})).is_err());
+        assert!(parse_endpoints(model, json!({"data":{}})).is_err());
     }
 }

@@ -16,6 +16,12 @@ The journal owns model calls, messages, timing and usage. The browser reads thos
 
 Use disposable chats for lifecycle tests. Private scientific chats and exported evidence stay outside the repository.
 
+### Call charges and model selection
+
+Record a provider's USD charge once on the existing completion-finished event using the OpenInference total-cost attribute. A reported zero is a charge. Use the existing catalog estimate only when the provider omits its charge. Session usage, budgets and export consumers share the same precedence. Reading an old snapshot must preserve its bytes.
+
+The model picker compares listed input and output prices and recent median time to first token across the model's serving routes. Load route details on demand and reuse them. Reasoning labels describe a dated observation for an exact model and named provider. Keep advertised controls, observed disclosures and the evidence in an individual session distinct. An untested model or provider remains unknown.
+
 ## Verification
 
 In two independent Chrome clients connected to a native server, a participant switched models and another stopped the next turn during streaming. The first reply kept its original model. The second displayed the new model as it streamed. A deterministic provider reported 15 tokens for the completed call. The browser found two matching messages from before its initial history page and preserved the surrounding conversation. A fresh offline viewer read the exported archive, displayed both names and typeset the recorded fraction without external assets.

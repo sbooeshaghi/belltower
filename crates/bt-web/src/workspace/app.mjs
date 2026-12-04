@@ -1,4 +1,4 @@
-import {imageInput} from './live.mjs';
+import {imageInput, usagePrice} from './live.mjs';
 import {renderProse} from './prose.mjs';
 import {addressesPerson, bindMentions, mentionOptions, mentionParts} from './mentions.mjs';
 import {previewSpaces, bindSpaces, audienceLabel, chooseAudience} from './preview.mjs';
@@ -633,12 +633,14 @@ async function start() {
       (ms / 1000).toLocaleString(undefined, {maximumFractionDigits:1}) + ' s';
     const tokens = usage.calls_without_usage === usage.calls ? 'Tokens unreported'
       : usage.tokens.toLocaleString() + (usage.calls_without_usage ? '+ tokens' : ' tokens');
-    const cost = usage.unpriced_calls === usage.calls ? 'Cost unavailable' :
-      '~' + new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',maximumSignificantDigits:3}).format(usage.cost_usd) +
-      (usage.unpriced_calls ? ' + unpriced calls' : '');
+    const cost = usagePrice(usage);
     panel.querySelector('summary').textContent = [tokens, cost, seconds(usage.turn_duration_ms) + ' in turns'].join(' · ');
     const details = [usage.calls + (usage.calls === 1 ? ' completed model call' : ' completed model calls'),
       seconds(usage.call_duration_ms / usage.calls) + ' average call duration', usage.models.join(', ')];
+    const reported = usage.reported_cost_calls || 0;
+    const estimated = usage.calls - usage.unpriced_calls - reported;
+    if (reported) details.push(reported + ' provider-priced');
+    if (estimated) details.push(estimated + ' estimated');
     if (usage.calls_without_usage) details.push(usage.calls_without_usage + ' calls without token counts');
     panel.querySelector('p').textContent = details.join(' · ');
   }
