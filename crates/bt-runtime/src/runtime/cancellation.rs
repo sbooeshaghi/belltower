@@ -18,7 +18,10 @@ impl BelltowerRuntime {
     }
 
     pub fn cancel_expected_turn(
-        &self, session_id: SessionId, branch_id: bt_core::BranchId, expected: Option<TurnId>,
+        &self,
+        session_id: SessionId,
+        branch_id: bt_core::BranchId,
+        expected: Option<TurnId>,
         reason: impl Into<String>,
     ) -> Result<i64> {
         let event = EventEnvelope::new(
@@ -39,7 +42,9 @@ impl BelltowerRuntime {
         if let Some(turn) = expected
             && active_claim != Some((branch_id, turn))
         {
-            return Err(bt_core::BelltowerError::InvalidState("This turn has already ended.".into()));
+            return Err(bt_core::BelltowerError::InvalidState(
+                "This turn has already ended.".into(),
+            ));
         }
         if let Some((active_branch_id, _)) = active_claim
             && active_branch_id != branch_id

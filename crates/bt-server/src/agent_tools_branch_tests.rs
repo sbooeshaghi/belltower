@@ -1,5 +1,5 @@
 use super::*;
-use bt_core::{BelltowerConfig, Role, SessionToolMode};
+use bt_core::{BelltowerConfig, ConnectionId, Role, SessionToolMode};
 use tempfile::NamedTempFile;
 
 fn context() -> ToolContext {

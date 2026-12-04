@@ -7417,10 +7417,20 @@ async fn control_persistence_survives_restart_via_protocol_path() {
         .await
         .expect("cross-branch cancel response");
     assert_eq!(wrong_cancel.status(), StatusCode::BAD_REQUEST);
-    let stale_cancel = first_server.request(&raw_client, Method::POST,
-        &format!("sessions/{}/cancel", created.session.session_id))
-        .json(&CancelSessionRequest { branch_id, turn_id: Some(bt_core::TurnId::new()), reason: None })
-        .send().await.expect("stale stop response");
+    let stale_cancel = first_server
+        .request(
+            &raw_client,
+            Method::POST,
+            &format!("sessions/{}/cancel", created.session.session_id),
+        )
+        .json(&CancelSessionRequest {
+            branch_id,
+            turn_id: Some(bt_core::TurnId::new()),
+            reason: None,
+        })
+        .send()
+        .await
+        .expect("stale stop response");
     assert!(!stale_cancel.status().is_success());
 
     assert!(
