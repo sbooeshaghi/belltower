@@ -22,6 +22,12 @@ pub(super) struct ChatLabels {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     images: BTreeMap<SessionId, BTreeMap<String, Vec<ChatImage>>>,
     #[serde(skip)]
+    calls: BTreeMap<(SessionId, TurnId, u32), String>,
+    #[serde(skip)]
+    current_calls: BTreeMap<(SessionId, TurnId), u32>,
+    #[serde(skip)]
+    replies: BTreeMap<(SessionId, String), (TurnId, u32)>,
+    #[serde(skip)]
     image_entries: BTreeMap<(SessionId, BranchId, MessageId), Vec<String>>,
     #[serde(skip)]
     tool_entries: BTreeMap<(SessionId, BranchId, Option<TurnId>, ToolCallId), String>,
@@ -30,9 +36,68 @@ pub(super) struct ChatLabels {
 }
 
 impl ChatLabels {
+    pub(super) fn reply_models(&self) -> BTreeMap<SessionId, BTreeMap<&str, &str>> {
+        let mut labels = BTreeMap::<_, BTreeMap<_, _>>::new();
+        for ((session, entry), (turn, call)) in &self.replies {
+            if let Some(model) = self.calls.get(&(*session, *turn, *call)) {
+                labels
+                    .entry(*session)
+                    .or_default()
+                    .insert(entry.as_str(), model.as_str());
+            }
+        }
+        labels
+    }
+
     pub(super) fn observe(&mut self, event: &PortableEventEnvelope) {
         let session = event.session_id;
         match &event.payload {
+            P::TurnStarted { turn_id, model, .. } => {
+                self.calls.insert((session, *turn_id, 0), model.clone());
+                self.current_calls.insert((session, *turn_id), 0);
+            }
+            P::CompletionRequested {
+                llm_call_ordinal,
+                model,
+                ..
+            }
+            | P::CompletionFinished {
+                llm_call_ordinal,
+                model,
+                ..
+            } if *llm_call_ordinal > 0 => {
+                if let Some(turn) = event.turn_id {
+                    let label = match &event.payload {
+                        P::CompletionFinished {
+                            serving_provider: Some(name),
+                            ..
+                        } => format!("{model} · {name}"),
+                        _ => model.clone(),
+                    };
+                    self.calls.insert((session, turn, *llm_call_ordinal), label);
+                    let current = self.current_calls.entry((session, turn)).or_default();
+                    *current = (*current).max(*llm_call_ordinal);
+                }
+            }
+            P::MessageAppended { message } if message.role == Role::Assistant => {
+                if let Some(turn) = event.turn_id
+                    && let Some(&ordinal) = self.current_calls.get(&(session, turn))
+                {
+                    for (index, part) in message.parts.iter().enumerate() {
+                        if matches!(
+                            part,
+                            bt_core::MessagePart::Text { .. }
+                                | bt_core::MessagePart::Refusal { .. }
+                                | bt_core::MessagePart::Image { .. }
+                        ) {
+                            self.replies.insert(
+                                (session, format!("{}-{index}", event.event_id)),
+                                (turn, ordinal),
+                            );
+                        }
+                    }
+                }
+            }
             P::MessageAppended { message } if message.role == Role::User => {
                 for (index, part) in message.parts.iter().enumerate() {
                     if let bt_core::MessagePart::Image { image } = part {
@@ -181,6 +246,61 @@ fn appended_directory(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replies_keep_their_answer_route_across_a_late_finish_and_a_summary_call() {
+        let session = SessionId::new();
+        let branch = BranchId::new();
+        let turn = TurnId::new();
+        let mut labels = ChatLabels::default();
+        let mut record = |payload| {
+            let event = PortableEventEnvelope {
+                session_id: session,
+                branch_id: branch,
+                turn_id: Some(turn),
+                event_id: EventId::new(),
+                span_id: bt_core::SpanId::new(),
+                parent_span_id: None,
+                span_kind: bt_core::SpanKind::Llm,
+                occurred_at: time::OffsetDateTime::now_utc(),
+                attributes: Default::default(),
+                payload,
+            };
+            labels.observe(&event);
+            event.event_id
+        };
+        record(P::CompletionRequested {
+            model: "answer".into(),
+            provider: "test".into(),
+            llm_call_ordinal: 1,
+            message_count: 1,
+        });
+        let reply = record(P::MessageAppended {
+            message: bt_core::Message::text(Role::Assistant, "45"),
+        });
+        let finish = |call, model: &str| P::CompletionFinished {
+            llm_call_ordinal: call,
+            model: model.into(),
+            provider: "test".into(),
+            serving_provider: Some("Endpoint".into()),
+            usage: bt_core::TokenUsage::unavailable(),
+            cost: None,
+            latency_ms: 3,
+            finish_reason: "Stop".into(),
+        };
+        record(finish(1, "answer"));
+        record(finish(0, "summarizer"));
+        let after_summary = record(P::MessageAppended {
+            message: bt_core::Message::text(Role::Assistant, "Checked."),
+        });
+        let models = labels.reply_models();
+        for id in [reply, after_summary] {
+            assert_eq!(
+                models[&session][format!("{id}-0").as_str()],
+                "answer · Endpoint"
+            );
+        }
+    }
+
     #[test]
     fn only_an_added_context_part_can_label_people() {
         let directory = format!("{CHAT_DIRECTORY_PREFIX}{}", r#"{"researcher":"Reviewer"}"#);

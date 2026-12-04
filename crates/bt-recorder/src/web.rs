@@ -86,47 +86,6 @@ async fn current(State(state): State<Viewer>) -> Response {
     }
 }
 
-/// Attribute replies from completed provider calls in source order. The session's
-/// current model can change after a reply, including after the last turn.
-fn reply_models(
-    reviewed: &crate::portable::ReviewArchive,
-) -> Result<BTreeMap<SessionId, BTreeMap<&str, String>>> {
-    let mut sessions = BTreeMap::new();
-    for session in &reviewed.document.sessions {
-        if session.harness != crate::Format::Belltower {
-            continue;
-        }
-        let source = &reviewed.sources[&session.session_id];
-        let mut turns = BTreeMap::new();
-        let mut replies = BTreeMap::new();
-        for entry in session.events.iter().map(|event| &event.entry) {
-            let Some(turn) = entry.parent_id.as_deref() else {
-                continue;
-            };
-            if entry.kind == "usage" && entry.title == "completion.finished" {
-                let record: bt_session::SessionBundleEventRecord =
-                    serde_json::from_slice(&source[entry.start..entry.end])?;
-                if let bt_session::PortableEventPayload::CompletionFinished {
-                    model,
-                    serving_provider,
-                    ..
-                } = record.event.payload
-                {
-                    let label = serving_provider
-                        .map_or_else(|| model.clone(), |name| format!("{model} · {name}"));
-                    turns.insert(turn, label);
-                }
-            } else if entry.kind == "assistant"
-                && let Some(model) = turns.get(turn)
-            {
-                replies.insert(entry.id.as_str(), model.clone());
-            }
-        }
-        sessions.insert(session.session_id, replies);
-    }
-    Ok(sessions)
-}
-
 async fn upload(State(state): State<Viewer>, request: Request) -> Response {
     open_upload(state.upload, Some(state.task), request).await
 }
@@ -203,7 +162,7 @@ async fn open_upload(
         let snapshot = reviewed.report.snapshot_hash.as_ref().ok_or("missing snapshot")?.clone();
         Ok((LoadedTask {
             snapshot,
-            json: serde_json::to_vec(&serde_json::json!({"document":reviewed.document,"verification":reviewed.report,"reply_models":reply_models(&reviewed)?,"chat_labels":chat,"images":reviewed.images}))?.into(),
+            json: serde_json::to_vec(&serde_json::json!({"document":reviewed.document,"verification":reviewed.report,"reply_models":chat.reply_models(),"chat_labels":chat,"images":reviewed.images}))?.into(),
             sources: reviewed.sources.into_iter().map(|(id, bytes)| (id, Bytes::from(bytes))).collect(),
         }, permit))
     }).await;
