@@ -62,6 +62,10 @@ struct TestServer {
     runtime: Arc<BelltowerRuntime>,
     _temp_dir: Option<TempDir>,
     handle: JoinHandle<()>,
+    process: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        std::thread::JoinHandle<()>,
+    )>,
 }
 
 impl TestServer {
@@ -98,6 +102,10 @@ async fn settle(api: &BelltowerClient, session_id: SessionId) -> SessionRuntimeS
 impl Drop for TestServer {
     fn drop(&mut self) {
         self.handle.abort();
+        if let Some((stop, thread)) = self.process.take() {
+            drop(stop);
+            thread.join().expect("test server stopped");
+        }
     }
 }
 
@@ -2298,7 +2306,6 @@ async fn wall_clock_budget_accounting_survives_server_restart() {
     let first_server = spawn_server_with_database_path(
         config_for_mock_provider(&first_provider.base_url),
         &database_path,
-        None,
     )
     .await;
     let client = Client::new();
@@ -2355,7 +2362,6 @@ async fn wall_clock_budget_accounting_survives_server_restart() {
     let second_server = spawn_server_with_database_path(
         config_for_mock_provider(&second_provider.base_url),
         &database_path,
-        None,
     )
     .await;
 
@@ -2547,7 +2553,6 @@ async fn settings_and_budget_updates_preserve_explicit_branch_provenance_across_
     let first_server = spawn_server_with_database_path(
         BelltowerConfig::from_embedded().expect("config"),
         &database_path,
-        None,
     )
     .await;
     let client = Client::new();
@@ -2788,7 +2793,6 @@ async fn settings_and_budget_updates_preserve_explicit_branch_provenance_across_
     let second_server = spawn_server_with_database_path(
         BelltowerConfig::from_embedded().expect("restart config"),
         &database_path,
-        None,
     )
     .await;
     let restarted: SessionInspectionResponse = second_server
@@ -6464,7 +6468,7 @@ async fn event_stream_replays_across_process_restart_without_duplicates() {
     let temp_dir = TempDir::new().expect("tempdir");
     let database_path = temp_dir.path().join("belltower.sqlite");
     let config = BelltowerConfig::from_embedded().expect("config");
-    let first_server = spawn_server_with_database_path(config.clone(), &database_path, None).await;
+    let first_server = spawn_server_with_database_path(config.clone(), &database_path).await;
     let client = Client::new();
     let api = api_client(&first_server);
 
@@ -6575,7 +6579,7 @@ async fn event_stream_replays_across_process_restart_without_duplicates() {
 
     drop(first_server);
 
-    let second_server = spawn_server_with_database_path(config, &database_path, None).await;
+    let second_server = spawn_server_with_database_path(config, &database_path).await;
     let restarted_api = api_client(&second_server);
 
     let restarted_response = second_server
@@ -7273,7 +7277,7 @@ async fn control_persistence_survives_restart_via_protocol_path() {
     let database_path = temp_dir.path().join("belltower.sqlite");
     let provider = spawn_mock_interrupt_provider(5_000, &["still running"]).await;
     let config = config_for_mock_provider(&provider.base_url);
-    let first_server = spawn_server_with_database_path(config.clone(), &database_path, None).await;
+    let first_server = spawn_server_with_database_path(config.clone(), &database_path).await;
     let client = api_client(&first_server);
 
     let created = client
@@ -7431,7 +7435,7 @@ async fn control_persistence_survives_restart_via_protocol_path() {
     send_handle.abort();
     drop(first_server);
 
-    let second_server = spawn_server_with_database_path(config, &database_path, None).await;
+    let second_server = spawn_server_with_database_path(config, &database_path).await;
     let restarted_client = api_client(&second_server);
 
     let restarted_queue = restarted_client
@@ -10771,10 +10775,35 @@ async fn cancel_during_in_flight_turn_drops_pending_steer_follow_up() {
 async fn spawn_server(config: BelltowerConfig) -> TestServer {
     let temp_dir = TempDir::new().expect("tempdir");
     let database_path = temp_dir.path().join("belltower.sqlite");
-    spawn_server_with_database_path(config, &database_path, Some(temp_dir)).await
+    start_test_server(config, &database_path, Some(temp_dir)).await
 }
 
 async fn spawn_server_with_database_path(
+    config: BelltowerConfig,
+    database_path: &std::path::Path,
+) -> TestServer {
+    // Restart tests must stop the entire old executor, including streams and dispatched turns.
+    let (ready, started) = tokio::sync::oneshot::channel();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let database_path = database_path.to_owned();
+    let thread = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let server = start_test_server(config, &database_path, None).await;
+                if ready.send(server).is_ok() {
+                    let _ = stopped.await;
+                }
+            });
+    });
+    let mut server = started.await.expect("test server started");
+    server.process = Some((stop, thread));
+    server
+}
+
+async fn start_test_server(
     config: BelltowerConfig,
     database_path: &std::path::Path,
     temp_dir: Option<TempDir>,
@@ -10802,6 +10831,7 @@ async fn spawn_server_with_database_path(
         runtime,
         _temp_dir: temp_dir,
         handle,
+        process: None,
     }
 }
 

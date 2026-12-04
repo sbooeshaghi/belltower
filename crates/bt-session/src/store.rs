@@ -11,6 +11,7 @@ use bt_core::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
 use std::path::Path;
 use std::time::Duration;
 use time::OffsetDateTime;
@@ -106,6 +107,7 @@ fn parse_related_message_record(
 #[derive(Debug)]
 pub struct SqliteSessionStore {
     connection: Connection,
+    _controller_lock: Option<File>,
 }
 
 mod codec;
@@ -141,11 +143,48 @@ pub use types::{
 impl SqliteSessionStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let connection = Connection::open(path).map_err(storage_error)?;
+        Self::from_connection(connection, None)
+    }
+
+    /// Only the controller may recover unfinished work. Readers and exporters can open normally.
+    pub fn open_for_controller(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let connection = Connection::open(path).map_err(storage_error)?;
+        if connection.path() == Some("") {
+            return Self::from_connection(connection, None);
+        }
+        let database = connection
+            .path()
+            .map(Path::new)
+            .unwrap_or(path)
+            .canonicalize()?;
+        let mut lock_path = database.clone();
+        lock_path.as_mut_os_string().push(".controller.lock");
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)?;
+        match lock.try_lock() {
+            Ok(()) => Self::from_connection(connection, Some(lock)),
+            Err(std::fs::TryLockError::WouldBlock) => Err(BelltowerError::InvalidState(format!(
+                "another Belltower controller is using journal {}",
+                database.display()
+            ))),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    fn from_connection(connection: Connection, controller_lock: Option<File>) -> Result<Self> {
         connection
             .busy_timeout(SQLITE_BUSY_TIMEOUT)
             .map_err(storage_error)?;
         apply_migrations(&connection).map_err(storage_error)?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection,
+            _controller_lock: controller_lock,
+        })
     }
 
     /// Bind before recovering interrupted work. Older journals belong to local execution.
@@ -195,7 +234,10 @@ impl SqliteSessionStore {
         connection
             .busy_timeout(SQLITE_BUSY_TIMEOUT)
             .map_err(storage_error)?;
-        Ok(Some(Self { connection }))
+        Ok(Some(Self {
+            connection,
+            _controller_lock: None,
+        }))
     }
 
     pub fn freeze_task_evidence(&self, root: SessionId, directory: &Path) -> Result<()> {
@@ -247,11 +289,7 @@ impl SqliteSessionStore {
 
     pub fn open_in_memory() -> Result<Self> {
         let connection = Connection::open_in_memory().map_err(storage_error)?;
-        connection
-            .busy_timeout(SQLITE_BUSY_TIMEOUT)
-            .map_err(storage_error)?;
-        apply_migrations(&connection).map_err(storage_error)?;
-        Ok(Self { connection })
+        Self::from_connection(connection, None)
     }
 
     pub fn create_session(&mut self, session: &SessionRecord, branch: &BranchRecord) -> Result<()> {

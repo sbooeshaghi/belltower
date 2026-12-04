@@ -291,6 +291,11 @@ At the prose level, the sequences above should map one-to-one onto canonical eve
 - `session.cancelled`
 - `session.steered`
 
+One running controller owns each on-disk journal. It holds an operating-system
+lock on the adjacent `.controller.lock` file before starting recovery. The lock
+is released when the process exits, including after a crash. The file may stay
+on disk. Readers and exporters can open the journal while the controller runs.
+
 Runtime startup treats any `turn.started` without a matching `turn.finished`
 as an interrupted turn and appends canonical failure events before exposing the
 session as idle again. Resumed approval/input turns retain the

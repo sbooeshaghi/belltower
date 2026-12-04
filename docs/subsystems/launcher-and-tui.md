@@ -49,8 +49,9 @@ The current operator contract is:
   alone must not force slow Cargo helper startup
 - `cargo run -p belltower -- chat --fresh-helpers` should force the fresh helper path through Cargo when the operator explicitly wants current source over speed
 - `doctor` should say which helper path will be used by default
-- reused local servers are accepted only after an authenticated compatibility
-  probe; freshly spawned servers must answer the health request after runtime initialization
+- a normal launch reuses a running server after an authenticated compatibility
+  check. A fresh helper needs a free journal. If it exits during startup,
+  the launcher reports the exit immediately.
 - fresh chat startup probes readiness for only the selected connection, plus
   `local` when implicit fallback is needed; full multi-connection inspection
   remains available through `doctor`, `/status`, and readiness/model inventory

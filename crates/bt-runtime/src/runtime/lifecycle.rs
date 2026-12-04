@@ -28,7 +28,7 @@ impl BelltowerRuntime {
         let mut trace = StartupTrace::from_env("bt-runtime");
         trace.mark("runtime.open.start");
         trace.mark("store.open.start");
-        let mut store = SqliteSessionStore::open(database_path)?;
+        let mut store = SqliteSessionStore::open_for_controller(database_path)?;
         store.bind_workspace(workspace.container_id().unwrap_or("local"))?;
         trace.mark("store.open.done");
         let (event_bus, _) = broadcast::channel(1024);

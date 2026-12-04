@@ -829,29 +829,21 @@ async fn prepare_runtime(
     } else {
         DEFAULT_SERVER_START_TIMEOUT
     };
-    let mut launched_server = None;
     trace.mark("server.default_health.start");
-    if server_healthy(&default_server_url).await {
+    let launch = if server_healthy(&default_server_url).await {
         trace.mark("server.default_health.done.healthy");
-        if workspace_helper_mode == WorkspaceHelperMode::CargoRun {
+        let force_fresh =
+            args.fresh_helpers && workspace_helper_mode == WorkspaceHelperMode::CargoRun;
+        if !force_fresh && server_auth_compatible(&default_server_url).await {
+            trace.mark("server.default_auth.done.compatible");
+            None
+        } else if workspace_helper_mode == WorkspaceHelperMode::CargoRun {
             let fresh_port = pick_unused_port(&config.server.host)?;
             server_url = format!("http://{}:{}/", config.server.host, fresh_port);
             notice_target.emit(format!(
                     "Launching a fresh workspace server at {server_url} so current bt-server changes are active. The first build can take a little while."
                 ));
-            trace.mark("server.spawn.fresh_workspace.start");
-            launched_server = Some(spawn_server(
-                config.server.host.as_str(),
-                fresh_port,
-                args.fresh_helpers,
-            )?);
-            trace.mark("server.spawn.fresh_workspace.done");
-            trace.mark("server.wait.fresh_workspace.start");
-            wait_for_server(&server_url, startup_timeout).await?;
-            trace.mark("server.wait.fresh_workspace.done");
-        } else if server_auth_compatible(&default_server_url).await {
-            trace.mark("server.default_auth.done.compatible");
-            server_url = default_server_url;
+            Some((fresh_port, "fresh_workspace"))
         } else {
             trace.mark("server.default_auth.done.incompatible");
             let fresh_port = pick_unused_port(&config.server.host)?;
@@ -859,16 +851,7 @@ async fn prepare_runtime(
             notice_target.emit(format!(
                     "Running server at {default_server_url} is not compatible with the current auth token. Launching a compatible workspace server at {server_url}."
                 ));
-            trace.mark("server.spawn.compatible_workspace.start");
-            launched_server = Some(spawn_server(
-                config.server.host.as_str(),
-                fresh_port,
-                args.fresh_helpers,
-            )?);
-            trace.mark("server.spawn.compatible_workspace.done");
-            trace.mark("server.wait.compatible_workspace.start");
-            wait_for_server(&server_url, startup_timeout).await?;
-            trace.mark("server.wait.compatible_workspace.done");
+            Some((fresh_port, "compatible_workspace"))
         }
     } else {
         trace.mark("server.default_health.done.unhealthy");
@@ -881,17 +864,19 @@ async fn prepare_runtime(
                 "Starting built workspace bt-server at {server_url}."
             ));
         }
-        trace.mark("server.spawn.default.start");
-        launched_server = Some(spawn_server(
-            config.server.host.as_str(),
-            config.server.port,
-            args.fresh_helpers,
-        )?);
-        trace.mark("server.spawn.default.done");
-        trace.mark("server.wait.default.start");
-        wait_for_server(&server_url, startup_timeout).await?;
-        trace.mark("server.wait.default.done");
-    }
+        Some((config.server.port, "default"))
+    };
+    let launched_server = if let Some((port, reason)) = launch {
+        trace.mark(format!("server.spawn.{reason}.start"));
+        let mut child = spawn_server(config.server.host.as_str(), port, args.fresh_helpers)?;
+        trace.mark(format!("server.spawn.{reason}.done"));
+        trace.mark(format!("server.wait.{reason}.start"));
+        wait_for_server(&mut child, &server_url, startup_timeout).await?;
+        trace.mark(format!("server.wait.{reason}.done"));
+        Some(child)
+    } else {
+        None
+    };
     Ok(PreparedLaunch {
         trace,
         connection_id,

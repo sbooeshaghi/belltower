@@ -495,13 +495,22 @@ pub(crate) fn server_auth_token_candidate_paths(
     Ok(paths)
 }
 
-pub(crate) async fn wait_for_server(server_url: &str, timeout: Duration) -> Result<()> {
+pub(crate) async fn wait_for_server(
+    child: &mut Child,
+    server_url: &str,
+    timeout: Duration,
+) -> Result<()> {
     let mut trace = StartupTrace::from_env("belltower-wait");
     let started_at = std::time::Instant::now();
     let mut attempt = 0;
     trace.mark("wait.start");
     while started_at.elapsed() < timeout {
         attempt += 1;
+        if let Some(status) = child.try_wait()? {
+            return Err(BelltowerError::InvalidState(format!(
+                "bt-server exited with {status} before {server_url} became ready. Use --server to join a running server, or run bt-server directly for the startup error."
+            )));
+        }
         if server_healthy(server_url).await {
             trace.mark(format!("wait.ready.attempt.{attempt}"));
             return Ok(());

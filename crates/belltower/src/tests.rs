@@ -933,3 +933,25 @@ fn server_auth_token_candidate_paths_prefer_endpoint_token_before_legacy_token()
     );
     assert_eq!(paths[1], bt_core::auth_token_path().into_std_path_buf());
 }
+
+#[tokio::test]
+async fn launcher_reports_an_exited_helper_before_the_health_timeout() {
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--list")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    child.wait().unwrap();
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        super::launcher::wait_for_server(
+            &mut child,
+            "http://127.0.0.1:0/",
+            std::time::Duration::from_secs(90),
+        ),
+    )
+    .await
+    .expect("reports helper exit promptly")
+    .unwrap_err();
+    assert!(error.to_string().contains("bt-server exited"));
+}

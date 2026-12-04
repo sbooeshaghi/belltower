@@ -3241,8 +3241,9 @@ fn reopened_runtime_closes_interrupted_resumed_input_turns() {
 #[test]
 fn reopened_runtime_closes_interrupted_user_message_turns() {
     let config = BelltowerConfig::from_embedded().expect("config");
-    let file = NamedTempFile::new().expect("tempfile");
-    let runtime = BelltowerRuntime::open(config.clone(), file.path()).expect("runtime");
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("journal.sqlite");
+    let runtime = BelltowerRuntime::open(config.clone(), &db).expect("runtime");
 
     let (session, branch) = runtime
         .create_session(
@@ -3293,9 +3294,28 @@ fn reopened_runtime_closes_interrupted_user_message_turns() {
             &proposals,
         )
         .unwrap();
+    let before = runtime.all_events(session.session_id).unwrap();
+    let error = BelltowerRuntime::open(config.clone(), &db)
+        .err()
+        .expect("journal already in use");
+    assert!(error.to_string().contains("another Belltower controller"));
+    #[cfg(unix)]
+    {
+        let alias = dir.path().join("alias.sqlite");
+        std::os::unix::fs::symlink(&db, &alias).unwrap();
+        assert!(BelltowerRuntime::open(config.clone(), alias).is_err());
+    }
+    let _other = BelltowerRuntime::open(config.clone(), dir.path().join("other.sqlite")).unwrap();
+    let reader = SqliteSessionStore::open(&db).unwrap();
+    let export = dir.path().join("export");
+    std::fs::create_dir(&export).unwrap();
+    reader
+        .freeze_task_evidence(session.session_id, &export)
+        .unwrap();
+    assert_eq!(reader.load_all_events(session.session_id).unwrap(), before);
     drop(runtime);
 
-    let reopened = BelltowerRuntime::open(config, file.path()).expect("reopened runtime");
+    let reopened = BelltowerRuntime::open(config, &db).expect("reopened runtime");
     let execution = reopened
         .session_execution(session.session_id)
         .expect("execution inspection")
@@ -3342,11 +3362,11 @@ fn reopened_runtime_closes_interrupted_user_message_turns() {
 }
 
 #[test]
-fn stale_runtime_cannot_append_tool_lifecycle_after_recovery() {
+fn recovered_runtime_rejects_tool_writes_for_an_interrupted_turn() {
     let config = BelltowerConfig::from_embedded().expect("config");
     let file = NamedTempFile::new().expect("tempfile");
-    let stale = BelltowerRuntime::open(config.clone(), file.path()).expect("runtime");
-    let (session, branch) = stale
+    let runtime = BelltowerRuntime::open(config.clone(), file.path()).expect("runtime");
+    let (session, branch) = runtime
         .create_session(
             "/tmp/project".into(),
             ConnectionId::new("openai"),
@@ -3357,7 +3377,7 @@ fn stale_runtime_cannot_append_tool_lifecycle_after_recovery() {
         )
         .expect("session creation");
     let turn_id = TurnId::new();
-    stale
+    runtime
         .record_turn_started(
             session.session_id,
             branch.branch_id,
@@ -3371,18 +3391,19 @@ fn stale_runtime_cannot_append_tool_lifecycle_after_recovery() {
         )
         .expect("turn started");
 
-    let recovered = BelltowerRuntime::open(config, file.path()).expect("recovered runtime");
-    let event_count = recovered
+    drop(runtime);
+    let runtime = BelltowerRuntime::open(config, file.path()).expect("recovered runtime");
+    let event_count = runtime
         .all_events(session.session_id)
         .expect("events after recovery")
         .len();
-    let raw_chunk_count = recovered
+    let raw_chunk_count = runtime
         .raw_chunks(session.session_id, 100)
         .expect("raw chunks after recovery")
         .len();
     let call_id = ToolCallId::new("call-after-recovery");
     let arguments = json!({ "path": "README.md" });
-    let request_error = stale
+    let request_error = runtime
         .record_tool_request_transition(
             session.session_id,
             branch.branch_id,
@@ -3416,7 +3437,7 @@ fn stale_runtime_cannot_append_tool_lifecycle_after_recovery() {
         output: json!({ "content": "stale" }),
         duration_ms: Some(1),
     };
-    let terminal_error = stale
+    let terminal_error = runtime
         .record_tool_terminal_transition(
             session.session_id,
             branch.branch_id,
@@ -3431,7 +3452,7 @@ fn stale_runtime_cannot_append_tool_lifecycle_after_recovery() {
             .contains("does not own the active turn")
     );
 
-    let approval_error = stale
+    let approval_error = runtime
         .record_approval(
             session.session_id,
             branch.branch_id,
@@ -3453,7 +3474,7 @@ fn stale_runtime_cannot_append_tool_lifecycle_after_recovery() {
             .contains("does not own the active turn")
     );
 
-    let legacy_request_error = stale
+    let legacy_request_error = runtime
         .record_tool_call_requested_with_context(
             session.session_id,
             branch.branch_id,
@@ -3470,7 +3491,7 @@ fn stale_runtime_cannot_append_tool_lifecycle_after_recovery() {
             .contains("does not own the active turn")
     );
 
-    let legacy_execution_error = stale
+    let legacy_execution_error = runtime
         .record_tool_execution(
             session.session_id,
             branch.branch_id,
@@ -3490,7 +3511,7 @@ fn stale_runtime_cannot_append_tool_lifecycle_after_recovery() {
             .contains("does not own the active turn")
     );
 
-    let completion_request_error = stale
+    let completion_request_error = runtime
         .record_completion_requested(
             session.session_id,
             branch.branch_id,
@@ -3507,7 +3528,7 @@ fn stale_runtime_cannot_append_tool_lifecycle_after_recovery() {
             .contains("does not own the active turn")
     );
 
-    let completion_chunk_error = stale
+    let completion_chunk_error = runtime
         .record_completion_chunk(
             session.session_id,
             branch.branch_id,
@@ -3523,7 +3544,7 @@ fn stale_runtime_cannot_append_tool_lifecycle_after_recovery() {
             .contains("does not own the active turn")
     );
 
-    let raw_chunk_error = stale
+    let raw_chunk_error = runtime
         .record_raw_chunk(
             session.session_id,
             branch.branch_id,
@@ -3540,7 +3561,7 @@ fn stale_runtime_cannot_append_tool_lifecycle_after_recovery() {
             .contains("does not own the active turn")
     );
 
-    let unpaired_raw_chunk_error = stale
+    let unpaired_raw_chunk_error = runtime
         .append_raw_chunk(
             session.session_id,
             branch.branch_id,
@@ -3557,7 +3578,7 @@ fn stale_runtime_cannot_append_tool_lifecycle_after_recovery() {
             .contains("does not own the active turn")
     );
 
-    let provenance_error = stale
+    let provenance_error = runtime
         .record_turn_instruction_provenance(
             session.session_id,
             branch.branch_id,
@@ -3584,14 +3605,14 @@ fn stale_runtime_cannot_append_tool_lifecycle_after_recovery() {
             .contains("does not own the active turn")
     );
     assert_eq!(
-        recovered
+        runtime
             .all_events(session.session_id)
             .expect("events after stale writes")
             .len(),
         event_count
     );
     assert_eq!(
-        recovered
+        runtime
             .raw_chunks(session.session_id, 100)
             .expect("raw chunks after stale writes")
             .len(),

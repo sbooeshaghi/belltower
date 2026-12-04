@@ -90,7 +90,7 @@ async fn two_clients_resume_weather_batch_after_restart_and_export_both_results(
     }
     config.web.search_backend = Some("fixture-openai".into());
     config.web.fetch_backend = "fixture-exa".into();
-    let first_server = spawn_server_with_database_path(config.clone(), &db, None).await;
+    let first_server = spawn_server_with_database_path(config.clone(), &db).await;
     let api = api_client(&first_server);
     let create = CreateSessionRequest {
         project_root: directory.path().display().to_string(),
@@ -133,7 +133,7 @@ async fn two_clients_resume_weather_batch_after_restart_and_export_both_results(
     let original = first_server.runtime.task_pending_approvals(id).unwrap();
     assert_eq!(original.len(), 1);
     drop(first_server);
-    let server = spawn_server_with_database_path(config.clone(), &db, None).await;
+    let server = spawn_server_with_database_path(config.clone(), &db).await;
     let (sina, fil) = (Client::new(), Client::new());
     let approvals = format!("sessions/{id}/approvals");
     for client in [&sina, &fil] {
