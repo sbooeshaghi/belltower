@@ -59,6 +59,22 @@ fn sample_session() -> (SessionRecord, BranchRecord) {
     (session, branch)
 }
 
+#[test]
+fn chat_list_follows_last_activity() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (mut older, older_branch) = sample_session();
+    let (newer, newer_branch) = sample_session();
+    older.created_at -= time::Duration::days(1);
+    older.updated_at = older.created_at;
+    store.create_session(&older, &older_branch).unwrap();
+    store.create_session(&newer, &newer_branch).unwrap();
+    assert_eq!(store.list_chats().unwrap()[0].session_id, newer.session_id);
+    let mut event = turn_started_event(&older, &older_branch, TurnId::new());
+    event.occurred_at = newer.updated_at + time::Duration::seconds(2);
+    store.append_event(&event).unwrap();
+    assert_eq!(store.list_chats().unwrap()[0].session_id, older.session_id);
+}
+
 fn turn_started_event(
     session: &SessionRecord,
     branch: &BranchRecord,

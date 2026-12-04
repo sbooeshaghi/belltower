@@ -2487,7 +2487,7 @@ impl SqliteSessionStore {
              FROM sessions
              WHERE parent_session_id IS NULL AND
                    (display_name IS NOT NULL OR EXISTS (SELECT 1 FROM events WHERE events.session_id = sessions.session_id))
-             ORDER BY created_at ASC"
+             ORDER BY julianday(updated_at) DESC, updated_at DESC, session_id"
         ).map_err(storage_error)?;
         let rows = statement
             .query_map([], parse_session_record)

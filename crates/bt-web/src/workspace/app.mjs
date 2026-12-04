@@ -2130,15 +2130,18 @@ async function start() {
       refreshing = true;
       try {
         const {sessions} = await live.json('/chats');
-        let changed = false;
-        for (const task of sessions) {
-          const previous = tasks.get(task.session_id);
-          if (!previous || previous.display_name !== task.display_name) {
-            tasks.set(task.session_id, task);
-            changed = true;
-          }
-        }
+        const previous = [...tasks.values()];
+        const changed = previous.length !== sessions.length || sessions.some((task, index) =>
+          previous[index]?.session_id !== task.session_id || previous[index]?.display_name !== task.display_name);
         if (changed) {
+          tasks.clear();
+          for (const task of sessions) tasks.set(task.session_id, task);
+          if (root && !tasks.has(activeChat)) {
+            const url = new URL(location.href);
+            url.searchParams.delete('task');
+            location.replace(url);
+            return;
+          }
           const current = tasks.get(activeChat);
           if (current && root) { root.name = current.display_name || 'New chat'; root.session.display_name = current.display_name; }
           renderChats(); renderHeader();
