@@ -442,6 +442,7 @@ pub(crate) async fn stop(
         .cancel_session(
             session.session_id,
             &CancelSessionRequest {
+                turn_id: None,
                 branch_id: session.branch_id,
                 reason: Some(reason.into()),
             },

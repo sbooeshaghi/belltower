@@ -645,7 +645,22 @@ async function start() {
     $('workspace-status').textContent = actionStatus;
   }
 
+  $('stop-turn').onclick = async () => {
+    const view = selected, turn = view?.activeTurn;
+    if (!turn || view.stopping === turn) return;
+    view.stopping = turn;
+    drawActivity();
+    try {
+      await live.json('/sessions/' + view.session.session_id + '/cancel', {branch_id:view.branch, turn_id:turn, reason:'Stopped by operator'});
+    } catch (error) {
+      view.stopping = null;
+      if (selected === view) { setStatus(error.message); drawActivity(); }
+    }
+  };
   function drawActivity() {
+    const stop = $('stop-turn');
+    stop.hidden = !(live && selected?.activeTurn && selected.streamStatus === 'Live');
+    stop.disabled = Boolean(selected?.activeTurn && selected.stopping === selected.activeTurn);
     const status = selected?.streamStatus === 'Live' && selected.activity;
     const label = $('agent-activity');
     label.hidden = !status;
@@ -781,6 +796,9 @@ async function start() {
           return;
         }
         if (event.branch_id === view.branch) {
+          if (type === 'TurnStarted') view.activeTurn = event.turn_id || payload.turn_id;
+          if (type === 'TurnFinished' && view.activeTurn === (event.turn_id || payload.turn_id)) view.activeTurn = null;
+          if (selected === view && (type === 'TurnStarted' || type === 'TurnFinished')) drawActivity();
           const status = agentActivity(view.activity || '', event);
           if (view.activity !== status) {
             view.activity = status;

@@ -7409,6 +7409,7 @@ async fn control_persistence_survives_restart_via_protocol_path() {
             &format!("sessions/{}/cancel", created.session.session_id),
         )
         .json(&CancelSessionRequest {
+            turn_id: None,
             branch_id: created.branch.branch_id,
             reason: Some("wrong branch".to_owned()),
         })
@@ -7416,6 +7417,12 @@ async fn control_persistence_survives_restart_via_protocol_path() {
         .await
         .expect("cross-branch cancel response");
     assert_eq!(wrong_cancel.status(), StatusCode::BAD_REQUEST);
+    let stale_cancel = first_server.request(&raw_client, Method::POST,
+        &format!("sessions/{}/cancel", created.session.session_id))
+        .json(&CancelSessionRequest { branch_id, turn_id: Some(bt_core::TurnId::new()), reason: None })
+        .send().await.expect("stale stop response");
+    assert!(!stale_cancel.status().is_success());
+
     assert!(
         !first_server
             .runtime
@@ -7444,6 +7451,7 @@ async fn control_persistence_survives_restart_via_protocol_path() {
         .cancel_session(
             created.session.session_id,
             &CancelSessionRequest {
+                turn_id: None,
                 branch_id,
                 reason: Some("user request".to_owned()),
             },
@@ -9198,6 +9206,7 @@ async fn cancellation_interrupts_approval_resumed_shell_and_records_one_terminal
             &format!("sessions/{}/cancel", session.session_id),
         )
         .json(&bt_protocol::CancelSessionRequest {
+            turn_id: None,
             branch_id: branch.branch_id,
             reason: Some("stop resumed shell".to_owned()),
         })
@@ -10510,6 +10519,7 @@ async fn idle_cancel_request_does_not_queue_next_direct_message() {
             &format!("sessions/{}/cancel", created.session.session_id),
         )
         .json(&CancelSessionRequest {
+            turn_id: None,
             branch_id: created.branch.branch_id,
             reason: Some("cancel before follow-up".to_owned()),
         })
@@ -10721,6 +10731,7 @@ async fn cancel_during_in_flight_turn_drops_pending_steer_follow_up() {
             &format!("sessions/{}/cancel", created.session.session_id),
         )
         .json(&bt_protocol::CancelSessionRequest {
+            turn_id: None,
             branch_id: created.branch.branch_id,
             reason: Some("stop".to_owned()),
         })

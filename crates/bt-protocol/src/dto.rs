@@ -344,6 +344,9 @@ pub struct AnswerToolRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CancelSessionRequest {
     pub branch_id: BranchId,
+    /// When present, stop only the turn the operator actually saw.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
     pub reason: Option<String>,
 }
 

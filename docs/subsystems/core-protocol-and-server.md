@@ -204,7 +204,7 @@ the branch belongs to the path session and pass the same identity into runtime
 events. Settings and budget remain session-scoped projections; their branch is
 canonical provenance for the operator invocation. While a turn is active,
 cancel and steer additionally require the requested branch to own that turn; a
-mismatch returns a protocol error before any event is appended. This keeps the
+mismatch returns a protocol error before any event is appended. The browser also sends the observed turn ID with Stop so a delayed click cannot cancel the next turn. This keeps the
 canonical event branch equal to the work that was actually controlled.
 
 Extended-tool sessions also register four server-hosted model tools over the

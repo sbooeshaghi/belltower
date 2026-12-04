@@ -126,6 +126,7 @@ impl ChatApp {
                 .cancel_session(
                     session_id,
                     &CancelSessionRequest {
+                        turn_id: None,
                         branch_id,
                         reason: Some("cancelled from bt-tui".to_owned()),
                     },

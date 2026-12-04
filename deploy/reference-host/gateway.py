@@ -26,7 +26,7 @@ GET = re.compile(
     + "/raw_chunks/page)"
 )
 POST = re.compile(
-    r"(?:|name|chat|message|spawn|approve|approval-mode|answer|file|queue/"
+    r"(?:|name|chat|message|spawn|cancel|approve|approval-mode|answer|file|queue/"
     + ID
     + "/dispatch)"
 )
@@ -364,6 +364,8 @@ async def proxy(request):
                     raise PermissionError()
             if action in ("chat", "spawn", "approval-mode"):
                 body["participant"] = subject
+            if action == "cancel":
+                body["reason"] = "Stopped by " + subject
             if action == "message":
                 msg = body["message"]
                 if (

@@ -200,6 +200,7 @@ fn session_control_fixtures() -> SessionControlFixtures {
             budget: sample_budget_config(),
         },
         cancel_session_request: CancelSessionRequest {
+            turn_id: None,
             branch_id: branch_id(),
             reason: Some("operator requested cancellation".to_owned()),
         },

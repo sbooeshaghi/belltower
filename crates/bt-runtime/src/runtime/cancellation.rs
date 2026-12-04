@@ -14,6 +14,13 @@ impl BelltowerRuntime {
         branch_id: bt_core::BranchId,
         reason: impl Into<String>,
     ) -> Result<i64> {
+        self.cancel_expected_turn(session_id, branch_id, None, reason)
+    }
+
+    pub fn cancel_expected_turn(
+        &self, session_id: SessionId, branch_id: bt_core::BranchId, expected: Option<TurnId>,
+        reason: impl Into<String>,
+    ) -> Result<i64> {
         let event = EventEnvelope::new(
             session_id,
             branch_id,
@@ -29,6 +36,11 @@ impl BelltowerRuntime {
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
         let active_claim = store.active_turn_claim(session_id)?;
+        if let Some(turn) = expected
+            && active_claim != Some((branch_id, turn))
+        {
+            return Err(bt_core::BelltowerError::InvalidState("This turn has already ended.".into()));
+        }
         if let Some((active_branch_id, _)) = active_claim
             && active_branch_id != branch_id
         {

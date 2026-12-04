@@ -24,9 +24,10 @@ pub(super) async fn cancel_session(
 ) -> Result<StatusCode, ApiError> {
     let session = require_session(&state, session_id)?;
     let branch = require_branch(&state, session_id, request.branch_id, "branch")?;
-    state.runtime.cancel_session(
+    state.runtime.cancel_expected_turn(
         session.session_id,
         branch.branch_id,
+        request.turn_id,
         request.reason.unwrap_or_else(|| "cancelled".to_owned()),
     )?;
     Ok(StatusCode::ACCEPTED)
