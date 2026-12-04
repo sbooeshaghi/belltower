@@ -53,6 +53,7 @@ impl BelltowerRuntime {
                 "branch {branch_id} does not own the active turn on branch {active_branch_id}"
             )));
         }
+        let event = apply_turn_id(event, expected);
         let seq_id = store.append_event(&event)?;
 
         // The canonical append happens first. While the store serialization

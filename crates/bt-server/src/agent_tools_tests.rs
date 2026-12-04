@@ -116,7 +116,6 @@ async fn spawn_agent_inherits_the_parent_connection_and_model() {
                 "call_id": "call-inherited-model-spawn",
                 "objective": "review the proof",
                 "display_name": "independent-reviewer",
-
                 "allow_shared_workspace": true
             }),
             context(),

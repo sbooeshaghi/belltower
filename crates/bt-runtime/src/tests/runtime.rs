@@ -1584,6 +1584,47 @@ fn runtime_round_trips_raw_chunks() {
 }
 
 #[test]
+fn a_new_child_uses_the_updated_parent_model_and_route() {
+    let temp = NamedTempFile::new().unwrap();
+    let runtime =
+        BelltowerRuntime::open(BelltowerConfig::from_embedded().unwrap(), temp.path()).unwrap();
+    let (root, branch) = runtime
+        .create_session(
+            "/tmp/project".into(),
+            ConnectionId::new("local"),
+            None,
+            SessionToolMode::Extended,
+            None,
+            None,
+        )
+        .unwrap();
+    let parent = runtime
+        .update_session_settings(
+            root.session_id,
+            branch.branch_id,
+            Some(ConnectionId::new("openrouter")),
+            Some(Some("lab/reviewer".into())),
+            None,
+            Some("example/fast".into()),
+        )
+        .unwrap();
+    let (child, _) = runtime
+        .spawn_child_session(
+            root.session_id,
+            branch.branch_id,
+            None,
+            "Review the measurement".into(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(child.connection_id, parent.connection_id);
+    assert_eq!(child.model_id, parent.model_id);
+    assert_eq!(child.provider_endpoint.as_deref(), Some("example/fast"));
+}
+
+#[test]
 fn session_inspection_reports_cost_summary() {
     let config = BelltowerConfig::from_embedded().expect("config");
     let file = NamedTempFile::new().expect("tempfile");
@@ -1655,14 +1696,19 @@ fn session_inspection_reports_cost_summary() {
         .inspect_session(session.session_id)
         .expect("inspect session")
         .expect("session inspection");
-    let usage = runtime.session_usage(session.session_id).expect("session usage");
+    let usage = runtime
+        .session_usage(session.session_id)
+        .expect("session usage");
     assert_eq!(usage.calls, 1);
     assert_eq!(usage.tokens, 2_000_000);
     assert_eq!(usage.calls_without_usage, 0);
     assert_eq!(usage.unpriced_calls, 0);
     assert_cost_close(usage.cost_usd, 9.825);
     assert_eq!((usage.call_duration_ms, usage.turn_duration_ms), (42, 42));
-    assert_eq!(usage.models.into_iter().collect::<Vec<_>>(), ["gpt-5.4-mini"]);
+    assert_eq!(
+        usage.models.into_iter().collect::<Vec<_>>(),
+        ["gpt-5.4-mini"]
+    );
     let cost = inspection.cost_summary.expect("cost summary");
     assert_eq!(cost.prompt_tokens, 1_000_000);
     assert_eq!(cost.completion_tokens, 1_000_000);

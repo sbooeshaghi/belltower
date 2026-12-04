@@ -35,7 +35,9 @@ pub(super) fn parse_endpoints(payload: Value) -> Result<Vec<ModelEndpoint>> {
                 tag: row["tag"].as_str().map(str::to_owned),
                 input_usd_per_token: row["pricing"]["prompt"].as_str().map(str::to_owned),
                 output_usd_per_token: row["pricing"]["completion"].as_str().map(str::to_owned),
-                cache_read_usd_per_token: row["pricing"]["input_cache_read"].as_str().map(str::to_owned),
+                cache_read_usd_per_token: row["pricing"]["input_cache_read"]
+                    .as_str()
+                    .map(str::to_owned),
                 quantization: row["quantization"].as_str().map(str::to_owned),
                 latency_p50_ms: row["latency_last_30m"]["p50"]
                     .as_f64()
