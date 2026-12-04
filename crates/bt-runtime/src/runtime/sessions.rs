@@ -514,7 +514,13 @@ impl BelltowerRuntime {
         }
 
         let child_session = SessionRecord {
-            provider_endpoint: None,
+            provider_endpoint: if child_connection_id == parent_session.connection_id
+                && child_model_id == parent_session.model_id
+            {
+                parent_session.provider_endpoint.clone()
+            } else {
+                None
+            },
             session_id: SessionId::new(),
             project_root: parent_session.project_root.clone(),
             connection_id: child_connection_id.clone(),

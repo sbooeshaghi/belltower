@@ -15,15 +15,20 @@ function parts(message, name, summary = false) {
   }).join('\n\n');
 }
 
-export function appendChunk(partial, event) {
+export function callModel(data) {
+  return data.model && [data.model, data.serving_provider].filter(Boolean).join(' · ');
+}
+
+export function appendChunk(partial, event, model) {
   const {llm_call_ordinal:ordinal, deltas} = event.payload.CompletionChunk;
+  if (ordinal === 0) return partial;
   for (const delta of deltas) {
     const text = delta.AppendText?.text || delta.AppendRefusal?.text;
     const reasoning = delta.AppendReasoning;
     const thought = reasoning && !reasoning.redacted && reasoning.text;
     if (!text && !thought) continue;
     if (!partial || partial.event.turn_id !== event.turn_id || partial.ordinal !== ordinal) {
-      partial = {event, ordinal, text:'', reasoning:'', summary:'', role:'Assistant', type:'message'};
+      partial = {event, ordinal, model, text:'', reasoning:'', summary:'', role:'Assistant', type:'message'};
     }
     if (text) partial.text += text;
     if (thought) partial[reasoning.summary ? 'summary' : 'reasoning'] += thought;
@@ -37,6 +42,11 @@ export function conversation(events) {
   const pending = new Map();
   const completions = new Map();
   const models = new Map();
+  const finishedModels = new Map();
+  for (const event of events) {
+    const call = event.payload.CompletionFinished;
+    if (call?.llm_call_ordinal > 0 && call.model) finishedModels.set(event.turn_id + '/' + call.llm_call_ordinal, callModel(call));
+  }
   const ordinals = new Map();
   const summaryFailures = new Map();
   let paused = false;
@@ -59,8 +69,8 @@ export function conversation(events) {
     const tag = kind(event);
     const data = event.payload[tag];
     if (data.llm_call_ordinal != null) ordinals.set(event.turn_id, data.llm_call_ordinal);
-    if (event.turn_id && data.model && ['CompletionRequested','CompletionFinished','TurnStarted'].includes(tag)) {
-      models.set(event.turn_id, [data.model, data.serving_provider].filter(Boolean).join(' · '));
+    if (event.turn_id && data.model && data.llm_call_ordinal !== 0 && ['CompletionRequested','CompletionFinished','TurnStarted'].includes(tag)) {
+      models.set(event.turn_id, finishedModels.get(event.turn_id + '/' + data.llm_call_ordinal) || callModel(data));
     }
     if (tag === 'CompletionChunk' || tag === 'CompletionFinished') {
       const key = event.turn_id + '/' + data.llm_call_ordinal;
@@ -154,9 +164,15 @@ export function conversation(events) {
         failed.type = 'notice';
         failed.text = 'Context summary used a fallback. The turn continued.';
         summaryFailures.delete(event.turn_id);
+      } else {
+        add({type:'notice', event, text:'Context summary used a fallback. The turn continued.'});
       }
     } else if (tag === 'SessionError') {
-      add({type:'notice', event, text:data.message});
+      // Older journals also emitted a SessionError for the capped maintenance call.
+      // Its original record remains in the trace, alongside the completion.
+      if (!(summaryFailures.has(event.turn_id) && data.message?.includes('context summary ended with MaxTokens; continuing with a deterministic digest'))) {
+        add({type:'notice', event, text:data.message});
+      }
     } else if (tag === 'TurnFinished') {
       paused = data.status === 'failed';
       add({type:'finish', event, status:data.status});

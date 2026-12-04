@@ -210,8 +210,7 @@ canonical event branch equal to the work that was actually controlled.
 Extended-tool sessions also register four server-hosted model tools over the
 same runtime/store boundary:
 
-- `spawn_agent` creates and dispatches one bounded child session, optionally on
-  a different configured connection and model
+- `spawn_agent` creates and dispatches one bounded child session on the parent’s model, connection and serving route
 - the operator route `POST /sessions/{id}/spawn` has the same dispatch
   contract: the objective is delivered as a wake instruction and the child
   starts immediately; `dispatch: false` opts into a prepared-but-idle child

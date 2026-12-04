@@ -174,6 +174,20 @@ test('the transcript distinguishes a recovered summary failure from a failed ans
   assert.match(summary.text, /turn continued/);
   assert.equal(reply.type, 'failure');
   assert.equal(conversation([error(0)])[0].type, 'failure');
+  const legacy = event({SessionError:{message:'provider error: context summary ended with MaxTokens; continuing with a deterministic digest'}});
+  assert.equal(conversation([error(0), legacy, fallback]).length, 1);
+  assert.equal(conversation([fallback])[0].type, 'notice');
+});
+
+test('the answer keeps its call model when an endpoint is recorded later or a summary uses another model', () => {
+  const ev = payload => ({turn_id:'t', payload});
+  const msg = ev({MessageAppended:{message:{role:'Assistant', parts:[{Text:{text:'Answer'}}]}}});
+  const first = ev({CompletionRequested:{model:'answer',llm_call_ordinal:1}});
+  const maintenance = ev({CompletionRequested:{model:'summary',llm_call_ordinal:0}});
+  const end = ev({CompletionFinished:{model:'answer',serving_provider:'Endpoint',llm_call_ordinal:1}});
+  assert.equal(conversation([first, maintenance, msg, end])[0].model, 'answer · Endpoint');
+  assert.equal(appendChunk(null, ev({CompletionChunk:{llm_call_ordinal:0,deltas:[{AppendText:{text:'internal'}}]}})), null);
+  assert.equal(appendChunk(null, ev({CompletionChunk:{llm_call_ordinal:1,deltas:[{AppendText:{text:'hi'}}]}}),'answer').model,'answer');
 });
 
 test('image-only posts stay visible and the composer hashes the original bytes', async () => {

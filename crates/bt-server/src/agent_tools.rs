@@ -5,7 +5,7 @@
 
 use crate::AppState;
 use bt_core::{
-    ApprovalRequirement, BelltowerError, BranchId, ConnectionId, EventPayload,
+    ApprovalRequirement, BelltowerError, BranchId, EventPayload,
     RelatedSessionDeliveryMode, RelatedSessionMessageDirection, RelatedSessionMessageId,
     RelatedSessionMessageKind, RelatedSessionMessageStatus, Result, SessionId, ToolCallId,
     ToolContext, ToolDisplayGroup, ToolExecutionMode, ToolExecutor, ToolInterruptBehavior,
@@ -62,31 +62,9 @@ struct SpawnAgentTool {
 
 impl ToolExecutor for SpawnAgentTool {
     fn spec(&self) -> ToolSpec {
-        // The registry is rebuilt per turn, so the spec can advertise the
-        // LIVE connection inventory — models cannot guess ids like "ollama"
-        // when the real id is "local".
-        let mut connections = self
-            .state
-            .runtime
-            .connections()
-            .into_iter()
-            .map(|connection| (connection.id.to_string(), connection.default_model))
-            .collect::<Vec<_>>();
-        connections.sort();
-        let connection_ids = connections
-            .iter()
-            .map(|(id, _)| Value::String(id.clone()))
-            .collect::<Vec<_>>();
-        let inventory = connections
-            .iter()
-            .map(|(id, default_model)| format!("{id} (default model: {default_model})"))
-            .collect::<Vec<_>>()
-            .join("; ");
         ToolSpec {
             name: "spawn_agent".to_owned(),
-            description: format!(
-                "Start an agent on a bounded objective and continue your own work. Its final answer returns automatically. The child may use another configured connection and model. Children share the parent's project root, so allow_shared_workspace must be explicitly true and human approval is required. Configured connections: {inventory}."
-            ),
+            description: "Start an agent on a bounded objective using your current model and route. Continue your own work. Its final answer returns automatically. Children share your project root and require explicit workspace consent and tool approval.".to_owned(),
             parameters_schema: json!({
                 "type": "object",
                 "required": ["objective", "allow_shared_workspace", "call_id"],
@@ -97,15 +75,6 @@ impl ToolExecutor for SpawnAgentTool {
                         "description": "A concrete, self-contained objective for the child agent."
                     },
                     "display_name": {"type": "string"},
-                    "connection_id": {
-                        "type": "string",
-                        "enum": connection_ids,
-                        "description": "Configured Belltower connection id. Omit to inherit the parent connection."
-                    },
-                    "model_id": {
-                        "type": "string",
-                        "description": "Model id for the child. Omit to inherit when using the parent connection."
-                    },
                     "allow_shared_workspace": {
                         "type": "boolean",
                         "description": "Must be true to acknowledge that parent and child currently share one project root."
@@ -155,8 +124,6 @@ impl ToolExecutor for SpawnAgentTool {
             }
             let objective = required_string(&arguments, "objective")?;
             let display_name = optional_string(&arguments, "display_name");
-            let connection_id = optional_string(&arguments, "connection_id").map(ConnectionId::new);
-            let model_id = optional_string(&arguments, "model_id");
             let parent_turn_id = Some(active_turn_id(
                 &self.state.runtime,
                 self.session_id,
@@ -187,8 +154,8 @@ impl ToolExecutor for SpawnAgentTool {
                     parent_turn_id,
                     objective,
                     display_name,
-                    connection_id,
-                    model_id,
+                    None,
+                    None,
                 )?;
             if child_auto_approval {
                 self.state

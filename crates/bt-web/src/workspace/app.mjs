@@ -4,7 +4,7 @@ import {addressesPerson, bindMentions, mentionOptions, mentionParts} from './men
 import {previewSpaces, bindSpaces, audienceLabel, chooseAudience} from './preview.mjs';
 import {fileBrowser} from './file-browser.mjs';
 import {fileView, treeEntries} from './files.mjs';
-import {activitySummary, appendChunk, conversation, kind, reportExcerpt, timestamp, toolLabel, toolOutcome} from './thread.mjs';
+import {activitySummary, appendChunk, callModel, conversation, kind, reportExcerpt, timestamp, toolLabel, toolOutcome} from './thread.mjs';
 import {agentActivity, modelFeatures, modelLatency, modelModality, modelRate, mentionsAgent, liveClient, messageId, wireTime} from './live.mjs';
 
 const $ = id => document.getElementById(id);
@@ -789,12 +789,16 @@ async function start() {
         }
         if (type === 'CompletionChunk') {
           if (payload.deltas.some(d => d.Finished || d.OpenToolCall || d.AppendToolCallArguments)) view.events.push(event);
-          view.partial = appendChunk(view.partial, event);
+          const call = view.liveCall;
+          view.partial = appendChunk(view.partial, event, call?.turn === event.turn_id && call.ordinal === payload.llm_call_ordinal ? call.model : undefined);
           if (!view.partial) return;
         } else if (!recordedTags.has(type)) return;
         else {
           view.events.push(event);
           view.dirty = true;
+          if (type === 'CompletionRequested' && payload.llm_call_ordinal !== 0) {
+            view.liveCall = {turn:event.turn_id, ordinal:payload.llm_call_ordinal, model:callModel(payload)};
+          }
           if (type === 'MessageAppended' && payload.message.message_id === view.queuedMessage) {
             view.queuedMessage = null;
             if (view === selected) setStatus('');
@@ -1010,16 +1014,11 @@ async function start() {
       option.value = connection.id;
       return option;
     });
-    if (agent) {
-      const inherit = element('option', 'Same as current agent');
-      inherit.value = '';
-      options.unshift(inherit);
-    }
     const single = live.connections.length === 1;
-    $('setup-model').hidden = single && !agent;
-    document.querySelector('label[for="setup-model"]').hidden = single && !agent;
-    connections.hidden = single;
-    document.querySelector('label[for="setup-connection"]').hidden = single;
+    $('setup-model').hidden = single || agent;
+    document.querySelector('label[for="setup-model"]').hidden = single || agent;
+    connections.hidden = single || agent;
+    document.querySelector('label[for="setup-connection"]').hidden = single || agent;
     connections.required = !agent;
     connections.replaceChildren(...options);
     form.onsubmit = async event => {
@@ -1035,7 +1034,7 @@ async function start() {
         if (agent) {
           const task = root;
           await live.json(`/sessions/${session.session_id}/spawn`, {
-            participant:state.name, parent_branch_id:branch, objective, display_name:display_name || null, connection_id, model_id
+            participant:state.name, parent_branch_id:branch, objective, display_name:display_name || null
           });
           await refreshWorkflow(task);
           if (compactTrays.matches && sidebarOpen) toggleSidebar(false);

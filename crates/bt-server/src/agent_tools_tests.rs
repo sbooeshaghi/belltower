@@ -1,5 +1,5 @@
 use super::*;
-use bt_core::{BelltowerConfig, RelatedSessionMessageStatus, Role, SessionToolMode};
+use bt_core::{BelltowerConfig, ConnectionId, RelatedSessionMessageStatus, Role, SessionToolMode};
 use tempfile::NamedTempFile;
 
 fn context() -> ToolContext {
@@ -93,7 +93,7 @@ async fn agent_tool_contract_requires_approval_and_shared_workspace_consent() {
 }
 
 #[tokio::test]
-async fn spawn_agent_uses_the_requested_child_connection_and_model() {
+async fn spawn_agent_inherits_the_parent_connection_and_model() {
     let (state, parent, parent_branch, _file) = fixture();
     let admitted = state
         .runtime
@@ -113,17 +113,16 @@ async fn spawn_agent_uses_the_requested_child_connection_and_model() {
         .expect("spawn agent tool")
         .execute(
             json!({
-                "call_id": "call-mixed-model-spawn",
-                "objective": "review the proof with a different model",
+                "call_id": "call-inherited-model-spawn",
+                "objective": "review the proof",
                 "display_name": "independent-reviewer",
-                "connection_id": "openai",
-                "model_id": "gpt-5.4-mini",
+
                 "allow_shared_workspace": true
             }),
             context(),
         )
         .await
-        .expect("spawn mixed-model child");
+        .expect("spawn child");
 
     let child_session_id = parse_session_id(&result.output, "child_session_id")
         .expect("parse spawned child session id");
@@ -132,8 +131,9 @@ async fn spawn_agent_uses_the_requested_child_connection_and_model() {
         .load_session(child_session_id)
         .expect("load child session")
         .expect("spawned child");
-    assert_eq!(child.connection_id, ConnectionId::new("openai"));
-    assert_eq!(child.model_id.as_deref(), Some("gpt-5.4-mini"));
+    assert_eq!(child.connection_id, parent.connection_id);
+    assert_eq!(child.model_id, parent.model_id);
+    assert_eq!(child.provider_endpoint, parent.provider_endpoint);
     assert_eq!(result.output["status"], "running");
 }
 
