@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
-import {imageInput, agentActivity, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
+import {imageInput, agentActivity, fixedRate, rateRange, sortedRows, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
 
 test('the event stream resumes from the last applied event after disconnect', async t => {
   const requests = [];
@@ -202,4 +202,13 @@ test('image-only posts stay visible and the composer hashes the original bytes',
   assert.equal(blocks[0].author, 'Ada');
   assert.deepEqual(blocks[0].images, [{hash,media_type}]);
   await assert.rejects(imageInput(new File(['text'], 'x.svg', {type:'image/svg+xml'})));
+});
+
+test('picker sorts numeric prices in either direction with unavailable rates last', () => {
+  const routes = [{p:'0.00001'},{p:null},{p:'0'},{p:'0.000002'},{p:'-1'}];
+  const prices = descending => sortedRows(routes, row => fixedRate(row.p), descending).map(r => r.p);
+  assert.deepEqual(prices(false), ['0','0.000002','0.00001',null,'-1']);
+  assert.deepEqual(prices(true), ['0.00001','0.000002','0',null,'-1']);
+  assert.equal(rateRange(routes,'p'),'$0–$10');
+  assert.equal(rateRange(routes,'missing'),'—');
 });

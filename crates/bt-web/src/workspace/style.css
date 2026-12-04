@@ -741,7 +741,8 @@ dialog pre {
 .endpoint-table small { display: block; color: var(--muted); font-weight: normal; overflow-wrap: anywhere; }
 .endpoint-table :is(th, td):is(:nth-child(2), :nth-child(3), :nth-child(4)) { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 @media (max-width: 560px) {
-  .endpoint-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .endpoint-table thead tr { display: flex; flex-wrap: wrap; }
+  .endpoint-table thead th { position: static; }
   .endpoint-table tbody tr { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px 8px; border-bottom: 1px solid var(--line); padding: 6px 0; }
   .endpoint-table tbody :is(th, td) { padding: 0; border: 0; text-align: left; }
   .endpoint-table tbody th { grid-column: 1 / -1; }
@@ -904,3 +905,8 @@ dialog pre {
 .file-save:hover, .file-save:focus-visible { color: var(--ink); background: var(--tint); }
 
 .recorded-image img { display: block; max-width: 100%; max-height: 60vh; object-fit: contain; margin-block: .5rem; }
+
+.sort-column { border: 0; background: transparent; color: inherit; font: inherit; text-align: inherit; padding: 3px; cursor: pointer; }
+.endpoint-table [aria-sort=ascending] .sort-column::after { content: " ↑"; }
+.endpoint-table [aria-sort=descending] .sort-column::after { content: " ↓"; }
+#endpoint-prices { color: var(--muted); font-size: 13px; }

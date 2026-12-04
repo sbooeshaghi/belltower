@@ -35,6 +35,8 @@ pub(super) fn parse_endpoints(payload: Value) -> Result<Vec<ModelEndpoint>> {
                 tag: row["tag"].as_str().map(str::to_owned),
                 input_usd_per_token: row["pricing"]["prompt"].as_str().map(str::to_owned),
                 output_usd_per_token: row["pricing"]["completion"].as_str().map(str::to_owned),
+                cache_read_usd_per_token: row["pricing"]["input_cache_read"].as_str().map(str::to_owned),
+                quantization: row["quantization"].as_str().map(str::to_owned),
                 latency_p50_ms: row["latency_last_30m"]["p50"]
                     .as_f64()
                     .filter(|ms| *ms >= 0.0),
@@ -110,7 +112,7 @@ mod tests {
         .unwrap();
         assert_eq!(alias.path(), "/v1/models/~example/latest/endpoints");
         let rows = parse_endpoints(json!({"data":{"endpoints":[
-            {"provider_name":"Example","tag":"example/fast","pricing":{"prompt":"0","completion":"0.000001"},
+            {"provider_name":"Example","tag":"example/fast","pricing":{"prompt":"0","completion":"0.000001","input_cache_read":"0"},"quantization":"fp8",
              "latency_last_30m":{"p50":245.5,"p90":800},"context_length":2048,"max_completion_tokens":256,"supported_parameters":["temperature","tools"]},
             {"provider_name":"Example","tag":"example/large","supported_parameters":["reasoning"]}
         ]}})).unwrap();
@@ -118,6 +120,9 @@ mod tests {
         assert_eq!(rows[0].input_usd_per_token.as_deref(), Some("0"));
         assert_eq!(rows[0].latency_p50_ms, Some(245.5));
         assert_eq!(rows[1].latency_p50_ms, None);
+        assert_eq!(rows[0].quantization.as_deref(), Some("fp8"));
+        assert_eq!(rows[0].cache_read_usd_per_token.as_deref(), Some("0"));
+        assert_eq!(rows[1].cache_read_usd_per_token, None);
         assert_eq!(rows[0].output_usd_per_token.as_deref(), Some("0.000001"));
         assert_eq!(
             (rows[0].context_tokens, rows[0].max_output_tokens),

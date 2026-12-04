@@ -5,7 +5,7 @@ import {previewSpaces, bindSpaces, audienceLabel, chooseAudience} from './previe
 import {fileBrowser} from './file-browser.mjs';
 import {fileView, treeEntries} from './files.mjs';
 import {activitySummary, appendChunk, callModel, conversation, kind, reportExcerpt, timestamp, toolLabel, toolOutcome} from './thread.mjs';
-import {agentActivity, modelFeatures, modelLatency, modelModality, modelRate, mentionsAgent, liveClient, messageId, wireTime} from './live.mjs';
+import {agentActivity, fixedRate, rateRange, sortedRows, modelFeatures, modelLatency, modelModality, modelRate, mentionsAgent, liveClient, messageId, wireTime} from './live.mjs';
 
 const $ = id => document.getElementById(id);
 const timestampFormat = new Intl.DateTimeFormat(undefined, {hour:'2-digit', minute:'2-digit', second:'2-digit'});
@@ -42,18 +42,33 @@ function endpointTable(endpoints, model, currentTag, choose) {
   const table = element('table', null, 'endpoint-table');
   table.setAttribute('aria-labelledby', 'endpoint-heading');
   const head = table.createTHead().insertRow();
-  const columns = ['Provider', 'Input', 'Output', 'Latency', 'Model modality', 'Reasoning'];
-  for (const label of columns) {
-    const column = element('th', label);
-    column.scope = 'col';
-    if (label === 'Latency') column.title = 'Median time to first token over the past 30 minutes';
-    if (label === 'Reasoning') column.title = 'Whether the endpoint advertises support for reasoning';
-    head.append(column);
-  }
   const body = table.createTBody();
   const modality = modelModality(model.details) || '—';
+  const reasoning = route => route.supported_parameters.some(p => ['reasoning','include_reasoning','reasoning_effort'].includes(p));
+  const columns = [
+    ['Provider', r => r.provider], ['Input', r => fixedRate(r.input_usd_per_token)],
+    ['Output', r => fixedRate(r.output_usd_per_token)], ['Latency', r => r.latency_p50_ms],
+    ['Model modality', () => modality], ['Reasoning', r => Number(reasoning(r))]
+  ];
+  const rows = [];
+  let sortKey, descending;
+  for (const [label, get] of columns) {
+    const column = element('th');
+    column.scope = 'col';
+    const toggle = button(label, () => {
+      descending = sortKey === label && !descending;
+      sortKey = label;
+      for (const th of head.cells) th.removeAttribute('aria-sort');
+      column.setAttribute('aria-sort', descending ? 'descending' : 'ascending');
+      body.append(...sortedRows(rows, item => get(item.route), descending).map(item => item.row));
+    }, 'sort-column');
+    if (label === 'Latency') toggle.title = 'Median time to first token over the past 30 minutes';
+    column.append(toggle);
+    head.append(column);
+  }
   for (const route of endpoints) {
     const row = body.insertRow();
+    rows.push({row,route});
     const provider = element('th');
     const pick = button(route.provider, () => choose(route.tag), 'route-name');
     pick.disabled = !route.tag;
@@ -62,14 +77,19 @@ function endpointTable(endpoints, model, currentTag, choose) {
     provider.scope = 'row';
     if (route.tag) pick.append(' ', element('small', route.tag));
     provider.append(pick);
+    const specs = [route.quantization?.toUpperCase(),
+      route.context_tokens && route.context_tokens.toLocaleString() + ' context',
+      route.max_output_tokens && route.max_output_tokens.toLocaleString() + ' max output',
+      fixedRate(route.cache_read_usd_per_token) != null && modelRate(route.cache_read_usd_per_token) + ' cached input'
+    ].filter(Boolean);
+    if (specs.length) provider.append(element('small', specs.join(' · ')));
     row.append(provider);
-    const reasoning = route.supported_parameters.some(p => ['reasoning','include_reasoning','reasoning_effort'].includes(p));
     const values = [modelRate(route.input_usd_per_token), modelRate(route.output_usd_per_token),
-      modelLatency(route.latency_p50_ms), modality, reasoning ? 'Yes' : 'Unlisted'];
+      modelLatency(route.latency_p50_ms), modality, reasoning(route) ? 'Yes' : 'Unlisted'];
     values.forEach((value, i) => {
       const cell = row.insertCell();
       cell.textContent = value;
-      cell.dataset.label = columns[i + 1];
+      cell.dataset.label = columns[i + 1][0];
       if (value === '—') cell.title = 'Not reported';
     });
   }
@@ -1877,6 +1897,7 @@ async function start() {
       title.textContent = option.label;
       error.textContent = '';
       table.replaceChildren();
+      $('endpoint-prices').textContent = '';
       const currentTag = option.value === current ? view.session.provider_endpoint : null;
       automatic.setAttribute('aria-current', String(!currentTag));
       automatic.onclick = () => apply(option);
@@ -1893,7 +1914,10 @@ async function start() {
         }
         status.textContent = routes.length ? '' : 'OpenRouter lists no endpoints for this model ID.';
         if (currentTag && !routes.some(r => r.tag === currentTag)) status.textContent = 'Current endpoint is no longer listed: ' + currentTag;
-        if (routes.length) table.append(endpointTable(routes, option, currentTag, tag => apply(option, tag)));
+        if (routes.length) {
+          $('endpoint-prices').textContent = 'Listed input ' + rateRange(routes,'input_usd_per_token') + ' · output ' + rateRange(routes,'output_usd_per_token');
+          table.append(endpointTable(routes, option, currentTag, tag => apply(option, tag)));
+        }
       } catch (e) {
         if (!active() || controller.signal.aborted) return;
         status.textContent = 'Could not load providers. ';
@@ -1930,10 +1954,13 @@ async function start() {
       const prices = options.some(option => option.details);
       $('model-label').textContent = prices ? 'USD per million tokens' : '';
       list.classList.toggle('with-prices', prices);
+      const columns = [['Model', o => o.label], ['Input', o => fixedRate(o.details?.input_usd_per_token)], ['Output', o => fixedRate(o.details?.output_usd_per_token)]];
+      let sortColumn, descending;
       function filterModels() {
         const words = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-        const rows = options.filter(option => words.every(word =>
-          (option.label + ' ' + (option.features || '')).toLowerCase().includes(word))).map(option => {
+        const matching = options.filter(option => words.every(word =>
+          (option.label + ' ' + (option.features || '')).toLowerCase().includes(word)));
+        const rows = sortedRows(matching, sortColumn?.[1], descending).map(option => {
           const row = button('', () => hasProviders ? providerPage(option, row) : apply(option), 'model-row');
           if (option.value === current) row.setAttribute('aria-current', 'true');
           const name = element('span', option.label, 'model-name');
@@ -1953,7 +1980,17 @@ async function start() {
         list.replaceChildren();
         if (prices && rows.length) {
           const header = element('div',null,'model-columns');
-          header.append(element('span','Model'),element('span','Input'),element('span','Output'));
+          columns.forEach((column, index) => {
+            const active = column === sortColumn;
+            const toggle = button(column[0] + (active ? descending ? ' ↓' : ' ↑' : ''), () => {
+              descending = column === sortColumn && !descending;
+              sortColumn = column;
+              filterModels();
+              list.querySelectorAll('.sort-column')[index].focus();
+            }, 'sort-column');
+            toggle.setAttribute('aria-label','Sort by ' + column[0] + (active ? descending ? ', descending' : ', ascending' : ''));
+            header.append(toggle);
+          });
           list.append(header);
         }
         list.append(...rows);
@@ -1963,7 +2000,7 @@ async function start() {
       search.onkeydown = event => {
         if (event.key === 'ArrowDown' || event.key === 'Enter') {
           event.preventDefault();
-          const first = list.querySelector('button');
+          const first = list.querySelector('.model-row');
           if (event.key === 'Enter') first?.click(); else first?.focus();
         }
       };

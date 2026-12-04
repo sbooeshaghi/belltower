@@ -147,11 +147,29 @@ export function agentActivity(previous, event) {
 }
 
 // OpenRouter publishes decimal USD per token. Missing and variable rates have no fixed price.
+export function fixedRate(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
 export function modelRate(raw) {
-  if (typeof raw !== 'string' || !raw.trim()) return '—';
-  const rate = Number(raw) * 1_000_000;
-  if (!Number.isFinite(rate) || rate < 0) return '—';
-  return '$' + rate.toLocaleString('en-US', {maximumSignificantDigits: 8});
+  const rate = fixedRate(raw);
+  return rate === null ? '—' : '$' + (rate * 1e6).toLocaleString('en-US', {maximumSignificantDigits:8});
+}
+export function rateRange(routes, field) {
+  const known = routes.map(row => fixedRate(row[field])).filter(value => value !== null);
+  if (!known.length) return '—';
+  const lo = Math.min(...known), hi = Math.max(...known);
+  return modelRate(String(lo)) + (lo === hi ? '' : '–' + modelRate(String(hi)));
+}
+export function sortedRows(rows, get, desc) {
+  if (!get) return rows;
+  return [...rows].sort((a, b) => {
+    const x = get(a), y = get(b);
+    if (x == null || y == null) return Number(x == null) - Number(y == null);
+    const order = typeof x === 'number' ? x - y : String(x).localeCompare(String(y));
+    return desc ? -order : order;
+  });
 }
 
 export function modelModality(details) {

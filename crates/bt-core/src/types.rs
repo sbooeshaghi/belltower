@@ -1287,6 +1287,10 @@ pub struct ModelEndpoint {
     pub tag: Option<String>,
     pub input_usd_per_token: Option<String>,
     pub output_usd_per_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_usd_per_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantization: Option<String>,
     /// Median time to first token over the provider's last 30 minutes, in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latency_p50_ms: Option<f64>,
