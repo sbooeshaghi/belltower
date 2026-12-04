@@ -299,6 +299,7 @@ impl BelltowerRuntime {
 /// Summary text is accumulated only for context assembly; evidence is committed live.
 struct CollectedSummarization {
     summary_text: String,
+    finish_reason: FinishReason,
 }
 
 impl TurnOrchestrator<'_> {
@@ -435,20 +436,21 @@ impl TurnOrchestrator<'_> {
                     }
                 }
             }
-            if let Some(reason) = terminal
-                .as_ref()
-                .filter(|reason| **reason != FinishReason::Stop)
-            {
+            let reason = terminal.unwrap_or(FinishReason::Stop);
+            if !matches!(reason, FinishReason::Stop | FinishReason::MaxTokens) {
                 return Err(BelltowerError::Provider(format!(
                     "context summary ended with {reason:?}; continuing with a deterministic digest"
                 )));
             }
-            if summary_text.trim().is_empty() {
+            if reason == FinishReason::Stop && summary_text.trim().is_empty() {
                 return Err(BelltowerError::Provider(
                     "summarization completion returned no text".into(),
                 ));
             }
-            Ok(CollectedSummarization { summary_text })
+            Ok(CollectedSummarization {
+                summary_text,
+                finish_reason: reason,
+            })
         })
         .await;
         if record_failed {
@@ -462,7 +464,7 @@ impl TurnOrchestrator<'_> {
         let finish_reason = match &collection {
             None => FinishReason::Cancelled,
             Some(Err(_)) => FinishReason::Error,
-            Some(Ok(_)) => FinishReason::Stop,
+            Some(Ok(collected)) => collected.finish_reason.clone(),
         };
         self.runtime.record_completion_finished(
             session.session_id,
@@ -483,6 +485,13 @@ impl TurnOrchestrator<'_> {
             return Ok(None);
         };
         match collection {
+            Ok(collected) if collected.finish_reason == FinishReason::MaxTokens => {
+                Ok(Some(TurnContextCompactionInputs {
+                    observed_context_tokens,
+                    summary_override: None,
+                    reason_suffix: Some("summary=fallback_digest; finish_reason=MaxTokens".into()),
+                }))
+            }
             Ok(collected) => {
                 let summary_text = collected.summary_text.clone();
                 Ok(Some(TurnContextCompactionInputs {
@@ -1084,6 +1093,7 @@ mod cancellation_tests {
         cancellation.cancel();
         let collected = CollectedSummarization {
             summary_text: "must not be recorded".to_owned(),
+            finish_reason: bt_core::FinishReason::Stop,
         };
 
         let result = collect_summarization_with_cancel_precedence(

@@ -76,8 +76,8 @@ pub struct CompactionPlan {
     /// will be dropped, sized to the summarizer model's window. Submit as
     /// the single user message of the summarization completion.
     pub summarization_transcript: String,
-    /// Token budget reserved for the summary in the compacted context; use
-    /// as the summarization completion's `max_tokens`.
+    /// Completion budget, including room for model reasoning. The retained
+    /// summary has its own, smaller budget in the compacted context.
     pub summary_budget_tokens: u64,
 }
 
@@ -326,9 +326,14 @@ impl ContextAssembler {
         }
 
         let summarizer_window = self.context_window_for(provider, summarizer_model);
+        let generation_budget = (selection.summary_budget
+            + selection
+                .summary_budget
+                .min(self.config.context.reserve_tokens))
+        .min((summarizer_window / 2).max(1));
         let input_budget = summarizer_window
             .saturating_sub(self.config.context.reserve_tokens)
-            .saturating_sub(selection.summary_budget)
+            .saturating_sub(generation_budget)
             .saturating_sub(SUMMARIZATION_PROMPT_OVERHEAD_TOKENS)
             .max(512);
         Some(CompactionPlan {
@@ -338,7 +343,7 @@ impl ContextAssembler {
                 &selection.dropped,
                 input_budget,
             ),
-            summary_budget_tokens: selection.summary_budget,
+            summary_budget_tokens: generation_budget,
         })
     }
 
