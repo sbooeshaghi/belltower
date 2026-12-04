@@ -567,7 +567,7 @@ async function start() {
   let connectionStatus = '';
   let actionStatus = '';
   let needsRender = false;
-  let jumpTurn;
+  let jumpTurn, matchRecord;
 
   const thread = $('thread');
   const input = $('message-input');
@@ -915,7 +915,7 @@ async function start() {
             candidate.blocks = conversation(candidate.events);
             candidate.dirty = false;
           }
-          const follow = nearLatest();
+          const follow = !$('search').value.trim() && nearLatest();
           renderPeople();
           if (redraw) renderThread();
           else renderPartial();
@@ -959,17 +959,20 @@ async function start() {
       const page = await live.json('/sessions/'+view.session.session_id+'/chat/history?through='+view.older);
       if (sessions.get(view.session.session_id) !== view) return;
       view.older = page.older;
+      view.historyError = false;
       view.events = [...page.events.filter(event => recordedTags.has(kind(event)) || kind(event) === 'CompletionChunk'), ...view.events];
       view.blocks = conversation(view.events);
       if (selected !== view) return;
       const anchor = [...thread.children].find(el => el.dataset.record && el.getBoundingClientRect().bottom >= thread.getBoundingClientRect().top);
       const top = anchor?.getBoundingClientRect().top;
+      const wasSeeking = $('search').value.trim() && !matchRecord;
       renderPeople(); renderThread();
       const next = anchor && thread.querySelector('[data-record="'+CSS.escape(anchor.dataset.record)+'"]');
-      if (next) thread.scrollTop += next.getBoundingClientRect().top - top;
+      if (next && !(wasSeeking && matchRecord)) thread.scrollTop += next.getBoundingClientRect().top - top;
       if (jumpTurn) jumpToTurn();
     } catch (error) {
-      if (selected === view) setStatus(error.message);
+      view.historyError = true;
+      if (selected === view) { setStatus(error.message); renderThread(); }
       return;
     } finally { view.loadingOlder = false; }
     if (selected === view && (jumpTurn || $('search').value.trim())) void olderMessages(view);
@@ -1512,15 +1515,28 @@ async function start() {
     $('search-bar').hidden = !open;
     $('show-search').setAttribute('aria-expanded', String(open));
     if (open) $('search').focus();
-    else $('search').value = '';
+    else { $('search').value = ''; matchRecord = null; }
   }
   $('show-search').onclick = () => {
     const filtered = Boolean($('search').value.trim());
     setSearch($('search-bar').hidden);
     if (filtered) renderThread();
   };
+  function moveMatch(direction) {
+    const rows = [...thread.querySelectorAll('[data-match]')];
+    if (!rows.length) return;
+    const here = rows.findIndex(row => row.dataset.record === matchRecord);
+    const index = (here + direction + rows.length) % rows.length;
+    matchRecord = rows[index].dataset.record;
+    showMatch(rows, true);
+  }
+  $('previous-match').onclick = () => moveMatch(-1);
+  $('next-match').onclick = () => moveMatch(1);
   $('search').addEventListener('keydown', event => {
-    if (event.key === 'Escape') {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      moveMatch(event.shiftKey ? -1 : 1);
+    } else if (event.key === 'Escape') {
       $('show-search').click();
       $('show-search').focus();
     }
@@ -1762,51 +1778,71 @@ async function start() {
       return block.items.some(item => activityMatches(item, query));
     }
     if (live && block.role === 'User' && mentionParts(block.text,chatMentions()).some(part => part.target?.name.toLowerCase().includes(query))) return true;
-    return [block.text, block.author, block.author && display(block.author), sessions.get(block.session)?.name].some(text => text?.toLowerCase().includes(query));
+    return [block.text, block.author, block.model, block.author && display(block.author), sessions.get(block.session)?.name].some(text => text?.toLowerCase().includes(query));
+  }
+
+  function showMatch(rows, scroll) {
+    const query = $('search').value.trim();
+    let index = rows.findIndex(row => row.dataset.record === matchRecord);
+    if (index < 0) index = rows.length - 1;
+    for (const row of rows) row.classList.remove('current-match');
+    const target = rows[index];
+    matchRecord = target?.dataset.record;
+    if (target) {
+      target.classList.add('current-match');
+      if (scroll) target.scrollIntoView({block:'center'});
+    }
+    const more = selected?.older != null;
+    const count = rows.length ? (index + 1) + ' of ' + rows.length : 'No matches';
+    $('matches').textContent = query ? count + (more ? selected?.historyError ? ' · earlier history unavailable' : ' · searching earlier messages…' : '') : '';
+    for (const id of ['previous-match','next-match']) {
+      $(id).hidden = !query;
+      $(id).disabled = rows.length < 2;
+    }
   }
 
   function renderThread() {
     const query = $('search').value.trim().toLowerCase();
-    const recorded = (selected?.blocks || []).filter(block => searchable(block, query));
+    const recorded = selected?.blocks || [];
     const messages = live ? [] : (selected && selected === root ? state.replies : (localChat()?.messages || []));
-    const local = messages.map(message => ({...message, local:true, role:'User', event:message}))
-      .filter(block => searchable(block, query));
-    const partial = selected?.partial;
-    const count = recorded.length + local.length + Number(Boolean(partial && !query));
+    const local = messages.map(message => ({...message, local:true, role:'User', event:message}));
     const disclosure = new Map();
     if (live && !query && !thread.dataset.searching) {
       for (const block of thread.children) {
-        if (!block.dataset.record) continue;
-        disclosure.set(block.dataset.record, {open:block.open,
+        if (block.dataset.record) disclosure.set(block.dataset.record, {open:block.open,
           nested:[...block.querySelectorAll('details')].map(item => item.open)});
       }
     }
     thread.dataset.searching = query;
-    $('matches').textContent = query ? `${count} ${count === 1 ? 'match' : 'matches'}` : '';
-    thread.replaceChildren(...recorded.map(block => {
-      const node = renderBlock(block, query);
-      if (live && node.dataset) {
-        node.dataset.record = block.type === 'reasoning' ? reasoningKey(block.event, block.ordinal, block.summary) : `${block.type}:${block.event.event_id}`;
-        const previous = disclosure.get(node.dataset.record);
-        if (previous) {
-          if (node.localName === 'details') node.open = previous.open;
-          [...node.querySelectorAll('details')].forEach((item, i) => { item.open = Boolean(previous.nested[i]); });
-        }
+    const matches = [];
+    function entry(block, index) {
+      const match = query && searchable(block, query);
+      const node = renderBlock(block, match ? query : '');
+      if (!node.dataset) return node;
+      node.dataset.record = block.local ? 'local:' + index : block.type === 'reasoning' ?
+        reasoningKey(block.event, block.ordinal, block.summary) : block.type + ':' + block.event.event_id;
+      if (match) { node.dataset.match = ''; matches.push(node); }
+      const previous = disclosure.get(node.dataset.record);
+      if (previous) {
+        if (node.localName === 'details') node.open = previous.open;
+        [...node.querySelectorAll('details')].forEach((item, i) => { item.open = Boolean(previous.nested[i]); });
       }
       return node;
-    }));
+    }
+    thread.replaceChildren(...recorded.map(entry));
     if (live && selected?.older != null) thread.prepend(button('Earlier messages', () => olderMessages(selected), 'text-button'));
     if (selected && selected === root && local.length) thread.append(element('p', 'Local messages', 'turn-label'));
-    thread.append(...local.map(block => renderBlock(block, query)));
+    thread.append(...local.map(entry));
     renderPartial(disclosure);
-    if (!count) thread.append(element('p', query ? 'No matching messages or tool calls.'
-      : live && !root ? 'Open a chat or start one.' : 'No messages yet.', 'empty'));
+    if (!recorded.length && !local.length && !selected?.partial) thread.append(element('p',
+      live && !root ? 'Open a chat or start one.' : 'No messages yet.', 'empty'));
+    showMatch(matches, Boolean(query && !matchRecord));
     if (live) renderLiveActions();
     updateLatest();
   }
 
   function renderPartial(disclosure) {
-    const partial = !$('search').value.trim() && selected?.partial;
+    const partial = selected?.partial;
     let reply = thread.querySelector('[data-streaming]');
     if (!partial) {
       thread.querySelectorAll('[data-stream-reasoning]').forEach(node => node.remove());
@@ -2048,6 +2084,7 @@ async function start() {
   setDate();
   renderSessionButtons();
   $('search').addEventListener('input', () => {
+    matchRecord = null;
     renderThread();
     if ($('search').value.trim() && selected?.older != null) void olderMessages(selected);
   });

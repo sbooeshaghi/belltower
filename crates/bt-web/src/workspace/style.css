@@ -914,3 +914,6 @@ dialog pre {
 #session-usage { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; margin: 2px 0 4px; }
 #session-usage summary { cursor: pointer; width: fit-content; }
 #session-usage p { margin: 4px 0; overflow-wrap: anywhere; }
+
+.thread .current-match { outline: 2px solid #bc8733; outline-offset: 2px; border-radius: 5px; }
+@media (max-width: 560px) { #matches { white-space: normal; max-width: 14ch; } }
