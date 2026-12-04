@@ -182,6 +182,16 @@ def verify_archive(package, db, restored, session, backend, figure, responses):
         }
 
 
+def assert_local_server_rejected(bins, db, env, reason):
+    attempt = subprocess.run(
+        [bins / "bt-server", "--port", str(free_port()), "--database", db],
+        env=env,
+        capture_output=True,
+        timeout=10,
+    )
+    assert attempt.returncode and reason in attempt.stderr, attempt.stderr.decode()
+
+
 def analyze(root, bins, container=None):
     config = root / "config"
     config.mkdir(parents=True)
@@ -337,15 +347,8 @@ def analyze(root, bins, container=None):
         ))
         assert reply["turn_status"] == "completed" and "figure.svg" in reply["assistant_text"]
         assert (reply["connection_id"], reply["model_id"]) == ("assay", "workspace-assay")
+        assert_local_server_rejected(bins, db, env, b"another Belltower controller")
         if container:
-            # The journal cannot resume as local after a restart.
-            mismatch = subprocess.run(
-                [bins / "bt-server", "--port", str(free_port()), "--database", db],
-                env=env,
-                capture_output=True,
-                timeout=10,
-            )
-            assert mismatch.returncode and b"journal belongs to workspace" in mismatch.stderr
             # Once the workspace stops, a human shell call must be recorded as failed.
             run("docker", "stop", "-t", "1", container)
             probe = "echo workspace-offline-probe"
@@ -365,7 +368,9 @@ def analyze(root, bins, container=None):
             assert failure["is_error"] and failure["output"]["command"] == probe
             assert "workspace worker failed" in failure["output"]["error"]["message"]
             report["stopped_container_failed_closed"] = True
-        return {**report, "figure_sha256": sha256(figure).hexdigest(), "means": EXPECTED}
+    if container:
+        assert_local_server_rejected(bins, db, env, b"journal belongs to workspace")
+    return {**report, "figure_sha256": sha256(figure).hexdigest(), "means": EXPECTED}
 
 
 def main():
