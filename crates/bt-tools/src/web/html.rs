@@ -1,5 +1,6 @@
-//! Bounded HTML source acquisition and visible-text extraction for direct HTTP.
+//! Bounded source acquisition and rendering of human-readable web excerpts.
 use bt_core::WebFetchFormat;
+use htmd::element_handler::{Element, Handlers};
 use scraper::{ElementRef, Html, Node, Selector};
 use std::sync::LazyLock;
 
@@ -28,14 +29,9 @@ pub(super) fn source_limit(mime: Option<&str>, format: WebFetchFormat, excerpt: 
     }
 }
 
-pub(super) fn read(source: &str, extract_body: bool) -> (Option<String>, Option<String>) {
+pub(super) fn title(document: &Html) -> Option<String> {
     static TITLE: LazyLock<Selector> = LazyLock::new(|| Selector::parse("head title").unwrap());
-    static MAIN: LazyLock<Selector> =
-        LazyLock::new(|| Selector::parse("main, [role=main]").unwrap());
-    static ARTICLE: LazyLock<Selector> = LazyLock::new(|| Selector::parse("article").unwrap());
-    static BODY: LazyLock<Selector> = LazyLock::new(|| Selector::parse("body").unwrap());
-    let document = Html::parse_document(source);
-    let title = document
+    document
         .select(&TITLE)
         .next()
         .map(|el| {
@@ -45,38 +41,65 @@ pub(super) fn read(source: &str, extract_body: bool) -> (Option<String>, Option<
                 .collect::<Vec<_>>()
                 .join(" ")
         })
-        .filter(|s| !s.is_empty());
-    let body = extract_body.then(|| {
-        // Multiple articles can be siblings. Use the body to preserve them all.
-        for selector in [&*MAIN, &*ARTICLE] {
-            let mut matches = document.select(selector).filter(|el| {
-                !std::iter::once(*el)
-                    .chain(el.ancestors().filter_map(ElementRef::wrap))
-                    .any(hidden)
-            });
-            if let Some(el) = matches.next()
-                && matches.next().is_none()
-            {
-                let text = visible_text(el);
-                if !text.is_empty() {
-                    return text;
-                }
+        .filter(|s| !s.is_empty())
+}
+
+pub(super) fn render(mut document: Html, format: WebFetchFormat) -> std::io::Result<String> {
+    static BODY: LazyLock<Selector> = LazyLock::new(|| Selector::parse("body").unwrap());
+    let Some(body) = document.select(&BODY).next().filter(|el| {
+        !std::iter::once(*el)
+            .chain(el.ancestors().filter_map(ElementRef::wrap))
+            .any(hidden)
+    }) else {
+        return Ok(String::new());
+    };
+    let id = body.id();
+    let mut omit = Vec::new();
+    let mut stack = vec![body.children()];
+    while let Some(children) = stack.last_mut() {
+        let Some(node) = children.next() else {
+            stack.pop();
+            continue;
+        };
+        if matches!(node.value(), Node::Comment(_)) || ElementRef::wrap(node).is_some_and(hidden) {
+            omit.push(node.id());
+        } else if node.has_children() {
+            // The Markdown library renders nested elements recursively.
+            if format == WebFetchFormat::Markdown && stack.len() >= 128 {
+                return Err(std::io::Error::other(
+                    "HTML is too deeply nested to render as Markdown. Request text or raw.",
+                ));
             }
+            stack.push(node.children());
         }
-        document
-            .select(&BODY)
-            .next()
-            .filter(|el| !hidden(*el))
-            .map(visible_text)
-            .unwrap_or_default()
-    });
-    (title, body)
+    }
+    for id in omit {
+        document.tree.get_mut(id).unwrap().detach();
+    }
+    let body = ElementRef::wrap(document.tree.get(id).unwrap()).unwrap();
+    if format == WebFetchFormat::Markdown {
+        htmd::HtmlToMarkdown::builder()
+            .options(htmd::options::Options {
+                bare_pre_as_code_block: true,
+                pad_table_cells: false,
+                ..Default::default()
+            })
+            // CommonMark uses inline HTML for superscripts, subscripts and MathML.
+            .add_handler(
+                vec!["sup", "sub", "math"],
+                |_: &dyn Handlers, el: &Element| Some(el.node.html().into()),
+            )
+            .build()
+            .convert(body.inner_html().as_str())
+    } else {
+        Ok(visible_text(body))
+    }
 }
 
 fn hidden(el: ElementRef<'_>) -> bool {
     matches!(
         el.value().name(),
-        "head" | "script" | "style" | "noscript" | "template" | "nav" | "footer"
+        "head" | "script" | "style" | "noscript" | "template" | "nav"
     ) || el.attr("hidden").is_some()
         || el
             .attr("aria-hidden")
@@ -92,11 +115,13 @@ fn line_break(out: &mut String) {
 
 fn visible_text(root: ElementRef<'_>) -> String {
     let mut out = String::new();
-    let mut stack = vec![(root.children(), false, false)];
-    while let Some((children, pre, block)) = stack.last_mut() {
+    let mut stack = vec![(root.children(), false, None)];
+    while let Some((children, pre, suffix)) = stack.last_mut() {
         let Some(node) = children.next() else {
-            if *block {
-                line_break(&mut out);
+            match suffix {
+                Some('\n') => line_break(&mut out),
+                Some(ch) => out.push(*ch),
+                None => {}
             }
             stack.pop();
             continue;
@@ -115,10 +140,24 @@ fn visible_text(root: ElementRef<'_>) -> String {
                     }
                 }
             }
-        } else if let Some(el) = ElementRef::wrap(node)
-            && !hidden(el)
-        {
+        } else if let Some(el) = ElementRef::wrap(node) {
             let name = el.value().name();
+            match name {
+                "math" => {
+                    // Preserve grouping even when the author supplied no text alternative.
+                    if let Some(alt) = el.attr("alttext") {
+                        out.push_str(alt);
+                    } else {
+                        out.push_str(&el.html());
+                    }
+                    continue;
+                }
+                "img" => {
+                    out.push_str(el.attr("alt").unwrap_or_default());
+                    continue;
+                }
+                _ => {}
+            }
             let block = matches!(
                 name,
                 "address"
@@ -144,11 +183,17 @@ fn visible_text(root: ElementRef<'_>) -> String {
                     | "th"
                     | "tr"
             );
-            if block {
+            let suffix = if block {
                 line_break(&mut out);
-            }
+                Some('\n')
+            } else if matches!(name, "sup" | "sub") {
+                out.push_str(if name == "sup" { "^(" } else { "_(" });
+                Some(')')
+            } else {
+                None
+            };
             let in_pre = *pre || name == "pre";
-            stack.push((el.children(), in_pre, block));
+            stack.push((el.children(), in_pre, suffix));
         }
     }
     out.trim().to_owned()

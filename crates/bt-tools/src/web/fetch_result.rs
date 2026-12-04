@@ -1,14 +1,13 @@
-use super::json_error;
+use super::{html, json_error};
 use crate::text::{MAX_TOOL_RESULT_LINES, is_binary};
 use bt_core::{Result, ToolCallId, ToolResultEnvelope, WebFetchFormat, WebFetchResponse};
+use scraper::Html;
 use serde_json::json;
-use std::borrow::Cow;
 
 #[derive(Debug)]
 pub(super) enum FetchResult {
     Excerpt(WebFetchResponse),
-    DownloadRequired(WebFetchResponse),
-    EmptyHtml(WebFetchResponse),
+    Error(WebFetchResponse, &'static str, String),
 }
 
 impl FetchResult {
@@ -16,24 +15,55 @@ impl FetchResult {
         let media = representation(receipt.content_type.as_deref(), bytes);
         if media == Representation::Binary && receipt.format != WebFetchFormat::Raw {
             return if matches!(receipt.status, Some(200..=299)) {
-                Self::DownloadRequired(receipt)
+                Self::Error(receipt, "binary_requires_download", "This resource is binary. To save the original in a workspace, call web_fetch with only an HTTPS url and a new save_to path. For PDFs, read the saved file with pdftotext when available.".into())
             } else {
                 // The origin error takes precedence over a download suggestion.
                 Self::Excerpt(receipt)
             };
         }
 
-        let mut text = String::from_utf8_lossy(bytes);
+        let text = String::from_utf8_lossy(bytes);
         if media == Representation::Html {
-            let (title, body) = super::html::read(&text, receipt.format != WebFetchFormat::Raw);
-            receipt.title = title;
-            if let Some(body) = body {
-                if body.is_empty() && matches!(receipt.status, Some(200..=299)) {
-                    return Self::EmptyHtml(receipt);
-                }
-                text = Cow::Owned(body);
+            let document = Html::parse_document(&text);
+            receipt.title = html::title(&document);
+            if receipt.format != WebFetchFormat::Raw {
+                return Self::rendered(receipt, document, limit);
             }
+        } else if media == Representation::Markdown {
+            return Self::from_markdown(receipt, &text, limit);
         }
+        Self::excerpt(receipt, &text, limit)
+    }
+
+    pub(super) fn from_markdown(receipt: WebFetchResponse, source: &str, limit: usize) -> Self {
+        if receipt.format != WebFetchFormat::Text {
+            return Self::excerpt(receipt, source, limit);
+        }
+        use pulldown_cmark::{Event, Options, Parser, html::push_html};
+        let events = Parser::new_ext(
+            source,
+            Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH,
+        )
+        .map(|event| match event {
+            Event::SoftBreak => Event::HardBreak,
+            other => other,
+        });
+        let mut fragment = String::new();
+        push_html(&mut fragment, events);
+        Self::rendered(receipt, Html::parse_document(&fragment), limit)
+    }
+
+    fn rendered(receipt: WebFetchResponse, document: Html, limit: usize) -> Self {
+        match html::render(document, receipt.format) {
+            Ok(body) if body.is_empty() && matches!(receipt.status, Some(200..=299)) => Self::Error(
+                receipt, "no_readable_content", "The inspected document contains no readable body text. Request raw to inspect its source.".into()
+            ),
+            Ok(body) => Self::excerpt(receipt, &body, limit),
+            Err(error) => Self::Error(receipt, "format_unavailable", error.to_string()),
+        }
+    }
+
+    fn excerpt(mut receipt: WebFetchResponse, text: &str, limit: usize) -> Self {
         let prefix = &text[..text.floor_char_boundary(limit.min(text.len()))];
         receipt.body = prefix
             .split_inclusive('\n')
@@ -46,20 +76,7 @@ impl FetchResult {
     pub(super) fn into_tool_result(self, call_id: String) -> Result<ToolResultEnvelope> {
         let (receipt, error) = match self {
             Self::Excerpt(receipt) => (receipt, None),
-            Self::DownloadRequired(receipt) => (
-                receipt,
-                Some((
-                    "binary_requires_download",
-                    "This resource is binary. To save the original in a workspace, call web_fetch with only an HTTPS url and a new save_to path. For PDFs, read the saved file with pdftotext when available.",
-                )),
-            ),
-            Self::EmptyHtml(receipt) => (
-                receipt,
-                Some((
-                    "no_readable_content",
-                    "The inspected HTML contains no readable body text. Try a plain-text version of the document or request raw to inspect its source.",
-                )),
-            ),
+            Self::Error(receipt, code, message) => (receipt, Some((code, message))),
         };
         let is_error = error.is_some() || receipt.status.is_some_and(|s| !(200..400).contains(&s));
         let mut output = serde_json::to_value(receipt).map_err(json_error)?;
@@ -81,6 +98,7 @@ impl FetchResult {
 #[derive(PartialEq, Eq)]
 enum Representation {
     Text,
+    Markdown,
     Html,
     Binary,
 }
@@ -108,6 +126,7 @@ fn representation(header: Option<&str>, bytes: &[u8]) -> Representation {
     };
     match mime {
         "text/html" | "application/xhtml+xml" => Representation::Html,
+        "text/markdown" | "text/x-markdown" => Representation::Markdown,
         mime if matches!(mime, "application/xml" | "application/json")
             || mime.starts_with("text/")
             || mime.ends_with("+xml")
@@ -239,10 +258,17 @@ mod tests {
         for format in [Text, Markdown] {
             let result = fetch(200, mime, source.as_bytes(), format);
             assert!(!result.is_error);
-            assert_eq!(
-                result.output["body"],
-                "Results\nThe rate was 46%.\nx < y\n  z"
-            );
+            let body = result.output["body"].as_str().unwrap();
+            if format == Markdown {
+                assert!(body.starts_with("# Results"), "{body}");
+                assert!(body.contains("The *rate* was 46%."), "{body}");
+                assert!(body.contains("```\nx < y\n  z\n```"), "{body}");
+                for omitted in ["Menu", "Hidden", "tracking"] {
+                    assert!(!body.contains(omitted));
+                }
+            } else {
+                assert_eq!(body, "Results\nThe rate was 46%.\nx < y\n  z");
+            }
             assert_eq!(result.output["title"], "A & B");
             assert_eq!(
                 result.output["content_digest"],
@@ -254,6 +280,101 @@ mod tests {
         let out = fetch(200, mime, long.as_bytes(), Text).output;
         assert_eq!(out["body"].as_str().unwrap().len(), 1024);
         assert_eq!(out["truncated"], true);
+    }
+
+    #[test]
+    fn formats_keep_source_structure_and_sibling_sections_within_the_same_receipt() {
+        let source = concat!(
+            "<main><h2>Bound</h2><p>x<sub>i</sub> &lt; 2<sup>n−1</sup>/89</p>",
+            "<table><tr><th>Group</th><th>Total</th></tr><tr><td>A</td><td>17</td></tr></table>",
+            "<p><a href='/proof'>Source</a></p></main>",
+            "<aside><p>Appendix B</p></aside><p hidden>Invisible</p><!-- internal -->"
+        );
+        let markdown = fetch(200, "text/html", source.as_bytes(), Markdown).output;
+        let body = markdown["body"].as_str().unwrap();
+        for element in [
+            "## Bound",
+            "x<sub>i</sub>",
+            "2<sup>n−1</sup>/89",
+            "| Group | Total |",
+            "| A | 17 |",
+            "[Source](/proof)",
+            "Appendix B",
+        ] {
+            assert!(body.contains(element), "missing {element} in {body}");
+        }
+        assert!(!body.contains("Invisible") && !body.contains("internal"));
+        let text = fetch(200, "text/html", source.as_bytes(), Text).output;
+        assert!(
+            text["body"]
+                .as_str()
+                .unwrap()
+                .contains("x_(i) < 2^(n−1)/89")
+        );
+        assert!(text["body"].as_str().unwrap().contains("Appendix B"));
+        assert!(!text["body"].as_str().unwrap().contains("[Source]"));
+        let raw = fetch(200, "text/html", source.as_bytes(), Raw).output;
+        assert_eq!(raw["body"], source);
+        assert_eq!(text["content_digest"], raw["content_digest"]);
+        assert_eq!(markdown["content_digest"], raw["content_digest"]);
+    }
+
+    #[test]
+    fn markdown_source_is_passed_through_or_rendered_as_requested() {
+        let source = "# Title\n\nA **strong** [result](/paper).\nNext line.";
+        for format in [Raw, Markdown] {
+            assert_eq!(
+                fetch(200, "text/markdown", source.as_bytes(), format).output["body"],
+                source
+            );
+        }
+        assert_eq!(
+            fetch(200, "text/markdown", source.as_bytes(), Text).output["body"],
+            "Title\nA strong result.\nNext line."
+        );
+        assert_eq!(
+            fetch(200, "text/plain", source.as_bytes(), Text).output["body"],
+            source
+        );
+    }
+
+    #[test]
+    fn mathematical_content_keeps_grouping_and_accessible_alternatives() {
+        let source = b"<p><math alttext='a/b'><mfrac><mi>a</mi><mi>b</mi></mfrac></math>, <math><msup><mi>x</mi><mn>3</mn></msup></math>, <img src='/graph' alt='three groups'></p>";
+        let text = fetch(200, "text/html", source, Text).output;
+        let body = text["body"].as_str().unwrap();
+        assert!(
+            body.starts_with("a/b, ") && body.contains("<msup>") && body.ends_with("three groups")
+        );
+        let markdown = fetch(200, "text/html", source, Markdown).output;
+        let body = markdown["body"].as_str().unwrap();
+        assert!(
+            body.contains("<mfrac>")
+                && body.contains("<msup>")
+                && body.contains("![three groups](/graph)")
+        );
+    }
+
+    #[test]
+    fn markdown_rendering_errors_keep_the_origin_receipt() {
+        let source = format!(
+            "<title>Nested</title>{}inside{}",
+            "<div>".repeat(160),
+            "</div>".repeat(160)
+        );
+        let markdown = fetch(200, "text/html", source.as_bytes(), Markdown);
+        assert!(markdown.is_error);
+        assert_eq!(markdown.output["error"]["code"], "format_unavailable");
+        assert_eq!(markdown.output["title"], "Nested");
+        assert_eq!(markdown.output["status"], 200);
+        assert_eq!(
+            markdown.output["content_digest"],
+            stable_content_digest(source.as_bytes())
+        );
+        assert_eq!(
+            fetch(200, "text/html", source.as_bytes(), Text).output["body"],
+            "inside"
+        );
     }
 
     #[test]

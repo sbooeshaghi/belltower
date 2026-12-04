@@ -160,3 +160,33 @@ async fn exa_fetch_records_bounded_extracted_text_and_honors_request_semantics()
         assert_eq!(rejected.output["backend"], "exa");
     }
 }
+
+#[tokio::test]
+async fn exa_renders_the_requested_format_from_the_same_provider_excerpt() {
+    const SOURCE: &str = "## Results\n\n[Table 1](/table) shows **three** groups.";
+    let app = Router::new().route(
+        "/v1/contents",
+        post(|| async {
+            Json(json!({"results": [{"url":"https://1.1.1.1/paper", "text":SOURCE}]}))
+        }),
+    );
+    let tools = registry(app, "openai", "exa").await;
+    let mut digests = Vec::new();
+    for (format, expected) in [
+        ("text", "Results\nTable 1 shows three groups."),
+        ("markdown", SOURCE),
+    ] {
+        let response = call(
+            &tools,
+            "web_fetch",
+            json!({"call_id": format, "url": "https://1.1.1.1/paper", "format": format}),
+        )
+        .await;
+        assert!(!response.is_error);
+        assert_eq!(response.output["body"], expected);
+        assert_eq!(response.output["format"], format);
+        assert_eq!(response.output["truncated"], false);
+        digests.push(response.output["content_digest"].clone());
+    }
+    assert_eq!(digests[0], digests[1]);
+}

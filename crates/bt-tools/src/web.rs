@@ -14,7 +14,7 @@ use bt_core::{
 use exa::ExaBackend;
 use fetch_result::FetchResult;
 use openai::OpenAiSearchBackend;
-use reqwest::header::{CONTENT_TYPE, LOCATION};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, LOCATION};
 use reqwest::{Client, Response, Url};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -242,7 +242,7 @@ impl ToolExecutor for WebFetchTool {
                     "format": {
                         "type": "string",
                         "enum": ["text", "markdown", "raw"],
-                        "description": "Text (default) and markdown return readable HTML or preserve plain text. Raw returns the original source excerpt."
+                        "description": "Use markdown for headings, links, tables and formulas, text (default) for plain text, or raw for a source excerpt. Source files keep their original formatting."
                     },
                     "max_bytes": {
                         "type": "integer",
@@ -523,8 +523,13 @@ pub async fn download_https(url: &str, limit: usize) -> Result<DownloadedFile> {
         ));
     }
     with_fetch_timeout(WEB_FETCH_TOTAL_TIMEOUT, async {
-        let (response, verified_https) =
-            send_with_safe_redirects(&SystemHostResolver, url, WEB_FETCH_CONNECT_TIMEOUT).await?;
+        let (response, verified_https) = send_with_safe_redirects(
+            &SystemHostResolver,
+            url,
+            WebFetchFormat::Raw,
+            WEB_FETCH_CONNECT_TIMEOUT,
+        )
+        .await?;
         let bytes = complete_file_body(response, limit).await?;
         Ok(DownloadedFile {
             sha256: format!("{:x}", Sha256::digest(&bytes)),
@@ -592,6 +597,7 @@ impl WebFetchBackend for DirectHttpFetchBackend {
                     let (mut response, verified_https) = send_with_safe_redirects(
                         self.resolver.as_ref(),
                         requested.clone(),
+                        format,
                         self.connect_timeout,
                     )
                     .await?;
@@ -694,15 +700,14 @@ fn parse_public_http_url(value: &str) -> Result<Url> {
 async fn send_with_safe_redirects(
     resolver: &dyn HostResolver,
     initial_url: Url,
+    format: WebFetchFormat,
     connect_timeout: Duration,
 ) -> Result<(Response, Vec<VerifiedHttpsHop>)> {
     let mut current = initial_url;
     let mut verified_https = Vec::new();
     for _ in 0..=5 {
         let resolved = resolve_public_target(resolver, &current).await?;
-        let client = pinned_client(&resolved, connect_timeout)?;
-        let response = client
-            .get(current.clone())
+        let response = pinned_get(&resolved, current.clone(), format, connect_timeout)?
             .send()
             .await
             .map_err(reqwest_error)?;
@@ -784,7 +789,12 @@ async fn resolve_public_target(resolver: &dyn HostResolver, url: &Url) -> Result
     })
 }
 
-fn pinned_client(target: &ResolvedTarget, connect_timeout: Duration) -> Result<Client> {
+fn pinned_get(
+    target: &ResolvedTarget,
+    url: Url,
+    format: WebFetchFormat,
+    connect_timeout: Duration,
+) -> Result<reqwest::RequestBuilder> {
     let mut builder = Client::builder()
         // Proxies would move DNS resolution back outside this trust boundary.
         .no_proxy()
@@ -794,7 +804,20 @@ fn pinned_client(target: &ResolvedTarget, connect_timeout: Duration) -> Result<C
     if target.override_dns {
         builder = builder.resolve_to_addrs(&target.host, &target.addrs);
     }
-    builder.build().map_err(reqwest_error)
+    let accept = match format {
+        WebFetchFormat::Text => {
+            "text/plain, text/html;q=0.9, application/xhtml+xml;q=0.9, text/markdown;q=0.8, */*;q=0.1"
+        }
+        WebFetchFormat::Markdown => {
+            "text/markdown, text/x-markdown;q=0.9, text/html;q=0.8, application/xhtml+xml;q=0.8, text/plain;q=0.7, */*;q=0.1"
+        }
+        WebFetchFormat::Raw => "*/*",
+    };
+    Ok(builder
+        .build()
+        .map_err(reqwest_error)?
+        .get(url)
+        .header(ACCEPT, accept))
 }
 
 fn validated_redirect_url(current: &Url, location: &str) -> Result<Url> {
@@ -939,11 +962,11 @@ mod tests {
     use super::{
         DirectHttpFetchBackend, HostResolver, ResolvedTarget, ResolverFuture, WebFetchBackend,
         WebFetchTool, WebSearchTool, append_limited_bytes, is_blocked_ip, parse_public_http_url,
-        pinned_client, read_response_body_limited, reqwest_error, resolve_public_target,
+        pinned_get, read_response_body_limited, reqwest_error, resolve_public_target,
         send_with_safe_redirects, stable_content_digest, validated_redirect_url,
         with_fetch_timeout,
     };
-    use bt_core::{ApprovalRequirement, ToolRiskClass, traits::ToolExecutor};
+    use bt_core::{ApprovalRequirement, ToolRiskClass, WebFetchFormat, traits::ToolExecutor};
     use serde_json::json;
     use std::collections::VecDeque;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -1282,8 +1305,13 @@ mod tests {
         let url = parse_public_http_url(&format!("http://rebind.test:{}/", private_addr.port()))
             .expect("syntactically public URL");
 
-        let result =
-            send_with_safe_redirects(resolver.as_ref(), url, Duration::from_millis(100)).await;
+        let result = send_with_safe_redirects(
+            resolver.as_ref(),
+            url,
+            WebFetchFormat::Text,
+            Duration::from_millis(100),
+        )
+        .await;
 
         assert!(
             result.is_err(),
@@ -1324,18 +1352,45 @@ mod tests {
             addrs: vec![local_addr],
             override_dns: true,
         };
-        let client = pinned_client(&target, Duration::from_secs(1)).expect("pinned client");
-
-        let response = client
-            .get(format!(
-                "http://original-host.test:{}/resource",
-                local_addr.port()
-            ))
-            .send()
-            .await
-            .expect("pinned request");
+        let url = parse_public_http_url(&format!(
+            "http://original-host.test:{}/resource",
+            local_addr.port()
+        ))
+        .unwrap();
+        for (format, preferred) in [
+            (WebFetchFormat::Text, "text/plain"),
+            (WebFetchFormat::Raw, "*/*"),
+        ] {
+            let request = pinned_get(&target, url.clone(), format, Duration::from_secs(1))
+                .unwrap()
+                .build()
+                .unwrap();
+            assert_eq!(
+                request.headers()["accept"]
+                    .to_str()
+                    .unwrap()
+                    .split(',')
+                    .next(),
+                Some(preferred)
+            );
+        }
+        let response = pinned_get(
+            &target,
+            url,
+            WebFetchFormat::Markdown,
+            Duration::from_secs(1),
+        )
+        .unwrap()
+        .send()
+        .await
+        .expect("pinned request");
         assert_eq!(response.status(), 200);
         let request = server.await.expect("server task");
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("accept: text/markdown,")
+        );
         assert!(
             request.lines().any(|line| line
                 .eq_ignore_ascii_case(&format!("host: original-host.test:{}", local_addr.port()))),

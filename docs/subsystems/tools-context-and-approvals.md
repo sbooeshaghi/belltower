@@ -119,19 +119,24 @@ the file and `null` reads an excerpt. Existing clients can omit the destination.
 
 `web_fetch(url, format?, max_bytes?)` reads a known URL. Direct HTTP is the
 default and needs no key. It reports the origin status and final URL and checks
-each redirect. Exa Contents supplies extracted text and its source URL. Use
-direct HTTP when you need the raw response format.
+each redirect. It sends the requested format in the HTTP `Accept` header.
+Exa Contents supplies extracted Markdown and its source URL. Both backends
+can render Markdown as plain text. Raw source requires direct HTTP.
 
 Direct HTTP uses the origin media type and byte signatures to distinguish
-HTML, source text, and binary files. For HTML, both the default text excerpt
-and Markdown read the visible document content. An HTML parser skips scripts,
-styles, and navigation and prefers the main content when the document marks
-it. The parser reads up to 1 MiB of source before applying the model's
+HTML, source text, and binary files. For HTML, both readable formats use the
+document body, including sibling sections and footnotes. They skip scripts,
+styles, navigation and explicitly hidden elements. Markdown preserves headings,
+links, lists, tables, code blocks, and inline math markup. Plain text renders
+superscripts as `^(…)` and subscripts as `_(…)`. The origin's notation is
+preserved even when a formula appears questionable.
+The parser reads up to 1 MiB of HTML source before applying the model's
 excerpt budget (at most 51,200 bytes and 2,000 lines). The receipt counts
 and hashes the source bytes actually read. Its `truncated` flag covers either
 limit. HTML with no visible body returns `no_readable_content`. An explicit
-`raw` fetch reads the original source prefix. Plain text, Markdown source,
-XML and code retain their line breaks, indentation, and operators.
+`raw` fetch reads the original source prefix. Native Markdown passes through
+when requested as Markdown. Plain text, XML and code keep their line breaks,
+indentation, and operators.
 For a successful binary response, a text or Markdown request returns
 `binary_requires_download` with the origin status and source-prefix digest.
 For PDF text, save the document with `save_to` and read it with
