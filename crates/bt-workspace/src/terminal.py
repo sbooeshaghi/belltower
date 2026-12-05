@@ -19,12 +19,13 @@ def size(fd, cols, rows):
 cols, rows = map(int, sys.argv[1:])
 pid, master = pty.fork()
 if pid == 0:
-    size(0, cols, rows)
     os.environ.update(TERM="xterm-256color", HISTFILE="/dev/null", PS1=r"\w \$ ")
     if os.access("/bin/bash", os.X_OK):
         os.execv("/bin/bash", ["bash", "--noprofile", "--norc", "-i"])
     os.execv("/bin/sh", ["sh", "-i"])
 
+# Apply every size on the same side of the PTY, in the order it was requested.
+size(master, cols, rows)
 os.set_blocking(master, False)
 pending = b""
 keyboard = bytearray()
@@ -71,7 +72,8 @@ finally:
     for group in {foreground, pid}:
         if group > 0:
             try:
-                os.killpg(group, signal.SIGHUP)
-            except ProcessLookupError:
+                if os.getsid(group) == pid:
+                    os.killpg(group, signal.SIGHUP)
+            except (ProcessLookupError, PermissionError):
                 pass
     os.close(master)
