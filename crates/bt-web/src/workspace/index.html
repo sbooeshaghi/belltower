@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Belltower</title>
   <link rel="stylesheet" href="/workspace.css">
+  <link rel="stylesheet" href="/workspace/xterm.css">
   <script type="module" src="/workspace/app.mjs"></script>
 </head>
 <body>
@@ -14,15 +15,11 @@
     <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-6M10 14l1-4 8-8 3 3-8 8-4 1Z"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 8V6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Zm0 1h18"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm8 0v5h5"/></symbol>
-    <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V3m-4 4 4-4 4 4M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></symbol>
     <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5m6-6-6 6 6 6"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
-    <symbol id="i-invite" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2 20c0-4 3-6 7-6 2 0 4 1 5 2m4-10v8m-4-4h8"/></symbol>
     <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m5 0h4"/></symbol>
-    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M20 13a4 4 0 0 1-4 4H9l-5 4v-5a4 4 0 0 1-1-3V7a4 4 0 0 1 4-4h9a4 4 0 0 1 4 4Z"/></symbol>
-    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></symbol>
     <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h7m5 0h4M4 17h3m5 0h8M16 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Zm-4 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z"/></symbol>
   </svg>
   <p class="loading" id="loading" role="status">Opening Belltower…</p>
@@ -34,7 +31,7 @@
     </div>
     <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
       <div class="tray-divider" id="chat-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Chat list width" aria-controls="sidebar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="30" title="Drag to resize · Use left and right arrow keys"></div>
-      <header class="sidebar-header"><span id="brand-name">Belltower</span><button id="workspace-picker" class="workspace-picker" type="button" aria-haspopup="dialog" hidden></button><div id="space-actions" hidden><button type="button" id="create-space" class="icon-control" aria-label="New workspace" title="New workspace" ><svg class="glyph" aria-hidden="true"><use href="#i-plus"></use></svg></button><button type="button" id="invite-space" class="icon-control" aria-label="Invite to workspace" title="Invite to workspace" ><svg class="glyph" aria-hidden="true"><use href="#i-invite"></use></svg></button><button type="button" id="manage-space" class="icon-control" aria-label="Workspace actions" title="Workspace actions" ><svg class="glyph" aria-hidden="true"><use href="#i-more"></use></svg></button></div></header>
+      <header class="sidebar-header"><span id="brand-name">Belltower</span><strong id="workspace-name" hidden></strong><button type="button" id="manage-space" class="icon-control" aria-label="Workspace menu" title="Workspace menu" aria-controls="workspace-menu" aria-expanded="false" hidden><svg class="glyph" aria-hidden="true"><use href="#i-more"></use></svg></button></header>
       <button id="new-chat" class="new-chat" type="button"><svg class="glyph" aria-hidden="true"><use href="#i-edit"></use></svg>New chat</button>
       <div class="sidebar-content">
         <h2 id="chats-title">Shared chats</h2>
@@ -48,22 +45,18 @@
           <div>
             <div class="title-row"><svg class="glyph" aria-hidden="true"><use href="#i-folder"></use></svg><h1 id="title"></h1></div>
             <p class="recording" id="recording">Recorded <span aria-hidden="true">·</span> <time id="date"></time></p>
-            <div id="audience-line" hidden><button id="compact-space" class="scope-chip" type="button" aria-haspopup="dialog"></button><button class="scope-chip" type="button" id="chat-audience" aria-haspopup="dialog"></button></div>
             <p class="recording" id="workspace-status" role="status" hidden></p>
           </div>
         </div>
         <div class="task-actions">
           <details id="task-people">
-            <summary id="participants" aria-label="Workspace people"></summary>
+            <summary id="participants" aria-label="Chat participants"></summary>
             <div class="roster">
-              <h2>Workspace people</h2>
+              <h2>In this chat</h2>
               <div id="people"><div id="humans"></div><div id="agents"></div></div>
-              <button class="control" id="add-agent" type="button" aria-haspopup="dialog" hidden>Add agent</button>
             </div>
           </details>
-          <button type="button" id="chat-actions" class="control" aria-label="Chat actions" title="Chat actions" aria-haspopup="dialog"><svg class="glyph" aria-hidden="true"><use href="#i-more"></use></svg></button>
           <span id="export-status" role="status" aria-atomic="true"></span>
-          <button class="control" id="share-task" type="button" hidden aria-label="Copy task link" title="Copy task link"><svg class="glyph" aria-hidden="true"><use href="#i-share"></use></svg></button>
         </div>
       </header>
       <section class="chat" aria-label="Conversation">
@@ -81,6 +74,7 @@
         <form class="composer" id="composer">
           <div class="session-switcher" id="session-header">
             <nav id="sessions" aria-label="Task sessions"></nav>
+            <button id="add-agent" class="icon-control" type="button" aria-label="New subagent" title="New subagent" aria-haspopup="dialog" hidden><svg class="glyph" aria-hidden="true"><use href="#i-plus"></use></svg></button>
             <button id="back" class="text-button" type="button" hidden>↖ Parent turn</button>
           </div>
           <div id="session-usage" role="group" aria-label="Task usage" hidden></div>
@@ -128,8 +122,11 @@
       </form>
       <datalist id="file-paths"></datalist>
       <section id="browser-home" aria-label="New tab">
-        <form id="launch-form"><svg class="glyph" aria-hidden="true"><use href="#i-search"></use></svg><input id="launch-address" aria-label="Search files or enter a URL" placeholder="Search files or enter a URL" list="file-paths" autocomplete="off" spellcheck="false"></form>
-        <nav class="launch-actions" aria-label="Open in workspace browser"><button type="button" data-page="files"><svg class="glyph" aria-hidden="true"><use href="#i-folder"></use></svg>Files</button><button type="button" data-page="sessions"><svg class="glyph" aria-hidden="true"><use href="#i-chat"></use></svg>Side chat</button><button type="button" data-page="terminal"><svg class="glyph" aria-hidden="true"><use href="#i-terminal"></use></svg>Terminal log</button><button type="button" data-page="web"><svg class="glyph" aria-hidden="true"><use href="#i-globe"></use></svg>Web page</button></nav>
+        <form id="launch-form"><svg class="glyph" aria-hidden="true"><use href="#i-search"></use></svg><input id="launch-address" aria-label="Search workspace files" placeholder="Search workspace files" list="file-paths" autocomplete="off" spellcheck="false"></form>
+        <nav class="launch-actions" aria-label="Open in workspace browser">
+          <button type="button" data-page="files"><svg class="glyph" aria-hidden="true"><use href="#i-folder"></use></svg>Files</button>
+          <button type="button" data-page="terminal" hidden><svg class="glyph" aria-hidden="true"><use href="#i-terminal"></use></svg>Terminal</button>
+        </nav>
       </section>
       <section id="browser-panel" class="details-body" hidden></section>
       <section id="file-preview" aria-label="File preview" hidden>
@@ -160,17 +157,18 @@
     </aside>
     <div id="tray-scrim" class="tray-scrim" aria-hidden="true" hidden></div>
   </div>
-  <dialog id="chat-menu" class="scope-dialog" aria-labelledby="chat-menu-title">
-    <header class="dialog-header"><h2 id="chat-menu-title">Chat actions</h2><form method="dialog"><button class="control">Close</button></form></header>
+  <div id="workspace-menu" class="dropdown" popover="auto" aria-label="Workspace actions"></div>
+  <div id="chat-menu" class="dropdown" popover="auto" aria-label="Chat actions">
     <div class="scope-options">
       <button class="sidebar-item" id="rename-chat" type="button">Rename chat</button>
       <button class="sidebar-item" id="show-search" type="button" aria-expanded="false" aria-controls="search-bar">Search this session</button>
-      <button class="sidebar-item" id="export-session" type="button" hidden>Download task trace</button>
+      <button class="sidebar-item" id="copy-chat-link" type="button" hidden>Copy chat link<small>For people with chat access</small></button>
+      <button class="sidebar-item" id="export-session" type="button" hidden>Download trace (.bttrace)</button>
       <button class="sidebar-item" id="delete-chat" type="button" hidden>Delete chat…</button>
     </div>
     <form id="rename-form" class="preferences" hidden><label for="chat-name">Chat name</label><input id="chat-name" maxlength="100" required><button class="control" type="submit">Save name</button><button class="text-button" type="button" id="cancel-rename">Cancel</button></form>
     <p id="chat-menu-status" role="status"></p>
-  </dialog>
+  </div>
   <dialog id="spaces-dialog" class="scope-dialog" aria-labelledby="spaces-title">
     <header class="dialog-header"><h2 id="spaces-title">Workspaces</h2><form method="dialog"><button class="control">Close</button></form></header>
     <div class="scope-options" id="space-list"></div>
@@ -189,7 +187,7 @@
       <label><input type="radio" name="audience" value="people">Specific people</label>
       <div id="audience-people" hidden></div>
       <p>Files are shared across chats. Audience choices are a preview on this device.</p>
-      <button id="apply-audience" class="control" type="submit">Done</button>
+      <button id="apply-audience" class="control" type="submit">Start new chat</button>
     </form>
   </dialog>
   <dialog id="connect-dialog" aria-labelledby="connect-title">

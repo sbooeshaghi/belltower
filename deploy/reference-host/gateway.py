@@ -26,7 +26,7 @@ GET = re.compile(
     + "/raw_chunks/page)"
 )
 POST = re.compile(
-    r"(?:|name|chat|message|spawn|cancel|approve|approval-mode|answer|file|queue/"
+    r"(?:|name|chat|message|spawn|cancel|approve|approval-mode|answer|file|terminal(?:/" + ID + ")?|queue/"
     + ID
     + "/dispatch)"
 )
@@ -79,9 +79,8 @@ async def headers(request, response):
         }
     )
     if request.path in {"/", "/workspace"} and response.content_type == "text/html":
-        response.headers["Content-Security-Policy"] = response.headers["Content-Security-Policy"].replace(
-            "frame-src blob:", "frame-src blob: https:"
-        )
+        # The terminal renderer measures its cells and inserts its own CSS rules.
+        response.headers["Content-Security-Policy"] += "; style-src 'self' 'unsafe-inline'"
 
 
 async def login(request):
@@ -338,6 +337,10 @@ async def asset(request):
         "app.mjs",
         "dom.mjs",
         "settings.mjs",
+        "terminal.mjs",
+        "xterm.mjs",
+        "xterm-fit.mjs",
+        "xterm.css",
         "model-picker.mjs",
         "live.mjs",
         "mentions.mjs",
@@ -458,7 +461,7 @@ async def proxy_workspace(request):
             for field in ("branch_id", "parent_branch_id"):
                 if field in body and body[field] != location["active_branch_id"]:
                     raise PermissionError()
-            if action in ("chat", "spawn", "approval-mode"):
+            if action in ("chat", "spawn", "approval-mode", "terminal") or action.startswith("terminal/"):
                 body["participant"] = subject
             if action == "cancel":
                 body["reason"] = "Stopped by " + subject

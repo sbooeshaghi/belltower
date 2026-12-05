@@ -74,6 +74,8 @@ The runtime appends events to SQLite. The browser and terminal replay the commit
 
 The JSON Schema lists the required and optional fields of every payload. Each variant and its dotted kind are declared together. [Payload schemas](../schema/belltower-event-v2.schema.json) · [Event declarations](../crates/bt-core/src/events/payload.rs)
 
+A human workspace terminal uses `operator.command.recorded` on the chat branch. Group events by the terminal UUID in `raw_input` and read them in sequence order. The `output` of `terminal.open` contains JSON with the participant, columns and rows. Each `terminal.output` contains a Base64 chunk of the exact display bytes, including terminal control sequences. Decode each chunk separately before joining the bytes. The `output` of `terminal.close` gives the reason the stream ended. The journal captures what appeared on the terminal, including commands echoed by the shell.
+
 </details>
 
 ## Inside a portable task

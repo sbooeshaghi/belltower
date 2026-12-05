@@ -170,7 +170,7 @@ The archived posts and their source bytes retain the original IDs.
 
 Older context can be summarized when the conversation approaches the model's
 context limit. A tagged request received during an active turn is queued.
-**Add agent** gives a collaborator its own session and objective.
+The **New subagent** button beside the session tabs gives a collaborator its own session and objective.
 Click a collaborator agent to read or send messages to its session. When it
 reports back, its message in the parent chat links to the source turn.
 
@@ -178,9 +178,7 @@ The live client uses the native event stream with cursor replay, along with
 the existing approval, answer, and export routes. Live chat shows the full reply
 as text arrives and after it is saved. Reasoning and grouped tool calls start
 collapsed. Expand a group to inspect its output while the reply continues.
-**Download session trace**
-exports the currently selected collaborator's native JSON bundle. The live
-workspace currently uses trusted-team access and self-declared display names.
+**Download trace (.bttrace)** in the chat menu exports the whole task, including its child sessions. The standalone server authenticates with its join token. The reference host uses the signed-in account and enforces chat membership.
 
 ## Recorded scientific workspace
 
@@ -199,13 +197,25 @@ tool calls, distinct models, and the number of subagents across the task. The
 colored session buttons above it switch conversations. Both live and recorded
 workspaces use journal usage. Concurrent turns each contribute their duration.
 Missing provider costs stay visible as unavailable or partially priced.
-The left tray lists chats with a local profile and settings. The chat header shows
-the people in the workspace. Each chat has an actions menu for searching,
-renaming, and exporting when available. The right tray starts on New tab.
-Files, a second session transcript, a recorded terminal log, and web pages open
-there. Each tab has its own history. HTTPS pages open in a sandboxed frame with
-an external link for sites that require a full browser. Files also contains
-the recorded summary, checks, and archive when supplied.
+The workspace name and its ellipsis menu share the sidebar header. This menu
+switches workspaces, creates one, and offers the owner's invite, rename and
+delete actions. Each chat row has an anchored menu with search, rename, download
+and, when available, deletion. Copy chat link gives existing participants the
+authenticated chat URL. Download trace saves a snapshot for offline reading.
+The chat header lists its audience. Choose everyone, specific people or just
+yourself when creating a chat.
+
+The plus beside the session tabs starts a named child with an objective. The
+child belongs to the main chat even when the user is reading a sibling. The
+native mailbox carries requests, progress and results between related sessions.
+The new child opens as soon as the server admits it.
+
+New tabs in the right tray open workspace files or an interactive terminal.
+The terminal runs in the same workspace as the chat. It retains its directory
+and foreground process when the user views a different tray tab. Closing the
+tab or leaving the task ends the terminal. The session trace contains the
+terminal's displayed bytes. The live client loads the bundled xterm.js 6.0.0 renderer and Fit addon 0.11.0 when the first terminal opens. Offline recordings offer the files contained in
+the example. Files also shows the recorded summary, checks and archive when supplied.
 The B button on the far-left rail toggles the chat list. Both trays open as drawers
 on narrow windows. Drag either divider to resize its tray or drag it to the outer
 edge to close. A focused divider also accepts arrow keys to resize and Home to
@@ -218,9 +228,8 @@ Its Direct messages list includes every known human. Selecting a name opens a
 human-only conversation stored in the current browser tab's session storage.
 This interaction prototype can also be enabled by a local example host with
 `design_preview: true`. It sends no messages to a server or model.
-Use the workspace name to switch or create a browser-local workspace. A new chat
-starts with everyone selected. Its audience can change until the first message.
-Choosing another audience from an existing conversation opens a separate chat.
+Use the workspace menu to switch or create a browser-local workspace. Choose the
+audience when starting a chat.
 Files from the recording are shared across its chats. Extra prototype workspaces
 start empty. Audience choices in the recorded example are local UI metadata.
 The reference host checks real chat audiences against its membership directory.

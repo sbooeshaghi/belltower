@@ -19,6 +19,7 @@ use tokio::{
 mod download;
 mod file_download;
 mod files;
+mod terminal;
 pub use file_download::write_download;
 pub use files::{FILE_LIMIT, FilePreview};
 

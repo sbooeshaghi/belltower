@@ -373,6 +373,30 @@ pub struct RunShellCommandRequest {
     pub timeout_seconds: Option<u64>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct OpenTerminalRequest {
+    pub branch_id: BranchId,
+    pub participant: bt_core::ParticipantName,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ControlTerminalRequest {
+    pub branch_id: BranchId,
+    pub participant: bt_core::ParticipantName,
+    #[serde(flatten)]
+    pub action: TerminalAction,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum TerminalAction {
+    Input { text: String },
+    Resize { cols: u16, rows: u16 },
+    Close,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ChatHistoryResponse {
     pub events: Vec<EventEnvelope>,

@@ -1,7 +1,7 @@
 // Browser-local navigation for a recorded workspace and its prototype chats.
 import {messageId} from './live.mjs';
 
-import {$, button, element} from './dom.mjs';
+import {$, button, dropdown, element} from './dom.mjs';
 
 export function previewSpaces(recording) {
   const root = recording.sessions.find(v => v.session.session_id === recording.root);
@@ -29,14 +29,12 @@ export function previewSpaces(recording) {
 
 export function bindSpaces(current, available, createSpace, {defaultId, invite, remove, rename, localPreview} = {}) {
   const dialog = $('spaces-dialog'), form = $('space-form'), list = $('space-list'), input = $('space-name');
-  const pick = $('workspace-picker'), compact = $('compact-space');
+  const trigger = $('manage-space'), menu = $('workspace-menu'), actions = dropdown(menu);
   let editing = false;
   function label() {
-    for (const control of [pick, compact]) {
-      control.textContent = current.name;
-      control.setAttribute('aria-label', 'Switch workspace: '+current.name);
-      control.title = current.name;
-    }
+    $('workspace-name').textContent = current.name;
+    $('workspace-name').title = current.name;
+    trigger.setAttribute('aria-label','Workspace menu for '+current.name);
   }
   function show(title) {
     $('spaces-title').textContent = title;
@@ -61,30 +59,24 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
   function showList(title,rows) {
     form.hidden = true; list.hidden = false; list.replaceChildren(...rows); show(title);
   }
-  function chooseSpace() {
+  function manage() {
+    const entry = (text, act) => button(text, () => { actions.close(); return act(); }, 'sidebar-item');
     const rows = available().map(space => {
-      const row = button(space.name,() => go(space),'sidebar-item');
+      const row = entry(space.name, () => go(space));
       if (space.id === current.id) row.setAttribute('aria-current','true');
       return row;
     });
-    rows.push(button('New workspace',() => edit(false),'sidebar-item'));
-    showList('Workspaces',rows);
-  }
-  function manage() {
-    const rows = [];
-    if (rename) rows.push(button('Rename workspace',() => edit(true),'sidebar-item'));
-    rows.push(button('Switch workspace',chooseSpace,'sidebar-item'));
-    if (remove) rows.push(button('Delete workspace…',async event => {
+    rows.push(element('hr'), entry('New workspace',() => edit(false)));
+    if (invite || localPreview) rows.push(entry('Invite to workspace',invitePeople));
+    if (rename) rows.push(entry('Rename workspace',() => edit(true)));
+    if (remove) rows.push(entry('Delete workspace…',async () => {
       if (!confirm('Delete “'+current.name+'” for everyone? Its chats, traces and shared files will be erased.')) return;
-      event.currentTarget.disabled = true;
       try { await remove(); location.assign('/workspace'); }
-      catch (error) { showList('Workspace actions',[element('p',error.message),button('Back',manage,'sidebar-item')]); }
-    },'sidebar-item'));
-    showList('Workspace actions',rows);
+      catch (error) { showList('Workspace actions',[element('p',error.message)]); }
+    }));
+    menu.replaceChildren(...rows); actions.open(trigger);
   }
-  $('create-space').onclick = () => edit(false);
-  $('invite-space').hidden = !invite && !localPreview;
-  $('invite-space').onclick = async () => {
+  async function invitePeople() {
     if (!invite) {
       showList('Invite to workspace',[element('p','Invitations are available on a hosted workspace. This example runs on this device.')]);
       return;
@@ -102,9 +94,8 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
       link.select();
     } catch (error) { list.replaceChildren(element('p',error.message)); }
   };
-  $('manage-space').onclick = manage;
-  $('space-actions').hidden = false; pick.hidden = false; $('brand-name').hidden = true;
-  pick.onclick = chooseSpace; compact.onclick = chooseSpace; label();
+  trigger.onclick = manage; trigger.hidden = false;
+  $('workspace-name').hidden = false; $('brand-name').hidden = true; label();
   input.oninput = () => input.setCustomValidity('');
   form.onsubmit = async event => {
     event.preventDefault();
@@ -120,28 +111,22 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
 }
 
 // null means everyone, [] means just me, and names are additional readers.
-export function audienceLabel(audience) {
-  if (!audience) return 'Everyone in this workspace';
-  return audience.length ? ['You', ...audience].join(', ') : 'Just me';
-}
-
-export function chooseAudience(audience, names, editable, onApply, display = name => name) {
+export function chooseAudience(names, onApply, display = name => name) {
   const form = $('audience-form'), dialog = $('audience-dialog');
   const list = $('audience-people'), save = $('apply-audience');
   const mode = form.elements.audience;
   list.replaceChildren(...names.map(name => {
     const label = document.createElement('label'), input = document.createElement('input');
-    input.type = 'checkbox'; input.value = name; input.checked = Boolean(audience?.includes(name));
+    input.type = 'checkbox'; input.value = name;
     label.append(input, document.createTextNode(display(name)));
     return label;
   }));
   form.querySelector('[value="people"]').disabled = !names.length;
-  mode.value = audience ? (audience.length ? 'people' : 'solo') : 'everyone';
+  mode.value = 'everyone';
   function update() {
     list.hidden = mode.value !== 'people';
     save.disabled = !list.hidden && !list.querySelector(':checked');
   }
-  save.textContent = editable ? 'Done' : 'Start new chat';
   form.onchange = update;
   form.onsubmit = event => {
     event.preventDefault();
@@ -155,7 +140,7 @@ export function chooseAudience(audience, names, editable, onApply, display = nam
   dialog.showModal();
 }
 
-for (const id of ['spaces-dialog', 'audience-dialog', 'chat-menu']) {
+for (const id of ['spaces-dialog', 'audience-dialog']) {
   const dialog = $(id);
   dialog.onclick = event => {
     if (event.target !== dialog) return;

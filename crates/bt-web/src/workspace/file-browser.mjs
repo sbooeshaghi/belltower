@@ -18,14 +18,6 @@ export function workspacePath(value) {
 
 export function browserDestination(value, knownPaths = []) {
   const input = value.trim();
-  if (/^[a-z][a-z0-9+.-]*:/i.test(input)) {
-    let url;
-    try { url = new URL(input); } catch { throw new Error('Enter a full http or https URL.'); }
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
-      throw new Error('Use an http or https URL without credentials.');
-    }
-    return {kind:'web', url:url.href};
-  }
   const path = workspacePath(input);
   if (path && !input.includes('/') && !knownPaths.includes('/'+path)) {
     const matches = knownPaths.filter(item => item.toLowerCase().includes(input.toLowerCase()));
@@ -35,11 +27,10 @@ export function browserDestination(value, knownPaths = []) {
   return {kind:'files', path:knownPaths.includes('/'+path+'/') ? path+'/' : path};
 }
 
-const labels = {home:'New tab', web:'Web page', files:'Files', terminal:'Terminal log', sessions:'Side chat', matches:'File search'};
-const tabLabel = page => page.url ? new URL(page.url).hostname :
-  page.kind === 'files' && page.path ? page.path.split('/').filter(Boolean).at(-1) : labels[page.kind];
+const labels = {home:'New tab', files:'Files', terminal:'Terminal', matches:'File search'};
+const tabLabel = page => page.kind === 'files' && page.path ? page.path.split('/').filter(Boolean).at(-1) : labels[page.kind];
 
-export function fileBrowser(show) {
+export function fileBrowser(show, dispose = () => {}) {
   let tabs = [], current;
   const page = () => current.history[current.index];
   function redraw(focusTab = false) {
@@ -49,10 +40,11 @@ export function fileBrowser(show) {
       const label = tabLabel(tab.history[tab.index]);
       const wrapper = element('span', null, 'file-tab');
       const select = button(label, () => { current = tab; redraw(true); });
-      select.title = tab.history[tab.index].url || tab.history[tab.index].path || label;
+      select.title = tab.history[tab.index].path || label;
       select.setAttribute('aria-current',String(tab === current));
       const close = button('×', () => {
         const position = tabs.indexOf(tab);
+        for (const entry of tab.history) dispose(entry);
         tabs.splice(position,1);
         if (!tabs.length) { newTab(); return; }
         if (tab === current) current = tabs[Math.min(position, tabs.length - 1)];
@@ -71,8 +63,8 @@ export function fileBrowser(show) {
     $('file-back').disabled = current.index === 0;
     $('file-forward').disabled = current.index === current.history.length - 1;
     const address = $('file-address');
-    address.value = active.kind === 'files' ? '/'+active.path : active.url || '';
-    address.placeholder = active.kind === 'web' ? 'Enter an https:// URL' : labels[active.kind];
+    address.value = active.kind === 'files' ? '/'+active.path : '';
+    address.placeholder = labels[active.kind];
     address.setCustomValidity('');
     show(active);
   }
@@ -85,7 +77,7 @@ export function fileBrowser(show) {
   function navigate(target) {
     if (!current) { newTab(target); return; }
     if (JSON.stringify(page()) !== JSON.stringify(target)) {
-      current.history.splice(++current.index,Infinity,target);
+      for (const entry of current.history.splice(++current.index,Infinity,target)) dispose(entry);
     }
     redraw();
   }
@@ -115,9 +107,8 @@ export function fileBrowser(show) {
   for (const launch of $('browser-home').querySelectorAll('[data-page]')) launch.onclick = () => {
     const kind = launch.dataset.page;
     navigate(kind === 'files' ? {kind,path:''} : {kind});
-    if (kind === 'web') $('file-address').focus();
   };
   return {open, page:() => current && page(), navigate,
-    reset() { tabs = []; newTab({kind:'home'}, false); },
+    reset() { for (const tab of tabs) for (const entry of tab.history) dispose(entry); tabs = []; newTab({kind:'home'}, false); },
     refresh() { if (current) show(page()); }};
 }

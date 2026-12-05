@@ -195,6 +195,16 @@ admission. The HTTP route awaits the result, but disconnecting the client does
 not discard execution or its canonical terminal write. Evaluation recovery can
 therefore settle the original command without replaying it.
 
+An interactive terminal belongs to one human, session and branch. Opening it
+starts a persistent PTY through the session's workspace adapter. The controller
+streams the terminal's display and accepts input, resize and close operations
+from its opener. A hosted terminal runs as the existing analysis container
+user in `/workspace`. The reference host authenticates every request and fills
+in the participant from the signed-in account. The journal records the open,
+display bytes and close as operator events. Password input with terminal echo
+disabled stays outside the trace. Closing the stream releases the PTY.
+An offline recording supports inspection only.
+
 Branch identity is part of the write contract, not server-side ambient state.
 `UpdateSessionRequest`, `UpdateSessionBudgetRequest`,
 `CancelSessionRequest`, `SteerSessionRequest`,

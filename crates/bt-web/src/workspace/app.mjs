@@ -1,13 +1,14 @@
 import {imageInput, taskUsage} from './live.mjs';
 import {renderProse} from './prose.mjs';
 import {addressesPerson, bindMentions, mentionOptions, mentionParts} from './mentions.mjs';
-import {previewSpaces, bindSpaces, audienceLabel, chooseAudience, directMessages} from './preview.mjs';
+import {previewSpaces, bindSpaces, chooseAudience, directMessages} from './preview.mjs';
 import {fileBrowser} from './file-browser.mjs';
 import {fileView, treeEntries} from './files.mjs';
 import {activitySummary, appendChunk, callModel, conversation, kind, reportExcerpt, timestamp, toolLabel, toolOutcome} from './thread.mjs';
 import {agentActivity, mentionsAgent, liveClient, messageId, wireTime} from './live.mjs';
 
-import {$, button, element} from './dom.mjs';
+import {$, button, dropdown, element} from './dom.mjs';
+import {workspaceTerminals} from './terminal.mjs';
 import {bindSettings} from './settings.mjs';
 import {bindModelPicker} from './model-picker.mjs';
 const timestampFormat = new Intl.DateTimeFormat(undefined, {hour:'2-digit', minute:'2-digit', second:'2-digit'});
@@ -367,16 +368,16 @@ async function start() {
   let inbox, directContact;
   let activeChat = lastChat?.id || workspace.root || state.chats[0]?.id;
   let selected = activeChat === workspace.root ? root : null;
-  const exportedChats = new Set();
+
   let sending = false;
   let syncChatNames = () => {};
   let fileTimer;
   let fileVersion = 0;
   let listingKey, listingSession, lastDirectoryRoot, folder = '', cursors = [''], fileNotice = '';
   const expandedFolders = new Set();
-  let panelVersion = 0;
+  const terminals = workspaceTerminals(live, () => root, () => state.name);
   const browser = fileBrowser(page => {
-    const version = ++panelVersion;
+    terminals.hide();
     const side = $('browser-panel');
     if (page.kind !== 'files' || !page.path || page.path.endsWith('/')) closeFile();
     side.hidden = ['home','files'].includes(page.kind);
@@ -402,81 +403,10 @@ async function start() {
       }
     } else if (page.kind === 'matches') {
       side.append(element('h3','Matching files'),...page.paths.map(path => button(path,() => browser.open(path.slice(1)),'file-link')));
-    } else if (page.kind === 'web') {
-      if (!page.url) { side.append(element('p','Enter a web address above.','empty')); return; }
-      const link = element('a','Open in browser ↗','control');
-      link.href = page.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
-      side.append(link);
-      const url = new URL(page.url);
-      if (url.protocol === 'https:' && url.origin !== location.origin) {
-        const frame = element('iframe');
-        frame.sandbox = ''; frame.referrerPolicy = 'no-referrer'; frame.title = url.hostname;
-        frame.src = url.href; side.append(frame);
-      }
-    } else if (page.kind === 'terminal' || page.kind === 'sessions') {
-      void sessionPanel(page,side,version);
+    } else if (page.kind === 'terminal') {
+      if (live && root && !directContact) terminals.show(page,side);
     }
-  });
-
-  async function sessionPanel(page,side,version) {
-    const terminal = page.kind === 'terminal';
-    const view = directContact ? null : page.id ? sessions.get(page.id) : selected;
-    side.append(element('h3',terminal ? 'Terminal log' : 'Side chat'));
-    if (!terminal) {
-      const choices = element('nav', null, 'side-sessions');
-      for (const v of sessions.values()) {
-        const id = v.session.session_id;
-        const tab = button(v === root ? 'Main chat' : v.name,() => browser.navigate({kind:'sessions',id}),'session');
-        tab.setAttribute('aria-current',String(v === view)); choices.append(tint(tab,'agent:'+id));
-      }
-      side.append(choices);
-      if (view && view !== selected) side.append(button('Open in main pane',() => {
-        select(view.session.session_id);
-        if (compactTrays.matches) toggleDetails(false);
-      },'text-button'));
-    }
-    if (!view) { side.append(element('p','Open a shared chat to see its activity.','empty')); return; }
-    const body = element('div'); side.append(body);
-    const id = view.session.session_id;
-    let blocks = view.blocks, older = view.older, events;
-    // A side tab reads the same bounded transcript pages as the main conversation.
-    try {
-      if (live && view.cursor == null) {
-        const result = await live.json('/sessions/'+id+'/chat/history');
-        if (version !== panelVersion) return;
-        events = result.events; blocks = conversation(events,display); older = result.older;
-      }
-    } catch (error) { body.textContent = error.message; return; }
-    function paint() {
-      body.replaceChildren();
-      if (older != null && live) {
-        const previous = button('Earlier activity', async () => {
-          previous.disabled = true;
-          try {
-            const result = await live.json('/sessions/'+id+'/chat/history?through='+older);
-            if (version !== panelVersion) return;
-            events = [...result.events, ...(events || view.events)]; blocks = conversation(events,display); older = result.older; paint();
-          } catch (error) { previous.disabled = false; previous.title = error.message; }
-        }, 'text-button');
-        body.append(previous);
-      }
-      let shown = 0;
-      for (const block of blocks) {
-        if (terminal && block.type === 'activity') {
-          for (const call of block.items.filter(item => item.data?.tool_name === 'shell')) {
-            body.append(tool(call,'',live)); shown++;
-          }
-        } else if (!terminal && (block.type === 'message' || block.type === 'handoff')) {
-          const who = block.type === 'handoff' ? (sessions.get(block.session)?.name || 'Agent')
-            : block.role === 'User' ? display(block.author || 'Participant') : view === root ? 'Task agent' : view.name;
-          const row = element('article',null,'side-message');
-          row.append(element('strong',who),prose(block.text,'')); body.append(row); shown++;
-        }
-      }
-      if (!shown) body.append(element('p',terminal ? 'No shell commands in this part of the session.' : 'No messages in this part of the session.','empty'));
-    }
-    paint();
-  }
+  }, page => terminals.close(page));
 
   function showRecordedFolder() {
     const prefix = folder ? folder+'/' : '';
@@ -550,6 +480,7 @@ async function start() {
     } catch (e) { if (version === fileVersion) status.textContent = e.message; }
     finally { if (version === fileVersion) listingSession = null; }
   }
+  const chatMenu = dropdown($('chat-menu'));
   let menuId;
   const localDesign = !live || Boolean(mode.design_preview);
   function chatTitle(id) {
@@ -559,22 +490,22 @@ async function start() {
     $('rename-form').hidden = true;
     $('chat-menu').querySelector('.scope-options').hidden = false;
   }
-  async function showChatMenu(id) {
+  async function showChatMenu(id, anchor) {
     if (!id) return;
     menuId = id; endRename();
-    $('chat-menu-title').textContent = chatTitle(id);
+    $('chat-menu').setAttribute('aria-label','Actions for '+chatTitle(id));
     $('chat-menu-status').textContent = '';
     $('delete-chat').hidden = true;
     $('export-session').hidden = !live && !(workspace.hasArchive && id === workspace.root);
-    $('chat-menu').showModal();
-    if (hosted && !localDesign) {
+    $('copy-chat-link').hidden = !live;
+    if (!chatMenu.open(anchor)) return;
+    if (hosted) {
       try {
         const access = await live.json('/sessions/'+id+'/audience');
         if (menuId === id) $('delete-chat').hidden = !access.can_delete;
       } catch (error) { if (menuId === id) $('chat-menu-status').textContent = error.message; }
     }
   }
-  $('chat-actions').onclick = () => showChatMenu(activeChat);
   $('rename-chat').onclick = () => {
     $('rename-form').hidden = false; $('chat-menu').querySelector('.scope-options').hidden = true;
     const field = $('chat-name'); field.value = chatTitle(menuId); field.select(); field.focus();
@@ -585,7 +516,7 @@ async function start() {
     const id = menuId, name = $('chat-name').value.trim();
     if (!name) return;
     try {
-      if (localDesign) { (state.chatLabels ||= {})[id] = name; save(); }
+      if (!live) { (state.chatLabels ||= {})[id] = name; save(); }
       else {
         const view = sessions.get(id);
         const branch = view?.branch || (await live.json('/sessions/'+id+'/workflow')).inspection.nodes.find(node => node.session.session_id === id)?.active_branch_id;
@@ -595,7 +526,7 @@ async function start() {
         if (task) task.display_name = name;
         if (view) { view.session.display_name = name; view.name = name; }
       }
-      $('chat-menu').close(); renderHeader(); renderChats();
+      chatMenu.close(); renderHeader(); renderChats();
     } catch (error) { $('chat-menu-status').textContent = error.message; }
   };
   let switchingTask = 0;
@@ -625,14 +556,13 @@ async function start() {
       if (!id || !confirm('Delete “'+chatTitle(id)+'” and its subagent chats for everyone? The shared files stay in this workspace.')) return;
       try {
         await accountClient.json('/api/spaces/'+current.id+'/chats/'+id+'/delete', {});
-        $('chat-menu').close();
+        chatMenu.close();
         if (id === activeChat) location.assign('/workspace?space='+encodeURIComponent(current.id));
         else { tasks.delete(id); renderChats(); }
       } catch (error) { $('chat-menu-status').textContent = error.message; }
     };
     for (const item of $('space-form').querySelectorAll('[for=space-members], #space-members, small')) item.hidden = true;
     $('audience-form').querySelector('p').textContent = 'Files are shared across all chats in this workspace.';
-    $('chat-audience').onclick = () => selectHostedAudience(readers);
   }
 
   function chatMembers() {
@@ -656,13 +586,13 @@ async function start() {
     return directoryRequest;
   }
 
-  async function selectHostedAudience(current) {
+  async function selectHostedAudience() {
     try {
       await refreshDirectory();
       const others = hosted.members.map(row => row.subject).filter(id => id !== state.name);
       const label = id => hosted.members.filter(row => row.name === display(id)).length > 1
         ? display(id)+' · '+id : display(id);
-      chooseAudience(current, others, false, createHostedChat, label);
+      chooseAudience(others, createHostedChat, label);
     } catch (error) { setStatus(error.message); }
   }
 
@@ -684,18 +614,7 @@ async function start() {
       drafts.set(activeChat, input.value);
       try { sessionStorage.setItem(storageKey + '.drafts', JSON.stringify([...drafts])); } catch {}
     });
-    $('chat-audience').onclick = () => {
-      const chat = localChat();
-      const editable = Boolean(chat && !chat.messages.length);
-      const members = preview.current.members || [...new Set([...sessions.values()].flatMap(view =>
-        view.blocks.filter(block => block.role === 'User' && block.author).map(block => block.author)))];
-      chooseAudience(chat?.audience, members.filter(name => name !== state.name), editable, readers => {
-        if (editable) {
-          chat.audience = readers;
-          save(); renderHeader(); renderChats(); input.focus();
-        } else newLocalChat(readers);
-      });
-    };
+
   }
 
   function setDate() {
@@ -821,7 +740,8 @@ async function start() {
       activeChat = inspection.root_session_id;
       root = sessions.get(activeChat);
       selected = sessions.get(id) || root;
-      if (['terminal','sessions'].includes(browser.page()?.kind)) browser.navigate({kind:browser.page().kind});
+      terminals.reset();
+      if (browser.page()?.kind === 'terminal') browser.navigate({kind:'home'});
       endRename();
       for (const view of sessions.values()) refreshUsage(view);
       void loadFiles();
@@ -1130,16 +1050,15 @@ async function start() {
     const form = $('setup-form');
     const dialog = $('setup-dialog');
     const submit = $('submit-setup');
-    const branch = selected?.branch;
-    const session = selected?.session;
+    const parent = root;
     form.reset();
-    $('setup-title').textContent = agent ? 'Add agent' : 'New chat';
-    submit.textContent = agent ? 'Start agent' : 'Create chat';
+    $('setup-title').textContent = agent ? 'New subagent' : 'New chat';
+    submit.textContent = agent ? 'Start subagent' : 'Create chat';
     $('setup-error').textContent = '';
     $('directory-label').hidden = agent || Boolean(mode.project_root);
     $('setup-directory').hidden = agent || Boolean(mode.project_root);
     if (mode.project_root) $('setup-directory').value = mode.project_root;
-    $('setup-directory').required = !agent;
+    $('setup-directory').required = !agent && !mode.project_root;
     $('setup-objective').required = agent;
     const connections = $('setup-connection');
     const options = live.connections.map(connection => {
@@ -1165,11 +1084,12 @@ async function start() {
       $('setup-error').textContent = '';
       try {
         if (agent) {
-          const task = root;
-          await live.json(`/sessions/${session.session_id}/spawn`, {
-            participant:state.name, parent_branch_id:branch, objective, display_name:display_name || null
+          if (root !== parent) throw new Error('Reopen the chat to start a subagent.');
+          const {child_session:child} = await live.json(`/sessions/${parent.session.session_id}/spawn`, {
+            participant:state.name, parent_branch_id:parent.branch, objective, display_name:display_name || null
           });
-          await refreshWorkflow(task);
+          await refreshWorkflow(parent);
+          if (root === parent && sessions.has(child.session_id)) select(child.session_id);
           if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
         } else {
           const {session:created} = await live.json('/sessions', {
@@ -1190,29 +1110,30 @@ async function start() {
   }
 
   function renderPeople() {
-    const names = hosted ? hosted.members.map(member => member.subject) : !live && !selected ? [state.name] : [...new Set([...sessions.values()].flatMap(view => view.blocks
-      .filter(block => block.role === 'User' && block.author)
-      .map(block => block.author)))];
-    if (live && !names.includes(state.name)) names.push(state.name);
+    const chat = !live && localChat();
+    const names = hosted ? (selected ? chatMembers().map(member => member.subject) : []) :
+      chat ? (chat.audience == null ? roster() : [...new Set([state.name,...chat.audience])]) :
+      [...new Set([...Object.keys(rootNames), ...[...sessions.values()].flatMap(view => view.blocks
+        .filter(block => block.role === 'User' && block.author).map(block => block.author))])];
+    if (live && !hosted && !names.includes(state.name)) names.push(state.name);
     const members = selected ? [...sessions.values()] : [];
     const key = JSON.stringify([names.map(id => [id, display(id)]), members.map(v => [v.session.session_id,v.name,v.session.model_id])]);
     if (key !== agentsKey) {
       agentsKey = key;
       people = names;
       $('humans').replaceChildren(...names.map(name => profileButton(name, live && name === state.name)));
-      const roster = names;
-      const visible = roster.slice(0,2);
-      const more = roster.length - visible.length;
+      const visible = names.slice(0,2);
+      const more = names.length - visible.length;
       const summary = $('participants');
       const labels = element('span', null, 'participant-names');
       visible.forEach((name, index) => {
         if (index) labels.append(', ');
-        labels.append(tint(element('span', display(name), 'speaker-name'), names.length ? 'person:' + name : 'agent:' + members[index].session.session_id));
+        labels.append(tint(element('span', display(name), 'speaker-name'), 'person:' + name));
       });
       summary.replaceChildren(visible.length ? labels : 'Participants');
       if (more) summary.append(element('span', '+' + more, 'participant-count'));
-      summary.title = roster.map(display).join(', ');
-      summary.setAttribute('aria-label', 'Workspace people (' + roster.length + ')');
+      summary.title = names.map(display).join(', ');
+      summary.setAttribute('aria-label', 'Chat participants (' + names.length + ')');
       $('agents').replaceChildren(...members.map(view => {
         const name = view === root ? 'Task agent' : view.name;
         const id = view.session.session_id;
@@ -1296,8 +1217,8 @@ async function start() {
     if (location.hash.startsWith('#dm/')) { try { id = decodeURIComponent(location.hash.slice(4)); } catch {} }
     directContact = roster().includes(id) ? id : null;
     inbox.show(directContact);
-    if (directContact && ['terminal','sessions'].includes(browser.page()?.kind)) browser.navigate({kind:'home'});
-    for (const launch of $('browser-home').querySelectorAll('[data-page="terminal"],[data-page="sessions"]')) launch.disabled = Boolean(directContact);
+    if (directContact) { terminals.reset(); if (browser.page()?.kind === 'terminal') browser.navigate({kind:'home'}); }
+    $('browser-home').querySelector('[data-page=terminal]').hidden = !(live && root && !directContact);
     renderChats(); renderTrays();
   }
   function enterDirect(id) {
@@ -1321,7 +1242,7 @@ async function start() {
   async function loadApprovalSetting() {
     const view = selected, setting = $('chat-approval-setting'), checkbox = $('chat-auto-approve');
     setting.hidden = true;
-    if (!live || !view || directContact || localDesign) return;
+    if (!live || !view || directContact) return;
     try {
       const enabled = await live.json(modePath(view));
       if (view !== selected) return;
@@ -1512,8 +1433,12 @@ async function start() {
       const item = button(name, () => { leaveDirect(); if (live) void openLiveTask(id); else openChat(id); renderChats(); }, 'sidebar-item chat-item');
       item.title = name;
       if (id === activeChat && !directContact) item.setAttribute('aria-current','page');
-      const more = button('…',() => showChatMenu(id),'icon-control chat-more');
-      more.title = 'Actions for '+name; more.setAttribute('aria-label',more.title); more.setAttribute('aria-haspopup','dialog');
+      const more = button(null,event => showChatMenu(id,event.currentTarget),'icon-control chat-more');
+      const icon = document.createElementNS('http://www.w3.org/2000/svg','svg');
+      icon.setAttribute('class','glyph'); icon.setAttribute('aria-hidden','true');
+      const use = document.createElementNS(icon.namespaceURI,'use'); use.setAttribute('href','#i-more');
+      icon.append(use); more.append(icon);
+      more.title = 'Actions for '+name; more.setAttribute('aria-label',more.title); more.setAttribute('aria-controls','chat-menu'); more.setAttribute('aria-expanded','false');
       row.append(item,more); return row;
     }));
     if (focusId) {
@@ -1526,25 +1451,13 @@ async function start() {
     const chat = live ? null : localChat();
     $('title').textContent = activeChat ? chatTitle(activeChat) : 'Chats';
     $('recording').hidden = Boolean(live || chat);
-    $('audience-line').hidden = !(preview || hosted);
-    if (hosted) $('chat-audience').textContent = audienceLabel(readers?.map(display));
     if (preview) {
-      const audience = $('chat-audience');
-      audience.textContent = audienceLabel(chat?.audience);
-      audience.title = 'Chat audience · ' + preview.current.name;
-      audience.setAttribute('aria-label', 'Chat audience: ' + audience.textContent);
       $('summary').hidden = !selected || !workspace.summary;
       $('checks-panel').hidden = !selected || !checks.length;
       $('archive').hidden = !selected || !workspace.hasArchive;
     }
-    $('share-task').hidden = !(live && root);
-    const exportButton = $('export-session');
-    exportButton.hidden = !(live && root);
-    const exported = exportedChats.has(root?.session.session_id);
-    exportButton.title = exported ? 'Export task trace again' : 'Export task trace';
-    exportButton.setAttribute('aria-label', exported ? 'Export task trace again' : 'Export task trace');
-    $('chat-actions').hidden = !activeChat;
-    $('add-agent').hidden = !(live && selected?.branch);
+    $('add-agent').hidden = !(live && root?.branch);
+    $('browser-home').querySelector('[data-page=terminal]').hidden = !(live && root && !directContact);
 
   }
 
@@ -1570,7 +1483,7 @@ async function start() {
   $('new-chat').onclick = () => {
     leaveDirect();
     if (hosted) {
-      return selectHostedAudience(null);
+      return selectHostedAudience();
     }
     if (live && mode.project_root && live.connections.length === 1) {
       const create = $('new-chat');
@@ -1585,7 +1498,7 @@ async function start() {
       return;
     }
     if (live) return openSetup(false);
-    newLocalChat(null);
+    chooseAudience(roster().filter(id => id !== state.name), newLocalChat, display);
   };
 
   function newLocalChat(audience) {
@@ -1606,9 +1519,9 @@ async function start() {
     else { $('search').value = ''; matchRecord = null; }
   }
   $('show-search').onclick = async () => {
-    if ($('chat-menu').open) {
+    if (chatMenu.visible()) {
       const id = menuId;
-      $('chat-menu').close(); leaveDirect();
+      chatMenu.close(); leaveDirect();
       if (activeChat !== id) {
         if (live) await openLiveTask(id); else openChat(id);
         if (activeChat !== id) return;
@@ -1639,7 +1552,7 @@ async function start() {
       moveMatch(event.shiftKey ? -1 : 1);
     } else if (event.key === 'Escape') {
       $('show-search').click();
-      $('chat-actions').focus();
+      input.focus();
     }
   });
 
@@ -1767,7 +1680,6 @@ async function start() {
     renderSession();
     if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
     if (live) watchTask();
-    if (['terminal','sessions'].includes(browser.page()?.kind)) browser.refresh();
     if (turn) jumpToTurn();
     else thread.scrollTop = sessionPositions.get(id) ?? thread.scrollHeight;
   }
@@ -1981,7 +1893,7 @@ async function start() {
     drawUsage();
     const record = selected?.session;
     const readOnly = Boolean(!live && selected && selected !== root);
-    $('session-header').hidden = !selected || sessions.size < 2;
+    $('session-header').hidden = !selected || (!live && sessions.size < 2);
     $('composer').hidden = Boolean(live && !selected);
     $('composer').classList.toggle('read-only', readOnly);
     for (const control of [input, $('send-message'), $('compose-status')]) control.hidden = readOnly;
@@ -2072,7 +1984,7 @@ async function start() {
   if (!live) {
     $('files-title').textContent = 'Files shared across chats';
     showRecordedFolder();
-    $('export-session').onclick = () => { $('chat-menu').close(); $('archive').click(); };
+    $('export-session').onclick = () => { chatMenu.close(); $('archive').click(); };
     updateComposer();
   }
   if (live) {
@@ -2136,7 +2048,7 @@ async function start() {
     exportButton.onclick = async () => {
       const id = menuId || root?.session.session_id;
       if (!id || exportButton.disabled) return;
-      if ($('chat-menu').open) $('chat-menu').close();
+      if (chatMenu.visible()) chatMenu.close();
       clearTimeout(dismissExport);
       exportButton.disabled = true;
       exportStatus.textContent = 'Preparing trace… You can keep chatting.';
@@ -2149,8 +2061,6 @@ async function start() {
         document.body.append(link);
         try {
           link.click();
-          exportedChats.add(id);
-          if (id === root?.session.session_id) renderHeader();
           exportStatus.replaceChildren('Trace download started', element('code', link.download));
         } finally {
           link.remove();
@@ -2160,18 +2070,20 @@ async function start() {
         exportStatus.textContent = 'Export failed · ' + error.message;
       } finally {
         exportButton.disabled = false;
-        if (exportedChats.has(id) && !exportStatus.textContent.startsWith('Export failed')) dismissExport = setTimeout(() => { exportStatus.textContent = ''; }, 12000);
+        if (!exportStatus.textContent.startsWith('Export failed')) dismissExport = setTimeout(() => { exportStatus.textContent = ''; }, 12000);
       }
     };
-    $('share-task').onclick = async () => {
+    $('copy-chat-link').onclick = async () => {
       const link = new URL('/workspace', location.origin);
-      link.searchParams.set('task', activeChat);
+      link.searchParams.set('task', menuId);
       if (hosted) link.searchParams.set('space',hosted.space);
       try {
         await navigator.clipboard.writeText(link.href);
-        setStatus('Task link copied');
+        chatMenu.close(); setStatus('Chat link copied. Existing participants can open it.');
       } catch {
-        setStatus('Copy the task link from the address bar.');
+        const field = element('input'); field.readOnly = true; field.value = link.href;
+        field.setAttribute('aria-label','Chat link for existing participants');
+        $('chat-menu-status').replaceChildren(field); field.select();
       }
     };
     const requested = new URL(location.href).searchParams.get('task');

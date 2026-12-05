@@ -344,6 +344,41 @@ class HostedTests(HostedCase):
                     if expected == 200:
                         self.assertEqual(await response.read(), pixels)
 
+    async def test_terminal_stream_and_controls_require_chat_access_and_stamp_the_operator(self):
+        owner = self.store.login("owner", "Ada")
+        other = self.store.login("other", "Lin")
+        space = self.store.create("owner", "Workspace")
+        self.store.redeem(self.store.invite(space, "owner"), "other")
+        root, branch, terminal = [str(uuid.uuid4()) for _ in range(3)]
+        self.store.register_chat(space, root, "owner", [])
+        requests = []
+
+        async def location(request):
+            return web.json_response({"root_session_id": root, "active_branch_id": branch})
+
+        async def handle(request):
+            requests.append(await request.json())
+            return web.Response(body=b'{"id":"fixture"}\n', content_type="application/x-ndjson")
+
+        native = web.Application()
+        native.router.add_get(f"/sessions/{root}/location", location)
+        for suffix in ("terminal", "terminal/" + terminal):
+            native.router.add_post(f"/sessions/{root}/{suffix}", handle)
+        async with TestServer(native) as upstream:
+            with patch.object(self.app["workers"], "get", return_value=(str(upstream.make_url("/")).rstrip("/"), "fixture")):
+                for suffix in ("terminal", "terminal/" + terminal):
+                    path = f"/w/{space}/sessions/{root}/{suffix}"
+                    payload = {"participant":"impersonated", "branch_id":branch}
+                    for login, expected in ((other,404), (owner,200)):
+                        response = await self.client.post(path,json=payload,headers={
+                            "Origin":ORIGIN, "Cookie":COOKIE+"="+login, "X-Belltower-Workspace":"1"})
+                        self.assertEqual(response.status,expected)
+                        if expected == 200:
+                            self.assertEqual(response.content_type,"application/x-ndjson")
+                            self.assertEqual(await response.read(),b'{"id":"fixture"}\n')
+                    self.assertEqual(requests[-1]["participant"],"owner")
+                self.assertEqual(len(requests),2)
+
     async def test_private_chat_approval_uses_verified_participant(self):
         owner = self.store.login("owner", "Mira")
         teammate = self.store.login("other", "Lin")

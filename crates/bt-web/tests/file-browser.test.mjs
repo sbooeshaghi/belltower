@@ -12,13 +12,12 @@ test('the address bar resolves workspace files, folders and parent segments', ()
   }
 });
 
-test('launcher resolves matching files, paths and web pages without active URL schemes', () => {
+test('launcher resolves matching workspace files and rejects URLs', () => {
   const files = ['/plate.csv','/plots/','/plot.svg'];
   assert.deepEqual(browserDestination('plate',files),{kind:'files',path:'plate.csv'});
   assert.deepEqual(browserDestination('/plots',files),{kind:'files',path:'plots/'});
   assert.deepEqual(browserDestination('plot',files),{kind:'matches',query:'plot',paths:['/plots/','/plot.svg']});
-  assert.deepEqual(browserDestination('https://example.org'),{kind:'web',url:'https://example.org/'});
-  for (const value of ['javascript:alert(1)','data:text/html,hello','https://name:secret@example.org','file:///tmp/file']) {
+  for (const value of ['https://example.org','javascript:alert(1)','data:text/html,hello','https://name:secret@example.org','file:///tmp/file']) {
     assert.throws(() => browserDestination(value));
   }
 });

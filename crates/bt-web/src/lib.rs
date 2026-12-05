@@ -37,7 +37,7 @@ async fn asset(mime: &'static str, name: &str, embedded: &'static str) -> Respon
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'self'; img-src 'self' blob: data:; media-src blob:; frame-src blob: https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+                "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src blob:; frame-src blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
             ),
         ],
         body,
@@ -71,7 +71,18 @@ pub fn router() -> Router {
         .route(
             "/workspace/{file}",
             get(|Path(file): Path<String>| async move {
+                if file == "xterm.css" {
+                    return asset(
+                        "text/css; charset=utf-8",
+                        "xterm.css",
+                        include_str!("workspace/xterm.css"),
+                    )
+                    .await;
+                }
                 let body = match file.as_str() {
+                    "terminal.mjs" => include_str!("workspace/terminal.mjs"),
+                    "xterm-fit.mjs" => include_str!("workspace/xterm-fit.mjs"),
+                    "xterm.mjs" => include_str!("workspace/xterm.mjs"),
                     "app.mjs" => include_str!("workspace/app.mjs"),
                     "settings.mjs" => include_str!("workspace/settings.mjs"),
                     "dom.mjs" => include_str!("workspace/dom.mjs"),

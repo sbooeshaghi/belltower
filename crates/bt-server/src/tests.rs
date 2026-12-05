@@ -1,6 +1,7 @@
 //! Tests for bt-server HTTP contracts, SSE replay, exports, prompts, and helper behavior.
 
 mod approval_batch;
+mod terminal;
 
 use super::{
     AppState, build_app, build_session_system_prompt_with_provenance, build_tool_registry,

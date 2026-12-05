@@ -10,6 +10,7 @@ mod openapi;
 mod operator_routes;
 mod session_search_tool;
 mod session_tools;
+mod terminal;
 mod tool_execution;
 mod workspace_files;
 
@@ -382,6 +383,7 @@ fn build_app(state: AppState) -> Router {
         )
         .route("/sessions/{session_id}/messages", get(session_messages))
         .route("/sessions/{session_id}/cancel", post(cancel_session))
+        .merge(terminal::routes())
         .route("/sessions/{session_id}/steer", post(steer_session))
         .route(
             "/sessions/{session_id}/commands",

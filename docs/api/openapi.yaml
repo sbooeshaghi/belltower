@@ -1840,6 +1840,78 @@
         ],
         "type": "string"
       },
+      "ControlTerminalRequest": {
+        "oneOf": [
+          {
+            "properties": {
+              "action": {
+                "const": "input",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "action",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "resize",
+                "type": "string"
+              },
+              "cols": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rows": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "action",
+              "cols",
+              "rows"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "action": {
+                "const": "close",
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "branch_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "participant": {
+            "$ref": "#/components/schemas/ParticipantName"
+          }
+        },
+        "required": [
+          "branch_id",
+          "participant"
+        ],
+        "type": "object"
+      },
       "CostBreakdown": {
         "additionalProperties": false,
         "properties": {
@@ -4270,6 +4342,36 @@
           "inconclusive"
         ],
         "type": "string"
+      },
+      "OpenTerminalRequest": {
+        "properties": {
+          "branch_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "cols": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "participant": {
+            "$ref": "#/components/schemas/ParticipantName"
+          },
+          "rows": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "branch_id",
+          "participant",
+          "cols",
+          "rows"
+        ],
+        "type": "object"
       },
       "ParticipantName": {
         "description": "A self-declared display name on a shared session, never an access credential.",
@@ -9342,6 +9444,117 @@
         "summary": "Download the root and its descendants as a verified .bttrace ZIP.",
         "tags": [
           "exports"
+        ]
+      }
+    },
+    "/sessions/{session_id}/terminal": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenTerminalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Newline-delimited JSON frames: terminal ID, base64 display bytes, then close reason. Blank lines are keepalives."
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Belltower error response"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Open a workspace PTY and stream its recorded display.",
+        "tags": [
+          "operator"
+        ]
+      }
+    },
+    "/sessions/{session_id}/terminal/{terminal_id}": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "terminal_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ControlTerminalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted with no response body"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Belltower error response"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Send input, resize or close the operator's workspace PTY.",
+        "tags": [
+          "operator"
         ]
       }
     },

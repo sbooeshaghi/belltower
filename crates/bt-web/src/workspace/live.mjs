@@ -57,6 +57,7 @@ export function liveClient(token, expired, prefix = '') {
 
   return {
     catalog, endpoints,
+    async terminal(path,body,signal) { return (await request(path,{body,signal})).body; },
     async file(path, etag) {
       const response = await request(path,{headers:etag ? {'If-None-Match':etag} : {}});
       if (response.status === 304) return null;

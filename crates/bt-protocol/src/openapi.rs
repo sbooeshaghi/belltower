@@ -14,6 +14,8 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
     generator.subschema_for::<crate::ModelEndpointsResponse>();
     generator.subschema_for::<crate::CreateSessionResponse>();
     generator.subschema_for::<crate::SpawnSessionRequest>();
+    generator.subschema_for::<crate::OpenTerminalRequest>();
+    generator.subschema_for::<crate::ControlTerminalRequest>();
     generator.subschema_for::<crate::SpawnSessionResponse>();
     generator.subschema_for::<crate::PostChatRequest>();
     generator.subschema_for::<crate::PostChatResponse>();

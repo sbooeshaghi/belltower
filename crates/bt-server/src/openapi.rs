@@ -128,7 +128,11 @@ fn responses(route: &RouteSpec) -> Value {
     let mut responses = Map::new();
     let archive = route.path == "/sessions/{session_id}/task.bttrace";
     let file = route.path.ends_with("/file");
-    let success = if route.path.ends_with("/images/{hash}") {
+    let terminal = route.path == "/sessions/{session_id}/terminal";
+    let success = if terminal {
+        json!({"description":"Newline-delimited JSON frames: terminal ID, base64 display bytes, then close reason. Blank lines are keepalives.",
+               "content":{"application/x-ndjson":{"schema":{"type":"string"}}}})
+    } else if route.path.ends_with("/images/{hash}") {
         json!({"description":"Exact session image bytes","content":{"image/*":{"schema":{"type":"string","format":"binary"}}}})
     } else if file && route.method == HttpMethod::Get {
         json!({"description":"Original file bytes (up to 8 MiB)", "headers":{"X-Workspace-File-Size":{"schema":{"type":"integer"}}},"content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}})
@@ -156,7 +160,9 @@ fn responses(route: &RouteSpec) -> Value {
             None => json!({ "description": "Accepted with no response body" }),
         }
     };
-    let success_code = if file {
+    let success_code = if terminal {
+        "200"
+    } else if file {
         if route.method == HttpMethod::Post {
             "201"
         } else {
@@ -706,6 +712,24 @@ const ROUTES: &[RouteSpec] = &[
         tag: "operator",
         summary: "Run and record an operator shell command on a branch.",
         request: Some("RunShellCommandRequest"),
+        response: None,
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Post,
+        path: "/sessions/{session_id}/terminal",
+        tag: "operator",
+        summary: "Open a workspace PTY and stream its recorded display.",
+        request: Some("OpenTerminalRequest"),
+        response: None,
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Post,
+        path: "/sessions/{session_id}/terminal/{terminal_id}",
+        tag: "operator",
+        summary: "Send input, resize or close the operator's workspace PTY.",
+        request: Some("ControlTerminalRequest"),
         response: None,
         auth_required: true,
     },
