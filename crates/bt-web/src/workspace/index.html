@@ -230,14 +230,13 @@
     <div class="preferences" id="model-form">
       <section id="model-choice" aria-label="Models">
         <input type="search" id="model-search" aria-label="Search models" placeholder="Search models…" autocomplete="off" spellcheck="false" autofocus>
-        <div id="model-label"></div>
         <div id="model-list"></div>
       </section>
       <section id="model-endpoints" aria-label="Provider selection" hidden>
-        <button type="button" class="route-default" id="automatic-route">Automatic <small>OpenRouter chooses the provider</small></button>
-        <div id="endpoint-heading">Providers · USD per million tokens</div>
-        <div id="endpoint-prices"></div>
-        <div id="endpoint-reasoning"></div>
+        <div class="route-selection">
+          <span id="current-route" hidden></span>
+          <button type="button" id="automatic-route" title="Let OpenRouter choose the provider">Automatic</button>
+        </div>
         <div id="endpoint-table"></div>
         <p id="endpoint-status" role="status"></p>
       </section>

@@ -1,107 +1,152 @@
 import {$, button, element} from './dom.mjs';
-import {fixedRate, formatRange, routeRange, sortedRows, modelFeatures, modelLatency, modelModality, modelRate, reasoningCoverage, reasoningForm, tokenPrice} from './live.mjs';
+import {catalogNumber, fixedRate, formatRange, modelFeatures, modelLatency, modelModality, modelRate,
+  modelRawReasoning, providerReasoning, reasoningCoverage, routeRange, sortedRows, tokenPrice} from './live.mjs';
 
-function endpointTable(endpoints, model, currentTag, choose) {
-  const table = element('table', null, 'endpoint-table');
-  table.setAttribute('aria-labelledby', 'endpoint-heading');
+const tokenCount = tokens => tokens.toLocaleString('en-US');
+const numericColumns = [
+  {key:'input_usd_per_token', label:'Input/M', help:'Input price in USD per million tokens.', format:tokenPrice},
+  {key:'output_usd_per_token', label:'Output/M', shortLabel:'Out/M', help:'Output price in USD per million tokens.', format:tokenPrice},
+  {key:'latency_p50_ms', label:'Latency', help:'Median time to first token over the past 30 minutes.', format:modelLatency},
+  {key:'context_tokens', label:'Max In', help:'Context window in tokens, shared by input and output.', format:tokenCount, limit:true},
+  {key:'max_output_tokens', label:'Max Out', help:'Maximum output tokens per completion.', format:tokenCount, limit:true}
+];
+const modality = {key:'modality', label:'Modality', help:'Model input → output types.'};
+const reasoning = {key:'reasoning', label:'Reasoning', help:'Reasoning observed in responses from sampled providers.'};
+const metrics = [...numericColumns, modality, reasoning];
+
+function comparisonTable(name, columns, onSort) {
+  const table = element('table', null, 'picker-table');
+  table.setAttribute('aria-label', name === 'Model' ? 'Models' : 'Providers');
   const head = table.createTHead().insertRow();
   const body = table.createTBody();
-  const modality = modelModality(model.details) || '—';
-  const reasoning = route => route.supported_parameters.some(p => ['reasoning','include_reasoning','reasoning_effort'].includes(p));
-  const columns = [
-    ['Provider', r => r.provider], ['Input', r => fixedRate(r.input_usd_per_token)],
-    ['Output', r => fixedRate(r.output_usd_per_token)], ['Latency', r => r.latency_p50_ms],
-    ['Model modality', () => modality], ['Reasoning', r => reasoningForm(r.observed_reasoning)]
-  ];
-  const rows = [];
-  let sortKey, descending;
-  for (const [label, get] of columns) {
-    const column = element('th');
-    column.scope = 'col';
+  let sortKey, descending = false;
+  for (const col of [{key:'name', label:name}, ...columns]) {
+    const th = element('th');
+    th.scope = 'col';
+    th.dataset.column = col.key;
+    const label = name === 'Provider' && col.shortLabel ? col.shortLabel : col.label;
     const toggle = button(label, () => {
-      descending = sortKey === label && !descending;
-      sortKey = label;
-      for (const th of head.cells) th.removeAttribute('aria-sort');
-      column.setAttribute('aria-sort', descending ? 'descending' : 'ascending');
-      body.append(...sortedRows(rows, item => get(item.route), descending).map(item => item.row));
+      descending = sortKey === col.key && !descending;
+      sortKey = col.key;
+      for (const cell of head.cells) cell.removeAttribute('aria-sort');
+      th.setAttribute('aria-sort', descending ? 'descending' : 'ascending');
+      onSort(sortKey, descending);
     }, 'sort-column');
-    if (label === 'Latency') toggle.title = 'Median time to first token over the past 30 minutes';
-    column.append(toggle);
-    head.append(column);
+    toggle.setAttribute('aria-label', 'Sort by ' + label);
+    if (col.help) toggle.title = col.help;
+    th.append(toggle);
+    head.append(th);
   }
+  if (!columns.length) head.hidden = true;
+  return {table, body};
+}
+
+function choiceRow(name, choose, current, columns, className) {
+  const row = element('tr');
+  const th = element('th');
+  th.scope = 'row';
+  const pick = button(name, () => choose?.(pick), 'picker-choice ' + className);
+  pick.disabled = !choose;
+  if (current) pick.setAttribute('aria-current', 'true');
+  if (choose) row.onclick = event => { if (!pick.contains(event.target)) pick.click(); };
+  th.append(pick);
+  row.append(th);
+  const cells = {};
+  for (const col of columns) {
+    cells[col.key] = row.insertCell();
+    cells[col.key].dataset.column = col.key;
+  }
+  return {row, pick, cells, values:{name}};
+}
+
+function showValue(item, col, value, help, suffix = '') {
+  item.values[col.key] = value;
+  const cell = item.cells[col.key];
+  if (value == null) cell.textContent = '—';
+  else if (Array.isArray(value)) cell.textContent = formatRange(value, col.format);
+  else cell.textContent = (col.format ? col.format(value) : value) + suffix;
+  cell.title = help || (value == null ? 'Not reported.' : col.help);
+}
+
+function orderRows(items, key, descending) {
+  if (!key) return items;
+  return sortedRows(items, item => {
+    const value = item.values[key];
+    return Array.isArray(value) ? value[descending ? 1 : 0] : value;
+  }, descending);
+}
+
+function endpointTable(endpoints, model, currentTag, choose) {
+  const rows = [];
+  const {table, body} = comparisonTable('Provider', metrics, (key, descending) => {
+    body.replaceChildren(...orderRows(rows, key, descending).map(item => item.row));
+  });
   for (const route of endpoints) {
-    const row = body.insertRow();
-    rows.push({row,route});
-    const provider = element('th');
-    const pick = button(route.provider, () => choose(route.tag), 'route-name');
-    pick.disabled = !route.tag;
-    if (route.tag && route.tag === currentTag) pick.setAttribute('aria-current', 'true');
-    if (route.tag) row.onclick = e => { if (!pick.contains(e.target)) pick.click(); };
-    provider.scope = 'row';
-    if (route.tag) pick.append(' ', element('small', route.tag));
-    provider.append(pick);
-    const specs = [route.quantization?.toUpperCase(),
-      route.context_tokens && route.context_tokens.toLocaleString() + ' context',
-      route.max_output_tokens && route.max_output_tokens.toLocaleString() + ' max output',
-      fixedRate(route.cache_read_usd_per_token) != null && modelRate(route.cache_read_usd_per_token) + ' cached input'
-    ].filter(Boolean);
-    if (specs.length) provider.append(element('small', specs.join(' · ')));
-    row.append(provider);
-    const values = [modelRate(route.input_usd_per_token), modelRate(route.output_usd_per_token),
-      modelLatency(route.latency_p50_ms), modality, reasoningForm(route.observed_reasoning)];
-    values.forEach((value, i) => {
-      const cell = row.insertCell();
-      cell.textContent = value;
-      cell.dataset.label = columns[i + 1][0];
-      if (i === 4) {
-        cell.append(element('small', reasoning(route) ? 'Controls listed' : 'Controls unlisted'));
-        cell.title = 'Audit of this named provider. Individual routes and settings can differ.';
-      }
-      if (value === '—') cell.title = 'Not reported';
-    });
+    const item = choiceRow(route.provider, route.tag && (() => choose(route.tag)),
+      !!route.tag && route.tag === currentTag, metrics, 'route-name');
+    const specs = [route.tag];
+    if (route.quantization && route.quantization.toLowerCase() !== 'unknown') specs.push(route.quantization.toUpperCase());
+    if (specs.some(Boolean)) item.pick.append(element('small', specs.filter(Boolean).join(' · ')));
+    for (const col of numericColumns) {
+      let help = col.help;
+      if (col.key === 'input_usd_per_token' && fixedRate(route.cache_read_usd_per_token) != null)
+        help += ' Cached input costs ' + modelRate(route.cache_read_usd_per_token) + ' per million tokens.';
+      showValue(item, col, catalogNumber(route[col.key]), help);
+    }
+    showValue(item, modality, modelModality(model.details) || null);
+    const observed = providerReasoning(route.observed_reasoning);
+    const controls = route.supported_parameters.some(p => ['reasoning','include_reasoning','reasoning_effort'].includes(p));
+    const scope = route.observed_reasoning ? ' Observations apply to the named provider and can vary by route.' : '';
+    showValue(item, reasoning, observed.label, observed.note + scope +
+      (controls ? ' The route lists reasoning controls.' : ' The route does not list reasoning controls.'));
+    rows.push(item);
+    body.append(item.row);
   }
   return table;
 }
 
-const rangeColumns = [
-  {name:'Input', field:'input_usd_per_token', format:tokenPrice},
-  {name:'Output', field:'output_usd_per_token', format:tokenPrice},
-  {name:'Latency', field:'latency_p50_ms', format:modelLatency}
-];
-
-// Compare the visible models immediately. A numeric sort requests all matches at most three at a time.
+// Fetch route ranges for visible models, or for all search matches when sorting by a route metric.
 function modelList({options, current, hasProviders, live, connection, active, choose}) {
   const list = $('model-list'), search = $('model-search'), status = $('model-error');
-  const priced = !!hasProviders || options.some(o => o.details);
-  const columns = priced ? rangeColumns : [];
-  const header = element('div', null, 'model-columns');
+  const columns = hasProviders || options.some(o => o.details) ? metrics : [];
   const queue = new Set(), byNode = new WeakMap();
-  let matching = [], sort, descending = false, pending = 0;
+  let matching = [], sortKey, descending = false, pending = 0;
   const visible = () => active() && !$('model-choice').hidden;
+  const needsRanges = () => numericColumns.some(col => col.key === sortKey);
+  const {table, body} = comparisonTable('Model', columns, (key, desc) => {
+    sortKey = key;
+    descending = desc;
+    filter();
+  });
+  list.replaceChildren(table);
   const observer = new IntersectionObserver(entries => {
+    if (!visible()) return;
     for (const entry of entries) {
       const item = byNode.get(entry.target);
       if (entry.isIntersecting && !item.loaded && !item.loading) queue.add(item);
-      else if (!sort?.field) queue.delete(item);
+      else if (!needsRanges()) queue.delete(item);
     }
     pump();
   }, {root:list});
 
-  function drawRanges(item) {
-    columns.forEach((col, i) => {
-      const range = item.ranges?.[i];
-      const listed = fixedRate(item.option.details?.[col.field]);
-      const fallback = listed != null && !range;
-      item.cells[i].textContent = fallback ? col.format(listed) + ' listed' : formatRange(range, col.format);
-      item.cells[i].title = fallback ? 'Model catalog price. Provider range unavailable.'
-        : col.field === 'latency_p50_ms' ? 'Range of provider medians for time to first token over the past 30 minutes'
-        : 'Minimum and maximum provider rates per million tokens';
-    });
+  function drawNumbers(item, routes = []) {
+    for (const col of numericColumns) {
+      const bounds = routeRange(routes, col.key);
+      const listed = catalogNumber(item.option.details?.[col.key]);
+      if (bounds) {
+        showValue(item, col, col.limit ? bounds[1] : bounds,
+          col.help + (col.limit ? ' Largest limit among listed routes.' : ' Minimum and maximum among listed routes.'));
+      } else {
+        const source = listed == null ? ' No value reported.' : ' From the model catalog.';
+        showValue(item, col, listed, col.help + source, listed != null && col.format === tokenPrice ? ' listed' : '');
+      }
+    }
   }
-  function order() {
-    if (!sort) return matching;
-    const index = columns.indexOf(sort);
-    return sortedRows(matching, item => index < 0 ? item.option.label : item.ranges?.[index]?.[descending ? 1 : 0], descending);
+  function reorder() {
+    const focus = document.activeElement;
+    const restoreFocus = body.contains(focus);
+    body.replaceChildren(...orderRows(matching, sortKey, descending).map(i => i.row));
+    if (restoreFocus && focus.isConnected) focus.focus({preventScroll:true});
   }
   function pump() {
     while (visible() && pending < 3 && queue.size) {
@@ -110,18 +155,13 @@ function modelList({options, current, hasProviders, live, connection, active, ch
       if (item.loading || item.loaded) continue;
       item.loading = true;
       pending++;
-      live.endpoints(connection, item.option.value).then(routes => {
-        item.ranges = columns.map(col => routeRange(routes, col.field));
-      }).catch(() => {}).finally(() => {
+      live.endpoints(connection, item.option.value).then(routes => drawNumbers(item, routes)).catch(() => {}).finally(() => {
         item.loading = false;
         item.loaded = true;
         pending--;
-        drawRanges(item);
         if (!visible()) return;
-        if (sort?.field && !queue.size && !pending) {
-          const focus = document.activeElement;
-          list.append(...order().map(i => i.row));
-          if (focus?.classList.contains('model-row')) focus.focus({preventScroll:true});
+        if (needsRanges() && !queue.size && !pending) {
+          reorder();
           status.textContent = matching.length ? '' : 'No matching models';
         }
         pump();
@@ -129,67 +169,40 @@ function modelList({options, current, hasProviders, live, connection, active, ch
     }
   }
   const items = options.map(option => {
-    const row = button('', () => choose(option, row), 'model-row');
-    if (option.value === current) row.setAttribute('aria-current','true');
-    const name = element('span', option.label, 'model-name');
-    if (option.details || hasProviders) {
-      const coverage = option.details?.reasoning_coverage;
-      const features = hasProviders ? [modelModality(option.details), reasoningCoverage(coverage)].filter(Boolean).join(' · ') : option.features;
-      if (features) name.append(element('small', features));
-      if (coverage) name.title = reasoningCoverage(coverage, true);
+    const item = choiceRow(option.label, pick => choose(option, pick), option.value === current, columns, 'model-row');
+    item.option = option;
+    const coverage = option.details?.reasoning_coverage;
+    if (columns.length) {
+      drawNumbers(item);
+      showValue(item, modality, modelModality(option.details) || null);
+      showValue(item, reasoning, modelRawReasoning(coverage), reasoningCoverage(coverage));
     }
-    row.append(name);
-    const cells = columns.map(col => {
-      const cell = element('span', null, 'model-price');
-      cell.dataset.label = col.name;
-      row.append(cell);
-      return cell;
-    });
-    const item = {option, row, cells, search:(option.label + ' ' + (option.features || '') + ' ' + name.textContent).toLowerCase()};
-    byNode.set(row, item);
-    drawRanges(item);
+    item.search = [option.label, option.features, item.values.reasoning, coverage?.text && 'raw',
+      coverage?.summary && 'summary'].filter(Boolean).join(' ').toLowerCase();
+    byNode.set(item.row, item);
     return item;
   });
-
   function filter() {
     observer.disconnect();
     queue.clear();
     const words = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
     matching = items.filter(item => words.every(w => item.search.includes(w)));
-    const sorted = order();
-    list.replaceChildren(...(priced && sorted.length ? [header] : []), ...sorted.map(i => i.row));
+    reorder();
     status.textContent = matching.length ? '' : 'No matching models';
     if (!hasProviders) return;
-    for (const item of sorted) {
+    for (const item of matching) {
       if (item.loaded || item.loading) continue;
-      if (sort?.field) queue.add(item);
+      if (needsRanges()) queue.add(item);
       else observer.observe(item.row);
     }
-    if (sort?.field && (queue.size || pending)) status.textContent = 'Comparing provider ranges…';
+    if (needsRanges() && (queue.size || pending)) status.textContent = 'Comparing provider ranges…';
     pump();
   }
-  for (const col of [{name:'Model'}, ...columns]) {
-    const toggle = button(col.name, () => {
-      descending = sort === col && !descending;
-      sort = col;
-      for (const b of header.children) { b.textContent = b.dataset.label; b.removeAttribute('aria-pressed'); }
-      toggle.textContent = col.name + (descending ? ' ↓' : ' ↑');
-      toggle.setAttribute('aria-pressed','true');
-      filter();
-      toggle.focus();
-    }, 'sort-column');
-    toggle.dataset.label = col.name;
-    toggle.setAttribute('aria-label','Sort by ' + col.name);
-    if (col.field) toggle.title = 'Lowest minimum first, or highest maximum first';
-    header.append(toggle);
-  }
-  list.classList.toggle('with-prices',priced);
-  $('model-label').textContent = priced ? 'Provider ranges · USD per million tokens · Median time to first token' : '';
   search.oninput = filter;
   search.onkeydown = event => {
     if (event.key === 'ArrowDown' || event.key === 'Enter') {
       event.preventDefault();
-      const first = list.querySelector('.model-row');
+      const first = body.querySelector('button');
       if (event.key === 'Enter') first?.click(); else first?.focus();
     }
   };
@@ -256,25 +269,28 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
       lookup = controller;
       choice.hidden = true;
       back.hidden = details.hidden = false;
-      title.textContent = option.label;
+      title.textContent = 'Choose provider';
       error.textContent = '';
       table.replaceChildren();
-      $('endpoint-prices').textContent = '';
-      $('endpoint-reasoning').textContent = reasoningCoverage(option.details?.reasoning_coverage, true);
       const currentTag = option.value === current ? view.session.provider_endpoint : null;
+      const selected = $('current-route');
+      selected.hidden = !currentTag;
+      selected.textContent = currentTag ? option.label + ' · ' + currentTag : '';
+      automatic.textContent = currentTag ? 'Use automatic' : option.label + ' · Automatic';
       automatic.setAttribute('aria-current', String(!currentTag));
       automatic.onclick = () => apply(option);
-      automatic.focus();
+      (currentTag ? back : automatic).focus();
       status.textContent = 'Loading providers…';
       try {
         const routes = await live.endpoints(connection, option.value);
         if (!active() || controller.signal.aborted) return;
         status.textContent = routes.length ? '' : 'OpenRouter lists no endpoints for this model ID.';
-        if (currentTag && !routes.some(r => r.tag === currentTag)) status.textContent = 'Current endpoint is no longer listed: ' + currentTag;
-        if (routes.length) {
-          $('endpoint-prices').textContent = rangeColumns.map(col => col.name + ' ' + formatRange(routeRange(routes, col.field), col.format)).join(' · ');
-          table.append(endpointTable(routes, option, currentTag, tag => apply(option, tag)));
+        if (currentTag) {
+          const pinned = routes.find(route => route.tag === currentTag);
+          if (pinned) selected.textContent = option.label + ' · ' + pinned.provider;
+          else status.textContent = 'The saved provider route is no longer listed.';
         }
+        if (routes.length) table.append(endpointTable(routes, option, currentTag, tag => apply(option, tag)));
       } catch (e) {
         if (!active() || controller.signal.aborted) return;
         status.textContent = 'Could not load providers. ';

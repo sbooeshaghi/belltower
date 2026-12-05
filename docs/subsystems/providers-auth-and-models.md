@@ -60,21 +60,26 @@ state. An assistant answer or tool call may arrive with reasoning text, a
 provider-written summary, encrypted details, or no reasoning. All four are valid.
 The live and offline chat label summaries. Token usage alone supplies no text.
 
-The OpenRouter picker shows the minimum and maximum input and output price in
-USD per million tokens, and the range of the serving routes' median time to
-first token over the previous 30 minutes. Equal bounds display as one value.
+The OpenRouter picker compares models and their serving routes using the same
+columns. Prices are in USD per million tokens. Model rows show the range of
+provider prices and median times to first token over the previous 30 minutes.
+Equal bounds display as one value. Max In is the context window shared by input
+and output. Max Out is the completion limit. A model row shows the largest
+listed route limit in each column. Different routes may supply the two maxima.
 A dash means the catalog omitted the measurement. OpenRouter requires
 authentication for latency statistics. A single model catalog quote is labeled
 “listed” until provider ranges are available. The browser loads visible models
 first. Sorting by a range compares all matching models, lowest minimum first
 or highest maximum first. The server caches route lookups for five minutes.
 
-Selecting a model shows its provider routes, including their advertised controls
-and the response forms observed in a separate audit. The December 1–3, 2026
-audit covered 926 model and named-provider pairs. Observations can be text,
-a labeled summary, a mix with no readable reasoning, no readable reasoning, or
-inconclusive. Missing pairs display as untested. Counts are by sampled named
-provider, even if the live catalog lists several tiers of that provider.
+Reasoning is **Yes** for a model when at least one sampled provider returned
+reasoning text. **No** means every sampled provider had a conclusive result
+and none returned text. A dash means the evidence is missing or inconclusive.
+Selecting a model shows **Raw**, **Summary**, or **None** for each named
+provider. A mixed observation shows both outcomes. Cell descriptions include
+the audit context and separately identify any provider-advertised controls.
+The December 1–3, 2026 audit covered 926 model and named-provider pairs. Each
+observation applies to the named provider and may span several catalog routes.
 The shipped observations work offline and do not influence routing. To update
 them, run `python3 scripts/import_reasoning_audit.py /path/to/model-providers.csv
 --through YYYY-MM-DD` on one line and write the result to

@@ -174,10 +174,11 @@ export function modelRate(raw) {
   const rate = fixedRate(raw);
   return rate === null ? '—' : '$' + (rate * 1e6).toLocaleString('en-US', {maximumSignificantDigits:8});
 }
+export function catalogNumber(raw) {
+  return Number.isFinite(raw) && raw >= 0 ? raw : fixedRate(raw);
+}
 export function routeRange(routes, field) {
-  const latency = field === 'latency_p50_ms';
-  const values = routes.map(row => latency ? row[field] : fixedRate(row[field]))
-    .filter(value => Number.isFinite(value) && value >= 0);
+  const values = routes.map(row => catalogNumber(row[field])).filter(value => value != null);
   return values.length ? [Math.min(...values), Math.max(...values)] : null;
 }
 
@@ -210,29 +211,33 @@ export function modelLatency(ms) {
 }
 
 const observedForms = {
-  text:'Reasoning text observed', summary:'Labeled summary observed',
-  text_or_none:'Varies · text or no readable reasoning', summary_or_none:'Varies · summary or no readable reasoning',
-  text_without_answer_or_none:'Varies · text with an empty answer, or no readable reasoning',
-  none_readable:'No readable reasoning observed', inconclusive:'Inconclusive'
+  text: {label:'Raw', note:'The provider returned reasoning text.'},
+  summary: {label:'Summary', note:'The provider returned a labeled reasoning summary.'},
+  none_readable: {label:'None', note:'The provider returned no readable reasoning.'},
+  text_or_none: {label:'Raw / None', note:'Some calls returned reasoning text and others returned no readable reasoning.'},
+  text_without_answer_or_none: {label:'Raw / None', note:'Some calls returned reasoning text with an empty answer. Ordinary answers had no readable reasoning.'},
+  summary_or_none: {label:'Summary / None', note:'Some calls returned a labeled summary and others returned no readable reasoning.'},
+  inconclusive: {label:null, note:'The observations were inconclusive.'}
 };
-export const reasoningForm = form => observedForms[form] || 'Not tested';
+export const providerReasoning = form => observedForms[form] ?? {label:null, note:'This named provider was not tested.'};
+
+export function modelRawReasoning(coverage) {
+  if (coverage?.text > 0) return 'Yes';
+  if (!coverage?.sampled || coverage.inconclusive) return null;
+  return 'No';
+}
 
 export function modelFeatures(details) {
   return details ? [modelModality(details), details.reasoning && 'Reasoning controls listed'].filter(Boolean).join(' · ') : '';
 }
 
-export function reasoningCoverage(c, detail = false) {
-  if (!c) return 'Reasoning not tested';
-  if (detail) {
-    const seen = [c.text + ' reasoning text', c.summary + ' labeled summary'];
-    if (c.without_readable) seen.push(c.without_readable + ' without readable reasoning');
-    if (c.inconclusive) seen.push(c.inconclusive + ' inconclusive');
-    return seen.join(' · ') + ' · Named providers tested through ' + c.observed_through;
-  }
-  const forms = [c.text && 'Reasoning text', c.summary && 'Labeled summary'].filter(Boolean).join(' + ');
-  const label = forms || (c.inconclusive === c.sampled ? 'Inconclusive' : 'No readable reasoning observed');
-  return label + ' · ' + c.readable + '/' + c.sampled + ' tested provider' + (c.sampled === 1 ? '' : 's') +
-    (c.inconclusive ? ' · ' + c.inconclusive + ' unknown' : '');
+export function reasoningCoverage(c) {
+  if (!c?.sampled) return 'No named providers tested.';
+  const seen = [c.text + ' with reasoning text', c.summary + ' with a labeled summary'];
+  if (c.without_readable) seen.push(c.without_readable + ' without readable reasoning');
+  if (c.inconclusive) seen.push(c.inconclusive + ' inconclusive');
+  return c.sampled + ' named ' + (c.sampled === 1 ? 'provider' : 'providers') + ' tested through ' +
+    c.observed_through + ' · ' + seen.join(' · ');
 }
 
 export function usagePrice(usage) {

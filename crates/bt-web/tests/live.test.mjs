@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
-import {imageInput, agentActivity, fixedRate, routeRange, formatRange, tokenPrice, reasoningCoverage, reasoningForm, usagePrice, taskUsage, sortedRows, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
+import {imageInput, agentActivity, fixedRate, routeRange, formatRange, tokenPrice, reasoningCoverage, modelRawReasoning, providerReasoning, usagePrice, taskUsage, sortedRows, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
 
 test('the event stream resumes from the last applied event after disconnect', async t => {
   const requests = [];
@@ -223,18 +223,32 @@ test('reports known, estimated, partial, zero and small USD charges', () => {
   assert.equal(cost(3, 0, 3, 0), 'Cost unavailable');
 });
 
-test('compares observed reasoning and route medians without filling missing measurements', () => {
+test('compares route medians and token limits without filling missing measurements', () => {
   const field = 'latency_p50_ms';
   const range = rows => formatRange(routeRange(rows.map(ms => ({[field]:ms})), field), modelLatency);
   assert.equal(range([null,-1]), '—');
   assert.equal(range([0,null,0]), '0 ms');
   assert.equal(range([null,112,1450]), '112 ms–1.45 s');
+  const routes = [{context_tokens:8192,max_output_tokens:4096}, {context_tokens:163840}, {max_output_tokens:null}];
+  assert.deepEqual(routeRange(routes,'context_tokens'), [8192,163840]);
+  assert.deepEqual(routeRange(routes,'max_output_tokens'), [4096,4096]);
+});
+
+test('only observed reasoning text earns Yes, with separate mixed, summary and unknown provider results', () => {
   const c = {sampled:41,readable:40,text:39,summary:1,without_readable:2,inconclusive:1,observed_through:'2026-12-03'};
-  assert.match(reasoningCoverage(c), /Reasoning text \+ Labeled summary.*40\/41 tested providers.*1 unknown/);
-  assert.match(reasoningCoverage(c,true), /39 reasoning text.*1 labeled summary.*1 inconclusive.*2026-12-03/);
-  assert.equal(reasoningForm(null), 'Not tested');
-  assert.match(reasoningForm('summary_or_none'), /summary or no readable/);
-  assert.match(reasoningForm('inconclusive'), /Inconclusive/);
+  assert.equal(modelRawReasoning(c), 'Yes');
+  assert.equal(modelRawReasoning({...c,text:0}), null);
+  assert.equal(modelRawReasoning({...c,text:0,inconclusive:0}), 'No');
+  assert.equal(modelRawReasoning({sampled:1, text:0, summary:0, without_readable:1, inconclusive:0}), 'No');
+  assert.equal(modelRawReasoning(null), null);
+  assert.equal(modelRawReasoning({sampled:0}), null);
+  assert.match(reasoningCoverage(c), /41 named providers.*2026-12-03.*39 with reasoning text.*1 with a labeled summary.*1 inconclusive/);
+  for (const [form, label] of Object.entries({text:'Raw', summary:'Summary', none_readable:'None',
+    text_or_none:'Raw / None', text_without_answer_or_none:'Raw / None', summary_or_none:'Summary / None',
+    inconclusive:null})) assert.equal(providerReasoning(form).label, label);
+  assert.equal(providerReasoning(null).label, null);
+  assert.match(providerReasoning('text_without_answer_or_none').note, /empty answer/);
+  assert.notEqual(providerReasoning('inconclusive').note, providerReasoning(null).note);
 });
 
 test('route lookups are shared between list and detail, expire and retry after failure', async t => {
