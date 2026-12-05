@@ -118,11 +118,22 @@ class Store:
         db.execute("INSERT INTO members VALUES (?,?)", (workspace, subject))
         return workspace
 
-    def create(self, subject, name):
-        if not name.strip() or len(name) > 80:
+    @staticmethod
+    def workspace_name(name):
+        if not isinstance(name, str) or not name.strip() or len(name) > 80:
             raise ValueError("Enter a workspace name of up to 80 characters.")
+        return name.strip()
+
+    def create(self, subject, name):
         with self.connect() as db:
-            return self._create(db, subject, name.strip())
+            return self._create(db, subject, self.workspace_name(name))
+
+    def rename(self, workspace, subject, name):
+        with self.connect() as db:
+            updated = db.execute("UPDATE workspaces SET name=? WHERE id=? AND owner=?",
+                                 (self.workspace_name(name), workspace, subject))
+            if updated.rowcount != 1:
+                raise PermissionError()
 
     def can_create(self, subject):
         with self.connect() as db:

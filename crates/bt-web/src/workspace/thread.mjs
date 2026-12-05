@@ -36,7 +36,7 @@ export function appendChunk(partial, event, model) {
   return partial;
 }
 
-export function conversation(events) {
+export function conversation(events, display = id => id) {
   const blocks = [];
   const calls = new Map();
   const pending = new Map();
@@ -134,7 +134,7 @@ export function conversation(events) {
       calls.get(data.call_id).policyApproval = event;
     } else if (tag === 'ToolApprovalRequested' || tag === 'ToolApprovalResolved') {
       const decision = data.decision?.Approved || data.decision?.Denied;
-      const actor = decision?.source?.kind === 'human' && decision.decided_by ? ` by ${decision.decided_by}` : '';
+      const actor = decision?.source?.kind === 'human' && decision.decided_by ? ` by ${display(decision.decided_by)}` : '';
       add({type:'notice', event, text:tag === 'ToolApprovalRequested'
         ? `Approval requested for ${data.tool_name}`
         : `Tool ${data.decision.Approved ? 'approved' : 'denied'}${actor} · ${data.tool_name}`});

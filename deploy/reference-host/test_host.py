@@ -264,6 +264,17 @@ class HostedTests(HostedCase):
         await gateway.sync_profile_name(self.app, subject)
         self.assertEqual(self.store.account(cookie)["name"], "renamed")
 
+    async def test_only_owner_can_rename_a_workspace(self):
+        token = self.store.login(OWNER, "Ada", initial_owner=OWNER)
+        space = self.store.workspaces(OWNER)[0]["id"]
+        guest = self.store.login("peer", "Lin")
+        self.store.redeem(self.store.invite(space, OWNER), "peer")
+        path = f"/api/spaces/{space}/name"
+        for cookie, name, expected in [(guest, "Other", 404), (token, "  ", 400), (token, " Assay ", 200)]:
+            response = await self.client.post(path, json={"name": name}, headers={"Cookie": COOKIE+"="+cookie, "Origin": ORIGIN})
+            self.assertEqual(response.status, expected)
+        self.assertEqual(self.store.workspaces("peer")[0]["name"], "Assay")
+
     async def test_workspace_and_viewer_assets_come_from_the_checkout(self):
         token = self.store.login(OWNER, "Mira", initial_owner=OWNER)
         headers = {"Cookie": COOKIE + "=" + token}
@@ -273,6 +284,7 @@ class HostedTests(HostedCase):
             ("/workspace/app.mjs", "crates/bt-web/src/workspace/app.mjs"),
             ("/workspace/model-picker.mjs", "crates/bt-web/src/workspace/model-picker.mjs"),
             ("/workspace/dom.mjs", "crates/bt-web/src/workspace/dom.mjs"),
+            ("/workspace/settings.mjs", "crates/bt-web/src/workspace/settings.mjs"),
             ("/viewer/?space=" + space, "crates/bt-recorder/src/web/index.html"),
             ("/viewer/app.js", "crates/bt-recorder/src/web/app.js"),
             ("/viewer/mentions.mjs", "crates/bt-web/src/workspace/mentions.mjs"),

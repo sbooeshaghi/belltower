@@ -37,7 +37,7 @@ async fn asset(mime: &'static str, name: &str, embedded: &'static str) -> Respon
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'self'; img-src 'self' blob: data:; media-src blob:; frame-src blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+                "default-src 'self'; img-src 'self' blob: data:; media-src blob:; frame-src blob: https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
             ),
         ],
         body,
@@ -73,6 +73,7 @@ pub fn router() -> Router {
             get(|Path(file): Path<String>| async move {
                 let body = match file.as_str() {
                     "app.mjs" => include_str!("workspace/app.mjs"),
+                    "settings.mjs" => include_str!("workspace/settings.mjs"),
                     "dom.mjs" => include_str!("workspace/dom.mjs"),
                     "model-picker.mjs" => include_str!("workspace/model-picker.mjs"),
                     "preview.mjs" => include_str!("workspace/preview.mjs"),

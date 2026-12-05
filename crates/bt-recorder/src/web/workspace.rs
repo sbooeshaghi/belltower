@@ -168,7 +168,8 @@ fn conversation(
         events.extend(page.into_iter().filter(|e| {
             matches!(&e.payload, EventPayload::CompletionChunk { deltas, .. } if deltas.iter().any(|d| matches!(d, bt_core::CompletionDelta::Finished { .. } | bt_core::CompletionDelta::OpenToolCall { .. } | bt_core::CompletionDelta::AppendToolCallArguments { .. }))) || matches!(
                 e.payload,
-                EventPayload::MessageAppended { .. }
+                EventPayload::SessionParticipantsRecorded { .. }
+                    | EventPayload::MessageAppended { .. }
                     | EventPayload::TurnStarted { .. }
                     | EventPayload::TurnFinished { .. }
                     | EventPayload::ToolCallRequested { .. }
@@ -240,6 +241,14 @@ mod tests {
             serde_json::from_slice(&Workspace::load(&manifest)?.document)?;
         let sessions = document["sessions"].as_array().unwrap();
         assert_eq!(sessions.len(), 2);
+        let roster = sessions[0]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|event| event["payload"].get("SessionParticipantsRecorded"))
+            .expect("the example records its people");
+        assert_eq!(roster["participants"], json!({"p1": "Ada", "p2": "Lin"}));
         for (session, calls, tokens) in [(&sessions[0], 5, 21_340), (&sessions[1], 3, 11_314)] {
             let usage: SessionUsageSummary = serde_json::from_value(session["usage"].clone())?;
             assert_eq!((usage.calls, usage.tokens), (calls, tokens));

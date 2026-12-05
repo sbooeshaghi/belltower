@@ -258,3 +258,34 @@ export async function imageInput(file) {
     binary += String.fromCharCode(...bytes.subarray(start,start + 8192));
   return {hash, media_type:file.type, data:btoa(binary)};
 }
+
+// Display one task total from its sessions' canonical usage and workflow counts.
+export function taskUsage(views) {
+  const totals = {tokens:0,cost_usd:0,calls:0,unpriced_calls:0,reported_cost_calls:0,calls_without_usage:0,turn_duration_ms:0};
+  const models = new Set();
+  if (!views.length || views.some(view => !view.usage)) return null;
+  for (const view of views) {
+    for (const field of Object.keys(totals)) totals[field] += view.usage[field] || 0;
+    for (const model of view.usage.models) models.add(model);
+  }
+  const counted = (n, noun) => n.toLocaleString() + ' ' + noun + (n === 1 ? '' : 's');
+  const toolText = views.every(view => Number.isSafeInteger(view.toolCount))
+    ? counted(views.reduce((sum, view) => sum + view.toolCount, 0), 'tool') : 'Tools unreported';
+  const tokenText = totals.calls && totals.calls === totals.calls_without_usage ? 'Tokens unreported' :
+    totals.tokens.toLocaleString() + (totals.calls_without_usage ? '+ tks' : ' tks');
+  const cost = totals.calls ? usagePrice(totals) : 'No model calls';
+  let seconds = Math.round(totals.turn_duration_ms / 1000);
+  const time = [];
+  for (const [unit, size] of [['d',86400],['h',3600],['m',60],['s',1]]) {
+    const value = Math.floor(seconds / size);
+    if (value || time.length || size === 1) time.push(value+unit);
+    seconds %= size;
+  }
+  return [
+    [tokenText + ' (' + cost + ')', 'Tokens and USD across the main chat and subagents'],
+    [time.join(' '), 'Sum of recorded turn durations, including concurrent turns'],
+    [toolText, 'Tool calls across the task'],
+    [counted(models.size, 'model'), [...models].join(', ') || 'No completed model calls'],
+    [counted(views.length-1, 'subagent'), 'Child sessions in this task'],
+  ];
+}

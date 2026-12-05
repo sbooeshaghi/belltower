@@ -49,6 +49,7 @@ fn content(mime: &'static str, bytes: impl Into<Bytes>) -> Response {
 async fn guard(State(state): State<Viewer>, request: Request, next: Next) -> Response {
     let headers = request.headers();
     let expected_origin = format!("http://{}", state.host);
+    let workspace_page = request.uri().path() == "/workspace";
     let allowed = headers.get(header::HOST).and_then(|h| h.to_str().ok())
         == Some(state.host.as_str())
         && headers
@@ -64,10 +65,10 @@ async fn guard(State(state): State<Viewer>, request: Request, next: Next) -> Res
             "This viewer accepts local, same-origin requests only.",
         )
     };
-    security_headers(response)
+    security_headers(response, allowed && workspace_page)
 }
 
-fn security_headers(mut response: Response) -> Response {
+fn security_headers(mut response: Response, workspace_page: bool) -> Response {
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(
@@ -75,8 +76,11 @@ fn security_headers(mut response: Response) -> Response {
         HeaderValue::from_static("nosniff"),
     );
     headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-    headers.insert("content-security-policy", HeaderValue::from_static(
-        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"));
+    headers.insert("content-security-policy", HeaderValue::from_static(if workspace_page {
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; media-src blob:; frame-src blob: https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    } else {
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    }));
     response
 }
 async fn current(State(state): State<Viewer>) -> Response {
@@ -317,7 +321,7 @@ pub fn hosted_viewer() -> (Router, Router) {
             "/api/task",
             axum::routing::post(
                 |State(gate): State<Arc<Semaphore>>, request: Request| async move {
-                    security_headers(open_upload(gate, None, request).await)
+                    security_headers(open_upload(gate, None, request).await, false)
                 },
             )
             .head(|| async { StatusCode::NO_CONTENT }),
@@ -325,7 +329,7 @@ pub fn hosted_viewer() -> (Router, Router) {
         .with_state(Arc::new(Semaphore::new(1)));
     (
         assets().layer(middleware::map_response(|response| async {
-            security_headers(response)
+            security_headers(response, false)
         })),
         uploads,
     )

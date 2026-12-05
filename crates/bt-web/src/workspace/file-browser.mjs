@@ -1,3 +1,5 @@
+import {$, button, element} from './dom.mjs';
+
 // Paths are relative to one workspace. A trailing slash identifies a folder.
 export function workspacePath(value) {
   const parts = [];
@@ -14,79 +16,108 @@ export function workspacePath(value) {
   return path && /(?:\/|(?:^|\/)\.{1,2})$/.test(value) ? path+'/' : path;
 }
 
+export function browserDestination(value, knownPaths = []) {
+  const input = value.trim();
+  if (/^[a-z][a-z0-9+.-]*:/i.test(input)) {
+    let url;
+    try { url = new URL(input); } catch { throw new Error('Enter a full http or https URL.'); }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+      throw new Error('Use an http or https URL without credentials.');
+    }
+    return {kind:'web', url:url.href};
+  }
+  const path = workspacePath(input);
+  if (path && !input.includes('/') && !knownPaths.includes('/'+path)) {
+    const matches = knownPaths.filter(item => item.toLowerCase().includes(input.toLowerCase()));
+    if (matches.length === 1) return {kind:'files', path:matches[0].slice(1)};
+    if (matches.length) return {kind:'matches', query:input, paths:matches};
+  }
+  return {kind:'files', path:knownPaths.includes('/'+path+'/') ? path+'/' : path};
+}
+
+const labels = {home:'New tab', web:'Web page', files:'Files', terminal:'Terminal log', sessions:'Side chat', matches:'File search'};
+const tabLabel = page => page.url ? new URL(page.url).hostname :
+  page.kind === 'files' && page.path ? page.path.split('/').filter(Boolean).at(-1) : labels[page.kind];
+
 export function fileBrowser(show) {
-  const tabs = document.getElementById('file-tabs');
-  const home = document.getElementById('browse-files');
-  const address = document.getElementById('file-address');
-  const back = document.getElementById('file-back');
-  const forward = document.getElementById('file-forward');
-  const opened = new Map();
-  let history = [''], position = 0, folder = '';
-  const current = () => history[position];
-  function draw() {
-    const path = current();
-    const isFolder = !path || path.endsWith('/');
-    if (isFolder) folder = path;
-    home.setAttribute('aria-current', String(isFolder));
-    for (const [file, tab] of opened) tab.firstChild.setAttribute('aria-current',String(file === path));
-    address.value = '/'+path;
-    address.title = address.value;
+  let tabs = [], current;
+  const page = () => current.history[current.index];
+  function redraw(focusTab = false) {
+    const active = page();
+    const tabList = $('file-tabs');
+    tabList.replaceChildren(...tabs.map(tab => {
+      const label = tabLabel(tab.history[tab.index]);
+      const wrapper = element('span', null, 'file-tab');
+      const select = button(label, () => { current = tab; redraw(true); });
+      select.title = tab.history[tab.index].url || tab.history[tab.index].path || label;
+      select.setAttribute('aria-current',String(tab === current));
+      const close = button('×', () => {
+        const position = tabs.indexOf(tab);
+        tabs.splice(position,1);
+        if (!tabs.length) { newTab(); return; }
+        if (tab === current) current = tabs[Math.min(position, tabs.length - 1)];
+        redraw(true);
+      });
+      close.setAttribute('aria-label','Close ' + label);
+      wrapper.append(select,close);
+      return wrapper;
+    }));
+    const visible = tabList.querySelector('[aria-current="true"]');
+    visible.scrollIntoView({block:'nearest',inline:'nearest'});
+    if (focusTab) visible.focus({preventScroll:true});
+    const home = active.kind === 'home';
+    $('browser-home').hidden = !home;
+    $('file-location').hidden = home;
+    $('file-back').disabled = current.index === 0;
+    $('file-forward').disabled = current.index === current.history.length - 1;
+    const address = $('file-address');
+    address.value = active.kind === 'files' ? '/'+active.path : active.url || '';
+    address.placeholder = active.kind === 'web' ? 'Enter an https:// URL' : labels[active.kind];
     address.setCustomValidity('');
-    back.disabled = position === 0;
-    forward.disabled = position === history.length-1;
-    show(path,isFolder);
+    show(active);
+  }
+  function newTab(initial = {kind:'home'}, focus = true) {
+    current = {history:[initial], index:0};
+    tabs.push(current);
+    redraw();
+    if (focus && initial.kind === 'home') $('launch-address').focus({preventScroll:true});
+  }
+  function navigate(target) {
+    if (!current) { newTab(target); return; }
+    if (JSON.stringify(page()) !== JSON.stringify(target)) {
+      current.history.splice(++current.index,Infinity,target);
+    }
+    redraw();
   }
   function open(path) {
-    if (path && !path.endsWith('/') && !opened.has(path)) {
-      const tab = document.createElement('span');
-      tab.className = 'file-tab';
-      const label = document.createElement('button');
-      label.type = 'button';
-      label.textContent = path.split('/').pop();
-      label.title = path;
-      label.onclick = () => open(path);
-      const close = document.createElement('button');
-      close.type = 'button';
-      close.textContent = '×';
-      close.setAttribute('aria-label','Close '+path);
-      close.onclick = () => {
-        opened.delete(path);
-        tab.remove();
-        const previous = history.slice(0,position+1).filter(p => p !== path);
-        history = previous.concat(history.slice(position+1).filter(p => p !== path));
-        position = previous.length-1;
-        draw();
-        (opened.get(current())?.firstChild || home).focus();
-      };
-      tab.append(label,close);
-      tabs.append(tab);
-      opened.set(path,tab);
-    }
-    if (path !== current()) {
-      history.splice(++position,Infinity,path);
-    }
-    draw();
-    const selected = opened.get(path)?.firstChild || home;
-    if (path && !path.endsWith('/')) selected.focus({preventScroll:true});
-    selected.scrollIntoView({block:'nearest',inline:'nearest'});
+    const target = {kind:'files', path};
+    if (!path || path.endsWith('/')) { navigate(target); return; }
+    const existing = tabs.find(tab => tab.history[tab.index].kind === 'files' && tab.history[tab.index].path === path);
+    if (existing) { current = existing; redraw(true); }
+    else if (page().kind === 'files') newTab(target);
+    else navigate(target);
   }
-  back.onclick = () => { if (position > 0) { position--; draw(); } };
-  forward.onclick = () => { if (position+1 < history.length) { position++; draw(); } };
-  home.onclick = () => open(folder);
-  address.addEventListener('input',() => address.setCustomValidity(''));
-  address.form.onsubmit = event => {
-    event.preventDefault();
-    try {
-      const path = workspacePath(address.value);
-      const folderMatch = [...address.list.options].some(option => option.value === '/'+path+'/');
-      open(folderMatch ? path+'/' : path);
-    }
-    catch (error) { address.setCustomValidity(error.message); address.reportValidity(); }
+  function bindAddress(input) {
+    input.oninput = () => input.setCustomValidity('');
+    input.form.onsubmit = event => {
+      event.preventDefault();
+      try {
+        const target = browserDestination(input.value, Array.from($('file-paths').options, o => o.value));
+        navigate(target);
+        $('launch-address').value = '';
+      } catch (error) { input.setCustomValidity(error.message); input.reportValidity(); }
+    };
+  }
+  bindAddress($('file-address')); bindAddress($('launch-address'));
+  $('new-tab').onclick = () => newTab();
+  $('file-back').onclick = () => { if (current.index > 0) { current.index--; redraw(); } };
+  $('file-forward').onclick = () => { if (current.index + 1 < current.history.length) { current.index++; redraw(); } };
+  for (const launch of $('browser-home').querySelectorAll('[data-page]')) launch.onclick = () => {
+    const kind = launch.dataset.page;
+    navigate(kind === 'files' ? {kind,path:''} : {kind});
+    if (kind === 'web') $('file-address').focus();
   };
-  return {open, browse:() => open(folder), reset() {
-    for (const tab of opened.values()) tab.remove();
-    opened.clear();
-    folder = ''; history = ['']; position = 0;
-    draw();
-  }};
+  return {open, page:() => current && page(), navigate,
+    reset() { tabs = []; newTab({kind:'home'}, false); },
+    refresh() { if (current) show(page()); }};
 }

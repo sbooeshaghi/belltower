@@ -78,6 +78,10 @@ async def headers(request, response):
             "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; img-src 'self' blob: data:; frame-src blob:; media-src blob:",
         }
     )
+    if request.path in {"/", "/workspace"} and response.content_type == "text/html":
+        response.headers["Content-Security-Policy"] = response.headers["Content-Security-Policy"].replace(
+            "frame-src blob:", "frame-src blob: https:"
+        )
 
 
 async def login(request):
@@ -250,6 +254,12 @@ def disconnect(app, space, root=None):
             task.cancel()
 
 
+async def rename_space(request):
+    body = await request.json()
+    request.app["store"].rename(request.match_info["space"], identity(request)["subject"], body["name"])
+    return web.json_response({})
+
+
 async def remove_space(request):
     space, subject = request.match_info["space"], identity(request)["subject"]
     store = request.app["store"]
@@ -327,6 +337,7 @@ async def asset(request):
         "style.css",
         "app.mjs",
         "dom.mjs",
+        "settings.mjs",
         "model-picker.mjs",
         "live.mjs",
         "mentions.mjs",
@@ -632,6 +643,7 @@ def application(store, resources, *, origin, signin, initial_owner, connection):
             web.get("/api/workspace", workspace),
             web.post("/api/spaces", spaces),
             web.post("/api/spaces/{space}/invite", invite),
+            web.post("/api/spaces/{space}/name", rename_space),
             web.post("/api/spaces/{space}/delete", remove_space),
             web.post("/api/spaces/{space}/chats/{chat}/delete", remove_chat),
             web.get("/viewer/", viewer),

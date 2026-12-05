@@ -194,23 +194,36 @@ bt-record serve --port 8788 --workspace \
 The command prints the local workspace URL. It imports the selected native
 session directories into an in-memory canonical store and uses committed
 message, tool, approval, queue, turn, and handoff events to render the recorded
-conversation. The usage control above the composer shows the selected session's
-token counts, costs, and durations from its journal, just as it does in live chat.
+conversation. One row above the composer shows tokens and USD, summed turn time,
+tool calls, distinct models, and the number of subagents across the task. The
+colored session buttons above it switch conversations. Both live and recorded
+workspaces use journal usage. Concurrent turns each contribute their duration.
+Missing provider costs stay visible as unavailable or partially priced.
 The left tray lists chats with a local profile and settings. The chat header shows
-task participants and opens their profiles or agent sessions. The right tray browses
-workspace files with file tabs, a workspace-relative address bar, and back/forward
-navigation. The Files tab also holds the recorded summary, checks, and trace download.
+the people in the workspace. Each chat has an actions menu for searching,
+renaming, and exporting when available. The right tray starts on New tab.
+Files, a second session transcript, a recorded terminal log, and web pages open
+there. Each tab has its own history. HTTPS pages open in a sandboxed frame with
+an external link for sites that require a full browser. Files also contains
+the recorded summary, checks, and archive when supplied.
 The B button on the far-left rail toggles the chat list. Both trays open as drawers
 on narrow windows. Drag either divider to resize its tray or drag it to the outer
 edge to close. A focused divider also accepts arrow keys to resize and Home to
 close. Reopening restores the width for that desktop or drawer layout.
+Settings has separate pages for chat preferences, model keys, and search keys.
+The provider pages show the operator commands for the installation.
+
 The recorded workspace also previews workspace switching and per-chat audiences.
+Its Direct messages list includes every known human. Selecting a name opens a
+human-only conversation stored in the current browser tab's session storage.
+This interaction prototype can also be enabled by a local example host with
+`design_preview: true`. It sends no messages to a server or model.
 Use the workspace name to switch or create a browser-local workspace. A new chat
 starts with everyone selected. Its audience can change until the first message.
 Choosing another audience from an existing conversation opens a separate chat.
 Files from the recording are shared across its chats. Extra prototype workspaces
-start empty. Audience choices are local UI metadata. The live server continues
-to use workspace-wide access.
+start empty. Audience choices in the recorded example are local UI metadata.
+The reference host checks real chat audiences against its membership directory.
 
 The composer adds browser-local messages to the main chat or a new chat.
 The local profile, preferences, and sent messages survive reload in the
@@ -234,8 +247,13 @@ check as passed. The local manifest is a presentation input. The recorder
 keeps the original evidence in the native bundles.
 
 
-With `bt-server --web`, the workspace tray links to `/viewer/?task=<session-id>`.
-That link reads the current authenticated task export. Choose a saved archive
+Run `python3 examples/workspace-assay/preview.py` from the checkout to open
+the published multiplayer assay in the workspace interface. The script uses
+`bt-record` on PATH (or `--recorder PATH`), imports the verified archive into a
+temporary journal, and opens the parent and reviewer with their shared CSV at
+`http://127.0.0.1:8787/workspace`. It uses the recorded model responses.
+
+With `bt-server --web`, `/viewer/?task=<session-id>` reads the current authenticated task export. Choose a saved archive
 at `/viewer/` to inspect a specific snapshot. Each upload uses the same native
 validator as the local viewer. Its response belongs to the requesting tab.
 The hosted viewer keeps no current archive on the server. A file upload must

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
-import {imageInput, agentActivity, fixedRate, routeRange, formatRange, tokenPrice, reasoningCoverage, reasoningForm, usagePrice, sortedRows, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
+import {imageInput, agentActivity, fixedRate, routeRange, formatRange, tokenPrice, reasoningCoverage, reasoningForm, usagePrice, taskUsage, sortedRows, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
 
 test('the event stream resumes from the last applied event after disconnect', async t => {
   const requests = [];
@@ -256,4 +256,16 @@ test('route lookups are shared between list and detail, expire and retry after f
   await assert.rejects(live.endpoints('one','lab/a'));
   assert.deepEqual(await live.endpoints('one','lab/a'), first[0]);
   assert.equal(calls,4);
+});
+
+test('the task row includes every session once and preserves gaps in provider evidence', () => {
+  const root = {toolCount:4,usage:{calls:2,tokens:1500,cost_usd:0.002,reported_cost_calls:1,
+    unpriced_calls:1,calls_without_usage:1,turn_duration_ms:86400000,models:['shared']}};
+  const child = {toolCount:3,usage:{calls:1,tokens:234,cost_usd:0,reported_cost_calls:1,
+    unpriced_calls:0,turn_duration_ms:3661000,models:['shared']}};
+  assert.deepEqual(taskUsage([root,child]).map(([label]) => label),[
+    '1,734+ tks ($0.002 + unpriced calls)','1d 1h 1m 1s','7 tools','1 model','1 subagent'
+  ]);
+  assert.equal(taskUsage([root,{}]),null);
+  assert.equal(taskUsage([root, {usage: child.usage}])[2][0], 'Tools unreported');
 });
