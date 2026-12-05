@@ -205,6 +205,14 @@ authenticated chat URL. Download trace saves a snapshot for offline reading.
 The chat header lists its audience. Choose everyone, specific people or just
 yourself when creating a chat.
 
+The live sidebar can request the latest incoming message sequence alongside the
+chat list. The native journal supplies one sequence per root conversation for
+another person's message or a visible agent reply. The team host filters the
+result by chat audience and translates existing direct conversations to their
+recipient. Opening the workspace starts notifications from its current history.
+New messages in other conversations show a browser notice and an unread marker.
+Read positions belong to the browser profile and signed-in participant.
+
 The plus beside the session tabs starts a named child with an objective. The
 child belongs to the main chat even when the user is reading a sibling. The
 native mailbox carries requests, progress and results between related sessions.

@@ -78,6 +78,16 @@ class HostedCase(unittest.IsolatedAsyncioTestCase):
 
 
 class HostedTests(HostedCase):
+    async def test_health_reports_exhausted_state_storage(self):
+        self.assertEqual((await self.client.get("/health")).status, 200)
+        for blocks, inodes in [(0, 100), (100, 0)]:
+            with self.subTest(blocks=blocks, inodes=inodes), patch(
+                "store.os.statvfs", return_value=Mock(f_bavail=blocks, f_files=100, f_favail=inodes)
+            ):
+                response = await self.client.get("/health")
+                self.assertEqual(response.status, 503)
+                self.assertEqual((await response.json())["status"], "unavailable")
+
     def test_controllers_see_late_provider_files_and_keep_workspace_overrides(self):
         workers = self.app["workers"]
         first, second = str(uuid.uuid4()), str(uuid.uuid4())
@@ -293,6 +303,7 @@ class HostedTests(HostedCase):
             ("/workspace/model-picker.mjs", "crates/bt-web/src/workspace/model-picker.mjs"),
             ("/workspace/dom.mjs", "crates/bt-web/src/workspace/dom.mjs"),
             ("/workspace/direct-messages.mjs", "crates/bt-web/src/workspace/direct-messages.mjs"),
+            ("/workspace/notifications.mjs", "crates/bt-web/src/workspace/notifications.mjs"),
             ("/workspace/settings.mjs", "crates/bt-web/src/workspace/settings.mjs"),
             ("/viewer/?space=" + space, "crates/bt-recorder/src/web/index.html"),
             ("/viewer/app.js", "crates/bt-recorder/src/web/app.js"),
@@ -513,6 +524,13 @@ class HostedTests(HostedCase):
             self.assertNotIn(first["session_id"], [s["session_id"] for s in chats])
         for suffix in ("chat/history", "events/stream", "task.bttrace"):
             await request(owner, path + "/" + suffix, status=404)
+        # Asking for a different identity cannot reveal its incoming private messages.
+        self.assertEqual((await request(owner, "chats?activity_for=Test.B"))["direct_incoming"], {})
+        for cookie, peer in ((lin, "Test.C"), (mira, "Test.B")):
+            listing = await request(cookie, "chats?activity_for=Test.A")
+            self.assertEqual(set(listing["direct_incoming"]), {peer})
+            self.assertGreater(listing["direct_incoming"][peer], 0)
+            self.assertNotIn(first["session_id"], listing["incoming"])
         for suffix in ("message", "spawn", "terminal"):
             await request(lin, path + "/" + suffix, "POST", status=404, json={})
 

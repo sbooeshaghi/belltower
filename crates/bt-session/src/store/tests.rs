@@ -75,6 +75,49 @@ fn chat_list_follows_last_activity() {
     assert_eq!(store.list_chats().unwrap()[0].session_id, older.session_id);
 }
 
+#[test]
+fn incoming_heads_use_committed_messages_from_other_speakers_and_visible_agent_replies() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+    let lin: bt_core::ParticipantName = "Lin".to_owned().try_into().unwrap();
+    let append = |store: &mut SqliteSessionStore, message: Message| {
+        store
+            .append_event(&EventEnvelope::new(
+                session.session_id,
+                branch.branch_id,
+                SpanKind::Agent,
+                EventPayload::MessageAppended { message },
+            ))
+            .unwrap()
+    };
+    let mut user = Message::text(Role::User, "From Ada");
+    user.participant = Some("Ada".to_owned().try_into().unwrap());
+    let peer = append(&mut store, user);
+    let mut own = Message::text(Role::User, "My reply");
+    own.participant = Some(lin.clone());
+    append(&mut store, own);
+    append(&mut store, Message::text(Role::Tool, "shell output"));
+    let mut calling = Message::text(Role::Assistant, "Working");
+    calling.parts.push(bt_core::MessagePart::ToolCall {
+        call: bt_core::ToolCall {
+            tool_name: "read".into(),
+            call_id: "call".into(),
+            arguments: serde_json::json!({}),
+        },
+    });
+    append(&mut store, calling);
+    assert_eq!(
+        store.incoming_chat_heads(&lin).unwrap()[&session.session_id],
+        peer
+    );
+    let reply = append(&mut store, Message::text(Role::Assistant, "Finished"));
+    assert_eq!(
+        store.incoming_chat_heads(&lin).unwrap()[&session.session_id],
+        reply
+    );
+}
+
 fn turn_started_event(
     session: &SessionRecord,
     branch: &BranchRecord,

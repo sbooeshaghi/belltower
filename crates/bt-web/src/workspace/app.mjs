@@ -3,6 +3,7 @@ import {renderProse} from './prose.mjs';
 import {addressesPerson, bindMentions, mentionOptions, mentionParts} from './mentions.mjs';
 import {previewSpaces, bindSpaces, chooseAudience} from './preview.mjs';
 import {directMessages} from './direct-messages.mjs';
+import {markUnread, messageNotices} from './notifications.mjs';
 import {fileBrowser} from './file-browser.mjs';
 import {fileView, treeEntries} from './files.mjs';
 import {activitySummary, appendChunk, callModel, conversation, kind, reportExcerpt, timestamp, toolLabel, toolOutcome} from './thread.mjs';
@@ -277,9 +278,10 @@ async function connect(hosted) {
   let connected = false;
   const client = liveClient(null, () => { if (connected || hosted) location.reload(); }, hosted ? '/w/'+encodeURIComponent(hosted.space) : '', hosted?.account.subject);
   async function enter(name) {
-    const [{sessions}, {connections}] = await Promise.all([client.json('/chats'), client.json('/connections')]);
+    const chatListPath = '/chats?' + new URLSearchParams({activity_for:name});
+    const [listing, {connections}] = await Promise.all([client.json(chatListPath), client.json('/connections')]);
     connected = true;
-    return {...client, sessions, connections, name};
+    return {...client, sessions:listing.sessions, listing, chatListPath, connections, name};
   }
   if (hosted) return enter(hosted.account.subject);
   let saved;
@@ -369,6 +371,51 @@ async function start() {
   let inbox, directContact;
   let activeChat = lastChat?.id || workspace.root || state.chats[0]?.id;
   let selected = activeChat === workspace.root ? root : null;
+
+  const noticePrefix = storageKey + '.notices.' + encodeURIComponent(live?.name || '') + '.';
+  let noticeStorage;
+  try { noticeStorage = window.localStorage; } catch {}
+  const baseTitle = document.title;
+  let noticeKey;
+  const notices = live && messageNotices(noticePrefix, noticeStorage, (unread, latest) => {
+    for (const row of $('chats').children) markUnread(row.querySelector('.chat-item'), unread.has('chat/'+row.dataset.id));
+    for (const row of $('contacts').children) markUnread(row, unread.has('dm/'+row.dataset.peer));
+    document.title = unread.size ? '('+unread.size+') '+baseTitle : baseTitle;
+    noticeKey = latest;
+    $('message-notice').hidden = !latest;
+    const label = !latest ? '' : latest.startsWith('dm/') ? 'Direct message from '+memberLabel(latest.slice(3))
+      : 'New message in '+chatTitle(latest.slice(5));
+    $('notice-open').textContent = label;
+    $('notice-announcement').textContent = label;
+  });
+  function visiblePosition() {
+    if (!notices || document.hidden || !document.hasFocus() || location.hash.startsWith('#settings') || !$('settings-page').hidden) return null;
+    if (location.hash.startsWith('#dm/') || directContact) return inbox?.position();
+    if (root && selected === root) return {key:'chat/'+activeChat, through:root.cursor};
+    return null;
+  }
+  function markVisible() {
+    const view = visiblePosition();
+    if (view) notices.read(view.key, view.through);
+  }
+  $('notice-open').onclick = () => {
+    if (!noticeKey) return;
+    const key = noticeKey;
+    if (key.startsWith('dm/')) enterDirect(key.slice(3));
+    else {
+      history.replaceState(null, '', location.pathname+location.search);
+      pageRoute();
+      void openLiveTask(key.slice(5));
+    }
+  };
+  $('notice-dismiss').onclick = () => notices?.dismiss();
+  if (notices) {
+    window.addEventListener('focus', markVisible);
+    document.addEventListener('visibilitychange', markVisible);
+    window.addEventListener('storage', event => {
+      if (event.key?.startsWith(noticePrefix)) notices.refresh();
+    });
+  }
 
   let sending = false;
   let syncChatNames = () => {};
@@ -807,6 +854,7 @@ async function start() {
         view.cursor = event.seq_id;
         const type = kind(event);
         const payload = event.payload[type];
+        if (!historical && type === 'MessageAppended' && view === selected) requestAnimationFrame(markVisible);
         if (!historical && (type === 'CompletionFinished' || type === 'TurnFinished')) refreshUsage(view,350);
         if (!historical && (type === 'ToolCallRequested' || type === 'RelatedSessionMessageRecorded')) {
           clearTimeout(workflowTimer);
@@ -909,6 +957,7 @@ async function start() {
             for (const event of page.events) receive(event, true);
             view.cursor = page.cursor;
             view.older = page.older;
+            markVisible();
             if (!page.events.length && selected === view) renderThread();
           } catch {
             if (signal.aborted) return;
@@ -1219,6 +1268,7 @@ async function start() {
     if (directContact) { terminals.reset(); if (browser.page()?.kind === 'terminal') browser.navigate({kind:'home'}); }
     $('browser-home').querySelector('[data-page=terminal]').hidden = !(live && root && !directContact);
     renderChats(); renderTrays();
+    markVisible();
   }
   function enterDirect(id) {
     if (!inbox) return;
@@ -1242,7 +1292,7 @@ async function start() {
     return hosted?.members.some(row => row.subject !== id && row.name === name) ? name+' · '+id : name;
   }
   if (hosted || !live) inbox = directMessages({live,storageKey:storageKey+'.direct',roster,own:() => state.name,
-    name:memberLabel,avatar,enterToSend:() => state.enterToSend,onSelect:enterDirect,download:saveBlob,
+    name:memberLabel,avatar,enterToSend:() => state.enterToSend,onSelect:enterDirect,download:saveBlob,notices,onView:markVisible,
     render:(block,peer) => messageRow(block, '', mentionOptions([...new Set([state.name,peer])]
       .map(subject => ({subject,name:display(subject)}))))});
   const pageRoute = bindSettings({hosted:Boolean(hosted),showWorkspace:showWorkspacePage,
@@ -1440,6 +1490,7 @@ async function start() {
       const name = chatTitle(id), row = element('div',null,'chat-row'); row.dataset.id = id;
       const item = button(name, () => { leaveDirect(); if (live) void openLiveTask(id); else openChat(id); renderChats(); }, 'sidebar-item chat-item');
       item.title = name;
+      markUnread(item, notices?.isUnread('chat/'+id));
       if (id === activeChat && !directContact) item.setAttribute('aria-current','page');
       const more = button(null,event => showChatMenu(id,event.currentTarget),'icon-control chat-more');
       const icon = document.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -1688,6 +1739,7 @@ async function start() {
     renderSession();
     if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
     if (live) watchTask();
+    markVisible();
     if (turn) jumpToTurn();
     else thread.scrollTop = sessionPositions.get(id) ?? thread.scrollHeight;
   }
@@ -2102,15 +2154,15 @@ async function start() {
     const requested = new URL(location.href).searchParams.get('task');
     const first = requested || tasks.keys().next().value;
     if (first) await openLiveTask(first);
-    // Session streams cover chat activity. Only the sidebar needs discovery
-    // when a teammate creates a new root session.
+    notices.update(live.listing, visiblePosition());
+    // The sidebar and unread indicators share one poll for the whole workspace.
     let refreshing = false;
     syncChatNames = async function discoverChats() {
-      if (document.hidden || refreshing) return;
+      if (refreshing) return;
       refreshing = true;
       const startVersion = switchingTask;
       try {
-        const {sessions} = await live.json('/chats');
+        const listing = await live.json(live.chatListPath), sessions = listing.sessions;
         if (startVersion !== switchingTask) return;
         const previous = [...tasks.values()];
         const changed = previous.length !== sessions.length || sessions.some((task, index) =>
@@ -2128,6 +2180,7 @@ async function start() {
           if (current && root) { root.name = current.display_name || 'New chat'; root.session.display_name = current.display_name; }
           renderChats(); renderHeader();
         }
+        notices.update(listing, visiblePosition());
       } catch (error) {
         if (hosted && error.status === 404) location.replace('/workspace');
         // Transient failures retain the last list until the next refresh.

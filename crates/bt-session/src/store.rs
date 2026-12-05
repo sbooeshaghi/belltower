@@ -2508,6 +2508,49 @@ impl SqliteSessionStore {
         Ok(exists != 0)
     }
 
+    /// Latest visible incoming message on each root chat's default branch.
+    /// Read heads use canonical event sequences, including after a projection rebuild.
+    pub fn incoming_chat_heads(
+        &self,
+        participant: &bt_core::ParticipantName,
+    ) -> Result<std::collections::BTreeMap<SessionId, i64>> {
+        let mut query = self
+            .connection
+            .prepare(
+                "SELECT s.session_id, (
+                SELECT e.seq_id FROM events e
+                JOIN message_projection m ON m.event_id=e.event_id
+                JOIN branches b ON b.branch_id=e.branch_id AND b.is_default=1
+                WHERE e.session_id=s.session_id AND e.event_kind='message.appended'
+                  AND (m.role='Assistant' OR
+                       (m.role='User' AND json_extract(m.content_json,'$.participant') <> ?1))
+                  AND EXISTS (SELECT 1 FROM json_each(m.content_json,'$.parts') p
+                              WHERE length(trim(json_extract(p.value,'$.Text.text'))) > 0
+                                 OR json_type(p.value,'$.Image')='object'
+                                 OR length(trim(json_extract(p.value,'$.Refusal.text'))) > 0)
+                  AND NOT EXISTS (SELECT 1 FROM json_each(m.content_json,'$.parts') p
+                                  WHERE json_type(p.value,'$.ToolCall')='object')
+                ORDER BY e.seq_id DESC LIMIT 1
+            ) FROM sessions s WHERE s.parent_session_id IS NULL",
+            )
+            .map_err(storage_error)?;
+        let rows = query
+            .query_map([participant.to_string()], |row| {
+                let id: String = row.get(0)?;
+                let seq: Option<i64> = row.get(1)?;
+                Ok((id.parse::<SessionId>().map_err(to_sql_conversion)?, seq))
+            })
+            .map_err(storage_error)?;
+        let mut heads = std::collections::BTreeMap::new();
+        for row in rows {
+            let (id, seq) = row.map_err(storage_error)?;
+            if let Some(seq) = seq {
+                heads.insert(id, seq);
+            }
+        }
+        Ok(heads)
+    }
+
     pub fn update_session_parent(
         &mut self,
         session_id: SessionId,

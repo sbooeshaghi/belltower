@@ -1,6 +1,7 @@
 """Hosting metadata only. Belltower owns messages, traces and workspace files."""
 
 import hashlib
+import os
 import secrets
 import sqlite3
 import time
@@ -77,6 +78,13 @@ class Store:
             stored = db.execute("SELECT issuer FROM signin_issuer WHERE singleton=1").fetchone()[0]
             if stored != issuer:
                 raise ValueError("This state belongs to another sign-in issuer. Use a separate BT_HOST_STATE.")
+
+    def storage_ready(self):
+        disk = os.statvfs(self.path)
+        if disk.f_bavail == 0 or (disk.f_files and disk.f_favail == 0):
+            return False
+        with self.connect() as db:
+            return db.execute("SELECT 1 FROM signin_issuer WHERE singleton=1").fetchone() is not None
 
     def login(self, subject, name, *, initial_owner=None):
         """Called only after the identity provider verifies this subject."""
@@ -300,6 +308,14 @@ class Store:
                 WHERE d.workspace=? AND d.root=? AND ? IN (d.first,d.second)
                 ORDER BY a.subject""", (workspace, root, subject),
             )]
+
+    def direct_peers(self, workspace, subject):
+        with self.connect() as db:
+            return dict(db.execute(
+                """SELECT root, CASE WHEN first=? THEN second ELSE first END FROM direct_chats
+                   WHERE workspace=? AND ? IN (first,second)""",
+                (subject, workspace, subject),
+            ))
 
     def visible(self, workspace, subject):
         with self.connect() as db:

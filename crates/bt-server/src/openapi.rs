@@ -85,6 +85,9 @@ fn operation(route: &RouteSpec) -> Value {
     operation.insert("tags".to_owned(), json!([route.tag]));
     let mut parameters = path_parameters(route.path);
     let file = route.path.ends_with("/file");
+    if route.path == "/chats" {
+        parameters.push(json!({"name":"activity_for","in":"query","schema":{"type":"string"},"description":"Participant whose own messages are excluded from incoming message heads"}));
+    }
     if route.path.ends_with("/endpoints") {
         parameters
             .push(json!({"name":"model","in":"query","required":true,"schema":{"type":"string"}}));
@@ -323,7 +326,7 @@ const ROUTES: &[RouteSpec] = &[
         method: HttpMethod::Get,
         path: "/chats",
         tag: "sessions",
-        summary: "List named or active root conversations.",
+        summary: "List root conversations. Optional activity_for includes the latest incoming message sequence for each chat.",
         request: None,
         response: Some("ListSessionsResponse"),
         auth_required: true,

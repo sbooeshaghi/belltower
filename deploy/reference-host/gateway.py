@@ -3,9 +3,11 @@
 import asyncio
 import hmac
 import html
+import logging
 import os
 import re
 import secrets
+import sqlite3
 import time
 import weakref
 from pathlib import Path
@@ -69,6 +71,14 @@ async def guard(request, handler):
         raise web.HTTPNotFound()
     except (ValueError, KeyError, TypeError):
         raise web.HTTPBadRequest(text="Invalid request.")
+    except sqlite3.OperationalError as error:
+        if ((getattr(error, "sqlite_errorcode", 0) or 0) & 255) not in {
+            sqlite3.SQLITE_FULL, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_CANTOPEN,
+            sqlite3.SQLITE_READONLY, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED,
+        }:
+            raise
+        logging.getLogger(__name__).warning("Workspace storage error: %s", error)
+        raise web.HTTPServiceUnavailable(text="Workspace storage is unavailable.") from error
     except (asyncio.TimeoutError, OSError, RuntimeError, ClientError):
         raise web.HTTPServiceUnavailable(text="Workspace temporarily unavailable.")
 
@@ -351,6 +361,7 @@ async def asset(request):
         "app.mjs",
         "dom.mjs",
         "direct-messages.mjs",
+        "notifications.mjs",
         "settings.mjs",
         "terminal.mjs",
         "xterm.mjs",
@@ -426,10 +437,18 @@ async def proxy_workspace(request):
             return await res.json()
 
     if (method, path) == ("GET", "chats"):
-        chats = (await native_json("chats"))["sessions"]
-        return web.json_response(
-            {"sessions": [s for s in chats if s["session_id"] in roots]}
-        )
+        with_activity = "activity_for" in request.query
+        endpoint = "chats?" + urlencode({"activity_for": subject}) if with_activity else "chats"
+        listing = await native_json(endpoint)
+        identity(request)
+        roots = store.visible(space, subject)
+        result = {"sessions": [s for s in listing["sessions"] if s["session_id"] in roots]}
+        if with_activity and "incoming" in listing:
+            incoming = listing["incoming"]
+            result["incoming"] = {root: seq for root, seq in incoming.items() if root in roots}
+            peers = store.direct_peers(space, subject)
+            result["direct_incoming"] = {peers[root]: seq for root, seq in incoming.items() if root in peers}
+        return web.json_response(result)
     body = None
     if (method, path) == ("POST", "direct"):
         data = await request.json()
@@ -682,6 +701,8 @@ async def viewer_upload(request):
 
 
 async def health(request):
+    if not request.app["store"].storage_ready():
+        return web.json_response({"status": "unavailable", "service": "belltower-hosted"}, status=503)
     return web.json_response({"status": "ok", "service": "belltower-hosted"})
 
 

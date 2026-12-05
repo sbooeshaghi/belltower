@@ -73,7 +73,10 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
     schemas.insert(
         "ListSessionsResponse".to_owned(),
         object_schema(
-            [("sessions", array_schema(ref_schema("SessionRecord")))],
+            [
+                ("sessions", array_schema(ref_schema("SessionRecord"))),
+                ("incoming", map_schema(integer_schema())),
+            ],
             ["sessions"],
         ),
     );

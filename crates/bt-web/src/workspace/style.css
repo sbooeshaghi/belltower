@@ -928,6 +928,20 @@ dialog pre {
 }
 #direct-list { margin-top: 24px; }
 #contacts .avatar { width: 20px; height: 20px; font-size: 9px; }
+.sidebar-item[data-unread] { position: relative; padding-right: 21px; font-weight: 600; }
+.sidebar-item[data-unread]::after {
+  content: ''; position: absolute; right: 7px; top: 50%; transform: translateY(-50%);
+  width: 6px; height: 6px; background: var(--brand); border-radius: 50%;
+}
+#message-notice {
+  position: fixed; z-index: 12; top: 12px; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; max-width: calc(100% - 24px);
+  padding: 3px 5px 3px 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--paper); box-shadow: 0 3px 16px #0002;
+}
+#message-notice[hidden] { display: none; }
+#notice-open { background: none; border: 0; font: inherit; font-size: 13px; text-align: left; overflow-wrap: anywhere; }
+#notice-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 #chat-menu .scope-options[hidden] { display: none; }
 #chat-menu-status:empty { display: none; }
 .roster { left: auto; right: 0; }

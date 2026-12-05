@@ -199,6 +199,16 @@ impl BelltowerRuntime {
             .list_chats()
     }
 
+    pub fn incoming_chat_heads(
+        &self,
+        participant: &bt_core::ParticipantName,
+    ) -> Result<std::collections::BTreeMap<SessionId, i64>> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .incoming_chat_heads(participant)
+    }
+
     pub fn list_sessions(&self) -> Result<Vec<SessionRecord>> {
         let store = self
             .store

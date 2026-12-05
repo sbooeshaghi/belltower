@@ -146,6 +146,8 @@ pub struct SpawnSessionResponse {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ListSessionsResponse {
     pub sessions: Vec<SessionRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incoming: Option<BTreeMap<SessionId, i64>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

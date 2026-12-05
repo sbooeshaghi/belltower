@@ -23,6 +23,11 @@
     <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h7m5 0h4M4 17h3m5 0h8M16 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Zm-4 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z"/></symbol>
   </svg>
   <p class="loading" id="loading" role="status">Opening Belltower…</p>
+  <aside id="message-notice" aria-label="Message notification" hidden>
+    <button id="notice-open" type="button"></button>
+    <button id="notice-dismiss" class="icon-control" type="button" aria-label="Dismiss notification">×</button>
+  </aside>
+  <span id="notice-announcement" class="sr-only" role="status"></span>
   <div class="app" id="app" hidden>
     <div class="rail">
       <button id="show-sidebar" class="brand-mark" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="Open chat list" title="Open chat list">B</button>

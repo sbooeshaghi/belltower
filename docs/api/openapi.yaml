@@ -3794,6 +3794,12 @@
       "ListSessionsResponse": {
         "additionalProperties": false,
         "properties": {
+          "incoming": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object"
+          },
           "sessions": {
             "items": {
               "$ref": "#/components/schemas/SessionRecord"
@@ -6575,7 +6581,16 @@
   "paths": {
     "/chats": {
       "get": {
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "Participant whose own messages are excluded from incoming message heads",
+            "in": "query",
+            "name": "activity_for",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -6603,7 +6618,7 @@
             "BearerAuth": []
           }
         ],
-        "summary": "List named or active root conversations.",
+        "summary": "List root conversations. Optional activity_for includes the latest incoming message sequence for each chat.",
         "tags": [
           "sessions"
         ]

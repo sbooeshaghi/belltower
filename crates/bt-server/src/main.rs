@@ -701,9 +701,22 @@ async fn get_session(
     Ok(Json(SessionInspectionResponse { inspection }))
 }
 
-async fn list_chats(State(state): State<AppState>) -> Result<Json<ListSessionsResponse>, ApiError> {
+#[derive(Deserialize)]
+struct ChatListQuery {
+    activity_for: Option<bt_core::ParticipantName>,
+}
+
+async fn list_chats(
+    State(state): State<AppState>,
+    Query(query): Query<ChatListQuery>,
+) -> Result<Json<ListSessionsResponse>, ApiError> {
     Ok(Json(ListSessionsResponse {
         sessions: state.runtime.list_chats()?,
+        incoming: query
+            .activity_for
+            .as_ref()
+            .map(|p| state.runtime.incoming_chat_heads(p))
+            .transpose()?,
     }))
 }
 
@@ -711,7 +724,10 @@ async fn list_sessions(
     State(state): State<AppState>,
 ) -> Result<Json<ListSessionsResponse>, ApiError> {
     let sessions = state.runtime.list_sessions()?;
-    Ok(Json(ListSessionsResponse { sessions }))
+    Ok(Json(ListSessionsResponse {
+        sessions,
+        incoming: None,
+    }))
 }
 
 async fn session_image(

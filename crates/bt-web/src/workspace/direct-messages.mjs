@@ -1,6 +1,7 @@
 import {$, button, element} from './dom.mjs';
 import {messageId, wireTime} from './live.mjs';
 import {conversation} from './thread.mjs';
+import {markUnread} from './notifications.mjs';
 
 function stored(key) {
   try { return new Map(JSON.parse(sessionStorage.getItem(key) || '[]')); }
@@ -11,7 +12,7 @@ function save(key, map) {
   try { sessionStorage.setItem(key, JSON.stringify([...map])); } catch {}
 }
 
-export function directMessages({live, storageKey, roster, own, name, avatar, enterToSend, onSelect, render, download}) {
+export function directMessages({live, storageKey, roster, own, name, avatar, enterToSend, onSelect, render, download, notices, onView}) {
   const draftsKey = storageKey + '.drafts', drafts = stored(draftsKey);
   const notes = live ? null : stored(storageKey);
   const input = $('direct-input'), thread = $('direct-thread'), status = $('direct-status');
@@ -22,6 +23,8 @@ export function directMessages({live, storageKey, roster, own, name, avatar, ent
     if (view) $('direct-title').textContent = name(view.peer) + (view.peer === own() ? ' (you)' : '');
     $('contacts').replaceChildren(...roster().map(id => {
       const item = button(null, () => onSelect(id), 'sidebar-item');
+      item.dataset.peer = id;
+      markUnread(item, notices?.isUnread('dm/'+id));
       item.append(avatar(id), element('span', name(id) + (id === own() ? ' (you)' : '')));
       if (view?.peer === id) item.setAttribute('aria-current','page');
       return item;
@@ -84,10 +87,13 @@ export function directMessages({live, storageKey, roster, own, name, avatar, ent
       v.branch = session.branch_id;
       const page = await live.json(v.path+'/chat/history', undefined, signal);
       if (view !== v) return;
-      v.ready = true; v.older = page.older;
+      v.ready = true; v.older = page.older; v.cursor = page.cursor;
       include(v, page.events); paint(v, 'end'); controls();
+      onView?.();
       await live.watch(session.session_id, page.cursor, signal, event => {
-        if (view === v && include(v, [event])) paint(v);
+        if (view === v && include(v, [event])) {
+          v.cursor = event.seq_id; paint(v); onView?.();
+        }
       }, message => {
         if (view === v && !v.sendError) status.textContent = message === 'Live' ? '' : message;
       });
@@ -164,5 +170,5 @@ export function directMessages({live, storageKey, roster, own, name, avatar, ent
       if (view === v) download(blob, v.path.split('/').pop()+'.bttrace');
     } catch (error) { if (view === v) status.textContent = error.message; }
   };
-  return {show, directory};
+  return {show, directory, position:() => view?.ready ? {key:'dm/'+view.peer, through:view.cursor} : null};
 }
