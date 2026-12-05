@@ -1,7 +1,8 @@
 import {imageInput, taskUsage} from './live.mjs';
 import {renderProse} from './prose.mjs';
 import {addressesPerson, bindMentions, mentionOptions, mentionParts} from './mentions.mjs';
-import {previewSpaces, bindSpaces, chooseAudience, directMessages} from './preview.mjs';
+import {previewSpaces, bindSpaces, chooseAudience} from './preview.mjs';
+import {directMessages} from './direct-messages.mjs';
 import {fileBrowser} from './file-browser.mjs';
 import {fileView, treeEntries} from './files.mjs';
 import {activitySummary, appendChunk, callModel, conversation, kind, reportExcerpt, timestamp, toolLabel, toolOutcome} from './thread.mjs';
@@ -274,7 +275,7 @@ async function connect(hosted) {
   const submit = form.querySelector('button');
   const nameKey = 'belltower.workspace.participant';
   let connected = false;
-  const client = liveClient(null, () => { if (connected) location.reload(); }, hosted ? '/w/'+encodeURIComponent(hosted.space) : '');
+  const client = liveClient(null, () => { if (connected || hosted) location.reload(); }, hosted ? '/w/'+encodeURIComponent(hosted.space) : '', hosted?.account.subject);
   async function enter(name) {
     const [{sessions}, {connections}] = await Promise.all([client.json('/chats'), client.json('/connections')]);
     connected = true;
@@ -543,7 +544,7 @@ async function start() {
 
   if (hosted) {
     const current = hosted.spaces.find(space => space.id === hosted.space);
-    const accountClient = liveClient(null, () => location.reload());
+    const accountClient = liveClient(null, () => location.reload(), '', hosted?.account.subject);
     const owner = current.owner === hosted.account.subject;
     bindSpaces(current, () => hosted.spaces, name => accountClient.json('/api/spaces', {name}), {
       localPreview:localDesign,
@@ -572,7 +573,7 @@ async function start() {
   let directoryRequest;
   function refreshDirectory() {
     if (!directoryRequest) {
-      directoryRequest = liveClient(null).json('/api/workspace?space='+encodeURIComponent(hosted.space))
+      directoryRequest = liveClient(null, () => location.reload(), '', hosted.account.subject).json('/api/workspace?space='+encodeURIComponent(hosted.space))
         .then(({hosted:latest}) => {
           if (JSON.stringify(hosted.members) === JSON.stringify(latest.members)) return;
           hosted.members = latest.members;
@@ -590,9 +591,7 @@ async function start() {
     try {
       await refreshDirectory();
       const others = hosted.members.map(row => row.subject).filter(id => id !== state.name);
-      const label = id => hosted.members.filter(row => row.name === display(id)).length > 1
-        ? display(id)+' · '+id : display(id);
-      chooseAudience(others, createHostedChat, label);
+      chooseAudience(others, createHostedChat, memberLabel);
     } catch (error) { setStatus(error.message); }
   }
 
@@ -719,12 +718,12 @@ async function start() {
   }
 
   async function openLiveTask(id) {
+    const version = ++switchingTask;
     if (root?.session.session_id === id) {
       if (selected !== root) select(id);
       if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
       return;
     }
-    const version = ++switchingTask;
     try {
       const {inspection} = await live.json(`/sessions/${id}/workflow`);
       const access = hosted ? await live.json('/sessions/'+inspection.root_session_id+'/audience') : null;
@@ -1223,7 +1222,9 @@ async function start() {
   }
   function enterDirect(id) {
     if (!inbox) return;
+    ++switchingTask;
     location.hash = 'dm/'+encodeURIComponent(id);
+    showWorkspacePage();
     if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
   }
   function leaveDirect() {
@@ -1236,9 +1237,16 @@ async function start() {
       [...sessions.values()].flatMap(v => [...Object.keys(v.names || {}),...v.blocks.filter(b => b.role === 'User' && b.author).map(b => b.author)]));
     return [...new Set([...ids,state.name])].sort((a,b) => display(a).localeCompare(display(b)) || a.localeCompare(b));
   }
-  if (localDesign) inbox = directMessages({storageKey:storageKey+'.direct',roster,own:() => state.name,
-    name:display,avatar,enterToSend:() => state.enterToSend,onSelect:enterDirect});
-  const pageRoute = bindSettings({hosted:Boolean(hosted),showWorkspace:showWorkspacePage,loadApproval:loadApprovalSetting});
+  function memberLabel(id) {
+    const name = display(id);
+    return hosted?.members.some(row => row.subject !== id && row.name === name) ? name+' · '+id : name;
+  }
+  if (hosted || !live) inbox = directMessages({live,storageKey:storageKey+'.direct',roster,own:() => state.name,
+    name:memberLabel,avatar,enterToSend:() => state.enterToSend,onSelect:enterDirect,download:saveBlob,
+    render:(block,peer) => messageRow(block, '', mentionOptions([...new Set([state.name,peer])]
+      .map(subject => ({subject,name:display(subject)}))))});
+  const pageRoute = bindSettings({hosted:Boolean(hosted),showWorkspace:showWorkspacePage,
+    hideWorkspace:() => inbox?.show(null), loadApproval:loadApprovalSetting});
   async function loadApprovalSetting() {
     const view = selected, setting = $('chat-approval-setting'), checkbox = $('chat-auto-approve');
     setting.hidden = true;
@@ -1765,21 +1773,26 @@ async function start() {
         : prose(block.text, query), evidence(event, block.report ? 'Report evidence' : 'Message evidence'));
       return node;
     }
-    const user = block.role === 'User';
+    return messageRow(block, query, chatMentions());
+  }
+
+  function messageRow(block, query, mentions) {
+    const event = block.event, user = block.role === 'User';
     const author = block.author || (user ? 'Participant' : (selected === root ? 'Task agent' : selected.name));
     const alignment = block.local || block.author === (live ? state.name : firstSpeaker) ? ' initiating-speaker' : '';
     const node = element('article', null, `message ${user ? `user${alignment}` : 'assistant'}`);
     tint(node, user ? 'person:' + author : 'agent:' + selected.session.session_id);
     const meta = element('header', null, 'message-meta');
     const name = element('strong');
-    highlight(name, user ? display(author) : author, query);
-    meta.append(name, time(event));
+    highlight(name, user ? memberLabel(author) : author, query);
+    meta.append(name);
+    if (event.occurred_at) meta.append(time(event));
     if (block.model) meta.append(element('span', block.model, 'reply-model'));
     const body = element('div', null, 'bubble');
-    body.append(live ? messageText(block.text, query, 'message-body', user ? chatMentions() : undefined)
-      : prose(block.text, query, block.text, 'Read full message', user ? chatMentions() : undefined));
+    body.append(live ? messageText(block.text, query, 'message-body', user ? mentions : undefined)
+      : prose(block.text, query, block.text, 'Read full message', user ? mentions : undefined));
     imagePreviews(body,block.images,event.session_id,live);
-    if (user && live && mentionParts(block.text,chatMentions()).some(part => part.target?.subject === state.name)) {
+    if (user && live && mentionParts(block.text,mentions).some(part => part.target?.subject === state.name)) {
       node.classList.add('mentioned-you');
     }
     node.append(meta, body);

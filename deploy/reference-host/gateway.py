@@ -7,12 +7,13 @@ import os
 import re
 import secrets
 import time
+import weakref
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import unquote, urlencode
 from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar, web
 from identity import AuthorLink, Orcid
 from site_config import CALLBACK, ORCID_ID, ORCID_SITES, https_origin, load_site
-from store import Store
+from store import Store, digest
 from workers import REPO, Workers
 
 COOKIE = "__Host-bt-user"
@@ -49,6 +50,9 @@ def identity(request):
     account = request.app["store"].account(request.cookies.get(COOKIE, ""))
     if not account:
         raise web.HTTPUnauthorized(text="Sign in with ORCID.")
+    expected = request.headers.get("X-Belltower-Participant")
+    if expected is not None and unquote(expected) != account["subject"]:
+        raise web.HTTPUnauthorized(text="The signed-in account changed. Reload the workspace.")
     return dict(account)
 
 
@@ -133,6 +137,7 @@ async def callback(request):
     token = request.app["store"].login(
         subject, name, initial_owner=request.app["initial_owner"]
     )
+    revoke_login(request)
     result = web.HTTPSeeOther(flow[3])
     cookie(result, COOKIE, token, 43200)
     cookie(result, FLOW, "", 0)
@@ -323,8 +328,17 @@ async def invite(request):
     return web.json_response({"url": request.app["origin"] + "/join/" + token})
 
 
+def revoke_login(request):
+    login_cookie = request.cookies.get(COOKIE)
+    if not login_cookie:
+        return
+    request.app["store"].logout(login_cookie)
+    for close in list(request.app["login_streams"].get(digest(login_cookie), ())):
+        close()
+
+
 async def logout(request):
-    request.app["store"].logout(request.cookies.get(COOKIE, ""))
+    revoke_login(request)
     result = web.HTTPSeeOther("/workspace")
     cookie(result, COOKIE, "", 0)
     return result
@@ -336,6 +350,7 @@ async def asset(request):
         "style.css",
         "app.mjs",
         "dom.mjs",
+        "direct-messages.mjs",
         "settings.mjs",
         "terminal.mjs",
         "xterm.mjs",
@@ -361,10 +376,30 @@ async def proxy(request):
     task = asyncio.current_task()
     registry = request.app["workspace_requests"]
     registry[task] = request.match_info["space"], None, request.method
+    login_cookie = request.cookies.get(COOKIE)
+    timer = None
+    streams = request.app["login_streams"]
+    def close_stream():
+        if request.transport:
+            request.transport.close()
+        task.cancel()
     try:
+        path = request.match_info["tail"]
+        if login_cookie and (request.method == "GET" or path.endswith("/terminal")):
+            expiry = request.app["store"].login_expiry(login_cookie)
+            if expiry is None or expiry <= time.time():
+                raise web.HTTPUnauthorized()
+            key = digest(login_cookie)
+            streams.setdefault(key, set()).add(close_stream)
+            timer = asyncio.get_running_loop().call_later(expiry - time.time(), close_stream)
         return await proxy_workspace(request)
     finally:
         registry.pop(task, None)
+        if timer:
+            timer.cancel()
+            streams[key].discard(close_stream)
+            if not streams[key]:
+                del streams[key]
 
 
 async def proxy_workspace(request):
@@ -396,6 +431,30 @@ async def proxy_workspace(request):
             {"sessions": [s for s in chats if s["session_id"] in roots]}
         )
     body = None
+    if (method, path) == ("POST", "direct"):
+        data = await request.json()
+        peer = data["peer"]
+        root = store.direct_root(space, subject, peer)
+        if root is None:
+            key = (space, *sorted((subject, peer)))
+            lock = request.app["direct_creation"].setdefault(key, asyncio.Lock())
+            async with lock:
+                identity(request)
+                root = store.direct_root(space, subject, peer)
+                if root is None:
+                    async with http.post(backend + "/sessions", headers=auth, json={
+                        "display_name": "Direct messages", "project_root": "/workspace",
+                        "connection_id": connection, "approval_mode": "prompt",
+                    }) as res:
+                        res.raise_for_status()
+                        created = await res.json()
+                    identity(request)
+                    root = store.direct_root(space, subject, peer, register=created["session"]["session_id"])
+        location = await native_json("sessions/" + root + "/location")
+        identity(request)
+        if not store.direct_readers(space, root, subject):
+            raise PermissionError()
+        return web.json_response({"session_id": root, "branch_id": location["active_branch_id"]})
     if (method, path) == ("POST", "sessions"):
         data = await request.json()
         if not isinstance(data, dict):
@@ -431,6 +490,13 @@ async def proxy_workspace(request):
         if not match:
             raise web.HTTPNotFound()
         session, action = match[1], match[2] or ""
+        direct = [] if session in roots else store.direct_readers(space, session, subject)
+        if direct and not (
+            (method == "POST" and action == "chat") or
+            (method == "GET" and (action in ("chat/history", "events/stream", "task.bttrace")
+                                  or re.fullmatch(r"images/sha256:[0-9a-f]{64}", action)))
+        ):
+            raise PermissionError()
         if action == "audience" and method == "GET":
             return web.json_response(
                 {"readers": store.audience(space, session, subject), "can_delete": store.can_delete_chat(space, session, subject)}
@@ -441,20 +507,25 @@ async def proxy_workspace(request):
         ):
             raise web.HTTPNotFound()
         location = None
-        if session not in roots or (method == "POST" and action != "file"):
+        if (session not in roots and not direct) or (method == "POST" and action != "file"):
             location = await native_json("sessions/" + session + "/location")
-            if location["root_session_id"] not in roots:
+            if location["root_session_id"] not in roots and not (direct and location["root_session_id"] == session):
                 raise PermissionError()
         root = location["root_session_id"] if location else session
         request.app["workspace_requests"][asyncio.current_task()] = space, root, method
-        if (space, root) in request.app["deleting_chats"] or root not in store.visible(space, subject):
+        if (space, root) in request.app["deleting_chats"] or not (
+            store.direct_readers(space, root, subject) if direct else root in store.visible(space, subject)
+        ):
             raise PermissionError()
         if method == "POST" and action != "file":
             body = await request.json()
             if not isinstance(body, dict) or "execution" in body:
                 raise web.HTTPBadRequest()
             root = location["root_session_id"]
-            readers = store.audience(space, root, subject)
+            identity(request)
+            readers = store.direct_readers(space, root, subject) if direct else store.audience(space, root, subject)
+            if direct and not readers:
+                raise PermissionError()
             request.app["workers"].set_participants(
                 space, root, workspace_members if readers is None else readers
             )
@@ -626,6 +697,8 @@ def application(store, resources, *, origin, signin, initial_owner, connection):
         assets=REPO / "crates/bt-web/src/workspace",
         viewer_assets=REPO / "crates/bt-recorder/src/web",
         flows={},
+        login_streams={},
+        direct_creation=weakref.WeakValueDictionary(),
         workspace_requests={},
         deleting_chats=set(),
     )

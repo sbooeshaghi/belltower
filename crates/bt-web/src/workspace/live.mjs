@@ -1,10 +1,11 @@
 // The browser speaks the native authenticated HTTP protocol to its own server.
-export function liveClient(token, expired, prefix = '') {
+export function liveClient(token, expired, prefix = '', participant) {
   async function request(path, {body, headers, signal} = {}) {
     const response = await fetch(prefix + path, {
       method: body === undefined ? 'GET' : 'POST',
       headers: {
         ...(token ? {Authorization:`Bearer ${token}`} : {'X-Belltower-Workspace':'1'}),
+        ...(participant ? {'X-Belltower-Participant':encodeURIComponent(participant)} : {}),
         ...(body === undefined ? {} : {'Content-Type':body instanceof Blob ? 'application/octet-stream' : 'application/json'}),
         ...headers
       },
@@ -236,7 +237,7 @@ export function reasoningCoverage(c) {
   const seen = [c.text + ' with reasoning text', c.summary + ' with a labeled summary'];
   if (c.without_readable) seen.push(c.without_readable + ' without readable reasoning');
   if (c.inconclusive) seen.push(c.inconclusive + ' inconclusive');
-  return c.sampled + ' named ' + (c.sampled === 1 ? 'provider' : 'providers') + ' tested through ' +
+  return c.readable + '/' + c.sampled + ' returned readable reasoning. ' + c.sampled + ' named ' + (c.sampled === 1 ? 'provider' : 'providers') + ' tested through ' +
     c.observed_through + ' · ' + seen.join(' · ');
 }
 

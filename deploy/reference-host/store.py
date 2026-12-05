@@ -38,6 +38,13 @@ CREATE TABLE IF NOT EXISTS readers (
     root TEXT NOT NULL REFERENCES chats, subject TEXT NOT NULL REFERENCES accounts,
     PRIMARY KEY(root, subject)
 );
+CREATE TABLE IF NOT EXISTS direct_chats (
+    workspace TEXT NOT NULL, first TEXT NOT NULL, second TEXT NOT NULL,
+    root TEXT NOT NULL UNIQUE,
+    PRIMARY KEY(workspace, first, second), CHECK(first<=second),
+    FOREIGN KEY(workspace,first) REFERENCES members(workspace,subject) ON DELETE CASCADE,
+    FOREIGN KEY(workspace,second) REFERENCES members(workspace,subject) ON DELETE CASCADE
+);
 """
 
 
@@ -110,6 +117,11 @@ class Store:
     def logout(self, cookie):
         with self.connect() as db:
             db.execute("DELETE FROM sessions WHERE digest=?", (digest(cookie),))
+
+    def login_expiry(self, cookie):
+        with self.connect() as db:
+            row = db.execute("SELECT expires FROM sessions WHERE digest=?", (digest(cookie),)).fetchone()
+            return row[0] if row else None
 
     @staticmethod
     def _create(db, subject, name):
@@ -256,6 +268,38 @@ class Store:
                 db.executemany(
                     "INSERT INTO readers VALUES (?,?)", ((root, s) for s in readers)
                 )
+
+    def direct_root(self, workspace, subject, peer, *, register=None):
+        if not isinstance(peer, str):
+            raise ValueError("Choose a workspace member.")
+        first, second = sorted((subject, peer))
+        with self.connect() as db:
+            members = db.execute(
+                "SELECT count(*) FROM members WHERE workspace=? AND subject IN (?,?)",
+                (workspace, first, second),
+            ).fetchone()[0]
+            if members != len({first, second}):
+                raise PermissionError()
+            if register is not None:
+                db.execute(
+                    """INSERT INTO direct_chats VALUES (?,?,?,?)
+                    ON CONFLICT(workspace,first,second) DO NOTHING""",
+                    (workspace, first, second, register),
+                )
+            row = db.execute(
+                "SELECT root FROM direct_chats WHERE workspace=? AND first=? AND second=?",
+                (workspace, first, second),
+            ).fetchone()
+            return row[0] if row else None
+
+    def direct_readers(self, workspace, root, subject):
+        with self.connect() as db:
+            return [dict(row) for row in db.execute(
+                """SELECT a.subject,a.name FROM direct_chats d
+                JOIN accounts a ON a.subject IN (d.first,d.second)
+                WHERE d.workspace=? AND d.root=? AND ? IN (d.first,d.second)
+                ORDER BY a.subject""", (workspace, root, subject),
+            )]
 
     def visible(self, workspace, subject):
         with self.connect() as db:

@@ -82,7 +82,7 @@ function endpointTable(endpoints, model, currentTag, choose) {
     body.replaceChildren(...orderRows(rows, key, descending).map(item => item.row));
   });
   for (const route of endpoints) {
-    const item = choiceRow(route.provider, route.tag && (() => choose(route.tag)),
+    const item = choiceRow(route.provider, choose && route.tag && (() => choose(route.tag)),
       !!route.tag && route.tag === currentTag, metrics, 'route-name');
     const specs = [route.tag];
     if (route.quantization && route.quantization.toLowerCase() !== 'unknown') specs.push(route.quantization.toUpperCase());
@@ -96,7 +96,7 @@ function endpointTable(endpoints, model, currentTag, choose) {
     showValue(item, modality, modelModality(model.details) || null);
     const observed = providerReasoning(route.observed_reasoning);
     const controls = route.supported_parameters.some(p => ['reasoning','include_reasoning','reasoning_effort'].includes(p));
-    const scope = route.observed_reasoning ? ' Observations apply to the named provider and can vary by route.' : '';
+    const scope = route.observed_reasoning ? ' The audit sampled this named provider. This particular route or tier is unverified.' : '';
     showValue(item, reasoning, observed.label, observed.note + scope +
       (controls ? ' The route lists reasoning controls.' : ' The route does not list reasoning controls.'));
     rows.push(item);
@@ -169,7 +169,7 @@ function modelList({options, current, hasProviders, live, connection, active, ch
     }
   }
   const items = options.map(option => {
-    const item = choiceRow(option.label, pick => choose(option, pick), option.value === current, columns, 'model-row');
+    const item = choiceRow(option.label, choose && (pick => choose(option, pick)), option.value === current, columns, 'model-row');
     item.option = option;
     const coverage = option.details?.reasoning_coverage;
     if (columns.length) {
@@ -213,10 +213,14 @@ function modelList({options, current, hasProviders, live, connection, active, ch
 export function bindModelPicker({live, sessions, currentView, mainSession, select, drawModel}) {
   $('close-model').onclick = () => $('model-dialog').close();
   let modelRequest = 0;
-  $('change-model').onclick = async () => {
+  const browse = $('browse-models');
+  browse.hidden = !live?.connections?.length;
+  browse.onclick = () => open(true);
+  $('change-model').onclick = () => open(false);
+  async function open(readOnly) {
     const request = ++modelRequest;
     const view = currentView();
-    if (!view) return;
+    if (!view && !readOnly) return;
     const dialog = $('model-dialog');
     const search = $('model-search');
     const list = $('model-list');
@@ -228,22 +232,22 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
     const status = $('endpoint-status');
     const table = $('endpoint-table');
     const error = $('model-error');
-    const branch = view.branch;
-    const connection = view.session.connection_id;
-    const active = () => request === modelRequest && dialog.open && currentView() === view && view.branch === branch;
+    const branch = view?.branch;
+    const connection = view?.session.connection_id ?? live?.connections?.[0]?.id;
+    const active = () => request === modelRequest && dialog.open && (readOnly || (currentView() === view && view.branch === branch));
     let current, hasProviders, saving = false, lookup;
     let models, fromRow;
     function showModelList() {
       lookup?.abort();
       choice.hidden = false;
       back.hidden = details.hidden = true;
-      title.textContent = live ? 'Change model' : 'Recorded models';
+      title.textContent = readOnly ? 'Model catalog' : live ? 'Change model' : 'Recorded models';
       error.textContent = '';
       models?.resume();
       (fromRow?.isConnected ? fromRow : search).focus();
     }
     async function apply(option, tag = null) {
-      if (!active() || saving) return;
+      if (readOnly || !active() || saving) return;
       if (!live) {
         dialog.close();
         if (option.value !== view.session.session_id) select(option.value);
@@ -269,17 +273,18 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
       lookup = controller;
       choice.hidden = true;
       back.hidden = details.hidden = false;
-      title.textContent = 'Choose provider';
+      title.textContent = readOnly ? option.label : 'Choose provider';
       error.textContent = '';
       table.replaceChildren();
-      const currentTag = option.value === current ? view.session.provider_endpoint : null;
+      const currentTag = option.value === current ? view?.session.provider_endpoint : null;
       const selected = $('current-route');
       selected.hidden = !currentTag;
       selected.textContent = currentTag ? option.label + ' · ' + currentTag : '';
       automatic.textContent = currentTag ? 'Use automatic' : option.label + ' · Automatic';
-      automatic.setAttribute('aria-current', String(!currentTag));
+      automatic.hidden = readOnly;
+      automatic.setAttribute('aria-current', String(option.value === current && !currentTag));
       automatic.onclick = () => apply(option);
-      (currentTag ? back : automatic).focus();
+      (readOnly || currentTag ? back : automatic).focus();
       status.textContent = 'Loading providers…';
       try {
         const routes = await live.endpoints(connection, option.value);
@@ -290,7 +295,7 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
           if (pinned) selected.textContent = option.label + ' · ' + pinned.provider;
           else status.textContent = 'The saved provider route is no longer listed.';
         }
-        if (routes.length) table.append(endpointTable(routes, option, currentTag, tag => apply(option, tag)));
+        if (routes.length) table.append(endpointTable(routes, option, currentTag, readOnly ? null : tag => apply(option, tag)));
       } catch (e) {
         if (!active() || controller.signal.aborted) return;
         status.textContent = 'Could not load providers. ';
@@ -313,7 +318,7 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
         if (!active()) return;
         const {models, default_model, provider} = inventory.connections[0];
         hasProviders = provider === 'openrouter';
-        current = view.session.model_id || default_model;
+        current = readOnly ? null : view.session.model_id || default_model;
         const byId = new Map(models.map(model => [model.model_id, model.details]));
         options = [...new Set([current, ...byId.keys()].filter(Boolean))].map(id => ({
           value:id, label:id, details:byId.get(id), features:modelFeatures(byId.get(id))
@@ -325,7 +330,7 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
         }));
       }
       models = modelList({options,current,hasProviders,live,connection,active,
-        choose:(option,row) => hasProviders ? providerPage(option,row) : apply(option)});
+        choose:hasProviders ? providerPage : readOnly ? null : option => apply(option)});
     } catch (e) { if (active()) error.textContent = e.message; }
-  };
+  }
 }

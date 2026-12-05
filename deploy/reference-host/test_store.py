@@ -40,6 +40,30 @@ class AccessTests(unittest.TestCase):
                 ["a", "b"],
             )
 
+    def test_direct_pair_survives_rename_and_reopen_and_is_separate_from_agent_chats(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory) / "access.sqlite")
+            for who in ("owner", "a", "b"):
+                store.login(who, "Same name")
+            workspace = store.create("owner", "First")
+            for who in ("a", "b"):
+                store.redeem(store.invite(workspace, "owner"), who)
+            store.register_chat(workspace, "agent-chat", "a", ["b"])
+            store.direct_root(workspace, "b", "a", register="private-root")
+            store.direct_root(workspace, "a", "a", register="self-root")
+            store.update_name("b", "New name")
+            reopened = Store(store.path)
+            self.assertEqual(reopened.direct_root(workspace, "a", "b", register="other-root"), "private-root")
+            self.assertEqual(reopened.direct_root(workspace, "a", "a"), "self-root")
+            self.assertEqual(reopened.direct_readers(workspace, "private-root", "a"),
+                             [{"subject":"a","name":"Same name"}, {"subject":"b","name":"New name"}])
+            self.assertEqual(reopened.direct_readers(workspace, "private-root", "owner"), [])
+            self.assertEqual(reopened.visible(workspace, "a"), {"agent-chat"})
+            with self.assertRaises(PermissionError):
+                reopened.direct_root(reopened.create("a", "Second"), "a", "b")
+            reopened.delete_space(workspace, "owner")
+            self.assertEqual(reopened.direct_readers(workspace, "private-root", "a"), [])
+
     def test_only_the_verified_initial_owner_gets_the_first_workspace(self):
         from concurrent.futures import ThreadPoolExecutor
 

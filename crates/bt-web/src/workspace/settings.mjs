@@ -16,7 +16,7 @@ function providerCommands(hosted) {
   rows('search-key-commands',[['OpenAI','web login openai'],['Exa','web login exa']]);
 }
 
-export function bindSettings({hosted, showWorkspace, loadApproval}) {
+export function bindSettings({hosted, showWorkspace, hideWorkspace, loadApproval}) {
   providerCommands(hosted);
   const links = [...$('settings-page').querySelectorAll('.settings-nav a')];
   const locationPath = () => location.pathname+location.search;
@@ -27,6 +27,7 @@ export function bindSettings({hosted, showWorkspace, loadApproval}) {
     $('app').classList.toggle('in-settings',open);
     $('settings').setAttribute('aria-expanded',String(open));
     if (!open) { showWorkspace(); return; }
+    hideWorkspace();
     const section = match[1] || 'general';
     for (const link of links) {
       const name = link.hash.split('/')[1];

@@ -23,6 +23,14 @@ carry a participant display name. This label survives queueing, replay and
 export. It conveys attribution within a trusted team sharing server access.
 Child agents retain their distinct session and parent-turn identities.
 
+On a team host, two workspace members can also open a direct conversation,
+including a conversation with themselves. The host maps the pair of verified
+account IDs to one private root session per workspace. It authorizes both
+participants to read its history and export and to post human messages. The
+native chat operation journals those messages and their attribution without
+starting a model turn. Reconnecting clients and offline readers see the same
+committed messages. The hosting database contains only the pair and root ID.
+
 Reasoning is optional evidence. A completed answer or tool request can carry
 provider-disclosed text, a summary, opaque replay data, or no reasoning.
 Record what arrived and keep summaries identifiable. Model and endpoint

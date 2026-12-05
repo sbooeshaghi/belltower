@@ -5,18 +5,19 @@ import hashlib
 import json
 import os
 import tempfile
+import time
 import unittest
 import uuid
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from unittest.mock import AsyncMock, Mock, patch
 
-from aiohttp import ClientSession, web
+from aiohttp import ClientPayloadError, ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
 import gateway
 from gateway import COOKIE, FLOW, application
 from identity import AuthorLink
-from store import Store
+from store import Store, digest
 from workers import REPO, Workers
 
 ORIGIN = "https://lab.example"
@@ -211,12 +212,19 @@ class HostedTests(HostedCase):
         expected = res.cookies[FLOW].value
         res = await self.client.get(callback, allow_redirects=False)
         self.assertEqual(res.status, 400)
+        previous = self.store.login("another-subject", "Previous browser account")
         res = await self.client.get(
             callback,
-            headers={"Cookie": FLOW + "=" + expected},
+            headers={"Cookie": FLOW + "=" + expected + "; " + COOKIE + "=" + previous},
             allow_redirects=False,
         )
         self.assertEqual(res.status, 303)
+        self.assertIsNone(self.store.account(previous))
+        changed = await self.client.get("/api/workspace", headers={
+            "Cookie": COOKIE + "=" + res.cookies[COOKIE].value,
+            "X-Belltower-Participant": "another-subject",
+        })
+        self.assertEqual(changed.status, 401)
         self.assertEqual(
             self.store.account(res.cookies[COOKIE].value)["name"], "Test user"
         )
@@ -284,6 +292,7 @@ class HostedTests(HostedCase):
             ("/workspace/app.mjs", "crates/bt-web/src/workspace/app.mjs"),
             ("/workspace/model-picker.mjs", "crates/bt-web/src/workspace/model-picker.mjs"),
             ("/workspace/dom.mjs", "crates/bt-web/src/workspace/dom.mjs"),
+            ("/workspace/direct-messages.mjs", "crates/bt-web/src/workspace/direct-messages.mjs"),
             ("/workspace/settings.mjs", "crates/bt-web/src/workspace/settings.mjs"),
             ("/viewer/?space=" + space, "crates/bt-recorder/src/web/index.html"),
             ("/viewer/app.js", "crates/bt-recorder/src/web/app.js"),
@@ -444,6 +453,81 @@ class HostedTests(HostedCase):
                     await (await self.client.get(path, headers=headers(owner))).json()
                 )
 
+    async def test_private_stream_ends_on_logout_or_login_expiry(self):
+        self.store.login("a", "Ada")
+        space = self.store.create("a", "Team")
+        root = self.store.direct_root(space, "a", "a", register=str(uuid.uuid4()))
+        route = "/sessions/" + root + "/events/stream"
+        release = asyncio.Event()
+        async def stream(request):
+            res = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await res.prepare(request)
+            await res.write(b": connected\n\n")
+            await release.wait()
+            return res
+        native = web.Application()
+        native.router.add_get(route, stream)
+        async with TestServer(native) as upstream:
+            with patch.object(self.app["workers"], "get", return_value=(str(upstream.make_url("/")).rstrip("/"), "fixture")):
+                try:
+                    for expired in (False, True):
+                        login = self.store.login("a", "Ada")
+                        if expired:
+                            with self.store.connect() as db:
+                                db.execute("UPDATE sessions SET expires=? WHERE digest=?", (time.time() + 0.6, digest(login)))
+                        headers = {"Cookie": COOKIE + "=" + login, "Origin": ORIGIN, "X-Belltower-Workspace": "1"}
+                        url = "/w/" + space + route
+                        res = await self.client.get(url, headers=headers)
+                        self.assertEqual(await res.content.readexactly(13), b": connected\n\n")
+                        if not expired:
+                            await self.client.post("/auth/logout", headers=headers, allow_redirects=False)
+                        try:
+                            self.assertEqual(await asyncio.wait_for(res.content.read(), timeout=3), b"")
+                        except ClientPayloadError:
+                            pass  # A closed HTTP chunked stream can end before its final chunk.
+                        self.assertEqual((await self.client.get(url, headers=headers)).status, 401)
+                finally:
+                    release.set()
+
+    async def check_direct_messages(self, request, space, owner, lin, mira):
+        async def open_dm(cookie, peer):
+            return await request(cookie, "direct", "POST", json={"peer": peer})
+
+        first, second = await asyncio.gather(open_dm(lin, "Test.C"), open_dm(mira, "Test.B"))
+        self.assertEqual(first, second)
+        self.assertNotEqual(first, await open_dm(lin, "Test.B"))
+        path = "sessions/" + first["session_id"]
+        posts = [(lin, "Test.B", "@Test.C shall we ask @agent later?"),
+                 (mira, "Test.C", "@Test.B yes, tomorrow.")]
+        for cookie, author, text in posts:
+            payload = {"branch_id": first["branch_id"], "message_id": str(uuid.uuid4()), "text": text}
+            ack = await request(cookie, path + "/chat", "POST", json=payload)
+            self.assertEqual(ack, await request(cookie, path + "/chat", "POST", json=payload))
+
+        expected = [(author, text) for _, author, text in posts]
+        for cookie in (lin, mira):
+            history = (await request(cookie, path + "/chat/history"))["events"]
+            messages = [e["payload"]["MessageAppended"]["message"] for e in history if "MessageAppended" in e["payload"]]
+            self.assertEqual([(m["participant"], m["parts"][0]["Text"]["text"]) for m in messages], expected)
+            chats = (await request(cookie, "chats"))["sessions"]
+            self.assertNotIn(first["session_id"], [s["session_id"] for s in chats])
+        for suffix in ("chat/history", "events/stream", "task.bttrace"):
+            await request(owner, path + "/" + suffix, status=404)
+        for suffix in ("message", "spawn", "terminal"):
+            await request(lin, path + "/" + suffix, "POST", status=404, json={})
+
+        archive = await request(mira, path + "/task.bttrace")
+        recording = await self.client.post("/viewer/api/task?space=" + space, data=archive, headers={
+            "Cookie": COOKIE + "=" + lin, "Origin": ORIGIN, "X-Bt-Viewer": "1",
+            "Content-Type": "application/octet-stream",
+        })
+        self.assertEqual(recording.status, 200)
+        session, = (await recording.json())["document"]["sessions"]
+        self.assertEqual(session["participants"], {"Test.B": "Lin", "Test.C": "Mira"})
+        entries = [row["entry"] for row in session["events"]]
+        self.assertEqual([(e["title"], e["text"]) for e in entries if e["kind"] == "user"], expected)
+        self.assertFalse(any(e["kind"] in ("assistant", "tool", "turn") for e in entries))
+
     @unittest.skipUnless(
         os.environ.get("BT_TEST_DOCKER") == "1",
         "set BT_TEST_DOCKER=1 for native Docker workspaces",
@@ -535,6 +619,7 @@ class HostedTests(HostedCase):
             )
             await request(c, "chats", status=404)
             self.store.redeem(self.store.invite(space, "Test.A"), "Test.C")
+            await self.check_direct_messages(request, space, a, b, c)
             await request(c, private + "/task.bttrace", status=404)
             await request(c, childpath + "/events/stream", status=404)
             await request(a, "chats", space_id=other, status=404)

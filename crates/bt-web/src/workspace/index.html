@@ -96,12 +96,14 @@
       </section>
     </main>
     <main class="workspace" id="direct-view" aria-labelledby="direct-title" hidden>
-      <header class="task-header"><div class="task-heading"><h1 id="direct-title"></h1></div></header>
+      <header class="task-header"><div class="task-heading"><h1 id="direct-title"></h1></div>
+        <button type="button" id="direct-export" class="icon-control" aria-label="Download direct message trace" title="Download trace (.bttrace)" hidden><svg class="glyph" aria-hidden="true"><use href="#i-download"></use></svg></button>
+      </header>
       <section class="chat" aria-label="Direct conversation">
         <div class="thread" id="direct-thread" aria-label="Messages" tabindex="0"></div>
         <form class="composer" id="direct-form"><div class="compose-box">
           <textarea id="direct-input" aria-label="Direct message" rows="2"></textarea>
-          <div class="compose-actions"><span class="local-note">Local preview · Only visible to you</span><button type="submit" id="direct-send" aria-label="Send direct message" disabled>↑</button></div>
+          <div class="compose-actions"><span class="local-note" id="direct-status" role="status"></span><button type="submit" id="direct-send" aria-label="Send direct message" disabled>↑</button></div>
         </div></form>
       </section>
     </main>
@@ -267,7 +269,7 @@
         <label><span>Show timestamps</span><input id="show-timestamps" type="checkbox"></label>
         <label id="chat-approval-setting" hidden><span>Automatically approve tools in this chat</span><input id="chat-auto-approve" type="checkbox"></label>
       </section>
-      <section id="settings-models" hidden><h2 tabindex="-1">Model providers</h2><p id="model-key-location"></p><div id="model-key-commands"></div></section>
+      <section id="settings-models" hidden><h2 tabindex="-1">Model providers</h2><p id="model-key-location"></p><div id="model-key-commands"></div><button type="button" class="control" id="browse-models" hidden>Browse models</button></section>
       <section id="settings-search" hidden><h2 tabindex="-1">Web search</h2><p id="search-key-location"></p><div id="search-key-commands"></div><p>Direct HTTP fetch works without an API key.</p></section>
     </div>
   </section>

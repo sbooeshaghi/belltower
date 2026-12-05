@@ -221,13 +221,18 @@ on narrow windows. Drag either divider to resize its tray or drag it to the oute
 edge to close. A focused divider also accepts arrow keys to resize and Home to
 close. Reopening restores the width for that desktop or drawer layout.
 Settings has separate pages for chat preferences, model keys, and search keys.
-The provider pages show the operator commands for the installation.
+The provider pages show the operator commands for the installation. Browse
+models opens the installation's catalog, including in an empty workspace.
+Choosing a provider for a turn happens in the chat composer.
 
-The recorded workspace also previews workspace switching and per-chat audiences.
-Its Direct messages list includes every known human. Selecting a name opens a
-human-only conversation stored in the current browser tab's session storage.
-This interaction prototype can also be enabled by a local example host with
-`design_preview: true`. It sends no messages to a server or model.
+On a team host, Direct messages lists the workspace members. Selecting a name
+opens the same private session for both people across browsers and sign-ins.
+Every message, including a literal `@agent`, is a human chat post. The pair
+can download the conversation as a native trace. The browser keeps its own
+draft and pending message ID so a retry can acknowledge the original post.
+
+The offline example also previews workspace switching, chat audiences and
+direct messages. Messages composed in that example stay in the browser tab.
 Use the workspace menu to switch or create a browser-local workspace. Choose the
 audience when starting a chat.
 Files from the recording are shared across its chats. Extra prototype workspaces

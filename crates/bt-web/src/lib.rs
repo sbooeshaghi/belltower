@@ -88,6 +88,7 @@ pub fn router() -> Router {
                     "dom.mjs" => include_str!("workspace/dom.mjs"),
                     "model-picker.mjs" => include_str!("workspace/model-picker.mjs"),
                     "preview.mjs" => include_str!("workspace/preview.mjs"),
+                    "direct-messages.mjs" => include_str!("workspace/direct-messages.mjs"),
                     "mentions.mjs" => MENTIONS_JS,
                     "prose.mjs" => PROSE_JS,
                     "katex.mjs" => KATEX_JS,
