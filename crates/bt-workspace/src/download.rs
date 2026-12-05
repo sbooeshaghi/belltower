@@ -60,7 +60,7 @@ impl ToolExecutor for WorkspaceFetch {
         spec.description = "Set save_to to a new relative workspace path to download a whole file and get its SHA-256. Send only url and save_to for a download. Omit save_to to read a text excerpt.".into();
 
         spec.parameters_schema["properties"]["save_to"] = json!({
-            "type":["string","null"], "description":format!("File path for the original HTTPS response (up to {FILE_LIMIT} bytes), or omit for a text excerpt. Use ./null for a file literally named null. format and max_bytes apply only to excerpts.")
+            "type":["string","null"], "description":format!("A new workspace-relative file, such as paper.pdf, for the original HTTPS bytes (up to {FILE_LIMIT} bytes). Use visible directories. For a download, supply url and save_to alone. For an excerpt, omit save_to and use format or max_bytes. Use ./null for a file literally named null.")
         });
         spec.metadata.is_read_only = false;
         spec.metadata.is_concurrency_safe = false;
@@ -193,11 +193,19 @@ mod tests {
         let args = json!({"url":"http://example.org/file", "save_to":"paper", "call_id":"test"});
         assert!(matches!(tool.approval_requirement(&args),
             ApprovalRequirement::Conditional { description } if description.contains("paper")));
-        for path in ["paper", "../outside", ""] {
+        for path in ["paper", "../outside", ".cache/elan-init.sh", ""] {
             let mut args = args.clone();
             args["save_to"] = json!(path);
             let error = tool.execute(args, ctx.clone()).await.unwrap();
             assert!(error.is_error && error.output["sha256"].is_null());
+            if path.starts_with(".cache/") {
+                assert!(
+                    error.output["error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Hidden directories")
+                );
+            }
         }
         let stop = CancellationSignal::new();
         stop.cancel();

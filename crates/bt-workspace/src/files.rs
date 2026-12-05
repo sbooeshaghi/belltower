@@ -54,11 +54,15 @@ pub(super) fn validate(path: &str, upload: bool) -> io::Result<()> {
         || path
             .split('/')
             .any(|p| p.is_empty() || matches!(p, "." | ".."))
-        || path
-            .split('/')
-            .any(|p| p.len() > 255 || (upload && p.starts_with('.')))
+        || path.split('/').any(|p| p.len() > 255)
     {
         return Err(invalid());
+    }
+    if upload && path.split('/').any(|part| part.starts_with('.')) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Hidden directories and files are reserved. Choose a visible workspace path such as paper.pdf.",
+        ));
     }
     Ok(())
 }

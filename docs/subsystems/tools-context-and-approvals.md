@@ -116,6 +116,8 @@ count, SHA-256 and each HTTPS origin's status and leaf certificate fingerprint.
 The journal stores the receipt. The document stays in the workspace. The
 workspace advertises an explicit destination choice to the model: a path saves
 the file and `null` reads an excerpt. Existing clients can omit the destination.
+For a download, pass `url` and `save_to` alone and choose a visible workspace
+path such as `papers/article.pdf`. `format` and `max_bytes` apply to excerpts.
 
 `web_fetch(url, format?, max_bytes?)` reads a known URL. Direct HTTP is the
 default and needs no key. It reports the origin status and final URL and checks
