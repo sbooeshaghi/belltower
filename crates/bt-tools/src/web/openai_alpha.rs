@@ -1,8 +1,8 @@
 //! OpenAI Alpha Search supplies source snippets and numbered, provider-rendered passages.
+use super::http::{extraction_url, provider_json, provider_post};
 use super::{
     BackendFuture, FetchOptions, FetchResult, WebFetchBackend, WebSearchBackend,
-    WebSearchCredential, domain_constraint, extraction_url, provider_json, provider_post,
-    stable_content_digest, web_api_key,
+    WebSearchCredential, domain_constraint, stable_content_digest, web_api_key,
 };
 use bt_core::{
     BelltowerError, Result, SessionId, WebBackendConfig, WebFetchFormat, WebFetchLines,

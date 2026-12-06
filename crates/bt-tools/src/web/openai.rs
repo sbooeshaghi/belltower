@@ -1,8 +1,6 @@
 //! Source discovery using the hosted web search tool in OpenAI Responses.
-use super::{
-    BackendFuture, WebSearchBackend, WebSearchCredential, domain_constraint, provider_json,
-    provider_post, web_api_key,
-};
+use super::http::{provider_json, provider_post};
+use super::{BackendFuture, WebSearchBackend, WebSearchCredential, domain_constraint, web_api_key};
 use bt_core::{
     BelltowerError, Result, WebBackendConfig, WebSearchRequest, WebSearchResponse, WebSearchResult,
 };

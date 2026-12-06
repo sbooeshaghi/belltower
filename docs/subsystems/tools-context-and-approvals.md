@@ -204,7 +204,7 @@ Every tool result identifies its backend. An export contains that result and
 the recorded next model request, so a reviewer can compare what the tool
 returned with what the agent saw. New adapters implement the operations they
 support in `bt-tools`.
-[OpenAI search adapter](../../crates/bt-tools/src/web/openai.rs) · [OpenAI alpha search and fetch adapter](../../crates/bt-tools/src/web/openai_alpha.rs) · [Exa search and fetch adapter](../../crates/bt-tools/src/web/exa.rs)
+[Direct HTTP fetch and HTTPS downloads](../../crates/bt-tools/src/web/direct_http.rs) · [OpenAI search adapter](../../crates/bt-tools/src/web/openai.rs) · [OpenAI alpha search and fetch adapter](../../crates/bt-tools/src/web/openai_alpha.rs) · [Exa search and fetch adapter](../../crates/bt-tools/src/web/exa.rs)
 
 To reproduce the paper check, send this prompt in an extended-tools chat.
 
