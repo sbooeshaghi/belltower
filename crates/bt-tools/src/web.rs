@@ -2,18 +2,20 @@ mod exa;
 mod fetch_result;
 mod html;
 mod openai;
+mod openai_alpha;
 
 use crate::text::MAX_TOOL_RESULT_BYTES;
 use bt_core::{
-    ApprovalRequirement, BelltowerConfig, BelltowerError, Result, ToolCallId, ToolContext,
-    ToolDisplayGroup, ToolExecutionMode, ToolExecutor, ToolFuture, ToolInterruptBehavior,
-    ToolMetadata, ToolResultEnvelope, ToolRiskClass, ToolSpec, VerifiedHttpsHop, WebBackendConfig,
-    WebBackendKind, WebFetchBackendConfig, WebFetchFormat, WebFetchResponse, WebRetrievalConfig,
-    WebSearchRequest, WebSearchResponse,
+    ApprovalRequirement, BelltowerConfig, BelltowerError, Result, SessionId, ToolCallId,
+    ToolContext, ToolDisplayGroup, ToolExecutionMode, ToolExecutor, ToolFuture,
+    ToolInterruptBehavior, ToolMetadata, ToolResultEnvelope, ToolRiskClass, ToolSpec,
+    VerifiedHttpsHop, WebBackendConfig, WebBackendKind, WebFetchBackendConfig, WebFetchFormat,
+    WebFetchResponse, WebRetrievalConfig, WebSearchRequest, WebSearchResponse,
 };
 use exa::ExaBackend;
 use fetch_result::FetchResult;
 use openai::OpenAiSearchBackend;
+use openai_alpha::OpenAiAlphaBackend;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, LOCATION};
 use reqwest::{Client, Response, Url};
 use serde_json::{Value, json};
@@ -35,7 +37,17 @@ const WEB_FETCH_TOTAL_TIMEOUT: Duration = Duration::from_secs(30);
 
 trait WebSearchBackend: Send + Sync {
     fn name(&self) -> &str;
-    fn search<'a>(&'a self, request: WebSearchRequest) -> BackendFuture<'a, WebSearchResponse>;
+    fn search(
+        &self,
+        request: WebSearchRequest,
+        session: Option<SessionId>,
+    ) -> BackendFuture<'_, WebSearchResponse>;
+}
+
+struct FetchOptions {
+    format: WebFetchFormat,
+    max_bytes: usize,
+    line: Option<u32>,
 }
 
 trait WebFetchBackend: Send + Sync {
@@ -43,8 +55,8 @@ trait WebFetchBackend: Send + Sync {
     fn fetch<'a>(
         &'a self,
         url: &'a str,
-        format: WebFetchFormat,
-        max_bytes: usize,
+        options: FetchOptions,
+        session: Option<SessionId>,
     ) -> BackendFuture<'a, FetchResult>;
 }
 
@@ -149,7 +161,7 @@ impl ToolExecutor for WebSearchTool {
         ApprovalRequirement::Conditional { description }
     }
 
-    fn execute(&self, arguments: Value, _context: ToolContext) -> ToolFuture<'_> {
+    fn execute(&self, arguments: Value, context: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let call_id = required_string(&arguments, "call_id")?;
             let query = required_string(&arguments, "query")?;
@@ -178,7 +190,7 @@ impl ToolExecutor for WebSearchTool {
             };
             let backend =
                 select_search_backend(backend.as_deref(), &self.config, &self.credentials)?;
-            let response = match backend.search(request).await {
+            let response = match backend.search(request, context.session_id).await {
                 Ok(response) => response,
                 Err(error) => {
                     return Ok(web_tool_error("web_search", call_id, backend.name(), error));
@@ -227,7 +239,7 @@ impl Default for WebFetchTool {
 
 impl ToolExecutor for WebFetchTool {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
+        let mut spec = ToolSpec {
             name: "web_fetch".to_owned(),
             description: "Fetch a public URL and return structured status, provenance, and text."
                 .to_owned(),
@@ -259,7 +271,20 @@ impl ToolExecutor for WebFetchTool {
                 "url".to_owned(),
                 "fetch".to_owned(),
             ]),
+        };
+        if matches!(
+            self.config.selected_fetch_backend(),
+            Ok(WebFetchBackendConfig::OpenAiAlpha(_))
+        ) {
+            let properties = &mut spec.parameters_schema["properties"];
+            properties["line"] = json!({
+                "type": "integer", "minimum": 0, "maximum": u32::MAX,
+                "description": "Optional zero-based line to read in this URL's numbered text. Omit to open the beginning."
+            });
+            properties["format"]["enum"] = json!(["text"]);
+            properties["format"]["description"] = json!("Numbered text from this URL.");
         }
+        spec
     }
 
     fn approval_requirement(&self, arguments: &Value) -> ApprovalRequirement {
@@ -271,7 +296,7 @@ impl ToolExecutor for WebFetchTool {
         ApprovalRequirement::Conditional { description }
     }
 
-    fn execute(&self, arguments: Value, _context: ToolContext) -> ToolFuture<'_> {
+    fn execute(&self, arguments: Value, context: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let call_id = required_string(&arguments, "call_id")?;
             let url = required_string(&arguments, "url")?;
@@ -291,8 +316,32 @@ impl ToolExecutor for WebFetchTool {
                 WebFetchBackendConfig::Exa(config) => {
                     Box::new(ExaBackend::from_config(config, &self.credentials)?)
                 }
+                WebFetchBackendConfig::OpenAiAlpha(config) => {
+                    Box::new(OpenAiAlphaBackend::from_config(config, &self.credentials)?)
+                }
             };
-            let response = match backend.fetch(&url, format, max_bytes).await {
+            let line = match &arguments["line"] {
+                Value::Null => None,
+                value => match value.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                    Some(n) => Some(n),
+                    None => {
+                        return Ok(web_tool_error(
+                            "web_fetch",
+                            call_id,
+                            backend.name(),
+                            BelltowerError::Tool(
+                                "line must be a non-negative 32-bit integer".into(),
+                            ),
+                        ));
+                    }
+                },
+            };
+            let options = FetchOptions {
+                format,
+                max_bytes,
+                line,
+            };
+            let response = match backend.fetch(&url, options, context.session_id).await {
                 Ok(response) => response,
                 Err(error) => {
                     return Ok(web_tool_error("web_fetch", call_id, backend.name(), error));
@@ -402,6 +451,10 @@ fn search_backend_from_config(
             backend,
             credentials,
         )?)),
+        WebBackendKind::OpenAiAlpha => Ok(Box::new(OpenAiAlphaBackend::from_config(
+            backend,
+            credentials,
+        )?)),
     }
 }
 
@@ -492,6 +545,21 @@ fn domain_constraint(site: &str) -> Result<String> {
 
 trait HostResolver: Send + Sync {
     fn resolve<'a>(&'a self, host: &'a str, port: u16) -> ResolverFuture<'a>;
+}
+
+async fn extraction_url(raw: &str) -> Result<Url> {
+    let url = parse_public_http_url(raw)?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(BelltowerError::Tool(
+            "web_fetch cannot send URL credentials to an extraction provider".into(),
+        ));
+    }
+    with_fetch_timeout(
+        WEB_FETCH_CONNECT_TIMEOUT,
+        resolve_public_target(&SystemHostResolver, &url),
+    )
+    .await?;
+    Ok(url)
 }
 
 struct SystemHostResolver;
@@ -587,10 +655,20 @@ impl WebFetchBackend for DirectHttpFetchBackend {
     fn fetch<'a>(
         &'a self,
         url: &'a str,
-        format: WebFetchFormat,
-        max_bytes: usize,
+        options: FetchOptions,
+        _session: Option<SessionId>,
     ) -> BackendFuture<'a, FetchResult> {
         Box::pin(async move {
+            let FetchOptions {
+                format,
+                max_bytes,
+                line,
+            } = options;
+            if line.is_some() {
+                return Err(BelltowerError::Tool(
+                    "direct_http does not supply numbered passages".into(),
+                ));
+            }
             let requested = parse_public_http_url(url)?;
             let (final_url, status, content_type, bytes, truncated_by_bytes, verified_https) =
                 with_fetch_timeout(self.total_timeout, async {
@@ -632,6 +710,7 @@ impl WebFetchBackend for DirectHttpFetchBackend {
                 title: None,
                 format,
                 body: String::new(),
+                lines: None,
                 bytes: bytes.len() as u64,
                 truncated: truncated_by_bytes,
                 content_digest: stable_content_digest(&bytes),
@@ -1184,7 +1263,15 @@ mod tests {
         };
 
         let error = backend
-            .fetch("http://held-dns.test/", bt_core::WebFetchFormat::Text, 1024)
+            .fetch(
+                "http://held-dns.test/",
+                super::FetchOptions {
+                    format: bt_core::WebFetchFormat::Text,
+                    max_bytes: 1024,
+                    line: None,
+                },
+                None,
+            )
             .await
             .expect_err("stalled DNS must time out");
 

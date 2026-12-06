@@ -14,6 +14,10 @@ async fn registry(app: Router, search: &str, fetch: &str) -> BuiltInToolRegistry
     let mut keys = Vec::new();
     for backend in &mut config.web.backends {
         backend.base_url = url.parse().unwrap();
+        if backend.id == "openai_alpha" && (search == backend.id || fetch == backend.id) {
+            backend.enabled = true;
+            backend.base_url = format!("{url}/alpha").parse().unwrap();
+        }
         keys.push(WebSearchCredential {
             backend_id: backend.id.clone(),
             api_key: format!("test-{}", backend.id),
@@ -24,6 +28,100 @@ async fn registry(app: Router, search: &str, fetch: &str) -> BuiltInToolRegistry
         &config,
         keys,
     )
+}
+
+#[tokio::test]
+async fn alpha_search_and_open_keep_verbatim_evidence_in_the_same_session() {
+    use std::sync::{Arc, Mutex};
+    const URL: &str = "https://1.1.1.1/paper";
+    const BODY: &str = "L0@P0: Heading\nL1@P0: Two values,  α and β.  \n";
+    let commands = Arc::new(Mutex::new(Vec::new()));
+    let capture = Arc::clone(&commands);
+    let app = Router::new().route("/v1/alpha/search", post(move |headers: HeaderMap, Json(body): Json<Value>| {
+        let capture = Arc::clone(&capture);
+        async move {
+            assert_eq!(headers["authorization"], "Bearer test-openai_alpha");
+            assert_eq!(body["model"], "gpt-6-luna");
+            assert_eq!(body["settings"]["external_web_access"], "live");
+            assert_eq!(body["commands"]["response_length"], "short");
+            let output = if body["commands"].get("search_query").is_some() {
+                assert_eq!(body["commands"]["search_query"], json!([{"q":"example","domains":["example.org"]}]));
+                "Paper (https://example.org/paper)\n\u{e200}cite\u{e202}turn0search0\u{e201} [wordlim: 200] Crawled: today; A  precise snippet.\n--------------------------------------------------------------------------------\nOther (https://example.org/other)\n".into()
+            } else {
+                assert_eq!(body["commands"]["open"][0]["ref_id"], URL);
+                format!("Test paper ({URL})\nMetadata; Total lines: 2\n{BODY}")
+            };
+            capture.lock().unwrap().push(body);
+            Json(json!({"encrypted_output":"opaque", "output":output}))
+        }
+    }));
+    let tools = registry(app, "openai_alpha", "openai_alpha").await;
+    let fetch = tools.get("web_fetch").unwrap();
+    assert!(
+        fetch.spec().parameters_schema["properties"]
+            .get("line")
+            .is_some()
+    );
+    let mut ctx = ToolContext::new(".".into());
+    ctx.session_id = Some(bt_core::SessionId::new());
+    let search = tools
+        .get("web_search")
+        .unwrap()
+        .execute(
+            json!({"query":"example","site":"example.org","max_results":1,"call_id":"s"}),
+            ctx.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        search.output,
+        json!({"backend":"openai_alpha","query":"example","result_count":1,
+        "results":[{"source":"openai_alpha","title":"Paper","url":"https://example.org/paper","snippet":"A  precise snippet."}]})
+    );
+    let opened = fetch
+        .execute(json!({"url":URL,"line":1,"call_id":"f"}), ctx.clone())
+        .await
+        .unwrap();
+    assert!(!opened.is_error);
+    assert_eq!(opened.output["body"], BODY);
+    assert_eq!(opened.output["lines"], json!({"start":0,"end":1,"total":2}));
+    assert!(opened.output.get("status").is_none() && opened.output.get("verified_https").is_none());
+    let missing = fetch
+        .execute(json!({"url":URL,"line":220,"call_id":"miss"}), ctx.clone())
+        .await
+        .unwrap();
+    assert!(missing.is_error);
+    assert_eq!(missing.output["body"], BODY);
+    assert_eq!(missing.output["error"]["code"], "line_unavailable");
+    let mut other = ctx.clone();
+    other.session_id = Some(bt_core::SessionId::new());
+    fetch
+        .execute(json!({"url":URL,"call_id":"default"}), other)
+        .await
+        .unwrap();
+    for args in [
+        json!({"line":-1}),
+        json!({"line":"1"}),
+        json!({"line":1.5}),
+        json!({"format":"raw"}),
+        json!({"url":"http://127.0.0.1/"}),
+        json!({"url":"https://user:pass@example.org/"}),
+    ] {
+        let mut call = json!({"url":URL,"call_id":"invalid"});
+        call.as_object_mut()
+            .unwrap()
+            .extend(args.as_object().unwrap().clone());
+        assert!(fetch.execute(call, ctx.clone()).await.unwrap().is_error);
+    }
+    let calls = commands.lock().unwrap();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[1]["commands"]["open"][0]["lineno"], 1);
+    assert_eq!(calls[2]["commands"]["open"][0]["lineno"], 220);
+    assert!(calls[3]["commands"]["open"][0].get("lineno").is_none());
+    assert_eq!(calls[0]["id"], calls[1]["id"]);
+    assert_eq!(calls[1]["id"], calls[2]["id"]);
+    assert_ne!(calls[1]["id"], calls[3]["id"]);
+    assert_ne!(calls[0]["id"], json!(ctx.session_id));
 }
 
 async fn call(tools: &BuiltInToolRegistry, name: &str, args: Value) -> ToolResultEnvelope {
@@ -75,6 +173,7 @@ async fn openai_uses_hosted_search_and_preserves_only_structured_sources() {
         .collect();
     assert_eq!(specs.len(), 2);
     for spec in &specs {
+        assert!(spec.parameters_schema["properties"].get("line").is_none());
         assert!(
             !spec.parameters_schema["properties"]
                 .as_object()
@@ -82,6 +181,20 @@ async fn openai_uses_hosted_search_and_preserves_only_structured_sources() {
                 .contains_key("backend")
         );
     }
+    let unsupported = call(
+        &tools,
+        "web_fetch",
+        json!({"url":"https://example.invalid","line":0,"call_id":"line"}),
+    )
+    .await;
+    assert!(unsupported.is_error);
+    assert_eq!(unsupported.output["backend"], "direct_http");
+    assert!(
+        unsupported.output["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("numbered passages")
+    );
     let result = call(
         &tools,
         "web_search",
@@ -153,6 +266,7 @@ async fn exa_fetch_records_bounded_extracted_text_and_honors_request_semantics()
     assert!(result.output.get("status").is_none() && result.output.get("final_url").is_none());
     for input in [
         json!({"url":URL,"format":"raw","call_id":"raw"}),
+        json!({"url":URL,"line":0,"call_id":"line"}),
         json!({"url":"http://127.0.0.1/","call_id":"private"}),
     ] {
         let rejected = call(&tools, "web_fetch", input).await;

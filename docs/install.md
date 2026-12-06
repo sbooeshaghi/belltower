@@ -92,8 +92,9 @@ belltower web configure exa
 belltower workspace --port 7400
 ```
 
-Choose **openrouter** when creating a chat. For OpenAI search, use `openai` in the two web commands. Direct HTTP fetch
-is the default and needs no key. On a team installation the administrator
+Choose **openrouter** when creating a chat. For OpenAI search, use `openai` in the two web commands.
+If your key has OpenAI alpha access, enable `openai_alpha` in `config.toml` to search for snippets and read numbered passages.
+Direct HTTP fetch is the default and needs no key. On a team installation the administrator
 configures the providers on the controller. [Team credential setup](../deploy/reference-host/README.md#provider-keys) · [Web adapters](subsystems/tools-context-and-approvals.md#web-retrieval-providers)
 
 To use a compatible internal gateway such as LiteLLM, add a named connection

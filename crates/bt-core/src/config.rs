@@ -57,6 +57,7 @@ pub struct WebRetrievalConfig {
 pub enum WebFetchBackendConfig<'a> {
     DirectHttp,
     Exa(&'a WebBackendConfig),
+    OpenAiAlpha(&'a WebBackendConfig),
 }
 
 impl WebRetrievalConfig {
@@ -77,6 +78,7 @@ impl WebRetrievalConfig {
         }
         match backend.kind {
             WebBackendKind::Exa => Ok(WebFetchBackendConfig::Exa(backend)),
+            WebBackendKind::OpenAiAlpha => Ok(WebFetchBackendConfig::OpenAiAlpha(backend)),
             WebBackendKind::OpenAi => Err(BelltowerError::Config(format!(
                 "web backend `{id}` supports search only"
             ))),
@@ -90,6 +92,8 @@ pub enum WebBackendKind {
     Exa,
     #[serde(rename = "openai")]
     OpenAi,
+    #[serde(rename = "openai_alpha")]
+    OpenAiAlpha,
 }
 
 impl WebBackendKind {
@@ -97,7 +101,7 @@ impl WebBackendKind {
     pub const fn provider_name(&self) -> &'static str {
         match self {
             Self::Exa => "exa",
-            Self::OpenAi => "openai",
+            Self::OpenAi | Self::OpenAiAlpha => "openai",
         }
     }
 }
@@ -467,6 +471,14 @@ impl BelltowerConfig {
                         kind: WebBackendKind::OpenAi,
                         enabled: true,
                         base_url: Url::parse("https://api.openai.com/v1/")?,
+                        model: None,
+                        auth_sources: vec!["env:OPENAI_API_KEY".to_owned()],
+                    },
+                    WebBackendConfig {
+                        id: "openai_alpha".to_owned(),
+                        kind: WebBackendKind::OpenAiAlpha,
+                        enabled: false,
+                        base_url: Url::parse("https://us.api.openai.com/v1/alpha/")?,
                         model: None,
                         auth_sources: vec!["env:OPENAI_API_KEY".to_owned()],
                     },
@@ -1532,6 +1544,7 @@ auth_sources = ["env:CUSTOM_EXA_KEY"]
             ("missing", "unknown"),
             ("openai", "search only"),
             ("exa", "disabled"),
+            ("openai_alpha", "disabled"),
         ] {
             web.fetch_backend = id.to_owned();
             assert!(
@@ -1542,6 +1555,19 @@ auth_sources = ["env:CUSTOM_EXA_KEY"]
                     .contains(reason)
             );
         }
+        web.fetch_backend = "openai_alpha".into();
+        let alpha = web
+            .backends
+            .iter_mut()
+            .find(|b| b.id == "openai_alpha")
+            .unwrap();
+        alpha.enabled = true;
+        assert_eq!(
+            alpha.base_url.as_str(),
+            "https://us.api.openai.com/v1/alpha/"
+        );
+        assert!(matches!(web.selected_fetch_backend(),
+            Ok(super::WebFetchBackendConfig::OpenAiAlpha(b)) if b.id == "openai_alpha"));
     }
 
     #[test]

@@ -922,6 +922,7 @@ impl TurnLoop {
                 execution_arguments(tool_call),
                 ToolContext {
                     project_root: project_root.clone(),
+                    session_id: Some(tool_call.session_id),
                     cancellation: cancellation.clone(),
                     expected_file_hash: if tool_call.tool_name == "write" {
                         file_versions.for_write(project_root, &tool_call.arguments)

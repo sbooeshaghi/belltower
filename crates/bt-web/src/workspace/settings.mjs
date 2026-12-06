@@ -13,7 +13,7 @@ function providerCommands(hosted) {
     }));
   }
   rows('model-key-commands',[['OpenRouter','login openrouter'],['OpenAI','login openai'],['Anthropic','login anthropic']]);
-  rows('search-key-commands',[['OpenAI','web login openai'],['Exa','web login exa']]);
+  rows('search-key-commands',[['OpenAI','web login openai'],['OpenAI alpha (when enabled)','web login openai_alpha'],['Exa','web login exa']]);
 }
 
 export function bindSettings({hosted, showWorkspace, hideWorkspace, loadApproval}) {

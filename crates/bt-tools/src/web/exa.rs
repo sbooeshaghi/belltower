@@ -1,8 +1,8 @@
 //! Exa search and extraction of text from a known public URL.
 use super::{
-    BackendFuture, FetchResult, SystemHostResolver, WEB_FETCH_CONNECT_TIMEOUT, WebFetchBackend,
-    WebSearchBackend, WebSearchCredential, domain_constraint, parse_public_http_url, provider_json,
-    provider_post, resolve_public_target, stable_content_digest, web_api_key, with_fetch_timeout,
+    BackendFuture, FetchOptions, FetchResult, WebFetchBackend, WebSearchBackend,
+    WebSearchCredential, domain_constraint, extraction_url, provider_json, provider_post,
+    stable_content_digest, web_api_key,
 };
 use bt_core::{
     BelltowerError, Result, WebBackendConfig, WebFetchFormat, WebFetchResponse, WebSearchRequest,
@@ -35,7 +35,11 @@ impl WebSearchBackend for ExaBackend {
         &self.backend_id
     }
 
-    fn search<'a>(&'a self, request: WebSearchRequest) -> BackendFuture<'a, WebSearchResponse> {
+    fn search(
+        &self,
+        request: WebSearchRequest,
+        _session: Option<bt_core::SessionId>,
+    ) -> BackendFuture<'_, WebSearchResponse> {
         Box::pin(async move {
             let max_results = usize::from(request.max_results.unwrap_or(5).clamp(1, 10));
             let mut payload = json!({
@@ -75,26 +79,26 @@ impl WebFetchBackend for ExaBackend {
     fn fetch<'a>(
         &'a self,
         url: &'a str,
-        format: WebFetchFormat,
-        max_bytes: usize,
+        options: FetchOptions,
+        _session: Option<bt_core::SessionId>,
     ) -> BackendFuture<'a, FetchResult> {
         Box::pin(async move {
+            let FetchOptions {
+                format,
+                max_bytes,
+                line,
+            } = options;
+            if line.is_some() {
+                return Err(BelltowerError::Tool(
+                    "Exa Contents does not supply numbered passages".into(),
+                ));
+            }
             if format == WebFetchFormat::Raw {
                 return Err(BelltowerError::Tool(
                     "Exa Contents supplies extracted text; raw fetch requires direct_http".into(),
                 ));
             }
-            let url = parse_public_http_url(url)?;
-            if !url.username().is_empty() || url.password().is_some() {
-                return Err(BelltowerError::Tool(
-                    "web_fetch cannot send URL credentials to an extraction provider".into(),
-                ));
-            }
-            with_fetch_timeout(
-                WEB_FETCH_CONNECT_TIMEOUT,
-                resolve_public_target(&SystemHostResolver, &url),
-            )
-            .await?;
+            let url = extraction_url(url).await?;
             // One extra character lets us detect clipping at our byte limit.
             let payload =
                 json!({ "urls": [url.as_str()], "text": { "maxCharacters": max_bytes + 1 } });
@@ -138,6 +142,7 @@ impl WebFetchBackend for ExaBackend {
                     content_digest: stable_content_digest(kept.as_bytes()),
                     verified_https: Vec::new(),
                     body: String::new(),
+                    lines: None,
                 },
                 kept,
                 max_bytes,

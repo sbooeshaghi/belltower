@@ -242,6 +242,8 @@ pub enum WebFetchFormat {
 pub struct WebFetchRequest {
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<WebFetchFormat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<usize>,
@@ -274,11 +276,22 @@ pub struct WebFetchResponse {
     pub title: Option<String>,
     pub format: WebFetchFormat,
     pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<WebFetchLines>,
     pub bytes: u64,
     pub truncated: bool,
     pub content_digest: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verified_https: Vec<VerifiedHttpsHop>,
+}
+
+/// Zero-based, inclusive line numbers in the provider's rendering of this URL.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebFetchLines {
+    pub start: u32,
+    pub end: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

@@ -106,6 +106,15 @@ The other important boundary is:
 `web_search(query, site?, max_results?)` finds sources. Exa returns ranked
 results. OpenAI uses hosted web search in the Responses API and returns cited
 URLs first, followed by additional consulted URLs up to the requested limit.
+The optional `openai_alpha` adapter uses OpenAI's Alpha Search API for both
+discovery and reading. Search returns the provider's source snippets. A
+`web_fetch` excerpt can take a zero-based `line` from the provider's rendering.
+The receipt keeps the numbered text, its source and its returned line range.
+If the requested line is missing, the error retains the passage actually
+returned. Line numbers belong to that URL's rendering and can change over time.
+The controller supplies the provider conversation identity for each native
+session. The normal tool result and the subsequent model request carry the
+evidence into the session trace.
 
 `web_fetch(url, save_to?)` can save the original bytes of a public HTTPS URL
 to a new workspace file. The controller verifies the certificate chain and
@@ -117,9 +126,9 @@ The journal stores the receipt. The document stays in the workspace. The
 workspace advertises an explicit destination choice to the model: a path saves
 the file and `null` reads an excerpt. Existing clients can omit the destination.
 For a download, pass `url` and `save_to` alone and choose a visible workspace
-path such as `papers/article.pdf`. `format` and `max_bytes` apply to excerpts.
+path such as `papers/article.pdf`. `format`, `max_bytes` and `line` apply to excerpts.
 
-`web_fetch(url, format?, max_bytes?)` reads a known URL. Direct HTTP is the
+`web_fetch(url, format?, max_bytes?, line?)` reads a known URL. Direct HTTP is the
 default and needs no key. It reports the origin status and final URL and checks
 each redirect. It sends the requested format in the HTTP `Accept` header.
 Exa Contents supplies extracted Markdown and its source URL. Both backends
@@ -157,6 +166,23 @@ search_backend = "openai"
 fetch_backend = "direct_http"  # or "exa" for Exa Contents
 ```
 
+To opt in with a key that has alpha access, use these settings in the same
+configuration file. The built-in adapter uses `https://us.api.openai.com/v1/alpha/search`
+and defaults to `gpt-6-luna`. Set `model` under `[web.backends.openai_alpha]`
+to override it. It reads numbered text excerpts. Downloads with `save_to`
+always use direct HTTPS.
+Use `OPENAI_API_KEY` or, after enabling the adapter, store its credential
+with `belltower web login openai_alpha --storage file`.
+
+```toml
+[web]
+search_backend = "openai_alpha"
+fetch_backend = "openai_alpha"
+
+[web.backends.openai_alpha]
+enabled = true
+```
+
 For the selected search service, run its login command and paste the key at the prompt.
 
 ```bash
@@ -166,7 +192,7 @@ belltower web login exa --storage file
 belltower web status
 ```
 
-The controller resolves `web:openai` and `web:exa` through the existing
+The controller resolves `web:openai`, `web:openai_alpha` and `web:exa` through the existing
 credential store. It also accepts `OPENAI_API_KEY` or `EXA_API_KEY`.
 `belltower web configure <id>` saves the search selection. The
 `BELLTOWER_WEB_SEARCH_BACKEND` environment variable overrides it. With
@@ -178,7 +204,7 @@ Every tool result identifies its backend. An export contains that result and
 the recorded next model request, so a reviewer can compare what the tool
 returned with what the agent saw. New adapters implement the operations they
 support in `bt-tools`.
-[OpenAI search adapter](../../crates/bt-tools/src/web/openai.rs) · [Exa search and fetch adapter](../../crates/bt-tools/src/web/exa.rs)
+[OpenAI search adapter](../../crates/bt-tools/src/web/openai.rs) · [OpenAI alpha search and fetch adapter](../../crates/bt-tools/src/web/openai_alpha.rs) · [Exa search and fetch adapter](../../crates/bt-tools/src/web/exa.rs)
 
 To reproduce the paper check, send this prompt in an extended-tools chat.
 

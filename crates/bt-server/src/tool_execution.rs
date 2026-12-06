@@ -92,6 +92,7 @@ pub(super) async fn execute_tool_call(
             tool_call_execution_arguments(tool_call),
             ToolContext {
                 project_root: session.project_root.clone(),
+                session_id: Some(session.session_id),
                 cancellation: cancellation.clone(),
                 expected_file_hash,
             },

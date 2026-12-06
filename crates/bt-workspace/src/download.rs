@@ -20,10 +20,10 @@ impl WorkspaceFetch {
         let path = args["save_to"].as_str().ok_or_else(|| {
             BelltowerError::Tool("Expected a relative file name in save_to".into())
         })?;
-        if !args["format"].is_null() || !args["max_bytes"].is_null() {
+        if !args["format"].is_null() || !args["max_bytes"].is_null() || !args["line"].is_null() {
             let retry = json!({ "url": url, "save_to": path });
             return Err(BelltowerError::Tool(format!(
-                "format and max_bytes apply only to excerpts. To save the whole file, retry web_fetch with exactly {retry}"
+                "format, max_bytes and line apply only to excerpts. To save the whole file, retry web_fetch with exactly {retry}"
             )));
         }
         // Explicit ./null designates a real file. Keep the original spelling in retry instructions.
@@ -60,7 +60,7 @@ impl ToolExecutor for WorkspaceFetch {
         spec.description = "Set save_to to a new relative workspace path to download a whole file and get its SHA-256. Send only url and save_to for a download. Omit save_to to read a text excerpt.".into();
 
         spec.parameters_schema["properties"]["save_to"] = json!({
-            "type":["string","null"], "description":format!("A new workspace-relative file, such as paper.pdf, for the original HTTPS bytes (up to {FILE_LIMIT} bytes). Use visible directories. For a download, supply url and save_to alone. For an excerpt, omit save_to and use format or max_bytes. Use ./null for a file literally named null.")
+            "type":["string","null"], "description":format!("A new workspace-relative file, such as paper.pdf, for the original HTTPS bytes (up to {FILE_LIMIT} bytes). Use visible directories. For a download, supply url and save_to alone. Omit save_to for an excerpt. Use ./null for a file literally named null.")
         });
         spec.metadata.is_read_only = false;
         spec.metadata.is_concurrency_safe = false;
@@ -156,19 +156,23 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let url = "https://example.invalid/figure?a=1&b=2";
         let path = "figure 1.jpg";
-        let args =
-            json!({"url":url,"save_to":path,"format":"raw","max_bytes":1024,"call_id":"test"});
-        let result = tool
-            .execute(args, ToolContext::new(root.path().to_str().unwrap().into()))
-            .await
-            .unwrap();
-        assert!(result.is_error);
-        let message = result.output["error"]["message"].as_str().unwrap();
-        let (_, arguments) = message.split_once("retry web_fetch with exactly ").unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(arguments).unwrap(),
-            json!({"url":url,"save_to":path})
-        );
+        let ctx = ToolContext::new(root.path().to_str().unwrap().into());
+        for (field, value) in [
+            ("format", json!("raw")),
+            ("max_bytes", json!(1024)),
+            ("line", json!(220)),
+        ] {
+            let mut args = json!({"url":url,"save_to":path,"call_id":"test"});
+            args[field] = value;
+            let result = tool.execute(args, ctx.clone()).await.unwrap();
+            assert!(result.is_error);
+            let message = result.output["error"]["message"].as_str().unwrap();
+            let (_, arguments) = message.split_once("retry web_fetch with exactly ").unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(arguments).unwrap(),
+                json!({"url":url,"save_to":path})
+            );
+        }
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     }
 

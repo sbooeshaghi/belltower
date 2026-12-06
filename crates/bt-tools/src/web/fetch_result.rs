@@ -163,6 +163,7 @@ mod tests {
             title: None,
             format,
             body: String::new(),
+            lines: None,
             bytes: bytes.len() as u64,
             truncated: false,
             content_digest: stable_content_digest(bytes),

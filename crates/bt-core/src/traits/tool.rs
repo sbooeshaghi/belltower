@@ -40,6 +40,8 @@ impl CancellationSignal {
 #[derive(Clone, Debug)]
 pub struct ToolContext {
     pub project_root: camino::Utf8PathBuf,
+    /// The native session executing this call, when invoked by the harness.
+    pub session_id: Option<crate::SessionId>,
     pub cancellation: Option<CancellationSignal>,
     /// Version observed by this branch before requesting a whole-file write.
     pub expected_file_hash: Option<crate::PortableHash>,
@@ -50,6 +52,7 @@ impl ToolContext {
     pub fn new(project_root: camino::Utf8PathBuf) -> Self {
         Self {
             project_root,
+            session_id: None,
             cancellation: None,
             expected_file_hash: None,
         }

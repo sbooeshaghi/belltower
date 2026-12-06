@@ -31,7 +31,11 @@ impl WebSearchBackend for OpenAiSearchBackend {
         &self.config.id
     }
 
-    fn search<'a>(&'a self, request: WebSearchRequest) -> BackendFuture<'a, WebSearchResponse> {
+    fn search(
+        &self,
+        request: WebSearchRequest,
+        _session: Option<bt_core::SessionId>,
+    ) -> BackendFuture<'_, WebSearchResponse> {
         Box::pin(async move {
             let mut tool = json!({"type": "web_search"});
             if let Some(site) = &request.site {
