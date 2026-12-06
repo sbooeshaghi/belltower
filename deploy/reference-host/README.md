@@ -93,7 +93,7 @@ python3 deploy/reference-host/workspace_network.py start public-web "bt-space-$W
 BT_TEST_WEB_NETWORK=1 .venv/bin/python -m unittest discover -s deploy/reference-host -p test_workspace_network.py
 ```
 
-The live test uses two disposable workers to check public retrieval, peer isolation, restart, and switching back to offline. The controller manages the separate credentials for ranked `web_search`. Direct `web_fetch` accepts a public URL and needs no search key. [Web tool configuration](../../docs/subsystems/tools-context-and-approvals.md#web-retrieval-providers)
+The live test uses two disposable workers to check public retrieval, peer isolation, restart, and switching back to offline. The controller uses the site's selected providers for `web_search` and `web_fetch` excerpts. Fetching with `save_to` downloads the original file directly over HTTPS into the workspace. [Web tool configuration](../../docs/subsystems/tools-context-and-approvals.md#web-retrieval-providers)
 
 ## Container installation
 
@@ -117,7 +117,7 @@ docker compose -f deploy/reference-host/compose.yaml exec gateway belltower logi
 
 The optional **Team host images** GitHub Actions workflow builds the two Linux amd64 images off-host. Download its artifact, verify it with `sha256sum -c team-images.sha256`, and run `docker load -i team-images.tar.gz` on the site's engine in place of the two build commands. Use the workflow's checkout revision for both image tags.
 
-Point the site's HTTPS reverse proxy to `127.0.0.1:$BT_PORT`. Use the same port in `host.json`. The gateway runs with a read-only root filesystem. Workspace commands start offline. Model requests, configured web search, and direct web fetch run on the controller.
+Point the site's HTTPS reverse proxy to `127.0.0.1:$BT_PORT`. Use the same port in `host.json`. The gateway runs with a read-only root filesystem. Workspace commands start offline. The controller makes model requests and runs the web tools.
 
 ### Public web access with rootless Docker
 

@@ -40,7 +40,7 @@ cargo run --locked -p belltower -- workspace --port 7400
 1. Open the workspace URL printed in the terminal. Enter your name and the token from the indicated file.
 2. Choose **New chat** and enter the full path to `examples/workspace-assay` in your checkout. Select your model connection and enter the model name if it differs from the default. In an OpenRouter chat, the model picker lets you keep automatic routing or choose a serving provider.
 3. Send `@agent read plate.csv and calculate the mean blank signal`. The two blank wells read 1 and 3, so the expected mean is **2**.
-4. Use **Export task trace** in the chat header to save the chat. To open it offline, run `cargo run --locked --bin bt-record -- serve` in another terminal and choose the exported file in the viewer.
+4. Open the **…** menu beside the chat in the sidebar and choose **Download trace (.bttrace)**. To open it offline, run `cargo run --locked --bin bt-record -- serve` in another terminal and choose the exported file in the viewer.
 
 For a direct OpenAI run, choose a model and pin its effort with
 `belltower run --connection openai --model gpt-6-astra --reasoning-effort medium --prompt "What is 17 + 28?"`.

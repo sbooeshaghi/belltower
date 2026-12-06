@@ -104,7 +104,7 @@ For native HTTP recordings, `http_request`, `http_response`, and `http_response_
 
 **What travels.** A task package uses `content_scope: "session_logs_only"`. It includes what the session recorded, even if a tool printed an entire file or a secret. The exporter does not open mentioned paths, visit URLs, or bundle the workspace. A general-purpose session bundle can separately include explicit patches or artifacts. An evaluation can use that facility to freeze selected outputs with a trial.
 
-Create a native package with **Export task trace** in the chat or `GET /sessions/{id}/task.bttrace`. To package an existing Codex or Claude Code session, run `bt-record attach path/to/root.jsonl --children`, then `bt-record pack ROOT_ID --out task.bttrace` using the root session ID from the receipt.
+Create a native package with **Download trace (.bttrace)** in the chat's sidebar menu or `GET /sessions/{id}/task.bttrace`. To package an existing Codex or Claude Code session, run `bt-record attach path/to/root.jsonl --children`, then `bt-record pack ROOT_ID --out task.bttrace` using the root session ID from the receipt.
 
 ## A multiplayer assay
 
