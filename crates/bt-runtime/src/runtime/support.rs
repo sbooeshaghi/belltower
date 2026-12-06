@@ -203,9 +203,21 @@ pub(super) fn completion_cost_breakdown(
         return Ok(None);
     };
 
-    let prompt_usd = usage.prompt_tokens as f64 * pricing.prompt_usd_per_million / 1_000_000.0;
-    let completion_usd =
-        usage.completion_tokens as f64 * pricing.completion_usd_per_million / 1_000_000.0;
+    let Some(input) = usage
+        .prompt_tokens
+        .checked_sub(usage.cache_read_tokens.unwrap_or(0))
+        .and_then(|tokens| tokens.checked_sub(usage.cache_write_tokens.unwrap_or(0)))
+    else {
+        return Ok(None);
+    };
+    let Some(output) = usage
+        .completion_tokens
+        .checked_sub(usage.reasoning_tokens.unwrap_or(0))
+    else {
+        return Ok(None);
+    };
+    let prompt_usd = input as f64 * pricing.prompt_usd_per_million / 1_000_000.0;
+    let completion_usd = output as f64 * pricing.completion_usd_per_million / 1_000_000.0;
     let Some(cache_read_usd) =
         token_class_cost_usd(usage.cache_read_tokens, pricing.cache_read_usd_per_million)
     else {
@@ -282,6 +294,7 @@ pub(super) fn increment_trace_event_counts(counts: &mut TraceEventCounts, kind: 
 
 pub(super) fn build_trace_turns(
     events: &[EventEnvelope],
+    charges: std::collections::BTreeMap<(TurnId, u32), bt_core::InspectionCallCharge>,
 ) -> (Vec<TraceTurnInspection>, TraceEventCounts) {
     let mut turns: Vec<TraceTurnInspection> = Vec::new();
     let mut event_counts = TraceEventCounts::default();
@@ -335,6 +348,7 @@ pub(super) fn build_trace_turns(
                 turn.llm_call_count += 1;
             }
             EventPayload::CompletionFinished {
+                llm_call_ordinal,
                 provider,
                 model,
                 usage,
@@ -350,15 +364,25 @@ pub(super) fn build_trace_turns(
                     turn.model = model.clone();
                 }
                 turn.usage = Some(sum_optional_token_usage(turn.usage.as_ref(), usage));
-                match event.completion_charge() {
-                    Some(bt_core::CompletionCharge::Reported(usd)) => {
-                        *turn.reported_cost_usd.get_or_insert(0.0) += usd;
-                    }
-                    Some(bt_core::CompletionCharge::Estimated(_)) => {
+                if let Some(charge) = charges.get(&(turn_id, *llm_call_ordinal)) {
+                    if !charge.replaces_estimate {
                         turn.cost =
                             merge_optional_cost_breakdown(turn.cost.as_ref(), cost.as_ref());
                     }
-                    None => {}
+                } else {
+                    match event.completion_charge() {
+                        Some(bt_core::CompletionCharge::Reported(usd)) => {
+                            *turn.reported_cost_usd.get_or_insert(0.0) += usd;
+                        }
+                        Some(charge @ bt_core::CompletionCharge::Configured(_)) => {
+                            *turn.configured_cost_usd.get_or_insert(0.0) += charge.usd();
+                        }
+                        Some(bt_core::CompletionCharge::Estimated(_)) => {
+                            turn.cost =
+                                merge_optional_cost_breakdown(turn.cost.as_ref(), cost.as_ref());
+                        }
+                        None => {}
+                    }
                 }
                 turn.finish_reason = Some(finish_reason.clone());
                 turn.latency_ms = Some(turn.latency_ms.unwrap_or(0) + *latency_ms);
@@ -423,6 +447,20 @@ pub(super) fn build_trace_turns(
                 });
             }
             _ => {}
+        }
+    }
+
+    // Exact amounts are per call, including receipts for calls without a completion event.
+    for ((turn_id, _), charge) in charges {
+        if let Some(turn) = turns.iter_mut().find(|turn| turn.turn_id == turn_id) {
+            if let Some(usd) = charge.reported_usd {
+                *turn.reported_cost_usd.get_or_insert(0.0) +=
+                    f64::try_from(usd).expect("a decimal charge fits in f64");
+            }
+            if let Some(usd) = charge.configured_usd {
+                *turn.configured_cost_usd.get_or_insert(0.0) +=
+                    f64::try_from(usd).expect("a decimal charge fits in f64");
+            }
         }
     }
 
@@ -522,16 +560,6 @@ pub(super) fn rounded_elapsed_seconds(
     }
 }
 
-pub(super) fn budget_exhausted(
-    budget: &BudgetConfig,
-    tokens_used: u64,
-    turns_used: u32,
-    elapsed_seconds: u64,
-    cost_used_usd: Option<f64>,
-) -> bool {
-    budget.is_exhausted(tokens_used, turns_used, elapsed_seconds, cost_used_usd)
-}
-
 pub(super) fn ensure_trace_turn<'a>(
     turns: &'a mut Vec<TraceTurnInspection>,
     event: &EventEnvelope,
@@ -543,6 +571,7 @@ pub(super) fn ensure_trace_turn<'a>(
 
     turns.push(TraceTurnInspection {
         reported_cost_usd: None,
+        configured_cost_usd: None,
         turn_id,
         branch_id: event.branch_id,
         settings_revision_id: default_settings_revision_id(),

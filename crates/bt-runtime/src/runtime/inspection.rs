@@ -14,70 +14,56 @@ impl BelltowerRuntime {
         let branches = store.load_branches(session_id)?;
         let active_branch = branches.iter().find(|branch| branch.is_default).cloned();
         let metrics = store.load_session_inspection_metrics(session_id)?;
-        let cost_summary = store
-            .load_cost_summary(session_id)?
-            .map(|summary| SessionCostSummary {
+        let usage = store.exact_session_usage(session_id)?;
+        let cost_projection = store.load_cost_summary(session_id)?;
+        let cost_summary = match cost_projection {
+            Some(summary) => Some(SessionCostSummary {
                 prompt_tokens: summary.prompt_tokens,
                 completion_tokens: summary.completion_tokens,
                 total_tokens: summary.total_tokens,
-                total_cost_usd: summary.total_cost_usd,
-                unpriced_completion_count: summary.unpriced_completion_count,
+                total_cost_usd: usage.cost_usd,
+                unpriced_completion_count: usage.unpriced_calls,
                 updated_at: summary.updated_at,
-            });
+            }),
+            None if usage.calls > 0 => Some(SessionCostSummary {
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                total_tokens: 0,
+                total_cost_usd: usage.cost_usd,
+                unpriced_completion_count: usage.unpriced_calls,
+                updated_at: session.updated_at,
+            }),
+            None => None,
+        };
+        let budget_scopes = store.budget_scopes(session_id)?;
         let budget = store.load_session_budget(session_id)?.map(|projection| {
-            let exhausted = budget_exhausted(
-                &projection.budget,
-                projection.tokens_used,
-                projection.turns_used,
-                projection.elapsed_seconds,
-                projection.cost_used_usd,
-            );
+            let exhausted = projection
+                .budget
+                .max_turns
+                .is_some_and(|max| projection.turns_used >= max)
+                || projection
+                    .budget
+                    .max_tokens
+                    .is_some_and(|max| projection.tokens_used >= max)
+                || budget_scopes
+                    .iter()
+                    .any(|scope| scope.exhausted(time::OffsetDateTime::now_utc()));
+            let local_charge = budget_scopes
+                .iter()
+                .find(|scope| scope.session_id == session_id && scope.max_cost_usd.is_some())
+                .and_then(|scope| f64::try_from(scope.settled_usd).ok());
             SessionBudgetInspection {
                 budget: projection.budget,
                 tokens_used: projection.tokens_used,
                 turns_used: projection.turns_used,
                 elapsed_seconds: projection.elapsed_seconds,
-                cost_used_usd: projection.cost_used_usd,
+                cost_used_usd: local_charge.or(projection.cost_used_usd),
                 exhausted,
                 updated_at: projection.updated_at,
             }
         });
 
-        let mut related_sessions = Vec::new();
-        if let Some(parent_session_id) = session.parent_session_id
-            && let Some(parent) = store.load_session(parent_session_id)?
-        {
-            related_sessions.push(RelatedSessionSummary {
-                relation: SessionRelationKind::Parent,
-                session_id: parent.session_id,
-                display_name: parent.display_name.clone(),
-                objective: parent.objective.clone(),
-                status: parent.status.clone(),
-                connection_id: parent.connection_id.clone(),
-                model_id: parent.model_id.clone(),
-                origin_branch_id: session.parent_branch_id,
-                origin_turn_id: session.parent_turn_id,
-                updated_at: parent.updated_at,
-            });
-        }
-
-        related_sessions.extend(
-            store
-                .load_child_sessions(session_id)?
-                .into_iter()
-                .map(|child| RelatedSessionSummary {
-                    relation: SessionRelationKind::Child,
-                    session_id: child.session_id,
-                    display_name: child.display_name.clone(),
-                    objective: child.objective.clone(),
-                    status: child.status.clone(),
-                    connection_id: child.connection_id.clone(),
-                    model_id: child.model_id.clone(),
-                    origin_branch_id: child.parent_branch_id,
-                    origin_turn_id: child.parent_turn_id,
-                    updated_at: child.updated_at,
-                }),
-        );
+        let related_sessions = related_session_summaries(&store, &session)?;
         drop(store);
 
         let control = self.load_session_control(session_id)?;
@@ -115,6 +101,7 @@ impl BelltowerRuntime {
             related_sessions,
             cost_summary,
             budget,
+            budget_scopes,
         }))
     }
 
@@ -667,30 +654,78 @@ impl BelltowerRuntime {
         &self,
         session_id: SessionId,
     ) -> Result<Option<SessionExecutionInspection>> {
-        let Some(inspection) = self.inspect_session(session_id)? else {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
+        let Some(session) = store.load_session(session_id)? else {
             return Ok(None);
         };
-        let events = self.all_events(session_id)?;
-        let (mut turns, event_counts) = build_trace_turns(&events);
-        {
-            let store = self.store.lock().map_err(|_| {
-                bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned())
-            })?;
-            for turn in &mut turns {
-                turn.context_manifests = store
-                    .load_turn_context_manifests(session_id, turn.turn_id)?
-                    .into_iter()
-                    .map(|projection| projection.manifest)
-                    .collect();
-            }
+        let events = store.load_all_events(session_id)?;
+        let charges = store.inspection_call_charges(session_id)?;
+        let related_sessions = related_session_summaries(&store, &session)?;
+        drop(store);
+        let (mut turns, event_counts) = build_trace_turns(&events, charges);
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
+        for turn in &mut turns {
+            turn.context_manifests = store
+                .load_turn_context_manifests(session_id, turn.turn_id)?
+                .into_iter()
+                .map(|projection| projection.manifest)
+                .collect();
         }
 
         Ok(Some(SessionExecutionInspection {
-            session_id: inspection.session.session_id,
+            session_id,
             total_events: events.len() as u32,
             event_counts,
-            related_sessions: inspection.related_sessions,
+            related_sessions,
             turns,
         }))
     }
+}
+
+fn related_session_summaries(
+    store: &bt_session::SqliteSessionStore,
+    session: &SessionRecord,
+) -> Result<Vec<RelatedSessionSummary>> {
+    let mut related_sessions = Vec::new();
+    if let Some(parent_session_id) = session.parent_session_id
+        && let Some(parent) = store.load_session(parent_session_id)?
+    {
+        related_sessions.push(RelatedSessionSummary {
+            relation: SessionRelationKind::Parent,
+            session_id: parent.session_id,
+            display_name: parent.display_name,
+            objective: parent.objective,
+            status: parent.status,
+            connection_id: parent.connection_id,
+            model_id: parent.model_id,
+            origin_branch_id: session.parent_branch_id,
+            origin_turn_id: session.parent_turn_id,
+            updated_at: parent.updated_at,
+        });
+    }
+
+    related_sessions.extend(
+        store
+            .load_child_sessions(session.session_id)?
+            .into_iter()
+            .map(|child| RelatedSessionSummary {
+                relation: SessionRelationKind::Child,
+                session_id: child.session_id,
+                display_name: child.display_name,
+                objective: child.objective,
+                status: child.status,
+                connection_id: child.connection_id,
+                model_id: child.model_id,
+                origin_branch_id: child.parent_branch_id,
+                origin_turn_id: child.parent_turn_id,
+                updated_at: child.updated_at,
+            }),
+    );
+    Ok(related_sessions)
 }

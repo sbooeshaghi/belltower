@@ -3392,6 +3392,124 @@ fn unpriced_completion_updates_counter_without_cost() {
 }
 
 #[test]
+fn task_usage_keeps_each_generation_and_rejects_conflicting_attribution() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = SqliteSessionStore::open(tmp.path().join("usage.sqlite")).unwrap();
+    let (session, branch) = sample_session();
+    let (sid, bid, turn) = (session.session_id, branch.branch_id, TurnId::new());
+    store.create_session(&session, &branch).unwrap();
+    store
+        .append_event(&turn_started_event(&session, &branch, turn))
+        .unwrap();
+    let url = "https://openrouter.ai/api/v1/chat/completions";
+    let save = |store: &mut SqliteSessionStore, ordinal, value: serde_json::Value| {
+        store
+            .append_raw_chunk(
+                sid,
+                bid,
+                Some(turn),
+                Some(ordinal),
+                None,
+                "openrouter",
+                "completion",
+                &serde_json::to_vec(&value).unwrap(),
+            )
+            .unwrap();
+    };
+    for (ordinal, attempts) in [
+        (
+            1,
+            vec![
+                ("first", None),
+                ("second", Some(("second", 0.021))),
+                ("second", Some(("second", 0.021))),
+            ],
+        ),
+        (2, vec![("from-header", Some(("different-body-id", 999.0)))]),
+    ] {
+        let request = EventEnvelope::new(
+            sid,
+            bid,
+            SpanKind::Llm,
+            EventPayload::CompletionRequested {
+                llm_call_ordinal: ordinal,
+                provider: "openrouter".into(),
+                model: "test".into(),
+                message_count: 1,
+            },
+        )
+        .with_turn_id(turn);
+        store.append_event(&request).unwrap();
+        for (index, (id, frame)) in attempts.into_iter().enumerate() {
+            let attempt = index + 1;
+            save(
+                &mut store,
+                ordinal,
+                json!({"kind":"http_request","version":1,"attempt":attempt,"method":"POST","url":url}),
+            );
+            save(
+                &mut store,
+                ordinal,
+                json!({"kind":"http_response","version":1,"attempt":attempt,"status":200,"generation_id":id}),
+            );
+            if let Some((frame_id, cost)) = frame {
+                let data = format!(
+                    "data: {}\n\n",
+                    json!({"id":frame_id,"choices":[],"usage":{"cost":cost}})
+                );
+                save(
+                    &mut store,
+                    ordinal,
+                    json!({"kind":"http_response_bytes","version":1,"attempt":attempt,"offset":0,"bytes":data.into_bytes()}),
+                );
+            }
+        }
+        let finish = EventEnvelope::new(
+            sid,
+            bid,
+            SpanKind::Llm,
+            EventPayload::CompletionFinished {
+                llm_call_ordinal: ordinal,
+                provider: "openrouter".into(),
+                model: "test".into(),
+                serving_provider: None,
+                usage: bt_core::TokenUsage::unavailable(),
+                cost: None,
+                finish_reason: "Stop".into(),
+                latency_ms: 0,
+            },
+        )
+        .with_turn_id(turn)
+        .with_attribute(
+            bt_core::oi_attrs::LLM_COST_TOTAL,
+            json!(if ordinal == 1 { 0.021 } else { 999.0 }),
+        );
+        store.append_event(&finish).unwrap();
+    }
+    let reader = store.independent_reader().unwrap().unwrap();
+    let usage = reader.task_usage(sid).unwrap().total;
+    assert_eq!(usage.calls, 2);
+    assert_eq!(usage.cost.usd.to_string(), "0.021");
+    assert_eq!((usage.cost.settled_calls, usage.cost.pending_calls), (1, 2));
+    assert_eq!(store.exact_session_usage(sid).unwrap(), usage);
+    let evidence = store.inspection_call_charges(sid).unwrap();
+    assert_eq!(evidence[&(turn, 2)].reported_usd, None);
+    save(
+        &mut store,
+        1,
+        json!({"kind":"openrouter_generation_receipt","version":1,"attempt":1,
+        "request_url":url,"generation_id":"first","total_cost":"0","body":r#"{"data":{"id":"first","total_cost":0}}"#}),
+    );
+    let updated = store.exact_session_usage(sid).unwrap();
+    assert_eq!(updated.cost.usd, usage.cost.usd);
+    assert_eq!(
+        (updated.cost.settled_calls, updated.cost.pending_calls),
+        (2, 1)
+    );
+}
+
+#[test]
 fn reprojection_repairs_cost_summary_without_mutating_events() {
     let mut store = SqliteSessionStore::open_in_memory().expect("store");
     let (session, branch) = sample_session();
@@ -3662,7 +3780,7 @@ fn migration_normalizes_only_fresh_legacy_cost_budgets() {
         .expect("used budget lookup")
         .expect("used budget projection");
     assert_eq!(used.cost_used_usd, None);
-    assert!(used.budget.is_exhausted(
+    assert!(!used.budget.is_exhausted(
         used.tokens_used,
         used.turns_used,
         used.elapsed_seconds,

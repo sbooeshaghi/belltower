@@ -97,15 +97,20 @@ used-so-far counters:
   is already exhausted by persisted counters records its configuration and
   resulting cancellation atomically. A prior cancellation for another reason
   does not suppress the distinct `budget_exhausted` event
-- checkpoint time accounting is anchored to durable turn events and prior
-  checkpoint timestamps, not a process-local timer that resets on restart
-- checkpoint counters cannot regress. Fresh cost accounting starts at a known
-  zero; if a completion has no price, cumulative cost becomes unknown and a
-  configured cost ceiling fails closed. The cutover migration normalizes a
-  legacy null cost to zero only when every persisted usage counter is also
-  zero; historical null cost remains unknown
-- runtime enforcement reads that projection rather than reconstructing budget
-  state from process-local memory
+- active-time checkpoints retain their original meaning. A wall-clock limit expires
+  at the configuration event's timestamp plus the specified duration. This
+  deadline includes idle time and server downtime. Each active turn observes
+  the earliest deadline in its ancestry, including updates made to idle ancestors
+- turn and token limits apply to the configured session. A spend limit includes
+  every request in that session and its descendants. Enforcement sums provider
+  receipts and charges computed from explicit connection rates using decimal USD.
+  Unpriced calls remain visible and eligible for further work
+- provider calls sharing a spend limit run one at a time. The request append
+  acquires its slot atomically and the terminal completion releases it, including
+  on failure or cancellation. An interrupted turn releases its slot during
+  recovery. The final admitted request can take settled spend over the limit,
+  and its terminal event wakes waiting siblings to check the threshold again.
+  Context summarization and follow-ups use the same admission path
 - direct user admission and queued/steered continuation claims evaluate the
   projected budget inside the same write transaction that would acquire
   active-turn ownership; exhausted work remains durable but cannot be claimed
@@ -559,7 +564,8 @@ and live delivery use the same message identity and receipt. The server rechecks
 pending work when a session becomes available.
 
 Child sessions have independent settings revisions, approvals, queues, cancel,
-steer, and budgets. A child may use a different configured connection and model
+steer, and optional local limits. Each ancestor's time and spend limits apply
+throughout its subtree. A child may use a different configured connection and model
 from its parent. The runtime constrains model-facing spawn to depth four and
 eight descendants per lineage; higher-order scheduling policy remains outside
 this crate.

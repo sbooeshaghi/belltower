@@ -100,6 +100,13 @@ impl BelltowerRuntime {
             )));
         }
         let signal = bt_core::CancellationSignal::new();
+        signal.set_deadline(
+            store
+                .budget_scopes(session_id)?
+                .iter()
+                .filter_map(|scope| scope.deadline)
+                .min(),
+        );
         if store
             .load_session_control(session_id)?
             .is_some_and(|control| control.cancel_requested)

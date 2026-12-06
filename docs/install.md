@@ -111,6 +111,32 @@ auth_sources = ["env:LAB_MODEL_KEY"]
 
 Select **lab** in the browser, or pass `--connection lab` to `belltower run`. The endpoint must support streaming chat completions and the tools your task uses. Belltower records any reasoning the endpoint discloses. [Model contract](subsystems/providers-auth-and-models.md#provider-model)
 
+### Agreed connection rates
+
+To account for a route that returns token measurements without a charge, add a
+rate for the exact connection and request model in the installation's
+`config.toml`. The fields are decimal USD per million tokens. Use quoted
+decimals to preserve the configured precision. Substitute your agreed rates.
+
+```toml
+[[billing_rates]]
+connection = "lab"
+model = "lab-reasoner"
+input = "0.80"
+output = "2.40"
+cache_read = "0.08"
+cache_write = "1.00"
+reasoning = "2.40"
+```
+
+Omitted cache rates use `input`, and an omitted reasoning rate uses `output`.
+Setting a different rate for a token class requires a measured count for that class.
+A provider-reported charge takes precedence, including an explicit zero.
+Belltower records the configured rates with each matching request and applies
+them to the token usage reported for that call. Changes to the configuration
+apply to future requests. The installation administrator sets these rates for
+hosted workspaces.
+
 ## Headless Use
 
 Use `belltower run` for scripts, benchmarks, and non-interactive checks:

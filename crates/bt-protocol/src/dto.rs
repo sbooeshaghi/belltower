@@ -116,6 +116,9 @@ pub struct CreateSessionResponse {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SpawnSessionRequest {
+    /// Additional limits for the child and its descendants. Parent limits always apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<BudgetConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub participant: Option<bt_core::ParticipantName>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

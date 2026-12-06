@@ -241,14 +241,10 @@ export function reasoningCoverage(c) {
     c.observed_through + ' · ' + seen.join(' · ');
 }
 
-export function usagePrice(usage) {
-  const known = usage.calls - usage.unpriced_calls;
-  if (!known) return 'Cost unavailable';
-  const estimated = known > (usage.reported_cost_calls || 0);
-  const amount = usage.cost_usd.toLocaleString('en-US', {
-    style:'currency', currency:'USD', maximumFractionDigits:usage.cost_usd > 0 && usage.cost_usd < 0.01 ? 8 : 2
-  });
-  return (estimated ? '~' : '') + amount + (usage.unpriced_calls ? ' + unpriced calls' : '');
+export function formatUsd(decimal) {
+  const [dollars, fraction = ''] = String(decimal).split('.');
+  const grouped = dollars.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return '$' + grouped + '.' + fraction.replace(/0+$/, '').padEnd(2, '0');
 }
 
 // Encode only a file the participant selected. The server checks its signature and digest.
@@ -266,33 +262,72 @@ export async function imageInput(file) {
   return {hash, media_type:file.type, data:btoa(binary)};
 }
 
-// Display one task total from its sessions' canonical usage and workflow counts.
-export function taskUsage(views) {
-  const totals = {tokens:0,cost_usd:0,calls:0,unpriced_calls:0,reported_cost_calls:0,calls_without_usage:0,turn_duration_ms:0};
-  const models = new Set();
-  if (!views.length || views.some(view => !view.usage)) return null;
-  for (const view of views) {
-    for (const field of Object.keys(totals)) totals[field] += view.usage[field] || 0;
-    for (const model of view.usage.models) models.add(model);
-  }
-  const counted = (n, noun) => n.toLocaleString() + ' ' + noun + (n === 1 ? '' : 's');
-  const toolText = views.every(view => Number.isSafeInteger(view.toolCount))
-    ? counted(views.reduce((sum, view) => sum + view.toolCount, 0), 'tool') : 'Tools unreported';
-  const tokenText = totals.calls && totals.calls === totals.calls_without_usage ? 'Tokens unreported' :
-    totals.tokens.toLocaleString() + (totals.calls_without_usage ? '+ tks' : ' tks');
-  const cost = totals.calls ? usagePrice(totals) : 'No model calls';
-  let seconds = Math.round(totals.turn_duration_ms / 1000);
+const counted = (n, noun) => n.toLocaleString() + ' ' + noun + (n === 1 ? '' : 's');
+
+export function durationText(seconds) {
   const time = [];
   for (const [unit, size] of [['d',86400],['h',3600],['m',60],['s',1]]) {
     const value = Math.floor(seconds / size);
-    if (value || time.length || size === 1) time.push(value+unit);
+    if (value) time.push(value+unit);
     seconds %= size;
   }
-  return [
-    [tokenText + ' (' + cost + ')', 'Tokens and USD across the main chat and subagents'],
-    [time.join(' '), 'Sum of recorded turn durations, including concurrent turns'],
-    [toolText, 'Tool calls across the task'],
-    [counted(models.size, 'model'), [...models].join(', ') || 'No completed model calls'],
-    [counted(views.length-1, 'subagent'), 'Child sessions in this task'],
+  return time.join(' ') || '0s';
+}
+
+export function usagePrice(usage) {
+  if (!usage.calls) return 'No model calls';
+  const {usd, settled_calls, estimated_usd, estimated_calls, pending_calls} = usage.cost;
+  const charges = [];
+  if (settled_calls) charges.push(formatUsd(usd) + ' settled');
+  if (estimated_calls) charges.push(formatUsd(estimated_usd) + ' estimated');
+  if (pending_calls) charges.push(counted(pending_calls, 'charge') + ' pending');
+  return charges.join(' · ') || 'Charges unavailable';
+}
+
+export function taskUsage(snapshot, selected) {
+  if (!snapshot) return null;
+  const wholeTask = selected === snapshot.root_session_id;
+  const usage = wholeTask ? snapshot.total : snapshot.sessions.find(row => row.session_id === selected)?.usage;
+  if (!usage) return null;
+  const tokenText = usage.calls && usage.calls === usage.calls_without_usage ? 'Tokens unreported' :
+    usage.tokens.toLocaleString() + (usage.calls_without_usage ? '+ tokens' : ' tokens');
+  const fields = [
+    [usagePrice(usage), 'Charges recorded for individual model calls'],
+    [tokenText, 'Tokens reported by model providers'],
+    [durationText(Math.round(usage.turn_duration_ms / 1000)), 'Sum of recorded turn durations, including concurrent turns'],
+    [counted(usage.tool_calls, 'tool call'), 'Recorded tool calls'],
+    [counted(usage.models.length, 'model'), usage.models.join(', ') || 'No recorded models'],
   ];
+  if (wholeTask) fields.push([counted(snapshot.sessions.length-1, 'subagent'), 'Child sessions in this task']);
+  return fields;
+}
+
+export function budgetValues(cost, seconds, previous = {}) {
+  const budget = {...previous};
+  delete budget.max_cost_usd;
+  delete budget.max_wall_clock_seconds;
+  if (cost !== '') {
+    const value = Number(cost);
+    if (!Number.isFinite(value) || value < 0) throw new Error('Enter a nonnegative USD amount.');
+    budget.max_cost_usd = value;
+  }
+  if (seconds !== '') {
+    const value = Number(seconds);
+    if (!Number.isSafeInteger(value) || value < 0) throw new Error('Enter a nonnegative whole number of seconds.');
+    budget.max_wall_clock_seconds = value;
+  }
+  return budget;
+}
+
+export function budgetScopes(snapshot, selected) {
+  const rows = new Map(snapshot?.sessions.map(row => [row.session_id, row]));
+  const scopes = [];
+  let row = rows.get(selected);
+  while (row) {
+    const budget = row.budget;
+    if (budget?.max_cost_usd != null || budget?.max_wall_clock_seconds != null) scopes.push(row);
+    rows.delete(row.session_id);
+    row = rows.get(row.parent_session_id);
+  }
+  return scopes;
 }

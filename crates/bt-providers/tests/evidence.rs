@@ -615,3 +615,170 @@ async fn images_are_encoded_in_order_for_each_native_endpoint() {
         }
     }
 }
+
+#[tokio::test]
+async fn openrouter_recovers_interrupted_generation_before_returning_stream_error() {
+    use axum::{
+        Router,
+        extract::Query,
+        routing::{get, post},
+    };
+    use std::collections::HashMap;
+    let app = Router::new()
+        .route("/v1/chat/completions", post(|| async {
+            ([("x-generation-id","gen-cut"),("x-request-id","wrong-tracking-id")],
+                "data: {\"id\":\"gen-cut\",\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n")
+        }))
+        .route("/v1/generation", get(|Query(query): Query<HashMap<String,String>>, headers: axum::http::HeaderMap| async move {
+            assert_eq!(query.get("id").map(String::as_str),Some("gen-cut"));
+            assert_eq!(headers["authorization"],"Bearer fixture-key");
+            r#"{"data":{"id":"gen-cut","upstream_inference_cost":8,"total_cost":0.01234567890123456789123}}"#
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let provider =
+        OpenAiCompatibleProvider::new("openrouter", base, Some("fixture-key".into())).unwrap();
+    let mut stream = provider.stream_completion(request()).await.unwrap();
+    let mut reader = bt_core::billing_receipt::OpenRouterReceiptReader::default();
+    let mut outcomes = Vec::new();
+    while let Some(item) = stream.next().await {
+        match item {
+            Ok(chunk) => {
+                if let Some(raw) = chunk.raw {
+                    reader.observe(&raw);
+                    if raw["kind"] == "http_response" {
+                        assert_eq!(raw["generation_id"], "gen-cut");
+                    }
+                    if raw["kind"] == "openrouter_generation_receipt" {
+                        assert!(chunk.reported_cost_usd.is_some());
+                        outcomes.push("receipt");
+                    }
+                    assert!(!raw.to_string().contains("fixture-key"));
+                }
+            }
+            Err(error) => {
+                assert!(
+                    error
+                        .to_string()
+                        .contains("without both finish_reason and [DONE]")
+                );
+                outcomes.push("error");
+            }
+        }
+    }
+    assert_eq!(outcomes, ["receipt", "error"]);
+    let (_, attempt) = reader.attempts().next().unwrap();
+    assert_eq!(attempt.receipt(), Some("0.01234567890123456789123"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn openrouter_history_uses_recorded_url_and_requires_exact_generation_match() {
+    use axum::{Router, extract::Query, http::StatusCode, routing::get};
+    use std::collections::HashMap;
+    let app = Router::new().route(
+        "/api/v1/generation",
+        get(|Query(query): Query<HashMap<String, String>>| async move {
+            match query["id"].as_str() {
+                "gen-late" => (StatusCode::NOT_FOUND, ""),
+                "gen-zero" => (
+                    StatusCode::OK,
+                    r#"{"data":{"id":"gen-zero","total_cost":0,"upstream_inference_cost":3}}"#,
+                ),
+                "gen-other" => (
+                    StatusCode::OK,
+                    r#"{"data":{"id":"gen-unrelated","total_cost":0}}"#,
+                ),
+                _ => panic!("unexpected generation"),
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/api/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let mut conn = bt_core::BelltowerConfig::from_embedded()
+        .unwrap()
+        .connections
+        .into_iter()
+        .find(|c| c.provider == "openrouter")
+        .unwrap();
+    conn.base_url = base.parse().unwrap();
+    let url = format!("{base}/chat/completions");
+    let lookup = |id| bt_providers::openrouter_generation_receipt(&conn, None, &url, id);
+    assert!(lookup("gen-late").await.unwrap().is_none());
+    assert_eq!(
+        lookup("gen-zero").await.unwrap().unwrap()["total_cost"],
+        "0"
+    );
+    assert!(lookup("gen-other").await.is_err());
+    assert!(
+        bt_providers::openrouter_generation_receipt(
+            &conn,
+            None,
+            "https://other.example/api/v1/chat/completions",
+            "gen-zero"
+        )
+        .await
+        .is_err()
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn terminal_receipt_avoids_lookup_and_delayed_receipt_preserves_the_completion() {
+    use axum::{
+        Router,
+        http::StatusCode,
+        routing::{get, post},
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for cost in [Some(0), None] {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        let app = Router::new()
+            .route(
+                "/chat/completions",
+                post(move || async move {
+                    let stop =
+                        json!({"id":"gen-live","choices":[{"delta":{},"finish_reason":"stop"}]});
+                    let mut usage = stop.clone();
+                    usage["usage"] = json!({"cost":cost,"prompt_tokens":1,"completion_tokens":1});
+                    format!("data: {stop}\n\ndata: {usage}\n\ndata: [DONE]\n\n")
+                }),
+            )
+            .route(
+                "/generation",
+                get(move || {
+                    let counter = counter.clone();
+                    async move {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::NOT_FOUND
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let provider = OpenAiCompatibleProvider::new("openrouter", base, None).unwrap();
+        let chunks: Vec<_> = provider
+            .stream_completion(request())
+            .await
+            .unwrap()
+            .try_collect()
+            .await
+            .unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), usize::from(cost.is_none()));
+        assert_eq!(
+            chunks.iter().find_map(|c| c.reported_cost_usd),
+            cost.map(f64::from)
+        );
+        server.abort();
+    }
+}

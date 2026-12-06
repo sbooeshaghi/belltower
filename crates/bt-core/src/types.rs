@@ -95,6 +95,35 @@ pub struct BudgetConfig {
 }
 
 impl BudgetConfig {
+    pub fn validate(&self) -> crate::Result<()> {
+        if self.max_cost_usd.is_some_and(|value| {
+            !value.is_finite()
+                || value < 0.0
+                || crate::Decimal::from_str_exact(&value.to_string()).is_err()
+        }) {
+            return Err(crate::BelltowerError::Protocol(
+                "max_cost_usd must be a finite nonnegative USD amount representable as decimal"
+                    .into(),
+            ));
+        }
+        if self.max_wall_clock_seconds.is_some_and(|seconds| {
+            i64::try_from(seconds)
+                .ok()
+                .and_then(|seconds| {
+                    OffsetDateTime::now_utc().checked_add(time::Duration::seconds(seconds))
+                })
+                .is_none()
+        }) || self
+            .max_tokens
+            .is_some_and(|tokens| i64::try_from(tokens).is_err())
+        {
+            return Err(crate::BelltowerError::Protocol(
+                "budget exceeds the supported range".into(),
+            ));
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn is_exhausted(
         &self,
@@ -113,7 +142,7 @@ impl BudgetConfig {
                 .is_some_and(|max_elapsed| elapsed_seconds >= max_elapsed)
             || self
                 .max_cost_usd
-                .is_some_and(|max_cost| cost_used_usd.is_none_or(|used| used >= max_cost))
+                .is_some_and(|max_cost| cost_used_usd.is_some_and(|used| used >= max_cost))
     }
 }
 
@@ -1631,6 +1660,10 @@ pub struct SessionCostSummary {
 /// A read model of completed calls and turns in one session, including context maintenance.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SessionUsageSummary {
+    #[serde(default)]
+    pub cost: crate::ModelCost,
+    #[serde(default)]
+    pub tool_calls: u64,
     pub calls: u64,
     pub tokens: u64,
     pub calls_without_usage: u64,
@@ -1641,6 +1674,29 @@ pub struct SessionUsageSummary {
     pub call_duration_ms: u64,
     pub turn_duration_ms: u64,
     pub models: std::collections::BTreeSet<String>,
+}
+
+/// A time or spend limit covering the inspected session through its lineage.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionBudgetScope {
+    pub session_id: SessionId,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub deadline: Option<OffsetDateTime>,
+    pub max_cost_usd: Option<f64>,
+    pub settled_usd: crate::Decimal,
+    pub pending_calls: u64,
+}
+
+impl SessionBudgetScope {
+    pub fn exhausted(&self, now: OffsetDateTime) -> bool {
+        self.deadline.is_some_and(|deadline| now >= deadline)
+            || self.max_cost_usd.is_some_and(|limit| {
+                limit
+                    .to_string()
+                    .parse::<crate::Decimal>()
+                    .map_or(true, |limit| self.settled_usd >= limit)
+            })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1675,6 +1731,8 @@ pub struct SessionInspection {
     pub cost_summary: Option<SessionCostSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<SessionBudgetInspection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub budget_scopes: Vec<SessionBudgetScope>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1952,6 +2010,9 @@ pub struct TraceTurnInspection {
     /// Sum of charges reported directly by providers, separate from catalog estimates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_cost_usd: Option<f64>,
+    /// Sum of charges calculated at agreed connection rates from measured usage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configured_cost_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_manifests: Vec<ContextManifest>,
     pub tool_calls: Vec<TurnToolCallSummary>,

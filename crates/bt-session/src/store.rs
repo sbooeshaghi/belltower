@@ -119,11 +119,14 @@ use codec::{
     to_sql_conversion,
 };
 mod admission;
+mod billing;
 mod capture;
 mod paging;
 use paging::visible_branch_ranges;
 mod attachments;
+mod budget;
 pub use attachments::JournalCommit;
+pub use budget::CompletionAdmission;
 mod projections;
 mod search;
 use admission::{
@@ -339,6 +342,7 @@ impl SqliteSessionStore {
             child_handoff,
             spawn_completed,
             None,
+            None,
         )
     }
 
@@ -362,11 +366,12 @@ impl SqliteSessionStore {
             child_handoff,
             spawn_completed,
             Some((sent, received)),
+            None,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn commit_child_session_spawn_transition(
+    pub fn commit_child_session_spawn_transition(
         &mut self,
         child_session: &SessionRecord,
         child_branch: &BranchRecord,
@@ -375,6 +380,7 @@ impl SqliteSessionStore {
         child_handoff: &EventEnvelope,
         spawn_completed: &EventEnvelope,
         initial_message: Option<(&EventEnvelope, &EventEnvelope)>,
+        configuration: Option<(&EventEnvelope, Option<&EventEnvelope>)>,
     ) -> Result<Vec<i64>> {
         let objective = child_session.objective.as_deref().ok_or_else(|| {
             BelltowerError::InvalidState("child session spawn requires an objective".to_owned())
@@ -466,6 +472,11 @@ impl SqliteSessionStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
         Self::ensure_child_spawn_bounds_in_tx(&tx, parent_session_id)?;
+        if Self::session_budget_exhausted_in_tx(&tx, parent_session_id)? {
+            return Err(BelltowerError::Protocol(
+                "session budget exhausted before child spawn".into(),
+            ));
+        }
         Self::insert_session_in_tx(&tx, child_session)?;
         Self::insert_session_settings_revision_in_tx(&tx, child_session)?;
         Self::insert_branch_in_tx(&tx, child_branch)?;
@@ -480,6 +491,28 @@ impl SqliteSessionStore {
             Self::ensure_related_session_message_constraints_in_tx(&tx, message)?;
             events.push(sent.clone());
             events.push(received.clone());
+        }
+        if let Some((event, cancel)) = configuration {
+            if event.session_id != child_session.session_id
+                || event.branch_id != child_branch.branch_id
+                || !matches!(&event.payload, EventPayload::BudgetConfigured { .. })
+            {
+                return Err(BelltowerError::InvalidState(
+                    "invalid child budget configuration".into(),
+                ));
+            }
+            events.push(event.clone());
+            if let Some(cancel) = cancel {
+                if cancel.session_id != child_session.session_id
+                    || cancel.branch_id != child_branch.branch_id
+                    || !matches!(&cancel.payload, EventPayload::SessionCancelled { reason } if reason == "budget_exhausted")
+                {
+                    return Err(BelltowerError::InvalidState(
+                        "invalid initial budget cancellation".into(),
+                    ));
+                }
+                events.push(cancel.clone());
+            }
         }
         let seq_ids = Self::append_events_in_tx(&tx, &events)?;
         tx.commit().map_err(storage_error)?;
@@ -1914,6 +1947,35 @@ impl SqliteSessionStore {
         if let Some(turn_id) = turn_id {
             Self::ensure_active_turn_owner_in_tx(&tx, session_id, branch_id, turn_id)?;
         }
+        let record = Self::append_raw_event_in_tx(
+            &tx,
+            session_id,
+            branch_id,
+            turn_id,
+            llm_call_ordinal,
+            provider,
+            stream_name,
+            content,
+            build_event,
+        )?;
+        tx.commit().map_err(storage_error)?;
+        Ok(record)
+    }
+
+    fn append_raw_event_in_tx<F>(
+        tx: &Transaction<'_>,
+        session_id: SessionId,
+        branch_id: BranchId,
+        turn_id: Option<TurnId>,
+        llm_call_ordinal: Option<u32>,
+        provider: &str,
+        stream_name: &str,
+        content: &[u8],
+        build_event: F,
+    ) -> Result<(i64, EventEnvelope, i64)>
+    where
+        F: FnOnce(i64) -> Result<EventEnvelope>,
+    {
         tx.execute(
             "INSERT INTO raw_chunks (session_id, branch_id, turn_id, llm_call_ordinal, event_id, provider, stream_name, content, received_at)
              VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8)",
@@ -1936,8 +1998,7 @@ impl SqliteSessionStore {
             params![event.event_id.to_string(), chunk_id],
         )
         .map_err(storage_error)?;
-        let seq_id = Self::append_event_in_tx(&tx, &event)?;
-        tx.commit().map_err(storage_error)?;
+        let seq_id = Self::append_event_in_tx(tx, &event)?;
         Ok((chunk_id, event, seq_id))
     }
 
@@ -2285,43 +2346,18 @@ impl SqliteSessionStore {
     }
 
     fn session_budget_exhausted_in_tx(tx: &Transaction<'_>, session_id: SessionId) -> Result<bool> {
-        let projection = tx
+        let locally_exhausted: bool = tx
             .query_row(
-                "SELECT max_wall_clock_seconds, max_tokens, max_turns, max_cost_usd,
-                        tokens_used, turns_used, elapsed_seconds, cost_used_usd
-                 FROM session_budget_projection WHERE session_id = ?1",
-                params![session_id.to_string()],
-                |row| {
-                    Ok((
-                        BudgetConfig {
-                            max_wall_clock_seconds: row
-                                .get::<_, Option<i64>>(0)?
-                                .map(|value| u64::try_from(value).map_err(to_sql_conversion))
-                                .transpose()?,
-                            max_tokens: row
-                                .get::<_, Option<i64>>(1)?
-                                .map(|value| u64::try_from(value).map_err(to_sql_conversion))
-                                .transpose()?,
-                            max_turns: row
-                                .get::<_, Option<i64>>(2)?
-                                .map(|value| u32::try_from(value).map_err(to_sql_conversion))
-                                .transpose()?,
-                            max_cost_usd: row.get(3)?,
-                        },
-                        row.get::<_, i64>(4)?.max(0) as u64,
-                        row.get::<_, i64>(5)?.max(0) as u32,
-                        row.get::<_, i64>(6)?.max(0) as u64,
-                        row.get::<_, Option<f64>>(7)?,
-                    ))
-                },
+                "SELECT EXISTS(SELECT 1 FROM session_budget_projection WHERE session_id = ?1
+                     AND (tokens_used >= max_tokens OR turns_used >= max_turns))",
+                [session_id.to_string()],
+                |row| row.get(0),
             )
-            .optional()
             .map_err(storage_error)?;
-        Ok(projection.is_some_and(
-            |(budget, tokens_used, turns_used, elapsed_seconds, cost_used_usd)| {
-                budget.is_exhausted(tokens_used, turns_used, elapsed_seconds, cost_used_usd)
-            },
-        ))
+        Ok(locally_exhausted
+            || Self::budget_scopes_with(tx, session_id)?
+                .iter()
+                .any(|scope| scope.exhausted(OffsetDateTime::now_utc())))
     }
 
     fn session_has_pending_work_in_tx(tx: &Transaction<'_>, session_id: SessionId) -> Result<bool> {
@@ -4167,7 +4203,10 @@ impl SqliteSessionStore {
 
             report.completion_events_scanned += 1;
             let total = match stored.event.completion_charge() {
-                Some(bt_core::CompletionCharge::Reported(usd)) => Some(usd),
+                Some(
+                    charge @ (bt_core::CompletionCharge::Reported(_)
+                    | bt_core::CompletionCharge::Configured(_)),
+                ) => Some(charge.usd()),
                 _ => {
                     let projected = reprojector.reproject_completion_cost(
                         provider,

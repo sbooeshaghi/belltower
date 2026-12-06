@@ -4218,6 +4218,40 @@
         ],
         "type": "object"
       },
+      "ModelCost": {
+        "description": "Amounts are decimal USD. A provider-reported zero settles a call.",
+        "properties": {
+          "estimated_calls": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "estimated_usd": {
+            "type": "string"
+          },
+          "pending_calls": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "settled_calls": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "usd": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "usd",
+          "settled_calls",
+          "estimated_usd",
+          "estimated_calls",
+          "pending_calls"
+        ],
+        "type": "object"
+      },
       "ModelEndpoint": {
         "description": "One provider-advertised serving route for a model. Prices are USD per token.",
         "properties": {
@@ -5855,6 +5889,16 @@
             "minimum": 0,
             "type": "integer"
           },
+          "cost": {
+            "$ref": "#/components/schemas/ModelCost",
+            "default": {
+              "estimated_calls": 0,
+              "estimated_usd": "0",
+              "pending_calls": 0,
+              "settled_calls": 0,
+              "usd": "0"
+            }
+          },
           "cost_usd": {
             "format": "double",
             "type": "number"
@@ -5873,6 +5917,12 @@
             "type": "integer"
           },
           "tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tool_calls": {
+            "default": 0,
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -5928,6 +5978,17 @@
       },
       "SpawnSessionRequest": {
         "properties": {
+          "budget": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Additional limits for the child and its descendants. Parent limits always apply."
+          },
           "connection_id": {
             "type": [
               "string",
@@ -6070,6 +6131,62 @@
           "$ref": "#/components/schemas/EventEnvelope"
         },
         "type": "array"
+      },
+      "TaskSessionUsage": {
+        "properties": {
+          "budget": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parent_session_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/SessionUsageSummary"
+          }
+        },
+        "required": [
+          "session_id",
+          "usage"
+        ],
+        "type": "object"
+      },
+      "TaskUsage": {
+        "properties": {
+          "root_session_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/TaskSessionUsage"
+            },
+            "type": "array"
+          },
+          "total": {
+            "$ref": "#/components/schemas/SessionUsageSummary"
+          }
+        },
+        "required": [
+          "root_session_id",
+          "total",
+          "sessions"
+        ],
+        "type": "object"
       },
       "ThinkingConfig": {
         "additionalProperties": false,
@@ -9416,6 +9533,51 @@
         ]
       }
     },
+    "/sessions/{session_id}/task-usage": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskUsage"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Belltower error response"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Read task-wide usage and the contribution of each session in the task.",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
     "/sessions/{session_id}/task.bttrace": {
       "get": {
         "parameters": [
@@ -9755,7 +9917,7 @@
             "BearerAuth": []
           }
         ],
-        "summary": "Read usage and timings for completed model calls and turns in this session.",
+        "summary": "Read this session's model requests, costs, tools, tokens, and timings.",
         "tags": [
           "sessions"
         ]

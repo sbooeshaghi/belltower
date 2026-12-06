@@ -43,6 +43,30 @@ impl BelltowerRuntime {
         objective: Option<String>,
         execution: Option<bt_core::SessionExecutionConfig>,
     ) -> Result<(SessionRecord, BranchRecord)> {
+        self.create_session_configured(
+            project_root,
+            connection_id,
+            model_id,
+            tool_mode,
+            display_name,
+            objective,
+            execution,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_session_configured(
+        &self,
+        project_root: Utf8PathBuf,
+        connection_id: ConnectionId,
+        model_id: Option<String>,
+        tool_mode: SessionToolMode,
+        display_name: Option<String>,
+        objective: Option<String>,
+        execution: Option<bt_core::SessionExecutionConfig>,
+        budget: Option<BudgetConfig>,
+    ) -> Result<(SessionRecord, BranchRecord)> {
         let project_root = if self.workspace.container_id().is_some() {
             bt_workspace::CONTAINER_ROOT.into()
         } else {
@@ -87,27 +111,34 @@ impl BelltowerRuntime {
             is_default: true,
         };
 
-        let events = if execution.is_some() || self.workspace.container_id().is_some() {
-            let mut event = EventEnvelope::new(
-                session.session_id,
-                branch.branch_id,
-                SpanKind::Session,
-                EventPayload::SessionStarted {
-                    project_root: session.project_root.to_string(),
-                    connection_id: session.connection_id.to_string(),
-                },
-            );
-            self.record_workspace(&mut event);
-            if let Some(execution) = execution {
-                event.attributes.insert(
-                    bt_core::SESSION_EXECUTION_ATTRIBUTE.into(),
-                    serde_json::to_value(execution)?,
+        let mut events =
+            if budget.is_some() || execution.is_some() || self.workspace.container_id().is_some() {
+                let mut event = EventEnvelope::new(
+                    session.session_id,
+                    branch.branch_id,
+                    SpanKind::Session,
+                    EventPayload::SessionStarted {
+                        project_root: session.project_root.to_string(),
+                        connection_id: session.connection_id.to_string(),
+                    },
                 );
-            }
-            vec![event]
-        } else {
-            vec![]
-        };
+                self.record_workspace(&mut event);
+                if let Some(execution) = execution {
+                    event.attributes.insert(
+                        bt_core::SESSION_EXECUTION_ATTRIBUTE.into(),
+                        serde_json::to_value(execution)?,
+                    );
+                }
+                vec![event]
+            } else {
+                vec![]
+            };
+        if let Some(budget) = budget {
+            let (config, cancellation) =
+                initial_budget_events(session.session_id, branch.branch_id, budget)?;
+            events.push(config);
+            events.extend(cancellation);
+        }
         let mut store = self
             .store
             .lock()
@@ -126,12 +157,7 @@ impl BelltowerRuntime {
         branch_id: bt_core::BranchId,
         budget: BudgetConfig,
     ) -> Result<i64> {
-        let configuration = EventEnvelope::new(
-            session_id,
-            branch_id,
-            SpanKind::Agent,
-            EventPayload::BudgetConfigured { budget },
-        );
+        let configuration = budget_configuration_event(session_id, branch_id, budget)?;
         let cancellation = EventEnvelope::new(
             session_id,
             branch_id,
@@ -150,6 +176,22 @@ impl BelltowerRuntime {
         self.publish_committed_event(&store, configuration, committed.configuration_seq_id);
         if let Some(seq_id) = committed.cancellation_seq_id {
             self.publish_committed_event(&store, cancellation, seq_id);
+        }
+        for (id, active) in self
+            .active_cancellations
+            .lock()
+            .map_err(|_| {
+                bt_core::BelltowerError::InvalidState("active cancellation lock poisoned".into())
+            })?
+            .iter()
+        {
+            active.signal.set_deadline(
+                store
+                    .budget_scopes(*id)?
+                    .iter()
+                    .filter_map(|scope| scope.deadline)
+                    .min(),
+            );
         }
         drop(store);
         Ok(committed.configuration_seq_id)
@@ -285,6 +327,28 @@ impl BelltowerRuntime {
                 bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned())
             })?;
             let mut terminal_events = terminal_events;
+            let scope = store
+                .budget_scopes(session_id)?
+                .into_iter()
+                .find(|scope| scope.exhausted(terminal_at));
+            if let Some(scope) = &scope {
+                terminal_events.insert(
+                    0,
+                    EventEnvelope::new(
+                        session_id,
+                        branch_id,
+                        SpanKind::Agent,
+                        EventPayload::SessionCancelled {
+                            reason: "budget_exhausted".into(),
+                        },
+                    )
+                    .with_turn_id(turn_id)
+                    .with_attribute(
+                        "belltower.budget.scope",
+                        serde_json::json!(scope.session_id),
+                    ),
+                );
+            }
             let cancelled = prepare_terminal_events(&store, session_id, &mut terminal_events)?;
             let commit = store.commit_turn_terminal_transition(
                 session_id,
@@ -295,7 +359,11 @@ impl BelltowerRuntime {
             self.publish_commit(&store, commit);
             drop(store);
             return Ok(ActiveTurnFinishOutcome {
-                budget: BudgetEnforcementOutcome::NotConfigured,
+                budget: if scope.is_some() {
+                    BudgetEnforcementOutcome::Exhausted
+                } else {
+                    BudgetEnforcementOutcome::NotConfigured
+                },
                 cancelled,
             });
         };
@@ -306,6 +374,15 @@ impl BelltowerRuntime {
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
         let mut terminal_events = terminal_events;
         let cancelled = prepare_terminal_events(&store, session_id, &mut terminal_events)?;
+        let mut cancellation = cancellation;
+        let scope = store
+            .budget_scopes(session_id)?
+            .into_iter()
+            .find(|scope| scope.exhausted(terminal_at));
+        cancellation.attributes.insert(
+            "belltower.budget.scope".into(),
+            serde_json::json!(scope.map_or(session_id, |scope| scope.session_id)),
+        );
         let committed = store.commit_budget_terminal_transition(
             &checkpoint,
             &cancellation,
@@ -399,6 +476,7 @@ impl BelltowerRuntime {
             model_id,
             false,
             None,
+            None,
             SpawnActor::Runtime,
         )?;
         Ok((session, branch))
@@ -425,6 +503,7 @@ impl BelltowerRuntime {
             model_id,
             true,
             None,
+            None,
             SpawnActor::AgentTool {
                 session_id: parent_session_id,
             },
@@ -448,6 +527,7 @@ impl BelltowerRuntime {
         model_id: Option<String>,
         include_initial_objective: bool,
         execution: Option<bt_core::SessionExecutionConfig>,
+        budget: Option<BudgetConfig>,
         actor: SpawnActor,
     ) -> Result<(
         SessionRecord,
@@ -635,27 +715,29 @@ impl BelltowerRuntime {
             .store
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
-        let seq_ids = if initial_message.is_some() {
-            store.commit_child_session_spawn_with_initial_message(
-                &child_session,
-                &child_branch,
-                &events[0],
-                &events[1],
-                &events[2],
-                &events[3],
-                &events[4],
-                &events[5],
-            )?
-        } else {
-            store.commit_child_session_spawn(
-                &child_session,
-                &child_branch,
-                &events[0],
-                &events[1],
-                &events[2],
-                &events[3],
-            )?
-        };
+        let configuration = budget
+            .map(|budget| {
+                initial_budget_events(child_session.session_id, child_branch.branch_id, budget)
+            })
+            .transpose()?;
+        let seq_ids = store.commit_child_session_spawn_transition(
+            &child_session,
+            &child_branch,
+            &events[0],
+            &events[1],
+            &events[2],
+            &events[3],
+            initial_message
+                .as_ref()
+                .map(|(_, sent, received)| (sent, received)),
+            configuration
+                .as_ref()
+                .map(|(config, cancel)| (config, cancel.as_ref())),
+        )?;
+        if let Some((configuration, cancellation)) = configuration {
+            events.push(configuration);
+            events.extend(cancellation);
+        }
         let receipt =
             initial_message.map(|(message, sent, received)| RelatedSessionMessageReceipt {
                 message_id: message.message_id,
@@ -875,6 +957,41 @@ impl BelltowerRuntime {
         );
         self.append_event(event)
     }
+}
+
+fn initial_budget_events(
+    session_id: SessionId,
+    branch_id: BranchId,
+    budget: BudgetConfig,
+) -> Result<(EventEnvelope, Option<EventEnvelope>)> {
+    let exhausted = budget.is_exhausted(0, 0, 0, Some(0.0));
+    let config = budget_configuration_event(session_id, branch_id, budget)?;
+    let cancel = exhausted.then(|| {
+        EventEnvelope::new(
+            session_id,
+            branch_id,
+            SpanKind::Agent,
+            EventPayload::SessionCancelled {
+                reason: "budget_exhausted".into(),
+            },
+        )
+        .with_attribute("belltower.budget.scope", serde_json::json!(session_id))
+    });
+    Ok((config, cancel))
+}
+
+fn budget_configuration_event(
+    session_id: SessionId,
+    branch_id: BranchId,
+    budget: BudgetConfig,
+) -> Result<EventEnvelope> {
+    budget.validate()?;
+    Ok(EventEnvelope::new(
+        session_id,
+        branch_id,
+        SpanKind::Agent,
+        EventPayload::BudgetConfigured { budget },
+    ))
 }
 
 fn prepare_terminal_events(

@@ -91,7 +91,28 @@ function load(data) {
   const status = $('capture-warning');
   status.hidden = !incomplete && !open;
   status.textContent = incomplete ? 'Incomplete capture' : 'Captured with an open session';
-  renderSummary(); renderNavigation(); updateConversation(true);
+  renderSummary(); renderUsage(data.usage); renderNavigation(); updateConversation(true);
+}
+function spendLabel(usage) {
+  const cost = usage.cost;
+  if (!usage.calls) return 'No model calls';
+  const parts = [usage.calls + (usage.calls === 1 ? ' call' : ' calls')];
+  if (cost.settled_calls) parts.unshift('$' + cost.usd + ' settled');
+  if (cost.estimated_calls) parts.push('$' + cost.estimated_usd + ' estimated for ' + cost.estimated_calls + (cost.estimated_calls === 1 ? ' call' : ' calls'));
+  if (cost.pending_calls) parts.push(cost.pending_calls + ' pending');
+  return parts.join(' · ');
+}
+function renderUsage(usage) {
+  const native = usage?.source === 'native';
+  const details = $('trace-usage');
+  details.hidden = !native;
+  details.open = false;
+  $('observational-usage').hidden = usage?.source !== 'observational';
+  if (!native) return;
+  $('usage-total').textContent = 'Task model spend · ' + spendLabel(usage.total);
+  const names = new Map(view.sessions.map(session => [session.session_id, session.label]));
+  $('usage-sessions').replaceChildren(...usage.sessions.map(session =>
+    node('li', (names.get(session.session_id) ?? session.session_id) + ' · ' + spendLabel(session.usage))));
 }
 function renderSummary() {
   const text = recordedResponse(view)?.entry.text || 'No summary available.';

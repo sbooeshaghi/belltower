@@ -1,3 +1,5 @@
+mod billing;
+pub use billing::openrouter_generation_receipt;
 mod catalog;
 mod reasoning;
 mod reasoning_audit;
@@ -233,7 +235,11 @@ impl Provider for OpenAiCompatibleProvider {
             };
 
             let stream: BoxStream<Result<CompletionChunk>> = Box::pin(stream);
-            Ok(stream)
+            Ok(if self.provider_id == "openrouter" {
+                self.recover_stream_receipt(stream)
+            } else {
+                stream
+            })
         })
     }
 }

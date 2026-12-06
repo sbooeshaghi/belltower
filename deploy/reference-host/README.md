@@ -41,6 +41,8 @@ Use `openai` in the two web commands for OpenAI search. Direct HTTP fetch works 
 
 The `local` connection defaults to `http://127.0.0.1:11434/v1` on the controller host. For another compatible model service, set its endpoint and default model in the site's `provider/config.toml`. Use that connection name in the site settings and restart the gateway. [Model connection examples](../../docs/install.md#choose-providers) · [Web adapters and fetch settings](../../docs/subsystems/tools-context-and-approvals.md#web-retrieval-providers)
 
+Each chat shows its task usage above the message box. Select a subagent to see the calls it made. Settled charges, catalog estimates and charges still pending have separate labels. Use **Limits** to set optional time and spend limits for the selected chat or subagent. A subagent inherits its ancestors' limits and can also have its own limits, including at creation. A model call already admitted can take the task over its spend limit.
+
 ## Site data and operation
 
 `BT_HOST_STATE` selects a private directory outside the checkout. The default is `$XDG_STATE_HOME/belltower-host` or `~/.local/state/belltower-host`. Set it for every `bt-host` command and for the service. Give a second site its own directory, ORCID client, hostname and loopback port.

@@ -280,6 +280,8 @@ pub struct ConnectionAuthMethodConfig {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BelltowerConfig {
+    #[serde(default)]
+    pub billing_rates: Vec<crate::BillingRate>,
     pub server: ServerConfig,
     pub context: ContextConfig,
     pub approval: ApprovalConfig,
@@ -385,6 +387,7 @@ struct PartialConnectionDescriptor {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct PartialBelltowerConfig {
+    billing_rates: Option<Vec<crate::BillingRate>>,
     server: Option<PartialServerConfig>,
     context: Option<PartialContextConfig>,
     approval: Option<PartialApprovalConfig>,
@@ -406,7 +409,7 @@ impl BelltowerConfig {
         if let Some(project_root) = project_root {
             let project_path = project_root.join(".belltower/config.toml");
             if project_path.exists() {
-                config.apply_overrides(&fs::read_to_string(project_path)?)?;
+                config.apply_layer(&fs::read_to_string(project_path)?, false)?;
             }
         }
 
@@ -508,6 +511,7 @@ impl BelltowerConfig {
                 ],
             },
             connections: descriptors,
+            billing_rates: Vec::new(),
         })
     }
 
@@ -530,8 +534,30 @@ impl BelltowerConfig {
     }
 
     fn apply_overrides(&mut self, raw_toml: &str) -> Result<()> {
+        self.apply_layer(raw_toml, true)
+    }
+
+    fn apply_layer(&mut self, raw_toml: &str, installation: bool) -> Result<()> {
         reject_unknown_override_keys(raw_toml)?;
         let partial: PartialBelltowerConfig = toml::from_str(raw_toml)?;
+
+        if let Some(rates) = partial.billing_rates {
+            if !installation {
+                return Err(BelltowerError::Config(
+                    "billing_rates belongs in the installation config".into(),
+                ));
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for rate in &rates {
+                if !rate.valid() || !seen.insert((&rate.connection, &rate.model)) {
+                    return Err(BelltowerError::Config(format!(
+                        "invalid or duplicate billing rate for {} / {}",
+                        rate.connection, rate.model
+                    )));
+                }
+            }
+            self.billing_rates = rates;
+        }
 
         if let Some(server) = partial.server {
             if let Some(host) = server.host {
@@ -826,6 +852,7 @@ fn reject_unknown_override_keys(raw_toml: &str) -> Result<()> {
             "context",
             "approval",
             "defaults",
+            "billing_rates",
             "web",
             "mcp",
             "models",
@@ -1645,6 +1672,41 @@ summarizer_model = "qwen3:0.6b"
             .apply_overrides("[approval]\nshell_timeout_seconds = 7\n")
             .expect("positive shell timeout");
         assert_eq!(config.approval.shell_timeout_seconds, 7);
+    }
+
+    #[test]
+    fn billing_rates_are_installation_only_and_validate_exact_route_terms() {
+        let mut config = BelltowerConfig::from_embedded().expect("embedded config");
+        assert!(config.billing_rates.is_empty());
+        let rate = r#"
+[[billing_rates]]
+connection = "local"
+model = "example-model"
+input = "0.123456789123456789"
+output = "0.8"
+cache_read = "0"
+"#;
+        let error = config
+            .apply_layer(rate, false)
+            .expect_err("project configuration cannot set rate terms");
+        assert!(error.to_string().contains("installation config"));
+
+        config.apply_overrides(rate).expect("installation rates");
+        let installed = config.billing_rates.clone();
+        assert_eq!(installed[0].connection, ConnectionId::new("local"));
+        assert_eq!(installed[0].model, "example-model");
+        assert_eq!(installed[0].input.to_string(), "0.123456789123456789");
+        assert_eq!(installed[0].cache_read, Some(crate::Decimal::ZERO));
+
+        for invalid in [rate.repeat(2), rate.replace("\"0.8\"", "\"-0.8\"")] {
+            let error = config.apply_overrides(&invalid).expect_err("invalid rate");
+            assert!(
+                error
+                    .to_string()
+                    .contains("invalid or duplicate billing rate")
+            );
+            assert_eq!(config.billing_rates, installed);
+        }
     }
 
     #[test]

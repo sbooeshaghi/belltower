@@ -166,7 +166,7 @@ async fn open_upload(
         let snapshot = reviewed.report.snapshot_hash.as_ref().ok_or("missing snapshot")?.clone();
         Ok((LoadedTask {
             snapshot,
-            json: serde_json::to_vec(&serde_json::json!({"document":reviewed.document,"verification":reviewed.report,"reply_models":chat.reply_models(),"chat_labels":chat,"images":reviewed.images}))?.into(),
+            json: serde_json::to_vec(&serde_json::json!({"document":reviewed.document,"verification":reviewed.report,"usage":reviewed.usage,"reply_models":chat.reply_models(),"chat_labels":chat,"images":reviewed.images}))?.into(),
             sources: reviewed.sources.into_iter().map(|(id, bytes)| (id, Bytes::from(bytes))).collect(),
         }, permit))
     }).await;

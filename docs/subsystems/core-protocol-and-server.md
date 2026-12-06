@@ -123,11 +123,22 @@ ad hoc scalar groups repeated across clients. Runtime enforcement can evolve on
 top of that shared shape without changing the consumer contract.
 
 The current server/runtime contract now uses that shape directly on session
-creation: `POST /sessions` may persist an initial `BudgetConfig`, and later
+creation. Both `POST /sessions` and `POST /sessions/{session_id}/spawn` accept
+an optional `budget`. The model-facing `spawn_agent` tool accepts
+`budget.max_wall_clock_seconds` and `budget.max_cost_usd`. Creation records
+the local budget in the same transaction as the session and its initial work.
+Omitting the budget leaves local limits unset. Session inspection reports local
+configuration under `budget` and applicable time or spend limits under
+`budget_scopes`, with the session ID that owns each limit. Later
 turn completion atomically records runtime-owned `budget.checkpoint`, optional
 `session.cancelled { reason: "budget_exhausted" }`, terminal evidence, and
 `turn.finished` events without introducing a server-local budget model. The
 server transports the resulting state and never owns a second budget predicate.
+
+`GET /sessions/{session_id}/task-usage` accepts any session in a task and
+returns the whole task’s total and each session’s own usage. The browser and
+`bt-record usage` read the same journal projection, including settled charges,
+catalog estimates and pending requests.
 
 ## 3. Local API Security
 

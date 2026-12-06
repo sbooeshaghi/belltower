@@ -161,6 +161,7 @@ fn read_archive(
     Ok(())
 }
 struct Prepared {
+    probe: Recorder,
     _temporary: tempfile::TempDir,
     incoming: std::path::PathBuf,
     document: TaskDocument,
@@ -249,8 +250,8 @@ fn prepare(
         event_count,
         raw_contents,
     };
-    drop(probe);
     Ok(Prepared {
+        probe,
         _temporary: temporary,
         incoming,
         document,
@@ -265,7 +266,34 @@ pub fn ingest(path: &Path) -> Result<TaskDocument> {
 pub(crate) fn verify_archive(path: &Path) -> Result<Verification> {
     Ok(prepare(path, |_| {})?.report)
 }
+/// Native task accounting is reproduced exclusively from this verified archive.
+#[derive(Debug, Serialize)]
+#[serde(tag = "source", rename_all = "snake_case")]
+pub enum ArchiveUsage {
+    Native(bt_core::TaskUsage),
+    Observational { root_session_id: SessionId },
+}
+
+impl Prepared {
+    fn usage(&self) -> Result<ArchiveUsage> {
+        let root = self.document.task.root;
+        if self.probe.source(root)?.is_some() {
+            Ok(ArchiveUsage::Observational {
+                root_session_id: root,
+            })
+        } else {
+            Ok(ArchiveUsage::Native(self.probe.store.task_usage(root)?))
+        }
+    }
+}
+
+pub fn archive_usage(path: &Path) -> Result<(Verification, ArchiveUsage)> {
+    let prepared = prepare(path, |_| {})?;
+    let usage = prepared.usage()?;
+    Ok((prepared.report, usage))
+}
 pub(crate) struct ReviewArchive {
+    pub usage: ArchiveUsage,
     pub document: TaskDocument,
     pub report: Verification,
     pub sources: BTreeMap<SessionId, Vec<u8>>,
@@ -285,7 +313,8 @@ pub(crate) fn review_archive(
         }
         observe(event);
     })?;
-    let probe = Recorder::open(&prepared._temporary.path().join("probe.sqlite"))?;
+    let usage = prepared.usage()?;
+    let probe = &prepared.probe;
     let sources = prepared
         .document
         .task
@@ -315,8 +344,8 @@ pub(crate) fn review_archive(
         image.hydrate(&bytes)?;
         images.insert(hash, image);
     }
-    drop(probe);
     Ok(ReviewArchive {
+        usage,
         document: prepared.document,
         report: prepared.report,
         sources,

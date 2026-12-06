@@ -31,7 +31,7 @@ pub(crate) fn shared_http_client() -> reqwest::Client {
 
 pub use anthropic::AnthropicProvider;
 pub use bt_core::sse::{SseEvent, SseParser};
-pub use openai::OpenAiCompatibleProvider;
+pub use openai::{OpenAiCompatibleProvider, openrouter_generation_receipt};
 
 #[must_use]
 pub fn connection_supported(connection: &ConnectionDescriptor) -> bool {

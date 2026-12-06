@@ -2324,7 +2324,7 @@ async fn wall_clock_budget_accounting_survives_server_restart() {
             display_name: Some("budget-restart".to_owned()),
             objective: None,
             budget: Some(BudgetConfig {
-                max_wall_clock_seconds: Some(3),
+                max_wall_clock_seconds: Some(5),
                 max_tokens: None,
                 max_turns: None,
                 max_cost_usd: None,
@@ -2360,7 +2360,7 @@ async fn wall_clock_budget_accounting_survives_server_restart() {
     assert!(first_budget.elapsed_seconds >= 1);
     drop(first_server);
 
-    let second_provider = spawn_mock_interrupt_provider(1_100, &["second"]).await;
+    let second_provider = spawn_mock_interrupt_provider(10_000, &["second"]).await;
     let second_server = spawn_server_with_database_path(
         config_for_mock_provider(&second_provider.base_url),
         &database_path,
@@ -4787,6 +4787,7 @@ async fn spawn_route_creates_child_session_with_lineage_and_events() {
             &format!("sessions/{}/spawn", created.session.session_id),
         )
         .json(&SpawnSessionRequest {
+            budget: None,
             participant: Some("Lin".to_owned().try_into().unwrap()),
             execution: None,
             dispatch: Some(false),
@@ -4986,6 +4987,7 @@ async fn workflow_route_reports_parent_child_runtime_state() {
             &format!("sessions/{}/spawn", created.session.session_id),
         )
         .json(&SpawnSessionRequest {
+            budget: None,
             participant: None,
             execution: None,
             dispatch: Some(false),
@@ -5143,6 +5145,7 @@ async fn operator_spawn_dispatches_child_objective_and_wakes_parent() {
             &format!("sessions/{}/spawn", created.session.session_id),
         )
         .json(&SpawnSessionRequest {
+            budget: None,
             participant: None,
             execution: None,
             dispatch: None,

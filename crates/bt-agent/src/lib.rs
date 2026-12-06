@@ -111,6 +111,15 @@ pub enum ToolCallRequestDisposition {
 /// Returning an error aborts the turn. In particular, a request error prevents
 /// execution and a result error prevents the result from entering model context.
 pub trait ToolLifecycleObserver {
+    /// Wait for the runtime's provider-request admission, including any shared
+    /// spend limit. Returning false stops the turn before dispatch.
+    fn admit_completion<'a>(
+        &'a mut self,
+        _call: &'a LlmCallStarted,
+    ) -> futures_util::future::BoxFuture<'a, Result<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+
     fn hydrate_images(&self, _request: &mut CompletionRequest) -> Result<()> {
         Ok(())
     }
@@ -418,13 +427,25 @@ impl TurnLoop {
             if has_images && accepts_images == Some(false) {
                 outbound.omit_unsupported_images();
             }
-            on_llm_call_started(&LlmCallStarted {
+            let started_call = LlmCallStarted {
                 ordinal: next_llm_call_ordinal,
                 provider: provider_id.clone(),
                 model: model_id.clone(),
                 message_count,
                 request: outbound.clone(),
-            })?;
+            };
+            on_llm_call_started(&started_call)?;
+            let admitted = match &cancellation {
+                Some(signal) => tokio::select! {
+                    biased;
+                    () = wait_for_cancellation(signal) => return Ok(result),
+                    admitted = tool_lifecycle.admit_completion(&started_call) => admitted?,
+                },
+                None => tool_lifecycle.admit_completion(&started_call).await?,
+            };
+            if !admitted {
+                return Ok(result);
+            }
             let started_at = std::time::Instant::now();
             let mut observed_usage = None;
             let mut reported_cost_usd = None;

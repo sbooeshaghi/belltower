@@ -30,8 +30,11 @@ It is responsible for:
 
 A provider supplies an ID, a connection probe, a streaming completion and
 optionally a model inventory. Implementations normalize disclosed reasoning,
-assistant text, tool calls and usage. The runtime owns completion accounting.
-Pricing comes from the shared catalog.
+assistant text, tool calls and usage. OpenRouter's terminal stream or generation
+receipt supplies its account charge. An installation can also set decimal rates
+for a connection and model. The runtime records the rate with the request and
+the session store derives totals from the trace. The shared pricing catalog
+supplies estimates when measured usage is available.
 
 On a direct OpenAI connection the adapter selects the wire protocol for the
 model. GPT-5 and GPT-6 reasoning models use Responses for the entire turn,
@@ -241,5 +244,6 @@ Ollama's documented seed field. The built-in `ollama` connection points at
 localhost:11434. Generic compatible endpoints do not inherit that capability.
 Unsupported seed requests are rejected by provider/runtime validation; native
 trials record the requested seed and explicitly omit it for unsupported profiles.
-Local hardware/cloud-plan costs remain explicitly unpriced. See
+Local calls contribute a measured charge when the installation sets a rate.
+Without one, the trace still counts each call. See
 [Native evaluations](native-evaluations.md) for repeated seeded trials.

@@ -117,7 +117,7 @@ impl Workspace {
             .transpose()?;
         let document = serde_json::to_vec(&json!({
             "root": root, "summary": spec.summary, "checks": spec.checks, "files": files,
-            "sessions": sessions, "hasArchive": archive.is_some()
+            "sessions": sessions, "hasArchive": archive.is_some(), "task_usage": store.task_usage(root)?
         }))?
         .into();
         Ok(Self { document, archive })
@@ -156,15 +156,12 @@ fn conversation(
     session: SessionId,
 ) -> Result<(Vec<bt_core::EventEnvelope>, SessionUsageSummary)> {
     let mut events = Vec::new();
-    let mut usage = SessionUsageSummary::default();
+    let usage = store.exact_session_usage(session)?;
     let mut after = None;
     loop {
         let page = store.load_events_after(session, after, PAGE_SIZE)?;
         let count = page.len();
         after = page.last().and_then(|event| event.seq_id);
-        for event in &page {
-            usage.observe(event);
-        }
         events.extend(page.into_iter().filter(|e| {
             matches!(&e.payload, EventPayload::CompletionChunk { deltas, .. } if deltas.iter().any(|d| matches!(d, bt_core::CompletionDelta::Finished { .. } | bt_core::CompletionDelta::OpenToolCall { .. } | bt_core::CompletionDelta::AppendToolCallArguments { .. }))) || matches!(
                 e.payload,

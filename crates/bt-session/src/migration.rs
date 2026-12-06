@@ -66,6 +66,26 @@ CREATE TABLE IF NOT EXISTS imported_bundle_assets (
     assets_json TEXT NOT NULL
 );
 
+-- Derived from original provider bytes. A late receipt changes the raw high-water mark.
+CREATE TABLE IF NOT EXISTS model_receipt_cache (
+    session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+    turn_id TEXT NOT NULL, ordinal INTEGER NOT NULL, through_chunk INTEGER NOT NULL,
+    attempts TEXT NOT NULL, PRIMARY KEY(session_id,turn_id,ordinal)
+);
+
+-- Fast repeat reads of the same journal and its raw evidence.
+CREATE TABLE IF NOT EXISTS session_usage_cache (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+    through_event INTEGER NOT NULL, through_chunk INTEGER NOT NULL, usage TEXT NOT NULL
+);
+
+-- Imported sessions stay offline even if the installation has the same provider.
+CREATE TABLE IF NOT EXISTS live_billing_recovery (
+    session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+    branch_id TEXT NOT NULL, turn_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+    connection_id TEXT NOT NULL, PRIMARY KEY(session_id,turn_id,ordinal)
+);
+
 CREATE TABLE IF NOT EXISTS branches (
     branch_id         TEXT PRIMARY KEY,
     session_id        TEXT NOT NULL,

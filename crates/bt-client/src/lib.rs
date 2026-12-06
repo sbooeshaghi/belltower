@@ -274,6 +274,16 @@ impl BelltowerClient {
             .await?)
     }
 
+    /// Read the trace-derived total and every session's contribution.
+    /// # Remote client-safe
+    pub async fn task_usage(&self, id: SessionId) -> Result<bt_core::TaskUsage> {
+        Ok(self
+            .send_checked(self.request(Method::GET, &format!("sessions/{id}/task-usage"))?)
+            .await?
+            .json()
+            .await?)
+    }
+
     /// # Remote client-safe
     pub async fn rename_session(
         &self,

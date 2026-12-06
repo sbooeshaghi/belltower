@@ -494,12 +494,12 @@ fn completion_cost_breakdown_includes_token_class_rates() {
     .expect("cost calculation")
     .expect("priced cost");
 
-    assert_cost_close(cost.prompt_usd, 0.75);
-    assert_cost_close(cost.completion_usd, 4.50);
+    assert_cost_close(cost.prompt_usd, 0.0);
+    assert_cost_close(cost.completion_usd, 0.0);
     assert_cost_close(cost.cache_read_usd.expect("cache read cost"), 0.075);
     assert_eq!(cost.cache_write_usd, None);
     assert_cost_close(cost.reasoning_usd.expect("reasoning cost"), 4.50);
-    assert_cost_close(cost.total_usd, 9.825);
+    assert_cost_close(cost.total_usd, 4.575);
 }
 
 #[test]
@@ -1706,7 +1706,7 @@ fn session_inspection_reports_cost_summary() {
     assert_eq!(usage.tokens, 2_000_000);
     assert_eq!(usage.calls_without_usage, 0);
     assert_eq!(usage.unpriced_calls, 0);
-    assert_cost_close(usage.cost_usd, 9.825);
+    assert_cost_close(usage.cost_usd, 4.575);
     assert_eq!((usage.call_duration_ms, usage.turn_duration_ms), (42, 42));
     assert_eq!(
         usage.models.into_iter().collect::<Vec<_>>(),
@@ -1716,7 +1716,7 @@ fn session_inspection_reports_cost_summary() {
     assert_eq!(cost.prompt_tokens, 1_000_000);
     assert_eq!(cost.completion_tokens, 1_000_000);
     assert_eq!(cost.total_tokens, 2_000_000);
-    assert_cost_close(cost.total_cost_usd, 9.825);
+    assert_cost_close(cost.total_cost_usd, 4.575);
     assert_eq!(cost.unpriced_completion_count, 0);
 }
 
@@ -1836,6 +1836,385 @@ fn provider_bills_survive_restart_repricing_and_portable_import() {
             .total_cost_usd,
         0.135,
     );
+}
+
+#[test]
+fn session_and_turn_inspection_refresh_when_raw_receipts_arrive() {
+    let file = NamedTempFile::new().unwrap();
+    let config = BelltowerConfig::from_embedded().unwrap();
+    let runtime = BelltowerRuntime::open(config, file.path()).unwrap();
+    let provider = "openrouter";
+    let model = "example/model";
+    for completed_call in [true, false] {
+        let (session, branch) = runtime
+            .create_session(
+                "/tmp/project".into(),
+                ConnectionId::new(provider),
+                None,
+                SessionToolMode::Extended,
+                None,
+                None,
+            )
+            .unwrap();
+        let (sid, bid, turn) = (session.session_id, branch.branch_id, TurnId::new());
+        runtime
+            .record_turn_started(
+                sid,
+                bid,
+                turn,
+                provider.to_owned(),
+                model.to_owned(),
+                1,
+                session.settings_revision_id,
+                TurnStartSource::UserMessage,
+                None,
+            )
+            .unwrap();
+        let request = CompletionRequest {
+            connection_id: session.connection_id.clone(),
+            model: model.into(),
+            provider_endpoint: None,
+            system_prompt: None,
+            messages: vec![],
+            tools: vec![],
+            structured_output: None,
+            max_tokens: None,
+            seed: None,
+            temperature: None,
+            thinking: None,
+        };
+        runtime
+            .record_context_manifest(
+                sid,
+                bid,
+                ContextManifest::from_completion_request(
+                    turn,
+                    bid,
+                    1,
+                    provider,
+                    model,
+                    session.settings_revision_id,
+                    None,
+                    &request,
+                    false,
+                    &[],
+                ),
+            )
+            .unwrap();
+        runtime
+            .record_completion_requested(
+                sid,
+                bid,
+                1,
+                provider.to_owned(),
+                model.to_owned(),
+                1,
+                turn,
+            )
+            .unwrap();
+        let url = "https://openrouter.ai/api/v1/chat/completions";
+        for raw in [
+            json!({"kind":"http_request","version":1,"method":"POST","url":url,"attempt":1}),
+            json!({"kind":"http_response","version":1,"generation_id":"gen-recovered","status":200,"attempt":1}),
+        ] {
+            runtime
+                .record_raw_chunk(
+                    sid,
+                    bid,
+                    provider.into(),
+                    "completion".into(),
+                    Some(1),
+                    &serde_json::to_vec(&raw).unwrap(),
+                    Some(turn),
+                )
+                .unwrap();
+        }
+        if completed_call {
+            runtime
+                .record_completion_finished(
+                    sid,
+                    bid,
+                    CompletionSummary {
+                        reported_cost_usd: None,
+                        serving_provider: None,
+                        provider: provider.to_owned(),
+                        model: model.to_owned(),
+                        finish_reason: FinishReason::Stop,
+                        usage: TokenUsage::unavailable(),
+                        cost: Some(bt_core::CostBreakdown {
+                            total_usd: 0.6,
+                            prompt_usd: 0.1,
+                            completion_usd: 0.5,
+                            cache_read_usd: None,
+                            cache_write_usd: None,
+                            reasoning_usd: None,
+                        }),
+                        latency_ms: 10,
+                    },
+                    1,
+                    turn,
+                )
+                .unwrap();
+        }
+        runtime
+            .record_turn_finished(
+                sid,
+                bid,
+                turn,
+                provider.to_owned(),
+                model.to_owned(),
+                if completed_call {
+                    "completed"
+                } else {
+                    "failed"
+                }
+                .into(),
+                None,
+                10,
+            )
+            .unwrap();
+        let before = runtime
+            .inspect_session(sid)
+            .unwrap()
+            .unwrap()
+            .cost_summary
+            .unwrap();
+        assert_eq!(
+            before.total_cost_usd,
+            if completed_call { 0.6 } else { 0.0 }
+        );
+        assert_eq!(before.unpriced_completion_count, u64::from(!completed_call));
+
+        let charge = if completed_call { 0.0 } else { 0.125 };
+        let job = runtime
+            .pending_billing_receipts()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.turn_id == turn)
+            .unwrap();
+        let receipt = json!({"kind":"openrouter_generation_receipt","version":1,"attempt":1,"generation_id":"gen-recovered",
+            "request_url":url,"total_cost":charge.to_string(),
+            "body":format!(r#"{{"data":{{"id":"gen-recovered","total_cost":{charge}}}}}"#)});
+        runtime.record_billing_receipt(&job, receipt).unwrap();
+
+        let after = runtime
+            .inspect_session(sid)
+            .unwrap()
+            .unwrap()
+            .cost_summary
+            .unwrap();
+        assert_eq!(after.total_cost_usd, charge);
+        assert_eq!(after.unpriced_completion_count, 0);
+        let execution = runtime.session_execution(sid).unwrap().unwrap();
+        assert_eq!(execution.turns[0].reported_cost_usd, Some(charge));
+        assert_eq!(execution.turns[0].known_cost_usd(), Some(charge));
+        assert!(execution.turns[0].cost.is_none());
+    }
+}
+
+#[test]
+fn configured_connection_charges_survive_restart_and_catalog_reprojection() {
+    use bt_core::{BILLING_RATE_ATTRIBUTE, BillingRate, CompletionCharge, CostBreakdown, Decimal};
+
+    let mut config = BelltowerConfig::from_embedded().unwrap();
+    let model = "gpt-5.4-mini";
+    let provider = "openai-compatible";
+    let rate = BillingRate {
+        connection: ConnectionId::new("local"),
+        model: model.to_owned(),
+        input: Decimal::new(123_456_789, 9),
+        output: Decimal::new(3, 1),
+        cache_read: Some(Decimal::new(2, 2)),
+        cache_write: None,
+        reasoning: None,
+    };
+    config.billing_rates.push(rate.clone());
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("journal.sqlite");
+    let runtime = BelltowerRuntime::open(config, &path).unwrap();
+    let (session, branch) = runtime
+        .create_session(
+            temp.path().to_str().unwrap().into(),
+            rate.connection.clone(),
+            Some(model.to_owned()),
+            SessionToolMode::Extended,
+            None,
+            None,
+        )
+        .unwrap();
+    let sid = session.session_id;
+    let bid = branch.branch_id;
+    let turn = TurnId::new();
+    runtime
+        .record_turn_started(
+            sid,
+            bid,
+            turn,
+            provider.to_owned(),
+            model.to_owned(),
+            1,
+            session.settings_revision_id,
+            TurnStartSource::UserMessage,
+            None,
+        )
+        .unwrap();
+    let estimate = CostBreakdown {
+        total_usd: 0.19,
+        prompt_usd: 0.09,
+        completion_usd: 0.10,
+        cache_read_usd: None,
+        cache_write_usd: None,
+        reasoning_usd: None,
+    };
+    for (ordinal, connection, reported) in [
+        (1, "local", None),
+        (2, "local", Some(0.0)),
+        (3, "openai", None),
+    ] {
+        let request = CompletionRequest {
+            provider_endpoint: None,
+            connection_id: ConnectionId::new(connection),
+            model: model.to_owned(),
+            system_prompt: None,
+            messages: vec![Message::text(Role::User, "Check configured billing")],
+            tools: Vec::new(),
+            structured_output: None,
+            max_tokens: None,
+            seed: None,
+            temperature: None,
+            thinking: None,
+        };
+        runtime
+            .record_completion_requested(
+                sid,
+                bid,
+                ordinal,
+                provider.to_owned(),
+                model.to_owned(),
+                1,
+                turn,
+            )
+            .unwrap();
+        runtime
+            .record_context_manifest(
+                sid,
+                bid,
+                ContextManifest::from_completion_request(
+                    turn,
+                    bid,
+                    ordinal,
+                    provider,
+                    model,
+                    session.settings_revision_id,
+                    None,
+                    &request,
+                    false,
+                    &[],
+                ),
+            )
+            .unwrap();
+        runtime
+            .record_completion_finished(
+                sid,
+                bid,
+                CompletionSummary {
+                    reported_cost_usd: reported,
+                    serving_provider: None,
+                    provider: provider.to_owned(),
+                    model: model.to_owned(),
+                    finish_reason: FinishReason::Stop,
+                    usage: TokenUsage {
+                        reported: Some(true),
+                        prompt_tokens: 2_000_000,
+                        completion_tokens: 1_000_000,
+                        total_tokens: 3_000_000,
+                        cache_read_tokens: Some(1_000_000),
+                        cache_write_tokens: None,
+                        reasoning_tokens: None,
+                    },
+                    cost: Some(estimate.clone()),
+                    latency_ms: 5,
+                },
+                ordinal,
+                turn,
+            )
+            .unwrap();
+    }
+    runtime
+        .record_turn_finished(
+            sid,
+            bid,
+            turn,
+            provider.to_owned(),
+            model.to_owned(),
+            "completed".into(),
+            None,
+            15,
+        )
+        .unwrap();
+    drop(runtime);
+
+    let runtime = BelltowerRuntime::open(BelltowerConfig::from_embedded().unwrap(), &path).unwrap();
+    let events = runtime
+        .events_of_kind(sid, "turn.context_manifest.recorded", None)
+        .unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].attributes[BILLING_RATE_ATTRIBUTE], json!(rate));
+    assert!(!events[2].attributes.contains_key(BILLING_RATE_ATTRIBUTE));
+
+    let configured = Decimal::new(443_456_789, 9);
+    let charges: Vec<_> = runtime
+        .events_of_kind(sid, "completion.finished", None)
+        .unwrap()
+        .iter()
+        .map(EventEnvelope::completion_charge)
+        .collect();
+    assert_eq!(
+        charges,
+        [
+            Some(CompletionCharge::Configured(configured)),
+            Some(CompletionCharge::Reported(0.0)),
+            Some(CompletionCharge::Estimated(estimate.total_usd)),
+        ]
+    );
+    let execution = runtime.session_execution(sid).unwrap().unwrap();
+    let turn = &execution.turns[0];
+    assert_eq!(turn.reported_cost_usd, Some(0.0));
+    assert_cost_close(turn.configured_cost_usd.unwrap(), 0.443_456_789);
+    assert_cost_close(turn.known_cost_usd().unwrap(), 0.633_456_789);
+    drop(runtime);
+
+    let mut store = SqliteSessionStore::open(&path).unwrap();
+    let usage = store.exact_session_usage(sid).unwrap();
+    assert_eq!(usage.calls, 3);
+    assert_eq!(usage.cost.usd, configured);
+    assert_eq!(usage.cost.estimated_usd, Decimal::new(19, 2));
+    assert_eq!(
+        (
+            usage.cost.settled_calls,
+            usage.cost.estimated_calls,
+            usage.cost.pending_calls
+        ),
+        (2, 1, 0)
+    );
+
+    let report = store
+        .reproject_completion_costs(
+            sid,
+            |_: &str, _: &str, _: &TokenUsage, _: Option<&CostBreakdown>| Ok(None),
+        )
+        .unwrap();
+    assert_eq!(report.completion_costs_changed, 1);
+    assert_cost_close(
+        store
+            .load_cost_summary(sid)
+            .unwrap()
+            .unwrap()
+            .total_cost_usd,
+        0.443_456_789,
+    );
+    assert_eq!(store.exact_session_usage(sid).unwrap().cost, usage.cost);
 }
 
 #[test]
@@ -1996,7 +2375,7 @@ fn checkpoint_session_budget_is_restart_safe_and_does_not_double_count_resumed_t
 }
 
 #[test]
-fn cost_budget_admits_fresh_work_and_stops_on_unknown_completion_cost() {
+fn cost_budget_keeps_work_eligible_when_completion_cost_is_unknown() {
     let config = BelltowerConfig::from_embedded().expect("config");
     let file = NamedTempFile::new().expect("tempfile");
     let runtime = BelltowerRuntime::open(config, file.path()).expect("runtime");
@@ -2067,7 +2446,7 @@ fn cost_budget_admits_fresh_work_and_stops_on_unknown_completion_cost() {
                 1,
             )
             .expect("finish turn"),
-        BudgetEnforcementOutcome::Exhausted
+        BudgetEnforcementOutcome::WithinBudget
     );
     let budget = runtime
         .session_budget(session.session_id)
@@ -2075,7 +2454,7 @@ fn cost_budget_admits_fresh_work_and_stops_on_unknown_completion_cost() {
         .expect("budget projection");
     assert_eq!(budget.cost_used_usd, None);
     assert!(
-        runtime
+        !runtime
             .inspect_session(session.session_id)
             .expect("inspection")
             .expect("session")
@@ -7147,6 +7526,7 @@ fn execution_policy_survives_restart_and_configured_child_spawn() {
             None,
             false,
             Some(grader_options.clone()),
+            None,
             crate::SpawnActor::Runtime,
         )
         .unwrap();
@@ -7174,5 +7554,232 @@ fn execution_policy_survives_restart_and_configured_child_spawn() {
         runtime.list_sessions().unwrap().len(),
         count,
         "unsupported options cannot leave a partially created session"
+    );
+}
+
+#[tokio::test]
+async fn shared_cost_limit_serializes_calls_and_blocks_the_next_request_after_crossing() {
+    let file = NamedTempFile::new().unwrap();
+    let runtime =
+        BelltowerRuntime::open(BelltowerConfig::from_embedded().unwrap(), file.path()).unwrap();
+    let (root, rb) = runtime
+        .create_session_configured(
+            "/tmp/project".into(),
+            ConnectionId::new("local"),
+            None,
+            SessionToolMode::Standard,
+            None,
+            None,
+            None,
+            Some(BudgetConfig {
+                max_cost_usd: Some(1.0),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let (child, cb, _) = runtime
+        .spawn_child_session_configured(
+            root.session_id,
+            rb.branch_id,
+            None,
+            "child".into(),
+            None,
+            None,
+            None,
+            false,
+            None,
+            Some(BudgetConfig {
+                max_cost_usd: Some(0.5),
+                ..Default::default()
+            }),
+            crate::SpawnActor::Runtime,
+        )
+        .unwrap();
+    let (sibling, sb) = runtime
+        .spawn_child_session(
+            root.session_id,
+            rb.branch_id,
+            None,
+            "sibling".into(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let start = |session: &bt_core::SessionRecord, branch: &bt_core::BranchRecord| {
+        let UserMessageAdmission::Started(turn) = runtime
+            .admit_user_message(session, branch, Message::text(Role::User, "go"))
+            .unwrap()
+        else {
+            panic!("expected immediate admission")
+        };
+        turn.turn_id()
+    };
+    let a = start(&child, &cb);
+    let b = start(&sibling, &sb);
+    let request = |id, branch, turn, ordinal| {
+        runtime.admit_provider_request(
+            id,
+            branch,
+            turn,
+            ordinal,
+            "openai-compatible".into(),
+            "qwen".into(),
+            1,
+        )
+    };
+    let finish = |id, branch, turn, ordinal, usd| {
+        runtime
+            .record_completion_finished(
+                id,
+                branch,
+                CompletionSummary {
+                    reported_cost_usd: usd,
+                    serving_provider: None,
+                    provider: "openai-compatible".into(),
+                    model: "qwen".into(),
+                    finish_reason: FinishReason::Stop,
+                    usage: super::support::zero_usage(),
+                    cost: None,
+                    latency_ms: 1,
+                },
+                ordinal,
+                turn,
+            )
+            .unwrap();
+    };
+    let maintenance = bt_core::CONTEXT_MAINTENANCE_LLM_CALL_ORDINAL;
+    assert!(
+        request(child.session_id, cb.branch_id, a, maintenance)
+            .await
+            .unwrap()
+    );
+    let waiting = request(sibling.session_id, sb.branch_id, b, 1);
+    tokio::pin!(waiting);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), &mut waiting)
+            .await
+            .is_err()
+    );
+    finish(child.session_id, cb.branch_id, a, maintenance, None);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), waiting)
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    finish(sibling.session_id, sb.branch_id, b, 1, Some(0.02));
+    assert!(request(child.session_id, cb.branch_id, a, 1).await.unwrap());
+    finish(child.session_id, cb.branch_id, a, 1, Some(0.53));
+    // The child crossed its local limit, but its sibling still has root headroom.
+    assert!(!request(child.session_id, cb.branch_id, a, 2).await.unwrap());
+    assert!(
+        request(sibling.session_id, sb.branch_id, b, 2)
+            .await
+            .unwrap()
+    );
+    finish(sibling.session_id, sb.branch_id, b, 2, Some(0.48));
+    assert!(
+        !request(sibling.session_id, sb.branch_id, b, 3)
+            .await
+            .unwrap()
+    );
+    let scope = runtime
+        .inspect_session(child.session_id)
+        .unwrap()
+        .unwrap()
+        .budget_scopes
+        .into_iter()
+        .find(|scope| scope.session_id == root.session_id)
+        .unwrap();
+    assert_eq!(scope.settled_usd, "1.03".parse().unwrap());
+    assert_eq!(scope.pending_calls, 1);
+    assert_eq!(
+        runtime
+            .record_active_turn_finished(
+                sibling.session_id,
+                sb.branch_id,
+                b,
+                "fixture".into(),
+                "qwen".into(),
+                "completed".into(),
+                Some("Stop".into()),
+                0
+            )
+            .unwrap(),
+        BudgetEnforcementOutcome::Exhausted
+    );
+    assert!(
+        runtime
+            .events_of_kind(sibling.session_id, "session.cancelled", None)
+            .unwrap()
+            .iter()
+            .any(|event| event.attributes.get("belltower.budget.scope")
+                == Some(&serde_json::json!(root.session_id)))
+    );
+}
+
+#[test]
+fn new_ancestor_deadline_interrupts_active_child_and_survives_restart() {
+    let config = BelltowerConfig::from_embedded().unwrap();
+    let file = NamedTempFile::new().unwrap();
+    let runtime = BelltowerRuntime::open(config.clone(), file.path()).unwrap();
+    let (root, rb) = runtime
+        .create_session(
+            "/tmp".into(),
+            ConnectionId::new("local"),
+            None,
+            SessionToolMode::Standard,
+            None,
+            None,
+        )
+        .unwrap();
+    let (child, cb) = runtime
+        .spawn_child_session(
+            root.session_id,
+            rb.branch_id,
+            None,
+            "child".into(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let UserMessageAdmission::Started(turn) = runtime
+        .admit_user_message(&child, &cb, Message::text(Role::User, "go"))
+        .unwrap()
+    else {
+        panic!("expected active child")
+    };
+    let active = runtime
+        .begin_active_turn_cancellation(child.session_id, cb.branch_id, turn.turn_id())
+        .unwrap();
+    assert!(!active.signal().is_cancelled());
+    runtime
+        .configure_session_budget(
+            root.session_id,
+            rb.branch_id,
+            BudgetConfig {
+                max_wall_clock_seconds: Some(0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(active.signal().is_cancelled());
+    let before = runtime
+        .inspect_session(child.session_id)
+        .unwrap()
+        .unwrap()
+        .budget_scopes;
+    drop(active);
+    drop(runtime);
+    let reopened = BelltowerRuntime::open(config, file.path()).unwrap();
+    let inspection = reopened.inspect_session(child.session_id).unwrap().unwrap();
+    assert_eq!(inspection.budget_scopes, before);
+    assert!(inspection.budget.is_none());
+    assert!(
+        reopened
+            .admit_user_message(&child, &cb, Message::text(Role::User, "again"))
+            .is_err()
     );
 }

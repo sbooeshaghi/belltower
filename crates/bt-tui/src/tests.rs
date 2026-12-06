@@ -3446,6 +3446,7 @@ fn execution_output_renders_canonical_turn_provenance() {
         related_sessions: Vec::new(),
         turns: vec![TraceTurnInspection {
             reported_cost_usd: None,
+            configured_cost_usd: None,
             turn_id,
             branch_id,
             settings_revision_id: default_settings_revision_id(),

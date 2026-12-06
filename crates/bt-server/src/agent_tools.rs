@@ -79,6 +79,15 @@ impl ToolExecutor for SpawnAgentTool {
                         "type": "boolean",
                         "description": "Must be true to acknowledge that parent and child currently share one project root."
                     },
+                    "budget": {
+                        "type": "object",
+                        "description": "Optional limits for this child and its descendants. Ancestor limits always apply.",
+                        "additionalProperties": false,
+                        "properties": {
+                            "max_wall_clock_seconds": {"type": "integer", "minimum": 0},
+                            "max_cost_usd": {"type": "number", "minimum": 0}
+                        }
+                    },
                     "approval_mode": {
                         "type": "string",
                         "enum": ["inherit", "auto", "prompt"],
@@ -145,10 +154,13 @@ impl ToolExecutor for SpawnAgentTool {
                     )));
                 }
             };
-            let (child, child_branch, receipt) = self
-                .state
-                .runtime
-                .spawn_child_session_with_initial_objective(
+            let budget = arguments
+                .get("budget")
+                .cloned()
+                .map(serde_json::from_value::<bt_core::BudgetConfig>)
+                .transpose()?;
+            let (child, child_branch, receipt) =
+                self.state.runtime.spawn_child_session_configured(
                     self.session_id,
                     self.branch_id,
                     parent_turn_id,
@@ -156,7 +168,14 @@ impl ToolExecutor for SpawnAgentTool {
                     display_name,
                     None,
                     None,
+                    true,
+                    None,
+                    budget,
+                    bt_runtime::SpawnActor::AgentTool {
+                        session_id: self.session_id,
+                    },
                 )?;
+            let receipt = receipt.expect("dispatched objective has a receipt");
             if child_auto_approval {
                 self.state
                     .runtime

@@ -390,6 +390,7 @@ fn public_belltower_client_methods_have_consumer_mode_annotations() {
         "list_chats",
         "list_sessions",
         "inspect_session",
+        "task_usage",
         "rename_session",
         "project_files",
         "update_session",

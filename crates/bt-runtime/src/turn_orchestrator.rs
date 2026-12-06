@@ -118,10 +118,26 @@ struct RuntimeToolLifecycleObserver<'runtime> {
     turn_id: TurnId,
     settings_revision_id: u64,
     initial_context_seq: i64,
+    provider: &'runtime str,
     pending_terminal: Option<ToolResultEnvelope>,
 }
 
 impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
+    fn admit_completion<'a>(
+        &'a mut self,
+        call: &'a bt_agent::LlmCallStarted,
+    ) -> futures_util::future::BoxFuture<'a, Result<bool>> {
+        Box::pin(self.runtime.admit_provider_request(
+            self.session_id,
+            self.branch_id,
+            self.turn_id,
+            call.ordinal,
+            self.provider.to_owned(),
+            call.model.clone(),
+            call.message_count,
+        ))
+    }
+
     fn hydrate_images(&self, request: &mut CompletionRequest) -> Result<()> {
         for image in request
             .messages
@@ -311,8 +327,9 @@ impl TurnOrchestrator<'_> {
         provider: String,
         model: String,
         latency_ms: u64,
-    ) -> Result<()> {
-        self.runtime
+    ) -> Result<TurnRunStopReason> {
+        let outcome = self
+            .runtime
             .record_active_turn_finished_with_cancel_precedence(
                 session.session_id,
                 branch.branch_id,
@@ -323,14 +340,20 @@ impl TurnOrchestrator<'_> {
                 Some("Cancelled".to_owned()),
                 latency_ms,
             )?;
+        let reason = if outcome.budget == BudgetEnforcementOutcome::Exhausted && !outcome.cancelled
+        {
+            TurnRunStopReason::BudgetExhausted
+        } else {
+            TurnRunStopReason::Cancelled
+        };
         self.runtime.record_related_turn_outcome(
             session.session_id,
             branch.branch_id,
             turn_id,
-            TurnRunStopReason::Cancelled,
+            reason,
         )?;
         self.runtime.consume_post_turn_controls(session, branch)?;
-        Ok(())
+        Ok(reason)
     }
 
     /// Runs the planned compaction summarization (when any) via the normal
@@ -395,15 +418,24 @@ impl TurnOrchestrator<'_> {
                 &sources,
             ),
         )?;
-        self.runtime.record_completion_requested(
-            session.session_id,
-            branch.branch_id,
-            bt_core::CONTEXT_MAINTENANCE_LLM_CALL_ORDINAL,
-            connection.provider.clone(),
-            request.model.clone(),
-            1,
-            turn_id,
-        )?;
+        let admitted = tokio::select! {
+            biased;
+            () = wait_for_cancellation(cancellation) => false,
+            result = self
+            .runtime
+            .admit_provider_request(
+                session.session_id,
+                branch.branch_id,
+                turn_id,
+                bt_core::CONTEXT_MAINTENANCE_LLM_CALL_ORDINAL,
+                connection.provider.clone(),
+                request.model.clone(),
+                1,
+            ) => result?,
+        };
+        if !admitted {
+            return Ok(None);
+        }
         let started = Instant::now();
         let mut usage = None;
         let mut serving_provider = None;
@@ -596,6 +628,9 @@ impl TurnOrchestrator<'_> {
                 )?;
                 let cancellation = cancellation_guard.signal();
 
+                // Once a maintenance request has started, its collection owns
+                // cancellation so it can journal a terminal record and release its spend slot.
+                let summarizing = std::sync::atomic::AtomicBool::new(false);
                 let preflight_future = async {
                     let turn_session = self
                         .runtime
@@ -649,6 +684,7 @@ impl TurnOrchestrator<'_> {
                     if pending_batch.is_some() {
                         context_plan.summarization = None;
                     }
+                    summarizing.store(true, std::sync::atomic::Ordering::Relaxed);
                     let compaction_inputs = self
                         .run_planned_summarization(
                             provider.as_ref(),
@@ -660,6 +696,7 @@ impl TurnOrchestrator<'_> {
                             &cancellation,
                         )
                         .await?;
+                    summarizing.store(false, std::sync::atomic::Ordering::Relaxed);
                     let Some(compaction_inputs) = compaction_inputs else {
                         return Ok(None);
                     };
@@ -701,17 +738,7 @@ impl TurnOrchestrator<'_> {
                         provider,
                     )))
                 };
-                let preflight = tokio::select! {
-                    biased;
-                    () = wait_for_cancellation(&cancellation) => Ok(None),
-                    preflight = preflight_future => {
-                        if cancellation.is_cancelled() {
-                            Ok(None)
-                        } else {
-                            preflight
-                        }
-                    },
-                };
+                let preflight = preflight_with_cancellation(preflight_future, &summarizing, &cancellation).await;
                 let (
                     turn_session,
                     tools,
@@ -732,7 +759,7 @@ impl TurnOrchestrator<'_> {
                         let (connection, model_id) = self
                             .runtime
                             .resolve_turn_settings(request.session.session_id, settings_revision_id)?;
-                        self.finish_cancelled_turn(
+                        let stop_reason = self.finish_cancelled_turn(
                             &request.session,
                             &current_branch,
                             turn_id,
@@ -743,7 +770,7 @@ impl TurnOrchestrator<'_> {
                         return Ok(TurnRunOutcome {
                             session_id: request.session.session_id,
                             final_branch_id: current_branch.branch_id,
-                            stop_reason: TurnRunStopReason::Cancelled,
+                            stop_reason,
                         });
                     }
                     Err(error) => {
@@ -815,6 +842,7 @@ impl TurnOrchestrator<'_> {
                         turn_id,
                         settings_revision_id: prepared_settings_revision_id,
                         initial_context_seq,
+                        provider: &connection.provider,
                         pending_terminal: None,
                     };
                     let result = match turn_loop
@@ -853,15 +881,6 @@ impl TurnOrchestrator<'_> {
                                     turn_session.session_id,
                                     current_branch.branch_id,
                                     manifest,
-                                )?;
-                                self.runtime.record_completion_requested(
-                                    turn_session.session_id,
-                                    current_branch.branch_id,
-                                    llm_call.ordinal,
-                                    connection.provider.clone(),
-                                    llm_call.model.clone(),
-                                    llm_call.message_count,
-                                    turn_id,
                                 )?;
                                 Ok(())
                             },
@@ -1058,6 +1077,25 @@ impl TurnOrchestrator<'_> {
         }
         .instrument(session_span)
         .await
+    }
+}
+
+async fn preflight_with_cancellation<T>(
+    preflight: impl Future<Output = Result<Option<T>>>,
+    summarizing: &std::sync::atomic::AtomicBool,
+    cancellation: &bt_core::CancellationSignal,
+) -> Result<Option<T>> {
+    tokio::pin!(preflight);
+    tokio::select! {
+        biased;
+        () = wait_for_cancellation(cancellation) => {
+            if summarizing.load(std::sync::atomic::Ordering::Relaxed) {
+                preflight.await.map(|_| None)
+            } else { Ok(None) }
+        }
+        result = &mut preflight => {
+            if cancellation.is_cancelled() { Ok(None) } else { result }
+        }
     }
 }
 

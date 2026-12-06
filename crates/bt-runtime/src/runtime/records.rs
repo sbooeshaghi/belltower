@@ -578,6 +578,21 @@ impl BelltowerRuntime {
             )
     }
 
+    pub fn record_billing_receipt(
+        &self,
+        request: &bt_core::PendingReceipt,
+        receipt: serde_json::Value,
+    ) -> Result<()> {
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
+        if let Some((event, seq)) = store.settle_billing_receipt(request, &receipt)? {
+            self.publish_committed_event(&store, event, seq);
+        }
+        Ok(())
+    }
+
     pub fn record_raw_chunk(
         &self,
         session_id: SessionId,
@@ -778,19 +793,100 @@ impl BelltowerRuntime {
         message_count: u32,
         turn_id: TurnId,
     ) -> Result<i64> {
-        let event = EventEnvelope::new(
+        let event = completion_request_event(
             session_id,
             branch_id,
-            SpanKind::Llm,
-            EventPayload::CompletionRequested {
-                llm_call_ordinal,
-                provider,
-                model,
-                message_count,
-            },
+            turn_id,
+            llm_call_ordinal,
+            provider,
+            model,
+            message_count,
         );
-        let event = event.with_turn_id(turn_id);
-        self.append_optional_active_turn_event(event, Some(turn_id))
+        match self.try_admit_provider_request(&event)? {
+            bt_session::CompletionAdmission::Admitted(seq) => Ok(seq),
+            bt_session::CompletionAdmission::Cancelled => {
+                Err(bt_core::BelltowerError::InvalidState(
+                    "turn was cancelled before provider dispatch".into(),
+                ))
+            }
+            bt_session::CompletionAdmission::Busy => Err(bt_core::BelltowerError::InvalidState(
+                "shared spend limit has a request in flight".into(),
+            )),
+            bt_session::CompletionAdmission::Exhausted(scope) => Err(
+                bt_core::BelltowerError::Protocol(format!("budget exhausted in session {scope}")),
+            ),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn admit_provider_request(
+        &self,
+        session_id: SessionId,
+        branch_id: BranchId,
+        turn_id: TurnId,
+        llm_call_ordinal: u32,
+        provider: String,
+        model: String,
+        message_count: u32,
+    ) -> Result<bool> {
+        let event = completion_request_event(
+            session_id,
+            branch_id,
+            turn_id,
+            llm_call_ordinal,
+            provider,
+            model,
+            message_count,
+        );
+        let mut updates = self.subscribe();
+        loop {
+            match self.try_admit_provider_request(&event)? {
+                bt_session::CompletionAdmission::Admitted(_) => return Ok(true),
+                bt_session::CompletionAdmission::Exhausted(_)
+                | bt_session::CompletionAdmission::Cancelled => return Ok(false),
+                bt_session::CompletionAdmission::Busy => {}
+            }
+            // Subscribe before checking to close the lost-wakeup window. Chunk
+            // traffic cannot release a request slot.
+            loop {
+                match updates.recv().await {
+                    Ok(event)
+                        if matches!(
+                            event.payload,
+                            EventPayload::CompletionFinished { .. }
+                                | EventPayload::TurnFinished { .. }
+                                | EventPayload::BudgetConfigured { .. }
+                        ) =>
+                    {
+                        break;
+                    }
+                    Ok(_) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => break,
+                    Err(broadcast::error::RecvError::Closed) => {
+                        return Err(bt_core::BelltowerError::InvalidState(
+                            "journal event stream closed".into(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    fn try_admit_provider_request(
+        &self,
+        event: &EventEnvelope,
+    ) -> Result<bt_session::CompletionAdmission> {
+        self.ensure_session_started(event)?;
+        self.take_store_append_fault_for_test()?;
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
+        let result = store.admit_completion(event)?;
+        if let bt_session::CompletionAdmission::Admitted(seq) = result {
+            self.publish_committed_event(&store, event.clone(), seq);
+        }
+        Ok(result)
     }
 
     pub fn record_context_manifest(
@@ -803,7 +899,21 @@ impl BelltowerRuntime {
         let provider = manifest.provider.clone();
         let model = manifest.model.clone();
         let settings_revision_id = manifest.settings_revision_id;
-        let event = EventEnvelope::new(
+        let connection_id = manifest
+            .request
+            .as_ref()
+            .and_then(|request| request["connection_id"].as_str())
+            .map(str::to_owned);
+        let rate = connection_id
+            .as_deref()
+            .and_then(|id| {
+                self.config
+                    .billing_rates
+                    .iter()
+                    .find(|rate| rate.connection.0 == id && rate.model == manifest.model)
+            })
+            .cloned();
+        let mut event = EventEnvelope::new(
             session_id,
             branch_id,
             SpanKind::Llm,
@@ -822,6 +932,13 @@ impl BelltowerRuntime {
             "settings.revision_id",
             serde_json::Value::Number(settings_revision_id.into()),
         );
+        if let Some(id) = &connection_id {
+            event = event.with_attribute(bt_core::BILLING_CONNECTION_ATTRIBUTE, id.as_str().into());
+        }
+        if let Some(rate) = rate {
+            event =
+                event.with_attribute(bt_core::BILLING_RATE_ATTRIBUTE, serde_json::to_value(rate)?);
+        }
         self.append_optional_active_turn_event(event, Some(turn_id))
     }
 
@@ -844,10 +961,19 @@ impl BelltowerRuntime {
             latency_ms,
         } = summary;
         let reported_cost_usd = reported_cost_usd.filter(|usd| usd.is_finite() && *usd >= 0.0);
-        let cost = match (reported_cost_usd, cost) {
-            (Some(_), _) => None,
-            (None, Some(estimate)) => Some(estimate),
-            (None, None) => completion_cost_breakdown(&provider, &model, &usage)?,
+        let rated = if reported_cost_usd.is_none() {
+            self.store
+                .lock()
+                .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+                .billing_rate(session_id, turn_id, llm_call_ordinal)?
+                .and_then(|rate| rate.charge(&usage))
+        } else {
+            None
+        };
+        let cost = match (reported_cost_usd, rated, cost) {
+            (Some(_), _, _) | (_, Some(_), _) => None,
+            (_, _, Some(estimate)) => Some(estimate),
+            _ => completion_cost_breakdown(&provider, &model, &usage)?,
         };
         let event = EventEnvelope::new(
             session_id,
@@ -868,8 +994,12 @@ impl BelltowerRuntime {
             Some(usd) => event.with_attribute(bt_core::oi_attrs::LLM_COST_TOTAL, usd.into()),
             None => event,
         };
-        let event = event.with_turn_id(turn_id);
-        self.append_optional_active_turn_event(event, Some(turn_id))
+        let event = if let Some(usd) = rated {
+            event.with_attribute(bt_core::BILLING_RATED_USD_ATTRIBUTE, usd.to_string().into())
+        } else {
+            event
+        };
+        self.append_optional_active_turn_event(event.with_turn_id(turn_id), Some(turn_id))
     }
 
     pub fn record_session_error(
@@ -1426,4 +1556,27 @@ pub(super) fn operator_command_event(
         bt_core::oi_attrs::OUTPUT_VALUE,
         serde_json::Value::String(output),
     )
+}
+
+fn completion_request_event(
+    session_id: SessionId,
+    branch_id: BranchId,
+    turn_id: TurnId,
+    llm_call_ordinal: u32,
+    provider: String,
+    model: String,
+    message_count: u32,
+) -> EventEnvelope {
+    EventEnvelope::new(
+        session_id,
+        branch_id,
+        SpanKind::Llm,
+        EventPayload::CompletionRequested {
+            llm_call_ordinal,
+            provider,
+            model,
+            message_count,
+        },
+    )
+    .with_turn_id(turn_id)
 }

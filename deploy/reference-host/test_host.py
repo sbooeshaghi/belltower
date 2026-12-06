@@ -399,6 +399,57 @@ class HostedTests(HostedCase):
                     self.assertEqual(requests[-1]["participant"],"owner")
                 self.assertEqual(len(requests),2)
 
+    async def test_task_usage_and_budget_follow_private_chat_audience(self):
+        owner = self.store.login("owner", "Mira")
+        teammate = self.store.login("other", "Lin")
+        space = self.store.create("owner", "Fixture")
+        self.store.redeem(self.store.invite(space, "owner"), "other")
+        root, child, branch = (str(uuid.uuid4()) for _ in range(3))
+        self.store.register_chat(space, root, "owner", [])
+        usage = {"root_session_id": root, "sessions": [{"session_id": child}]}
+        updates = []
+
+        async def location(request):
+            return web.json_response({"root_session_id": root, "active_branch_id": branch})
+
+        async def read_usage(request):
+            return web.json_response(usage)
+
+        async def update_budget(request):
+            updates.append(await request.json())
+            return web.json_response({})
+
+        def headers(login):
+            return {
+                "Origin": ORIGIN,
+                "Cookie": COOKIE + "=" + login,
+                "X-Belltower-Workspace": "1",
+            }
+
+        native = web.Application()
+        native.router.add_get("/sessions/{id}/location", location)
+        native.router.add_get("/sessions/" + root + "/task-usage", read_usage)
+        native.router.add_post("/sessions/" + child + "/budget", update_budget)
+        async with TestServer(native) as upstream:
+            endpoint = str(upstream.make_url("/")).rstrip("/")
+            with patch.object(self.app["workers"], "get", return_value=(endpoint, "fixture")):
+                base = "/w/" + space + "/sessions/"
+                path = base + root + "/task-usage"
+                self.assertEqual((await self.client.get(path, headers=headers(teammate))).status, 404)
+                response = await self.client.get(path, headers=headers(owner))
+                self.assertEqual(await response.json(), usage)
+
+                path = base + child + "/budget"
+                body = {"branch_id": branch, "budget": {"max_cost_usd": 0.5}}
+                denied = await self.client.post(path, json=body, headers=headers(teammate))
+                self.assertEqual(denied.status, 404)
+                wrong_branch = await self.client.post(path, json={**body, "branch_id": root}, headers=headers(owner))
+                self.assertEqual(wrong_branch.status, 404)
+                self.assertEqual(updates, [])
+                allowed = await self.client.post(path, json=body, headers=headers(owner))
+                self.assertEqual(allowed.status, 200)
+                self.assertEqual(updates, [body])
+
     async def test_private_chat_approval_uses_verified_participant(self):
         owner = self.store.login("owner", "Mira")
         teammate = self.store.login("other", "Lin")

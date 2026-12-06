@@ -561,9 +561,14 @@ impl AnthropicStreamState {
         if self.prompt_tokens.is_none() && self.completion_tokens.is_none() {
             return None;
         }
-        let prompt_tokens = self.prompt_tokens.unwrap_or(0);
+        // Anthropic reports uncached input and both cache classes separately.
+        let prompt_tokens = self
+            .prompt_tokens
+            .unwrap_or(0)
+            .saturating_add(self.cache_read_tokens.unwrap_or(0))
+            .saturating_add(self.cache_write_tokens.unwrap_or(0));
         let completion_tokens = self.completion_tokens.unwrap_or(0);
-        let total_tokens = prompt_tokens + completion_tokens;
+        let total_tokens = prompt_tokens.saturating_add(completion_tokens);
         Some(TokenUsage {
             reported: Some(self.prompt_tokens.is_some() && self.completion_tokens.is_some()),
             prompt_tokens,
@@ -1204,7 +1209,7 @@ mod tests {
         .expect("start should parse");
         let start_usage = start[0].usage.as_ref().expect("usage chunk");
         assert_eq!(start_usage.reported, Some(false));
-        assert_eq!(start_usage.prompt_tokens, 14);
+        assert_eq!(start_usage.prompt_tokens, 18);
         assert_eq!(start_usage.cache_read_tokens, Some(4));
 
         let delta = completion_chunks_from_sse_event(
@@ -1225,9 +1230,9 @@ mod tests {
         )
         .expect("delta should parse");
         let usage = delta[0].usage.as_ref().expect("usage chunk");
-        assert_eq!(usage.prompt_tokens, 14);
+        assert_eq!(usage.prompt_tokens, 18);
         assert_eq!(usage.completion_tokens, 9);
-        assert_eq!(usage.total_tokens, 23);
+        assert_eq!(usage.total_tokens, 27);
         assert_eq!(usage.reasoning_tokens, Some(7));
     }
 

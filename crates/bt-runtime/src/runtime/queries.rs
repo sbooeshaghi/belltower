@@ -31,13 +31,21 @@ impl BelltowerRuntime {
             .store
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
-        let mut summary = bt_core::SessionUsageSummary::default();
-        for kind in ["completion.finished", "turn.finished"] {
-            for event in store.load_events_of_kind(session_id, kind, None)? {
-                summary.observe(&event);
-            }
-        }
-        Ok(summary)
+        store.exact_session_usage(session_id)
+    }
+
+    pub fn task_usage(&self, session_id: SessionId) -> Result<bt_core::TaskUsage> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .task_usage(session_id)
+    }
+
+    pub fn pending_billing_receipts(&self) -> Result<Vec<bt_core::PendingReceipt>> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .pending_billing_receipts()
     }
 
     pub fn all_events(&self, session_id: SessionId) -> Result<Vec<EventEnvelope>> {

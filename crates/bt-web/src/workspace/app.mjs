@@ -1,4 +1,4 @@
-import {imageInput, taskUsage} from './live.mjs';
+import {budgetScopes, budgetValues, durationText, formatUsd, imageInput, taskUsage} from './live.mjs';
 import {renderProse} from './prose.mjs';
 import {addressesPerson, bindMentions, mentionOptions, mentionParts} from './mentions.mjs';
 import {previewSpaces, bindSpaces, chooseAudience} from './preview.mjs';
@@ -708,32 +708,95 @@ async function start() {
     const panel = $('session-usage');
     panel.hidden = !selected;
     if (panel.hidden) return;
-    const fields = taskUsage([...sessions.values()]);
+    const snapshot = live ? root?.usage : workspace.task_usage;
+    const id = selected.session.session_id;
+    const wholeTask = selected === root;
+    const scope = wholeTask ? 'Task total' : 'This subagent';
+    panel.setAttribute('aria-label', wholeTask ? 'Task usage' : 'Subagent usage');
+    const metrics = $('usage-metrics');
+    const edit = $('edit-budget');
+    const fields = taskUsage(snapshot, id);
+    edit.hidden = !live || !fields;
+    edit.textContent = budgetScopes(snapshot, id).length ? 'Limits set' : 'Limits';
+    edit.setAttribute('aria-label', wholeTask ? 'Edit task limits' : `Edit limits for ${selected.name}`);
     if (!fields) {
-      panel.textContent = [...sessions.values()].some(view => view.usageMissing) ? 'Usage unavailable' : 'Loading usage…';
+      metrics.textContent = !live || root?.usageMissing ? 'Usage unavailable' : 'Loading usage…';
       return;
     }
-    panel.replaceChildren(...fields.map(([label,title]) => {
+    if (root?.usageMissing) fields.push(['Usage may be out of date', 'The latest usage request failed']);
+    metrics.replaceChildren(element('span', scope, 'usage-scope'), ...fields.map(([label,title]) => {
       const entry = element('span',label); entry.title = title; return entry;
     }));
   }
-  function refreshUsage(view, delay = 0) {
-    if (!live || !view) return;
-    clearTimeout(view.usageTimer);
-    const version = view.usageVersion = (view.usageVersion || 0)+1;
-    view.usageTimer = setTimeout(async () => {
-      if (sessions.get(view.session.session_id) !== view) return;
+  function refreshUsage(task = root, delay = 0) {
+    if (!live || !task || task !== root || task.usageTimer != null) return;
+    if (task.usagePending) { task.usageDirty = true; return; }
+    task.usageTimer = setTimeout(async () => {
+      task.usageTimer = null;
+      if (task !== root) return;
+      task.usagePending = true;
       try {
-        const usage = await live.json('/sessions/'+view.session.session_id+'/usage');
-        if (sessions.get(view.session.session_id) !== view || version !== view.usageVersion) return;
-        view.usage = usage; view.usageMissing = false;
+        const usage = await live.json(`/sessions/${task.session.session_id}/task-usage`);
+        if (task !== root) return;
+        task.usage = usage;
+        task.usageMissing = false;
+        if (usage.sessions.some(row => !sessions.has(row.session_id))) void refreshWorkflow(task);
       } catch {
-        if (sessions.get(view.session.session_id) !== view || version !== view.usageVersion) return;
-        view.usageMissing = true;
+        task.usageMissing = true;
+      } finally {
+        task.usagePending = false;
+        if (task === root) drawUsage();
+        if (task.usageDirty) {
+          task.usageDirty = false;
+          refreshUsage(task, 250);
+        }
       }
-      drawUsage();
     },delay);
   }
+
+  function scopeLimit(row) {
+    const name = row.session_id === root.session.session_id ? 'Task' : (sessions.get(row.session_id)?.name || 'Parent subagent');
+    const {max_cost_usd, max_wall_clock_seconds} = row.budget;
+    const limits = [];
+    if (max_cost_usd != null) {
+      const amount = String(max_cost_usd);
+      limits.push(amount.includes('e') ? '$' + amount : formatUsd(amount));
+    }
+    if (max_wall_clock_seconds != null) limits.push(durationText(max_wall_clock_seconds));
+    return `${name} · ${limits.join(' / ')}`;
+  }
+  $('edit-budget').onclick = () => {
+    const task = root, view = selected;
+    const id = view.session.session_id;
+    const row = task.usage.sessions.find(row => row.session_id === id);
+    if (!row) return;
+    const form = $('budget-form'), dialog = $('budget-dialog'), saveBudget = $('save-budget');
+    $('budget-title').textContent = view === task ? 'Task limits' : `Limits for ${view.name}`;
+    $('budget-scope').textContent = view === task ? 'Applies to this chat and all subagents.' : 'Applies to this subagent and its descendants.';
+    const inherited = $('inherited-limits');
+    const outer = budgetScopes(task.usage, id).filter(scope => scope !== row);
+    inherited.replaceChildren(...outer.map(scope => element('li', `Inherited · ${scopeLimit(scope)}`)));
+    inherited.hidden = !outer.length;
+    $('budget-cost').value = row.budget?.max_cost_usd ?? '';
+    $('budget-time').value = row.budget?.max_wall_clock_seconds ?? '';
+    $('budget-error').textContent = '';
+    form.onsubmit = async event => {
+      event.preventDefault();
+      saveBudget.disabled = true;
+      $('budget-error').textContent = '';
+      try {
+        if (task !== root || view !== selected) throw new Error('Reopen Limits from the chat you want to edit.');
+        const current = task.usage.sessions.find(row => row.session_id === id);
+        const budget = budgetValues($('budget-cost').value, $('budget-time').value, current?.budget);
+        await live.json(`/sessions/${id}/budget`, {branch_id:view.branch, budget});
+        refreshUsage(task);
+        dialog.close();
+      } catch (error) { $('budget-error').textContent = error.message; }
+      finally { saveBudget.disabled = false; }
+    };
+    dialog.showModal();
+  };
+  $('close-budget').onclick = () => $('budget-dialog').close();
   function drawModel() {
     const session = selected?.session;
     const button = $('change-model');
@@ -789,7 +852,7 @@ async function start() {
       terminals.reset();
       if (browser.page()?.kind === 'terminal') browser.navigate({kind:'home'});
       endRename();
-      for (const view of sessions.values()) refreshUsage(view);
+      refreshUsage();
       void loadFiles();
       jumpTurn = null;
       setStatus('');
@@ -821,7 +884,6 @@ async function start() {
       const {inspection} = await live.json(`/sessions/${task.session.session_id}/workflow`);
       if (task !== root) return;
       const added = mergeWorkflow(inspection.nodes);
-      for (const view of sessions.values()) if (!view.usage || (view !== root && !streams.has(view))) refreshUsage(view);
       drawUsage();
       if (added) {
         renderSessionButtons();
@@ -855,7 +917,9 @@ async function start() {
         const type = kind(event);
         const payload = event.payload[type];
         if (!historical && type === 'MessageAppended' && view === selected) requestAnimationFrame(markVisible);
-        if (!historical && (type === 'CompletionFinished' || type === 'TurnFinished')) refreshUsage(view,350);
+        if (!historical && ['CompletionRequested','CompletionFinished','TurnFinished','SessionSpawned','BudgetConfigured'].includes(type)) {
+          refreshUsage(root,250);
+        }
         if (!historical && (type === 'ToolCallRequested' || type === 'RelatedSessionMessageRecorded')) {
           clearTimeout(workflowTimer);
           const task = root;
@@ -1100,6 +1164,10 @@ async function start() {
     const submit = $('submit-setup');
     const parent = root;
     form.reset();
+    $('setup-limits').open = false;
+    const inherited = agent ? budgetScopes(parent?.usage, parent?.session.session_id) : [];
+    $('setup-inherited-limits').hidden = !inherited.length;
+    $('setup-inherited-limits').textContent = inherited.map(scope => `Inherited · ${scopeLimit(scope)}`).join(' · ');
     $('setup-title').textContent = agent ? 'New subagent' : 'New chat';
     submit.textContent = agent ? 'Start subagent' : 'Create chat';
     $('setup-error').textContent = '';
@@ -1131,18 +1199,21 @@ async function start() {
       submit.disabled = true;
       $('setup-error').textContent = '';
       try {
+        const limits = budgetValues($('setup-budget-cost').value, $('setup-budget-time').value);
+        const budget = Object.keys(limits).length ? limits : undefined;
         if (agent) {
           if (root !== parent) throw new Error('Reopen the chat to start a subagent.');
           const {child_session:child} = await live.json(`/sessions/${parent.session.session_id}/spawn`, {
-            participant:state.name, parent_branch_id:parent.branch, objective, display_name:display_name || null
+            participant:state.name, parent_branch_id:parent.branch, objective, display_name:display_name || null, budget
           });
           await refreshWorkflow(parent);
+          refreshUsage(parent);
           if (root === parent && sessions.has(child.session_id)) select(child.session_id);
           if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
         } else {
           const {session:created} = await live.json('/sessions', {
             project_root:$('setup-directory').value.trim(), display_name:display_name || 'New chat', objective:objective || null,
-            connection_id, model_id, approval_mode:'prompt'
+            connection_id, model_id, approval_mode:'prompt', budget
           });
           tasks.set(created.session_id, created);
           await openLiveTask(created.session_id);
@@ -2082,6 +2153,13 @@ async function start() {
     setInterval(refreshFiles,5000);
     setInterval(refreshChildRequests,3000);
     document.addEventListener('visibilitychange',refreshFiles);
+    // A single task read also sees descendants without a subscribed chat stream.
+    const refreshVisibleUsage = () => {
+      if (!document.hidden && !$('workspace').hidden && $('settings-page').hidden) refreshUsage();
+    };
+    setInterval(refreshVisibleUsage,3000);
+    document.addEventListener('visibilitychange',refreshVisibleUsage);
+    window.addEventListener('focus',refreshVisibleUsage);
     $('shared-files-title').textContent = mode.project_root ? 'Files shared across chats' : 'Project files';
     scope.querySelector('code').textContent = mode.project_root || '';
     scope.title = mode.project_root ? 'Every chat can access everything in this directory. Open a folder to browse its files.' : 'Everyone here can access these chats.';

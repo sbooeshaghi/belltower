@@ -116,6 +116,7 @@ async fn spawn_agent_inherits_the_parent_connection_and_model() {
                 "call_id": "call-inherited-model-spawn",
                 "objective": "review the proof",
                 "display_name": "independent-reviewer",
+                "budget": {"max_cost_usd": 2.5, "max_wall_clock_seconds": 60},
                 "allow_shared_workspace": true
             }),
             context(),
@@ -130,6 +131,14 @@ async fn spawn_agent_inherits_the_parent_connection_and_model() {
         .load_session(child_session_id)
         .expect("load child session")
         .expect("spawned child");
+    let limits = state
+        .runtime
+        .session_budget(child_session_id)
+        .unwrap()
+        .unwrap()
+        .budget;
+    assert_eq!(limits.max_cost_usd, Some(2.5));
+    assert_eq!(limits.max_wall_clock_seconds, Some(60));
     assert_eq!(child.connection_id, parent.connection_id);
     assert_eq!(child.model_id, parent.model_id);
     assert_eq!(child.provider_endpoint, parent.provider_endpoint);

@@ -92,6 +92,41 @@ fn fixture(path: &Path, format: Format) {
 }
 
 #[test]
+fn archive_usage_replays_native_task_and_each_session_without_opening_the_cli_database() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/recording/multiplayer-plate-reader.bttrace");
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("operator.sqlite");
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_bt-record"))
+        .arg("--db")
+        .arg(&db)
+        .arg("usage")
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    assert!(!db.exists());
+    let report: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(report["usage"]["source"], "native");
+    assert_eq!(
+        report["usage"]["root_session_id"],
+        report["verification"]["session_id"]
+    );
+    let sessions = report["usage"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2);
+    let calls: u64 = sessions
+        .iter()
+        .map(|s| s["usage"]["calls"].as_u64().unwrap())
+        .sum();
+    assert_eq!(report["usage"]["total"]["calls"], calls);
+    assert!(report["usage"]["total"]["cost"]["usd"].is_string());
+}
+
+#[test]
 fn published_assay_trace_links_the_csv_read_to_its_source() {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/recording/plate-reader.bttrace");

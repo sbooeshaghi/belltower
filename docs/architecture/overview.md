@@ -129,6 +129,12 @@ Turn lifecycle is explicit in the canonical event taxonomy:
 That taxonomy is the real cross-crate contract.
 Changes to canonical event kinds should be treated like protocol changes because they affect storage, SSE, tracing, export, and TUI rendering together.
 
+#### Model spend and delegation limits
+
+Each billable model request is identified by its session, turn, and call ordinal, including context summarization. Its charge settles from a provider receipt or the installation's recorded connection rate applied to measured usage. An explicit zero settles a call. Catalog estimates and pending charges each have their own count. The session store sums decimal USD for each member and the task. A delayed receipt appends evidence to the original call.
+
+The runtime owns optional time and spend limits. A root limit covers its descendants, and a child can receive a tighter limit when spawned. Both default to unlimited. Before a model request starts, the runtime checks its ancestor deadlines and settled spend. The last admitted call can cross the dollar limit. Requests under a shared cost limit take turns at admission. Unknown prices alone allow work to continue. The workspace updates as the journal changes. Exports replay the same settled charges offline.
+
 ### 2. Server-First Transport
 
 The canonical interface is `bt-protocol` over HTTP/SSE.

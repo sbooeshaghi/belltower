@@ -226,6 +226,7 @@ fn session_control_fixtures() -> SessionControlFixtures {
             message: user_message("Please inspect the protocol surface."),
         },
         spawn_session_request: SpawnSessionRequest {
+            budget: None,
             participant: None,
             execution: None,
             dispatch: None,
@@ -259,6 +260,7 @@ fn inspection_fixtures() -> InspectionFixtures {
     InspectionFixtures {
         session_inspection_response: SessionInspectionResponse {
             inspection: SessionInspection {
+                budget_scopes: vec![],
                 session: session_record(),
                 active_branch: Some(branch_record()),
                 branches: vec![branch_record(), child_branch_record()],
@@ -752,6 +754,7 @@ fn turn_inspection() -> TurnInspection {
 fn trace_turn_inspection() -> TraceTurnInspection {
     TraceTurnInspection {
         reported_cost_usd: None,
+        configured_cost_usd: None,
         turn_id: turn_id(),
         branch_id: branch_id(),
         settings_revision_id: default_settings_revision_id(),

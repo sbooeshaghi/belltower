@@ -22,14 +22,14 @@ COOKIE = "__Host-bt-user"
 FLOW = "__Host-bt-login"
 ID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 GET = re.compile(
-    r"(?:approval-mode|approvals|workflow|usage|chat/history|events/stream|images/sha256:[0-9a-f]{64}|directory|file|task\.bttrace|branches/"
+    r"(?:approval-mode|approvals|workflow|usage|task-usage|chat/history|events/stream|images/sha256:[0-9a-f]{64}|directory|file|task\.bttrace|branches/"
     + ID
     + "/turns/"
     + ID
     + "/raw_chunks/page)"
 )
 POST = re.compile(
-    r"(?:|name|chat|message|spawn|cancel|approve|approval-mode|answer|file|terminal(?:/" + ID + ")?|queue/"
+    r"(?:|name|chat|message|spawn|cancel|approve|approval-mode|budget|answer|file|terminal(?:/" + ID + ")?|queue/"
     + ID
     + "/dispatch)"
 )
@@ -485,7 +485,7 @@ async def proxy_workspace(request):
         ):
             raise PermissionError()
         body = {
-            k: data[k] for k in ("display_name", "objective", "model_id") if k in data
+            k: data[k] for k in ("display_name", "objective", "model_id", "budget") if k in data
         }
         body.update(
             project_root="/workspace",

@@ -118,6 +118,8 @@ enum Command {
     },
     /// Verify a .bttrace archive and print the versioned task document for a reader.
     Ingest { path: PathBuf },
+    /// Verify a .bttrace and report task and per-session model usage from its evidence.
+    Usage { path: PathBuf },
     /// Print the current JSON Schema for the task document or archive manifest.
     Schema {
         #[arg(long)]
@@ -157,6 +159,10 @@ fn run() -> Result<()> {
     }
     if let Command::Ingest { ref path } = cli.command {
         return print(&bt_recorder::ingest(path)?);
+    }
+    if let Command::Usage { ref path } = cli.command {
+        let (verification, usage) = bt_recorder::archive_usage(path)?;
+        return print(&serde_json::json!({"verification":verification,"usage":usage}));
     }
     if let Command::Schema { manifest } = cli.command {
         return print(&if manifest {
@@ -291,6 +297,7 @@ fn run() -> Result<()> {
         | Command::Pull { .. }
         | Command::Verify { .. }
         | Command::Ingest { .. }
+        | Command::Usage { .. }
         | Command::Schema { .. } => unreachable!(),
         Command::Serve { .. } => unreachable!(),
     }

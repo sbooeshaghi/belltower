@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
-import {imageInput, agentActivity, fixedRate, routeRange, formatRange, tokenPrice, reasoningCoverage, modelRawReasoning, providerReasoning, usagePrice, taskUsage, sortedRows, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
+import {imageInput, agentActivity, budgetScopes, budgetValues, fixedRate, routeRange, formatRange, tokenPrice, reasoningCoverage, modelRawReasoning, providerReasoning, usagePrice, taskUsage, sortedRows, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
 
 test('the event stream resumes from the last applied event after disconnect', async t => {
   const requests = [];
@@ -213,14 +213,15 @@ test('picker sorts numeric prices in either direction with unavailable rates las
   assert.equal(formatRange(routeRange(routes,'missing'), tokenPrice),'—');
 });
 
-test('reports known, estimated, partial, zero and small USD charges', () => {
-  const cost = (calls, reported_cost_calls, unpriced_calls, cost_usd) =>
-    usagePrice({calls, reported_cost_calls, unpriced_calls, cost_usd});
-  assert.equal(cost(92, 92, 0, 3.1360765232), '$3.14');
-  assert.equal(cost(2, 1, 0, 1), '~$1.00');
-  assert.equal(cost(2, 1, 1, 0), '$0.00 + unpriced calls');
-  assert.equal(cost(1, 1, 0, 0.00019), '$0.00019');
-  assert.equal(cost(3, 0, 3, 0), 'Cost unavailable');
+test('shows settled decimals, estimates and pending charges independently', () => {
+  const price = (settled_calls, usd, estimated_calls = 0, estimated_usd = '0', pending_calls = 0) =>
+    usagePrice({calls:settled_calls + estimated_calls + pending_calls, cost:{settled_calls, usd, estimated_calls, estimated_usd, pending_calls}});
+  assert.equal(price(92, '48363.136076523200'), '$48,363.1360765232 settled');
+  assert.equal(price(1, '0', 2, '1', 1), '$0.00 settled · $1.00 estimated · 1 charge pending');
+  assert.equal(price(1, '0.00000000000000003'), '$0.00000000000000003 settled');
+  assert.equal(price(0, '0', 2, '0.13', 3), '$0.13 estimated · 3 charges pending');
+  assert.equal(price(0, '0', 0, '0', 3), '3 charges pending');
+  assert.equal(price(0, '0'), 'No model calls');
 });
 
 test('compares route medians and token limits without filling missing measurements', () => {
@@ -272,14 +273,32 @@ test('route lookups are shared between list and detail, expire and retry after f
   assert.equal(calls,4);
 });
 
-test('the task row includes every session once and preserves gaps in provider evidence', () => {
-  const root = {toolCount:4,usage:{calls:2,tokens:1500,cost_usd:0.002,reported_cost_calls:1,
-    unpriced_calls:1,calls_without_usage:1,turn_duration_ms:86400000,models:['shared']}};
-  const child = {toolCount:3,usage:{calls:1,tokens:234,cost_usd:0,reported_cost_calls:1,
-    unpriced_calls:0,turn_duration_ms:3661000,models:['shared']}};
-  assert.deepEqual(taskUsage([root,child]).map(([label]) => label),[
-    '1,734+ tks ($0.002 + unpriced calls)','1d 1h 1m 1s','7 tools','1 model','1 subagent'
+test('task total uses the native aggregate and subagent selection uses its own row', () => {
+  const total = {tool_calls:7,calls:3,tokens:1734,cost:{usd:'0.002',settled_calls:2,pending_calls:1},
+    calls_without_usage:1,turn_duration_ms:90061000,models:['shared']};
+  const child = {tool_calls:3,calls:1,tokens:234,cost:{usd:'0',settled_calls:1,pending_calls:0},
+    calls_without_usage:0,turn_duration_ms:3661000,models:['shared']};
+  const snapshot = {root_session_id:'root', total, sessions:[{session_id:'root'}, {session_id:'child', usage:child}]};
+  assert.deepEqual(taskUsage(snapshot,'root').map(([label]) => label),[
+    '$0.002 settled · 1 charge pending','1,734+ tokens','1d 1h 1m 1s','7 tool calls','1 model','1 subagent'
   ]);
-  assert.equal(taskUsage([root,{}]),null);
-  assert.equal(taskUsage([root, {usage: child.usage}])[2][0], 'Tools unreported');
+  assert.deepEqual(taskUsage(snapshot,'child').map(([label]) => label),[
+    '$0.00 settled','234 tokens','1h 1m 1s','3 tool calls','1 model'
+  ]);
+  assert.equal(taskUsage(snapshot,'unknown'),null);
+});
+
+test('budget edits preserve other controls and list only applicable ancestor scopes', () => {
+  assert.deepEqual(budgetValues('','0',{max_cost_usd:12,max_turns:3}),{max_wall_clock_seconds:0,max_turns:3});
+  assert.deepEqual(budgetValues('0','',null),{max_cost_usd:0});
+  assert.deepEqual(budgetValues('',''),{});
+  assert.throws(() => budgetValues('-1',''),/nonnegative USD/);
+  assert.throws(() => budgetValues('','1.5'),/whole number/);
+  const snapshot = {sessions:[
+    {session_id:'root', budget:{max_cost_usd:2}},
+    {session_id:'parent', parent_session_id:'root', budget:{max_wall_clock_seconds:180}},
+    {session_id:'child', parent_session_id:'parent', budget:null},
+    {session_id:'sibling', parent_session_id:'root', budget:{max_wall_clock_seconds:10}},
+  ]};
+  assert.deepEqual(budgetScopes(snapshot,'child').map(row => row.session_id),['parent','root']);
 });

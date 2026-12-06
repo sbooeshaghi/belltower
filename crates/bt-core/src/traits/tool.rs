@@ -6,7 +6,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicI64, Ordering},
 };
 
 pub type ToolFuture<'a> = Pin<Box<dyn Future<Output = Result<ToolResultEnvelope>> + Send + 'a>>;
@@ -16,9 +16,19 @@ pub type ToolFuture<'a> = Pin<Box<dyn Future<Output = Result<ToolResultEnvelope>
 /// The durable event log remains the authority for whether cancellation was
 /// requested. This process-local signal only wakes work that is currently in
 /// flight so it can converge on that canonical state promptly.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct CancellationSignal {
     cancelled: Arc<AtomicBool>,
+    deadline_ms: Arc<AtomicI64>,
+}
+
+impl Default for CancellationSignal {
+    fn default() -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            deadline_ms: Arc::new(AtomicI64::new(i64::MAX)),
+        }
+    }
 }
 
 impl CancellationSignal {
@@ -33,7 +43,26 @@ impl CancellationSignal {
 
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
+        let deadline_ms = self.deadline_ms.load(Ordering::Acquire);
         self.cancelled.load(Ordering::Acquire)
+            || (deadline_ms != i64::MAX
+                && time::OffsetDateTime::now_utc().unix_timestamp_nanos()
+                    >= i128::from(deadline_ms) * 1_000_000)
+    }
+
+    /// The runtime installs the earliest durable deadline for this active turn.
+    pub fn set_deadline(&self, deadline: Option<time::OffsetDateTime>) {
+        let millis = deadline
+            .map(|deadline| {
+                if deadline <= time::OffsetDateTime::now_utc() {
+                    i128::from(i64::MIN)
+                } else {
+                    (deadline.unix_timestamp_nanos() + 999_999) / 1_000_000
+                }
+            })
+            .and_then(|ms| i64::try_from(ms).ok())
+            .unwrap_or(i64::MAX);
+        self.deadline_ms.store(millis, Ordering::Release);
     }
 }
 

@@ -91,6 +91,8 @@ async fn upload_review_exact_evidence_rejection_and_snapshot_replacement() {
             .len(),
         2
     );
+    assert_eq!(loaded["usage"]["source"], "observational");
+    assert!(loaded["usage"].get("total").is_none());
     let snapshot = loaded["verification"]["snapshot_hash"].as_str().unwrap();
     for member in &task.members {
         let expected = recorder.load(member.session_id).unwrap().bytes;

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod agent_tools;
+mod billing;
 mod browser_session;
 mod endpoint_cache;
 mod exports;
@@ -214,6 +215,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     agent_tools::spawn_wake_pump(state.clone());
+    billing::spawn_reconciliation(state.runtime.clone());
     trace.mark("server.ready");
     let fixed_root = state
         .runtime
@@ -303,6 +305,7 @@ fn build_app(state: AppState) -> Router {
         .route("/sessions/{session_id}/chat", post(post_chat))
         .route("/sessions/{session_id}/chat/history", get(chat_history))
         .route("/sessions/{session_id}/usage", get(session_usage))
+        .route("/sessions/{session_id}/task-usage", get(task_usage))
         .route("/sessions/{session_id}/message", post(send_message))
         .route("/sessions/{session_id}/spawn", post(spawn_session))
         .route(
@@ -497,9 +500,8 @@ async fn create_session(
     State(state): State<AppState>,
     ApiJson(request): ApiJson<CreateSessionRequest>,
 ) -> Result<Json<CreateSessionResponse>, ApiError> {
-    let budget = request.budget.clone();
     let approval_mode = parse_approval_mode(request.approval_mode.as_deref())?;
-    let (session, branch) = state.runtime.create_session_with_execution(
+    let (session, branch) = state.runtime.create_session_configured(
         request.project_root.into(),
         request.connection_id,
         request.model_id,
@@ -507,12 +509,8 @@ async fn create_session(
         request.display_name,
         request.objective,
         request.execution,
+        request.budget,
     )?;
-    if let Some(budget) = budget {
-        state
-            .runtime
-            .configure_session_budget(session.session_id, branch.branch_id, budget)?;
-    }
     if approval_mode == ApprovalMode::Auto {
         apply_auto_approval_mode(&state, &session, branch.branch_id)?;
     }
@@ -646,6 +644,7 @@ async fn spawn_session(
         request.model_id,
         dispatch,
         request.execution,
+        request.budget,
         bt_runtime::SpawnActor::Operator {
             participant: request.participant,
         },
@@ -1260,6 +1259,20 @@ async fn session_usage(
 ) -> Result<Json<bt_core::SessionUsageSummary>, ApiError> {
     require_session(&state, session_id)?;
     Ok(Json(state.runtime.session_usage(session_id)?))
+}
+
+async fn task_usage(
+    State(state): State<AppState>,
+    Path(session_id): Path<SessionId>,
+) -> Result<Json<bt_core::TaskUsage>, ApiError> {
+    require_session(&state, session_id)?;
+    let runtime = state.runtime.clone();
+    let usage = tokio::task::spawn_blocking(move || runtime.task_usage(session_id))
+        .await
+        .map_err(|err| {
+            bt_core::BelltowerError::Runtime(format!("could not read task usage: {err}"))
+        })??;
+    Ok(Json(usage))
 }
 
 async fn session_events(

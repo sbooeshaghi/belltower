@@ -57,7 +57,13 @@ pub(crate) fn stream_sse(
             let status = response.status();
             let retry_header = response.headers().get(reqwest::header::RETRY_AFTER)
                 .and_then(|v| v.to_str().ok()).map(str::to_owned);
-            yield SseItem::Evidence(evidence(json!({"kind":"http_response", "version":1, "status":status.as_u16(), "attempt":index + 1})));
+            let mut response_evidence = json!({"kind":"http_response", "version":1, "status":status.as_u16(), "attempt":index + 1});
+            if let Some(id) = response.headers().get("x-generation-id").and_then(|v| v.to_str().ok())
+                .filter(|id| bt_core::billing_receipt::valid_generation_id(id))
+            {
+                response_evidence["generation_id"] = Value::from(id);
+            }
+            yield SseItem::Evidence(evidence(response_evidence));
             let mut bytes = response.bytes_stream();
             let mut parser = SseParser::new();
             let mut offset = 0_u64;
