@@ -908,13 +908,20 @@ dialog pre {
 
 
 #session-usage {
-  display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
-  margin: 0 0 5px; padding: 2px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums;
+  display: flex; align-items: baseline; gap: 10px; container-type: inline-size;
+  margin: 0 0 5px; padding: 2px; color: var(--muted); font-size: 12px; line-height: 1.5; font-variant-numeric: tabular-nums;
 }
-#usage-metrics { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-width: 0; }
-#usage-metrics span { overflow-wrap: anywhere; }
-#usage-metrics .usage-scope { font-weight: 600; }
-#edit-budget { flex: none; font-size: inherit; }
+.usage-content { min-width: 0; }
+#usage-metrics, .usage-group { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.usage-group { min-width: 0; }
+.usage-group > span { white-space: nowrap; }
+.usage-group .usage-amount { white-space: normal; overflow-wrap: anywhere; }
+#usage-tokens { color: var(--ink); font-weight: 600; white-space: nowrap; }
+.usage-counts { border-inline-start: 1px solid var(--line); padding-inline-start: 10px; }
+#edit-budget { flex: none; margin-inline-start: auto; font-size: inherit; }
+@container (max-width: 28rem) {
+  .usage-counts { border: 0; padding: 0; }
+}
 .budget-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: 10px; }
 .budget-fields label { display: grid; gap: 4px; }
 .budget-fields input { width: 100%; }

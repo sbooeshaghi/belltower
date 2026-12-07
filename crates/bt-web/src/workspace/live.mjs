@@ -281,6 +281,7 @@ export function durationText(seconds) {
 export function usagePrice(usage) {
   if (!usage.calls) return 'No model calls';
   const {usd, settled_calls, estimated_usd, estimated_calls, pending_calls} = usage.cost;
+  if (settled_calls && !estimated_calls && !pending_calls) return formatUsd(usd);
   const charges = [];
   if (settled_calls) charges.push(formatUsd(usd) + ' settled');
   if (estimated_calls) charges.push(formatUsd(estimated_usd) + ' estimated');
@@ -293,17 +294,15 @@ export function taskUsage(snapshot, selected) {
   const wholeTask = selected === snapshot.root_session_id;
   const usage = wholeTask ? snapshot.total : snapshot.sessions.find(row => row.session_id === selected)?.usage;
   if (!usage) return null;
-  const tokenText = usage.calls && usage.calls === usage.calls_without_usage ? 'Tokens unreported' :
-    usage.tokens.toLocaleString() + (usage.calls_without_usage ? '+ tokens' : ' tokens');
-  const fields = [
-    [usagePrice(usage), 'Charges recorded for individual model calls'],
-    [tokenText, 'Tokens reported by model providers'],
-    [durationText(Math.round(usage.turn_duration_ms / 1000)), 'Sum of recorded turn durations, including concurrent turns'],
-    [counted(usage.tool_calls, 'tool call'), 'Recorded tool calls'],
-    [counted(usage.models.length, 'model'), usage.models.join(', ') || 'No recorded models'],
-  ];
-  if (wholeTask) fields.push([counted(snapshot.sessions.length-1, 'subagent'), 'Child sessions in this task']);
-  return fields;
+  const tokenText = usage.calls_without_usage
+    ? (usage.calls === usage.calls_without_usage ? 'Tokens unreported' : usage.tokens.toLocaleString() + '+ tokens')
+    : counted(usage.tokens, 'token');
+  return {
+    tokens:tokenText, price:usagePrice(usage), time:durationText(Math.round(usage.turn_duration_ms / 1000)),
+    tools:counted(usage.tool_calls, 'tool call'), models:counted(usage.models.length, 'model'),
+    modelNames:usage.models.join(', ') || 'No recorded models',
+    subagents:wholeTask ? counted(snapshot.sessions.length - 1, 'subagent') : null,
+  };
 }
 
 export function budgetValues(cost, seconds, previous = {}) {

@@ -243,9 +243,10 @@ test('picker sorts numeric prices in either direction with unavailable rates las
 test('shows settled decimals, estimates and pending charges independently', () => {
   const price = (settled_calls, usd, estimated_calls = 0, estimated_usd = '0', pending_calls = 0) =>
     usagePrice({calls:settled_calls + estimated_calls + pending_calls, cost:{settled_calls, usd, estimated_calls, estimated_usd, pending_calls}});
-  assert.equal(price(92, '48363.136076523200'), '$48,363.1360765232 settled');
+  assert.equal(price(92, '48363.136076523200'), '$48,363.1360765232');
+  assert.equal(price(1, '0'), '$0.00');
   assert.equal(price(1, '0', 2, '1', 1), '$0.00 settled · $1.00 estimated · 1 charge pending');
-  assert.equal(price(1, '0.00000000000000003'), '$0.00000000000000003 settled');
+  assert.equal(price(1, '0.00000000000000003'), '$0.00000000000000003');
   assert.equal(price(0, '0', 2, '0.13', 3), '$0.13 estimated · 3 charges pending');
   assert.equal(price(0, '0', 0, '0', 3), '3 charges pending');
   assert.equal(price(0, '0'), 'No model calls');
@@ -306,12 +307,15 @@ test('task total uses the native aggregate and subagent selection uses its own r
   const child = {tool_calls:3,calls:1,tokens:234,cost:{usd:'0',settled_calls:1,pending_calls:0},
     calls_without_usage:0,turn_duration_ms:3661000,models:['shared']};
   const snapshot = {root_session_id:'root', total, sessions:[{session_id:'root'}, {session_id:'child', usage:child}]};
-  assert.deepEqual(taskUsage(snapshot,'root').map(([label]) => label),[
-    '$0.002 settled · 1 charge pending','1,734+ tokens','1d 1h 1m 1s','7 tool calls','1 model','1 subagent'
-  ]);
-  assert.deepEqual(taskUsage(snapshot,'child').map(([label]) => label),[
-    '$0.00 settled','234 tokens','1h 1m 1s','3 tool calls','1 model'
-  ]);
+  assert.deepEqual(taskUsage(snapshot,'root'), {
+    tokens:'1,734+ tokens', price:'$0.002 settled · 1 charge pending', time:'1d 1h 1m 1s',
+    tools:'7 tool calls', models:'1 model', modelNames:'shared', subagents:'1 subagent',
+  });
+  assert.deepEqual(taskUsage(snapshot,'child'), {
+    tokens:'234 tokens', price:'$0.00', time:'1h 1m 1s',
+    tools:'3 tool calls', models:'1 model', modelNames:'shared', subagents:null,
+  });
+  assert.equal(taskUsage({...snapshot, total:{...total, calls_without_usage:3}},'root').tokens, 'Tokens unreported');
   assert.equal(taskUsage(snapshot,'unknown'),null);
 });
 

@@ -87,7 +87,21 @@
             <button id="back" class="text-button" type="button" hidden>↖ Parent turn</button>
           </div>
           <div id="session-usage" role="group" aria-label="Task usage" hidden>
-            <div id="usage-metrics"></div>
+            <div class="usage-content">
+              <div id="usage-metrics" hidden>
+                <div class="usage-group">
+                  <span id="usage-scope"></span>
+                  <span class="usage-amount"><strong id="usage-tokens" title="Tokens reported by model providers"></strong> <span id="usage-price" title="Model charges in USD. Estimates and pending charges are labeled."></span></span>
+                  <span id="usage-time" title="Sum of recorded turn durations, including concurrent turns"></span>
+                </div>
+                <div class="usage-group usage-counts">
+                  <span id="usage-tools" title="Recorded tool calls"></span>
+                  <span id="usage-models"></span>
+                  <span id="usage-subagents" title="All descendants in this task" hidden></span>
+                </div>
+              </div>
+              <span id="usage-notice" hidden></span>
+            </div>
             <button id="edit-budget" class="text-button" type="button" aria-haspopup="dialog" hidden>Limits</button>
           </div>
           <div class="compose-box">

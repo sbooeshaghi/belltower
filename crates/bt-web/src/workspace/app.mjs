@@ -824,22 +824,27 @@ async function start() {
     const snapshot = live ? root?.usage : workspace.task_usage;
     const id = selected.session.session_id;
     const wholeTask = selected === root;
-    const scope = wholeTask ? 'Task total' : 'This subagent';
     panel.setAttribute('aria-label', wholeTask ? 'Task usage' : 'Subagent usage');
-    const metrics = $('usage-metrics');
     const edit = $('edit-budget');
     const fields = taskUsage(snapshot, id);
     edit.hidden = !live || !fields;
     edit.textContent = budgetScopes(snapshot, id).length ? 'Limits set' : 'Limits';
     edit.setAttribute('aria-label', wholeTask ? 'Edit task limits' : `Edit limits for ${selected.name}`);
-    if (!fields) {
-      metrics.textContent = !live || root?.usageMissing ? 'Usage unavailable' : 'Loading usage…';
-      return;
-    }
-    if (root?.usageMissing) fields.push(['Usage may be out of date', 'The latest usage request failed']);
-    metrics.replaceChildren(element('span', scope, 'usage-scope'), ...fields.map(([label,title]) => {
-      const entry = element('span',label); entry.title = title; return entry;
-    }));
+    const notice = $('usage-notice');
+    notice.textContent = fields ? (root?.usageMissing ? 'Usage may be out of date' : '')
+      : (!live || root?.usageMissing ? 'Usage unavailable' : 'Loading usage…');
+    notice.hidden = !notice.textContent;
+    $('usage-metrics').hidden = !fields;
+    if (!fields) return;
+    $('usage-scope').textContent = wholeTask ? 'Task total' : 'This subagent';
+    $('usage-tokens').textContent = fields.tokens;
+    $('usage-price').textContent = '(' + fields.price + ')';
+    $('usage-time').textContent = fields.time;
+    $('usage-tools').textContent = fields.tools;
+    $('usage-models').textContent = fields.models;
+    $('usage-models').title = fields.modelNames;
+    $('usage-subagents').textContent = fields.subagents || '';
+    $('usage-subagents').hidden = fields.subagents === null;
   }
   function refreshUsage(task = root, delay = 0) {
     if (!live || !task?.workspaceReady || task !== root || task.usageTimer != null) return;

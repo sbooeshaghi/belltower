@@ -140,7 +140,14 @@ For local UI development, run the debug server with
 during edits. The same setting works with `bt-record serve --workspace` for a
 recorded example. Release binaries embed the client.
 
-The session usage control reads completed calls and turn durations from the native journal, including context summarization. Its latency is the mean duration of a completed model call. Costs use the amounts recorded by the harness and flag calls with missing prices. A stop request names the active turn so a delayed click cannot cancel a subsequent turn.
+The usage bar below the agent tabs pairs token count with model spend, followed by
+summed turn time, tool calls, and distinct models. **Task total** includes every
+descendant, even when its tab is closed. Selecting a subagent shows its own usage.
+Settled charges keep their recorded decimal precision. Estimates and pending
+charges have explicit labels. Parallel turns can add up to more than wall-clock
+time. **Limits** opens the live budget controls.
+
+A stop request names the active turn so a delayed click cannot cancel a subsequent turn.
 
 Opening a live chat shows the latest exchange first. The session list, usage
 totals, and workspace files can finish loading afterward. Scroll up to read
