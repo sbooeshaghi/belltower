@@ -252,7 +252,16 @@ impl SqliteSessionStore {
     }
 
     pub fn freeze_task_evidence(&self, root: SessionId, directory: &Path) -> Result<()> {
-        use crate::PortableSessionBundleExporter;
+        self.freeze_task_evidence_with_artifacts(root, directory, &Default::default())
+    }
+
+    pub fn freeze_task_evidence_with_artifacts(
+        &self,
+        root: SessionId,
+        directory: &Path,
+        root_options: &crate::SessionBundleExportOptions,
+    ) -> Result<()> {
+        let trace_only = crate::SessionBundleExportOptions::default();
         let snapshot = self
             .connection
             .unchecked_transaction()
@@ -277,13 +286,17 @@ impl SqliteSessionStore {
                     "cyclic or oversized task".into(),
                 ));
             }
-            let manifest =
-                self.export_session_bundle_directory(id, directory.join(id.to_string()))?;
-            if !manifest.artifacts.is_empty() {
-                return Err(BelltowerError::InvalidState(
-                    "task export requires trace-only bundles".into(),
-                ));
-            }
+            crate::export::export_session_bundle_directory(
+                self,
+                id,
+                &directory.join(id.to_string()),
+                if id == root {
+                    root_options
+                } else {
+                    &trace_only
+                },
+                false,
+            )?;
             for row in children
                 .query_map([id.to_string()], |row| row.get::<_, String>(0))
                 .map_err(storage_error)?

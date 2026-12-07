@@ -16,7 +16,7 @@ fn published_schemas_match_the_native_contract() {
     for (schema, saved) in [
         (
             bt_recorder::task_schema(),
-            include_str!("../../../schema/belltower-task-v2.schema.json"),
+            include_str!("../../../schema/belltower-task-v3.schema.json"),
         ),
         (
             bt_recorder::archive_schema(),

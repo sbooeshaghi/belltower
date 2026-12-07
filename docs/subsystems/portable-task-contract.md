@@ -43,17 +43,19 @@ compact JSON tuple `[format, version, files]`, with the paths sorted as in Rust'
 receipt. Hashes identify evidence; they do not authenticate its producer or prove
 that the model performed the task correctly.
 
-The archive contains no HTML, additional copy of the original JSONL, workspace
-files, downloaded datasets, referenced documents or generated artifacts. Paths
-and URLs in messages are text; the packer never follows them. Output already
-embedded in a session log remains evidence and is included exactly. A large
-dataset therefore costs no package space unless its content was printed into
-the transcript. Packages preserve unredacted source evidence, including recorded
-paths and any credentials present in tool output.
+An ordinary archive carries the session logs. Paths and URLs in messages are
+text. Native task exports can also include files selected with `--include-file`.
+These use the existing root session’s `manifest.artifacts` and checksummed
+content. A `workspace_file` artifact ID is a relative destination path. Its
+`source_node` identifies the checkpoint, and its `content` identifies the exact
+archived bytes. Viewing, importing and verifying an archive operate on this
+evidence. Only an explicit workspace fork with `--restore-files` materializes
+the selected files. Packages preserve unredacted source evidence, including
+recorded paths and any credentials present in tool output.
 
 ## Web document
 
-The [task schema](../../schema/belltower-task-v2.schema.json) and
+The [task schema](../../schema/belltower-task-v3.schema.json) and
 [archive schema](../../schema/belltower-trace-archive-v1.schema.json) are generated
 from the Rust types. `bt-record schema` and `bt-record schema --manifest` print
 them without opening a recorder database. Tests bind the published schemas to
@@ -61,8 +63,8 @@ the implementation.
 
 | Field | Meaning |
 | --- | --- |
-| `format`, `version`, `adapter_version` | `belltower.task` document v1 or v2. Native exports use v2 when a session records a participant list. Adapter 1 projects attached Codex and Claude logs. Adapter 2 projects native Belltower events. |
-| `content_scope` | Always `session_logs_only` |
+| `format`, `version`, `adapter_version` | Native exports use v3 with workspace files, v2 with a participant list, and v1 otherwise. Adapter 1 projects attached Codex and Claude logs. Adapter 2 projects native Belltower events. |
+| `content_scope` | `session_logs_only` by default. `session_logs_and_workspace_files` for explicit file captures. |
 | `task.root`, `task.members` | Stable recorder UUIDs, parent relationships and their evidence, harness identities, captured source hashes and byte lengths |
 | `task.warnings` | Known missing children or unresolved identities; absence of a warning is not proof all sessions were discovered |
 | `sessions[].evidence_path` | Canonical bundle path within the archive |

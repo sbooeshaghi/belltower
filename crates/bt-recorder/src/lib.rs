@@ -2,6 +2,7 @@
 //! Observational recording over Belltower's canonical store and bundles.
 mod adapters;
 mod capture;
+mod checkout;
 mod contract;
 mod lineage;
 mod native;
@@ -15,6 +16,7 @@ mod view;
 mod web;
 pub use adapters::{Entry, Timeline, timeline};
 pub use capture::{Capture, Format, Receipt, Recorder, Source};
+pub use checkout::ForkReport;
 pub use contract::{
     CaptureHealth, ContentScope, Lifecycle, Origin, SessionDocument, TaskDocument, TaskFormat,
     TraceEvent, task_schema,
@@ -22,8 +24,8 @@ pub use contract::{
 pub use package::FileDigest;
 pub use package::{Verification, verify};
 pub use portable::{
-    ArchiveFormat, ArchiveManifest, ArchiveUsage, archive_schema, archive_usage, ingest,
-    pack_native_evidence, pack_native_task, pull_archive, push_archive,
+    ArchiveFormat, ArchiveManifest, ArchiveUsage, archive_schema, archive_usage, fork_archive,
+    ingest, pack_native_evidence, pack_native_task, pull_archive, push_archive,
 };
 pub use task::{Task, TaskMember, TaskReceipt};
 pub use view::render;

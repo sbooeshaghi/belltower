@@ -26,6 +26,14 @@ pub const SESSION_BT_RAW_CHUNKS_DIR: &str = "raw_chunks";
 pub const SESSION_BT_PAYLOADS_DIR: &str = "payloads";
 pub const SESSION_BT_ARTIFACTS_DIR: &str = "artifacts";
 pub const SESSION_BT_PARENT_NODE_REF_ATTR: &str = "belltower.session.parent_external_ref";
+pub const WORKSPACE_FILE_ARTIFACT_KIND: &str = "workspace_file";
+pub const SESSION_BT_FORK_WORKSPACE_ATTR: &str = "belltower.workspace.fork";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ForkWorkspace {
+    pub project_root: String,
+    pub files: Vec<BundleArtifactRef>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionBundleArtifactSource {
@@ -445,6 +453,7 @@ impl PortableSessionBundleExporter for SqliteSessionStore {
             session_id,
             output_dir.as_ref(),
             &SessionBundleExportOptions::default(),
+            true,
         )
     }
 
@@ -454,7 +463,7 @@ impl PortableSessionBundleExporter for SqliteSessionStore {
         output_dir: impl AsRef<Path>,
         options: &SessionBundleExportOptions,
     ) -> Result<SessionBundleManifest> {
-        export_session_bundle_directory(self, session_id, output_dir.as_ref(), options)
+        export_session_bundle_directory(self, session_id, output_dir.as_ref(), options, true)
     }
 }
 
@@ -470,7 +479,7 @@ impl PortableSessionBundleImporter for SqliteSessionStore {
         &mut self,
         bundle_dir: impl AsRef<Path>,
     ) -> Result<SessionBundleImportReport> {
-        import_session_bundle_directory(self, bundle_dir.as_ref())
+        import_session_bundle_directory(self, bundle_dir.as_ref(), None)
     }
 }
 
@@ -486,7 +495,26 @@ pub fn continue_session_bundle_directory(
     bundle_dir: impl AsRef<Path>,
     event_hash: Option<&PortableHash>,
 ) -> Result<SessionBundleContinuationReport> {
-    continue_session_bundle_directory_inner(store, bundle_dir.as_ref(), event_hash)
+    continue_session_bundle_directory_inner(store, bundle_dir.as_ref(), event_hash, None)
+}
+
+/// Import into a fresh checkout. The project directory is local placement. Historical events
+/// and their content hashes still describe the source workspace.
+pub fn import_session_for_workspace(
+    store: &mut SqliteSessionStore,
+    bundle: &Path,
+    project_root: &str,
+) -> Result<SessionBundleImportReport> {
+    import_session_bundle_directory(store, bundle, Some(project_root))
+}
+
+pub fn continue_session_in_workspace(
+    store: &mut SqliteSessionStore,
+    bundle: &Path,
+    event_hash: Option<&PortableHash>,
+    workspace: &ForkWorkspace,
+) -> Result<SessionBundleContinuationReport> {
+    continue_session_bundle_directory_inner(store, bundle, event_hash, Some(workspace))
 }
 
 #[derive(Clone, Debug)]
@@ -705,10 +733,18 @@ fn validate_image_references(
 fn import_session_bundle_directory(
     store: &mut SqliteSessionStore,
     bundle_dir: &Path,
+    project_root: Option<&str>,
 ) -> Result<SessionBundleImportReport> {
     let report = validate_session_bundle_directory(bundle_dir)?;
-    let manifest: SessionBundleManifest =
+    let mut manifest: SessionBundleManifest =
         read_json(&bundle_dir.join(SESSION_BT_MANIFEST), "manifest")?;
+    if let Some(root) = project_root {
+        manifest.session.project_root = root.into();
+        // A checkout starts a new working tree. Keep the original archive encoding, but
+        // never silently attach the sender's checkpoint files to a future local head.
+        manifest.artifacts.clear();
+        manifest.artifact_mode = SessionBundleArtifactMode::TraceOnly;
+    }
     if store.load_session(manifest.session.session_id)?.is_some() {
         return Err(BelltowerError::InvalidState(format!(
             "session {} already exists",
@@ -872,6 +908,7 @@ fn continue_session_bundle_directory_inner(
     store: &mut SqliteSessionStore,
     bundle_dir: &Path,
     event_hash: Option<&PortableHash>,
+    workspace: Option<&ForkWorkspace>,
 ) -> Result<SessionBundleContinuationReport> {
     let report = validate_session_bundle_directory(bundle_dir)?;
     let manifest: SessionBundleManifest =
@@ -885,10 +922,28 @@ fn continue_session_bundle_directory_inner(
         event_hash,
     )?;
 
-    let imported_session = if store.load_session(manifest.session.session_id)?.is_some() {
+    if let Some(workspace) = workspace
+        && !workspace.files.is_empty()
+        && (workspace.files != manifest.artifacts
+            || workspace.files.iter().any(|file| {
+                file.source_node != parent_node || file.kind != WORKSPACE_FILE_ARTIFACT_KIND
+            }))
+    {
+        return Err(invalid_bundle(
+            "workspace files belong to a different fork point",
+        ));
+    }
+    let imported_session = if let Some(session) = store.load_session(manifest.session.session_id)? {
+        if workspace.is_some_and(|w| w.project_root != session.project_root.as_str()) {
+            return Err(invalid_bundle("local session belongs to another workspace"));
+        }
         false
     } else {
-        import_session_bundle_directory(store, bundle_dir)?;
+        import_session_bundle_directory(
+            store,
+            bundle_dir,
+            workspace.map(|w| w.project_root.as_str()),
+        )?;
         true
     };
     assert_parent_node_imported(store, &parent_node)?;
@@ -907,7 +962,7 @@ fn continue_session_bundle_directory_inner(
         created_at: OffsetDateTime::now_utc(),
         is_default: false,
     };
-    let event = EventEnvelope::new(
+    let mut event = EventEnvelope::new(
         parent_node.session_id,
         branch_id,
         SpanKind::Chain,
@@ -920,6 +975,12 @@ fn continue_session_bundle_directory_inner(
         SESSION_BT_PARENT_NODE_REF_ATTR,
         serde_json::to_value(&parent_node)?,
     );
+    if let Some(workspace) = workspace {
+        event = event.with_attribute(
+            SESSION_BT_FORK_WORKSPACE_ATTR,
+            serde_json::to_value(workspace)?,
+        );
+    }
     store.create_branch_with_event_and_default(&branch, &event)?;
 
     Ok(SessionBundleContinuationReport {
@@ -1163,25 +1224,32 @@ fn classify_bundle_diff(
     SessionBundleDiffRelationship::DifferentLineage
 }
 
-fn export_session_bundle_directory(
+pub(crate) fn export_session_bundle_directory(
     store: &SqliteSessionStore,
     session_id: SessionId,
     output_dir: &Path,
     options: &SessionBundleExportOptions,
+    preserve_imported_assets: bool,
 ) -> Result<SessionBundleManifest> {
     ensure_empty_output_dir(output_dir)?;
     fs::create_dir_all(output_dir.join(SESSION_BT_RAW_CHUNKS_DIR))?;
     fs::create_dir_all(output_dir.join(SESSION_BT_PAYLOADS_DIR))?;
     fs::create_dir_all(output_dir.join(SESSION_BT_ARTIFACTS_DIR))?;
 
-    export_session_bundle_files(store, session_id, options, &mut |name, bytes| {
-        let path = output_dir.join(name);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(path, bytes)?;
-        Ok(())
-    })
+    emit_session_bundle(
+        store,
+        session_id,
+        options,
+        preserve_imported_assets,
+        &mut |name, bytes| {
+            let path = output_dir.join(name);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(path, bytes)?;
+            Ok(())
+        },
+    )
 }
 
 /// Emit the canonical files in a bundle. A verifier can check the same bytes
@@ -1190,6 +1258,16 @@ pub fn export_session_bundle_files(
     store: &SqliteSessionStore,
     session_id: SessionId,
     options: &SessionBundleExportOptions,
+    emit: &mut dyn FnMut(&str, &[u8]) -> Result<()>,
+) -> Result<SessionBundleManifest> {
+    emit_session_bundle(store, session_id, options, true, emit)
+}
+
+fn emit_session_bundle(
+    store: &SqliteSessionStore,
+    session_id: SessionId,
+    options: &SessionBundleExportOptions,
+    preserve_imported_assets: bool,
     emit: &mut dyn FnMut(&str, &[u8]) -> Result<()>,
 ) -> Result<SessionBundleManifest> {
     let session = store
@@ -1216,32 +1294,33 @@ pub fn export_session_bundle_files(
         None
     };
     let original_encoding = imported_assets.as_ref().and_then(|a| a.original_encoding);
-    let (artifact_mode, exported_artifacts) = if let Some(assets) = imported_assets {
-        let mut exported = Vec::new();
-        for artifact in assets.artifacts {
-            let path = artifact
-                .content
-                .path
-                .as_deref()
-                .ok_or_else(|| invalid_bundle("imported artifact path missing"))?;
-            validate_bundle_relative_path(path)?;
-            if hash_bytes(&artifact.bytes) != artifact.content.hash {
-                return Err(invalid_bundle("imported artifact bytes changed"));
+    let (artifact_mode, exported_artifacts) =
+        if let Some(assets) = imported_assets.filter(|_| preserve_imported_assets) {
+            let mut exported = Vec::new();
+            for artifact in assets.artifacts {
+                let path = artifact
+                    .content
+                    .path
+                    .as_deref()
+                    .ok_or_else(|| invalid_bundle("imported artifact path missing"))?;
+                validate_bundle_relative_path(path)?;
+                if hash_bytes(&artifact.bytes) != artifact.content.hash {
+                    return Err(invalid_bundle("imported artifact bytes changed"));
+                }
+                checksums.push(write_bundle_file(emit, path, &artifact.bytes)?);
+                exported.push(ExportedArtifact {
+                    artifact_id: artifact.artifact_id,
+                    kind: artifact.kind,
+                    content: artifact.content,
+                });
             }
-            checksums.push(write_bundle_file(emit, path, &artifact.bytes)?);
-            exported.push(ExportedArtifact {
-                artifact_id: artifact.artifact_id,
-                kind: artifact.kind,
-                content: artifact.content,
-            });
-        }
-        (assets.mode, exported)
-    } else {
-        (
-            options.artifact_mode.clone(),
-            export_artifacts(emit, &session, options, &mut checksums)?,
-        )
-    };
+            (assets.mode, exported)
+        } else {
+            (
+                options.artifact_mode.clone(),
+                export_artifacts(emit, &session, options, &mut checksums)?,
+            )
+        };
 
     let events_bytes = jsonl_bytes(&event_records)?;
     checksums.push(write_bundle_file(emit, SESSION_BT_EVENTS, &events_bytes)?);
@@ -1497,11 +1576,20 @@ fn export_artifacts(
                 "duplicate session bundle artifact id {artifact_id}"
             )));
         }
-        let relative_path = format!(
-            "{SESSION_BT_ARTIFACTS_DIR}/{}-{}",
-            sanitize_bundle_filename(&artifact_id),
-            sanitize_bundle_filename(&display_name)
-        );
+        let relative_path = if artifact.kind == WORKSPACE_FILE_ARTIFACT_KIND {
+            // Logical paths (including nested names) are artifact IDs. Archive filenames are
+            // portable and collision-free even when two logical paths share a basename.
+            format!(
+                "{SESSION_BT_ARTIFACTS_DIR}/{}.bin",
+                hash_bytes(artifact_id.as_bytes()).sha256_hex()
+            )
+        } else {
+            format!(
+                "{SESSION_BT_ARTIFACTS_DIR}/{}-{}",
+                sanitize_bundle_filename(&artifact_id),
+                sanitize_bundle_filename(&display_name)
+            )
+        };
         checksums.push(write_bundle_file(emit, &relative_path, &bytes)?);
         exported.push(ExportedArtifact {
             artifact_id,

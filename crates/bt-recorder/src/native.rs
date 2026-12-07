@@ -55,6 +55,7 @@ pub(crate) fn document(
     let mut members = Vec::new();
     let mut sessions = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut has_files = false;
     let mut todo = vec![(root, None)];
     while let Some((id, parent)) = todo.pop() {
         if !seen.insert(id) || seen.len() > crate::lineage::MAX_MEMBERS {
@@ -65,11 +66,15 @@ pub(crate) fn document(
         let manifest: SessionBundleManifest =
             serde_json::from_slice(&fs::read(dir.join("manifest.json"))?)?;
         let session = manifest.session;
-        if session.session_id != id
-            || session.parent_session_id != parent
-            || !manifest.artifacts.is_empty()
-        {
-            return Err("native session lineage or trace-only scope mismatch".into());
+        if session.session_id != id || session.parent_session_id != parent {
+            return Err("native session lineage mismatch".into());
+        }
+        if !manifest.artifacts.is_empty() {
+            if id != root {
+                return Err("workspace files must belong to the task root".into());
+            }
+            crate::checkout::validate_workspace_files(&manifest.artifacts)?;
+            has_files = true;
         }
         let bytes = fs::read(dir.join("events.jsonl"))?;
         let mut children = BTreeSet::new();
@@ -316,7 +321,9 @@ pub(crate) fn document(
     }
     Ok(TaskDocument {
         format: TaskFormat::BelltowerTask,
-        version: if sessions
+        version: if has_files {
+            3
+        } else if sessions
             .iter()
             .any(|session| session.participants.is_some())
         {
@@ -325,7 +332,11 @@ pub(crate) fn document(
             1
         },
         adapter_version: 2,
-        content_scope: ContentScope::SessionLogsOnly,
+        content_scope: if has_files {
+            ContentScope::SessionLogsAndWorkspaceFiles
+        } else {
+            ContentScope::SessionLogsOnly
+        },
         task: Task {
             version: 1,
             root,

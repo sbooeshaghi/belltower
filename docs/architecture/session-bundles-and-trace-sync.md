@@ -391,6 +391,20 @@ If the source session already exists locally, continue recomputes the selected
 parent event hash from the local store and rejects the operation when it differs
 from the bundle's `event_hash`. Matching `event_id` alone is not sufficient.
 
+A fork into a different local workspace uses a private copy of the verified
+native task. The operator chooses the new project directory. All task members
+in that copy use it, including when the controller restarts. The copy has
+its own journal outside the working directory. Imported event bytes retain
+their original paths and IDs. The fork records its destination, the external
+parent node and an inventory of restored files on its branch creation event.
+
+Task packing can include named workspace files as root-session bundle artifacts.
+Each `workspace_file` artifact uses its relative workspace path as its ID, its
+content reference for the exact bytes, and its source node for the checkpoint.
+The sender selects files explicitly. The recipient can start with an empty
+workspace or restore the files attached to the selected node. Plain exports
+continue to carry only recorded evidence.
+
 The same branch seam is used for local rewind. `CreateBranchRequest` may carry
 `from_event_id`; when present, the runtime creates the child branch with that
 event as `parent_event_id`. Reads and context preparation replay the parent

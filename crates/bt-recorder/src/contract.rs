@@ -15,12 +15,13 @@ pub enum TaskFormat {
 #[serde(rename_all = "snake_case")]
 pub enum ContentScope {
     SessionLogsOnly,
+    SessionLogsAndWorkspaceFiles,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TaskDocument {
     pub format: TaskFormat,
-    #[schemars(range(min = 1, max = 2))]
+    #[schemars(range(min = 1, max = 3))]
     pub version: u32,
     #[schemars(range(min = 1, max = 2))]
     pub adapter_version: u32,

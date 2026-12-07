@@ -96,11 +96,26 @@ enum Command {
         #[arg(long)]
         redact_secrets: bool,
     },
-    /// Freeze captured task logs as one portable .bttrace archive (no workspace files).
+    /// Freeze task evidence, optionally including named files from the current directory.
     Pack {
         session: SessionId,
         #[arg(long)]
         out: PathBuf,
+        /// Include this relative path as a workspace file at the task root's current head.
+        #[arg(long = "include-file", value_name = "RELATIVE_PATH")]
+        files: Vec<PathBuf>,
+    },
+    /// Continue a native .bttrace in a separate local workspace and sibling journal.
+    Fork {
+        archive: PathBuf,
+        /// New working directory. The journal is stored in DIR.belltower/session.sqlite.
+        #[arg(long, value_name = "DIR")]
+        workspace: PathBuf,
+        #[arg(long, value_name = "SHA256")]
+        event_hash: Option<PortableHash>,
+        /// Restore the sender's explicit file selection at this exact fork point.
+        #[arg(long)]
+        restore_files: bool,
     },
     /// Store a verified whole-task snapshot in a filesystem remote.
     Push {
@@ -141,6 +156,20 @@ fn print(value: &impl serde::Serialize) -> Result<()> {
 }
 fn run() -> Result<()> {
     let cli = Cli::parse();
+    if let Command::Fork {
+        archive,
+        workspace,
+        event_hash,
+        restore_files,
+    } = &cli.command
+    {
+        return print(&bt_recorder::fork_archive(
+            archive,
+            workspace,
+            event_hash.as_ref(),
+            *restore_files,
+        )?);
+    }
     if let Command::Serve { port, workspace } = cli.command {
         return tokio::runtime::Runtime::new()?
             .block_on(bt_recorder::serve_workspace(port, workspace.as_deref()));
@@ -290,9 +319,19 @@ fn run() -> Result<()> {
                 print(&recorder.share(session, &out)?)
             }
         }
-        Command::Pack { session, out } => print(&recorder.pack(session, &out)?),
+        Command::Pack {
+            session,
+            out,
+            files,
+        } => print(&recorder.pack_with_workspace_files(
+            session,
+            &out,
+            std::path::Path::new("."),
+            &files,
+        )?),
         Command::Import { path } => print(&recorder.import(&path)?),
-        Command::Attach { .. }
+        Command::Fork { .. }
+        | Command::Attach { .. }
         | Command::Push { .. }
         | Command::Pull { .. }
         | Command::Verify { .. }

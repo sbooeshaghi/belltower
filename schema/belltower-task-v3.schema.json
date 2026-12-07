@@ -1,0 +1,441 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TaskDocument",
+  "type": "object",
+  "properties": {
+    "adapter_version": {
+      "type": "integer",
+      "format": "uint32",
+      "maximum": 2,
+      "minimum": 1
+    },
+    "content_scope": {
+      "$ref": "#/$defs/ContentScope"
+    },
+    "format": {
+      "$ref": "#/$defs/TaskFormat"
+    },
+    "sessions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SessionDocument"
+      }
+    },
+    "task": {
+      "$ref": "#/$defs/Task"
+    },
+    "version": {
+      "type": "integer",
+      "format": "uint32",
+      "maximum": 3,
+      "minimum": 1
+    }
+  },
+  "additionalProperties": false,
+  "if": {
+    "properties": {
+      "version": {
+        "const": 1
+      }
+    }
+  },
+  "required": [
+    "format",
+    "version",
+    "adapter_version",
+    "content_scope",
+    "task",
+    "sessions"
+  ],
+  "then": {
+    "properties": {
+      "sessions": {
+        "items": {
+          "not": {
+            "required": [
+              "participants"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "CaptureHealth": {
+      "type": "object",
+      "properties": {
+        "incomplete_tail": {
+          "type": "boolean"
+        },
+        "malformed_records": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "pending_tools": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "incomplete_tail",
+        "malformed_records",
+        "pending_tools"
+      ]
+    },
+    "ContentScope": {
+      "type": "string",
+      "enum": [
+        "session_logs_only",
+        "session_logs_and_workspace_files"
+      ]
+    },
+    "Entry": {
+      "type": "object",
+      "properties": {
+        "call_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "end": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "parent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "timestamp": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "title",
+        "text",
+        "line",
+        "start",
+        "end"
+      ]
+    },
+    "Format": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "codex",
+        "claude",
+        "belltower"
+      ]
+    },
+    "Identity": {
+      "type": "object",
+      "properties": {
+        "children": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "named_children": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "owner": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "task_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "children",
+        "named_children"
+      ]
+    },
+    "Lifecycle": {
+      "description": "This describes observed lifecycle signals, never whether the task succeeded.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "state"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "line": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "state": {
+              "type": "string",
+              "const": "open"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "line"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "line": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "signal": {
+              "type": "string"
+            },
+            "state": {
+              "type": "string",
+              "const": "terminal_observed"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "line",
+            "signal"
+          ]
+        }
+      ]
+    },
+    "Origin": {
+      "type": "string",
+      "enum": [
+        "source_record",
+        "inherited_context"
+      ]
+    },
+    "SessionDocument": {
+      "type": "object",
+      "properties": {
+        "coverage": {
+          "type": "string"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TraceEvent"
+          }
+        },
+        "evidence_path": {
+          "type": "string"
+        },
+        "harness": {
+          "$ref": "#/$defs/Format"
+        },
+        "health": {
+          "$ref": "#/$defs/CaptureHealth"
+        },
+        "lifecycle": {
+          "$ref": "#/$defs/Lifecycle"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "participants": {
+          "description": "Most recent directory recorded in this session. Absent in v1.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "session_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "harness",
+        "evidence_path",
+        "models",
+        "lifecycle",
+        "health",
+        "coverage",
+        "events"
+      ]
+    },
+    "Task": {
+      "type": "object",
+      "properties": {
+        "members": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskMember"
+          }
+        },
+        "root": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "root",
+        "members",
+        "warnings"
+      ]
+    },
+    "TaskFormat": {
+      "type": "string",
+      "enum": [
+        "belltower.task"
+      ]
+    },
+    "TaskMember": {
+      "type": "object",
+      "properties": {
+        "captured_bytes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "identity": {
+          "$ref": "#/$defs/Identity"
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "relationship": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "source_hash": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "relationship",
+        "identity",
+        "source_hash",
+        "captured_bytes"
+      ]
+    },
+    "TraceEvent": {
+      "type": "object",
+      "properties": {
+        "entry": {
+          "$ref": "#/$defs/Entry"
+        },
+        "origin": {
+          "$ref": "#/$defs/Origin"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "origin",
+        "entry"
+      ]
+    }
+  }
+}

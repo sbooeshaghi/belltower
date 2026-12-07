@@ -201,8 +201,9 @@ collect new children or bytes. Task import checks the entire package and source
 relationships before writing, and preflights existing-session conflicts. Member
 imports are individually atomic: a killed importer can leave a valid subset;
 retrying the same package completes it without duplication. All sources can be
-absent when importing or reviewing. A re-export from an unchanged imported task
-has the same snapshot identity.
+absent when importing or reviewing. Re-exporting an unchanged logs-only task
+retains its snapshot identity. Each new export includes only the workspace
+files the sender explicitly selects.
 
 `attach --children --view` is not supported yet; follow captures while separate
 `view/share --children` commands create frozen task review folders. Task packages
@@ -225,12 +226,30 @@ bt-record --db recipient.sqlite import task.bttrace
 
 The native `.bttrace` archive preserves exact session evidence and supplies a
 versioned JSON document with the task graph, normalized events, source ranges,
-coverage and incomplete-session indicators. It does not bundle referenced
-papers, downloaded datasets or workspace files. Content already printed in a
+coverage and incomplete-session indicators. Content already printed in a
 log remains evidence. Ingestion verifies the archive and rebuilds the document
 from the preserved logs before returning it. Existing directory exports remain
 supported. See the [portable task contract](portable-task-contract.md) for the
 schemas, validation limits, webapp integration and recovery behavior.
+
+### Fork into a different workspace
+
+Run the packing command from the directory that holds the files you want to
+share. Repeat `--include-file` for each relative path. This captures the bytes
+present at packing time and attaches them to the root session's current head.
+
+```sh
+bt-record --db /path/to/source.sqlite pack ROOT_SESSION --include-file plate.csv --out assay.bttrace
+bt-record fork assay.bttrace --workspace ./assay-copy --restore-files
+bt-server --web --database ./assay-copy.belltower/session.sqlite
+```
+
+The working directory is `assay-copy`. The JSON fork receipt gives the new
+branch, original event ID and hash, restored filenames, and journal location.
+Use `--event-hash sha256:…` to select an earlier event. Files can be restored
+at their recorded checkpoint. Omit `--restore-files` for an empty workspace,
+even when the sender included files. The source archive and original workspace
+can be moved away before starting the new server.
 
 ## Trackio workflow comparison
 

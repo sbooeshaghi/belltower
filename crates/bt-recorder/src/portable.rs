@@ -51,9 +51,11 @@ pub fn archive_schema() -> schemars::Schema {
     schemars::schema_for!(ArchiveManifest)
 }
 fn safe_name(name: &str) -> bool {
+    name.is_ascii() && portable_relative_name(name)
+}
+pub(crate) fn portable_relative_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 512
-        && name.is_ascii()
         && !name.contains(['\\', ':', '*', '?', '"', '<', '>', '|'])
         && !name.bytes().any(|b| b < 32 || b == 127)
         && name.split('/').count() <= 12
@@ -185,7 +187,7 @@ fn prepare(
         return Err("archive contents changed or inventory is incomplete".into());
     }
     let document: TaskDocument = serde_json::from_slice(&fs::read(incoming.join("task.json"))?)?;
-    if !matches!(document.version, 1 | 2)
+    if !matches!(document.version, 1..=3)
         || !matches!(document.adapter_version, 1 | 2)
         || document.task.version != 1
         || document.task.members.is_empty()
@@ -379,6 +381,49 @@ impl Recorder {
         }
         write_archive(stage.path(), document, out, |path, _| verify_archive(path))
     }
+
+    /// Capture only the named files under the operator's chosen directory.
+    pub fn pack_with_workspace_files(
+        &self,
+        root: SessionId,
+        out: &Path,
+        source: &Path,
+        files: &[std::path::PathBuf],
+    ) -> Result<Verification> {
+        if files.is_empty() {
+            return self.pack(root, out);
+        }
+        if self.source(root)?.is_some() {
+            return Err("including workspace files requires a native Belltower task".into());
+        }
+        let options = crate::checkout::capture_workspace_files(source, files, MAX_FILE, MAX_TOTAL)?;
+        pack_native_task(root, out, |directory| {
+            self.store
+                .freeze_task_evidence_with_artifacts(root, directory, &options)
+        })
+    }
+}
+
+/// Fork just the validated, privately unpacked task. Neither the sender's database nor the
+/// sender's project directory is opened when placing the checkout.
+pub fn fork_archive(
+    archive: &Path,
+    workspace: &Path,
+    event: Option<&PortableHash>,
+    restore_files: bool,
+) -> Result<crate::ForkReport> {
+    let prepared = prepare(archive, |_| {})?;
+    let root = prepared.document.task.root;
+    if prepared.probe.source(root)?.is_some() {
+        return Err("forking requires a native Belltower task".into());
+    }
+    crate::checkout::fork(
+        &prepared.incoming,
+        &prepared.document.task,
+        workspace,
+        event,
+        restore_files,
+    )
 }
 
 /// Package a private staging directory populated by freeze_task_evidence.
