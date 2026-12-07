@@ -1,4 +1,5 @@
 // context.rs keeps one bounded runtime concern out of `runtime.rs`; cross-crate ownership remains unchanged.
+use super::report_context::FinalReportProjection;
 use super::support::*;
 use super::*;
 use std::time::Instant;
@@ -79,6 +80,7 @@ struct PreviousCompactionState {
 /// Frozen once before asking a provider to summarize. History arriving while
 /// it works remains beyond this frame and can be admitted to the next call.
 pub(crate) struct ContextFrame {
+    reports: FinalReportProjection,
     records: Vec<ContextMessageRecord>,
     sources: Vec<bt_core::ContextMessageSourceRef>,
     file_versions: bt_tools::FileVersions,
@@ -395,8 +397,12 @@ impl BelltowerRuntime {
             .as_ref()
             .filter(|_| restored)
             .and_then(|prev| prev.seq_id);
+        let reports =
+            self.final_report_projection(session, branch, records.iter().map(|r| &r.message))?;
+        reports.render(records.iter_mut().map(|r| &mut r.message));
         let observed = self.observed_context_tokens(session, branch, &records, after)?;
         Ok(ContextFrame {
+            reports,
             records,
             sources,
             file_versions,
@@ -509,6 +515,8 @@ impl BelltowerRuntime {
                     summary_override: compaction_inputs.summary_override,
                 },
             );
+            // A new checkpoint may discard the occurrence that carried the report body.
+            frame.reports.render(output.request.messages.iter_mut());
             output
                 .request
                 .provider_endpoint

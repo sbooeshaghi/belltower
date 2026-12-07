@@ -132,6 +132,7 @@ mod delegation;
 pub use attachments::JournalCommit;
 pub use budget::CompletionAdmission;
 mod projections;
+mod reports;
 mod search;
 use admission::{
     validate_queued_continuation_events, validate_resumed_continuation_events,

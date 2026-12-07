@@ -72,7 +72,7 @@ impl Workspace {
         let mut store = SqliteSessionStore::open_in_memory()?;
         let mut root = None;
         let mut seen = BTreeSet::new();
-        let mut sessions = Vec::new();
+        let mut imported = Vec::new();
         for bundle in &spec.bundles {
             let report = store.import_session_bundle_directory(resolve(directory, bundle)?)?;
             let record = store
@@ -90,10 +90,16 @@ impl Workspace {
             if !seen.insert(record.session_id) {
                 return Err("duplicate workspace session".into());
             }
+            imported.push((record, report));
+        }
+        // Legacy report links may point to a child bundle later in the manifest.
+        let mut sessions = Vec::new();
+        for (record, report) in imported {
             let (events, usage) = conversation(&store, record.session_id)?;
+            let reports = crate::native::report_labels(&store, record.session_id)?;
             sessions.push(json!({
                 "session": record, "events": events, "usage": usage, "hash": report.bundle_hash,
-                "eventCount": report.event_count,
+                "eventCount": report.event_count, "reports": reports,
             }));
         }
         let root = root.ok_or("missing workspace root")?;

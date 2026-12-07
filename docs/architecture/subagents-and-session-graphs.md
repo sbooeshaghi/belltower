@@ -66,6 +66,19 @@ that turn. Only a waking instruction or question creates an obligation to
 reply. A child's final answer settles that assignment once. A direct answer
 to a claimed question settles the question immediately.
 
+A single final assistant message can answer several assignments from the same
+recipient. Each assignment keeps its own delivery and settlement. Both halves
+of an automatic result carry `attributes["belltower.report"]`: `message_id` is
+the final assistant message in the source turn and `request_event_id` is the
+original sent instruction or question in the recipient's journal. The chat and
+the model can then read the answer once and follow each assignment separately.
+Older traces can recover these links from the recorded settlements when the
+completed turn's last assistant message exactly matches the delivered report.
+The reader leaves ambiguous deliveries separate. The model can use `inspect`
+on either receipt's context message ID to recover its original text.
+Explicit messages, progress updates, other branches and other turns keep their
+own identities.
+
 This is intentionally bounded:
 
 - messages are limited to distinct sessions sharing one lineage root; parent,

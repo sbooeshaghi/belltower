@@ -7970,3 +7970,298 @@ fn new_ancestor_deadline_interrupts_active_child_and_survives_restart() {
             .is_err()
     );
 }
+
+#[derive(Default)]
+struct ReportCaptureProvider {
+    requests: std::sync::Mutex<Vec<CompletionRequest>>,
+}
+
+impl Provider for ReportCaptureProvider {
+    fn provider_id(&self) -> &str {
+        "report-fixture"
+    }
+
+    fn validate(&self) -> BoxFuture<'_, bt_core::Result<ConnectionStatus>> {
+        Box::pin(async { Ok(ConnectionStatus::Healthy) })
+    }
+
+    fn stream_completion(
+        &self,
+        request: CompletionRequest,
+    ) -> BoxFuture<'_, bt_core::Result<BoxStream<bt_core::Result<bt_core::CompletionChunk>>>> {
+        use bt_core::CompletionDelta;
+        let mut requests = self.requests.lock().unwrap();
+        let first = requests.is_empty();
+        requests.push(request);
+        let (mut deltas, reason) = if first {
+            (
+                vec![
+                    CompletionDelta::OpenToolCall {
+                        call_id: "read-fixture".into(),
+                        tool_name: "read".into(),
+                        arguments: Some(json!({"path":"fixture.txt","call_id":"read-fixture"})),
+                    },
+                    CompletionDelta::CloseToolCall {
+                        call_id: "read-fixture".into(),
+                    },
+                ],
+                FinishReason::ToolUse,
+            )
+        } else {
+            (
+                vec![CompletionDelta::AppendText {
+                    text: "Reviewed the evidence.".into(),
+                }],
+                FinishReason::Stop,
+            )
+        };
+        deltas.push(CompletionDelta::Finished {
+            reason,
+            provider_reason: "fixture".into(),
+        });
+        Box::pin(async move {
+            Ok(
+                Box::pin(futures_util::stream::iter([Ok(bt_core::CompletionChunk {
+                    deltas,
+                    reported_cost_usd: None,
+                    serving_provider: None,
+                    llm_call_ordinal: None,
+                    usage: None,
+                    raw: None,
+                })])) as BoxStream<_>,
+            )
+        })
+    }
+}
+
+struct ReportCaptureAdapters(Arc<ReportCaptureProvider>);
+
+impl TurnExecutionAdapters for ReportCaptureAdapters {
+    fn build_tool_registry<'a>(
+        &'a self,
+        _session: &'a bt_core::SessionRecord,
+        _branch_id: bt_core::BranchId,
+    ) -> TurnAdapterFuture<'a, BuiltInToolRegistry> {
+        Box::pin(async {
+            let mut tools = BuiltInToolRegistry::default();
+            tools.register(bt_tools::ReadTool);
+            Ok(tools)
+        })
+    }
+
+    fn provider_for_connection<'a>(
+        &'a self,
+        _connection: &'a ConnectionDescriptor,
+    ) -> TurnAdapterFuture<'a, Arc<dyn Provider>> {
+        let provider: Arc<dyn Provider> = self.0.clone();
+        Box::pin(async move { Ok(provider) })
+    }
+}
+
+#[tokio::test]
+async fn provider_sees_one_child_final_across_wake_active_delivery_and_reopen() {
+    let config = BelltowerConfig::from_embedded().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("session.sqlite");
+    std::fs::write(
+        directory.path().join("fixture.txt"),
+        "Separate tool output.",
+    )
+    .unwrap();
+    let runtime = BelltowerRuntime::open(config.clone(), &file).unwrap();
+    let (parent, parent_branch) = runtime
+        .create_session(
+            directory.path().to_str().unwrap().into(),
+            ConnectionId::new("openai"),
+            Some("o4-mini".into()),
+            SessionToolMode::Extended,
+            None,
+            None,
+        )
+        .unwrap();
+    let (child, child_branch) = runtime
+        .spawn_child_session(
+            parent.session_id,
+            parent_branch.branch_id,
+            None,
+            "Review the same finding under both assignments.".into(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let assignments = ["Review the parser.", "Review the serializer."].map(|text| {
+        runtime
+            .send_related_session_message(
+                parent.session_id,
+                parent_branch.branch_id,
+                None,
+                child.session_id,
+                child_branch.branch_id,
+                RelatedSessionMessageKind::Instruction,
+                RelatedSessionDeliveryMode::Wake,
+                None,
+                text.into(),
+                Vec::new(),
+            )
+            .unwrap()
+    });
+    let child_turn = runtime
+        .claim_next_related_session_message(child.session_id)
+        .unwrap()
+        .unwrap();
+    assert!(
+        runtime
+            .claim_related_messages_for_active_turn(
+                child.session_id,
+                child_branch.branch_id,
+                child_turn.turn_id(),
+                &[assignments[1].message_id],
+            )
+            .unwrap()
+    );
+    let report =
+        "One exact finding about the parser and serializer.\n".repeat(48) + "Conclusion: λ🦉";
+    let child_final = Message::text(Role::Assistant, &report);
+    runtime
+        .append_raw_message(
+            &child,
+            &child_branch,
+            child_final.clone(),
+            Some(child_turn.turn_id()),
+        )
+        .unwrap();
+    runtime
+        .record_turn_finished(
+            child.session_id,
+            child_branch.branch_id,
+            child_turn.turn_id(),
+            "openai-compatible".into(),
+            "o4-mini".into(),
+            "completed".into(),
+            Some("stop".into()),
+            1,
+        )
+        .unwrap();
+    assert_eq!(
+        runtime
+            .record_related_turn_outcome(
+                child.session_id,
+                child_branch.branch_id,
+                child_turn.turn_id(),
+                crate::TurnRunStopReason::Complete,
+            )
+            .unwrap(),
+        2
+    );
+    let parent_turn = runtime
+        .claim_next_related_session_message(parent.session_id)
+        .unwrap()
+        .unwrap();
+    let adapter = ReportCaptureAdapters(Arc::new(ReportCaptureProvider::default()));
+    let outcome = runtime
+        .turn_orchestrator()
+        .run_session_turns(
+            &adapter,
+            TurnRunRequest::new(parent.clone(), parent_branch.clone(), parent_turn).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.stop_reason, crate::TurnRunStopReason::Complete);
+    let body = |request: &CompletionRequest| {
+        request
+            .messages
+            .iter()
+            .flat_map(Message::text_parts)
+            .filter(|part| part.contains(&report))
+            .count()
+    };
+    {
+        let requests = adapter.0.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(body(&requests[0]), 1);
+        assert_eq!(body(&requests[1]), 1);
+        let report_context = requests[1]
+            .messages
+            .iter()
+            .flat_map(Message::text_parts)
+            .collect::<Vec<_>>()
+            .join("\n");
+        for assignment in &assignments {
+            assert!(report_context.contains(&assignment.message_id.to_string()));
+            assert!(report_context.contains(&assignment.sent_event_id.to_string()));
+        }
+        assert!(report_context.contains(&child_final.message_id.to_string()));
+    }
+    let replies = runtime
+        .related_session_messages(parent.session_id)
+        .unwrap()
+        .into_iter()
+        .filter(|record| {
+            record.direction == RelatedSessionMessageDirection::Received
+                && record.message.kind == RelatedSessionMessageKind::Result
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(replies.len(), 2);
+    for reply in &replies {
+        assert_eq!(reply.status, RelatedSessionMessageStatus::Claimed);
+        assert_eq!(&reply.message.text, &report);
+    }
+
+    drop(runtime);
+    // Older archives have both settlements and the child's assistant message, but
+    // lack the explicit report reference. Exercise their native read path on reopen.
+    let journal = rusqlite::Connection::open(&file).unwrap();
+    assert_eq!(journal.execute(
+        r#"UPDATE events SET event_json=json_remove(event_json, '$.attributes."belltower.report"')
+           WHERE event_kind='session.related_message.recorded'
+             AND json_type(event_json, '$.attributes."belltower.report"')='object'"#,
+        [],
+    ).unwrap(), 4);
+    drop(journal);
+    let reopened = BelltowerRuntime::open(config, &file).unwrap();
+    let UserMessageAdmission::Started(later_turn) = reopened
+        .admit_user_message(
+            &parent,
+            &parent_branch,
+            Message::text(Role::User, "Follow up."),
+        )
+        .unwrap()
+    else {
+        panic!("reopened parent is idle");
+    };
+    reopened
+        .turn_orchestrator()
+        .run_session_turns(
+            &adapter,
+            TurnRunRequest::new(parent.clone(), parent_branch.clone(), later_turn).unwrap(),
+        )
+        .await
+        .unwrap();
+    let requests = adapter.0.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(body(&requests[2]), 1);
+    let (hits, _) = reopened
+        .search_chat_page(parent.session_id, "exact finding", None)
+        .unwrap();
+    let receipt_hits: Vec<_> = hits
+        .iter()
+        .filter(|hit| replies.iter().any(|r| r.event_id == hit.event_id))
+        .collect();
+    assert_eq!(receipt_hits.len(), 1);
+    assert_eq!(
+        receipt_hits[0].event_id,
+        replies.iter().max_by_key(|r| r.seq_id).unwrap().event_id
+    );
+    for reply in &replies {
+        let exact = reopened
+            .branch_message_by_id(
+                parent.session_id,
+                parent_branch.branch_id,
+                reply.message.context_message_id,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(exact.text_parts().next(), Some(report.as_str()));
+    }
+}

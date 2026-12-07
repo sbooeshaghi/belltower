@@ -41,8 +41,9 @@ export function appendChunk(partial, event, model) {
   return partial;
 }
 
-export function conversation(events, display = id => id) {
+export function conversation(events, display = id => id, reportSources) {
   const blocks = [];
+  const reports = new Map();
   const calls = new Map();
   const pending = new Map();
   const completions = new Map();
@@ -163,10 +164,23 @@ export function conversation(events, display = id => id) {
       }
     } else if (tag === 'RelatedSessionMessageRecorded' && data.direction === 'received') {
       const message = data.message;
-      if (['instruction', 'result', 'progress'].includes(message.kind)) {
-        add({type:'handoff', event, session:message.source_session_id, turn:message.caused_by_turn_id,
-          text:message.text, report:message.kind === 'result'});
+      if (!['instruction', 'result', 'progress'].includes(message.kind)) continue;
+      const block = {type:'handoff', event, session:message.source_session_id, turn:message.caused_by_turn_id,
+        text:message.text, report:message.kind === 'result'};
+      const proof = block.report && (event.attributes?.['belltower.report'] ?? reportSources?.[event.event_id]);
+      if (proof?.message_id && proof.request_event_id && message.source_branch_id && message.caused_by_turn_id) {
+        const key = JSON.stringify([event.session_id, event.branch_id, message.source_session_id,
+          message.source_branch_id, message.caused_by_turn_id, proof.message_id]);
+        const delivery = {event, requestEventId:proof.request_event_id};
+        const group = reports.get(key);
+        if (group) {
+          group.deliveries.push(delivery);
+          continue;
+        }
+        block.deliveries = [delivery];
+        reports.set(key, block);
       }
+      add(block);
     } else if (tag === 'ContextCompacted' && data.reason?.includes('summary=fallback_digest')) {
       const failed = summaryFailures.get(event.turn_id);
       if (failed) {

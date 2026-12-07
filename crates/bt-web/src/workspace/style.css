@@ -340,6 +340,15 @@ h1 {
   text-underline-offset: 2px;
 }
 .review .evidence { margin-top: 2px; }
+.report-assignments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 9px;
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 11px;
+}
 .text-limit { margin-top: 3px; }
 .text-limit summary { color: var(--accent); font-size: 11px; padding: 3px 0; }
 .text-limit .long-text { max-height: 310px; overflow: auto; margin-top: 4px; }

@@ -20,6 +20,8 @@ pub(super) struct ChatLabels {
     participants: BTreeMap<SessionId, BTreeMap<String, String>>,
     peers: BTreeMap<EventId, SessionId>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) reports: BTreeMap<EventId, crate::native::ReportLabel>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     images: BTreeMap<SessionId, BTreeMap<String, Vec<ChatImage>>>,
     #[serde(skip)]
     calls: BTreeMap<(SessionId, TurnId, u32), String>,

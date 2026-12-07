@@ -288,10 +288,10 @@ impl BelltowerRuntime {
         turn_id: TurnId,
         stop_reason: TurnRunStopReason,
     ) -> Result<usize> {
-        let (kind, text) = match stop_reason {
-            TurnRunStopReason::Complete => (
-                RelatedSessionMessageKind::Result,
-                self.store
+        let (kind, text, final_message) = match stop_reason {
+            TurnRunStopReason::Complete => {
+                let assistant = self
+                    .store
                     .lock()
                     .map_err(|_| {
                         bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned())
@@ -299,29 +299,47 @@ impl BelltowerRuntime {
                     .load_messages_for_turn(session_id, branch_id, turn_id)?
                     .into_iter()
                     .rev()
-                    .find(|message| message.role == Role::Assistant)
-                    .map(|message| message.text_parts().collect::<Vec<_>>().join("\n"))
-                    .filter(|text| !text.trim().is_empty())
-                    .unwrap_or_else(|| "Related-session turn completed.".to_owned()),
-            ),
+                    .find(|message| message.role == Role::Assistant);
+                let (text, origin) = assistant
+                    .map(|message| {
+                        (
+                            message.text_parts().collect::<Vec<_>>().join("\n"),
+                            Some(message.message_id),
+                        )
+                    })
+                    .filter(|(text, _)| !text.trim().is_empty())
+                    .unwrap_or_else(|| ("Related-session turn completed.".to_owned(), None));
+                (RelatedSessionMessageKind::Result, text, origin)
+            }
             TurnRunStopReason::AwaitingApproval => (
                 RelatedSessionMessageKind::Progress,
                 "Related-session turn is waiting for tool approval.".to_owned(),
+                None,
             ),
             TurnRunStopReason::AwaitingInput => (
                 RelatedSessionMessageKind::Progress,
                 "Related-session turn is waiting for operator input.".to_owned(),
+                None,
             ),
             TurnRunStopReason::BudgetExhausted => (
                 RelatedSessionMessageKind::Error,
                 "Related-session turn stopped because its budget was exhausted.".to_owned(),
+                None,
             ),
             TurnRunStopReason::Cancelled => (
                 RelatedSessionMessageKind::Error,
                 "Related-session turn was cancelled.".to_owned(),
+                None,
             ),
         };
-        self.record_related_reply_obligations(session_id, branch_id, turn_id, kind, text)
+        self.record_related_reply_obligations(
+            session_id,
+            branch_id,
+            turn_id,
+            kind,
+            text,
+            final_message,
+        )
     }
 
     pub fn record_related_turn_failure(
@@ -337,6 +355,7 @@ impl BelltowerRuntime {
             turn_id,
             RelatedSessionMessageKind::Error,
             format!("Related-session turn failed: {error}"),
+            None,
         )
     }
 
@@ -387,6 +406,7 @@ impl BelltowerRuntime {
         turn_id: TurnId,
         kind: RelatedSessionMessageKind,
         text: String,
+        final_message: Option<bt_core::MessageId>,
     ) -> Result<usize> {
         let records = self.related_session_messages(session_id)?;
         let obligations = records
@@ -430,7 +450,7 @@ impl BelltowerRuntime {
                 continue;
             }
 
-            let (_, sent, received) = Self::related_session_message_events(
+            let (_, mut sent, mut received) = Self::related_session_message_events(
                 session_id,
                 branch_id,
                 Some(turn_id),
@@ -442,6 +462,14 @@ impl BelltowerRuntime {
                 text.clone(),
                 Vec::new(),
             )?;
+            if let Some(message_id) = final_message {
+                let report = serde_json::json!(bt_core::FinalReportRef {
+                    message_id,
+                    request_event_id: obligation.counterpart_event_id,
+                });
+                sent = sent.with_attribute(bt_core::FINAL_REPORT_ATTRIBUTE, report.clone());
+                received = received.with_attribute(bt_core::FINAL_REPORT_ATTRIBUTE, report);
+            }
             if self
                 .commit_terminal_reply(
                     obligation.message.message_id,

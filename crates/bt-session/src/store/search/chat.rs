@@ -46,7 +46,10 @@ impl SqliteSessionStore {
             let event = evidence
                 .query_row([seq], parse_search_event)
                 .map_err(storage_error)?;
-            if let Some(hit) = chat_hit(&event, query)? {
+            if let Some(hit) = chat_hit(&event, query)?
+                && !matches!(&event.payload, EventPayload::RelatedSessionMessageRecorded { message, .. }
+                    if self.has_later_report_delivery(message, *seq)?)
+            {
                 results.push(hit);
             }
             if results.len() == HITS_PER_PAGE || index + 1 == SCAN_PER_PAGE {

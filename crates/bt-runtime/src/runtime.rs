@@ -48,6 +48,7 @@ mod lineage;
 mod queries;
 mod records;
 mod related_sessions;
+mod report_context;
 mod services;
 mod sessions;
 mod support;

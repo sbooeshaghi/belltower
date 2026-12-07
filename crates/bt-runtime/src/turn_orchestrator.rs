@@ -136,6 +136,11 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
         appended_from: usize,
     ) -> futures_util::future::BoxFuture<'a, Result<bool>> {
         Box::pin(async move {
+            self.runtime.project_final_reports(
+                self.session_id,
+                self.branch_id,
+                &mut request.messages,
+            )?;
             let observed = previous_total.map(|total| {
                 request.messages[appended_from..]
                     .iter()

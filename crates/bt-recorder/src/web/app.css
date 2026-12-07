@@ -37,3 +37,5 @@ body.reviewing{height:100dvh;overflow:hidden;display:flex;flex-direction:column}
   .viewer-panes { flex-direction:column-reverse; }
   #graph-panel { width:100%; max-height:40%; border-inline-start:0; border-bottom:1px solid #eee; }
 }
+
+.report-assignments{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin-top:7px;color:#666;font-size:11px}

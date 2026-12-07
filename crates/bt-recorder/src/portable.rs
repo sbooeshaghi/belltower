@@ -298,6 +298,7 @@ pub(crate) struct ReviewArchive {
     pub report: Verification,
     pub sources: BTreeMap<SessionId, Vec<u8>>,
     pub images: BTreeMap<PortableHash, bt_core::ImageInput>,
+    pub reports: BTreeMap<bt_core::EventId, crate::native::ReportLabel>,
 }
 /// The viewer reads from the validator's private native store, never source paths.
 pub(crate) fn review_archive(
@@ -315,6 +316,13 @@ pub(crate) fn review_archive(
     })?;
     let usage = prepared.usage()?;
     let probe = &prepared.probe;
+    let mut reports = BTreeMap::new();
+    for member in &prepared.document.task.members {
+        reports.extend(crate::native::report_labels(
+            &probe.store,
+            member.session_id,
+        )?);
+    }
     let sources = prepared
         .document
         .task
@@ -350,6 +358,7 @@ pub(crate) fn review_archive(
         report: prepared.report,
         sources,
         images,
+        reports,
     })
 }
 impl Recorder {

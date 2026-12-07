@@ -81,16 +81,41 @@ export function buckets(events, start, end, count = 180) {
   return [...groups.values()];
 }
 
+export function reportGroupKey(event) {
+  const proof = event.report;
+  if (event.entry.title !== 'Received · Result' || !event.peer || !proof?.message_id
+    || !proof.request_event_id || !proof.branch_id || !proof.source_branch_id || !proof.turn_id) return null;
+  return JSON.stringify([event.session.session_id, proof.branch_id, event.peer.session_id,
+    proof.source_branch_id, proof.turn_id, proof.message_id]);
+}
+
+export function reportAssignment(events, delivery) {
+  return events.find(event => event.session.session_id === delivery.session.session_id
+    && event.entry.id === delivery.report.request_event_id && event.origin !== 'inherited_context'
+    && ['Sent · Instruction', 'Sent · Question'].includes(event.entry.title));
+}
+
 // Chat is a presentation of activity in source order, never a replacement log.
 export function conversation(events) {
   const ordered = [...events].sort((a,b) => a.order[0] - b.order[0] || a.order[1] - b.order[1]);
   const blocks = [];
+  const reports = new Map();
   for (const event of ordered) {
+    const key = reportGroupKey(event);
+    const report = reports.get(key);
+    if (report) {
+      report.events.push(event);
+      continue;
+    }
     const type = event.peer || ['user','assistant'].includes(event.entry.kind) ? 'message' : 'activity';
     const last = blocks.at(-1);
     if (type === 'activity' && last?.type === type && last.events[0].session.session_id === event.session.session_id
         && last.events[0].origin === event.origin) last.events.push(event);
-    else blocks.push({type,events:[event]});
+    else {
+      const block = {type,events:[event]};
+      blocks.push(block);
+      if (key) reports.set(key, block);
+    }
   }
   return blocks;
 }

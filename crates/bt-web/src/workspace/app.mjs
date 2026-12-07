@@ -434,7 +434,7 @@ async function start() {
     const record = view.session, names = recordedRoster(view);
     const boundary = view.events.findLast(e => e.payload.TurnStarted || e.payload.TurnFinished || e.payload.SessionEnded);
     return [record.session_id, {...view, agentStatus:boundary ? eventLabel(boundary) : 'Idle', name:record.display_name || 'Subagent', names, toolCount:view.events.filter(e => kind(e) === 'ToolCallRequested').length,
-      blocks:conversation(view.events,id => names?.[id] || rootNames[id] || id)}];
+      blocks:conversation(view.events,id => names?.[id] || rootNames[id] || id, view.reports)}];
   }));
   let root = sessions.get(workspace.root);
   let firstSpeaker = root?.blocks.find(block => block.role === 'User')?.author;
@@ -1960,10 +1960,10 @@ async function start() {
       ]);
       if (signal.aborted) return;
       original = exact;
-      const context = {events:[original]};
+      const context = {events:[]};
       addChatPage(context, page);
       view.searchContext = context;
-      view.searchFocus = {id:result.event_id};
+      view.searchFocus = {id:result.event_id, original};
     }
     renderThread();
     const target = thread.querySelector('.current-match');
@@ -2134,7 +2134,7 @@ async function start() {
     if (live && selected) drafts.set(selected.session.session_id, input.value);
     selected = next;
     if (next.dirty) {
-      next.blocks = conversation(next.events, display);
+      next.blocks = conversation(next.events, display, next.reports);
       next.dirty = false;
     }
     if (live) {
@@ -2164,6 +2164,39 @@ async function start() {
 
   const exactEvent = event => sessions.get(event.session_id).chat.event(event.event_id);
   const eventEvidence = (event, label) => evidence(event, label, exactEvent);
+
+  async function inspectAssignment(sessionId, eventId, index) {
+    const title = 'Assignment ' + index;
+    const version = inspect(title, eventId, 'Loading the original assignment…');
+    try {
+      const view = sessions.get(sessionId);
+      const original = live ? await view.chat.event(eventId)
+        : view?.events.find(event => event.event_id === eventId);
+      if (version !== inspectorVersion || !$('inspector').open) return;
+      const record = original?.payload.RelatedSessionMessageRecorded;
+      if (record?.direction !== 'sent' || !['instruction', 'question'].includes(record.message.kind)) {
+        throw new Error('The original assignment is unavailable.');
+      }
+      $('inspector-title').textContent = (record.message.kind === 'question' ? 'Question ' : 'Instruction ') + index;
+      const raw = element('details', null, 'text-limit');
+      raw.append(element('summary', 'Recorded event'), element('pre', pretty(original)));
+      $('inspector-body').replaceChildren(messageText(record.message.text, '', 'message-body'), raw);
+    } catch (error) {
+      if (version === inspectorVersion && $('inspector').open) inspect(title, eventId, error.message);
+    }
+  }
+
+  function reportAssignments(block) {
+    const links = element('div', null, 'report-assignments');
+    links.append(element('span', 'Assignments'));
+    for (const [index, {event, requestEventId}] of block.deliveries.entries()) {
+      const link = button(String(index + 1), () => inspectAssignment(event.session_id, requestEventId, index + 1), 'text-button');
+      link.setAttribute('aria-label', 'Open assignment ' + (index + 1));
+      links.append(link);
+    }
+    return links;
+  }
+
   function renderBlock(block, query, prior, searchEvent) {
     const {event} = block;
     if (block.type === 'activity') return renderActivity(block, query, live, exactEvent, prior, searchEvent);
@@ -2235,12 +2268,24 @@ async function start() {
         ? button(sender === root ? 'Task agent' : sender.name, () => select(block.session, block.turn), 'review-link')
         : element('strong', 'Agent'), time(event));
       node.append(meta);
-      if (event.deferred) {
+      const shown = block.deliveries?.find(delivery => delivery.event.event_id === searchEvent)?.event ?? event;
+      const text = shown.payload.RelatedSessionMessageRecorded.message.text;
+      if (shown.deferred) {
         const label = block.report ? 'Read full report' : 'Read full message';
-        hydrateDisclosure(node, messageText(block.text, query, 'message-body'), event, label, exactEvent, original =>
+        hydrateDisclosure(node, messageText(text, query, 'message-body'), shown, label, exactEvent, original =>
           messageText(original.payload.RelatedSessionMessageRecorded.message.text, query, 'message-body'));
-      } else node.append(block.report ? prose(block.text, query, reportExcerpt(block.text), 'Read full report')
-        : prose(block.text, query), eventEvidence(event, block.report ? 'Report evidence' : 'Message evidence'));
+      } else {
+        node.append(block.report ? prose(text, query, reportExcerpt(text), 'Read full report') : prose(text, query));
+        if (!block.deliveries) node.append(eventEvidence(event, block.report ? 'Report evidence' : 'Message evidence'));
+      }
+      if (block.deliveries) {
+        const deliveryEvidence = element('details', null, 'text-limit');
+        deliveryEvidence.append(element('summary', 'Report evidence'));
+        for (const [index, delivery] of block.deliveries.entries()) {
+          deliveryEvidence.append(eventEvidence(delivery.event, 'Delivery ' + (index + 1)));
+        }
+        node.append(reportAssignments(block), deliveryEvidence);
+      }
       return node;
     }
     return messageRow(block, query, chatMentions());
@@ -2312,7 +2357,11 @@ async function start() {
     const focus = selected?.searchFocus;
     const history = selected?.searchContext || selected;
     let recorded = history?.blocks || [];
-    if (focus?.original) recorded = conversation(mergeChatEvents(selected.events, [focus.original]), display);
+    if (focus?.original) {
+      const hit = history.events.find(e => e.event_id === focus.id);
+      const source = hit?.attributes?.['belltower.report'];
+      recorded = conversation(mergeChatEvents(history.events, [focus.original]), display, {[focus.id]:source});
+    }
     const messages = live ? [] : (selected && selected === root ? state.replies : (localChat()?.messages || []));
     const local = messages.map(message => ({...message, local:true, role:'User', event:message}));
     const disclosure = new Map();
@@ -2329,7 +2378,8 @@ async function start() {
     function entry(block, index) {
       const id = block.event.event_id;
       const ids = block.type === 'activity' ? block.items.flatMap(item =>
-        [item.event.event_id, item.result?.event_id, item.policyApproval?.event_id].filter(Boolean)) : [id];
+        [item.event.event_id, item.result?.event_id, item.policyApproval?.event_id].filter(Boolean))
+        : block.deliveries?.map(delivery => delivery.event.event_id) ?? [id];
       const record = block.local ? 'local:' + index : block.type === 'reasoning' ?
         reasoningKey(block.event, block.ordinal, block.summary) : block.type + ':' + id;
       const activeHit = Boolean(focus && ids.includes(focus.id));

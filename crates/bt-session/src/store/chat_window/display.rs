@@ -1,6 +1,6 @@
 //! Bounded presentation of canonical event envelopes. Full records remain addressable by ID.
 use crate::store::{storage_error, to_sql_conversion};
-use bt_core::{ChatDisplayEvent, EventEnvelope, Result};
+use bt_core::{ChatDisplayEvent, EventEnvelope, FINAL_REPORT_ATTRIBUTE, FinalReportRef, Result};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -29,7 +29,8 @@ pub(super) fn display_at(conn: &Connection, id: &str, seq: i64) -> Result<ChatDi
     let mut stmt = conn.prepare_cached(sql).map_err(storage_error)?;
     stmt.query_row(params![id, seq], |r| {
         let raw = r.get_ref(0)?.as_str().map_err(to_sql_conversion)?;
-        let event: EventEnvelope = serde_json::from_str(raw).map_err(to_sql_conversion)?;
+        let mut event: EventEnvelope = serde_json::from_str(raw).map_err(to_sql_conversion)?;
+        crate::store::reports::annotate(conn, &mut event).map_err(to_sql_conversion)?;
         let mut view = display_event(event, seq).map_err(to_sql_conversion)?;
         view.deferred |= r.get::<_, bool>(1)?;
         Ok(view)
@@ -82,6 +83,12 @@ pub(super) fn display_event(
         payload = json!({(tag): thin_payload(tag,data)});
     }
     let mut attributes = BTreeMap::new();
+    if payload["RelatedSessionMessageRecorded"]["message"]["kind"] == "result"
+        && let Some(value) = event.attributes.get(FINAL_REPORT_ATTRIBUTE)
+        && let Ok(source) = serde_json::from_value::<FinalReportRef>(value.clone())
+    {
+        attributes.insert(FINAL_REPORT_ATTRIBUTE.to_owned(), json!(source));
+    }
     if payload.get("SessionSpawned").is_some()
         && let Some(actor) = event.attributes.get("belltower.spawn.actor")
         && actor.is_object()
@@ -184,7 +191,17 @@ fn thin_payload(tag: &str, v: &Value) -> Value {
             let mut out = fields(v, &["direction"]);
             out["message"] = fields(
                 &v["message"],
-                &["kind", "source_session_id", "caused_by_turn_id", "text"],
+                &[
+                    "kind",
+                    "message_id",
+                    "in_reply_to",
+                    "source_session_id",
+                    "source_branch_id",
+                    "caused_by_turn_id",
+                    "destination_session_id",
+                    "destination_branch_id",
+                    "text",
+                ],
             );
             out
         }

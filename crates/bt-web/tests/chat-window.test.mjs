@@ -87,3 +87,34 @@ test('closed activity groups build no body and only materialize once when disclo
   restore();
   assert.equal(built, 1);
 });
+
+test('marked report deliveries merge across windows and keep each original assignment', () => {
+  function delivery(seq, {request, sourceBranch = 'child-branch', sourceTurn = 'report-turn', targetBranch = 'branch', direction = 'received'} = {}) {
+    const record = event(seq, {RelatedSessionMessageRecorded:{direction, message:{
+      kind:'result', source_session_id:'child', source_branch_id:sourceBranch,
+      caused_by_turn_id:sourceTurn, text:'Identical report text'
+    }}}, request === 'request-2');
+    record.branch_id = targetBranch;
+    if (request) record.attributes = {'belltower.report':{message_id:'source-reply', request_event_id:request}};
+    return record;
+  }
+
+  const first = delivery(3, {request:'request-1'});
+  const second = delivery(5, {request:'request-2'});
+  const manual = delivery(4);
+  const otherBranch = delivery(6, {request:'request-3', targetBranch:'other-branch'});
+  const otherSource = delivery(7, {request:'request-4', sourceBranch:'other-source-branch'});
+  const otherTurn = delivery(8, {request:'request-5', sourceTurn:'later-turn'});
+  const sent = delivery(9, {request:'request-6', direction:'sent'});
+  const recent = [manual, second, otherBranch, otherSource, otherTurn, sent];
+
+  assert.equal(conversation(recent)[1].deliveries.length, 1);
+  const blocks = conversation(mergeChatEvents([first], recent));
+  assert.deepEqual(blocks.map(block => block.event.event_id),
+    ['event-3', 'event-4', 'event-6', 'event-7', 'event-8']);
+  assert.deepEqual(blocks[0].deliveries, [
+    {event:first, requestEventId:'request-1'},
+    {event:second, requestEventId:'request-2'}
+  ]);
+  assert.equal(blocks[1].deliveries, undefined);
+});

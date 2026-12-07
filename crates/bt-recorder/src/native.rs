@@ -6,8 +6,46 @@ use crate::{
 };
 use bt_core::{MessagePart, Role, SessionBundleManifest, SessionId};
 use bt_session::{PortableEventPayload as P, SessionBundleEventRecord};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 use time::format_description::well_known::Rfc3339;
+
+#[derive(serde::Serialize)]
+pub(crate) struct ReportLabel {
+    branch_id: bt_core::BranchId,
+    source_branch_id: bt_core::BranchId,
+    turn_id: bt_core::TurnId,
+    #[serde(flatten)]
+    source: bt_core::FinalReportRef,
+}
+
+/// Reader hints stay separate from the canonical task document and original events.
+pub(crate) fn report_labels(
+    store: &bt_session::SqliteSessionStore,
+    session: SessionId,
+) -> Result<BTreeMap<bt_core::EventId, ReportLabel>> {
+    let mut labels = BTreeMap::new();
+    for receipt in store.load_related_session_messages(session)? {
+        if receipt.direction == bt_core::RelatedSessionMessageDirection::Received
+            && let Some(turn_id) = receipt.message.caused_by_turn_id
+            && let Some(source) = store.final_report(&receipt.message)?
+        {
+            labels.insert(
+                receipt.event_id,
+                ReportLabel {
+                    branch_id: receipt.message.destination_branch_id,
+                    source_branch_id: receipt.message.source_branch_id,
+                    turn_id,
+                    source,
+                },
+            );
+        }
+    }
+    Ok(labels)
+}
 
 pub(crate) fn document(
     stage: &Path,

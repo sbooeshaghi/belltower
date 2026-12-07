@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {model, filterEvents, buckets, timestamp, position, conversation, toolPairs, activityRows, chatLocation, activityIssues, childLinks} from '../src/web/timeline.mjs';
+import {model, filterEvents, buckets, timestamp, position, conversation, toolPairs, activityRows, chatLocation, reportAssignment, activityIssues, childLinks} from '../src/web/timeline.mjs';
 import {validateSubmission, recordedResponse} from '../src/web/submission.mjs';
 
 function fixture() {
@@ -218,4 +218,31 @@ test('a recorded report between sessions stays in the conversation between tool 
   const tool = events.find(e => e.entry.kind === 'tool_call');
   const report = {...tool, peer:{label:'Reviewer'}, entry:{kind:'status',title:'Received · Progress'}};
   assert.deepEqual(conversation([tool,report,tool]).map(b => b.type), ['activity','message','activity']);
+});
+
+test('automatic report links retain each local original across pages', () => {
+  const session = {session_id:'root'};
+  const peer = {session_id:'child'};
+  const make = (id, order, title, extra) => ({key:'root/'+id, order:[0,order], session,
+    origin:'source_record', entry:{id, title, text:'Same text'}, ...extra});
+  const instruction = make('first-instruction', 0, 'Sent · Instruction', {peer});
+  const question = make('second-question', 1, 'Sent · Question', {peer});
+  const marked = (id, order, request, branch = 'root-branch') =>
+    make(id, order, 'Received · Result', {peer,
+      report:{message_id:'assistant-reply', request_event_id:request, branch_id:branch, source_branch_id:'child-branch', turn_id:'work'}});
+  const first = marked('first-result', 2, instruction.entry.id);
+  const explicit = make('explicit', 3, 'Received · Result', {peer});
+  const second = marked('second-result', 4, question.entry.id);
+  const otherBranch = marked('different-branch', 5, question.entry.id, 'other');
+  const unrelated = {...question, session:{session_id:'unrelated'}};
+  const events = [instruction, question, first, explicit, second, otherBranch];
+  const blocks = conversation(events);
+
+  assert.deepEqual(blocks.map(block => block.events.map(e => e.entry.id)),
+    [['first-instruction'], ['second-question'], ['first-result', 'second-result'], ['explicit'], ['different-branch']]);
+  const original = reportAssignment([unrelated, ...events], second);
+  assert.equal(original, question);
+  assert.equal(chatLocation(blocks, original, new Map(), 1).page, 1);
+  assert.equal(chatLocation(blocks, second, new Map(), 1).page, 2);
+  assert.equal(reportAssignment([unrelated], second), undefined);
 });

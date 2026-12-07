@@ -2,7 +2,7 @@ import {renderProse} from './prose.mjs';
 import {agentNavigation,captureLabel} from './agent-graph.mjs';
 import {formatInput,formatOutput,formatFileChange} from './tool-format.mjs';
 import {mentionOptions,mentionParts} from './mentions.mjs';
-import {model,filterEvents,elapsed,conversation,toolPairs,activityRows,activityIssues,childLinks} from './timeline.js';
+import {model,filterEvents,elapsed,conversation,chatLocation,reportAssignment,reportGroupKey,toolPairs,activityRows,activityIssues,childLinks} from './timeline.js';
 import {recordedResponse,textPreview,searchPreview,highlightText} from './submission.js';
 
 const $ = id => document.getElementById(id);
@@ -110,6 +110,7 @@ function load(data) {
     const {entry,session} = event;
     const peer = labels?.peers?.[entry.id];
     if (peer) event.peer = view.sessions.find(s => s.session_id === peer);
+    event.report = labels?.reports?.[entry.id];
     if (!['user','assistant'].includes(entry.kind) && !event.peer) continue;
     const title = entry.kind === 'user' ? session.names.get(entry.title) ?? entry.title : entry.title;
     const text = mentionParts(entry.text,session.mentions).map(part =>
@@ -164,7 +165,7 @@ function renderSummary() {
     $('expand-summary').setAttribute('aria-expanded',String(expanded));
   };
 }
-function updateConversation(latest = false) {
+function updateConversation(latest = false, target) {
   if (!view) return;
   // Keep only conversational activity; transport/status bookkeeping stays in the package.
   let events = filterEvents(view.events,{session:currentSession}).filter(e =>
@@ -176,9 +177,13 @@ function updateConversation(latest = false) {
   if (query()) {
     const matches = filterEvents(events,{search:query()});
     const keys = new Set(matches.flatMap(e => [e.key,pairs.get(e.key)?.key]));
-    events = events.filter(e => keys.has(e.key));
+    const reports = new Set(matches.map(reportGroupKey).filter(Boolean));
+    events = events.filter(e => keys.has(e.key) || reports.has(reportGroupKey(e)));
   }
-  chatBlocks = conversation(events); page = latest ? Math.max(0,Math.ceil(chatBlocks.length / CHAT_PAGE) - 1) : 0; renderConversation();
+  chatBlocks = conversation(events);
+  const location = target && chatLocation(chatBlocks, target, pairs, CHAT_PAGE);
+  page = location?.page ?? (latest ? Math.max(0,Math.ceil(chatBlocks.length / CHAT_PAGE) - 1) : 0);
+  renderConversation();
   $('conversation').scrollTop = latest ? $('conversation').scrollHeight : 0;
   if (query()) revealMatch();
 }
@@ -286,6 +291,17 @@ function activityRecord(e, pairedResult = null) {
   highlightText(summary,query());
   return row;
 }
+function jumpToAssignment(delivery) {
+  const original = reportAssignment(view.events, delivery);
+  if (!original) return;
+  clearTimeout(searchTimer);
+  $('search').value = '';
+  updateConversation(false, original);
+  const target = $('conversation').querySelector(`[data-key="${CSS.escape(original.key)}"]`);
+  target?.focus({preventScroll:true});
+  target?.scrollIntoView({block:'center'});
+}
+
 function renderConversation() {
   $('conversation').dataset.session = currentSession;
   const thread = node('div',undefined,'chat-thread'); $('conversation').replaceChildren(thread);
@@ -294,6 +310,7 @@ function renderConversation() {
     const e = block.events[0];
     if (block.type === 'message') {
       const article = node('article',undefined,`chat-message ${e.entry.kind}`); article.dataset.key = e.key;
+      if (['Sent · Instruction', 'Sent · Question'].includes(e.entry.title)) article.tabIndex = -1;
       const meta = node('div',undefined,'message-meta');
       const speaker = e.session.harness === 'belltower'
         ? (e.entry.kind === 'user' ? e.entry.title : e.session.member.parent ? e.session.label : 'Task agent')
@@ -311,7 +328,19 @@ function renderConversation() {
       const bubble = node('div',undefined,'message-bubble');
       if (!task.chat_labels?.images?.[e.session.session_id]?.[e.entry.id]) prosePreview(bubble,e.entry.text,e.entry.kind === 'user' && e.entry.text.length > 1800);
       attachedImages(bubble,e);
-      article.append(bubble); thread.append(article);
+      article.append(bubble);
+      if (reportGroupKey(e)) {
+        const assignments = node('div',undefined,'report-assignments');
+        assignments.append(node('span','Assignments'));
+        for (const [index, delivery] of block.events.entries()) {
+          const link = node('button',String(index + 1),'text-button');
+          link.setAttribute('aria-label','Open assignment ' + (index + 1));
+          link.onclick = () => jumpToAssignment(delivery);
+          assignments.append(link);
+        }
+        article.append(assignments);
+      }
+      thread.append(article);
     } else {
       const group = node('details',undefined,'activity-group'); group.dataset.key = e.key;
       const count = block.events.filter(e => e.entry.kind === 'tool_call').length;

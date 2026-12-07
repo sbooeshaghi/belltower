@@ -163,6 +163,7 @@ async fn open_upload(
         drop(body);
         let mut chat = chat::ChatLabels::default();
         let reviewed = review_archive(file.path(), |event| chat.observe(event))?;
+        chat.reports = reviewed.reports;
         let snapshot = reviewed.report.snapshot_hash.as_ref().ok_or("missing snapshot")?.clone();
         Ok((LoadedTask {
             snapshot,

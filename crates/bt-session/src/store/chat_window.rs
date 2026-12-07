@@ -62,6 +62,9 @@ impl SqliteSessionStore {
         let sql = format!(
             "SELECT 1 FROM events e WHERE session_id=?1 AND event_id=?2
             AND (({CHAT_INDEX_FILTER} AND (event_kind!='message.appended' OR {VISIBLE_PART}) AND (event_kind!='completion.chunk' OR {TOOL_DELTA}))
+              OR (event_kind='session.related_message.recorded'
+                  AND json_extract(event_json,'$.payload.RelatedSessionMessageRecorded.direction')='sent'
+                  AND json_extract(event_json,'$.payload.RelatedSessionMessageRecorded.message.kind') IN ('instruction','question'))
               OR (event_kind='completion.chunk' AND json_extract(event_json,'$.payload.CompletionChunk.llm_call_ordinal') BETWEEN 1 AND 2147483647 AND EXISTS (
                 SELECT 1 FROM json_each(event_json,'$.payload.CompletionChunk.deltas') d
                 WHERE length(json_extract(d.value,'$.AppendText.text'))>0 OR

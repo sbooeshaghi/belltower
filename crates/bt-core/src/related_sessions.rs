@@ -9,6 +9,17 @@ pub const MAX_RELATED_SESSION_DESCENDANTS: usize = 8;
 /// Optional lifetime descendant allowance on a child's first session.started event.
 pub const SPAWN_MAX_DESCENDANTS_ATTRIBUTE: &str = "belltower.spawn.max_descendants";
 
+pub const FINAL_REPORT_ATTRIBUTE: &str = "belltower.report";
+
+/// Provenance on an automatic result. Delivery and settlement IDs remain per assignment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinalReportRef {
+    /// The assistant message copied into this result in the sending session.
+    pub message_id: MessageId,
+    /// The instruction or question as originally sent by the receiving session.
+    pub request_event_id: EventId,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RelatedSessionMessageKind {
