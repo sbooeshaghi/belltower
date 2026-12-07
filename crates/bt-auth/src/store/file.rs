@@ -8,7 +8,7 @@ use bt_core::{
 };
 use fs2::FileExt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
@@ -82,46 +82,41 @@ impl FileStore {
         write_back: bool,
         mutator: impl FnOnce(&mut AuthStoreFile) -> Result<T>,
     ) -> Result<T> {
-        if !write_back && !self.path.exists() {
-            let mut store = AuthStoreFile::default();
-            return mutator(&mut store);
-        }
-
-        let mut file = open_store_file(&self.path, write_back)?;
-        if write_back {
-            file.lock_exclusive()
-                .map_err(|error| BelltowerError::Auth(error.to_string()))?;
+        // Controllers can link this name to the shared installation store before
+        // its first save. Lock and replace the target, preserving the link.
+        let path = if write_back {
+            write_target(&self.path)?
         } else {
-            file.lock_shared()
+            self.path.clone()
+        };
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        // The data inode is replaced on commit. Serialize read-modify-write operations
+        // on a stable sibling so concurrent CLI and Settings processes retain every entry.
+        let _lock = if write_back {
+            Some(exclusive_lock(&path.with_added_extension("lock"))?)
+        } else {
+            None
+        };
+        let mut store = match fs::read_to_string(&path) {
+            Ok(raw) => parse_store(raw.trim())?,
+            Err(error) if error.kind() == ErrorKind::NotFound => AuthStoreFile::default(),
+            Err(error) => return Err(error.into()),
+        };
+        let result = mutator(&mut store)?;
+        if write_back {
+            let mut next = tempfile::NamedTempFile::new_in(parent)?;
+            serde_json::to_writer_pretty(&mut next, &store)
                 .map_err(|error| BelltowerError::Auth(error.to_string()))?;
+            next.write_all(b"\n")?;
+            next.as_file().sync_all()?;
+            next.persist(&path).map_err(|error| error.error)?;
+            #[cfg(unix)]
+            File::open(parent)?.sync_all()?;
         }
-
-        let result = (|| {
-            let mut raw = String::new();
-            file.seek(SeekFrom::Start(0))?;
-            file.read_to_string(&mut raw)?;
-            let mut store = parse_store(raw.trim())?;
-            let result = mutator(&mut store)?;
-            if write_back {
-                file.set_len(0)?;
-                file.seek(SeekFrom::Start(0))?;
-                serde_json::to_writer_pretty(&mut file, &store)
-                    .map_err(|error| BelltowerError::Auth(error.to_string()))?;
-                file.write_all(b"\n")?;
-                file.sync_all()?;
-                set_owner_only_permissions(&file)?;
-            }
-            Ok(result)
-        })();
-
-        let unlock_result = file
-            .unlock()
-            .map_err(|error| BelltowerError::Auth(error.to_string()));
-        match (result, unlock_result) {
-            (Ok(value), Ok(())) => Ok(value),
-            (Err(error), _) => Err(error),
-            (Ok(_), Err(error)) => Err(error),
-        }
+        Ok(result)
     }
 
     fn store_entry_sync(&self, provider: &str, credential: StoredCredential) -> Result<()> {
@@ -221,37 +216,41 @@ impl AuthStore for FileStore {
     }
 }
 
-fn open_store_file(path: &Path, write_back: bool) -> Result<File> {
-    if write_back {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+// canonicalize requires the final file to exist. Following each final component
+// also preserves ordinary OS resolution of symlinks in parent directories.
+fn write_target(path: &Path) -> Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    for _ in 0..40 {
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_symlink() => {
+                let target = fs::read_link(&path)?;
+                path.pop();
+                path.push(target);
+            }
+            Ok(_) => return Ok(path),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(path),
+            Err(error) => return Err(error.into()),
         }
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(path)?;
-        set_owner_only_permissions(&file)?;
-        return Ok(file);
     }
-
-    OpenOptions::new()
-        .read(true)
-        .open(path)
-        .map_err(BelltowerError::Io)
+    Err(BelltowerError::Auth(
+        "too many symbolic links in credential store path".into(),
+    ))
 }
 
-fn set_owner_only_permissions(file: &File) -> Result<()> {
+pub(super) fn exclusive_lock(path: &Path) -> Result<File> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).read(true).write(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let metadata = file.metadata()?;
-        let mut permissions = metadata.permissions();
-        permissions.set_mode(0o600);
-        file.set_permissions(permissions)?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    Ok(())
+    let file = options.open(path)?;
+    FileExt::lock_exclusive(&file)?;
+    Ok(file)
 }
 
 fn parse_store(raw: &str) -> Result<AuthStoreFile> {

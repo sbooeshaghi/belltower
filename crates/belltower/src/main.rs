@@ -41,6 +41,7 @@ use std::process::{Child, Command as ProcessCommand};
 use std::time::Duration;
 use url::Url;
 
+mod credentials;
 mod eval;
 mod launcher;
 
@@ -66,6 +67,9 @@ enum CommandSet {
         /// Run project tools inside an existing workspace container.
         #[arg(long)]
         container: Option<String>,
+        /// Enable installation API-key management for the local administrator.
+        #[arg(long)]
+        manage_keys: bool,
         #[arg(long)]
         host: Option<String>,
         #[arg(long)]
@@ -78,6 +82,8 @@ enum CommandSet {
     Setup(SetupArgs),
     Login(LoginArgs),
     Logout(LogoutArgs),
+    /// Manage installation API keys. Set reads a literal key from standard input.
+    Credentials(credentials::Args),
     Model(ModelArgs),
     Web(WebArgs),
     Doctor,
@@ -363,7 +369,8 @@ async fn main() -> Result<()> {
             host,
             port,
             container,
-        } => launcher::run_workspace(host, port, container),
+            manage_keys,
+        } => launcher::run_workspace(host, port, container, manage_keys),
         CommandSet::Resume(args) => run_resume(args).await,
         CommandSet::Run(args) => run_headless(args).await,
         CommandSet::Session(args) => run_session(args).await,
@@ -371,6 +378,7 @@ async fn main() -> Result<()> {
         CommandSet::Setup(args) => run_setup(args).await,
         CommandSet::Login(args) => run_login(args).await,
         CommandSet::Logout(args) => run_logout(args).await,
+        CommandSet::Credentials(args) => credentials::run(args).await,
         CommandSet::Model(args) => run_model(args).await,
         CommandSet::Web(args) => run_web(args).await,
         CommandSet::Doctor => run_doctor().await,
@@ -1960,13 +1968,7 @@ fn auth_methods_support_api_key_login(
     auth_methods: &[bt_core::ConnectionAuthMethodDescriptor],
     auth_required: bool,
 ) -> bool {
-    if auth_methods.is_empty() {
-        return auth_required;
-    }
-
-    auth_methods
-        .iter()
-        .any(|method| method.kind == AuthMethodKind::ApiKey)
+    bt_readiness::installation_keys::supports_api_key(auth_methods, auth_required)
 }
 
 fn auth_methods_support_device_code_login(

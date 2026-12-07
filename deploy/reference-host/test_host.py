@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 import uuid
+from functools import partial
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from unittest.mock import AsyncMock, Mock, patch
@@ -64,6 +65,7 @@ class HostedCase(unittest.IsolatedAsyncioTestCase):
                 finally:
                     await workers.close()
 
+        self.launcher = self.base / "belltower"
         self.app = application(
             self.store,
             resources,
@@ -71,6 +73,7 @@ class HostedCase(unittest.IsolatedAsyncioTestCase):
             signin=self.signin(self.issuer),
             initial_owner=OWNER,
             connection="local",
+            credential_command=partial(gateway.run_credential_command, self.launcher, self.base),
         )
         self.client = TestClient(TestServer(self.app))
         await self.client.start_server()
@@ -78,6 +81,104 @@ class HostedCase(unittest.IsolatedAsyncioTestCase):
 
 
 class HostedTests(HostedCase):
+    async def test_installation_credentials_require_site_owner_and_same_origin(self):
+        def headers(subject):
+            return {
+                "Cookie": COOKIE + "=" + self.store.login(subject, subject),
+                "Origin": ORIGIN, "X-Belltower-Workspace": "1",
+            }
+
+        owner, other, member = headers(OWNER), headers("other"), headers("member")
+        space = self.store.create("other", "Owned by someone else")
+        self.store.redeem(self.store.invite(space, "other"), OWNER)
+        self.store.redeem(self.store.invite(space, "other"), "member")
+        base = "/api/admin/credentials"
+        with patch("gateway.refresh_names"):
+            for login, can_manage in ((owner, True), (other, False), (member, False)):
+                info = await (await self.client.get("/api/workspace", headers=login)).json()
+                self.assertIs(info["hosted"]["account"]["can_manage_provider_keys"], can_manage)
+
+        # No belltower executable exists in this fixture. A successful authorization
+        # check on a denied request would instead try it and return a service error.
+        for login, status in ((other, 404), (member, 404), ({"Origin": ORIGIN}, 401)):
+            self.assertEqual((await self.client.get(base, headers=login)).status, status)
+            for action in ("set", "test", "remove"):
+                res = await self.client.post(base + "/search/exa/" + action, headers=login, json={})
+                self.assertEqual(res.status, status)
+
+        path = base + "/model/openrouter/set"
+        for invalid in (
+            {**owner, "Origin": "https://other.example"},
+            {k: v for k, v in owner.items() if k != "Origin"},
+            {k: v for k, v in owner.items() if k != "X-Belltower-Workspace"},
+        ):
+            self.assertEqual((await self.client.post(path, headers=invalid, json={"key": "test"})).status, 403)
+        self.assertEqual((await self.client.get(base, headers={**owner, "X-Belltower-Participant": "other"})).status, 401)
+        self.assertEqual((await self.client.get(base, headers={**owner, "Origin": "https://other.example"})).status, 403)
+
+        with patch.object(self.app["workers"], "get", return_value=("http://127.0.0.1:1", "test")):
+            self.assertEqual((await self.client.get("/w/" + space + base, headers=owner)).status, 404)
+            self.assertEqual((await self.client.post("/w/" + space + path, headers=owner, json={})).status, 404)
+
+        for body in ({}, {"key": "a" * 8193}, {"key": "a\nb"}, {"key": "a", "subject": OWNER}):
+            self.assertEqual((await self.client.post(path, headers=owner, json=body)).status, 400)
+        self.assertEqual((await self.client.post(path, headers=owner, data="value")).status, 415)
+        async def chunks():
+            for _ in range(5):
+                yield b"a" * 16384
+        response = await self.client.post(path, headers={**owner, "Content-Type": "application/json"}, data=chunks())
+        self.assertEqual(response.status, 413)
+
+    async def test_installation_credentials_use_native_cli_and_only_return_status(self):
+        headers = {
+            "Cookie": COOKIE + "=" + self.store.login(OWNER, OWNER),
+            "Origin": ORIGIN, "X-Belltower-Workspace": "1",
+        }
+        base = "/api/admin/credentials"
+        secret = "private-fixture-sentinel"
+        row = {"kind": "model", "id": "openrouter", "label": "OpenRouter", "source": "stored",
+               "writable": True, "configured": True, "stored": True}
+        # Model and search secrets belong to the same site CLI used by bt-host.
+        with patch("gateway.asyncio.create_subprocess_exec", new_callable=AsyncMock) as start:
+            async def run(action, kind=None, id_=None, *, fail=False):
+                public = {**row, "kind": kind or row["kind"], "id": id_ or row["id"]}
+                entry = {**public, "private": secret}
+                data = {"credentials": [entry]} if action == "list" else {"credential": entry}
+                if action == "test":
+                    data["tested"] = True
+                proc = Mock(returncode=int(fail), communicate=AsyncMock(
+                    return_value=(secret.encode() if fail else json.dumps(data).encode(), None)))
+                start.return_value = proc
+                args = [action]
+                key = secret.encode() if action == "set" else None
+                if action == "list":
+                    res = await self.client.get(base, headers=headers)
+                else:
+                    args += [kind, id_]
+                    body = {"key": secret} if action == "set" else {}
+                    res = await self.client.post(f"{base}/{kind}/{id_}/{action}", headers=headers, json=body)
+                self.assertEqual(start.call_args.args, (str(self.launcher), "credentials", *args))
+                options = start.call_args.kwargs
+                self.assertEqual(options["stdin"], asyncio.subprocess.PIPE if key else asyncio.subprocess.DEVNULL)
+                self.assertEqual(options["stderr"], asyncio.subprocess.DEVNULL)
+                self.assertEqual(options["env"]["BELLTOWER_CONFIG_DIR"], str(self.base / "provider"))
+                self.assertEqual(options["env"]["BELLTOWER_AUTH_STORE"], "file")
+                self.assertNotIn(secret, options["env"].values())
+                proc.communicate.assert_awaited_once_with(key)
+                self.assertEqual(res.status, 400 if fail else 200)
+                self.assertNotIn(secret, await res.text())
+                if not fail:
+                    expected = {"credentials": [public]} if action == "list" else {"credential": public}
+                    if action == "test":
+                        expected["tested"] = True
+                    self.assertEqual(await res.json(), expected)
+
+            await run("list")
+            for kind, id_ in (("model", "openrouter"), ("search", "exa")):
+                for action in ("set", "test", "remove"):
+                    await run(action, kind, id_)
+            await run("test", "search", "exa", fail=True)
+
     async def test_window_search_and_event_reads_use_the_chat_audience(self):
         def account(subject):
             return {"Cookie": COOKIE + "=" + self.store.login(subject, subject), "X-Belltower-Workspace": "1"}

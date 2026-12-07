@@ -3,6 +3,7 @@
 import asyncio
 import hmac
 import html
+import json
 import logging
 import os
 import re
@@ -10,11 +11,12 @@ import secrets
 import sqlite3
 import time
 import weakref
+from functools import partial
 from pathlib import Path
 from urllib.parse import unquote, urlencode
 from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar, web
 from identity import AuthorLink, Orcid
-from site_config import CALLBACK, ORCID_ID, ORCID_SITES, https_origin, load_site
+from site_config import CALLBACK, ORCID_ID, ORCID_SITES, https_origin, load_site, provider_environment
 from store import Store, digest
 from workers import REPO, Workers
 
@@ -239,13 +241,89 @@ async def workspace(request):
             "live": True,
             "project_root": "/workspace",
             "hosted": {
-                "account": account,
+                "account": {
+                    **account,
+                    "can_manage_provider_keys": account["subject"] == request.app["initial_owner"],
+                },
                 "spaces": spaces,
                 "space": space,
                 "members": members,
             },
         }
     )
+
+
+async def run_credential_command(launcher, state, args, key):
+    proc = await asyncio.create_subprocess_exec(
+        str(launcher), "credentials", *args, env=provider_environment(state),
+        stdin=asyncio.subprocess.PIPE if key is not None else asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        output, _ = await asyncio.wait_for(proc.communicate(key), timeout=60)
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+    if proc.returncode:
+        if args[0] == "list":
+            raise web.HTTPServiceUnavailable(text="Could not read provider key status.")
+        message = "Provider key test failed." if args[0] == "test" else "Could not update this provider key."
+        raise web.HTTPBadRequest(text=message)
+    # Only the native command's public credential fields belong in an HTTP response.
+    fields = ("kind", "id", "label", "configured", "writable", "stored", "source")
+
+    def row(value):
+        return {field: value[field] for field in fields}
+
+    try:
+        data = json.loads(output)
+        if args[0] == "list":
+            return {"credentials": [row(value) for value in data["credentials"]]}
+        result = {"credential": row(data["credential"])}
+        if args[0] == "test":
+            if data["tested"] is not True:
+                raise ValueError()
+            result["tested"] = True
+        return result
+    except (KeyError, TypeError, ValueError):
+        raise web.HTTPServiceUnavailable(text="Provider key status is unavailable.") from None
+
+
+async def admin_credentials(request):
+    account = identity(request)
+    if account["subject"] != request.app["initial_owner"]:
+        raise web.HTTPNotFound()
+    if (request.headers.get("X-Belltower-Workspace") != "1"
+            or request.headers.get("Origin", request.app["origin"]) != request.app["origin"]):
+        raise web.HTTPForbidden()
+    key = None
+    args = ["list"]
+    if request.method == "POST":
+        kind, id_, action = (request.match_info[name] for name in ("kind", "id", "action"))
+        if id_.startswith("-") or any(ord(c) < 32 or c == "/" for c in id_):
+            raise web.HTTPBadRequest()
+        if request.content_type != "application/json":
+            raise web.HTTPUnsupportedMediaType()
+        # Cap the decoded JSON, including streamed requests without a Content-Length.
+        try:
+            body = json.loads(await request.clone(client_max_size=64 * 1024).read())
+        except (ValueError, RecursionError):
+            raise web.HTTPBadRequest(text="Invalid request.") from None
+        if action == "set":
+            if not isinstance(body, dict) or set(body) != {"key"} or not isinstance(body["key"], str):
+                raise web.HTTPBadRequest(text="Enter a provider key.")
+            key = body["key"].encode()
+            if not 1 <= len(key) <= 8192 or not key.strip() or any(c < 32 or c == 127 for c in key):
+                raise web.HTTPBadRequest(text="Invalid provider key.")
+        elif body != {}:
+            raise web.HTTPBadRequest(text="Invalid request.")
+        # The login can expire or be revoked while a request body is arriving.
+        identity(request)
+        args = [action, kind, id_]
+    result = await request.app["credential_command"](args, key)
+    identity(request)
+    return web.json_response(result)
 
 
 async def spaces(request):
@@ -368,6 +446,7 @@ async def asset(request):
         "direct-messages.mjs",
         "notifications.mjs",
         "settings.mjs",
+        "provider-keys.mjs",
         "terminal.mjs",
         "xterm.mjs",
         "xterm-fit.mjs",
@@ -712,7 +791,7 @@ async def health(request):
     return web.json_response({"status": "ok", "service": "belltower-hosted"})
 
 
-def application(store, resources, *, origin, signin, initial_owner, connection):
+def application(store, resources, *, origin, signin, initial_owner, connection, credential_command):
     store.bind_issuer(signin.issuer)
     app = web.Application(middlewares=[guard], client_max_size=32 * 1024 * 1024)
     app.update(
@@ -721,6 +800,7 @@ def application(store, resources, *, origin, signin, initial_owner, connection):
         signin=signin,
         initial_owner=initial_owner,
         connection=connection,
+        credential_command=credential_command,
         assets=REPO / "crates/bt-web/src/workspace",
         viewer_assets=REPO / "crates/bt-recorder/src/web",
         flows={},
@@ -744,6 +824,8 @@ def application(store, resources, *, origin, signin, initial_owner, connection):
             web.get("/join/{token}", join),
             web.post("/join/{token}", join),
             web.get("/api/workspace", workspace),
+            web.get("/api/admin/credentials", admin_credentials, allow_head=False),
+            web.post("/api/admin/credentials/{kind:model|search}/{id}/{action:set|test|remove}", admin_credentials),
             web.post("/api/spaces", spaces),
             web.post("/api/spaces/{space}/invite", invite),
             web.post("/api/spaces/{space}/name", rename_space),
@@ -804,6 +886,7 @@ if __name__ == "__main__":
         signin=signin,
         initial_owner=owner,
         connection=connection,
+        credential_command=partial(run_credential_command, server.with_name("belltower"), state),
     )
     web.run_app(
         app,

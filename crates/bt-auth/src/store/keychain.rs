@@ -36,6 +36,14 @@ impl KeychainStore {
         Entry::new(&self.service, connection_id).map_err(keyring_error)
     }
 
+    fn lock_index(&self) -> Result<std::fs::File> {
+        // The native keychain is shared by the OS account even when installations
+        // select different config roots. Its index needs a common writer lock.
+        let home = std::env::home_dir()
+            .ok_or_else(|| BelltowerError::Auth("no keychain lock directory".into()))?;
+        super::file::exclusive_lock(&home.join(".config/belltower/keychain-index.lock"))
+    }
+
     fn index_entry(&self) -> Result<Entry> {
         self.entry(INDEX_ACCOUNT)
     }
@@ -92,15 +100,26 @@ impl CredentialStore for KeychainStore {
     fn store(&self, connection_id: &str, credentials: Credentials) -> Result<()> {
         let encoded = serde_json::to_string(&credentials)
             .map_err(|error| BelltowerError::Auth(error.to_string()))?;
-        self.entry(connection_id)?
-            .set_password(&encoded)
-            .map_err(keyring_error)?;
+        let _lock = self.lock_index()?;
+        let entry = self.entry(connection_id)?;
         let mut index = self.load_index()?;
-        index.insert(connection_id.to_owned());
-        self.store_index(&index)
+        // Index first so interruption cannot orphan a newly written secret.
+        let added = index.insert(connection_id.to_owned());
+        if added {
+            self.store_index(&index)?;
+        }
+        if let Err(error) = entry.set_password(&encoded) {
+            if added {
+                index.remove(connection_id);
+                self.store_index(&index)?;
+            }
+            return Err(keyring_error(error));
+        }
+        Ok(())
     }
 
     fn delete(&self, connection_id: &str) -> Result<bool> {
+        let _lock = self.lock_index()?;
         let entry = self.entry(connection_id)?;
         let deleted = match entry.delete_credential() {
             Ok(()) => true,

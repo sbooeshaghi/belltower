@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from site_config import configure_site
+from site_config import configure_site, provider_environment
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -48,10 +48,7 @@ def main(args):
             or not (binaries / "belltower").is_file()
         ):
             raise ValueError("Run bt-host setup first.")
-        env.update(
-            BELLTOWER_CONFIG_DIR=str(state / "provider"), BELLTOWER_AUTH_STORE="file"
-        )
-        os.execve(binaries / "belltower", ["belltower", *args[1:]], env)
+        os.execve(binaries / "belltower", ["belltower", *args[1:]], provider_environment(state))
     revision = subprocess.check_output(
         ["git", "rev-parse", "--short=12", "HEAD"], cwd=REPO, text=True
     ).strip()

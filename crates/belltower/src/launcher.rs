@@ -28,8 +28,12 @@ pub(crate) fn run_workspace(
     host: Option<String>,
     port: Option<u16>,
     container: Option<String>,
+    manage_keys: bool,
 ) -> Result<()> {
     let mut args = vec!["--web".into()];
+    if manage_keys {
+        args.push("--manage-keys".into());
+    }
     if let Some(container) = container {
         args.extend(["--workspace-container".into(), container]);
     }

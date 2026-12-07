@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod admin_credentials;
 mod agent_tools;
 mod billing;
 mod browser_session;
@@ -99,6 +100,9 @@ struct Args {
     /// Serve the collaborative workspace at /workspace.
     #[arg(long)]
     web: bool,
+    /// Enable installation Settings with a separate administrator token on loopback.
+    #[arg(long, requires = "web")]
+    manage_keys: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -167,6 +171,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.server.host, config.server.port
     ))?;
     let socket: SocketAddr = format!("{}:{}", config.server.host, config.server.port).parse()?;
+    if args.manage_keys && !socket.ip().is_loopback() {
+        return Err("--manage-keys requires a loopback listener".into());
+    }
     trace.mark("listener.bind.start");
     let listener = tokio::net::TcpListener::bind(socket).await?;
     trace.mark("listener.bind.done");
@@ -227,6 +234,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.web {
         eprintln!("Workspace: {}", server_url.join("workspace")?);
         eprintln!("Server token file: {endpoint_auth_token_path}");
+        if args.manage_keys {
+            let token = uuid::Uuid::new_v4().to_string();
+            let path = endpoint_auth_token_path.with_extension("admin-token");
+            write_auth_token(path.as_std_path(), &token)?;
+            eprintln!("Settings administrator token file: {path}");
+            app = app.merge(admin_credentials::router(
+                token,
+                listener.local_addr()?.port(),
+            ));
+        }
         let (viewer_assets, viewer_upload) = bt_recorder::hosted_viewer();
         let viewer = viewer_assets.merge(viewer_upload.layer(middleware::from_fn_with_state(
             state.clone(),
@@ -251,7 +268,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .route(
                 "/api/workspace",
                 get(move || async move {
-                    Json(serde_json::json!({"live": true, "project_root": fixed_root}))
+                    Json(serde_json::json!({"live": true, "project_root": fixed_root,
+                        "local_key_management": args.manage_keys}))
                 }),
             );
     }

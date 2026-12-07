@@ -70,10 +70,19 @@ impl AutoStore {
 
 impl CredentialStore for AutoStore {
     fn load(&self, connection_id: &str) -> Result<Option<crate::ResolvedCredential>> {
+        Ok(self
+            .load_with_origin(connection_id)?
+            .map(|(credential, _)| credential))
+    }
+
+    fn load_with_origin(
+        &self,
+        connection_id: &str,
+    ) -> Result<Option<(crate::ResolvedCredential, bool)>> {
         let mut tried = vec![self.ephemeral.label()];
         if let Some(mut credential) = self.ephemeral.load(connection_id)? {
             credential.tried_sources = tried;
-            return Ok(Some(credential));
+            return Ok(Some((credential, false)));
         }
 
         #[cfg(feature = "keychain-backend")]
@@ -83,7 +92,7 @@ impl CredentialStore for AutoStore {
                 Ok(Some(mut credential)) => {
                     tried.push(keychain_label);
                     credential.tried_sources = tried;
-                    return Ok(Some(credential));
+                    return Ok(Some((credential, true)));
                 }
                 Ok(None) => tried.push(keychain_label),
                 Err(error) => tried.push(format!("{keychain_label} unavailable: {error}")),
@@ -96,7 +105,7 @@ impl CredentialStore for AutoStore {
         };
         tried.push(file_label);
         credential.tried_sources = tried;
-        Ok(Some(credential))
+        Ok(Some((credential, true)))
     }
 
     fn store(&self, connection_id: &str, credentials: Credentials) -> Result<()> {
@@ -132,6 +141,12 @@ impl CredentialStore for AutoStore {
     fn list(&self) -> Result<Vec<String>> {
         let mut providers = BTreeSet::new();
         providers.extend(self.ephemeral.list()?);
+        providers.extend(self.list_stored()?);
+        Ok(providers.into_iter().collect())
+    }
+
+    fn list_stored(&self) -> Result<Vec<String>> {
+        let mut providers = BTreeSet::new();
         #[cfg(feature = "keychain-backend")]
         if let Ok(entries) = self.keychain.list() {
             providers.extend(entries);

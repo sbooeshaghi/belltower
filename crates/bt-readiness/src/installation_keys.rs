@@ -1,0 +1,262 @@
+//! Installation-scoped administrator operations. Only safe metadata crosses this boundary.
+use bt_auth::{
+    CredentialInput, CredentialResolver, CredentialStoreMode, clear_credentials,
+    configured_credential_store, store_credential,
+};
+use bt_core::{
+    AuthMethodKind, BelltowerConfig, ConnectionAuthMethodDescriptor, ConnectionDescriptor,
+    CredentialKind, WebBackendConfig,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{fmt, time::Duration};
+
+pub const MAX_KEY_BYTES: usize = 8192;
+const TEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyKind {
+    Model,
+    Search,
+}
+
+// Intentionally no Debug implementation: Set carries the administrator's literal secret.
+pub enum KeyAction<'a> {
+    List,
+    Status(KeyKind, &'a str),
+    Set(KeyKind, &'a str, &'a str),
+    Remove(KeyKind, &'a str),
+    Test(KeyKind, &'a str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyError {
+    Invalid,
+    Unknown,
+    ReadOnly,
+    Unavailable,
+    ProbeFailed,
+    ProbeUnsupported,
+    Missing,
+}
+
+impl fmt::Display for KeyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Invalid => "Enter a nonempty, single-line API key of up to 8192 bytes.",
+            Self::Unknown => "Unknown API-key connection.",
+            Self::ReadOnly => "The installation credential store is read-only.",
+            Self::Unavailable => "The installation credential store is unavailable.",
+            Self::ProbeFailed => "The provider test failed.",
+            Self::ProbeUnsupported => "This endpoint has no supported authenticated key test.",
+            Self::Missing => "No effective API key was found.",
+        })
+    }
+}
+
+impl std::error::Error for KeyError {}
+
+pub fn supports_api_key(methods: &[ConnectionAuthMethodDescriptor], has_sources: bool) -> bool {
+    if methods.is_empty() {
+        return has_sources;
+    }
+    methods
+        .iter()
+        .any(|method| method.kind == AuthMethodKind::ApiKey)
+}
+
+struct Target<'a> {
+    kind: KeyKind,
+    id: &'a str,
+    descriptor: ConnectionDescriptor,
+    search: Option<&'a WebBackendConfig>,
+}
+
+fn targets(config: &BelltowerConfig) -> impl Iterator<Item = Target<'_>> {
+    let models = config
+        .connections
+        .iter()
+        .filter(|c| {
+            c.id.0 != "local"
+                && !c.id.0.starts_with("web:")
+                && c.id.0 != "__index__"
+                && bt_providers::connection_supported(c)
+                && supports_api_key(&c.auth_methods, !c.auth_sources.is_empty())
+                && !c
+                    .auth_methods
+                    .iter()
+                    .any(|m| m.kind == AuthMethodKind::OAuthDeviceCode)
+        })
+        .map(|c| Target {
+            kind: KeyKind::Model,
+            id: &c.id.0,
+            descriptor: c.clone(),
+            search: None,
+        });
+    let searches = config
+        .web
+        .backends
+        .iter()
+        .filter(|b| b.enabled)
+        .map(|b| Target {
+            kind: KeyKind::Search,
+            id: &b.id,
+            descriptor: b.credential_descriptor(),
+            search: Some(b),
+        });
+    models.chain(searches)
+}
+
+pub async fn manage(config: &BelltowerConfig, action: KeyAction<'_>) -> Result<Value, KeyError> {
+    let store = configured_credential_store(None).map_err(|_| KeyError::Unavailable)?;
+    let writable = store.mode() != CredentialStoreMode::Ephemeral;
+    let resolver = CredentialResolver::with_credential_store(store.store());
+    let stored_ids = || {
+        store
+            .store()
+            .list_stored()
+            .map_err(|_| KeyError::Unavailable)
+    };
+    let row = |target: &Target<'_>, ids: &[String]| -> Result<Value, KeyError> {
+        let source = resolver
+            .resolve_with_origin(&target.descriptor)
+            .map_err(|_| KeyError::Unavailable)?
+            .filter(|(c, _)| c.kind == CredentialKind::ApiKey)
+            .map(|(_, managed)| if managed { "stored" } else { "external" });
+        Ok(
+            json!({ "kind": target.kind, "id": target.id, "label": target.id,
+            "stored": ids.contains(&target.descriptor.id.0), "writable": writable,
+            "configured": source.is_some(), "source": source }),
+        )
+    };
+
+    let (kind, id) = match action {
+        KeyAction::List => {
+            let ids = stored_ids()?;
+            let rows = targets(config)
+                .map(|t| row(&t, &ids))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(json!({ "credentials": rows }));
+        }
+        KeyAction::Status(kind, id)
+        | KeyAction::Set(kind, id, _)
+        | KeyAction::Remove(kind, id)
+        | KeyAction::Test(kind, id) => (kind, id),
+    };
+    let target = targets(config)
+        .find(|t| t.kind == kind && t.id == id)
+        .ok_or(KeyError::Unknown)?;
+    let store_id = &target.descriptor.id.0;
+    match action {
+        KeyAction::Set(_, _, _) | KeyAction::Remove(_, _) if !writable => {
+            return Err(KeyError::ReadOnly);
+        }
+        KeyAction::Set(_, _, key) => {
+            if key.is_empty()
+                || key.len() > MAX_KEY_BYTES
+                || key.trim() != key
+                || key.chars().any(char::is_control)
+            {
+                return Err(KeyError::Invalid);
+            }
+            store_credential(
+                store_id,
+                CredentialInput::Literal(key.to_owned()),
+                Some(store.mode()),
+            )
+            .map_err(|_| KeyError::Unavailable)?;
+        }
+        KeyAction::Remove(_, _) => {
+            clear_credentials(store_id, Some(store.mode())).map_err(|_| KeyError::Unavailable)?;
+        }
+        KeyAction::Test(_, _) => {
+            let credential = resolver
+                .resolve_api_key(&target.descriptor)
+                .map_err(|_| KeyError::Unavailable)?
+                .ok_or(KeyError::Missing)?;
+            let probe = async {
+                if let Some(search) = target.search {
+                    bt_tools::test_search_credential(search, credential.secret)
+                        .await
+                        .map_err(|_| KeyError::ProbeFailed)
+                } else {
+                    test_model_key(&target.descriptor, &credential.secret).await
+                }
+            };
+            tokio::time::timeout(TEST_TIMEOUT, probe)
+                .await
+                .map_err(|_| KeyError::ProbeFailed)??;
+            return Ok(json!({ "credential": row(&target, &stored_ids()?)?, "tested": true }));
+        }
+        KeyAction::List | KeyAction::Status(_, _) => {}
+    }
+    Ok(json!({ "credential": row(&target, &stored_ids()?)? }))
+}
+
+async fn test_model_key(connection: &ConnectionDescriptor, key: &str) -> Result<(), KeyError> {
+    let profile = connection.provider_profile();
+    let route = match profile {
+        "openrouter" => "key",
+        "anthropic" => "v1/models",
+        _ => "models",
+    };
+    let mut url = connection.base_url.clone();
+    url.path_segments_mut()
+        .map_err(|_| KeyError::ProbeUnsupported)?
+        .pop_if_empty()
+        .extend(route.split('/'));
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| KeyError::ProbeFailed)?;
+    let mut request = client.get(url);
+    if profile == "anthropic" {
+        request = request.header("anthropic-version", "2023-06-01");
+    }
+    if profile != "openrouter" {
+        // Some compatible endpoints serve their inventory publicly. A successful
+        // authenticated GET only distinguishes a key if anonymous access is denied.
+        let anonymous = request
+            .try_clone()
+            .ok_or(KeyError::ProbeFailed)?
+            .send()
+            .await
+            .map_err(|_| KeyError::ProbeFailed)?
+            .status();
+        if anonymous.is_success() {
+            return Err(KeyError::ProbeUnsupported);
+        }
+        if !matches!(anonymous.as_u16(), 401 | 403) {
+            return Err(KeyError::ProbeFailed);
+        }
+    }
+    let authenticated = if profile == "anthropic" {
+        request.header("x-api-key", key)
+    } else {
+        request.bearer_auth(key)
+    };
+    let mut response = authenticated
+        .send()
+        .await
+        .map_err(|_| KeyError::ProbeFailed)?;
+    if !response.status().is_success() {
+        return Err(KeyError::ProbeFailed);
+    }
+    if profile == "openrouter" {
+        // /key returns private account metadata. Validate its envelope, discard
+        // every value (even its label can contain a fragment of the secret).
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| KeyError::ProbeFailed)? {
+            if body.len() + chunk.len() > 65536 {
+                return Err(KeyError::ProbeFailed);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let data: Value = serde_json::from_slice(&body).map_err(|_| KeyError::ProbeFailed)?;
+        if !data["data"].is_object() {
+            return Err(KeyError::ProbeFailed);
+        }
+    }
+    Ok(())
+}

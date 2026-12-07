@@ -96,6 +96,19 @@ impl CredentialStore for EphemeralStore {
         )))
     }
 
+    fn load_with_origin(
+        &self,
+        connection_id: &str,
+    ) -> Result<Option<(crate::ResolvedCredential, bool)>> {
+        Ok(self
+            .load(connection_id)?
+            .map(|credential| (credential, false)))
+    }
+
+    fn list_stored(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
     fn store(&self, connection_id: &str, _credentials: Credentials) -> Result<()> {
         Err(BelltowerError::Auth(format!(
             "ephemeral credential store does not persist `{connection_id}`; use environment variables instead"

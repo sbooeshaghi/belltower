@@ -96,6 +96,7 @@ pub fn router() -> Router {
                     "app.mjs" => include_str!("workspace/app.mjs"),
                     "agent-graph.mjs" => AGENT_GRAPH_JS,
                     "settings.mjs" => include_str!("workspace/settings.mjs"),
+                    "provider-keys.mjs" => include_str!("workspace/provider-keys.mjs"),
                     "dom.mjs" => include_str!("workspace/dom.mjs"),
                     "model-picker.mjs" => include_str!("workspace/model-picker.mjs"),
                     "preview.mjs" => include_str!("workspace/preview.mjs"),

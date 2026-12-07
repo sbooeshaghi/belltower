@@ -93,6 +93,15 @@ impl ConfiguredCredentialStore {
 
 pub trait CredentialStore: Send + Sync {
     fn load(&self, connection_id: &str) -> Result<Option<ResolvedCredential>>;
+    fn load_with_origin(&self, connection_id: &str) -> Result<Option<(ResolvedCredential, bool)>> {
+        Ok(self
+            .load(connection_id)?
+            .map(|credential| (credential, true)))
+    }
+    /// Entries this installation can remove, even when their secret reference is unresolved.
+    fn list_stored(&self) -> Result<Vec<String>> {
+        self.list()
+    }
     fn store(&self, connection_id: &str, credentials: Credentials) -> Result<()>;
     fn delete(&self, connection_id: &str) -> Result<bool>;
     fn list(&self) -> Result<Vec<String>>;
@@ -212,6 +221,14 @@ where
 {
     fn load(&self, connection_id: &str) -> Result<Option<ResolvedCredential>> {
         self.as_ref().load(connection_id)
+    }
+
+    fn load_with_origin(&self, connection_id: &str) -> Result<Option<(ResolvedCredential, bool)>> {
+        self.as_ref().load_with_origin(connection_id)
+    }
+
+    fn list_stored(&self) -> Result<Vec<String>> {
+        self.as_ref().list_stored()
     }
 
     fn store(&self, connection_id: &str, credentials: Credentials) -> Result<()> {

@@ -48,6 +48,6 @@ The trace records the provider request for every tool round. [Model connections]
 
 ## Host it for a team
 
-From the clone on a Linux Docker host, run `./deploy/reference-host/bt-host setup`. It prints the callback to register with ORCID, asks for your site's credentials, and builds the native binaries and workspace image. Use `bt-host provider` to configure your model and optional web search, then `bt-host serve` behind your HTTPS proxy. The first owner signs in with ORCID and invites collaborators. [Installation commands and prerequisites](deploy/reference-host/README.md)
+On a Linux Docker host, run `./deploy/reference-host/bt-host setup` from the clone. It prints the callback to register with ORCID and builds the native binaries and workspace image. Run `bt-host serve` behind your HTTPS proxy. Sign in as the installation owner to add your model and search keys in Settings and invite collaborators. [Installation commands and prerequisites](deploy/reference-host/README.md)
 
 [Install and terminal usage](docs/install.md) · [Documentation](docs/README.md) · [MIT license](LICENSE)

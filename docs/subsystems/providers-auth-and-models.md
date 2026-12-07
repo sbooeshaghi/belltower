@@ -145,6 +145,19 @@ owns authenticated provider requests. Launcher, status and TUI consume the
 same readiness inspection. A successful inventory probe establishes endpoint
 availability. The session captures the evidence supplied on each completion.
 
+Provider keys belong to the installation. Settings and the CLI use the same
+credential store and resolver. Model credentials use the configured connection
+ID. Search credentials use the web adapter's ID in its own namespace. Saving a
+key leaves the choice of model, search backend and fetch backend to their
+existing configuration. A credential test uses an authenticated provider request.
+
+The hosted gateway authorizes the designated installation owner. A native
+loopback workspace can enable the same controls with a separate administrator
+token. Settings returns key status and source; the key itself goes only to
+the store and the upstream provider. Session traces record the answering model
+and the web adapter that supplied a tool result. Participant identity, billing
+and session history need no credential fields.
+
 Automatic credential storage uses the native macOS Keychain or Windows
 Credential Manager when available, with the Belltower credential file as its
 fallback. Use `belltower login openrouter --storage file` to choose the file

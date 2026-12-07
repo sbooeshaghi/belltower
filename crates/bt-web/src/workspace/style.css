@@ -1043,6 +1043,15 @@ dialog pre {
 .settings-content label, .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 0; border-bottom: 1px solid var(--line); }
 .settings-row code { font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
 .settings-content input { accent-color: var(--brand); }
+.provider-key-row { border-bottom: 1px solid var(--line); padding: 14px 0; }
+.provider-key-row .settings-row { padding: 0; border: 0; }
+.key-identity { display: grid; gap: 3px; }
+.key-identity small, .key-feedback { color: var(--muted); font-size: 12px; }
+.key-actions, .key-editor:not(:empty), .key-form { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.key-editor:not(:empty), .key-feedback:not(:empty) { margin-top: 8px; }
+.key-form { width: 100%; }
+.key-form input { min-width: 12ch; flex: 1; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: var(--ink); }
+.key-feedback { display: block; }
 @media (max-width: 680px) {
   #settings-page { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); }
   .settings-nav { flex-flow: row wrap; align-items: center; border: 0; border-bottom: 1px solid var(--line); padding: 10px; }

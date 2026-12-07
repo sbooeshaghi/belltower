@@ -1,0 +1,179 @@
+use serde_json::Value;
+use std::{
+    io::Write,
+    path::Path,
+    process::{Command, Output, Stdio},
+};
+
+const MODEL_KEY: &str = "fixture-model-key";
+const SEARCH_KEY: &str = "!literal-fixture-key";
+
+fn cli(home: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_belltower"));
+    cmd.env_clear()
+        .env("HOME", home)
+        .env("BELLTOWER_CONFIG_DIR", home)
+        .env("BELLTOWER_AUTH_STORE", "file")
+        .args(args);
+    cmd
+}
+
+fn invoke(mut command: Command, stdin: &str) -> Output {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    for stream in [&out.stdout, &out.stderr] {
+        let text = String::from_utf8_lossy(stream);
+        assert!(!text.contains(MODEL_KEY) && !text.contains(SEARCH_KEY));
+    }
+    out
+}
+
+fn reply(home: &Path, args: &[&str], input: &str) -> Value {
+    let out = invoke(cli(home, args), input);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn installation_and_cli_share_keys_and_keep_fallback_sources_separate() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let fresh = reply(home, &["credentials", "list"], "");
+    assert!(
+        fresh["credentials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["configured"] == false)
+    );
+    assert!(!home.join("auth.json").exists());
+    let row = reply(
+        home,
+        &["credentials", "set", "model", "openrouter"],
+        MODEL_KEY,
+    );
+    assert_eq!(row["credential"]["source"], "stored");
+    assert_eq!(row["credential"]["stored"], true);
+    assert!(
+        invoke(cli(home, &["logout", "openrouter"]), "")
+            .status
+            .success()
+    );
+
+    let mut login = cli(
+        home,
+        &["web", "login", "exa", "--api-key-env", "FIXTURE_KEY"],
+    );
+    login.env("FIXTURE_KEY", SEARCH_KEY);
+    assert!(invoke(login, "").status.success());
+    let mut status = cli(home, &["credentials", "status", "search", "exa"]);
+    status.env("FIXTURE_KEY", SEARCH_KEY);
+    let web: Value = serde_json::from_slice(&invoke(status, "").stdout).unwrap();
+    assert_eq!(web["credential"]["stored"], true);
+    assert_eq!(web["credential"]["configured"], true);
+
+    let mut remove = cli(home, &["credentials", "remove", "search", "exa"]);
+    remove.env("EXA_API_KEY", SEARCH_KEY);
+    let web: Value = serde_json::from_slice(&invoke(remove, "").stdout).unwrap();
+    assert_eq!(web["credential"]["source"], "external");
+    assert_eq!(web["credential"]["stored"], false);
+    let row = reply(home, &["credentials", "set", "search", "exa"], SEARCH_KEY);
+    assert_eq!(row["credential"]["source"], "stored");
+    let stable = std::fs::read(home.join("auth.json")).unwrap();
+    for (args, input) in [
+        (["credentials", "set", "model", "web:exa"], MODEL_KEY),
+        (["credentials", "set", "model", "claude-cli"], MODEL_KEY),
+        (["credentials", "set", "search", "exa"], "two\nlines"),
+        (["credentials", "set", "search", "exa"], ""),
+    ] {
+        assert!(!invoke(cli(home, &args), input).status.success());
+    }
+    let mut ephemeral = cli(home, &["credentials", "set", "search", "exa"]);
+    ephemeral.env("BELLTOWER_AUTH_STORE", "ephemeral");
+    assert!(!invoke(ephemeral, SEARCH_KEY).status.success());
+    assert_eq!(std::fs::read(home.join("auth.json")).unwrap(), stable);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tests_selected_protected_providers_and_discards_provider_content() {
+    use axum::{
+        Json, Router,
+        http::{HeaderMap, StatusCode},
+        routing::{get, post},
+    };
+    let app = Router::new()
+        .route(
+            "/api/v1/key",
+            get(|headers: HeaderMap| async move {
+                if headers.get("authorization").and_then(|h| h.to_str().ok())
+                    == Some("Bearer fixture-model-key")
+                {
+                    (StatusCode::OK, r#"{"data":{"label":"fixture-model-key"}}"#)
+                } else {
+                    (StatusCode::UNAUTHORIZED, MODEL_KEY)
+                }
+            }),
+        )
+        .route(
+            "/search",
+            post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(body["numResults"], 1);
+                if headers.get("x-api-key").and_then(|h| h.to_str().ok()) == Some(SEARCH_KEY) {
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({"results":[], "metadata":SEARCH_KEY})),
+                    )
+                } else {
+                    (
+                        StatusCode::FORBIDDEN,
+                        Json(serde_json::json!({"error":SEARCH_KEY})),
+                    )
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            r#"
+[connections.openrouter]
+base_url = "http://{addr}/api/v1"
+[web.backends.exa]
+base_url = "http://{addr}"
+"#
+        ),
+    )
+    .unwrap();
+    for (kind, id, key) in [
+        ("model", "openrouter", MODEL_KEY),
+        ("search", "exa", SEARCH_KEY),
+    ] {
+        reply(home, &["credentials", "set", kind, id], key);
+        let tested = reply(home, &["credentials", "test", kind, id], "");
+        assert_eq!(tested["tested"], true);
+        reply(home, &["credentials", "set", kind, id], "wrong-fixture");
+        let failure = invoke(cli(home, &["credentials", "test", kind, id]), "");
+        assert!(!failure.status.success());
+        assert!(String::from_utf8_lossy(&failure.stderr).contains("provider test failed"));
+    }
+    server.abort();
+}

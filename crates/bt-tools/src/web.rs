@@ -413,6 +413,29 @@ fn select_search_backend(
     }))
 }
 
+/// A bounded operator-initiated authentication test through the real search adapter.
+pub async fn test_search_credential(config: &WebBackendConfig, api_key: String) -> Result<()> {
+    let backend = search_backend_from_config(
+        config,
+        &[WebSearchCredential {
+            backend_id: config.id.clone(),
+            api_key,
+        }],
+    )?;
+    backend
+        .search(
+            WebSearchRequest {
+                query: "Belltower connection test".to_owned(),
+                max_results: Some(1),
+                backend: Some(config.id.clone()),
+                site: None,
+            },
+            None,
+        )
+        .await?;
+    Ok(())
+}
+
 fn configured_search_backend(
     config: &WebRetrievalConfig,
     credentials: &[WebSearchCredential],

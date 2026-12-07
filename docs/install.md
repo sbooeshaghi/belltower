@@ -93,6 +93,12 @@ belltower workspace --port 7400
 ```
 
 Choose **openrouter** when creating a chat. For OpenAI search, use `openai` in the two web commands.
+To manage keys from the local browser, start `belltower workspace --manage-keys`
+on loopback. In Settings, choose **Model providers** or **Web search** and
+enter the administrator token from the separate file named at startup.
+Keep that file private when sharing the workspace join token. A local shell
+runs with the permissions of the OS user who launched it. Use the team install
+with container workspaces for collaborators who need isolated shell access.
 If your key has OpenAI alpha access, enable `openai_alpha` in `config.toml` to search for snippets and read numbered passages.
 Direct HTTP fetch is the default and needs no key. On a team installation the administrator
 configures the providers on the controller. [Team credential setup](../deploy/reference-host/README.md#provider-keys) · [Web adapters](subsystems/tools-context-and-approvals.md#web-retrieval-providers)

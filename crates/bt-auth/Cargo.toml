@@ -19,6 +19,7 @@ fs2.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -32,6 +33,5 @@ keyring = { workspace = true, optional = true }
 
 [dev-dependencies]
 axum.workspace = true
-tempfile.workspace = true
 temp-env.workspace = true
 url.workspace = true

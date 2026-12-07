@@ -126,13 +126,23 @@ impl CredentialResolver {
     }
 
     pub fn resolve(&self, connection: &ConnectionDescriptor) -> Result<Option<ResolvedCredential>> {
-        if let Some(credential) = self.resolve_from_auth_store(connection)? {
+        Ok(self
+            .resolve_with_origin(connection)?
+            .map(|(credential, _)| credential))
+    }
+
+    /// The flag identifies a credential resolved through a persistent store entry.
+    pub fn resolve_with_origin(
+        &self,
+        connection: &ConnectionDescriptor,
+    ) -> Result<Option<(ResolvedCredential, bool)>> {
+        if let Some(credential) = self.store.load_with_origin(connection.id.0.as_str())? {
             return Ok(Some(credential));
         }
 
         for source in &connection.auth_sources {
             if let Some(credential) = self.resolve_source(connection, source)? {
-                return Ok(Some(credential));
+                return Ok(Some((credential, false)));
             }
         }
 
@@ -355,7 +365,7 @@ impl From<Credentials> for StoredCredential {
             secret: value.secret,
             refresh_secret: value.refresh_secret,
             metadata: value.metadata,
-            source: None,
+            source: Some(StoredSecretSource::Literal),
         }
     }
 }
@@ -479,7 +489,12 @@ pub fn store_credential(
             file.store_credential_input_sync(provider, input)?;
         }
         _ => {
-            let Some(secret) = resolve_secret_spec(&input.into_spec())? else {
+            let secret = match input {
+                CredentialInput::Literal(secret) => resolve_literal_secret(&secret)?,
+                CredentialInput::EnvReference(name) => resolve_env_var(&name)?,
+                CredentialInput::CommandReference(command) => resolve_command_reference(&command)?,
+            };
+            let Some(secret) = secret else {
                 return Err(BelltowerError::Auth(format!(
                     "no secret value resolved for `{provider}`"
                 )));

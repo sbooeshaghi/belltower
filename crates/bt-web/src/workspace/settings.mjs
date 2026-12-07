@@ -1,23 +1,8 @@
-import {$, element} from './dom.mjs';
+import {$} from './dom.mjs';
+import {providerKeySettings} from './provider-keys.mjs';
 
-function providerCommands(hosted) {
-  const command = hosted ? './deploy/reference-host/bt-host provider' : 'belltower';
-  const location = hosted ? 'The site administrator sets these keys on the host.' : 'Set these keys in the terminal on the computer running Belltower.';
-  $('model-key-location').textContent = location;
-  $('search-key-location').textContent = location;
-  function rows(id, entries) {
-    $(id).replaceChildren(...entries.map(([label, operation]) => {
-      const row = element('div',null,'settings-row');
-      row.append(element('strong',label), element('code',command+' '+operation));
-      return row;
-    }));
-  }
-  rows('model-key-commands',[['OpenRouter','login openrouter'],['OpenAI','login openai'],['Anthropic','login anthropic']]);
-  rows('search-key-commands',[['OpenAI','web login openai'],['OpenAI alpha (when enabled)','web login openai_alpha'],['Exa','web login exa']]);
-}
-
-export function bindSettings({hosted, showWorkspace, hideWorkspace, loadApproval}) {
-  providerCommands(hosted);
+export function bindSettings({mode, showWorkspace, hideWorkspace, loadApproval}) {
+  const showKeys = providerKeySettings(mode);
   const links = [...$('settings-page').querySelectorAll('.settings-nav a')];
   const locationPath = () => location.pathname+location.search;
   function route() {
@@ -26,9 +11,10 @@ export function bindSettings({hosted, showWorkspace, hideWorkspace, loadApproval
     $('settings-page').hidden = !open;
     $('app').classList.toggle('in-settings',open);
     $('settings').setAttribute('aria-expanded',String(open));
-    if (!open) { showWorkspace(); return; }
+    if (!open) { showKeys(null); showWorkspace(); return; }
     hideWorkspace();
     const section = match[1] || 'general';
+    showKeys(({models:'model', search:'search'})[section]);
     for (const link of links) {
       const name = link.hash.split('/')[1];
       $('settings-'+name).hidden = name !== section;

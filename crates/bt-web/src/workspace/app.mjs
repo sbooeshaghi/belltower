@@ -1643,7 +1643,7 @@ async function start() {
     name:memberLabel,avatar,enterToSend:() => state.enterToSend,onSelect:enterDirect,download:saveBlob,notices,onView:markVisible,
     render:(block,peer,readEvent) => messageRow(block, '', mentionOptions([...new Set([state.name,peer])]
       .map(subject => ({subject,name:display(subject)}))), readEvent && (event => readEvent(event.event_id)))});
-  const pageRoute = bindSettings({hosted:Boolean(hosted),showWorkspace:showWorkspacePage,
+  const pageRoute = bindSettings({mode,showWorkspace:showWorkspacePage,
     hideWorkspace:() => inbox?.show(null), loadApproval:loadApprovalSetting});
   async function loadApprovalSetting() {
     const view = selected, setting = $('chat-approval-setting'), checkbox = $('chat-auto-approve');

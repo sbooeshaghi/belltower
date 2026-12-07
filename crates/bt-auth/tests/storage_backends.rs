@@ -326,3 +326,110 @@ fn keychain_store_round_trips_credentials_when_enabled() {
             .is_none()
     );
 }
+
+#[test]
+fn concurrent_file_writers_keep_every_literal_and_private_permissions() {
+    let home = tempfile::tempdir().unwrap();
+    let store = bt_auth::FileAuthStore::new(home.path().join("auth.json"));
+    let workers = 12;
+    let barrier = Arc::new(std::sync::Barrier::new(workers));
+    std::thread::scope(|scope| {
+        for i in 0..workers {
+            let (store, barrier) = (&store, barrier.clone());
+            scope.spawn(move || {
+                let provider = format!("connection-{i}");
+                barrier.wait();
+                store
+                    .store(
+                        &provider,
+                        Credentials {
+                            provider: provider.clone(),
+                            kind: CredentialKind::ApiKey,
+                            secret: "!this-is-literal".to_owned(),
+                            refresh_secret: None,
+                            metadata: CredentialMetadata::default(),
+                        },
+                    )
+                    .unwrap();
+            });
+        }
+    });
+    assert_eq!(store.list().unwrap().len(), workers);
+    for i in 0..workers {
+        assert_eq!(
+            store
+                .load(&format!("connection-{i}"))
+                .unwrap()
+                .unwrap()
+                .secret,
+            "!this-is-literal"
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            store.path().metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn controller_link_writes_to_the_shared_target_before_and_after_first_save() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    for seed_before_link in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let shared = bt_auth::FileAuthStore::new(home.path().join("provider/auth.json"));
+        let controller_dir = home.path().join("controller");
+        fs::create_dir(&controller_dir).unwrap();
+        let controller = bt_auth::FileAuthStore::new(controller_dir.join("auth.json"));
+        let save = |store: &bt_auth::FileAuthStore, id: &str| {
+            store
+                .store(
+                    id,
+                    Credentials {
+                        provider: id.to_owned(),
+                        kind: CredentialKind::ApiKey,
+                        secret: "fixture-key".to_owned(),
+                        refresh_secret: None,
+                        metadata: CredentialMetadata::default(),
+                    },
+                )
+                .unwrap();
+        };
+        if seed_before_link {
+            save(&shared, "existing");
+        }
+        symlink("../provider/auth.json", controller.path()).unwrap();
+        save(&controller, "web:exa");
+        assert!(controller.path().is_symlink());
+        assert!(shared.load("web:exa").unwrap().is_some());
+        assert_eq!(shared.load("existing").unwrap().is_some(), seed_before_link);
+        assert!(shared.path().with_added_extension("lock").is_file());
+        assert!(!controller.path().with_added_extension("lock").exists());
+
+        let workers = 8;
+        let barrier = std::sync::Barrier::new(workers);
+        std::thread::scope(|scope| {
+            for i in 0..workers {
+                let store = if i % 2 == 0 { &shared } else { &controller };
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    save(store, &format!("model-{i}"));
+                });
+            }
+        });
+        assert!(controller.delete("web:exa").unwrap());
+        assert_eq!(
+            shared.list().unwrap().len(),
+            workers + usize::from(seed_before_link)
+        );
+        assert_eq!(controller.list().unwrap(), shared.list().unwrap());
+        assert!(controller.path().is_symlink());
+    }
+}

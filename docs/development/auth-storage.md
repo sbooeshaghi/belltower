@@ -54,3 +54,36 @@ Explicit selection precedence:
 These surfaces are the operator contract. They should describe the actual
 backend used to resolve a credential, not a launcher guess and not a hardcoded
 file path.
+
+## Installation Settings contract
+
+A trusted installation administrator can list, set, test and remove the
+installation's model and search API keys. The native launcher and standalone Settings call the shared
+`bt-readiness` administrator interface. It selects the same configured store and credential IDs as login
+and logout. Model IDs come from supported API-key connections. Enabled search
+backends use their existing `web:<id>` entries. The selected model and search backend are independent installation settings.
+
+The machine interface accepts a literal key via standard input only. Its
+responses expose the effective credential's presence and source class and
+whether a managed entry exists, including when environment credentials take
+precedence. Provider tests use a bounded authenticated request to the selected
+connection and discard provider response content. Key operations belong to
+the installation control plane and never produce session or agent tool events.
+
+Run `belltower credentials list` for the configured API-key connections.
+The `status`, `set`, `test`, and `remove` verbs take `model <id>` or
+`search <id>`. Successful commands write JSON metadata to standard output.
+`stored` identifies removable entries, `configured` identifies an effective
+API key, and `source` describes the effective credential as `stored` or
+`external`. After removal, a configured external fallback can remain active.
+`writable` reflects the selected storage mode. `test` adds `tested: true`
+on success and reports a fixed error message on failure.
+
+OpenRouter uses its authenticated `GET /key` endpoint. Other model connections
+test whether their model inventory denies anonymous access and accepts the key.
+A public model inventory yields an unsupported test result. Search tests run
+one search on the chosen backend and can consume provider quota.
+
+The managed file store serializes writers with a sibling lock, then replaces
+the store atomically. On Unix the new store has mode 0600. Keychain writers
+share an OS-account lock for updates to the credential index.

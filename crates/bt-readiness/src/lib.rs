@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+pub mod installation_keys;
+
 use bt_auth::{CredentialResolver, ResolvedCredential, auth_storage_summary};
 use bt_core::{
     AuthMethodKind, BelltowerConfig, BelltowerError, ConnectionAuthState, ConnectionDescriptor,
