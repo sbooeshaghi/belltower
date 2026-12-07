@@ -5333,6 +5333,100 @@ fn portable_bundle_round_trips_completion_chunk_with_null_raw_chunk_index() {
 }
 
 #[test]
+fn exported_picker_retention_follows_the_selected_revision() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+    let disclosure = serde_json::json!({
+        "kind": "safety_retention", "source_url": "https://example.test/catalog",
+        "checked_at": "2026-12-07T10:00:00Z"
+    });
+    let select = |store: &mut SqliteSessionStore, tag, picker_retention| {
+        store
+            .commit_session_settings_update(
+                session.session_id,
+                branch.branch_id,
+                Some(ConnectionId::new("openrouter")),
+                Some(Some("model".into())),
+                None,
+                bt_core::SessionRouteSelection {
+                    provider_endpoint: tag,
+                    picker_retention,
+                },
+            )
+            .unwrap()
+    };
+    let legacy = select(&mut store, None, None);
+    let pinned = select(
+        &mut store,
+        Some("p/regional".into()),
+        Some(serde_json::from_value(disclosure.clone()).unwrap()),
+    );
+    let automatic = select(
+        &mut store,
+        None,
+        Some(bt_core::PickerRetention::Uncatalogued(
+            bt_core::PickerRetentionStatus::DependsOnRoute {},
+        )),
+    );
+
+    let turn_id = TurnId::new();
+    let turn = turn_started_event_with_source_and_revision(
+        &session,
+        &branch,
+        turn_id,
+        TurnStartSource::QueuedFollowUp,
+        pinned.session.settings_revision_id,
+    );
+    store.append_event(&turn).unwrap();
+    let completion = EventEnvelope::new(
+        session.session_id,
+        branch.branch_id,
+        SpanKind::Llm,
+        EventPayload::CompletionFinished {
+            llm_call_ordinal: 1,
+            serving_provider: Some("Reported Service".into()),
+            provider: "openrouter".into(),
+            model: "model".into(),
+            usage: TokenUsage::unavailable(),
+            cost: None,
+            finish_reason: "Stop".into(),
+            latency_ms: 1,
+        },
+    )
+    .with_turn_id(turn_id);
+    store.append_event(&completion).unwrap();
+    store
+        .append_event(&turn_finished_event(&session, &branch, turn_id))
+        .unwrap();
+
+    let bundle_dir = tempdir().unwrap();
+    store
+        .export_session_bundle_directory(session.session_id, bundle_dir.path())
+        .unwrap();
+    let mut restored = SqliteSessionStore::open_in_memory().unwrap();
+    restored
+        .import_session_bundle_directory(bundle_dir.path())
+        .unwrap();
+    let events = restored.load_all_events(session.session_id).unwrap();
+    let event = |id| events.iter().find(|e| e.event_id == id).unwrap();
+    let key = bt_core::PICKER_RETENTION_ATTRIBUTE;
+    assert!(!event(legacy.event.event_id).attributes.contains_key(key));
+    assert_eq!(event(pinned.event.event_id).attributes[key], disclosure);
+    assert_eq!(event(pinned.event.event_id).branch_id, branch.branch_id);
+    assert_eq!(
+        event(automatic.event.event_id).attributes[key],
+        serde_json::json!({"kind":"depends_on_route"})
+    );
+    assert!(
+        matches!(&event(turn.event_id).payload, EventPayload::TurnStarted { settings_revision_id, .. }
+        if *settings_revision_id == pinned.session.settings_revision_id)
+    );
+    assert_eq!(event(completion.event_id).payload, completion.payload);
+    assert!(!event(completion.event_id).attributes.contains_key(key));
+}
+
+#[test]
 fn portable_session_bundle_exports_and_validates_offline() {
     let (bundle_dir, session_id) = export_portable_bundle_fixture();
 

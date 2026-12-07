@@ -13,6 +13,57 @@ const numericColumns = [
 const modality = {key:'modality', label:'Modality', help:'Model input → output types.'};
 const reasoning = {key:'reasoning', label:'Reasoning', help:'Reasoning observed in responses from sampled providers.'};
 const metrics = [...numericColumns, modality, reasoning];
+const retention = {key:'retention', label:'Data retention', help:'OpenRouter’s published data retention policy for this endpoint.'};
+const providerColumns = [retention, ...metrics];
+
+const retentionPolicies = {
+  zero_retention: {label:'ZDR', note:'Zero data retention. Prompts and responses have no routine storage after processing and are excluded from training.'},
+  safety_retention: {label:'Safety retention', note:'Prompts and responses may be stored for abuse prevention and are excluded from training.'},
+  retention_and_training: {label:'Retention and training', note:'This endpoint may retain prompts and responses and may use them for training.'},
+  unknown: {label:'Unknown', note:'A data retention policy could not be verified for this endpoint.'}
+};
+
+export function retentionPresentation(policy) {
+  let source;
+  try {
+    const url = new URL(policy?.source_url);
+    if (url.protocol === 'https:' && !url.username && !url.password) source = url.href;
+  } catch {
+    // Missing or invalid source links leave the policy unverified.
+  }
+  const checked = policy?.checked_at;
+  const dated = typeof checked === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(checked) && Number.isFinite(Date.parse(checked));
+  if (!source || !dated || !Object.hasOwn(retentionPolicies, policy.kind)) {
+    return {...retentionPolicies.unknown, selection:{kind:'unknown'}};
+  }
+  return {...retentionPolicies[policy.kind], source, checked, selection:policy};
+}
+
+function showRetention(item, route) {
+  const {label, note, source, checked} = retentionPresentation(route.retention_policy);
+  const cell = item.cells[retention.key];
+  item.values[retention.key] = label === 'Unknown' ? null : label;
+  cell.textContent = label;
+
+  const details = element('details', null, 'retention-details');
+  const disclosure = element('summary', 'Details');
+  const endpoint = [route.provider, route.tag].filter(Boolean).join(' · ');
+  disclosure.setAttribute('aria-label', 'Data retention details for ' + endpoint);
+  details.append(disclosure, element('p', note));
+  if (source) {
+    const link = element('a', 'Policy source');
+    link.href = source;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.setAttribute('aria-label', 'Data retention source for ' + endpoint + ' (opens in a new tab)');
+    const date = element('time', checked.slice(0, 10));
+    date.dateTime = checked;
+    const stamp = element('span', 'Checked ', 'retention-checked');
+    stamp.append(date);
+    details.append(link, stamp);
+  }
+  cell.append(details);
+}
 
 function comparisonTable(name, columns, onSort) {
   const table = element('table', null, 'picker-table');
@@ -48,7 +99,9 @@ function choiceRow(name, choose, current, columns, className) {
   const pick = button(name, () => choose?.(pick), 'picker-choice ' + className);
   pick.disabled = !choose;
   if (current) pick.setAttribute('aria-current', 'true');
-  if (choose) row.onclick = event => { if (!pick.contains(event.target)) pick.click(); };
+  if (choose) row.onclick = event => {
+    if (!pick.contains(event.target) && !event.target.closest('.retention-details')) pick.click();
+  };
   th.append(pick);
   row.append(th);
   const cells = {};
@@ -78,12 +131,14 @@ function orderRows(items, key, descending) {
 
 function endpointTable(endpoints, model, currentTag, choose) {
   const rows = [];
-  const {table, body} = comparisonTable('Provider', metrics, (key, descending) => {
+  const {table, body} = comparisonTable('Provider', providerColumns, (key, descending) => {
     body.replaceChildren(...orderRows(rows, key, descending).map(item => item.row));
   });
+  table.classList.add('provider-table');
   for (const route of endpoints) {
-    const item = choiceRow(route.provider, choose && route.tag && (() => choose(route.tag)),
-      !!route.tag && route.tag === currentTag, metrics, 'route-name');
+    const item = choiceRow(route.provider, choose && route.tag && (() => choose(route)),
+      !!route.tag && route.tag === currentTag, providerColumns, 'route-name');
+    showRetention(item, route);
     const specs = [route.tag];
     if (route.quantization && route.quantization.toLowerCase() !== 'unknown') specs.push(route.quantization.toUpperCase());
     if (specs.some(Boolean)) item.pick.append(element('small', specs.filter(Boolean).join(' · ')));
@@ -246,7 +301,7 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
       models?.resume();
       (fromRow?.isConnected ? fromRow : search).focus();
     }
-    async function apply(option, tag = null) {
+    async function apply(option, route = null) {
       if (readOnly || !active() || saving) return;
       if (!live) {
         dialog.close();
@@ -254,17 +309,27 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
         return;
       }
       saving = true;
+      error.textContent = '';
       try {
+        const pickerRetention = route ? retentionPresentation(route.retention_policy).selection : {kind:'depends_on_route'};
         const {session} = await live.json('/sessions/' + view.session.session_id, {
-          branch_id:branch, connection_id:connection, model_id:tag ? option.routeModel : option.value,
-          provider_endpoint:tag, reset_model_to_default:false
+          branch_id:branch, connection_id:connection, model_id:route ? option.routeModel : option.value,
+          provider_endpoint:route?.tag ?? null, reset_model_to_default:false,
+          ...(hasProviders ? {picker_retention:pickerRetention} : {})
         });
         if (session.settings_revision_id >= view.session.settings_revision_id) view.session = session;
         if (active()) { drawModel(); dialog.close(); }
-      } catch (e) { if (active()) error.textContent = e.message; }
-      finally { saving = false; }
+      } catch (e) {
+        if (!active()) return;
+        error.textContent = e.message;
+        if (hasProviders && e.status === 409) {
+          const refresh = button('Refresh provider routes', () => providerPage(option, fromRow, true), 'text-button');
+          error.append(' ', refresh);
+          refresh.focus();
+        }
+      } finally { saving = false; }
     }
-    async function providerPage(option, row) {
+    async function providerPage(option, row, refresh = false) {
       if (saving) return;
       fromRow = row;
       models?.pause();
@@ -281,14 +346,14 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
       const selected = $('current-route');
       selected.hidden = !currentTag;
       selected.textContent = currentTag ? current + ' · ' + currentTag : '';
-      automatic.textContent = currentTag ? 'Use automatic' : option.label + ' · Automatic';
-      automatic.hidden = readOnly;
+      $('automatic-route-name').textContent = readOnly ? 'Automatic' : currentTag ? 'Use automatic' : option.label + ' · Automatic';
+      automatic.disabled = readOnly;
       automatic.setAttribute('aria-current', String(option.value === current && !currentTag));
       automatic.onclick = () => apply(option);
       (readOnly || currentTag ? back : automatic).focus();
       status.textContent = 'Loading providers…';
       try {
-        const routes = await live.endpoints(connection, option.routeModel);
+        const routes = await live.endpoints(connection, option.routeModel, {refresh});
         if (!active() || controller.signal.aborted) return;
         status.textContent = option.routeModel !== option.value ? 'Provider routes for ' + option.routeModel : '';
         if (!routes.length) status.textContent = 'OpenRouter lists no endpoints for ' + option.routeModel + '.';
@@ -297,11 +362,11 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
           if (pinned) selected.textContent = current + ' · ' + pinned.provider;
           else status.textContent = 'The saved provider route is no longer listed.';
         }
-        if (routes.length) table.append(endpointTable(routes, option, currentTag, readOnly ? null : tag => apply(option, tag)));
+        if (routes.length) table.append(endpointTable(routes, option, currentTag, readOnly ? null : route => apply(option, route)));
       } catch (e) {
         if (!active() || controller.signal.aborted) return;
         status.textContent = 'Could not load providers. ';
-        status.append(button('Retry', () => providerPage(option, row), 'text-button'));
+        status.append(button('Retry', () => providerPage(option, row, true), 'text-button'));
       }
     }
     dialog.onclose = () => { lookup?.abort(); models?.pause(); };

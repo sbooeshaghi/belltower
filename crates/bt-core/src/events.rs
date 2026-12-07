@@ -10,6 +10,38 @@ use time::OffsetDateTime;
 /// Provider-reported model on a finished call. The payload retains the requested model.
 pub const RESPONSE_MODEL_ATTRIBUTE: &str = "gen_ai.response.model";
 
+/// Selection-time retention evidence on a session.settings.updated event.
+pub const PICKER_RETENTION_ATTRIBUTE: &str = "belltower.picker.retention";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum PickerRetention {
+    Catalog(crate::EndpointRetentionPolicy),
+    Uncatalogued(PickerRetentionStatus),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PickerRetentionStatus {
+    Unknown {},
+    DependsOnRoute {},
+}
+
+/// The endpoint chosen in one settings update and any disclosure shown during the choice.
+pub struct SessionRouteSelection {
+    pub provider_endpoint: Option<String>,
+    pub picker_retention: Option<PickerRetention>,
+}
+
+impl From<Option<String>> for SessionRouteSelection {
+    fn from(provider_endpoint: Option<String>) -> Self {
+        Self {
+            provider_endpoint,
+            picker_retention: None,
+        }
+    }
+}
+
 pub mod oi_attrs {
     pub const INPUT_VALUE: &str = "input.value";
     pub const OUTPUT_VALUE: &str = "output.value";

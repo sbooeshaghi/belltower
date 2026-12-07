@@ -44,16 +44,19 @@ export function liveClient(token, expired, prefix = '', participant) {
   }
 
   const routes = new Map();
-  function endpoints(connection, model) {
+  function endpoints(connection, model, {refresh = false} = {}) {
     const path = '/models/connections/' + encodeURIComponent(connection) + '/endpoints?' + new URLSearchParams({model});
     const cached = routes.get(path);
-    if (cached && Date.now() < cached.expires) return cached.pending;
+    if (!refresh && cached && Date.now() < cached.expires) return cached.pending;
     const entry = {expires:Infinity};
     entry.pending = request(path).then(response => response.json()).then(data => {
       if (!Array.isArray(data.endpoints)) throw new Error('Missing provider list');
       entry.expires = Date.now() + 300_000;
       return data.endpoints;
-    }).catch(error => { routes.delete(path); throw error; });
+    }).catch(error => {
+      if (routes.get(path) === entry) routes.delete(path);
+      throw error;
+    });
     routes.set(path, entry);
     return entry.pending;
   }

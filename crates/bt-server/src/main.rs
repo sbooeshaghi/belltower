@@ -568,10 +568,60 @@ pub(crate) fn apply_auto_approval_mode(
 async fn update_session(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
+    axum::Extension(cache): axum::Extension<Arc<endpoint_cache::EndpointCache>>,
     ApiJson(request): ApiJson<UpdateSessionRequest>,
-) -> Result<Json<CreateSessionResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     let _ = require_session(&state, session_id)?;
     let _ = require_branch(&state, session_id, request.branch_id, "branch")?;
+    if let Some(disclosure) = &request.picker_retention {
+        let connection = request
+            .connection_id
+            .as_ref()
+            .and_then(|id| state.runtime.connection(id))
+            .filter(|connection| connection.provider == "openrouter");
+        let model = request
+            .model_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty());
+        let (Some(connection), Some(model), false) =
+            (connection, model, request.reset_model_to_default)
+        else {
+            return Err(bt_core::BelltowerError::Protocol(
+                "picker retention requires an explicit OpenRouter connection and model selection"
+                    .into(),
+            )
+            .into());
+        };
+        match (request.provider_endpoint.as_deref(), disclosure) {
+            (Some(tag), bt_core::PickerRetention::Catalog(policy)) => {
+                if !cache.issued_policy(&connection.id, model, tag, policy) {
+                    let error = bt_core::BelltowerError::Protocol(
+                        "The displayed retention policy changed or expired. Refresh provider routes and select again.".into()
+                    );
+                    return Ok(
+                        (StatusCode::CONFLICT, Json(ErrorEnvelope::from_core(&error)))
+                            .into_response(),
+                    );
+                }
+            }
+            (
+                Some(_),
+                bt_core::PickerRetention::Uncatalogued(bt_core::PickerRetentionStatus::Unknown {}),
+            )
+            | (
+                None,
+                bt_core::PickerRetention::Uncatalogued(
+                    bt_core::PickerRetentionStatus::DependsOnRoute {},
+                ),
+            ) => {}
+            _ => {
+                return Err(bt_core::BelltowerError::Protocol(
+                    "picker retention does not correspond to the selected route".into(),
+                )
+                .into());
+            }
+        }
+    }
     let session = state.runtime.update_session_settings(
         session_id,
         request.branch_id,
@@ -582,10 +632,13 @@ async fn update_session(
             request.model_id.map(Some)
         },
         request.tool_mode,
-        request.provider_endpoint,
+        bt_core::SessionRouteSelection {
+            provider_endpoint: request.provider_endpoint,
+            picker_retention: request.picker_retention,
+        },
     )?;
     let branch = require_branch(&state, session_id, request.branch_id, "branch")?;
-    Ok(Json(CreateSessionResponse { session, branch }))
+    Ok(Json(CreateSessionResponse { session, branch }).into_response())
 }
 
 async fn rename_session(

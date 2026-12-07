@@ -1333,8 +1333,12 @@ impl SqliteSessionStore {
         connection_id: Option<ConnectionId>,
         model_id: Option<Option<String>>,
         tool_mode: Option<SessionToolMode>,
-        provider_endpoint: Option<String>,
+        route: impl Into<bt_core::SessionRouteSelection>,
     ) -> Result<CommittedSessionSettingsUpdate> {
+        let bt_core::SessionRouteSelection {
+            provider_endpoint,
+            picker_retention,
+        } = route.into();
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1373,7 +1377,7 @@ impl SqliteSessionStore {
         let connection_id = connection_id.unwrap_or(current.0);
         let model_id = model_id.unwrap_or(current.1);
         let tool_mode = tool_mode.unwrap_or(current.2);
-        let event = EventEnvelope::new(
+        let mut event = EventEnvelope::new(
             session_id,
             branch_id,
             SpanKind::Session,
@@ -1385,6 +1389,12 @@ impl SqliteSessionStore {
                 tool_mode: session_tool_mode_to_str(tool_mode).to_owned(),
             },
         );
+        if let Some(disclosure) = picker_retention {
+            event.attributes.insert(
+                bt_core::PICKER_RETENTION_ATTRIBUTE.into(),
+                serde_json::to_value(disclosure)?,
+            );
+        }
         let seq_id = Self::append_event_in_tx(&tx, &event)?;
         let session = tx
             .query_row(

@@ -33,6 +33,7 @@ pub(super) fn parse_endpoints(model: &str, payload: Value) -> Result<Vec<ModelEn
             Ok(ModelEndpoint {
                 provider: provider.into(),
                 observed_reasoning: super::reasoning_audit::provider(model, provider),
+                retention_policy: None,
                 tag: row["tag"].as_str().map(str::to_owned),
                 input_usd_per_token: row["pricing"]["prompt"].as_str().map(str::to_owned),
                 output_usd_per_token: row["pricing"]["completion"].as_str().map(str::to_owned),

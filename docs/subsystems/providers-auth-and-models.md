@@ -63,8 +63,8 @@ state. An assistant answer or tool call may arrive with reasoning text, a
 provider-written summary, encrypted details, or no reasoning. All four are valid.
 The live and offline chat label summaries. Token usage alone supplies no text.
 
-The OpenRouter picker compares models and their serving routes using the same
-columns. Prices are in USD per million tokens. Model rows show the range of
+The OpenRouter picker compares prices, latency, limits, modality and reasoning
+for models and their serving routes. Prices are in USD per million tokens. Model rows show the range of
 provider prices and median times to first token over the previous 30 minutes.
 Equal bounds display as one value. Max In is the context window shared by input
 and output. Max Out is the completion limit. A model row shows the largest
@@ -88,6 +88,24 @@ them, run `python3 scripts/import_reasoning_audit.py /path/to/model-providers.cs
 --through YYYY-MM-DD` on one line and write the result to
 `crates/bt-providers/data/openrouter-reasoning.json`. The importer checks the
 table's SHA-256 against the adjacent audit manifest.
+
+**Data retention** describes the policy advertised for an inference route.
+OpenRouter names three tiers. **ZDR** means no routine storage after processing.
+**Safety retention** permits storage for abuse prevention. Both tiers exclude
+training. **Retention and training** permits storage and may permit training
+under the endpoint's terms. **Unknown** means Belltower has no verified tier
+for that exact model and route. **Automatic** shows **Depends on route**.
+
+The OpenRouter adapter matches the public retention feed by model ID and
+endpoint tag, including the tier suffix. A listed route with an explicit
+`safety_retention: false` has ZDR. A true value identifies safety retention.
+The feed supplies neither retention periods nor affirmative classifications
+of its unlisted routes. Those routes show Unknown. Each observation carries
+its source and UTC check time. The public feed is shared across model lookups.
+If it is unavailable, the model picker and inference remain usable.
+Selecting a route records the advertised policy with the chat settings.
+Actual serving providers come from completion responses. Enforcement follows
+the OpenRouter account, key, and request settings. [Data policy tiers](https://openrouter.ai/docs/guides/features/zdr#data-policy-tiers) · [Public route feed](https://openrouter.ai/api/v1/endpoints/zdr)
 
 **Automatic** sends the selected model ID to OpenRouter. A floating alias follows
 its current target on each request. When OpenRouter publishes an `alias_target.slug`,

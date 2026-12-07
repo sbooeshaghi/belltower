@@ -12,6 +12,7 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
     generator.subschema_for::<crate::CreateSessionRequest>();
     generator.subschema_for::<crate::ConnectionModelsResponse>();
     generator.subschema_for::<crate::ModelEndpointsResponse>();
+    generator.subschema_for::<bt_core::PickerRetention>();
     generator.subschema_for::<crate::CreateSessionResponse>();
     generator.subschema_for::<crate::SpawnSessionRequest>();
     generator.subschema_for::<crate::OpenTerminalRequest>();
@@ -173,6 +174,7 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
                 ("model_id", nullable(string_schema())),
                 ("tool_mode", nullable(ref_schema("SessionToolMode"))),
                 ("provider_endpoint", nullable(string_schema())),
+                ("picker_retention", nullable(ref_schema("PickerRetention"))),
                 ("reset_model_to_default", boolean_schema()),
             ],
             ["branch_id", "reset_model_to_default"],

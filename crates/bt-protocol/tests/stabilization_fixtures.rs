@@ -188,6 +188,7 @@ fn session_control_fixtures() -> SessionControlFixtures {
             branch: branch_record(),
         },
         update_session_request: UpdateSessionRequest {
+            picker_retention: None,
             provider_endpoint: None,
             branch_id: branch_id(),
             connection_id: Some(connection_id("local")),

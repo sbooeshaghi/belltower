@@ -282,7 +282,7 @@ test('only observed reasoning text earns Yes, with separate mixed, summary and u
   assert.notEqual(providerReasoning('inconclusive').note, providerReasoning(null).note);
 });
 
-test('route lookups are shared between list and detail, expire and retry after failure', async t => {
+test('route lookups share cached entries, expire, refresh on request and retry after failure', async t => {
   let now = Date.now(), calls = 0;
   t.mock.method(Date, 'now', () => now);
   t.mock.method(globalThis, 'fetch', async (url) => {
@@ -301,6 +301,9 @@ test('route lookups are shared between list and detail, expire and retry after f
   await assert.rejects(live.endpoints('one','lab/a'));
   assert.deepEqual(await live.endpoints('one','lab/a'), first[0]);
   assert.equal(calls,4);
+  assert.deepEqual(await live.endpoints('one','lab/a',{refresh:true}), first[0]);
+  assert.deepEqual(await live.endpoints('one','lab/a'), first[0]);
+  assert.equal(calls,5);
 });
 
 test('task total uses the native aggregate and subagent selection uses its own row', () => {

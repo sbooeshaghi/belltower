@@ -733,6 +733,18 @@ dialog pre {
 .picker-table th:is([data-column=context_tokens], [data-column=max_output_tokens]) { width: 8.5%; }
 .picker-table th[data-column=modality] { width: 12%; }
 .picker-table th[data-column=reasoning] { width: 9%; }
+.picker-table.provider-table { min-width: 62rem; }
+.provider-table th:is([data-column=input_usd_per_token], [data-column=output_usd_per_token]) { width: 9%; }
+.provider-table th[data-column=latency_p50_ms] { width: 11%; }
+.provider-table th:is([data-column=context_tokens], [data-column=max_output_tokens]) { width: 8%; }
+.provider-table th[data-column=modality] { width: 11%; }
+.provider-table th[data-column=reasoning] { width: 10%; }
+.provider-table th[data-column=retention] { width: 14%; }
+.retention-details { color: var(--muted); margin-top: 2px; font-size: 11px; cursor: auto; }
+.retention-details summary { cursor: pointer; }
+.retention-details p { margin: 3px 0; }
+.retention-details a { display: inline-block; padding-block: 2px; }
+.retention-checked { display: block; }
 .picker-table :is(th,td):is([data-column$=per_token], [data-column$=_ms], [data-column$=_tokens]) {
   text-align: right; font-variant-numeric: tabular-nums;
 }
@@ -752,11 +764,13 @@ dialog pre {
   content: ''; display: inline-block; width: 8px; height: 4px; margin-inline: 1px 6px;
   border: solid var(--brand); border-width: 0 0 2px 2px; transform: rotate(-45deg); vertical-align: .25em;
 }
-#model-dialog button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#model-dialog :is(button, a, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .route-selection { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 #current-route { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 650; }
 #automatic-route { width: auto; padding: 7px 9px; border: 1px solid var(--line); border-radius: 5px; }
-#automatic-route:hover { background: var(--tint); }
+#automatic-route:enabled:hover { background: var(--tint); }
+#automatic-route:disabled { cursor: default; }
+#automatic-route small { display: block; color: var(--muted); font-size: 11px; font-weight: normal; }
 #automatic-route[aria-current=true] {
   width: 100%; background: var(--picked-bg); border-color: color-mix(in srgb, var(--brand) 45%, var(--line));
 }
@@ -767,6 +781,11 @@ dialog pre {
 @media (max-width: 820px) {
   .picker-table tbody th { position: sticky; left: 0; background: var(--row-bg); box-shadow: 1px 0 var(--line); }
   .picker-table thead th:first-child { left: 0; z-index: 2; }
+}
+@media (max-width: 600px) {
+  .provider-table th[data-column=name] { width: clamp(6rem, 32vw, 10rem); }
+  .provider-table th[data-column=retention] { width: 8.5rem; }
+  .provider-table th[data-column=reasoning] { width: auto; }
 }
 #export-status {
   position: absolute;

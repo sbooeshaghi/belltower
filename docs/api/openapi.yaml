@@ -2349,6 +2349,36 @@
         ],
         "type": "object"
       },
+      "EndpointRetentionKind": {
+        "description": "The inference data policy a catalog publishes for one exact model and route.\nEligibility describes the catalog. It does not certify an individual request.",
+        "enum": [
+          "zero_retention",
+          "safety_retention",
+          "retention_and_training",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "EndpointRetentionPolicy": {
+        "properties": {
+          "checked_at": {
+            "description": "When the catalog was retrieved, as an RFC 3339 UTC instant.",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/EndpointRetentionKind"
+          },
+          "source_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "source_url",
+          "checked_at"
+        ],
+        "type": "object"
+      },
       "ErrorClass": {
         "enum": [
           "config",
@@ -4448,6 +4478,13 @@
       "ModelCatalogDetails": {
         "description": "Provider-advertised capabilities and USD token rates at discovery time.",
         "properties": {
+          "alias_target": {
+            "description": "Current concrete model published for a floating alias.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "context_tokens": {
             "format": "uint64",
             "minimum": 0,
@@ -4600,6 +4637,17 @@
               "null"
             ]
           },
+          "retention_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EndpointRetentionPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent if no authoritative catalog was available."
+          },
           "supported_parameters": {
             "items": {
               "type": "string"
@@ -4699,6 +4747,46 @@
       "ParticipantName": {
         "description": "A self-declared display name on a shared session, never an access credential.",
         "type": "string"
+      },
+      "PickerRetention": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/EndpointRetentionPolicy"
+          },
+          {
+            "$ref": "#/components/schemas/PickerRetentionStatus"
+          }
+        ]
+      },
+      "PickerRetentionStatus": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "unknown",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "depends_on_route",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "PlanItem": {
         "additionalProperties": false,
@@ -7071,6 +7159,16 @@
             "anyOf": [
               {
                 "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "picker_retention": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PickerRetention"
               },
               {
                 "type": "null"

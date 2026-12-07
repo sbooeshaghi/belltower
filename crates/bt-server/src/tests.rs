@@ -2510,6 +2510,7 @@ async fn session_settings_can_be_updated() {
             &format!("sessions/{}", created.session.session_id),
         )
         .json(&UpdateSessionRequest {
+            picker_retention: None,
             provider_endpoint: None,
             branch_id: created.branch.branch_id,
             connection_id: Some(ConnectionId::new("openai")),
@@ -2526,6 +2527,101 @@ async fn session_settings_can_be_updated() {
 
     assert_eq!(updated.session.connection_id, ConnectionId::new("openai"));
     assert_eq!(updated.session.model_id.as_deref(), Some("o4-mini"));
+}
+
+#[tokio::test]
+async fn retention_echo_rejects_unissued_and_inconsistent_policy_before_committing() {
+    let server = spawn_server(BelltowerConfig::from_embedded().unwrap()).await;
+    let (session, branch) = server
+        .runtime
+        .create_session(
+            "/tmp/project".into(),
+            ConnectionId::new("openrouter"),
+            Some("amazon/ergo-1.0".into()),
+            SessionToolMode::Standard,
+            None,
+            None,
+        )
+        .unwrap();
+    let client = Client::new();
+    let path = format!("sessions/{}", session.session_id);
+    let select = |tag: Option<&str>, policy: Value| {
+        server.request(&client, Method::POST, &path).json(&json!({
+            "branch_id":branch.branch_id, "connection_id":"openrouter", "model_id":"amazon/ergo-1.0",
+            "provider_endpoint":tag, "reset_model_to_default":false, "picker_retention":policy
+        })).send()
+    };
+    for kind in ["unknown", "zero_retention"] {
+        let spoofed = json!({"kind":kind, "source_url":"https://example.test/unissued", "checked_at":"2026-12-07T10:00:00Z"});
+        assert_eq!(
+            select(Some("morph/fp4"), spoofed).await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+    }
+    for (tag, policy) in [
+        (Some("morph/fp4"), json!({"kind":"depends_on_route"})),
+        (None, json!({"kind":"unknown"})),
+        (
+            Some("morph/fp4"),
+            json!({"kind":"unknown", "source_url":"https://example.test/incomplete"}),
+        ),
+    ] {
+        assert_eq!(
+            select(tag, policy).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let pinned = select(Some("morph/fp4"), json!({"kind":"unknown"}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<CreateSessionResponse>()
+        .await
+        .unwrap();
+    assert_eq!(
+        pinned.session.settings_revision_id,
+        session.settings_revision_id + 1
+    );
+    let auto = select(None, json!({"kind":"depends_on_route"}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<CreateSessionResponse>()
+        .await
+        .unwrap();
+    assert_eq!(
+        auto.session.settings_revision_id,
+        pinned.session.settings_revision_id + 1
+    );
+    let events = server
+        .request(&client, Method::GET, &format!("{path}/events"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<SessionEventsResponse>()
+        .await
+        .unwrap();
+    let disclosures: Vec<_> = events
+        .events
+        .iter()
+        .filter_map(|event| {
+            event
+                .attributes
+                .get(bt_core::PICKER_RETENTION_ATTRIBUTE)
+                .cloned()
+        })
+        .collect();
+    assert_eq!(
+        disclosures,
+        [
+            json!({"kind":"unknown"}),
+            json!({"kind":"depends_on_route"})
+        ]
+    );
 }
 
 #[tokio::test]
@@ -2672,6 +2768,7 @@ async fn settings_and_budget_updates_preserve_explicit_branch_provenance_across_
             &format!("sessions/{}", created.session.session_id),
         )
         .json(&UpdateSessionRequest {
+            picker_retention: None,
             provider_endpoint: None,
             branch_id: child.branch.branch_id,
             connection_id: Some(ConnectionId::new("openai")),
@@ -2799,6 +2896,7 @@ async fn settings_and_budget_updates_preserve_explicit_branch_provenance_across_
             &format!("sessions/{}", created.session.session_id),
         )
         .json(&UpdateSessionRequest {
+            picker_retention: None,
             provider_endpoint: None,
             branch_id: unrelated.branch.branch_id,
             connection_id: Some(ConnectionId::new("local")),
@@ -8634,6 +8732,7 @@ async fn approval_resume_keeps_paused_settings_revision_after_session_model_chan
             &format!("sessions/{}", created.session.session_id),
         )
         .json(&UpdateSessionRequest {
+            picker_retention: None,
             provider_endpoint: None,
             branch_id: created.branch.branch_id,
             connection_id: None,
@@ -10009,6 +10108,7 @@ async fn answer_resume_keeps_paused_settings_revision_after_session_model_change
             &format!("sessions/{}", created.session.session_id),
         )
         .json(&UpdateSessionRequest {
+            picker_retention: None,
             provider_endpoint: None,
             branch_id: created.branch.branch_id,
             connection_id: None,
@@ -10105,6 +10205,7 @@ async fn a_model_switch_names_both_models_in_the_next_provider_request() {
     api.update_session(
         id,
         &UpdateSessionRequest {
+            picker_retention: None,
             branch_id: branch,
             connection_id: None,
             model_id: Some("other-model".into()),

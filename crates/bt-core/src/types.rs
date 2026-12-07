@@ -1385,6 +1385,25 @@ pub struct ModelCatalogDetails {
     pub context_tokens: Option<u64>,
 }
 
+/// The inference data policy a catalog publishes for one exact model and route.
+/// Eligibility describes the catalog. It does not certify an individual request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EndpointRetentionKind {
+    ZeroRetention,
+    SafetyRetention,
+    RetentionAndTraining,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct EndpointRetentionPolicy {
+    pub kind: EndpointRetentionKind,
+    pub source_url: String,
+    /// When the catalog was retrieved, as an RFC 3339 UTC instant.
+    pub checked_at: String,
+}
+
 /// One provider-advertised serving route for a model. Prices are USD per token.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ModelEndpoint {
@@ -1392,6 +1411,9 @@ pub struct ModelEndpoint {
     /// Evidence at the named-provider level, including when this exact route was not sampled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_reasoning: Option<ObservedReasoning>,
+    /// Absent if no authoritative catalog was available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_policy: Option<EndpointRetentionPolicy>,
     pub tag: Option<String>,
     pub input_usd_per_token: Option<String>,
     pub output_usd_per_token: Option<String>,

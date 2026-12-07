@@ -765,8 +765,9 @@ impl BelltowerRuntime {
         connection_id: Option<ConnectionId>,
         model_id: Option<Option<String>>,
         tool_mode: Option<SessionToolMode>,
-        provider_endpoint: Option<String>,
+        route: impl Into<bt_core::SessionRouteSelection>,
     ) -> Result<SessionRecord> {
+        let route = route.into();
         let current = self
             .load_session(session_id)?
             .ok_or_else(|| bt_core::BelltowerError::InvalidState("session not found".to_owned()))?;
@@ -781,7 +782,7 @@ impl BelltowerRuntime {
             self.session_execution_config(session_id)?
                 .validate_model(&connection, target_model)?;
         }
-        let connection_id = if let Some(tag) = &provider_endpoint {
+        let connection_id = if let Some(tag) = &route.provider_endpoint {
             if model_id
                 .as_ref()
                 .and_then(Option::as_deref)
@@ -808,7 +809,7 @@ impl BelltowerRuntime {
             connection_id,
             model_id,
             tool_mode,
-            provider_endpoint,
+            route,
         )?;
         self.publish_committed_event(&store, committed.event, committed.seq_id);
         Ok(committed.session)

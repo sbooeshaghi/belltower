@@ -194,6 +194,7 @@ impl ChatApp {
         let session_id = self.session_id;
         let branch_id = self.branch_id;
         let request = UpdateSessionRequest {
+            picker_retention: None,
             provider_endpoint: None,
             branch_id,
             connection_id,

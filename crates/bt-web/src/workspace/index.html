@@ -293,7 +293,10 @@
       <section id="model-endpoints" aria-label="Provider selection" hidden>
         <div class="route-selection">
           <span id="current-route" hidden></span>
-          <button type="button" id="automatic-route" title="Let OpenRouter choose the provider">Automatic</button>
+          <button type="button" id="automatic-route" title="Let OpenRouter choose the provider">
+            <span id="automatic-route-name">Automatic</span>
+            <small>Data retention · Depends on route</small>
+          </button>
         </div>
         <div id="endpoint-table"></div>
         <p id="endpoint-status" role="status"></p>

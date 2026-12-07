@@ -5,6 +5,7 @@ mod reasoning;
 mod reasoning_audit;
 mod request;
 mod responses;
+mod retention;
 
 use self::request::{OpenAiChatRequest, build_chat_request, supports_structured_output};
 use async_stream::try_stream;
@@ -129,7 +130,16 @@ impl Provider for OpenAiCompatibleProvider {
                 .map_err(reqwest_error)?
                 .error_for_status()
                 .map_err(reqwest_error)?;
-            catalog::parse_endpoints(model, response.json().await.map_err(reqwest_error)?)
+            let mut endpoints =
+                catalog::parse_endpoints(model, response.json().await.map_err(reqwest_error)?)?;
+            retention::annotate(
+                &self.http,
+                &self.endpoint("endpoints/zdr")?,
+                model,
+                &mut endpoints,
+            )
+            .await;
+            Ok(endpoints)
         })
     }
 

@@ -811,6 +811,7 @@ async fn control_surface_methods_cover_current_release_candidate_routes() {
         .update_session(
             created.session.session_id,
             &UpdateSessionRequest {
+                picker_retention: None,
                 provider_endpoint: None,
                 branch_id: created.branch.branch_id,
                 connection_id: Some(ConnectionId::new("local")),
