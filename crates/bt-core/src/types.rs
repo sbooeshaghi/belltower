@@ -1178,6 +1178,9 @@ pub enum CompletionDelta {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CompletionChunk {
+    /// Model identifier returned by the provider for this call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_model: Option<String>,
     /// Latest USD charge for this call, if disclosed by the billing provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_cost_usd: Option<f64>,
@@ -1200,6 +1203,8 @@ pub enum FinishReason {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CompletionSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_cost_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1367,6 +1372,9 @@ pub struct ReasoningCoverage {
 /// Provider-advertised capabilities and USD token rates at discovery time.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ModelCatalogDetails {
+    /// Current concrete model published for a floating alias.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_target: Option<String>,
     pub reasoning: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_coverage: Option<ReasoningCoverage>,

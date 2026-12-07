@@ -4071,6 +4071,7 @@ async fn live_otlp_push_to_arize_preserves_session_correlation_across_turn_trace
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai".to_owned(),
@@ -4183,6 +4184,7 @@ async fn live_otlp_push_to_arize_preserves_session_correlation_across_turn_trace
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai".to_owned(),
@@ -4299,6 +4301,7 @@ async fn live_otlp_push_to_arize_preserves_session_correlation_across_turn_trace
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai".to_owned(),
@@ -4406,6 +4409,7 @@ async fn live_otlp_push_to_arize_preserves_session_correlation_across_turn_trace
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai".to_owned(),

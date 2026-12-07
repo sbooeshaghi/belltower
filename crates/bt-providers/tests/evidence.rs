@@ -333,7 +333,7 @@ async fn openrouter_accepts_plain_answers_summaries_text_and_encrypted_evidence(
             delta["reasoning"] = json!("mirrored header");
             delta["reasoning_details"] = details.clone();
         }
-        let event = json!({"provider":"Observed upstream","choices":[{"delta":delta,"finish_reason":"stop"}]});
+        let event = json!({"model":"lab/concrete","provider":"Observed upstream","choices":[{"delta":delta,"finish_reason":"stop"}]});
         let bytes = format!("data: {event}\n\ndata: [DONE]\n\n").into_bytes();
         let (provider, sent, server) = fixture_for("openrouter", bytes.clone(), 200).await;
         let mut req = request();
@@ -346,11 +346,10 @@ async fn openrouter_accepts_plain_answers_summaries_text_and_encrypted_evidence(
             .await
             .unwrap();
         assert_eq!(response_bytes(&chunks), bytes);
-        assert!(
-            chunks
-                .iter()
-                .any(|c| c.serving_provider.as_deref() == Some("Observed upstream"))
-        );
+        assert!(chunks.iter().any(
+            |c| c.serving_provider.as_deref() == Some("Observed upstream")
+                && c.response_model.as_deref() == Some("lab/concrete")
+        ));
         assert!(sent.lock().unwrap()[0].get("provider").is_none());
         let mut displayed = Vec::new();
         for d in chunks.iter().flat_map(|c| &c.deltas) {

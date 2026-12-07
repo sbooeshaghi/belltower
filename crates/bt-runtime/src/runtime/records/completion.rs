@@ -401,6 +401,7 @@ impl BelltowerRuntime {
         turn_id: TurnId,
     ) -> Result<i64> {
         let CompletionSummary {
+            response_model,
             reported_cost_usd,
             serving_provider,
             provider,
@@ -440,6 +441,10 @@ impl BelltowerRuntime {
                 latency_ms,
             },
         );
+        let event = match response_model {
+            Some(model) => event.with_attribute(bt_core::RESPONSE_MODEL_ATTRIBUTE, model.into()),
+            None => event,
+        };
         let event = match reported_cost_usd {
             Some(usd) => event.with_attribute(bt_core::oi_attrs::LLM_COST_TOTAL, usd.into()),
             None => event,

@@ -35,6 +35,7 @@ impl Provider for PartialProvider {
                     match step {
                         0 => Some((
                             Ok(CompletionChunk {
+                                response_model: None,
                                 reported_cost_usd: None,
                                 serving_provider: None,
                                 llm_call_ordinal: None,
@@ -63,6 +64,7 @@ impl Provider for PartialProvider {
                                             reason: FinishReason::MaxTokens,
                                             provider_reason: "length".into(),
                                         }],
+                                        response_model: None,
                                         reported_cost_usd: None,
                                         serving_provider: None,
                                         llm_call_ordinal: None,

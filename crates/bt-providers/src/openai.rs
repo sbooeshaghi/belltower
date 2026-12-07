@@ -223,7 +223,7 @@ impl Provider for OpenAiCompatibleProvider {
                 if let (Some(details), Some(model)) = (reasoning_details, replay_model)
                     && let Some(delta) = details.replay(&model, provider_endpoint.as_deref())
                 {
-                    yield CompletionChunk { llm_call_ordinal: None, deltas: vec![delta], usage: None, raw: None, serving_provider: None, reported_cost_usd: None };
+                    yield CompletionChunk { llm_call_ordinal: None, deltas: vec![delta], usage: None, raw: None, serving_provider: None, response_model: None, reported_cost_usd: None };
                 }
 
                 if let Some(structured_output) = structured_output.take() {
@@ -362,6 +362,7 @@ impl StructuredOutputAccumulator {
         let source_raw = self.raw_evidence.last().cloned();
 
         Ok(Some(CompletionChunk {
+            response_model: None,
             reported_cost_usd: None,
             serving_provider: None,
             llm_call_ordinal: None,
@@ -403,6 +404,7 @@ fn capture_structured_output_chunk(
         && chunk.reported_cost_usd.is_none()
         && chunk.raw.is_none()
         && chunk.serving_provider.is_none()
+        && chunk.response_model.is_none()
     {
         return Ok(None);
     }
@@ -430,6 +432,7 @@ fn completion_chunks_from_sse_event(
     for mut choice in parsed.choices {
         for delta in reasoning::visible_deltas(&mut choice.delta, replay.as_deref_mut()) {
             chunks.push(CompletionChunk {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 llm_call_ordinal: None,
@@ -441,6 +444,7 @@ fn completion_chunks_from_sse_event(
 
         if let Some(content) = choice.delta.content.filter(|value| !value.is_empty()) {
             chunks.push(CompletionChunk {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 llm_call_ordinal: None,
@@ -452,6 +456,7 @@ fn completion_chunks_from_sse_event(
 
         if let Some(refusal) = choice.delta.refusal.filter(|value| !value.is_empty()) {
             chunks.push(CompletionChunk {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 llm_call_ordinal: None,
@@ -469,6 +474,7 @@ fn completion_chunks_from_sse_event(
             for delta in deltas {
                 for semantic_delta in apply_tool_call_delta(tool_calls, delta, &raw_json) {
                     chunks.push(CompletionChunk {
+                        response_model: None,
                         reported_cost_usd: None,
                         serving_provider: None,
                         llm_call_ordinal: None,
@@ -503,6 +509,7 @@ fn completion_chunks_from_sse_event(
 
     if let Some(usage) = usage {
         chunks.push(CompletionChunk {
+            response_model: None,
             reported_cost_usd: None,
             serving_provider: None,
             llm_call_ordinal: None,
@@ -514,6 +521,7 @@ fn completion_chunks_from_sse_event(
 
     if chunks.is_empty() {
         chunks.push(CompletionChunk {
+            response_model: None,
             reported_cost_usd: None,
             serving_provider: None,
             llm_call_ordinal: None,
@@ -523,6 +531,10 @@ fn completion_chunks_from_sse_event(
         });
     }
 
+    chunks[0].response_model = raw_json["model"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     if replay.is_some() {
         // OpenRouter's account charge includes any BYOK adjustment. Upstream
         // cost_details describe a different amount and are kept in the raw SSE.
@@ -599,6 +611,7 @@ fn flush_tool_calls(accumulators: &mut Vec<ToolCallAccumulator>) -> Vec<Completi
         }
         deltas.push(CompletionDelta::CloseToolCall { call_id: id });
         chunks.push(CompletionChunk {
+            response_model: None,
             reported_cost_usd: None,
             serving_provider: None,
             llm_call_ordinal: None,
@@ -1174,6 +1187,7 @@ mod tests {
 
         let first = capture_structured_output_chunk(
             bt_core::CompletionChunk {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 llm_call_ordinal: None,
@@ -1192,6 +1206,7 @@ mod tests {
 
         let second = capture_structured_output_chunk(
             bt_core::CompletionChunk {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 llm_call_ordinal: None,
@@ -1221,6 +1236,7 @@ mod tests {
 
         let usage_only = capture_structured_output_chunk(
             bt_core::CompletionChunk {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 llm_call_ordinal: None,
@@ -1265,6 +1281,7 @@ mod tests {
 
         let chunk = capture_structured_output_chunk(
             bt_core::CompletionChunk {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 llm_call_ordinal: None,

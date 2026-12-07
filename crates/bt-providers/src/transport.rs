@@ -14,6 +14,7 @@ pub(crate) enum SseItem {
 
 pub(crate) fn evidence(raw: Value) -> CompletionChunk {
     CompletionChunk {
+        response_model: None,
         reported_cost_usd: None,
         serving_provider: None,
         llm_call_ordinal: None,
@@ -25,6 +26,7 @@ pub(crate) fn evidence(raw: Value) -> CompletionChunk {
 
 pub(crate) fn finished(reason: FinishReason, provider_reason: &str) -> CompletionChunk {
     CompletionChunk {
+        response_model: None,
         reported_cost_usd: None,
         serving_provider: None,
         llm_call_ordinal: None,

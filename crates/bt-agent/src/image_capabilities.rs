@@ -66,6 +66,7 @@ mod tests {
         let second = ConnectionId::new("two");
         let mut model = ConnectionModelOption::discovered("model".to_string());
         model.details = Some(ModelCatalogDetails {
+            alias_target: None,
             reasoning: false,
             reasoning_coverage: None,
             input_usd_per_token: None,

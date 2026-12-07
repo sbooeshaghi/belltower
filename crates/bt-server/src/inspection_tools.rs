@@ -750,6 +750,7 @@ mod tests {
                     session.session_id,
                     branch.branch_id,
                     CompletionSummary {
+                        response_model: None,
                         reported_cost_usd: None,
                         serving_provider: None,
                         provider: "openai-compatible".to_owned(),

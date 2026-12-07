@@ -71,9 +71,18 @@ impl ChatLabels {
                 if let Some(turn) = event.turn_id {
                     let label = match &event.payload {
                         P::CompletionFinished {
-                            serving_provider: Some(name),
-                            ..
-                        } => format!("{model} · {name}"),
+                            serving_provider, ..
+                        } => {
+                            let model = event
+                                .attributes
+                                .get(bt_core::RESPONSE_MODEL_ATTRIBUTE)
+                                .and_then(Value::as_str)
+                                .unwrap_or(model);
+                            match serving_provider {
+                                Some(name) => format!("{model} · {name}"),
+                                None => model.to_owned(),
+                            }
+                        }
                         _ => model.clone(),
                     };
                     self.calls.insert((session, turn, *llm_call_ordinal), label);
@@ -254,8 +263,8 @@ mod tests {
         let branch = BranchId::new();
         let turn = TurnId::new();
         let mut labels = ChatLabels::default();
-        let mut record = |payload| {
-            let event = PortableEventEnvelope {
+        let mut record = |payload, response_model: Option<&str>| {
+            let mut event = PortableEventEnvelope {
                 session_id: session,
                 branch_id: branch,
                 turn_id: Some(turn),
@@ -267,18 +276,29 @@ mod tests {
                 attributes: Default::default(),
                 payload,
             };
+            if let Some(model) = response_model {
+                event
+                    .attributes
+                    .insert(bt_core::RESPONSE_MODEL_ATTRIBUTE.into(), model.into());
+            }
             labels.observe(&event);
             event.event_id
         };
-        record(P::CompletionRequested {
-            model: "answer".into(),
-            provider: "test".into(),
-            llm_call_ordinal: 1,
-            message_count: 1,
-        });
-        let reply = record(P::MessageAppended {
-            message: bt_core::Message::text(Role::Assistant, "45"),
-        });
+        record(
+            P::CompletionRequested {
+                model: "answer".into(),
+                provider: "test".into(),
+                llm_call_ordinal: 1,
+                message_count: 1,
+            },
+            None,
+        );
+        let reply = record(
+            P::MessageAppended {
+                message: bt_core::Message::text(Role::Assistant, "45"),
+            },
+            None,
+        );
         let finish = |call, model: &str| P::CompletionFinished {
             llm_call_ordinal: call,
             model: model.into(),
@@ -289,24 +309,30 @@ mod tests {
             latency_ms: 3,
             finish_reason: "Stop".into(),
         };
-        record(finish(1, "answer"));
-        record(finish(0, "summarizer"));
+        record(finish(1, "answer"), Some("answer-v2"));
+        record(finish(0, "summarizer"), None);
         let maintenance = bt_core::post_tool_maintenance_ordinal(2);
-        record(P::CompletionRequested {
-            model: "summarizer".into(),
-            provider: "test".into(),
-            llm_call_ordinal: maintenance,
-            message_count: 1,
-        });
-        record(finish(maintenance, "summarizer"));
-        let after_summary = record(P::MessageAppended {
-            message: bt_core::Message::text(Role::Assistant, "Checked."),
-        });
+        record(
+            P::CompletionRequested {
+                model: "summarizer".into(),
+                provider: "test".into(),
+                llm_call_ordinal: maintenance,
+                message_count: 1,
+            },
+            None,
+        );
+        record(finish(maintenance, "summarizer"), None);
+        let after_summary = record(
+            P::MessageAppended {
+                message: bt_core::Message::text(Role::Assistant, "Checked."),
+            },
+            None,
+        );
         let models = labels.reply_models();
         for id in [reply, after_summary] {
             assert_eq!(
                 models[&session][format!("{id}-0").as_str()],
-                "answer · Endpoint"
+                "answer-v2 · Endpoint"
             );
         }
     }

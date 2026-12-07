@@ -576,6 +576,7 @@ impl TurnOrchestrator<'_> {
         let started = Instant::now();
         let mut usage = None;
         let mut serving_provider = None;
+        let mut response_model = None;
         let mut reported_cost_usd = None;
         let mut record_failed = false;
         let collection = collect_summarization_with_cancel_precedence(cancellation, async {
@@ -597,6 +598,9 @@ impl TurnOrchestrator<'_> {
                 }
                 if let Some(name) = chunk.serving_provider {
                     serving_provider = Some(name);
+                }
+                if let Some(model) = chunk.response_model {
+                    response_model = Some(model);
                 }
                 if let Some(value) = chunk.usage {
                     usage = Some(value);
@@ -643,6 +647,7 @@ impl TurnOrchestrator<'_> {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                response_model,
                 reported_cost_usd,
                 serving_provider,
                 provider: connection.provider.clone(),

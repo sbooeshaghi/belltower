@@ -155,7 +155,7 @@ function modelList({options, current, hasProviders, live, connection, active, ch
       if (item.loading || item.loaded) continue;
       item.loading = true;
       pending++;
-      live.endpoints(connection, item.option.value).then(routes => drawNumbers(item, routes)).catch(() => {}).finally(() => {
+      live.endpoints(connection, item.option.routeModel).then(routes => drawNumbers(item, routes)).catch(() => {}).finally(() => {
         item.loading = false;
         item.loaded = true;
         pending--;
@@ -256,7 +256,7 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
       saving = true;
       try {
         const {session} = await live.json('/sessions/' + view.session.session_id, {
-          branch_id:branch, connection_id:connection, model_id:option.value,
+          branch_id:branch, connection_id:connection, model_id:tag ? option.routeModel : option.value,
           provider_endpoint:tag, reset_model_to_default:false
         });
         if (session.settings_revision_id >= view.session.settings_revision_id) view.session = session;
@@ -276,10 +276,11 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
       title.textContent = readOnly ? option.label : 'Choose provider';
       error.textContent = '';
       table.replaceChildren();
-      const currentTag = option.value === current ? view?.session.provider_endpoint : null;
+      const sameModel = option.value === current || option.routeModel === current;
+      const currentTag = sameModel ? view?.session.provider_endpoint : null;
       const selected = $('current-route');
       selected.hidden = !currentTag;
-      selected.textContent = currentTag ? option.label + ' · ' + currentTag : '';
+      selected.textContent = currentTag ? current + ' · ' + currentTag : '';
       automatic.textContent = currentTag ? 'Use automatic' : option.label + ' · Automatic';
       automatic.hidden = readOnly;
       automatic.setAttribute('aria-current', String(option.value === current && !currentTag));
@@ -287,12 +288,13 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
       (readOnly || currentTag ? back : automatic).focus();
       status.textContent = 'Loading providers…';
       try {
-        const routes = await live.endpoints(connection, option.value);
+        const routes = await live.endpoints(connection, option.routeModel);
         if (!active() || controller.signal.aborted) return;
-        status.textContent = routes.length ? '' : 'OpenRouter lists no endpoints for this model ID.';
+        status.textContent = option.routeModel !== option.value ? 'Provider routes for ' + option.routeModel : '';
+        if (!routes.length) status.textContent = 'OpenRouter lists no endpoints for ' + option.routeModel + '.';
         if (currentTag) {
           const pinned = routes.find(route => route.tag === currentTag);
-          if (pinned) selected.textContent = option.label + ' · ' + pinned.provider;
+          if (pinned) selected.textContent = current + ' · ' + pinned.provider;
           else status.textContent = 'The saved provider route is no longer listed.';
         }
         if (routes.length) table.append(endpointTable(routes, option, currentTag, readOnly ? null : tag => apply(option, tag)));
@@ -321,7 +323,8 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
         current = readOnly ? null : view.session.model_id || default_model;
         const byId = new Map(models.map(model => [model.model_id, model.details]));
         options = [...new Set([current, ...byId.keys()].filter(Boolean))].map(id => ({
-          value:id, label:id, details:byId.get(id), features:modelFeatures(byId.get(id))
+          value:id, label:id, routeModel:byId.get(id)?.alias_target || id,
+          details:byId.get(id), features:modelFeatures(byId.get(id))
         }));
       } else {
         current = view.session.session_id;

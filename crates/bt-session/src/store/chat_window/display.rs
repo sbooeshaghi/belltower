@@ -83,6 +83,17 @@ pub(super) fn display_event(
         payload = json!({(tag): thin_payload(tag,data)});
     }
     let mut attributes = BTreeMap::new();
+    if payload.get("CompletionFinished").is_some()
+        && let Some(model) = event
+            .attributes
+            .get(bt_core::RESPONSE_MODEL_ATTRIBUTE)
+            .and_then(Value::as_str)
+    {
+        attributes.insert(
+            bt_core::RESPONSE_MODEL_ATTRIBUTE.to_owned(),
+            prefix(model, 256).into(),
+        );
+    }
     if payload["RelatedSessionMessageRecorded"]["message"]["kind"] == "result"
         && let Some(value) = event.attributes.get(FINAL_REPORT_ATTRIBUTE)
         && let Ok(source) = serde_json::from_value::<FinalReportRef>(value.clone())

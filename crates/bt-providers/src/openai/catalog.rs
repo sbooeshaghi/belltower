@@ -82,6 +82,10 @@ pub(super) fn parse_model_options(payload: Value, openrouter: bool) -> Vec<Conne
                         .as_array()
                         .is_some_and(|p| p.iter().any(|v| v == "reasoning"));
                 option.details = Some(ModelCatalogDetails {
+                    alias_target: model["alias_target"]["slug"]
+                        .as_str()
+                        .filter(|target| !target.is_empty() && *target != option.model_id)
+                        .map(str::to_owned),
                     reasoning,
                     reasoning_coverage: super::reasoning_audit::coverage(&option.model_id),
                     input_usd_per_token: model["pricing"]["prompt"].as_str().map(str::to_owned),
@@ -102,6 +106,31 @@ pub(super) fn parse_model_options(payload: Value, openrouter: bool) -> Vec<Conne
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn alias_keeps_its_id_and_only_uses_an_explicit_catalog_target() {
+        let models = json!({"data":[
+            {"id":"~lab/latest","canonical_slug":"~lab/latest","alias_target":{"slug":"lab/release"}},
+            {"id":"~lab/unresolved","canonical_slug":"lab/unrelated"},
+            {"id":"lab/release"}
+        ]});
+        let options = parse_model_options(models.clone(), true);
+        assert_eq!(options[0].model_id, "~lab/latest");
+        assert_eq!(
+            options[0].details.as_ref().unwrap().alias_target.as_deref(),
+            Some("lab/release")
+        );
+        assert!(
+            options[1..]
+                .iter()
+                .all(|m| m.details.as_ref().unwrap().alias_target.is_none())
+        );
+        assert!(
+            parse_model_options(models, false)
+                .iter()
+                .all(|m| m.details.is_none())
+        );
+    }
 
     #[test]
     fn endpoint_catalog_keeps_distinct_routes_rates_and_limits() {

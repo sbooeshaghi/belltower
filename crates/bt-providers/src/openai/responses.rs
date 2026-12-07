@@ -109,6 +109,7 @@ impl ResponseStream {
             usage: None,
             raw: None,
             llm_call_ordinal: None,
+            response_model: None,
             reported_cost_usd: None,
             serving_provider: None,
         };

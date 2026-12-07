@@ -189,6 +189,8 @@ test('the answer keeps its call model when an endpoint is recorded later or a su
   const maintenance = ev({CompletionRequested:{model:'summary',llm_call_ordinal:0}});
   const end = ev({CompletionFinished:{model:'answer',serving_provider:'Endpoint',llm_call_ordinal:1}});
   assert.equal(conversation([first, maintenance, msg, end])[0].model, 'answer · Endpoint');
+  const resolved = {...end, attributes:{'gen_ai.response.model':'answer-v2'}};
+  assert.equal(conversation([first, maintenance, msg, resolved])[0].model, 'answer-v2 · Endpoint');
   assert.equal(appendChunk(null, ev({CompletionChunk:{llm_call_ordinal:0,deltas:[{AppendText:{text:'internal'}}]}})), null);
   assert.equal(appendChunk(null, ev({CompletionChunk:{llm_call_ordinal:1,deltas:[{AppendText:{text:'hi'}}]}}),'answer').model,'answer');
 });

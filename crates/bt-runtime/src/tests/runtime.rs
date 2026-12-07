@@ -376,6 +376,7 @@ fn concurrent_runtime_commits_publish_in_canonical_sequence_order() {
                                 &connection,
                                 turn,
                                 &bt_core::CompletionChunk {
+                                    response_model: None,
                                     reported_cost_usd: None,
                                     serving_provider: None,
                                     llm_call_ordinal: Some(1),
@@ -1660,6 +1661,7 @@ fn session_inspection_reports_cost_summary() {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai-compatible".to_owned(),
@@ -1761,6 +1763,7 @@ fn provider_bills_survive_restart_repricing_and_portable_import() {
                 CompletionSummary {
                     provider: "openrouter".into(),
                     model: "example/model".into(),
+                    response_model: None,
                     serving_provider: None,
                     usage: TokenUsage::unavailable(),
                     cost: None,
@@ -1935,6 +1938,7 @@ fn session_and_turn_inspection_refresh_when_raw_receipts_arrive() {
                     sid,
                     bid,
                     CompletionSummary {
+                        response_model: None,
                         reported_cost_usd: None,
                         serving_provider: None,
                         provider: provider.to_owned(),
@@ -2119,6 +2123,7 @@ fn configured_connection_charges_survive_restart_and_catalog_reprojection() {
                 sid,
                 bid,
                 CompletionSummary {
+                    response_model: None,
                     reported_cost_usd: reported,
                     serving_provider: None,
                     provider: provider.to_owned(),
@@ -2266,6 +2271,7 @@ fn checkpoint_session_budget_is_restart_safe_and_does_not_double_count_resumed_t
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai-compatible".to_owned(),
@@ -2315,6 +2321,7 @@ fn checkpoint_session_budget_is_restart_safe_and_does_not_double_count_resumed_t
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai-compatible".to_owned(),
@@ -2411,6 +2418,7 @@ fn cost_budget_keeps_work_eligible_when_completion_cost_is_unknown() {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai-compatible".to_owned(),
@@ -6804,6 +6812,7 @@ fn session_execution_summarizes_tool_approval_flow() {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai-compatible".to_owned(),
@@ -7196,6 +7205,7 @@ fn observed_provider_usage_triggers_proactive_compaction_with_window_chain() {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai-compatible".to_owned(),
@@ -7463,6 +7473,7 @@ fn compaction_trigger_fraction_config_gates_observed_usage() {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai-compatible".to_owned(),
@@ -7541,6 +7552,7 @@ fn model_downshift_triggers_pre_turn_compaction_under_new_window() {
             session.session_id,
             branch.branch_id,
             CompletionSummary {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 provider: "openai-compatible".to_owned(),
@@ -7821,6 +7833,7 @@ async fn shared_cost_limit_serializes_calls_and_blocks_the_next_request_after_cr
                 id,
                 branch,
                 CompletionSummary {
+                    response_model: None,
                     reported_cost_usd: usd,
                     serving_provider: None,
                     provider: "openai-compatible".into(),
@@ -8023,6 +8036,7 @@ impl Provider for ReportCaptureProvider {
             Ok(
                 Box::pin(futures_util::stream::iter([Ok(bt_core::CompletionChunk {
                     deltas,
+                    response_model: None,
                     reported_cost_usd: None,
                     serving_provider: None,
                     llm_call_ordinal: None,

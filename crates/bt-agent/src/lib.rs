@@ -481,6 +481,7 @@ impl TurnLoop {
             let mut observed_usage = None;
             let mut reported_cost_usd = None;
             let mut serving_provider = None;
+            let mut response_model = None;
             let response_future = async {
                 tool_lifecycle.hydrate_images(&mut outbound)?;
                 let stream = self.provider.stream_completion(outbound).await?;
@@ -494,6 +495,9 @@ impl TurnLoop {
                         }
                         if let Some(name) = &chunk.serving_provider {
                             serving_provider = Some(name.clone());
+                        }
+                        if let Some(model) = &chunk.response_model {
+                            response_model = Some(model.clone());
                         }
                         if let Some(usage) = &chunk.usage {
                             observed_usage = Some(usage.clone());
@@ -525,6 +529,7 @@ impl TurnLoop {
                     on_llm_call_finished(&LlmCallFinished {
                         ordinal: next_llm_call_ordinal,
                         summary: CompletionSummary {
+                            response_model,
                             reported_cost_usd,
                             serving_provider,
                             provider: provider_id,
@@ -541,6 +546,7 @@ impl TurnLoop {
             };
             let Some(response) = response else {
                 let summary = CompletionSummary {
+                    response_model,
                     reported_cost_usd,
                     serving_provider,
                     provider: provider_id,
@@ -561,6 +567,7 @@ impl TurnLoop {
                 .is_some_and(bt_core::CancellationSignal::is_cancelled)
             {
                 let summary = CompletionSummary {
+                    response_model,
                     reported_cost_usd,
                     serving_provider,
                     provider: provider_id,
@@ -578,6 +585,7 @@ impl TurnLoop {
             }
             llm_call_ordinal = next_llm_call_ordinal;
             let summary = CompletionSummary {
+                response_model,
                 reported_cost_usd,
                 serving_provider,
                 provider: provider_id,
@@ -1333,6 +1341,7 @@ mod tests {
         );
         let chunks = vec![
             CompletionChunk {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 llm_call_ordinal: None,
@@ -1351,6 +1360,7 @@ mod tests {
                 raw: None,
             },
             CompletionChunk {
+                response_model: None,
                 reported_cost_usd: None,
                 serving_provider: None,
                 llm_call_ordinal: None,
@@ -1738,6 +1748,7 @@ mod tests {
         arguments: serde_json::Value,
     ) -> CompletionChunk {
         CompletionChunk {
+            response_model: None,
             reported_cost_usd: None,
             serving_provider: None,
             llm_call_ordinal: None,
@@ -1758,6 +1769,7 @@ mod tests {
 
     fn text_chunk(text: &str) -> CompletionChunk {
         CompletionChunk {
+            response_model: None,
             reported_cost_usd: None,
             serving_provider: None,
             llm_call_ordinal: None,
@@ -2327,6 +2339,7 @@ mod tests {
             Utf8PathBuf::from_path_buf(root.path().to_path_buf()).expect("utf8 path");
         let provider = Arc::new(MockProvider::new(vec![
             vec![CompletionChunk {
+                response_model: None,
                 reported_cost_usd: Some(0.01),
                 serving_provider: None,
                 llm_call_ordinal: None,
@@ -2356,6 +2369,7 @@ mod tests {
             }],
             vec![
                 CompletionChunk {
+                    response_model: None,
                     reported_cost_usd: Some(0.02),
                     serving_provider: None,
                     llm_call_ordinal: None,

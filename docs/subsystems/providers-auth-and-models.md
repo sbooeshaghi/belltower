@@ -89,13 +89,18 @@ them, run `python3 scripts/import_reasoning_audit.py /path/to/model-providers.cs
 `crates/bt-providers/data/openrouter-reasoning.json`. The importer checks the
 table's SHA-256 against the adjacent audit manifest.
 
-**Automatic** leaves routing to OpenRouter, including for aliases with no listed
-endpoints. Choosing a named endpoint pins its exact tag with fallbacks disabled.
+**Automatic** sends the selected model ID to OpenRouter. A floating alias follows
+its current target on each request. When OpenRouter publishes an `alias_target.slug`,
+the picker lists that model's endpoints. Choosing one pins the displayed target
+model and exact endpoint tag with fallbacks disabled. An alias without a published
+target uses its own endpoint list.
 The choice is saved with the chat's model settings. Queued work uses its admitted
 settings revision. A model or connection change starts with automatic routing.
 The raw request records the routing instruction. The optional `serving_provider`
 on `completion.finished` comes from the gateway response and can also be present
-on automatically routed calls.
+on automatically routed calls. When the response identifies its model, the same
+event records `gen_ai.response.model`. The chat and offline viewer use this value
+to label the answer.
 [OpenRouter endpoint catalog](https://openrouter.ai/docs/api/api-reference/endpoints/list-all-endpoints-for-a-model) · [OpenRouter reasoning contract](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
 
 In December 2026 checks, `amazon/ergo-1.0` through Bedrock returned a summary

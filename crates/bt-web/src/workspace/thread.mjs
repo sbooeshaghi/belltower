@@ -15,8 +15,9 @@ function parts(message, name, summary = false) {
   }).join('\n\n');
 }
 
-export function callModel(data) {
-  return data.model && [data.model, data.serving_provider].filter(Boolean).join(' · ');
+export function callModel(data, attributes) {
+  const model = attributes?.['gen_ai.response.model'] || data.model;
+  return model && [model, data.serving_provider].filter(Boolean).join(' · ');
 }
 
 // Mirrors bt-core's pre-turn ordinal and post-tool maintenance bit.
@@ -52,7 +53,7 @@ export function conversation(events, display = id => id, reportSources) {
   for (const event of events) {
     const call = event.payload.CompletionFinished;
     if (call?.llm_call_ordinal != null && !isContextMaintenance(call.llm_call_ordinal) && call.model) {
-      finishedModels.set(event.turn_id + '/' + call.llm_call_ordinal, callModel(call));
+      finishedModels.set(event.turn_id + '/' + call.llm_call_ordinal, callModel(call, event.attributes));
     }
   }
   const ordinals = new Map();

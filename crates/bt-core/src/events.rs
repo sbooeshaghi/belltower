@@ -7,6 +7,9 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use time::OffsetDateTime;
 
+/// Provider-reported model on a finished call. The payload retains the requested model.
+pub const RESPONSE_MODEL_ATTRIBUTE: &str = "gen_ai.response.model";
+
 pub mod oi_attrs {
     pub const INPUT_VALUE: &str = "input.value";
     pub const OUTPUT_VALUE: &str = "output.value";
