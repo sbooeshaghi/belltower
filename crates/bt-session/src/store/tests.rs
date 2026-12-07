@@ -1853,10 +1853,19 @@ fn turn_admission_starts_once_then_queues_and_claims_oldest_continuation() {
     assert_eq!(metrics.active_turn_count, 1);
     assert_eq!(metrics.turn_count, 1);
     assert_eq!(metrics.message_count, 1);
+    assert_eq!(metrics.latest_turn_status, None);
 
     store
         .append_event(&turn_finished_event(&session, &branch, first_turn_id))
         .expect("finish first turn");
+    assert_eq!(
+        store
+            .load_session_inspection_metrics(session.session_id)
+            .unwrap()
+            .latest_turn_status
+            .as_deref(),
+        Some("completed")
+    );
     let continuation_turn_id = TurnId::new();
     let continuation_events = vec![
         EventEnvelope::new(

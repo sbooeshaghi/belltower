@@ -27,7 +27,7 @@ export function browserDestination(value, knownPaths = []) {
   return {kind:'files', path:knownPaths.includes('/'+path+'/') ? path+'/' : path};
 }
 
-const labels = {home:'New tab', files:'Files', terminal:'Terminal', matches:'File search'};
+const labels = {home:'New tab', files:'Files', terminal:'Terminal', matches:'File search', graph:'Agent graph'};
 const tabLabel = page => page.kind === 'files' && page.path ? page.path.split('/').filter(Boolean).at(-1) : labels[page.kind];
 
 export function fileBrowser(show, dispose = () => {}) {
@@ -59,7 +59,7 @@ export function fileBrowser(show, dispose = () => {}) {
     if (focusTab) visible.focus({preventScroll:true});
     const home = active.kind === 'home';
     $('browser-home').hidden = !home;
-    $('file-location').hidden = home;
+    $('file-location').hidden = home || active.kind === 'graph';
     $('file-back').disabled = current.index === 0;
     $('file-forward').disabled = current.index === current.history.length - 1;
     const address = $('file-address');
@@ -89,6 +89,12 @@ export function fileBrowser(show, dispose = () => {}) {
     else if (page().kind === 'files') newTab(target);
     else navigate(target);
   }
+  function openGraph() {
+    const existing = tabs.find(tab => tab.history[tab.index].kind === 'graph');
+    if (existing) { current = existing; redraw(true); }
+    else if (page().kind === 'home') navigate({kind:'graph'});
+    else newTab({kind:'graph'});
+  }
   function bindAddress(input) {
     input.oninput = () => input.setCustomValidity('');
     input.form.onsubmit = event => {
@@ -108,7 +114,7 @@ export function fileBrowser(show, dispose = () => {}) {
     const kind = launch.dataset.page;
     navigate(kind === 'files' ? {kind,path:''} : {kind});
   };
-  return {open, page:() => current && page(), navigate,
+  return {open, openGraph, page:() => current && page(), navigate,
     reset() { for (const tab of tabs) for (const entry of tab.history) dispose(entry); tabs = []; newTab({kind:'home'}, false); },
     refresh() { if (current) show(page()); }};
 }

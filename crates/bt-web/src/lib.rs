@@ -14,6 +14,8 @@ pub const KATEX_JS: &str = include_str!("workspace/katex.mjs");
 pub const PROSE_JS: &str = include_str!("workspace/prose.mjs");
 
 pub const MENTIONS_JS: &str = include_str!("workspace/mentions.mjs");
+pub const AGENT_GRAPH_JS: &str = include_str!("workspace/agent-graph.mjs");
+pub const AGENT_GRAPH_CSS: &str = include_str!("workspace/agent-graph.css");
 
 async fn asset(mime: &'static str, name: &str, embedded: &'static str) -> Response {
     let body = if cfg!(debug_assertions) && std::env::var("BELLTOWER_WEB_DEV").as_deref() == Ok("1")
@@ -71,6 +73,14 @@ pub fn router() -> Router {
         .route(
             "/workspace/{file}",
             get(|Path(file): Path<String>| async move {
+                if file == "agent-graph.css" {
+                    return asset(
+                        "text/css; charset=utf-8",
+                        "agent-graph.css",
+                        AGENT_GRAPH_CSS,
+                    )
+                    .await;
+                }
                 if file == "xterm.css" {
                     return asset(
                         "text/css; charset=utf-8",
@@ -84,6 +94,7 @@ pub fn router() -> Router {
                     "xterm-fit.mjs" => include_str!("workspace/xterm-fit.mjs"),
                     "xterm.mjs" => include_str!("workspace/xterm.mjs"),
                     "app.mjs" => include_str!("workspace/app.mjs"),
+                    "agent-graph.mjs" => AGENT_GRAPH_JS,
                     "settings.mjs" => include_str!("workspace/settings.mjs"),
                     "dom.mjs" => include_str!("workspace/dom.mjs"),
                     "model-picker.mjs" => include_str!("workspace/model-picker.mjs"),

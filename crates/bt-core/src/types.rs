@@ -1927,6 +1927,9 @@ pub struct WorkflowSessionNode {
     pub depth: u32,
     pub is_focus: bool,
     pub runtime_state: SessionRuntimeState,
+    /// Recorded outcome of the most recently started turn, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_turn_status: Option<String>,
     pub active_branch_id: Option<BranchId>,
     pub turn_count: u32,
     pub message_count: u32,

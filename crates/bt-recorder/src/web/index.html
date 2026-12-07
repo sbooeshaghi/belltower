@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Belltower · Chat viewer</title><link rel="stylesheet" href="app.css"><script type="module" src="app.js"></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Belltower · Chat viewer</title><link rel="stylesheet" href="app.css"><link rel="stylesheet" href="agent-graph.css"><script type="module" src="app.js"></script></head>
 <body>
 <header class="topbar"><a class="brand" href="/" aria-label="Belltower home"><span class="brand-mark">b</span> belltower</a><button class="choose">Open trace</button></header>
 <main>
@@ -16,10 +16,20 @@
     <details id="trace-usage" hidden><summary id="usage-total"></summary><ul id="usage-sessions"></ul></details>
     <p id="observational-usage" hidden>Model spend unavailable for this observational trace.</p>
     <section class="event-panel" aria-label="Agent chat">
-      <nav id="session-tabs" class="session-tabs" aria-label="Task sessions"></nav>
-      <div id="conversation" class="conversation" aria-label="Session conversation" tabindex="0"></div>
-      <div id="pagination" class="pagination" hidden><button id="previous-page">← Previous</button><span id="page-label"></span><button id="next-page">Next →</button></div>
-      <div class="event-controls"><label><span class="sr-only">Search this session</span><input id="search" type="search" maxlength="200" placeholder="Find in this session…"></label></div>
+      <div class="viewer-session-bar">
+        <nav id="session-tabs" class="session-tabs" aria-label="Task sessions"></nav>
+        <button id="show-agent-graph" type="button" aria-expanded="false" aria-controls="graph-panel">Agent graph</button>
+      </div>
+      <div class="viewer-panes">
+        <div class="viewer-chat">
+          <div id="conversation" class="conversation" aria-label="Session conversation" tabindex="0"></div>
+          <div id="pagination" class="pagination" hidden><button id="previous-page">← Previous</button><span id="page-label"></span><button id="next-page">Next →</button></div>
+          <div class="event-controls"><label><span class="sr-only">Search this session</span><input id="search" type="search" maxlength="200" placeholder="Find in this session…"></label></div>
+        </div>
+        <aside id="graph-panel" aria-label="Agent graph" hidden>
+          <h2>Agent graph</h2><ul id="agent-tree" class="agent-tree" aria-label="Agent graph"></ul>
+        </aside>
+      </div>
     </section>
   </section>
   <dialog id="join"><form id="join-form"><label>Workspace invitation <input id="invite" type="password" required></label> <button>Join workspace</button><p id="join-error" role="status"></p></form></dialog>

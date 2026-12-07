@@ -1,4 +1,5 @@
 import {renderProse} from './prose.mjs';
+import {agentNavigation,captureLabel} from './agent-graph.mjs';
 import {formatInput,formatOutput,formatFileChange} from './tool-format.mjs';
 import {mentionOptions,mentionParts} from './mentions.mjs';
 import {model,filterEvents,elapsed,conversation,toolPairs,activityRows,activityIssues,childLinks} from './timeline.js';
@@ -9,6 +10,25 @@ const CHAT_PAGE = 40;
 const hosted = location.pathname === '/viewer' || location.pathname.startsWith('/viewer/');
 const space = hosted && new URL(location.href).searchParams.get('space');
 const api = hosted ? '/viewer/api/task' + (space ? '?space='+encodeURIComponent(space) : '') : '/api/task';
+async function preferencesScope() {
+  if (!hosted) return 'offline';
+  if (space) {
+    try {
+      const response = await fetch('/api/workspace?space=' + encodeURIComponent(space));
+      if (response.ok) {
+        const account = (await response.json()).hosted?.account;
+        if (account?.subject) return ['viewer',space,account.subject];
+      }
+    } catch {}
+  } else {
+    try {
+      const name = sessionStorage.getItem('belltower.workspace.participant');
+      if (name) return ['viewer',name];
+    } catch {}
+  }
+  return null;
+}
+const scope = await preferencesScope();
 async function workspaceRequest(url, options = {}) {
   const send = () => fetch(url, {...options, headers:{...options.headers,'X-Belltower-Workspace':'1'}});
   let response = await send();
@@ -31,6 +51,20 @@ async function workspaceRequest(url, options = {}) {
 }
 let task = null, view = null, currentSession = null, page = 0, busy = false;
 let pairs = new Map(), links = [], chatBlocks = [];
+let agents = [];
+const navigation = agentNavigation({tabs:$('session-tabs'), graph:$('agent-tree'), select(id, source) {
+  switchSession(id);
+  if (source === 'graph' && matchMedia('(max-width:720px)').matches) {
+    showGraph(false);
+    $('session-tabs').querySelector('[aria-current="true"]')?.focus();
+  }
+}});
+function showGraph(open) {
+  $('graph-panel').hidden = !open;
+  $('show-agent-graph').setAttribute('aria-expanded', String(open));
+  if (open) $('agent-tree').querySelector('[aria-current="true"]')?.focus({preventScroll:true});
+}
+$('show-agent-graph').onclick = () => showGraph($('graph-panel').hidden);
 const reading = new Map(), openGroups = new Set(), openRows = new Set(), rowLimits = new Map();
 const query = () => $('search').value.trim();
 function node(tag,text,className) {
@@ -83,6 +117,8 @@ function load(data) {
     event.entry = {...entry,title,text};
   }
   pairs = toolPairs(view.events); links = childLinks(view,pairs);
+  agents = view.sessions.map(session => ({id:session.session_id, parent:session.member.parent,
+    name:session.label, status:captureLabel(session)}));
   reading.clear(); openGroups.clear(); openRows.clear(); rowLimits.clear();
   currentSession = data.document.task.root; page = 0; $('search').value = '';
   document.body.classList.add('reviewing'); $('welcome').hidden = true; $('workspace').hidden = false;
@@ -147,15 +183,10 @@ function updateConversation(latest = false) {
   if (query()) revealMatch();
 }
 function renderNavigation() {
-  $('session-tabs').replaceChildren(...view.sessions.map(s => {
-    const button = node('button',`${'↳ '.repeat(Math.min(s.depth,4))}${s.label}`);
-    button.setAttribute('aria-pressed',String(s.session_id === currentSession));
-    button.title = s.member.parent ? `Child of ${view.sessions.find(p => p.session_id === s.member.parent)?.label}` : s.label;
-    button.onclick = () => switchSession(s.session_id);
-    return button;
-  }));
+  navigation.update(scope, task.document.task.root, currentSession, agents);
 }
 function switchSession(id) {
+  navigation.reveal(id);
   reading.set(currentSession,{page,y:$('conversation').scrollTop,search:$('search').value});
   currentSession = id; const saved = reading.get(id); $('search').value = saved?.search || '';
   renderNavigation(); updateConversation(!saved);
@@ -256,6 +287,7 @@ function activityRecord(e, pairedResult = null) {
   return row;
 }
 function renderConversation() {
+  $('conversation').dataset.session = currentSession;
   const thread = node('div',undefined,'chat-thread'); $('conversation').replaceChildren(thread);
   if (!chatBlocks.length) thread.append(node('p','No matching messages or tools.','empty-list'));
   for (const block of chatBlocks.slice(page * CHAT_PAGE,(page + 1) * CHAT_PAGE)) {

@@ -24,3 +24,16 @@ body.reviewing{height:100dvh;overflow:hidden;display:flex;flex-direction:column}
 #trace-usage,#observational-usage { flex:none; font-size:12px; color:#525252; }
 #trace-usage summary { cursor:pointer; }
 #usage-sessions { max-height:16vh; overflow:auto; line-height:1.65; margin:.4rem 0 0; padding-left:1.5rem; }
+
+.viewer-session-bar { display:flex; align-items:center; gap:6px; padding-inline-end:10px; border-bottom:1px solid #eee; }
+.viewer-session-bar .session-tabs { flex:1; min-width:0; border:0; }
+.viewer-session-bar > button { flex:none; }
+.session-tabs .session[aria-current="true"] { background:#f1f1f1; color:#222; font-weight:550; }
+.viewer-panes, .viewer-chat { display:flex; flex:1; min-width:0; min-height:0; }
+.viewer-chat { flex-direction:column; }
+#graph-panel { width:clamp(220px,30%,340px); overflow:auto; border-inline-start:1px solid #eee; padding:14px 10px; }
+#graph-panel h2 { margin:0 8px 10px; font-size:14px; }
+@media(max-width:720px) {
+  .viewer-panes { flex-direction:column-reverse; }
+  #graph-panel { width:100%; max-height:40%; border-inline-start:0; border-bottom:1px solid #eee; }
+}

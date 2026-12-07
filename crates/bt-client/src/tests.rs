@@ -911,6 +911,7 @@ fn sample_workflow_response() -> SessionWorkflowResponse {
                 depth: 0,
                 is_focus: true,
                 runtime_state: SessionRuntimeState::Idle,
+                latest_turn_status: None,
                 active_branch_id: Some(created.branch.branch_id),
                 turn_count: 0,
                 message_count: 0,

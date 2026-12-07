@@ -5,6 +5,7 @@ import {previewSpaces, bindSpaces, chooseAudience} from './preview.mjs';
 import {directMessages} from './direct-messages.mjs';
 import {markUnread, messageNotices} from './notifications.mjs';
 import {fileBrowser} from './file-browser.mjs';
+import {agentNavigation, eventLabel, workflowLabel} from './agent-graph.mjs';
 import {fileView, treeEntries} from './files.mjs';
 import {activitySummary, appendChunk, callModel, conversation, isContextMaintenance, kind, reportExcerpt, timestamp, toolLabel, toolOutcome} from './thread.mjs';
 import {bindChatSearch, materializeOnOpen, mergeChatEvents, sessionChat, snapshotPartial} from './chat-window.mjs';
@@ -431,7 +432,8 @@ async function start() {
     .map(session => [session.session_id, session]) || []);
   const sessions = new Map(workspace.sessions.map(view => {
     const record = view.session, names = recordedRoster(view);
-    return [record.session_id, {...view, name:record.display_name || 'Subagent', names, toolCount:view.events.filter(e => kind(e) === 'ToolCallRequested').length,
+    const boundary = view.events.findLast(e => e.payload.TurnStarted || e.payload.TurnFinished || e.payload.SessionEnded);
+    return [record.session_id, {...view, agentStatus:boundary ? eventLabel(boundary) : 'Idle', name:record.display_name || 'Subagent', names, toolCount:view.events.filter(e => kind(e) === 'ToolCallRequested').length,
       blocks:conversation(view.events,id => names?.[id] || rootNames[id] || id)}];
   }));
   let root = sessions.get(workspace.root);
@@ -467,6 +469,16 @@ async function start() {
   let inbox, directContact;
   let activeChat = lastChat?.id || workspace.root || state.chats[0]?.id;
   let selected = activeChat === workspace.root ? root : null;
+  const navigation = agentNavigation({
+    tabs:$('sessions'), graph:$('agent-tree'), tint:(button,id) => tint(button, 'agent:' + id),
+    select(id, source) {
+      select(id);
+      if (source === 'graph' && compactTrays.matches) {
+        toggleDetails(false);
+        $('sessions').querySelector('[aria-current="true"]')?.focus();
+      }
+    },
+  });
 
   const noticePrefix = storageKey + '.notices.' + encodeURIComponent(live?.name || '') + '.';
   let noticeStorage;
@@ -524,7 +536,8 @@ async function start() {
     terminals.hide();
     const side = $('browser-panel');
     if (page.kind !== 'files' || !page.path || page.path.endsWith('/')) closeFile();
-    side.hidden = ['home','files'].includes(page.kind);
+    $('graph-panel').hidden = page.kind !== 'graph' || !selected || Boolean(directContact);
+    side.hidden = ['home','files','graph'].includes(page.kind);
     side.replaceChildren();
     const isFolder = page.kind === 'files' && (!page.path || page.path.endsWith('/'));
     $('details-body').hidden = !isFolder;
@@ -545,6 +558,8 @@ async function start() {
           return {blob,size:blob.size};
         },Boolean(live), live && root ? () => downloadPath(root.session.session_id,path,false) : null);
       }
+    } else if (page.kind === 'graph') {
+      if (live && root?.workspaceReady && !directContact) void refreshWorkflow(root);
     } else if (page.kind === 'matches') {
       side.append(element('h3','Matching files'),...page.paths.map(path => button(path,() => browser.open(path.slice(1)),'file-link')));
     } else if (page.kind === 'terminal') {
@@ -584,7 +599,9 @@ async function start() {
       lastDirectoryRoot = directory;
       listingKey = null; fileNotice = ''; cursors = [''];
       expandedFolders.clear();
+      const keepGraph = browser.page()?.kind === 'graph';
       browser.reset();
+      if (keepGraph) browser.openGraph();
       return;
     }
     lastDirectoryRoot = directory;
@@ -908,12 +925,13 @@ async function start() {
   }
 
   function chatView(session, branch, toolCount) {
-    return {session, branch, toolCount, name:session.display_name || (session.parent_session_id ? 'Subagent ' + (sessions.size || 1) : 'Task agent'),
+    return {session, branch, toolCount, name:session.display_name || (session.session_id !== activeChat ? 'Subagent ' + (sessions.size || 1) : 'Task agent'),
       chat:sessionChat(live, session.session_id), blocks:[], events:[], eventIds:new Set(), approvals:new Map(), tools:new Map()};
   }
 
   function mergeWorkflow(nodes) {
-    for (const {session, active_branch_id:branch, tool_call_count:toolCount} of nodes) {
+    for (const node of nodes) {
+      const {session, active_branch_id:branch, tool_call_count:toolCount} = node;
       const previous = sessions.get(session.session_id);
       if (previous) {
         previous.branch = branch; previous.toolCount = toolCount;
@@ -921,6 +939,11 @@ async function start() {
         if (session.display_name) previous.name = session.display_name;
       } else {
         sessions.set(session.session_id, chatView(session, branch, toolCount));
+      }
+      const view = sessions.get(session.session_id);
+      if ((node.last_seq_id ?? 0) >= (view.agentStatusSeq ?? 0)) {
+        view.agentStatus = workflowLabel(node);
+        view.agentStatusSeq = node.last_seq_id;
       }
     }
   }
@@ -945,7 +968,7 @@ async function start() {
       if (taskId === root?.session.session_id) {
         if (sessions.has(id)) select(id);
         else {
-          sessions.set(id, chatView({session_id:id, parent_session_id:taskId}, location.active_branch_id));
+          sessions.set(id, chatView({session_id:id}, location.active_branch_id));
           renderSessionButtons();
           select(id);
           void refreshWorkflow(root);
@@ -962,7 +985,7 @@ async function start() {
       activeChat = taskId;
       root = chatView(tasks.get(taskId) || {session_id:taskId}, id === taskId ? location?.active_branch_id : undefined);
       sessions.set(taskId, root);
-      if (id !== taskId) sessions.set(id, chatView({session_id:id, parent_session_id:taskId}, location.active_branch_id));
+      if (id !== taskId) sessions.set(id, chatView({session_id:id}, location.active_branch_id));
       selected = sessions.get(id);
       terminals.reset();
       if (browser.page()?.kind === 'terminal') browser.navigate({kind:'home'});
@@ -1030,8 +1053,8 @@ async function start() {
       drawTaskSummary();
       drawModel();
       drawUsage();
+      renderSessionButtons();
       if (sessions.size !== previousSize || selected?.name !== oldName || selected?.branch !== oldBranch) {
-        renderSessionButtons();
         renderSession();
       }
       updateComposer();
@@ -1064,10 +1087,18 @@ async function start() {
         const type = kind(event);
         const payload = event.payload[type];
         if (!historical && type === 'MessageAppended' && view === selected) requestAnimationFrame(markVisible);
+        if (!historical && event.seq_id >= (view.agentStatusSeq ?? 0)) {
+          const label = eventLabel(event);
+          if (label) {
+            view.agentStatus = label;
+            view.agentStatusSeq = event.seq_id;
+            renderSessionButtons();
+          }
+        }
         if (!historical && ['CompletionRequested','CompletionFinished','TurnFinished','SessionSpawned','BudgetConfigured'].includes(type)) {
           refreshUsage(root,250);
         }
-        if (!historical && (type === 'ToolCallRequested' || type === 'RelatedSessionMessageRecorded')) {
+        if (!historical && ['ToolCallRequested','RelatedSessionMessageRecorded','ToolApprovalResolved','TurnFinished'].includes(type)) {
           clearTimeout(workflowTimer);
           const task = root;
           workflowTimer = setTimeout(() => { if (task === root) void refreshWorkflow(task); },400);
@@ -1313,13 +1344,14 @@ async function start() {
   }
   const actionEvent = event => actionOriginals.get(event) ?? event;
   async function refreshChildRequests() {
-    if (!live || !root || selected !== root || sessions.size < 2 || document.hidden || inboxBusy) return;
+    if (!live || !root || sessions.size < 2 || document.hidden || $('workspace').hidden || inboxBusy) return;
     const target = root;
     inboxBusy = true;
     try {
       const events = await live.json('/sessions/' + target.session.session_id + '/approvals');
       if (root === target) {
         childRequests = events.filter(event => event.session_id !== target.session.session_id);
+        renderSessionButtons();
         renderLiveActions();
       }
     } catch (error) { if (root === target && error.status !== 401) setStatus(error.message); }
@@ -1553,6 +1585,7 @@ async function start() {
     }
     save();
     refreshProfile();
+    renderSessionButtons();
     renderPeople();
     inbox?.directory();
     $('profile-dialog').close();
@@ -1574,8 +1607,9 @@ async function start() {
     if (location.hash.startsWith('#dm/')) { try { id = decodeURIComponent(location.hash.slice(4)); } catch {} }
     directContact = roster().includes(id) ? id : null;
     inbox.show(directContact);
-    if (directContact) { terminals.reset(); if (browser.page()?.kind === 'terminal') browser.navigate({kind:'home'}); }
+    if (directContact) { terminals.reset(); if (['terminal','graph'].includes(browser.page()?.kind)) browser.navigate({kind:'home'}); }
     $('browser-home').querySelector('[data-page=terminal]').hidden = !(live && root && !directContact);
+    $('browser-home').querySelector('[data-page=graph]').hidden = !selected || Boolean(directContact);
     renderChats(); renderTrays();
     markVisible();
   }
@@ -1756,7 +1790,7 @@ async function start() {
     detailsOpen = open;
     if (open && compactTrays.matches) sidebarOpen = false;
     if (open && activePreview?.live) void refreshPreview(activePreview);
-    else if (open && live) void loadFiles();
+    else if (open && live && browser.page()?.kind !== 'graph') void loadFiles();
     renderTrays();
     $(open ? 'hide-details' : 'show-details').focus();
   }
@@ -2091,6 +2125,7 @@ async function start() {
     if (selected) sessionPositions.set(selected.session.session_id, thread.scrollTop);
     const next = sessions.get(id);
     if (!next) return;
+    navigation.reveal(id);
     if (live && selected) drafts.set(selected.session.session_id, input.value);
     selected = next;
     if (next.dirty) {
@@ -2394,9 +2429,7 @@ async function start() {
     const parent = record?.parent_session_id;
     $('back').hidden = !parent;
     $('back').onclick = parent ? () => select(parent, record.parent_turn_id) : null;
-    for (const item of $('sessions').children) {
-      item.setAttribute('aria-current', String(item.dataset.id === record?.session_id));
-    }
+    renderSessionButtons();
     if (live) {
       $('add-agent').hidden = !selected?.branch;
       updateComposer();
@@ -2406,14 +2439,22 @@ async function start() {
   }
 
   function renderSessionButtons() {
-    $('sessions').replaceChildren(...[...sessions.values()].map(view => {
-      const id = view.session.session_id;
-      const item = button(view === root ? 'Main chat' : view.name, () => select(id), 'session');
-      item.dataset.id = id;
-      item.title = view.session.objective || item.textContent;
-      return tint(item, 'agent:' + id);
-    }));
+    const available = Boolean(selected && !directContact);
+    $('show-agent-graph').hidden = !available;
+    $('browser-home').querySelector('[data-page=graph]').hidden = !available;
+    $('graph-panel').hidden = !available || browser.page()?.kind !== 'graph';
+    const approvals = new Set(childRequests.map(request => request.session_id));
+    navigation.update([hosted?.space || (live ? 'local' : 'preview'), state.name],
+      root?.session.session_id, selected?.session.session_id, Array.from(sessions.values(), view => ({
+        id:view.session.session_id, parent:view.session.parent_session_id, name:view === root ? 'Main chat' : view.name,
+        status:approvals.has(view.session.session_id) ? 'Needs approval' : (view.agentStatus || 'Idle'), objective:view.session.objective,
+      })));
   }
+  $('show-agent-graph').onclick = () => {
+    browser.openGraph();
+    toggleDetails(true);
+    $('agent-tree').querySelector('[aria-current="true"]')?.focus({preventScroll:true});
+  };
   bindModelPicker({live, sessions, currentView:() => selected, mainSession:() => root, select, drawModel});
   document.addEventListener('pointerdown',event => {
     if (!$('task-people').contains(event.target)) $('task-people').open = false;
@@ -2503,7 +2544,7 @@ async function start() {
       finally { upload.disabled = false; upload.textContent = 'Upload'; }
     };
     const refreshFiles = () => {
-      if (document.hidden || $('details').hidden) return;
+      if (document.hidden || $('details').hidden || browser.page()?.kind === 'graph') return;
       if (activePreview?.live) void refreshPreview(activePreview);
       else if (detailsOpen) void loadFiles();
     };
@@ -2512,7 +2553,11 @@ async function start() {
     document.addEventListener('visibilitychange',refreshFiles);
     // A single task read also sees descendants without a subscribed chat stream.
     const refreshVisibleUsage = () => {
-      if (!document.hidden && !$('workspace').hidden && $('settings-page').hidden) refreshUsage();
+      if (document.hidden || $('workspace').hidden || !$('settings-page').hidden) return;
+      refreshUsage();
+      if (root?.workspaceReady && sessions.size > 1 &&
+        ((!$('details').hidden && !$('graph-panel').hidden) || [...sessions.values()].some(view => view !== root && view.agentStatus === 'Working')))
+        void refreshWorkflow(root);
     };
     setInterval(refreshVisibleUsage,3000);
     document.addEventListener('visibilitychange',refreshVisibleUsage);

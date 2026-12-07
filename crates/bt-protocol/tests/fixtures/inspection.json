@@ -793,6 +793,7 @@
           "depth": 1,
           "is_focus": false,
           "runtime_state": "Idle",
+          "latest_turn_status": "completed",
           "active_branch_id": "20000000-0000-0000-0000-000000000002",
           "turn_count": 1,
           "message_count": 1,

@@ -304,6 +304,14 @@ fn assets() -> Router {
             get(|| async { content("text/javascript; charset=utf-8", bt_web::MENTIONS_JS) }),
         )
         .route(
+            "/agent-graph.mjs",
+            get(|| async { content("text/javascript; charset=utf-8", bt_web::AGENT_GRAPH_JS) }),
+        )
+        .route(
+            "/agent-graph.css",
+            get(|| async { content("text/css; charset=utf-8", bt_web::AGENT_GRAPH_CSS) }),
+        )
+        .route(
             "/tool-format.mjs",
             get(|| async {
                 content(

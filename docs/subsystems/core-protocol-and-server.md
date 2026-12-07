@@ -115,6 +115,11 @@ The protocol must make the following things explicit:
 - export and inspection surfaces
 - workflow and lineage inspection
 
+Each node in `GET /sessions/{session_id}/workflow` includes its parent session
+and current runtime state. Optional `latest_turn_status` comes from the existing
+turn projection. A client can distinguish a finished assignment from a child
+that has yet to run without reading either transcript.
+
 This should be versioned and golden-testable.
 
 The shape rule matters here: session autonomy limits should appear as one

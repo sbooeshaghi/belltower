@@ -21,7 +21,11 @@ previous task available. This is a local viewer, not a hosted sharing service.
 ## Reviewing a task
 
 The prototype is a read-only agent chat. The fixed-height page shows a bounded
-summary and a chat window with one session navigation row. Main and child sessions
+summary and a chat window with one session navigation row. **Agent graph** shows
+the recorded parent and children as a selectable tree. A finished, failed, or
+cancelled child's tab can be closed. Selecting its graph entry or a report from
+that child reopens the same conversation. Closing the selected tab returns to
+the nearest open parent. The main session stays pinned. Main and child sessions
 keep separate conversations and reading positions. Captured children also appear
 as links beside the delegation group when a unique recorded result identifies
 them; otherwise they remain accessible in the navigation row.
@@ -259,7 +263,13 @@ same browser. Assay follow-ups appear below a local messages divider and stay
 separate from the downloadable trace.
 The chat displays named participant bubbles and agent replies. The composer shows the selected session’s model. The session
 switcher immediately above the message field opens the main conversation or a named child, which links back to its
-recorded parent turn. A reviewer report appears where it arrived in the parent
+recorded parent turn. **Agent graph** beside **New subagent** opens the same
+tree in the workspace browser. Closed tabs are a browser preference scoped to
+the current participant and task. A new approval request makes a closed tab
+visible again and keeps the current conversation selected. Workflow inspection
+combines current runtime state with the latest recorded turn status. The graph,
+task totals, and exported evidence continue to include every session.
+A reviewer report appears where it arrived in the parent
 chat, with the recorded findings, full report, and evidence available there.
 Activity summaries describe completed actions. Expand them to see commands,
 outputs, and recorded events. File previews and raw events open in a dialog

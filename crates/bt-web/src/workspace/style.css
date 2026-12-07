@@ -979,6 +979,8 @@ dialog pre {
 .session { color: var(--speaker); background: color-mix(in srgb,var(--speaker) 5%,transparent); border-radius: 6px; }
 .session[aria-current="true"] { color: var(--speaker); background: color-mix(in srgb,var(--speaker) 13%,var(--conversation)); }
 #session-header { min-width: 0; }
+#show-agent-graph { flex: none; }
+#graph-panel h2 { margin: 0 8px 10px; font-size: 14px; }
 #back { font-size: 11px; }
 .browser-reopen { position: absolute; top: 6px; right: 5px; z-index: 1; background: var(--conversation); }
 .app:not(.details-open) .task-header { padding-right: 44px; }

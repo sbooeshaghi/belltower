@@ -361,6 +361,8 @@ async def asset(request):
     if name not in {
         "style.css",
         "app.mjs",
+        "agent-graph.mjs",
+        "agent-graph.css",
         "chat-window.mjs",
         "dom.mjs",
         "direct-messages.mjs",
@@ -652,7 +654,7 @@ async def viewer(request):
 
 async def viewer_asset(request):
     name = request.match_info["file"]
-    if name in {"mentions.mjs", "prose.mjs", "katex.mjs"}:
+    if name in {"mentions.mjs", "prose.mjs", "katex.mjs", "agent-graph.mjs", "agent-graph.css"}:
         return await asset(request)
     files = {
         "app.css": "app.css",

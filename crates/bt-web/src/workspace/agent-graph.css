@@ -1,0 +1,16 @@
+.agent-tab { display: inline-flex; align-items: center; flex: none; gap: 1px; }
+.agent-tab .agent-dismiss {
+  flex: none; padding: 0; width: 24px; height: 26px; font: 16px/1 system-ui;
+  color: var(--muted, #616361); background: transparent; border: 0; border-radius: 5px;
+}
+.agent-dismiss:hover, .agent-tree button:hover { background: var(--tint, #efefed); }
+.agent-tree, .agent-tree ul { list-style: none; padding: 0; margin: 0; }
+.agent-tree ul { margin-inline-start: 10px; padding-inline-start: 9px; border-inline-start: 1px solid var(--line, #d8d9d5); }
+.agent-tree button {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px; width: 100%;
+  padding: 7px 8px; color: inherit; font: inherit; font-size: 13px; text-align: start;
+  border: 0; background: transparent; border-radius: 5px;
+}
+.agent-tree button[aria-current="true"] { background: var(--tint, #efefed); font-weight: 600; }
+.agent-tree .agent-name { overflow-wrap: anywhere; }
+.agent-tree small { color: var(--muted, #626560); font-size: 11px; font-weight: normal; text-align: end; }

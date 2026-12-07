@@ -167,6 +167,7 @@ pub(super) fn collect_workflow_nodes(
         depth,
         is_focus: id == focus_session_id,
         runtime_state: state,
+        latest_turn_status: metrics.latest_turn_status,
         active_branch_id,
         turn_count: metrics.turn_count,
         message_count: metrics.message_count,

@@ -228,6 +228,7 @@ pub struct ResumedTurnRecoveryRecord {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionInspectionMetrics {
     pub last_seq_id: Option<i64>,
+    pub latest_turn_status: Option<String>,
     pub turn_count: u32,
     pub message_count: u32,
     pub tool_call_count: u32,

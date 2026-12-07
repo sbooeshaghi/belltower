@@ -4274,8 +4274,14 @@ impl SqliteSessionStore {
             "SELECT MAX(seq_id) FROM events WHERE session_id = ?1",
             session_id,
         )?;
+        let latest_turn_status = self.connection.query_row(
+            "SELECT status FROM turn_projection WHERE session_id = ?1 ORDER BY event_seq_start DESC LIMIT 1",
+            [session_id.to_string()],
+            |row| row.get::<_, Option<String>>(0),
+        ).optional().map_err(storage_error)?.flatten();
         Ok(SessionInspectionMetrics {
             last_seq_id,
+            latest_turn_status,
             turn_count,
             message_count,
             tool_call_count,
