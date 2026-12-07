@@ -2259,6 +2259,8 @@ fn spawn_command_args_support_connection_and_model_selection() {
         "chatgpt",
         "--model",
         "gpt-5.4-mini",
+        "--max-descendants",
+        "0",
         "prove",
         "the",
         "lemma",
@@ -2268,6 +2270,8 @@ fn spawn_command_args_support_connection_and_model_selection() {
     assert_eq!(args.objective, "prove the lemma");
     assert_eq!(args.connection_id, Some(ConnectionId::new("chatgpt")));
     assert_eq!(args.model_id.as_deref(), Some("gpt-5.4-mini"));
+    assert_eq!(args.max_descendants, Some(0));
+    assert!(parse_spawn_command_args(&["--max-descendants", "-1", "prove"]).is_err());
 }
 
 #[test]
@@ -2275,6 +2279,7 @@ fn spawn_command_args_keep_existing_objective_only_form() {
     let args = parse_spawn_command_args(&["inspect", "the", "proof"]).expect("spawn args");
 
     assert_eq!(args.objective, "inspect the proof");
+    assert_eq!(args.max_descendants, None);
     assert_eq!(args.connection_id, None);
     assert_eq!(args.model_id, None);
 }

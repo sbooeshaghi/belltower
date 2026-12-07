@@ -471,12 +471,12 @@ impl BelltowerRuntime {
             parent_branch_id,
             parent_turn_id,
             objective,
-            display_name,
-            connection_id,
-            model_id,
-            false,
-            None,
-            None,
+            ChildSessionOptions {
+                display_name,
+                connection_id,
+                model_id,
+                ..Default::default()
+            },
             SpawnActor::Runtime,
         )?;
         Ok((session, branch))
@@ -498,12 +498,13 @@ impl BelltowerRuntime {
             parent_branch_id,
             parent_turn_id,
             objective,
-            display_name,
-            connection_id,
-            model_id,
-            true,
-            None,
-            None,
+            ChildSessionOptions {
+                display_name,
+                connection_id,
+                model_id,
+                dispatch: true,
+                ..Default::default()
+            },
             SpawnActor::AgentTool {
                 session_id: parent_session_id,
             },
@@ -515,26 +516,20 @@ impl BelltowerRuntime {
         ))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn spawn_child_session_configured(
         &self,
         parent_session_id: SessionId,
         parent_branch_id: bt_core::BranchId,
         parent_turn_id: Option<TurnId>,
         objective: String,
-        display_name: Option<String>,
-        connection_id: Option<ConnectionId>,
-        model_id: Option<String>,
-        include_initial_objective: bool,
-        execution: Option<bt_core::SessionExecutionConfig>,
-        budget: Option<BudgetConfig>,
+        options: ChildSessionOptions,
         actor: SpawnActor,
     ) -> Result<(
         SessionRecord,
         BranchRecord,
         Option<RelatedSessionMessageReceipt>,
     )> {
-        self.validate_subagent_spawn(parent_session_id)?;
+        self.validate_subagent_spawn(parent_session_id, options.max_descendants)?;
         let objective = objective.trim().to_owned();
         if objective.is_empty() {
             return Err(bt_core::BelltowerError::Protocol(
@@ -571,9 +566,10 @@ impl BelltowerRuntime {
             None => latest_branch_turn_id,
         };
 
-        let child_connection_id =
-            connection_id.unwrap_or_else(|| parent_session.connection_id.clone());
-        let child_model_id = if let Some(model_id) = model_id {
+        let child_connection_id = options
+            .connection_id
+            .unwrap_or_else(|| parent_session.connection_id.clone());
+        let child_model_id = if let Some(model_id) = options.model_id {
             Some(model_id)
         } else if child_connection_id == parent_session.connection_id {
             parent_session.model_id.clone()
@@ -581,7 +577,7 @@ impl BelltowerRuntime {
             None
         };
         self.configured_connection(&child_connection_id)?;
-        if let Some(options) = &execution {
+        if let Some(options) = &options.execution {
             let connection = self
                 .connection(&child_connection_id)
                 .expect("validated connection");
@@ -610,7 +606,7 @@ impl BelltowerRuntime {
             created_at: time::OffsetDateTime::now_utc(),
             updated_at: time::OffsetDateTime::now_utc(),
             status: SessionStatus::Active,
-            display_name,
+            display_name: options.display_name,
             objective: Some(objective.clone()),
             parent_session_id: Some(parent_session.session_id),
             parent_branch_id: Some(parent_branch.branch_id),
@@ -652,7 +648,13 @@ impl BelltowerRuntime {
             },
         );
         self.record_workspace(&mut child_started);
-        if let Some(execution) = execution {
+        if let Some(limit) = options.max_descendants {
+            child_started.attributes.insert(
+                bt_core::SPAWN_MAX_DESCENDANTS_ATTRIBUTE.into(),
+                limit.into(),
+            );
+        }
+        if let Some(execution) = options.execution {
             child_started.attributes.insert(
                 bt_core::SESSION_EXECUTION_ATTRIBUTE.into(),
                 serde_json::to_value(execution)?,
@@ -691,7 +693,8 @@ impl BelltowerRuntime {
             child_handoff,
             spawn_completed.with_attribute("belltower.spawn.actor", serde_json::to_value(actor)?),
         ];
-        let initial_message = include_initial_objective
+        let initial_message = options
+            .dispatch
             .then(|| {
                 Self::related_session_message_events(
                     parent_session.session_id,
@@ -715,7 +718,8 @@ impl BelltowerRuntime {
             .store
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
-        let configuration = budget
+        let configuration = options
+            .budget
             .map(|budget| {
                 initial_budget_events(child_session.session_id, child_branch.branch_id, budget)
             })
@@ -828,26 +832,6 @@ impl BelltowerRuntime {
                 configured.join(", ")
             ))
         })
-    }
-
-    pub fn update_session_parent(
-        &self,
-        session_id: SessionId,
-        parent_session_id: SessionId,
-        parent_branch_id: bt_core::BranchId,
-        parent_turn_id: Option<TurnId>,
-    ) -> Result<SessionRecord> {
-        self.store
-            .lock()
-            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?
-            .update_session_parent(
-                session_id,
-                parent_session_id,
-                parent_branch_id,
-                parent_turn_id,
-            )?;
-        self.load_session(session_id)?
-            .ok_or_else(|| bt_core::BelltowerError::InvalidState("session not found".to_owned()))
     }
 
     pub fn create_branch(

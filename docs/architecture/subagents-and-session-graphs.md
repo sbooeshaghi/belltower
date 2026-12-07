@@ -41,9 +41,8 @@ Extended-tool sessions expose four model-facing operations:
 - `list_agents` reads lineage, runtime status, and recent durable mailbox state
 - `wait_agent` explicitly waits for mailbox activity when the caller needs a reply to proceed (30 seconds by default, up to 120 seconds)
 
-The child connection and model are independent session settings. Omitting both
-inherits the parent settings; providing them allows mixed-provider workflows
-such as an OpenAI parent coordinating local Ollama and Anthropic children.
+An agent spawns children on its current model, connection and serving route.
+An operator can also select a different connection or model when creating a child.
 
 Cross-session communication is a typed mailbox, not transcript reconstruction.
 Each logical message commits one `Sent` event in the source session and one
@@ -72,6 +71,13 @@ This is intentionally bounded:
 - messages are limited to distinct sessions sharing one lineage root; parent,
   child, sibling, and deeper-relative edges are valid
 - maximum lineage depth is four and maximum descendants per lineage is eight
+- a parent may set `max_descendants` when creating a child. This is a lifetime
+  cap on further sessions below that child. Zero lets the child work alone.
+  A limit of two permits two direct helpers or one helper and one grandchild.
+  Omitting it leaves all ancestor and task limits in force.
+- creating a child consumes one place in every ancestor's subtree. An explicit
+  allowance must fit what remains after that creation. It reserves no places.
+  Finishing a turn or closing a tab leaves the count intact.
 - model-facing spawn always requires human approval
 - child sessions currently share the parent's project root, so the tool also
   requires explicit `allow_shared_workspace: true`
@@ -242,6 +248,13 @@ either all commit or all roll back. Model-facing spawn commits the paired
 initial-objective mailbox events in that same transaction. The parent turn id
 is causal provenance and does not grant permission to append new live evidence
 to a completed turn.
+
+The child's first `session.started` event records an explicit allowance as
+`belltower.spawn.max_descendants`. The store counts the recorded descendants
+of each limited ancestor in the same transaction that admits a new child.
+This makes the rule recoverable from the trace and serializes competing
+requests for the final place. An agent at its limit can keep working and
+exchanging messages.
 
 Related-session delivery follows the same rule. The source and destination
 event copies commit together or not at all, and both record the explicit source
@@ -414,7 +427,7 @@ This is the safest first execution slice because:
 
 Status: complete for the deliberate operator path.
 
-The current manual operator surface is `/spawn [--connection <id>] [--model <model-id>] <objective>`. It is an explicit authenticated operator action rather than an agent-tool approval flow. It creates a child session, links it to the parent session, branch, and latest branch turn by default, records canonical spawn and handoff events, delivers the objective as a wake instruction, and dispatches the child immediately while leaving the operator in the parent session. The HTTP route supports `dispatch: false` for an intentionally prepared-but-idle child; the TUI command uses the default dispatched behavior.
+The operator can use `/spawn [--connection <id>] [--model <model-id>] [--max-descendants <n>] <objective>`. The browser exposes the same allowance under **New subagent → Limits → Further subagents (total)**. Both actions create a child, record its parent and handoff, and start the assignment. The HTTP route also accepts `dispatch: false` to prepare an idle child.
 
 If `--connection` or `--model` are omitted, runtime inheritance remains the source of truth: the child inherits the parent connection, and it inherits the parent model only when the connection is unchanged. This keeps model selection explicit when the operator intentionally assigns a child session to a different provider.
 

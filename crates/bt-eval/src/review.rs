@@ -91,6 +91,7 @@ pub async fn grade(
         .spawn_session(
             evidence.session.session_id,
             &bt_protocol::SpawnSessionRequest {
+                max_descendants: None,
                 budget: None,
                 participant: None,
                 execution: Some(bt_core::SessionExecutionConfig {

@@ -226,6 +226,7 @@ fn session_control_fixtures() -> SessionControlFixtures {
             message: user_message("Please inspect the protocol surface."),
         },
         spawn_session_request: SpawnSessionRequest {
+            max_descendants: None,
             budget: None,
             participant: None,
             execution: None,

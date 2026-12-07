@@ -4834,6 +4834,7 @@ async fn spawn_route_creates_child_session_with_lineage_and_events() {
             &format!("sessions/{}/spawn", created.session.session_id),
         )
         .json(&SpawnSessionRequest {
+            max_descendants: Some(2),
             budget: None,
             participant: Some("Lin".to_owned().try_into().unwrap()),
             execution: None,
@@ -4913,6 +4914,15 @@ async fn spawn_route_creates_child_session_with_lineage_and_events() {
         .unwrap();
     assert_eq!(repacked.snapshot_hash, imported.snapshot_hash);
 
+    let replayed =
+        bt_session::SqliteSessionStore::open(directory.path().join("import.sqlite")).unwrap();
+    assert_eq!(
+        replayed
+            .remaining_descendants(spawned.child_session.session_id)
+            .unwrap(),
+        2
+    );
+
     let parent_events: SessionEventsResponse = server
         .request(
             &client,
@@ -4968,6 +4978,15 @@ async fn spawn_route_creates_child_session_with_lineage_and_events() {
         .json()
         .await
         .expect("child events body");
+    let started = child_events
+        .events
+        .iter()
+        .find(|event| matches!(event.payload, EventPayload::SessionStarted { .. }))
+        .unwrap();
+    assert_eq!(
+        started.attributes[bt_core::SPAWN_MAX_DESCENDANTS_ATTRIBUTE],
+        2
+    );
     assert!(child_events.events.iter().any(|event| matches!(
         &event.payload,
         EventPayload::SessionHandoffRecorded {
@@ -5034,6 +5053,7 @@ async fn workflow_route_reports_parent_child_runtime_state() {
             &format!("sessions/{}/spawn", created.session.session_id),
         )
         .json(&SpawnSessionRequest {
+            max_descendants: None,
             budget: None,
             participant: None,
             execution: None,
@@ -5160,7 +5180,8 @@ async fn agent_messaging_is_scoped_to_one_lineage_tree() {
 
 #[tokio::test]
 async fn operator_spawn_dispatches_child_objective_and_wakes_parent() {
-    let mock_provider = spawn_mock_provider().await;
+    let mock_provider =
+        spawn_mock_interrupt_provider(0, &["Child finished.", "Report received."]).await;
     let server = spawn_server(config_for_mock_provider(&mock_provider.base_url)).await;
     let api = api_client(&server);
     let client = Client::new();
@@ -5173,7 +5194,7 @@ async fn operator_spawn_dispatches_child_objective_and_wakes_parent() {
             project_root: "/tmp/project".to_owned(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
-            tool_mode: None,
+            tool_mode: Some(SessionToolMode::Extended),
             display_name: Some("dispatching-parent".to_owned()),
             objective: None,
             budget: None,
@@ -5192,6 +5213,7 @@ async fn operator_spawn_dispatches_child_objective_and_wakes_parent() {
             &format!("sessions/{}/spawn", created.session.session_id),
         )
         .json(&SpawnSessionRequest {
+            max_descendants: Some(0),
             budget: None,
             participant: None,
             execution: None,
@@ -5248,6 +5270,16 @@ async fn operator_spawn_dispatches_child_objective_and_wakes_parent() {
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     }
     settle(&api, created.session.session_id).await;
+    let requests = mock_provider.requests.as_ref().unwrap().lock().unwrap();
+    let child_prompt = requests[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(child_prompt.contains("At turn start, your remaining delegation allowance is 0."));
+    let events = server
+        .runtime
+        .events_of_kind(child_id, "turn.instructions.recorded", None)
+        .unwrap();
+    assert!(events.iter().any(|event| matches!(&event.payload,
+        EventPayload::TurnInstructionProvenanceRecorded { provenance }
+        if provenance.rendered_system_prompt == child_prompt)));
 }
 
 #[tokio::test]

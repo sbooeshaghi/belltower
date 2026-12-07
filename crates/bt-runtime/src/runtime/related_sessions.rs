@@ -1,6 +1,5 @@
 use super::*;
 use crate::TurnRunStopReason;
-use std::collections::HashSet;
 
 fn is_claimed_receipt(record: &RelatedSessionMessageRecord) -> bool {
     record.direction == RelatedSessionMessageDirection::Received
@@ -8,58 +7,22 @@ fn is_claimed_receipt(record: &RelatedSessionMessageRecord) -> bool {
 }
 
 impl BelltowerRuntime {
-    pub fn validate_subagent_spawn(&self, parent_session_id: SessionId) -> Result<()> {
-        let mut cursor = self.load_session(parent_session_id)?.ok_or_else(|| {
-            bt_core::BelltowerError::NotFound(format!("session `{parent_session_id}`"))
-        })?;
-        let mut ancestors = HashSet::new();
-        ancestors.insert(cursor.session_id);
-        let mut depth = 0usize;
-        while let Some(parent_id) = cursor.parent_session_id {
-            if !ancestors.insert(parent_id) {
-                return Err(bt_core::BelltowerError::InvalidState(
-                    "session lineage contains a cycle".to_owned(),
-                ));
-            }
-            depth = depth.saturating_add(1);
-            cursor = self.load_session(parent_id)?.ok_or_else(|| {
-                bt_core::BelltowerError::InvalidState(format!(
-                    "session lineage references missing parent `{parent_id}`"
-                ))
-            })?;
-        }
-        if depth >= MAX_RELATED_SESSION_DEPTH {
-            return Err(bt_core::BelltowerError::Protocol(format!(
-                "subagent depth limit of {MAX_RELATED_SESSION_DEPTH} reached"
-            )));
-        }
+    pub fn remaining_descendants(&self, session_id: SessionId) -> Result<u32> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .remaining_descendants(session_id)
+    }
 
-        let root_id = cursor.session_id;
-        let mut stack = vec![root_id];
-        let mut visited = HashSet::new();
-        let mut descendants = 0usize;
-        while let Some(session_id) = stack.pop() {
-            if !visited.insert(session_id) {
-                return Err(bt_core::BelltowerError::InvalidState(
-                    "session lineage contains a cycle".to_owned(),
-                ));
-            }
-            let children = self
-                .store
-                .lock()
-                .map_err(|_| {
-                    bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned())
-                })?
-                .load_child_sessions(session_id)?;
-            descendants = descendants.saturating_add(children.len());
-            stack.extend(children.into_iter().map(|child| child.session_id));
-        }
-        if descendants >= MAX_RELATED_SESSION_DESCENDANTS {
-            return Err(bt_core::BelltowerError::Protocol(format!(
-                "subagent lineage limit of {MAX_RELATED_SESSION_DESCENDANTS} reached"
-            )));
-        }
-        Ok(())
+    pub(super) fn validate_subagent_spawn(
+        &self,
+        parent_session_id: SessionId,
+        max_descendants: Option<u32>,
+    ) -> Result<()> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .check_subagent_spawn(parent_session_id, max_descendants)
     }
 
     #[allow(clippy::too_many_arguments)]

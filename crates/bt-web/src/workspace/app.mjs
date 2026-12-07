@@ -1401,6 +1401,7 @@ async function start() {
     const parent = root;
     form.reset();
     $('setup-limits').open = false;
+    $('setup-descendants-field').hidden = !agent;
     const inherited = agent ? budgetScopes(parent?.usage, parent?.session.session_id) : [];
     $('setup-inherited-limits').hidden = !inherited.length;
     $('setup-inherited-limits').textContent = inherited.map(scope => `Inherited · ${scopeLimit(scope)}`).join(' · ');
@@ -1440,7 +1441,8 @@ async function start() {
         if (agent) {
           if (root !== parent) throw new Error('Reopen the chat to start a subagent.');
           const {child_session:child} = await live.json(`/sessions/${parent.session.session_id}/spawn`, {
-            participant:state.name, parent_branch_id:parent.branch, objective, display_name:display_name || null, budget
+            participant:state.name, parent_branch_id:parent.branch, objective, display_name:display_name || null, budget,
+            max_descendants: $('setup-descendants').value === '' ? undefined : $('setup-descendants').valueAsNumber
           });
           await refreshWorkflow(parent);
           refreshUsage(parent);

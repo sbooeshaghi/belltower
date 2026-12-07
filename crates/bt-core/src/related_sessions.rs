@@ -6,6 +6,8 @@ use time::OffsetDateTime;
 
 pub const MAX_RELATED_SESSION_DEPTH: usize = 4;
 pub const MAX_RELATED_SESSION_DESCENDANTS: usize = 8;
+/// Optional lifetime descendant allowance on a child's first session.started event.
+pub const SPAWN_MAX_DESCENDANTS_ATTRIBUTE: &str = "belltower.spawn.max_descendants";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]

@@ -228,8 +228,8 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
     CommandDef {
         canonical: "spawn",
         aliases: &["delegate"],
-        args_hint: "[--connection <id>] [--model <model-id>] <objective>",
-        description: "Create a linked child session, optionally with a selected connection/model",
+        args_hint: "[--connection <id>] [--model <model-id>] [--max-descendants <n>] <objective>",
+        description: "Start a child session with an optional model and delegation limit",
         surface: CommandSurface::SlashHidden,
         allow_during_request: false,
     },

@@ -11,7 +11,7 @@ use bt_core::{
     ToolExecutionMode, ToolExecutor, ToolInterruptBehavior, ToolMetadata, ToolResultEnvelope,
     ToolRiskClass, ToolSpec,
 };
-use bt_runtime::{AdmittedTurn, BelltowerRuntime};
+use bt_runtime::{AdmittedTurn, BelltowerRuntime, ChildSessionOptions};
 use bt_tools::BuiltInToolRegistry;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -75,6 +75,10 @@ impl ToolExecutor for SpawnAgentTool {
                         "description": "A concrete, self-contained objective for the child agent."
                     },
                     "display_name": {"type": "string"},
+                    "max_descendants": {
+                        "type": "integer", "minimum": 0,
+                        "description": "How many more agents the child and all its helpers may create in total. Set 0 for a reviewer that works alone. Omit to inherit the remaining task and parent limits."
+                    },
                     "allow_shared_workspace": {
                         "type": "boolean",
                         "description": "Must be true to acknowledge that parent and child currently share one project root."
@@ -159,18 +163,27 @@ impl ToolExecutor for SpawnAgentTool {
                 .cloned()
                 .map(serde_json::from_value::<bt_core::BudgetConfig>)
                 .transpose()?;
+            let max_descendants = arguments
+                .get("max_descendants")
+                .map(|value| {
+                    serde_json::from_value::<u32>(value.clone()).map_err(|_| {
+                        BelltowerError::Tool("max_descendants must be a nonnegative integer".into())
+                    })
+                })
+                .transpose()?;
             let (child, child_branch, receipt) =
                 self.state.runtime.spawn_child_session_configured(
                     self.session_id,
                     self.branch_id,
                     parent_turn_id,
                     objective,
-                    display_name,
-                    None,
-                    None,
-                    true,
-                    None,
-                    budget,
+                    ChildSessionOptions {
+                        display_name,
+                        budget,
+                        max_descendants,
+                        dispatch: true,
+                        ..Default::default()
+                    },
                     bt_runtime::SpawnActor::AgentTool {
                         session_id: self.session_id,
                     },
@@ -353,7 +366,7 @@ impl ToolExecutor for ListAgentsTool {
     fn spec(&self) -> ToolSpec {
         read_tool_spec(
             "list_agents",
-            "Inspect the canonical session lineage, runtime states, and durable messages visible from the current agent. Pass target_session_id to read the mailbox of another session in this tree instead of your own — peer traffic is never pushed to you, but any of it can be inspected here on demand.",
+            "Inspect the session tree, runtime states, remaining descendant allowance and durable messages. Pass target_session_id to read another session's mailbox within this tree. remaining_descendants always describes your own available places.",
             json!({
                 "type": "object",
                 "required": ["call_id"],
@@ -399,6 +412,7 @@ impl ToolExecutor for ListAgentsTool {
                 is_error: false,
                 output: json!({
                     "workflow": workflow,
+                    "remaining_descendants": self.runtime.remaining_descendants(self.session_id)?,
                     "mailbox_session_id": mailbox_session_id,
                     "messages": messages
                 }),

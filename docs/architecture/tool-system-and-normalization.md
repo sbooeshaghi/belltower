@@ -306,7 +306,7 @@ These are good canonical names, but they depend on stronger underlying runtime s
 
 So they should be treated as planned canonical tools, not immediate built-in requirements.
 
-The operator-facing `/spawn [--connection <id>] [--model <model-id>] <objective>` command exercises the child-session lineage path today, but it is intentionally not a replacement for a model-facing `delegate` tool. A future `delegate` tool must use the same child-session semantics while also defining worktree isolation, depth limits, budget behavior, approval inheritance, and a typed return artifact.
+The operator's `/spawn` command and the model's `spawn_agent` tool use the same child-session creation and limit checks. The tool inherits the caller's model and route. Both entry points can set a lifetime descendant allowance. See the [subagent contract](subagents-and-session-graphs.md) for the arguments, shared-workspace policy and report delivery.
 
 Cross-session memory should instead grow behind the explicit `memory.*` tool family.
 If Belltower later introduces `recall`, it should be only a convenience wrapper over

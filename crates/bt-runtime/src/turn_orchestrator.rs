@@ -1312,6 +1312,13 @@ async fn build_turn_system_prompt(
         prompt.push_str(&format!(" The preceding turn used {previous}."));
     }
 
+    if session.parent_session_id.is_some() && tools.iter().any(|tool| tool.name == "spawn_agent") {
+        let remaining = runtime.remaining_descendants(session.session_id)?;
+        prompt.push_str(&format!(
+            "\nAt turn start, your remaining delegation allowance is {remaining}. Each new agent in your subtree uses one place."
+        ));
+    }
+
     Ok(BuiltTurnSystemPrompt {
         prompt,
         core_prompt,

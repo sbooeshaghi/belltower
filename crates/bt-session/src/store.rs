@@ -128,6 +128,7 @@ pub(crate) use chat_window::{CHAT_INDEX_FILTER, CHAT_MESSAGE_FILTER, CHAT_STREAM
 use paging::visible_branch_ranges;
 mod attachments;
 mod budget;
+mod delegation;
 pub use attachments::JournalCommit;
 pub use budget::CompletionAdmission;
 mod projections;
@@ -474,7 +475,12 @@ impl SqliteSessionStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
-        Self::ensure_child_spawn_bounds_in_tx(&tx, parent_session_id)?;
+        let child_allowance = child_started
+            .attributes
+            .get(bt_core::SPAWN_MAX_DESCENDANTS_ATTRIBUTE)
+            .map(|value| serde_json::from_value::<u32>(value.clone()))
+            .transpose()?;
+        Self::spawn_capacity_with(&tx, parent_session_id)?.admit(child_allowance)?;
         if Self::session_budget_exhausted_in_tx(&tx, parent_session_id)? {
             return Err(BelltowerError::Protocol(
                 "session budget exhausted before child spawn".into(),
@@ -875,58 +881,6 @@ impl SqliteSessionStore {
                         .to_owned(),
                 ));
             }
-        }
-        Ok(())
-    }
-
-    fn ensure_child_spawn_bounds_in_tx(
-        tx: &Transaction<'_>,
-        parent_session_id: SessionId,
-    ) -> Result<()> {
-        let (root_id, ancestor_count): (String, i64) = tx
-            .query_row(
-                "WITH RECURSIVE ancestors(session_id, parent_session_id) AS (
-                    SELECT session_id, parent_session_id FROM sessions WHERE session_id = ?1
-                    UNION
-                    SELECT sessions.session_id, sessions.parent_session_id
-                    FROM sessions JOIN ancestors ON sessions.session_id = ancestors.parent_session_id
-                 )
-                 SELECT session_id, (SELECT COUNT(*) FROM ancestors)
-                 FROM ancestors WHERE parent_session_id IS NULL LIMIT 1",
-                params![parent_session_id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(storage_error)?
-            .ok_or_else(|| {
-                BelltowerError::InvalidState(
-                    "session lineage has no reachable root session".to_owned(),
-                )
-            })?;
-        let depth = ancestor_count.saturating_sub(1) as usize;
-        if depth >= MAX_RELATED_SESSION_DEPTH {
-            return Err(BelltowerError::Protocol(format!(
-                "subagent depth limit of {MAX_RELATED_SESSION_DEPTH} reached"
-            )));
-        }
-        let lineage_size: i64 = tx
-            .query_row(
-                "WITH RECURSIVE lineage(session_id) AS (
-                    SELECT ?1
-                    UNION
-                    SELECT sessions.session_id
-                    FROM sessions JOIN lineage ON sessions.parent_session_id = lineage.session_id
-                 )
-                 SELECT COUNT(*) FROM lineage",
-                params![root_id],
-                |row| row.get(0),
-            )
-            .map_err(storage_error)?;
-        let descendants = lineage_size.saturating_sub(1) as usize;
-        if descendants >= MAX_RELATED_SESSION_DESCENDANTS {
-            return Err(BelltowerError::Protocol(format!(
-                "subagent lineage limit of {MAX_RELATED_SESSION_DESCENDANTS} reached"
-            )));
         }
         Ok(())
     }
@@ -2588,30 +2542,6 @@ impl SqliteSessionStore {
             }
         }
         Ok(heads)
-    }
-
-    pub fn update_session_parent(
-        &mut self,
-        session_id: SessionId,
-        parent_session_id: SessionId,
-        parent_branch_id: BranchId,
-        parent_turn_id: Option<bt_core::TurnId>,
-    ) -> Result<()> {
-        self.connection
-            .execute(
-                "UPDATE sessions
-                 SET parent_session_id = ?1, parent_branch_id = ?2, parent_turn_id = ?3, updated_at = ?4
-                 WHERE session_id = ?5",
-                params![
-                    parent_session_id.to_string(),
-                    parent_branch_id.to_string(),
-                    parent_turn_id.map(|turn_id| turn_id.to_string()),
-                    format_time(OffsetDateTime::now_utc())?,
-                    session_id.to_string(),
-                ],
-            )
-            .map_err(storage_error)?;
-        Ok(())
     }
 
     pub fn load_branches(&self, session_id: SessionId) -> Result<Vec<BranchRecord>> {

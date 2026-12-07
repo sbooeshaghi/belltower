@@ -5436,23 +5436,16 @@ fn session_lineage_walks_root_and_child_sessions() {
         )
         .expect("parent session");
     let (child_session, _) = runtime
-        .create_session(
-            "/tmp/project/child".into(),
-            ConnectionId::new("local"),
-            Some("qwen3.5:latest".to_owned()),
-            SessionToolMode::Extended,
-            Some("child".to_owned()),
-            None,
-        )
-        .expect("child session");
-    let child_session = runtime
-        .update_session_parent(
-            child_session.session_id,
+        .spawn_child_session(
             parent_session.session_id,
             parent_branch.branch_id,
             None,
+            "Review the parent task".into(),
+            Some("child".into()),
+            Some(ConnectionId::new("local")),
+            Some("qwen3.5:latest".into()),
         )
-        .expect("parent update");
+        .expect("spawn child");
 
     let inspection = runtime
         .session_lineage(child_session.session_id)
@@ -7719,12 +7712,10 @@ fn execution_policy_survives_restart_and_configured_child_spawn() {
             branch.branch_id,
             None,
             "Grade a frozen trial".into(),
-            None,
-            None,
-            None,
-            false,
-            Some(grader_options.clone()),
-            None,
+            crate::ChildSessionOptions {
+                execution: Some(grader_options.clone()),
+                ..Default::default()
+            },
             crate::SpawnActor::Runtime,
         )
         .unwrap();
@@ -7781,15 +7772,13 @@ async fn shared_cost_limit_serializes_calls_and_blocks_the_next_request_after_cr
             rb.branch_id,
             None,
             "child".into(),
-            None,
-            None,
-            None,
-            false,
-            None,
-            Some(BudgetConfig {
-                max_cost_usd: Some(0.5),
+            crate::ChildSessionOptions {
+                budget: Some(BudgetConfig {
+                    max_cost_usd: Some(0.5),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
+            },
             crate::SpawnActor::Runtime,
         )
         .unwrap();

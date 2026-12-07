@@ -63,6 +63,10 @@ async fn agent_tool_contract_requires_approval_and_shared_workspace_consent() {
 
     let spawn = registry.get("spawn_agent").expect("spawn tool");
     assert_eq!(
+        spawn.spec().parameters_schema["properties"]["max_descendants"]["minimum"],
+        0
+    );
+    assert_eq!(
         spawn.approval_requirement(&json!({})),
         ApprovalRequirement::Always
     );
@@ -116,6 +120,7 @@ async fn spawn_agent_inherits_the_parent_connection_and_model() {
                 "call_id": "call-inherited-model-spawn",
                 "objective": "review the proof",
                 "display_name": "independent-reviewer",
+                "max_descendants": 0,
                 "budget": {"max_cost_usd": 2.5, "max_wall_clock_seconds": 60},
                 "allow_shared_workspace": true
             }),
@@ -143,6 +148,19 @@ async fn spawn_agent_inherits_the_parent_connection_and_model() {
     assert_eq!(child.model_id, parent.model_id);
     assert_eq!(child.provider_endpoint, parent.provider_endpoint);
     assert_eq!(result.output["status"], "running");
+    let child_branch_id = result.output["child_branch_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let child_tools = registry(state, child_session_id, child_branch_id);
+    let listed = child_tools
+        .get("list_agents")
+        .unwrap()
+        .execute(json!({"call_id":"list-reviewers"}), context())
+        .await
+        .unwrap();
+    assert_eq!(listed.output["remaining_descendants"], 0);
 }
 
 #[tokio::test]

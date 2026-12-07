@@ -17,7 +17,7 @@ fn export_usage_line() -> &'static str {
 }
 
 fn spawn_usage_line() -> &'static str {
-    "Usage: /spawn [--connection <id>] [--model <model-id>] <objective>"
+    "Usage: /spawn [--connection <id>] [--model <model-id>] [--max-descendants <n>] <objective>"
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,11 +25,13 @@ pub(crate) struct SpawnCommandArgs {
     pub(crate) objective: String,
     pub(crate) connection_id: Option<ConnectionId>,
     pub(crate) model_id: Option<String>,
+    pub(crate) max_descendants: Option<u32>,
 }
 
 pub(crate) fn parse_spawn_command_args(args: &[&str]) -> Result<SpawnCommandArgs, String> {
     let mut connection_id = None;
     let mut model_id = None;
+    let mut max_descendants = None;
     let mut objective_parts = Vec::new();
     let mut index = 0;
 
@@ -54,6 +56,19 @@ pub(crate) fn parse_spawn_command_args(args: &[&str]) -> Result<SpawnCommandArgs
                     return Err(spawn_usage_line().to_owned());
                 }
                 model_id = Some((*value).to_owned());
+            }
+            "--max-descendants" => {
+                index += 1;
+                max_descendants = Some(
+                    args.get(index)
+                        .and_then(|value| value.parse().ok())
+                        .ok_or_else(|| {
+                            format!(
+                                "--max-descendants needs a nonnegative integer. {}",
+                                spawn_usage_line()
+                            )
+                        })?,
+                );
             }
             "--" => {
                 objective_parts.extend(args[index + 1..].iter().copied());
@@ -83,6 +98,7 @@ pub(crate) fn parse_spawn_command_args(args: &[&str]) -> Result<SpawnCommandArgs
         objective,
         connection_id,
         model_id,
+        max_descendants,
     })
 }
 
@@ -790,6 +806,7 @@ impl ChatApp {
                 .spawn_session(
                     session_id,
                     &SpawnSessionRequest {
+                        max_descendants: args.max_descendants,
                         budget: None,
                         participant: None,
                         execution: None,

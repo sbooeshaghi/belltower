@@ -6454,6 +6454,15 @@
               }
             ]
           },
+          "max_descendants": {
+            "description": "Maximum further sessions the child and its descendants may create together.\nZero permits no further delegation. Omission keeps the ancestor limits.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "model_id": {
             "type": [
               "string",

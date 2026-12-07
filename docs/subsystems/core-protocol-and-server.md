@@ -249,6 +249,11 @@ Extended-tool sessions also register four server-hosted model tools over the
 same runtime/store boundary:
 
 - `spawn_agent` creates and dispatches one bounded child session on the parent’s model, connection and serving route
+- Both spawn entry points accept optional `max_descendants`, a lifetime
+  cap shared by all further sessions below that child. A delegating child sees
+  the available count in its recorded turn prompt. `list_agents` returns
+  the caller's `remaining_descendants` at the time of inspection. The store
+  checks all applicable caps again when it creates a child.
 - the operator route `POST /sessions/{id}/spawn` has the same dispatch
   contract: the objective is delivered as a wake instruction and the child
   starts immediately; `dispatch: false` opts into a prepared-but-idle child

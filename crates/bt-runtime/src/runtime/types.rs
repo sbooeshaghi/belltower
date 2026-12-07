@@ -55,6 +55,17 @@ pub struct PreparedTurnContext {
     pub compaction: Option<ContextCompactionReport>,
 }
 
+#[derive(Default)]
+pub struct ChildSessionOptions {
+    pub display_name: Option<String>,
+    pub connection_id: Option<ConnectionId>,
+    pub model_id: Option<String>,
+    pub dispatch: bool,
+    pub execution: Option<bt_core::SessionExecutionConfig>,
+    pub budget: Option<BudgetConfig>,
+    pub max_descendants: Option<u32>,
+}
+
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(tag = "origin", rename_all = "snake_case")]
 pub enum SpawnActor {

@@ -1671,6 +1671,91 @@ fn child_spawn_transaction_enforces_lineage_descendant_limit() {
 }
 
 #[test]
+fn nested_spawns_share_the_last_place_across_writers_and_restart() {
+    fn spawn(
+        store: &mut SqliteSessionStore,
+        parent: &(SessionRecord, BranchRecord),
+        limit: Option<u32>,
+    ) -> bt_core::Result<(SessionRecord, BranchRecord)> {
+        let (child, branch) = child_session(&parent.0, &parent.1);
+        let mut events = child_spawn_events(&parent.0, &parent.1, &child, &branch);
+        if let Some(limit) = limit {
+            events[1].attributes.insert(
+                bt_core::SPAWN_MAX_DESCENDANTS_ATTRIBUTE.into(),
+                limit.into(),
+            );
+        }
+        store.commit_child_session_spawn(
+            &child, &branch, &events[0], &events[1], &events[2], &events[3],
+        )?;
+        Ok((child, branch))
+    }
+
+    let file = NamedTempFile::new().unwrap();
+    let mut store = SqliteSessionStore::open(file.path()).unwrap();
+    let root = sample_session();
+    store.create_session(&root.0, &root.1).unwrap();
+    let reviewer = spawn(&mut store, &root, Some(2)).unwrap();
+    let too_wide = spawn(&mut store, &reviewer, Some(2)).unwrap_err();
+    assert!(too_wide.to_string().contains("maximum is 1"));
+    assert!(
+        store
+            .load_child_sessions(reviewer.0.session_id)
+            .unwrap()
+            .is_empty()
+    );
+    let helper = spawn(&mut store, &reviewer, None).unwrap();
+
+    // Both connections see one place before trying to take it. One attempts a
+    // direct child and the other a grandchild of the same reviewer.
+    let second = SqliteSessionStore::open(file.path()).unwrap();
+    assert_eq!(
+        store.remaining_descendants(reviewer.0.session_id).unwrap(),
+        1
+    );
+    assert_eq!(
+        second.remaining_descendants(helper.0.session_id).unwrap(),
+        1
+    );
+    let start = std::sync::Barrier::new(2);
+    let try_spawn = |mut connection: SqliteSessionStore, parent: &(SessionRecord, BranchRecord)| {
+        start.wait();
+        spawn(&mut connection, parent, Some(0))
+    };
+    let commits = std::thread::scope(|scope| {
+        let a = scope.spawn(|| try_spawn(store, &reviewer));
+        let b = scope.spawn(|| try_spawn(second, &helper));
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    assert_eq!(commits.iter().filter(|r| r.is_ok()).count(), 1);
+    let error = commits.iter().find_map(|r| r.as_ref().err()).unwrap();
+    assert!(error.to_string().contains("descendant limit of 2"));
+
+    let mut reopened = SqliteSessionStore::open(file.path()).unwrap();
+    assert_eq!(
+        reopened
+            .remaining_descendants(reviewer.0.session_id)
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        reopened.remaining_descendants(helper.0.session_id).unwrap(),
+        0
+    );
+    assert_eq!(
+        reopened.remaining_descendants(root.0.session_id).unwrap(),
+        5
+    );
+    let independent = spawn(&mut reopened, &root, Some(0)).unwrap();
+    let error = spawn(&mut reopened, &independent, None).unwrap_err();
+    assert!(error.to_string().contains("descendant limit of 0"));
+    assert_eq!(
+        reopened.remaining_descendants(root.0.session_id).unwrap(),
+        4
+    );
+}
+
+#[test]
 fn session_has_events_reflects_appended_activity() {
     let mut store = SqliteSessionStore::open_in_memory().expect("store");
     let (session, branch) = sample_session();
