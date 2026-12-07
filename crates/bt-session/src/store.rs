@@ -143,7 +143,7 @@ pub use types::{
     SequencedMessageRecord, SessionBudgetProjection, SessionControlProjection,
     SessionInspectionMetrics, SessionSettingsRevisionProjection, SessionTurnAdmission,
     SteerProjection, ToolOperationRecoveryRecord, ToolRunProjection, TranscriptPage,
-    TurnRecoveryRecord,
+    TurnRecoveryRecord, VisibleRelatedMessage,
 };
 
 impl SqliteSessionStore {
@@ -3248,7 +3248,7 @@ impl SqliteSessionStore {
                         recorded_seq_id, recorded_at
                  FROM context_manifest_projection
                  WHERE session_id = ?1 AND turn_id = ?2
-                 ORDER BY llm_call_ordinal ASC",
+                 ORDER BY recorded_seq_id ASC",
             )
             .map_err(storage_error)?;
         let rows = statement

@@ -378,35 +378,30 @@ The clean model is:
   policy (trigger math, retention selection, summary composition); it is
   pure — the runtime supplies provider-observed usage and previous-summary
   chain state as inputs
-- the runtime assembles the prompt-ready history for the next turn
-- compaction fires proactively when provider-observed context tokens (the
-  last real `completion.finished` usage total on the branch plus a bytes/4
-  estimate of messages appended since) exceed
-  `context.compaction_trigger_fraction` (default 0.9) of the model window;
-  the whole-history estimate remains the hard fit guarantee and the
-  fallback when no prior completion exists. The check runs in the
-  orchestrator preflight for the initial turn and for every continuation
-  dispatch. A model downshift is handled by the same pre-turn detection:
-  usage observed under the old model is compared against the new model's
-  window at the next preflight, so shrinking the window forces a
-  compaction before the next completion (the sync settings-change path has
-  no provider seam, so no separate downshift hook exists)
+- the runtime checks at turn admission and after every completed tool batch,
+  once new user and agent messages have been admitted. A resumed batch uses
+  the same path. It compares the last primary call's reported usage plus
+  intervening input with `context.compaction_trigger_fraction` (default 0.9)
+  of the selected model's window. It also checks the estimated prompt size
+  against the space left after reserving output tokens. A checkpoint starts
+  a fresh window for those observations
 - retention is a sliding window on the canonical substrate: pinned system
   prefix, then older real user messages verbatim (newest-first within
   `context.compaction_user_message_budget_tokens`, default 20k), then the
   summary as a system message, then the recent tail verbatim (all roles).
   Cuts land only at message-unit boundaries: a tool_use and its
   tool_result — including approval-paused calls with interposed messages —
-  are one indivisible unit and are never split
-- the summary is model-written: the orchestrator preflight runs a
-  summarization completion via the normal provider seam (same connection;
-  model from `context.summarizer_model`, defaulting to the turn's model)
-  over the dropped messages plus any previous summary, recorded
-  canonically as `completion.requested`/`completion.chunk`/
-  `completion.finished` under the reserved context-maintenance
-  `llm_call_ordinal` 0 so it is auditable and cost-accounted. Any
-  summarizer failure falls back to the deterministic digest — compaction
-  never fails a turn. Summaries are always plaintext
+  are one indivisible unit. When a batch is too large, the working request
+  keeps each call and result, the current user instruction, and a short
+  excerpt with a journal pointer for each oversized output. The full output
+  stays in the trace
+- the runtime asks the current model (or `context.summarizer_model`) for a
+  concise plaintext handoff from the older messages and previous summary.
+  It requests low reasoning effort on routes that support it. Each summary
+  has its own request, stream, finish and usage receipt. The pre-turn call
+  uses ordinal 0. A post-tool call uses the next primary ordinal with bit 31
+  set. If the model cannot finish its handoff, the runtime uses a deterministic
+  digest. Journal source pointers are available with either summary method
 - composition is a chain, not a stack: the previous summary (from the last
   `context.compacted` event, plus any marker-prefixed summary message
   found in history) is folded into the new summarization input and never
@@ -426,7 +421,7 @@ Compaction must remain a canonical event and record:
 - a stable compaction id
 - the window chain: window number plus previous/first compaction ids on the branch
 - whether compaction was forced or token-budget driven
-- whether the compaction happened as manual operator work or as pre-turn context preparation
+- the phase (`manual`, `pre_turn`, or `post_tool`)
 - completed or failed status
 - provider and model for the prepared request
 - the context boundary sequence id used for the prepared request
@@ -447,6 +442,14 @@ derives the window chain from the branch's previous `context.compacted`
 event, records `context.compacted`, and records a model-visible compaction
 attachment in the following context manifest. `bt-agent` only sees the
 prepared provider request; it does not decide or persist compaction.
+
+The checkpoint records the last covered event, ordered retained message IDs
+and any shortened tool excerpts. Reopening a session restores that working
+view and appends later messages. Forks inherit only checkpoints visible at
+the fork. A successor is recorded against its expected predecessor, so a
+concurrent manual compaction cannot replace newer work with an older summary.
+`session_search` finds a source ID and `inspect` with `query="message"`
+reads the original part in exact, bounded pages.
 
 ## Branching Model
 

@@ -19,9 +19,14 @@ export function callModel(data) {
   return data.model && [data.model, data.serving_provider].filter(Boolean).join(' · ');
 }
 
+// Mirrors bt-core's pre-turn ordinal and post-tool maintenance bit.
+export function isContextMaintenance(ordinal) {
+  return ordinal === 0 || (ordinal & 0x8000_0000) !== 0;
+}
+
 export function appendChunk(partial, event, model) {
   const {llm_call_ordinal:ordinal, deltas} = event.payload.CompletionChunk;
-  if (ordinal === 0) return partial;
+  if (isContextMaintenance(ordinal)) return partial;
   for (const delta of deltas) {
     const text = delta.AppendText?.text || delta.AppendRefusal?.text;
     const reasoning = delta.AppendReasoning;
@@ -45,7 +50,9 @@ export function conversation(events, display = id => id) {
   const finishedModels = new Map();
   for (const event of events) {
     const call = event.payload.CompletionFinished;
-    if (call?.llm_call_ordinal > 0 && call.model) finishedModels.set(event.turn_id + '/' + call.llm_call_ordinal, callModel(call));
+    if (call?.llm_call_ordinal != null && !isContextMaintenance(call.llm_call_ordinal) && call.model) {
+      finishedModels.set(event.turn_id + '/' + call.llm_call_ordinal, callModel(call));
+    }
   }
   const ordinals = new Map();
   const summaryFailures = new Map();
@@ -68,8 +75,9 @@ export function conversation(events, display = id => id) {
   for (const event of events) {
     const tag = kind(event);
     const data = event.payload[tag];
-    if (data.llm_call_ordinal != null) ordinals.set(event.turn_id, data.llm_call_ordinal);
-    if (event.turn_id && data.model && data.llm_call_ordinal !== 0 && ['CompletionRequested','CompletionFinished','TurnStarted'].includes(tag)) {
+    const maintenance = isContextMaintenance(data.llm_call_ordinal);
+    if (data.llm_call_ordinal != null && !maintenance) ordinals.set(event.turn_id, data.llm_call_ordinal);
+    if (event.turn_id && data.model && !maintenance && ['CompletionRequested','CompletionFinished','TurnStarted'].includes(tag)) {
       models.set(event.turn_id, finishedModels.get(event.turn_id + '/' + data.llm_call_ordinal) || callModel(data));
     }
     if (tag === 'CompletionChunk' || tag === 'CompletionFinished') {
@@ -98,9 +106,10 @@ export function conversation(events, display = id => id) {
           });
           const details = [call.stop && `provider stopped with ${call.stop}`,
             proposals.length && `proposed ${proposals.join(', ')}`].filter(Boolean);
-          const block = {type:'failure', event, text:`Model call ${data.llm_call_ordinal} failed${details.length ? ' · ' + details.join(' · ') : ''}`};
+          const description = maintenance ? 'Context summary failed' : `Model call ${data.llm_call_ordinal} failed`;
+          const block = {type:'failure', event, text:description + (details.length ? ' · ' + details.join(' · ') : '')};
           add(block);
-          if (data.llm_call_ordinal === 0) summaryFailures.set(event.turn_id, block);
+          if (maintenance) summaryFailures.set(event.turn_id, block);
         }
         completions.delete(key);
       }

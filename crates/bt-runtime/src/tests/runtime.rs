@@ -7124,7 +7124,7 @@ fn session_execution_includes_projected_context_manifests() {
 fn observed_provider_usage_triggers_proactive_compaction_with_window_chain() {
     let config = BelltowerConfig::from_embedded().expect("config");
     let file = NamedTempFile::new().expect("tempfile");
-    let runtime = BelltowerRuntime::open(config, file.path()).expect("runtime");
+    let runtime = BelltowerRuntime::open(config.clone(), file.path()).expect("runtime");
     let (session, branch) = runtime
         .create_session(
             "/tmp/project".into(),
@@ -7206,7 +7206,45 @@ fn observed_provider_usage_triggers_proactive_compaction_with_window_chain() {
     assert!(compaction.first_kept_message_id.is_some());
     assert_eq!(compaction.first_kept_branch_id, Some(branch.branch_id));
 
-    // A later prepare chains onto the recorded window instead of stacking.
+    // Reopening uses the installed window. An observation from before it
+    // cannot pay for another summary of the same material.
+    let original_messages = prepared.request.messages;
+    drop(runtime);
+    let runtime = BelltowerRuntime::open(config, file.path()).expect("reopen");
+    let restored = runtime
+        .prepare_turn_context(
+            &session,
+            &branch,
+            None,
+            Vec::new(),
+            None,
+            None,
+            admitted.settings_revision_id(),
+        )
+        .expect("restore recorded window");
+    assert!(restored.compaction.is_none());
+    assert!(restored.compaction_attachment.is_some());
+    assert_eq!(restored.request.messages, original_messages);
+
+    // Only fresh context pressure starts another window.
+    runtime
+        .append_message(
+            &session,
+            &branch,
+            Role::Assistant,
+            "new evidence ".repeat(14_000),
+        )
+        .unwrap();
+    let UserMessageAdmission::Started(next) = runtime
+        .admit_user_message(
+            &session,
+            &branch,
+            Message::text(Role::User, "follow up on the new evidence"),
+        )
+        .unwrap()
+    else {
+        panic!("expected a new turn after reopening");
+    };
     let second = runtime
         .prepare_turn_context(
             &session,
@@ -7214,12 +7252,12 @@ fn observed_provider_usage_triggers_proactive_compaction_with_window_chain() {
             None,
             Vec::new(),
             None,
-            Some(admitted.turn_id()),
-            admitted.settings_revision_id(),
+            Some(next.turn_id()),
+            next.settings_revision_id(),
         )
         .expect("prepare again")
         .compaction
-        .expect("still over the observed threshold");
+        .expect("new messages exceed the budget");
     assert_eq!(second.window_number, Some(2));
     assert_eq!(
         second.previous_compaction_id,
@@ -7233,6 +7271,122 @@ fn observed_provider_usage_triggers_proactive_compaction_with_window_chain() {
         .filter(|event| matches!(event.payload, EventPayload::ContextCompacted { .. }))
         .count();
     assert_eq!(compacted_events, 2);
+    let child = runtime
+        .create_branch(
+            session.session_id,
+            branch.branch_id,
+            compaction.source_event_id,
+            false,
+            None,
+        )
+        .unwrap();
+    let forked = runtime
+        .prepare_turn_context(
+            &session,
+            &child,
+            None,
+            Vec::new(),
+            None,
+            None,
+            admitted.settings_revision_id(),
+        )
+        .unwrap();
+    assert!(forked.compaction.is_none());
+    assert_eq!(forked.request.messages, original_messages);
+}
+
+#[test]
+fn oversized_parallel_results_restore_the_same_working_view_and_keep_the_originals() {
+    let mut config = BelltowerConfig::from_embedded().unwrap();
+    config.context.reserve_tokens = 30_000;
+    config.context.max_tool_result_bytes = 50_000;
+    let file = NamedTempFile::new().unwrap();
+    let runtime = BelltowerRuntime::open(config.clone(), file.path()).unwrap();
+    let (session, branch) = runtime
+        .create_session(
+            "/tmp/project".into(),
+            ConnectionId::new("local"),
+            Some("qwen3:latest".into()),
+            SessionToolMode::Extended,
+            None,
+            None,
+        )
+        .unwrap();
+    let instruction = Message::text(Role::User, "Read both files, then check the original note.");
+    let calls: Vec<_> = ["first", "second"]
+        .into_iter()
+        .map(|id| MessagePart::ToolCall {
+            call: ToolCall {
+                call_id: id.into(),
+                tool_name: "read".into(),
+                arguments: json!({"path": id}),
+            },
+        })
+        .collect();
+    let mut original = vec![instruction.clone(), Message::new(Role::Assistant, calls)];
+    for id in ["first", "second"] {
+        original.push(Message::from_part(
+            Role::Tool,
+            MessagePart::ToolResult {
+                result: ToolResultEnvelope {
+                    call_id: ToolCallId::new(id),
+                    tool_name: "read".into(),
+                    is_error: false,
+                    output: json!({"content": id.repeat(5_000)}),
+                    duration_ms: None,
+                    images: Vec::new(),
+                },
+            },
+        ));
+    }
+    for message in &original {
+        runtime
+            .append_raw_message(&session, &branch, message.clone(), None)
+            .unwrap();
+    }
+    let prepare = |runtime: &BelltowerRuntime| {
+        runtime
+            .prepare_turn_context(
+                &session,
+                &branch,
+                None,
+                Vec::new(),
+                None,
+                None,
+                session.settings_revision_id,
+            )
+            .unwrap()
+    };
+    let compacted = prepare(&runtime);
+    let checkpoint = compacted.compaction.unwrap().checkpoint.unwrap();
+    assert!(!checkpoint.tool_previews.is_empty());
+    assert!(compacted.request.messages.contains(&instruction));
+    assert_eq!(
+        compacted
+            .request
+            .messages
+            .iter()
+            .filter(|m| m.tool_result().is_some())
+            .count(),
+        2
+    );
+    assert_eq!(
+        runtime
+            .messages(session.session_id, Some(branch.branch_id))
+            .unwrap(),
+        original
+    );
+    let followup = Message::text(Role::User, "Continue after the checkpoint.");
+    runtime
+        .append_raw_message(&session, &branch, followup.clone(), None)
+        .unwrap();
+    drop(runtime);
+    let reopened = BelltowerRuntime::open(config, file.path()).unwrap();
+    let restored = prepare(&reopened);
+    assert!(restored.compaction.is_none());
+    let mut expected = compacted.request.messages;
+    expected.push(followup);
+    assert_eq!(restored.request.messages, expected);
 }
 
 #[test]

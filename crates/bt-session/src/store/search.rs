@@ -3,17 +3,23 @@
 //! This is intentionally exact-text search, not memory or retrieval. It returns
 //! stable event/turn/tool references so callers can inspect the canonical record.
 
-use super::{SqliteSessionStore, storage_error, to_sql_conversion};
+use super::{SqliteSessionStore, VisibleRelatedMessage, storage_error, to_sql_conversion};
 use bt_core::{
     BelltowerError, BranchId, EventEnvelope, EventPayload, Message, MessagePart, Result, Role,
     SessionId, SessionSearchMatch, SessionSearchMatchKind, ToolCallId,
 };
-use rusqlite::params_from_iter;
+use bt_core::{
+    RelatedSessionDeliveryMode, RelatedSessionMessageDirection, RelatedSessionMessageStatus,
+};
 use rusqlite::types::Value as SqlValue;
+use rusqlite::{OptionalExtension, params, params_from_iter};
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 
 const SEARCH_EVENT_KINDS: &[&str] = &[
     "message.appended",
+    "session.related_message.recorded",
+    "session.related_message.resolved",
     "operator.command.recorded",
     "tool.call.requested",
     "tool.operation.recorded",
@@ -30,6 +36,104 @@ const SEARCH_EVENT_KINDS: &[&str] = &[
 const DEFAULT_SNIPPET_RADIUS: usize = 96;
 
 impl SqliteSessionStore {
+    /// The current branch and the visible prefix of each ancestor form the read scope.
+    pub fn branch_message_by_id(
+        &self,
+        session_id: SessionId,
+        branch_id: BranchId,
+        message_id: bt_core::MessageId,
+    ) -> Result<Option<Message>> {
+        let mut statement = self
+            .connection
+            .prepare_cached(
+                "SELECT m.content_json FROM message_projection m
+             JOIN events e ON e.event_id = m.event_id
+             WHERE m.session_id = ?1 AND m.branch_id = ?2 AND m.message_id = ?3
+               AND (?4 IS NULL OR e.seq_id <= ?4)
+             ORDER BY e.seq_id DESC LIMIT 1",
+            )
+            .map_err(storage_error)?;
+        for (source_branch, cutoff) in self
+            .branch_lineage_bounds(session_id, branch_id)?
+            .into_iter()
+            .rev()
+        {
+            let raw: Option<String> = statement
+                .query_row(
+                    params![
+                        session_id.to_string(),
+                        source_branch.to_string(),
+                        message_id.to_string(),
+                        cutoff
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(storage_error)?;
+            if let Some(raw) = raw {
+                return Ok(Some(serde_json::from_str(&raw)?));
+            }
+        }
+        Ok(self
+            .visible_related_messages(session_id, branch_id)?
+            .into_iter()
+            .find(|record| record.message.context_message_id == message_id)
+            .map(|record| {
+                let mut message = Message::text(Role::User, record.message.text);
+                message.message_id = record.message.context_message_id;
+                message.created_at = record.message.created_at;
+                message
+            }))
+    }
+
+    /// Resolve a portable visibility event only within the history the branch inherited.
+    pub fn visible_event_seq(
+        &self,
+        session_id: SessionId,
+        branch_id: BranchId,
+        event_id: bt_core::EventId,
+    ) -> Result<Option<i64>> {
+        let located = self
+            .connection
+            .query_row(
+                "SELECT branch_id, seq_id FROM events WHERE session_id = ?1 AND event_id = ?2",
+                params![session_id.to_string(), event_id.to_string()],
+                |row| {
+                    let source = row
+                        .get::<_, String>(0)?
+                        .parse::<BranchId>()
+                        .map_err(to_sql_conversion)?;
+                    Ok((source, row.get::<_, i64>(1)?))
+                },
+            )
+            .optional()
+            .map_err(storage_error)?;
+        let Some((source, seq)) = located else {
+            return Ok(None);
+        };
+        let visible = self
+            .branch_lineage_bounds(session_id, branch_id)?
+            .into_iter()
+            .any(|(branch, end)| branch == source && end.is_none_or(|end| seq <= end));
+        Ok(visible.then_some(seq))
+    }
+
+    pub fn visible_related_messages(
+        &self,
+        session_id: SessionId,
+        branch_id: BranchId,
+    ) -> Result<Vec<VisibleRelatedMessage>> {
+        let events = self.load_branch_search_events(
+            session_id,
+            branch_id,
+            &[
+                "session.related_message.recorded",
+                "session.related_message.resolved",
+            ],
+        )?;
+        Ok(visible_receipts(&events))
+    }
+
     pub fn search_session_history(
         &self,
         session_id: SessionId,
@@ -45,9 +149,27 @@ impl SqliteSessionStore {
         }
         let limit = limit.max(1);
         let events = self.load_search_events(session_id, branch_id)?;
+        let visible_receipts: HashSet<_> = visible_receipts(&events)
+            .into_iter()
+            .map(|r| r.source_event_id)
+            .collect();
         let mut matches = Vec::new();
         for event in events {
-            collect_event_matches(&event, needle, &mut matches)?;
+            if let EventPayload::RelatedSessionMessageRecorded { message, .. } = &event.payload {
+                if visible_receipts.contains(&event.event_id) {
+                    push_if_matches(
+                        &event,
+                        SessionSearchMatchKind::Message,
+                        "message.text",
+                        &message.text,
+                        needle,
+                        SearchMetadata::default().role(Role::User),
+                        &mut matches,
+                    );
+                }
+            } else {
+                collect_event_matches(&event, needle, &mut matches)?;
+            }
             if matches.len() >= limit {
                 matches.truncate(limit);
                 return Ok(matches);
@@ -62,7 +184,7 @@ impl SqliteSessionStore {
         branch_id: Option<BranchId>,
     ) -> Result<Vec<EventEnvelope>> {
         if let Some(branch_id) = branch_id {
-            self.load_branch_search_events(session_id, branch_id)
+            self.load_branch_search_events(session_id, branch_id, SEARCH_EVENT_KINDS)
         } else {
             self.load_session_search_events(session_id)
         }
@@ -93,10 +215,10 @@ impl SqliteSessionStore {
         &self,
         session_id: SessionId,
         branch_id: BranchId,
+        kinds: &[&str],
     ) -> Result<Vec<EventEnvelope>> {
         let lineage_bounds = self.branch_lineage_bounds(session_id, branch_id)?;
-        let mut params =
-            Vec::with_capacity(1 + (lineage_bounds.len() * 2) + SEARCH_EVENT_KINDS.len());
+        let mut params = Vec::with_capacity(1 + (lineage_bounds.len() * 2) + kinds.len());
         params.push(SqlValue::from(session_id.to_string()));
 
         let mut clauses = Vec::with_capacity(lineage_bounds.len());
@@ -114,10 +236,10 @@ impl SqliteSessionStore {
         }
 
         let kind_start = params.len() + 1;
-        for kind in SEARCH_EVENT_KINDS {
+        for kind in kinds {
             params.push(SqlValue::from((*kind).to_owned()));
         }
-        let kind_placeholders = (kind_start..kind_start + SEARCH_EVENT_KINDS.len())
+        let kind_placeholders = (kind_start..kind_start + kinds.len())
             .map(|idx| format!("?{idx}"))
             .collect::<Vec<_>>()
             .join(", ");
@@ -148,6 +270,69 @@ impl SqliteSessionStore {
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(storage_error)
     }
+}
+
+/// Apply only resolutions inside the same lineage cutoff as their receipt.
+fn visible_receipts(events: &[EventEnvelope]) -> Vec<VisibleRelatedMessage> {
+    let mut resolutions = HashMap::new();
+    for event in events {
+        if let EventPayload::RelatedSessionMessageResolved {
+            message_id,
+            status,
+            resulting_turn_id,
+            ..
+        } = &event.payload
+        {
+            resolutions.insert(
+                (event.branch_id, *message_id),
+                (status, event, *resulting_turn_id),
+            );
+        }
+    }
+    events
+        .iter()
+        .filter_map(|event| {
+            let EventPayload::RelatedSessionMessageRecorded {
+                direction: RelatedSessionMessageDirection::Received,
+                message,
+                ..
+            } = &event.payload
+            else {
+                return None;
+            };
+            if message.destination_session_id != event.session_id
+                || message.destination_branch_id != event.branch_id
+            {
+                return None;
+            }
+            let (visibility, resulting_turn_id) = match resolutions
+                .get(&(event.branch_id, message.message_id))
+            {
+                Some((RelatedSessionMessageStatus::Claimed, claim, turn)) => {
+                    let first_visible = match message.delivery_mode {
+                        RelatedSessionDeliveryMode::Notify => event,
+                        RelatedSessionDeliveryMode::Wake => *claim,
+                    };
+                    (first_visible, *turn)
+                }
+                Some((
+                    RelatedSessionMessageStatus::Dropped | RelatedSessionMessageStatus::Pending,
+                    _,
+                    _,
+                )) => return None,
+                _ if message.delivery_mode == RelatedSessionDeliveryMode::Notify => (event, None),
+                _ => return None,
+            };
+            Some(VisibleRelatedMessage {
+                message: message.clone(),
+                source_seq_id: event.seq_id?,
+                source_event_id: event.event_id,
+                visible_seq_id: visibility.seq_id?,
+                visible_event_id: visibility.event_id,
+                resulting_turn_id,
+            })
+        })
+        .collect()
 }
 
 fn parse_search_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<EventEnvelope> {
@@ -524,6 +709,13 @@ fn push_if_matches(
         event_id: event.event_id,
         occurred_at: event.occurred_at,
         kind,
+        message_id: match &event.payload {
+            EventPayload::MessageAppended { message } => Some(message.message_id),
+            EventPayload::RelatedSessionMessageRecorded { message, .. } => {
+                Some(message.context_message_id)
+            }
+            _ => None,
+        },
         matched_field: field.to_owned(),
         snippet,
         role: metadata.role,

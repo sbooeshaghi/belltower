@@ -240,6 +240,18 @@ The native source of truth is the ordered journal, its captured bytes, and the d
 
 For native traces the only payloads with a storage-specific representation today are `CompletionChunk`, `RawChunkPersisted`, `TurnContextManifestRecorded`, and `ContextCompacted`. The live envelope also has a local sequence cursor. The provider's raw bytes remain independently inspectable. [Shared event declaration](../crates/bt-core/src/events/payload.rs) · [Live envelope](../crates/bt-core/src/events.rs) · [Portable conversion](../crates/bt-session/src/export.rs)
 
+During a long turn, Belltower can record `ContextCompacted` with phase
+`post_tool` after a complete batch of tools. Its optional `checkpoint`
+identifies the last covered journal event and message, the ordered message IDs
+kept for the next request, and any bounded tool-result excerpts. These IDs
+survive export and import. The next request manifest identifies its checkpoint
+by event ID. Maintenance calls use ordinal 0 at turn admission and set bit 31
+on the next primary call's ordinal after tools. Each has its own usage receipt.
+Original messages and tool results remain in the journal. A history search
+and a subsequent `inspect` of a message are ordinary, independently recorded
+tool calls, so an offline reader can compare the retrieved passage with the
+original and the request the model received.
+
 The server also offers convenience views such as session and turn inspection. These combine facts into counts, status, or summaries. Some of their OpenAPI components still describe only a generic object. Clients that need the full typed history can read the event endpoints directly. [Protocol schemas](../crates/bt-protocol/src/openapi.rs)
 
 Each push freezes an independently retrievable snapshot. The filesystem remote shares identical content across turns, sessions and tasks. Use the archive’s existing `snapshot_hash` to pull a whole multiplayer task, including its child sessions, into the offline viewer. [Remote storage behavior](architecture/session-bundles-and-trace-sync.md#remote-sync)

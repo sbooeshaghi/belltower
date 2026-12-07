@@ -6,7 +6,7 @@ import {directMessages} from './direct-messages.mjs';
 import {markUnread, messageNotices} from './notifications.mjs';
 import {fileBrowser} from './file-browser.mjs';
 import {fileView, treeEntries} from './files.mjs';
-import {activitySummary, appendChunk, callModel, conversation, kind, reportExcerpt, timestamp, toolLabel, toolOutcome} from './thread.mjs';
+import {activitySummary, appendChunk, callModel, conversation, isContextMaintenance, kind, reportExcerpt, timestamp, toolLabel, toolOutcome} from './thread.mjs';
 import {agentActivity, mentionsAgent, liveClient, messageId, wireTime} from './live.mjs';
 
 import {$, button, dropdown, element} from './dom.mjs';
@@ -957,7 +957,8 @@ async function start() {
         else {
           view.events.push(event);
           view.dirty = true;
-          if (type === 'CompletionRequested' && payload.llm_call_ordinal !== 0) {
+          const primaryRequest = type === 'CompletionRequested' && !isContextMaintenance(payload.llm_call_ordinal);
+          if (primaryRequest) {
             view.liveCall = {turn:event.turn_id, ordinal:payload.llm_call_ordinal, model:callModel(payload)};
           }
           if (type === 'MessageAppended' && payload.message.message_id === view.queuedMessage) {
@@ -965,7 +966,7 @@ async function start() {
             if (view === selected) setStatus('');
           }
           if (type === 'SessionSpawned' && !sessions.has(payload.child_session_id)) void refreshWorkflow();
-          if (type === 'TurnStarted' || type === 'TurnFinished' || type === 'CompletionRequested' || type === 'SessionError'
+          if (type === 'TurnStarted' || type === 'TurnFinished' || primaryRequest || type === 'SessionError'
               || (type === 'MessageAppended' && payload.message.role === 'Assistant')) view.partial = null;
           if (type === 'ToolCallRequested') view.tools.set(payload.call_id, event);
           if (type === 'ToolApprovalRequested') view.approvals.set(payload.call_id, event);

@@ -708,6 +708,264 @@ fn related_session_reply_must_reverse_the_exact_branch_edge_atomically() {
 }
 
 #[test]
+fn incoming_mail_recall_observes_claim_and_fork_boundaries() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (sender, sender_branch) = sample_session();
+    let (recipient, root) = child_session(&sender, &sender_branch);
+    store.create_session(&sender, &sender_branch).unwrap();
+    store.create_session(&recipient, &root).unwrap();
+    let notify_text = "\t  mailbox notice 🦉\r\n";
+    let (notify_sent, notify) = related_message_events(
+        &sender,
+        &sender_branch,
+        &recipient,
+        &root,
+        RelatedSessionMessageId::new(),
+        notify_text,
+        RelatedSessionDeliveryMode::Notify,
+    );
+    store
+        .commit_related_session_message(&notify_sent, &notify)
+        .unwrap();
+    let notify_id = match &notify.payload {
+        EventPayload::RelatedSessionMessageRecorded { message, .. } => message.message_id,
+        _ => unreachable!(),
+    };
+    let between = EventEnvelope::new(
+        recipient.session_id,
+        root.branch_id,
+        SpanKind::Agent,
+        EventPayload::MessageAppended {
+            message: Message::text(Role::User, "recorded after notice"),
+        },
+    );
+    let between_seq = store.append_event(&between).unwrap();
+    let wake_id = RelatedSessionMessageId::new();
+    let (wake_sent, wake) = related_message_events(
+        &sender,
+        &sender_branch,
+        &recipient,
+        &root,
+        wake_id,
+        "mailbox wake",
+        RelatedSessionDeliveryMode::Wake,
+    );
+    store
+        .commit_related_session_message(&wake_sent, &wake)
+        .unwrap();
+    let fork_at = |event: &EventEnvelope| BranchRecord {
+        branch_id: bt_core::BranchId::new(),
+        parent_branch_id: Some(root.branch_id),
+        parent_event_id: Some(event.event_id),
+        head_event_id: None,
+        is_default: false,
+        ..root.clone()
+    };
+    let before_claim = fork_at(&wake);
+    store.create_branch(&before_claim).unwrap();
+    let turn = TurnId::new();
+    let claimed = EventEnvelope::new(
+        recipient.session_id,
+        root.branch_id,
+        SpanKind::Chain,
+        EventPayload::RelatedSessionMessageResolved {
+            message_id: wake_id,
+            status: RelatedSessionMessageStatus::Claimed,
+            resulting_turn_id: Some(turn),
+            reason: None,
+        },
+    );
+    let events = [
+        claimed.clone(),
+        turn_started_event_with_source(
+            &recipient,
+            &root,
+            turn,
+            TurnStartSource::RelatedSessionMessage,
+        ),
+    ];
+    assert!(matches!(
+        store
+            .claim_related_message_continuation(
+                recipient.session_id,
+                wake_id,
+                recipient.settings_revision_id,
+                &events
+            )
+            .unwrap(),
+        ContinuationClaim::Claimed { .. }
+    ));
+    let after_claim = fork_at(&claimed);
+    store.create_branch(&after_claim).unwrap();
+
+    let claimed_notify = EventEnvelope::new(
+        recipient.session_id,
+        root.branch_id,
+        SpanKind::Chain,
+        EventPayload::RelatedSessionMessageResolved {
+            message_id: notify_id,
+            status: RelatedSessionMessageStatus::Claimed,
+            resulting_turn_id: Some(turn),
+            reason: None,
+        },
+    )
+    .with_turn_id(turn);
+    store
+        .claim_related_messages_for_active_turn(
+            recipient.session_id,
+            root.branch_id,
+            turn,
+            &[notify_id],
+            std::slice::from_ref(&claimed_notify),
+        )
+        .unwrap();
+    let live = store
+        .visible_related_messages(recipient.session_id, root.branch_id)
+        .unwrap();
+    let notified = live
+        .iter()
+        .find(|m| m.message.message_id == notify_id)
+        .unwrap();
+    assert_eq!(notified.resulting_turn_id, Some(turn));
+    assert_eq!(notified.visible_event_id, notify.event_id);
+    assert!(notified.visible_seq_id < between_seq);
+    assert_eq!(
+        store
+            .visible_event_seq(
+                recipient.session_id,
+                before_claim.branch_id,
+                notify.event_id
+            )
+            .unwrap(),
+        Some(notified.visible_seq_id)
+    );
+    assert_eq!(
+        store
+            .visible_event_seq(
+                recipient.session_id,
+                before_claim.branch_id,
+                claimed.event_id
+            )
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .visible_event_seq(sender.session_id, sender_branch.branch_id, notify.event_id)
+            .unwrap(),
+        None
+    );
+    let ordinary = store
+        .load_context_messages(recipient.session_id, before_claim.branch_id)
+        .unwrap();
+    assert!(
+        ordinary
+            .iter()
+            .any(|m| m.visible_event_id == Some(between.event_id)
+                && m.visible_seq_id == Some(between_seq))
+    );
+    let mail_before = store
+        .visible_related_messages(recipient.session_id, before_claim.branch_id)
+        .unwrap();
+    assert_eq!(mail_before.len(), 1);
+    assert_eq!(mail_before[0].source_event_id, notify.event_id);
+    assert_eq!(mail_before[0].visible_event_id, notify.event_id);
+    let mail_after = store
+        .visible_related_messages(recipient.session_id, after_claim.branch_id)
+        .unwrap();
+    assert_eq!(mail_after.len(), 2);
+    let visible_wake = &mail_after[1];
+    assert_eq!(visible_wake.source_event_id, wake.event_id);
+    assert_eq!(visible_wake.visible_event_id, claimed.event_id);
+    assert!(visible_wake.visible_seq_id > visible_wake.source_seq_id);
+    assert_eq!(visible_wake.resulting_turn_id, Some(turn));
+
+    let search = |branch: &BranchRecord| {
+        store
+            .search_session_history(recipient.session_id, Some(branch.branch_id), "mailbox", 8)
+            .unwrap()
+    };
+    let before = search(&before_claim);
+    assert_eq!(before.len(), 1);
+    let after = search(&after_claim);
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[1].event_id, wake.event_id);
+    assert_eq!(
+        after[1].message_id,
+        Some(visible_wake.message.context_message_id)
+    );
+    assert_eq!(
+        after[0].message_id,
+        Some(mail_before[0].message.context_message_id)
+    );
+    let exact = store
+        .branch_message_by_id(
+            recipient.session_id,
+            before_claim.branch_id,
+            before[0].message_id.unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(exact.text_parts().collect::<Vec<_>>(), vec![notify_text]);
+    assert_eq!(exact.created_at, mail_before[0].message.created_at);
+    assert!(
+        store
+            .branch_message_by_id(
+                recipient.session_id,
+                before_claim.branch_id,
+                visible_wake.message.context_message_id
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .branch_message_by_id(
+                sender.session_id,
+                sender_branch.branch_id,
+                visible_wake.message.context_message_id
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .search_session_history(sender.session_id, None, "mailbox", 8)
+            .unwrap()
+            .is_empty()
+    );
+
+    let (private_sent, private_receipt) = related_message_events(
+        &sender,
+        &sender_branch,
+        &recipient,
+        &after_claim,
+        RelatedSessionMessageId::new(),
+        "sibling-only receipt",
+        RelatedSessionDeliveryMode::Notify,
+    );
+    store
+        .commit_related_session_message(&private_sent, &private_receipt)
+        .unwrap();
+    let private_id = store
+        .search_session_history(
+            recipient.session_id,
+            Some(after_claim.branch_id),
+            "sibling-only",
+            1,
+        )
+        .unwrap()[0]
+        .message_id
+        .unwrap();
+    assert!(
+        store
+            .branch_message_by_id(recipient.session_id, before_claim.branch_id, private_id)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn related_session_terminal_reply_settlement_is_atomic_and_idempotent() {
     let mut store = SqliteSessionStore::open_in_memory().expect("store");
     let (parent, parent_branch) = sample_session();
@@ -6277,6 +6535,16 @@ fn branch_messages_include_parent_history_up_to_fork_point() {
     assert!(
         matches!(messages[2].parts.as_slice(), [bt_core::MessagePart::Text { text }] if text == "child")
     );
+    let context = store
+        .load_context_messages_for_branch(session.session_id, child.branch_id)
+        .expect("load branch context");
+    assert_eq!(
+        context
+            .iter()
+            .map(|record| record.visible_event_id)
+            .collect::<Vec<_>>(),
+        vec![None, Some(first.event_id), Some(child_event.event_id)]
+    );
 }
 
 #[test]
@@ -6667,6 +6935,58 @@ fn session_history_search_can_scope_to_branch_lineage_or_all_branches() {
         .search_session_history(session.session_id, None, "child only", 10)
         .expect("all branch search");
     assert_eq!(all_branch_matches.len(), 1);
+    let lookup = |session_id, branch_id, message_id| {
+        store
+            .branch_message_by_id(session_id, branch_id, message_id)
+            .unwrap()
+    };
+    let message_id = |event: &EventEnvelope| match &event.payload {
+        EventPayload::MessageAppended { message } => message.message_id,
+        _ => unreachable!(),
+    };
+    let inherited = child_lineage_matches
+        .iter()
+        .find(|hit| hit.event_id == parent_before.event_id)
+        .unwrap();
+    assert_eq!(inherited.message_id, Some(message_id(&parent_before)));
+    assert!(
+        lookup(
+            session.session_id,
+            child.branch_id,
+            message_id(&parent_before)
+        )
+        .is_some()
+    );
+    assert!(
+        lookup(
+            session.session_id,
+            child.branch_id,
+            message_id(&parent_after)
+        )
+        .is_none()
+    );
+    let private_id = all_branch_matches[0].message_id.unwrap();
+    assert!(lookup(session.session_id, branch.branch_id, private_id).is_none());
+
+    let sibling = BranchRecord {
+        branch_id: bt_core::BranchId::new(),
+        ..child.clone()
+    };
+    store.create_branch(&sibling).unwrap();
+    assert!(
+        store
+            .branch_message_by_id(session.session_id, sibling.branch_id, private_id)
+            .unwrap()
+            .is_none()
+    );
+    let (other, other_root) = sample_session();
+    store.create_session(&other, &other_root).unwrap();
+    assert!(
+        store
+            .branch_message_by_id(other.session_id, other_root.branch_id, private_id)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(all_branch_matches[0].branch_id, child.branch_id);
 }
 
@@ -7938,6 +8258,145 @@ fn continuous_export_import_rejects_cross_session_event_id_reuse_atomically() {
 }
 
 #[test]
+fn context_compaction_checkpoint_compares_the_visible_predecessor_and_turn_owner() {
+    use bt_core::{
+        BranchId, CompactionId, ContextCompactionPhase, ContextCompactionStatus,
+        ContextCompactionTrigger,
+    };
+
+    let file = NamedTempFile::new().expect("database file");
+    let mut store = SqliteSessionStore::open(file.path()).expect("store");
+    let (session, parent) = sample_session();
+    store.create_session(&session, &parent).expect("session");
+    let checkpoint = |branch: BranchId, id: CompactionId, previous: Option<CompactionId>| {
+        EventEnvelope::new(
+            session.session_id,
+            branch,
+            SpanKind::Chain,
+            EventPayload::ContextCompacted {
+                compaction_id: id,
+                previous_compaction_id: previous,
+                first_compaction_id: None,
+                window_number: None,
+                trigger: ContextCompactionTrigger::TokenBudget,
+                phase: ContextCompactionPhase::PreTurn,
+                status: ContextCompactionStatus::Completed,
+                reason: None,
+                provider: None,
+                model: None,
+                context_boundary_seq_id: None,
+                summary_message_id: None,
+                checkpoint: None,
+                first_kept_message_id: None,
+                first_kept_branch_id: None,
+                first_kept_seq_id: None,
+                latency_ms: None,
+                summary: "checkpoint".into(),
+                messages_before: 4,
+                messages_after: 2,
+                tokens_before: 900,
+                tokens_after: 300,
+                files_read: Vec::new(),
+                files_modified: Vec::new(),
+            },
+        )
+    };
+    let inherited = CompactionId::new();
+    let fork_point = checkpoint(parent.branch_id, inherited, None);
+    let fork_event_id = fork_point.event_id;
+    assert!(
+        store
+            .try_commit_context_compacted(fork_point)
+            .unwrap()
+            .is_some()
+    );
+    let child = BranchRecord {
+        branch_id: BranchId::new(),
+        session_id: session.session_id,
+        parent_branch_id: Some(parent.branch_id),
+        parent_event_id: Some(fork_event_id),
+        head_event_id: None,
+        summary: None,
+        created_at: OffsetDateTime::now_utc(),
+        is_default: false,
+    };
+    store.create_branch(&child).expect("fork");
+    let later_parent = CompactionId::new();
+    assert!(
+        store
+            .try_commit_context_compacted(checkpoint(
+                parent.branch_id,
+                later_parent,
+                Some(inherited)
+            ))
+            .unwrap()
+            .is_some()
+    );
+    let turn = TurnId::new();
+    store
+        .append_event(&turn_started_event(&session, &child, turn))
+        .unwrap();
+
+    assert!(
+        store
+            .try_commit_context_compacted(
+                checkpoint(child.branch_id, CompactionId::new(), Some(later_parent))
+                    .with_turn_id(turn),
+            )
+            .unwrap()
+            .is_none(),
+        "the parent's checkpoint after the fork is invisible in the child"
+    );
+    let wrong_owner = store
+        .try_commit_context_compacted(
+            checkpoint(child.branch_id, CompactionId::new(), Some(inherited))
+                .with_turn_id(TurnId::new()),
+        )
+        .expect_err("only the matching active turn can append");
+    assert!(
+        wrong_owner
+            .to_string()
+            .contains("does not own the active turn")
+    );
+
+    let mut second_store = SqliteSessionStore::open(file.path()).expect("second store");
+    let candidates = [CompactionId::new(), CompactionId::new()]
+        .map(|id| checkpoint(child.branch_id, id, Some(inherited)).with_turn_id(turn));
+    let [first, second] = candidates;
+    let start = std::sync::Barrier::new(2);
+    let commits = std::thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            start.wait();
+            store
+                .try_commit_context_compacted(first)
+                .expect("first worker")
+        });
+        let second = scope.spawn(|| {
+            start.wait();
+            second_store
+                .try_commit_context_compacted(second)
+                .expect("second worker")
+        });
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    let commits = commits.into_iter().flatten().collect::<Vec<_>>();
+    assert_eq!(commits.len(), 1);
+    let [(published, published_seq)] = commits[0].events.as_slice() else {
+        panic!("one checkpoint should be published");
+    };
+    assert_eq!(commits[0].seq_ids, [*published_seq]);
+
+    let stored = store.load_all_events(session.session_id).unwrap();
+    let mut checkpoints = stored
+        .iter()
+        .filter(|event| event.branch_id == child.branch_id && event.kind() == "context.compacted");
+    let child_checkpoint = checkpoints.next().expect("one committed child checkpoint");
+    assert_eq!(child_checkpoint.event_id, published.event_id);
+    assert_eq!(child_checkpoint.seq_id, Some(*published_seq));
+    assert!(checkpoints.next().is_none());
+}
+
+#[test]
 fn continuous_export_prefix_stability_with_context_compacted_event() {
     // Compaction will soon append context.compacted events mid-stream. For
     // continuous export they must behave as ordinary appended evidence: the
@@ -7965,6 +8424,7 @@ fn continuous_export_prefix_stability_with_context_compacted_event() {
                 model: Some("test-model".to_owned()),
                 context_boundary_seq_id: Some(3),
                 summary_message_id: None,
+                checkpoint: None,
                 first_kept_message_id: None,
                 first_kept_branch_id: Some(branch.branch_id),
                 first_kept_seq_id: Some(2),

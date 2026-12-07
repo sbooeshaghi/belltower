@@ -215,6 +215,8 @@ macro_rules! define_event_payload {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 summary_message_id: Option<$crate::MessageId>,
                 #[serde(default, skip_serializing_if = "Option::is_none")]
+                checkpoint: Option<$crate::ContextCheckpoint>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
                 first_kept_message_id: Option<$crate::MessageId>,
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 first_kept_branch_id: Option<$crate::BranchId>,

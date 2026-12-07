@@ -1,5 +1,6 @@
 use super::*;
 use crate::streaming::commit_tick::{CommitTickScope, run_commit_tick};
+use bt_core::is_context_maintenance;
 use std::path::Path;
 
 fn render_history_entries(entries: &[HistoryEntry], width: u16) -> Vec<Line<'static>> {
@@ -806,14 +807,21 @@ impl ChatApp {
                 self.stream_retry_attempt = 0;
             }
             EventPayload::CompletionRequested {
-                provider, model, ..
-            } => {
+                llm_call_ordinal,
+                provider,
+                model,
+                ..
+            } if !is_context_maintenance(llm_call_ordinal) => {
                 self.mark_live_turn_start();
                 self.active_turn.live = true;
                 self.start_stream_controller_if_needed();
                 self.set_task_status("Working", Some(format!("{provider} ({model})")));
             }
-            EventPayload::CompletionChunk { deltas, .. } => {
+            EventPayload::CompletionChunk {
+                llm_call_ordinal,
+                deltas,
+                ..
+            } if !llm_call_ordinal.is_some_and(is_context_maintenance) => {
                 let mut live_output_changed = false;
 
                 for delta in &deltas {
@@ -918,8 +926,11 @@ impl ChatApp {
                 }
             }
             EventPayload::CompletionFinished {
-                provider, model, ..
-            } => {
+                llm_call_ordinal,
+                provider,
+                model,
+                ..
+            } if !is_context_maintenance(llm_call_ordinal) => {
                 let _ = self.flush_provider_completion_tail();
                 if self.active_turn.cells.is_empty() {
                     let _ = self.emit_final_work_separator_if_needed();

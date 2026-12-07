@@ -29,6 +29,47 @@ pub(super) fn visible_branch_ranges(
 }
 
 impl SqliteSessionStore {
+    /// Newest event of this kind visible from the branch, including each
+    /// ancestor only up to the fork that the child actually inherited.
+    pub fn latest_lineage_event_of_kind(
+        &self,
+        session_id: SessionId,
+        branch_id: BranchId,
+        kind: &str,
+    ) -> Result<Option<EventEnvelope>> {
+        let mut statement = self
+            .connection
+            .prepare_cached(
+                "SELECT event_json, seq_id FROM events
+             WHERE session_id = ?1 AND branch_id = ?2 AND event_kind = ?3
+               AND (?4 IS NULL OR seq_id <= ?4) ORDER BY seq_id DESC LIMIT 1",
+            )
+            .map_err(storage_error)?;
+        for (branch, end) in self
+            .branch_lineage_bounds(session_id, branch_id)?
+            .into_iter()
+            .rev()
+        {
+            let event = statement
+                .query_row(
+                    params![session_id.to_string(), branch.to_string(), kind, end],
+                    |row| {
+                        let json: String = row.get(0)?;
+                        let mut event: EventEnvelope =
+                            serde_json::from_str(&json).map_err(to_sql_conversion)?;
+                        event.seq_id = Some(row.get(1)?);
+                        Ok(event)
+                    },
+                )
+                .optional()
+                .map_err(storage_error)?;
+            if event.is_some() {
+                return Ok(event);
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn load_session_messages_flat(&self, session_id: SessionId) -> Result<Vec<Message>> {
         let mut statement = self
             .connection
@@ -102,6 +143,7 @@ impl SqliteSessionStore {
                 0,
                 ContextMessageRecord {
                     visible_seq_id: None,
+                    visible_event_id: None,
                     message: Message::text(
                         Role::System,
                         format!("Branch handoff summary:\n{summary}"),
@@ -213,7 +255,7 @@ impl SqliteSessionStore {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT mp.content_json, mp.branch_id, e.seq_id
+                "SELECT mp.content_json, mp.branch_id, e.seq_id, e.event_id
              FROM message_projection mp
              JOIN events e ON e.event_id = mp.event_id
              WHERE mp.session_id = ?1 AND mp.branch_id = ?2
@@ -228,8 +270,10 @@ impl SqliteSessionStore {
                     let raw: String = row.get(0)?;
                     let source_branch_id: String = row.get(1)?;
                     let source_seq_id: i64 = row.get(2)?;
+                    let event_id: String = row.get(3)?;
                     Ok(ContextMessageRecord {
                         visible_seq_id: Some(source_seq_id),
+                        visible_event_id: Some(event_id.parse().map_err(to_sql_conversion)?),
                         message: serde_json::from_str(&raw).map_err(to_sql_conversion)?,
                         source_branch_id: Some(
                             source_branch_id.parse().map_err(to_sql_conversion)?,

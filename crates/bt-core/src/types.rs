@@ -455,6 +455,29 @@ pub enum ContextCompactionPhase {
     Manual,
     #[default]
     PreTurn,
+    PostTool,
+}
+
+/// Portable working history at a checkpoint. The ordered IDs include the
+/// synthetic summary at its actual position. Later messages remain visible.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ContextCheckpoint {
+    pub through_message_id: crate::MessageId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through_event_id: Option<crate::EventId>,
+    pub message_ids: Vec<crate::MessageId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_previews: Vec<ContextToolPreview>,
+}
+
+/// The bounded excerpt that replaced one result part in the working prompt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ContextToolPreview {
+    pub message_id: crate::MessageId,
+    pub part_index: usize,
+    pub preview: String,
 }
 
 #[derive(
@@ -1838,6 +1861,8 @@ pub struct SessionSearchMatch {
     pub event_id: EventId,
     pub occurred_at: OffsetDateTime,
     pub kind: SessionSearchMatchKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<crate::MessageId>,
     pub matched_field: String,
     pub snippet: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

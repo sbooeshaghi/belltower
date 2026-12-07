@@ -111,6 +111,18 @@ pub enum ToolCallRequestDisposition {
 /// Returning an error aborts the turn. In particular, a request error prevents
 /// execution and a result error prevents the result from entering model context.
 pub trait ToolLifecycleObserver {
+    /// All tools in the batch have resolved and steering has been admitted.
+    /// The runtime may replace the working messages before the next request.
+    fn prepare_after_tools<'a>(
+        &'a mut self,
+        _request: &'a mut CompletionRequest,
+        _next_ordinal: u32,
+        _previous_total: Option<u64>,
+        _appended_from: usize,
+    ) -> futures_util::future::BoxFuture<'a, Result<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+
     /// Wait for the runtime's provider-request admission, including any shared
     /// spend limit. Returning false stops the turn before dispatch.
     fn admit_completion<'a>(
@@ -348,6 +360,8 @@ impl TurnLoop {
             finish_reason: FinishReason::Cancelled,
         };
         let mut llm_call_ordinal = 0_u32;
+        let mut previous_total = None;
+        let mut appended_from = turn.request.messages.len();
         let mut accepts_images = None;
         let mut file_versions = self
             .prior_file_versions
@@ -383,13 +397,30 @@ impl TurnLoop {
             {
                 return Ok(result);
             }
-            if llm_call_ordinal > 0 {
+            let next_llm_call_ordinal = llm_call_ordinal + 1;
+            if bt_core::is_context_maintenance(next_llm_call_ordinal) {
+                return Err(bt_core::BelltowerError::InvalidState(
+                    "turn exhausted its model call ordinals".into(),
+                ));
+            }
+            if llm_call_ordinal > 0 || self.pending_batch.is_some() {
                 let followups = tool_lifecycle.followups_before_next_call()?;
                 turn.request.messages.extend(
                     followups
                         .into_iter()
                         .map(|message| tool_lifecycle.model_message(message)),
                 );
+                if !tool_lifecycle
+                    .prepare_after_tools(
+                        &mut turn.request,
+                        next_llm_call_ordinal,
+                        previous_total,
+                        appended_from,
+                    )
+                    .await?
+                {
+                    return Ok(result);
+                }
             }
             let provider_id = self.provider.provider_id().to_owned();
             let connection_id = turn.request.connection_id.to_string();
@@ -404,7 +435,7 @@ impl TurnLoop {
                 message_count = turn.request.messages.len(),
                 tool_count = turn.request.tools.len(),
             );
-            let next_llm_call_ordinal = llm_call_ordinal + 1;
+            appended_from = turn.request.messages.len();
             let mut outbound = turn.request.clone();
             let has_images = outbound
                 .messages
@@ -561,6 +592,11 @@ impl TurnLoop {
                 summary: summary.clone(),
             })?;
             result.usage = merge_turn_usage(result.usage, Some(summary.usage.clone()));
+            previous_total = response
+                .usage
+                .as_ref()
+                .filter(|u| u.reported != Some(false))
+                .map(|u| u.total_tokens);
 
             let missing_final_output = response.finish_reason == FinishReason::Stop
                 && response.tool_calls.is_empty()

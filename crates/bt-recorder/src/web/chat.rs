@@ -1,7 +1,7 @@
 //! Presentation labels derived while verifying native journal events.
 use bt_core::{
     BranchId, CHAT_DIRECTORY_PREFIX, EventId, MessageId, PortableHash,
-    RelatedSessionMessageDirection, Role, SessionId, ToolCallId, TurnId,
+    RelatedSessionMessageDirection, Role, SessionId, ToolCallId, TurnId, is_context_maintenance,
 };
 use bt_session::{PortableEventEnvelope, PortableEventPayload as P};
 use serde::Serialize;
@@ -65,7 +65,7 @@ impl ChatLabels {
                 llm_call_ordinal,
                 model,
                 ..
-            } if *llm_call_ordinal > 0 => {
+            } if !is_context_maintenance(*llm_call_ordinal) => {
                 if let Some(turn) = event.turn_id {
                     let label = match &event.payload {
                         P::CompletionFinished {
@@ -175,7 +175,7 @@ impl ChatLabels {
                 self.peers.insert(event.event_id, peer);
             }
             P::TurnContextManifestRecorded { manifest } => {
-                if manifest.llm_call_ordinal > 0
+                if !is_context_maintenance(manifest.llm_call_ordinal)
                     && let Some(entries) = self.images.get_mut(&session)
                 {
                     // The verifier has checked all typed image slots before constructing this view.
@@ -289,6 +289,14 @@ mod tests {
         };
         record(finish(1, "answer"));
         record(finish(0, "summarizer"));
+        let maintenance = bt_core::post_tool_maintenance_ordinal(2);
+        record(P::CompletionRequested {
+            model: "summarizer".into(),
+            provider: "test".into(),
+            llm_call_ordinal: maintenance,
+            message_count: 1,
+        });
+        record(finish(maintenance, "summarizer"));
         let after_summary = record(P::MessageAppended {
             message: bt_core::Message::text(Role::Assistant, "Checked."),
         });

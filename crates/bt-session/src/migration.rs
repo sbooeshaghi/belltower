@@ -427,6 +427,7 @@ pub fn apply_migrations(connection: &Connection) -> rusqlite::Result<()> {
     )?;
     connection.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_message_projection_session_branch ON message_projection(session_id, branch_id);
+         CREATE INDEX IF NOT EXISTS idx_message_projection_id ON message_projection(session_id, message_id);
          CREATE INDEX IF NOT EXISTS idx_events_session_kind ON events(session_id, event_kind, seq_id);
          CREATE INDEX IF NOT EXISTS idx_raw_chunks_session ON raw_chunks(session_id, chunk_id);
          CREATE INDEX IF NOT EXISTS idx_raw_chunks_session_branch_turn ON raw_chunks(session_id, branch_id, turn_id, chunk_id);

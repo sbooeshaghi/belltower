@@ -89,9 +89,17 @@ That means:
 - agent-facing self-inspection is exposed through normal read-only tools
 - inspection tools use the same tool-call and tool-result event flow as any other tool
 - the broad model-facing inspection built-in is a single `inspect` tool with typed queries instead of a large family of separate `inspect_*` names
-- `session_search` is the narrow exact-text session-history search tool; it
-  returns canonical event/turn/tool references and must not grow into hidden
-  memory or semantic retrieval
+- `session_search` searches exact text in canonical history. Message hits
+  include a stable `message_id` alongside the event, turn and tool references.
+- `inspect(query="message", message_id=…, part_index=0, offset=0)` reads the
+  journaled part from the current session and branch lineage, through each
+  ancestor's fork point. The response carries role, participant, part type and
+  count. `text` preserves the original text and whitespace. Tool data and other
+  structured values use JSON. Read the next page using `next_offset` until
+  it is null. Offsets count Unicode scalar values. Part indices start at zero.
+  Incoming related-session messages use their stable context message ID. Search
+  and inspection return the sender's original text. A notification is visible at
+  receipt and a wake at claim. Forks observe those events through their fork point.
 
 This keeps human and agent inspection aligned while preserving one auditable tool system.
 

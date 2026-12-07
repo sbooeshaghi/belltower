@@ -28,6 +28,7 @@ pub struct ContextCompactionReport {
     pub context_boundary_seq_id: Option<i64>,
     pub source_event_id: Option<bt_core::EventId>,
     pub summary_message_id: Option<bt_core::MessageId>,
+    pub checkpoint: Option<bt_core::ContextCheckpoint>,
     pub first_kept_message_id: Option<bt_core::MessageId>,
     pub first_kept_branch_id: Option<bt_core::BranchId>,
     pub first_kept_seq_id: Option<i64>,
@@ -50,6 +51,7 @@ pub struct PreparedTurnContext {
     pub message_sources: Vec<bt_core::ContextMessageSourceRef>,
     pub request: bt_core::CompletionRequest,
     pub(crate) file_versions: bt_tools::FileVersions,
+    pub(crate) compaction_attachment: Option<bt_core::ContextAttachment>,
     pub compaction: Option<ContextCompactionReport>,
 }
 

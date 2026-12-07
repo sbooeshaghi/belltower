@@ -281,7 +281,7 @@ The following requirements are the implementation target.
 - Branch summaries must preserve context when switching away from active work.
 - Compaction must preserve enough state to keep working reliably.
 - Compaction ownership should live in `bt-runtime`, not `bt-agent`.
-- The runtime should compact before handing an over-budget history to the agent loop rather than making the agent discover context-window failure mid-turn.
+- The runtime checks the working context at turn admission and after each completed tool batch, before the next model request. A checkpoint records the retained message IDs and their order. A resumed or forked branch uses the latest checkpoint visible at its fork point. History search and bounded reads by message ID let the agent recover exact source passages.
 - Compaction correctness must guarantee:
   - tool calls and tool results are not separated
   - file-read/file-modified metadata survives

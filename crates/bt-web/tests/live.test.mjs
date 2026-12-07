@@ -177,6 +177,9 @@ test('the transcript distinguishes a recovered summary failure from a failed ans
   const legacy = event({SessionError:{message:'provider error: context summary ended with MaxTokens; continuing with a deterministic digest'}});
   assert.equal(conversation([error(0), legacy, fallback]).length, 1);
   assert.equal(conversation([fallback])[0].type, 'notice');
+  const postTool = error(0x8000_0002);
+  assert.deepEqual(conversation([postTool, fallback]).map(block => block.type), ['notice']);
+  assert.equal(conversation([postTool])[0].text, 'Context summary failed');
 });
 
 test('the answer keeps its call model when an endpoint is recorded later or a summary uses another model', () => {
@@ -188,6 +191,30 @@ test('the answer keeps its call model when an endpoint is recorded later or a su
   assert.equal(conversation([first, maintenance, msg, end])[0].model, 'answer · Endpoint');
   assert.equal(appendChunk(null, ev({CompletionChunk:{llm_call_ordinal:0,deltas:[{AppendText:{text:'internal'}}]}})), null);
   assert.equal(appendChunk(null, ev({CompletionChunk:{llm_call_ordinal:1,deltas:[{AppendText:{text:'hi'}}]}}),'answer').model,'answer');
+});
+
+test('post-tool maintenance keeps the assistant draft, activity and reply model intact', () => {
+  const event = payload => ({turn_id:'t', payload});
+  const ordinal = 0x8000_0002;
+  const requested = event({CompletionRequested:{llm_call_ordinal:ordinal, model:'maintenance'}});
+  const chunk = event({CompletionChunk:{llm_call_ordinal:ordinal, deltas:[{AppendText:{text:'Internal summary'}}]}});
+  const finished = event({CompletionFinished:{llm_call_ordinal:ordinal, model:'maintenance', finish_reason:'Stop'}});
+  const answerChunk = event({CompletionChunk:{llm_call_ordinal:1, deltas:[{AppendText:{text:'Primary reply'}}]}});
+  const partial = appendChunk(null, answerChunk, 'answer');
+  assert.equal(appendChunk(null, chunk), null);
+  assert.equal(appendChunk(partial, chunk), partial);
+  for (const maintenanceEvent of [requested, chunk, finished]) {
+    assert.equal(agentActivity('Writing', maintenanceEvent), 'Writing');
+  }
+  const blocks = conversation([
+    event({CompletionRequested:{llm_call_ordinal:1, model:'answer'}}),
+    requested, chunk, finished,
+    event({MessageAppended:{message:{role:'Assistant', parts:[
+      {Reasoning:{text:'Answer reasoning'}}, {Text:{text:'Primary reply'}}
+    ]}}})
+  ]);
+  assert.equal(blocks[0].ordinal, 1);
+  assert.equal(blocks[1].model, 'answer');
 });
 
 test('image-only posts stay visible and the composer hashes the original bytes', async () => {

@@ -1,3 +1,5 @@
+import {isContextMaintenance} from './thread.mjs';
+
 // The browser speaks the native authenticated HTTP protocol to its own server.
 export function liveClient(token, expired, prefix = '', participant) {
   async function request(path, {body, headers, signal} = {}) {
@@ -147,6 +149,8 @@ export function mentionsAgent(text) {
 
 export function agentActivity(previous, event) {
   const p = event.payload;
+  const completion = p.CompletionRequested || p.CompletionChunk || p.CompletionFinished;
+  if (isContextMaintenance(completion?.llm_call_ordinal)) return previous;
   if (p.TurnFinished || p.SessionError) return '';
   if (p.TurnStarted) return 'Starting';
   if (p.CompletionRequested) return 'Contacting model';

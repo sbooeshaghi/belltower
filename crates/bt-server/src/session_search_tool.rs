@@ -65,7 +65,7 @@ impl ToolExecutor for SessionSearchTool {
         ToolSpec {
             name: "session_search".to_owned(),
             description:
-                "Search the canonical session history by exact text and return event, turn, and tool references."
+                "Search the canonical session history by exact text. Message hits include a message_id for reading exact text with inspect(query=message), alongside event, turn, and tool references."
                     .to_owned(),
             parameters_schema: json!({
                 "type": "object",

@@ -1,4 +1,4 @@
-//! Capture image bytes in the transaction that admits their owning event.
+//! Atomic live journal writes and capture of their attached image evidence.
 use super::*;
 
 /// Events in journal order for publication, plus the sequence of each input event.
@@ -101,6 +101,54 @@ impl SqliteSessionStore {
         }
         tx.commit().map_err(storage_error)?;
         Ok(commit)
+    }
+
+    /// Append a checkpoint only if its predecessor is still visible as the
+    /// branch's latest compaction. A lost comparison leaves the journal untouched.
+    pub fn try_commit_context_compacted(
+        &mut self,
+        event: EventEnvelope,
+    ) -> Result<Option<JournalCommit>> {
+        let EventPayload::ContextCompacted {
+            previous_compaction_id,
+            ..
+        } = &event.payload
+        else {
+            return Err(BelltowerError::InvalidState(
+                "expected context compaction event".into(),
+            ));
+        };
+
+        // The shared borrow lets the existing lineage reader use this same
+        // connection under the write transaction.
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        if let Some(turn) = event.turn_id {
+            Self::ensure_active_turn_owner_in_tx(&tx, event.session_id, event.branch_id, turn)?;
+        }
+
+        let visible = self.latest_lineage_event_of_kind(
+            event.session_id,
+            event.branch_id,
+            "context.compacted",
+        )?;
+        let visible_id = match visible.map(|event| event.payload) {
+            Some(EventPayload::ContextCompacted { compaction_id, .. }) => Some(compaction_id),
+            None => None,
+            Some(_) => {
+                return Err(BelltowerError::InvalidState(
+                    "visible compaction event has an unexpected payload".into(),
+                ));
+            }
+        };
+        if visible_id != *previous_compaction_id {
+            return Ok(None);
+        }
+
+        let mut commit = JournalCommit::default();
+        commit.append(&tx, event)?;
+        tx.commit().map_err(storage_error)?;
+        Ok(Some(commit))
     }
 
     /// A retry with the same ID and content acknowledges the original chat event.

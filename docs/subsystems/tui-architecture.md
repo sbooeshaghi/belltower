@@ -213,7 +213,7 @@ This same reconciliation must hold across:
 
 During an active assistant turn:
 
-1. `completion.chunk` deltas are already canonical committed events and should be rendered incrementally in event order
+1. Assistant `completion.chunk` deltas are canonical committed events and render incrementally in event order. Context-maintenance completions stay available in telemetry and raw inspection without adding assistant text or tool previews.
 2. streamed assistant text appends directly into terminal scrollback instead of accumulating in a bounded live pane
 3. streamed tool previews may also emit an immediate history representation when their first meaningful boundary is known
 4. later canonical `message.appended` or tool events must reconcile with what was already emitted, not print older content again somewhere else

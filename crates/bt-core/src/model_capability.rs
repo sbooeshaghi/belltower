@@ -5,7 +5,7 @@
 //! these to pick request defaults; bt-providers uses them to keep wire
 //! requests inside what each endpoint actually accepts.
 
-use crate::types::ThinkingEffort;
+use crate::types::{ThinkingConfig, ThinkingEffort};
 
 /// A routing tag is an opaque catalog identifier, never a URL to contact.
 pub fn validate_provider_endpoint(provider: &str, tag: &str) -> crate::Result<()> {
@@ -131,6 +131,35 @@ pub fn kimi_reasoning_effort(
     Ok(effort)
 }
 
+/// Select low effort for a short context summary on a recognized profile.
+/// OpenRouter callers supply the reasoning control advertised for their route.
+/// An absent configuration leaves the provider's defaults in effect.
+#[must_use]
+pub fn summary_thinking(
+    profile: &str,
+    model: &str,
+    advertised_reasoning: bool,
+) -> Option<ThinkingConfig> {
+    let supports_low = match profile {
+        "kimi" => model == "kimi-k3",
+        "openai" | "openai-chatgpt" => {
+            let model = model.to_ascii_lowercase();
+            openai_reasoning_family(&model)
+                && !["o1-mini", "o1-preview"]
+                    .iter()
+                    .any(|family| model_family(&model, family))
+        }
+        "openrouter" => advertised_reasoning,
+        _ => false,
+    };
+    supports_low.then_some(ThinkingConfig {
+        enabled: true,
+        effort: Some(ThinkingEffort::Low),
+        budget_tokens: None,
+        include_summaries: false,
+    })
+}
+
 /// Explicit native Ollama profile supports the OpenAI-compatible seed field.
 /// Generic compatible endpoints and providers without a verified contract do not.
 #[must_use]
@@ -141,6 +170,36 @@ pub fn supports_seed(provider: &str, _model: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_summary_effort_uses_known_or_advertised_reasoning_controls() {
+        for (profile, model, advertised) in [
+            ("kimi", "kimi-k3", false),
+            ("openai", "gpt-6.2-sol", false),
+            ("openai-chatgpt", "gpt-5.4", false),
+            ("openrouter", "moonshotai/kimi-k3.1-pro", true),
+        ] {
+            assert_eq!(
+                summary_thinking(profile, model, advertised),
+                Some(ThinkingConfig {
+                    enabled: true,
+                    effort: Some(ThinkingEffort::Low),
+                    budget_tokens: None,
+                    include_summaries: false,
+                })
+            );
+        }
+        for (profile, model, advertised) in [
+            ("openrouter", "moonshotai/kimi-k3.1-pro", false),
+            ("openai-compatible", "gpt-6.2-sol", true),
+            ("openai", "gpt-4o", false),
+            ("openai", "o1-preview", false),
+            ("anthropic", "claude-sonnet-4-6", true),
+            ("kimi", "unknown", false),
+        ] {
+            assert_eq!(summary_thinking(profile, model, advertised), None);
+        }
+    }
 
     #[test]
     fn openai_family_covers_o_series_and_gpt5() {

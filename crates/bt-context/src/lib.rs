@@ -46,6 +46,7 @@ pub struct ContextAssembler {
 pub struct ContextBuildOutput {
     pub request: CompletionRequest,
     pub compaction: Option<ContextCompaction>,
+    pub tool_previews: Vec<bt_core::ContextToolPreview>,
 }
 
 /// Compaction-relevant inputs for one request build. The assembler stays
@@ -175,7 +176,7 @@ impl ContextAssembler {
             .as_deref()
             .map(estimate_text_tokens)
             .unwrap_or(0);
-        let normalized_messages = normalize_messages(
+        let mut normalized_messages = normalize_messages(
             messages,
             self.config.context.max_tool_result_lines,
             self.config.context.max_tool_result_bytes,
@@ -193,11 +194,16 @@ impl ContextAssembler {
                 self.config.context.compaction_trigger_fraction,
             ),
         );
+        let mut tool_previews = Vec::new();
         let (selected_messages, compaction) = if let Some(trigger) = trigger {
             let effective_budget = effective_prompt_budget(
                 max_prompt_tokens,
                 tokens_before,
                 options.observed_context_tokens,
+            );
+            tool_previews = bound_recent_tool_batch(
+                &mut normalized_messages,
+                effective_budget.saturating_sub(system_tokens),
             );
             let (candidate_messages, candidate_compaction) = compact_messages(
                 normalized_messages.clone(),
@@ -206,6 +212,7 @@ impl ContextAssembler {
                 self.config.context.compaction_user_message_budget_tokens,
                 options.previous_summary.as_deref(),
                 options.summary_override.as_deref(),
+                !tool_previews.is_empty(),
             );
             let candidate_tokens =
                 estimate_messages_tokens(&candidate_messages).saturating_add(system_tokens);
@@ -248,6 +255,7 @@ impl ContextAssembler {
                 thinking,
             },
             compaction,
+            tool_previews,
         }
     }
 
@@ -295,7 +303,7 @@ impl ContextAssembler {
         let window_tokens = self.context_window_for(provider, model);
         let max_prompt_tokens = window_tokens.saturating_sub(self.config.context.reserve_tokens);
         let system_tokens = system_prompt.map(estimate_text_tokens).unwrap_or(0);
-        let normalized_messages = normalize_messages(
+        let mut normalized_messages = normalize_messages(
             messages.to_vec(),
             self.config.context.max_tool_result_lines,
             self.config.context.max_tool_result_bytes,
@@ -314,6 +322,10 @@ impl ContextAssembler {
         )?;
         let effective_budget =
             effective_prompt_budget(max_prompt_tokens, tokens_before, observed_context_tokens);
+        bound_recent_tool_batch(
+            &mut normalized_messages,
+            effective_budget.saturating_sub(system_tokens),
+        );
         let selection = resolve_retention_selection(
             normalized_messages,
             effective_budget.saturating_sub(system_tokens),
@@ -321,7 +333,7 @@ impl ContextAssembler {
             trigger == ContextCompactionTrigger::Forced,
             previous_summary,
         );
-        if selection.dropped.is_empty() && selection.folded_summaries.is_empty() {
+        if selection.dropped.is_empty() {
             return None;
         }
 
@@ -355,6 +367,53 @@ impl ContextAssembler {
             .find(|entry| entry.provider == provider && model.contains(&entry.model_pattern))
             .map(|entry| entry.context_window_tokens)
             .unwrap_or(32_768)
+    }
+
+    /// Fast check for a request whose tools and messages already have their
+    /// model-facing representation. No journal read or provider call is needed.
+    pub fn needs_compaction(
+        &self,
+        provider: &str,
+        request: &CompletionRequest,
+        observed: Option<u64>,
+    ) -> bool {
+        let window = self.context_window_for(provider, &request.model);
+        let estimate = estimate_messages_tokens(&request.messages).saturating_add(
+            request
+                .system_prompt
+                .as_deref()
+                .map(estimate_text_tokens)
+                .unwrap_or(0),
+        );
+        compaction_trigger(
+            false,
+            estimate,
+            window.saturating_sub(self.config.context.reserve_tokens),
+            observed,
+            trigger_tokens(window, self.config.context.compaction_trigger_fraction),
+        )
+        .is_some()
+    }
+
+    /// An indivisible tool proposal or user instruction may exceed even an
+    /// otherwise empty window. Detect that before spending a provider request.
+    pub fn check_request_fit(&self, provider: &str, request: &CompletionRequest) -> Result<()> {
+        let available = self
+            .context_window_for(provider, &request.model)
+            .saturating_sub(self.config.context.reserve_tokens);
+        let needed = estimate_messages_tokens(&request.messages).saturating_add(
+            request
+                .system_prompt
+                .as_deref()
+                .map_or(0, estimate_text_tokens),
+        );
+        if needed > available {
+            return Err(bt_core::BelltowerError::InvalidState(format!(
+                "The retained instructions and tool batch need about {needed} input tokens. The configured limit for {} is {available}. Continue with a larger context window or shorten the request.",
+                request.model
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -712,7 +771,7 @@ fn is_validation_surface_name(name: &str, is_dir: bool) -> bool {
 }
 
 fn render_tool_guidance(tools: &[ToolSpec]) -> Option<String> {
-    const TOOL_GUIDANCE_ORDER: [(&str, &str); 11] = [
+    const TOOL_GUIDANCE_ORDER: [(&str, &str); 12] = [
         ("search", "discover files or matching content"),
         ("read", "inspect a known file"),
         ("list", "inspect directory structure"),
@@ -729,7 +788,14 @@ fn render_tool_guidance(tools: &[ToolSpec]) -> Option<String> {
             "ask",
             "pause and ask the human when required input is missing",
         ),
-        ("inspect", "check prior harness state instead of guessing"),
+        (
+            "session_search",
+            "find earlier messages by text and get their message IDs",
+        ),
+        (
+            "inspect",
+            "read an original message by ID with query=message, or check prior harness state",
+        ),
     ];
 
     let active_tools = tools
@@ -848,6 +914,15 @@ fn resolve_retention_selection(
     }
 
     let (pinned_prefix, remainder) = split_system_prefix(messages);
+    let active_user = remainder
+        .iter()
+        .rposition(|m| m.role == Role::User)
+        .and_then(|i| {
+            remainder[i + 1..]
+                .iter()
+                .any(|m| m.role == Role::Tool)
+                .then_some(remainder[i].message_id)
+        });
     let prefix_tokens = estimate_messages_tokens(&pinned_prefix);
     let units = build_message_units(remainder);
 
@@ -897,7 +972,9 @@ fn resolve_retention_selection(
             continue;
         }
         let message_tokens = estimate_message_tokens(message);
-        if user_tokens.saturating_add(message_tokens) > user_budget {
+        if Some(message.message_id) != active_user
+            && user_tokens.saturating_add(message_tokens) > user_budget
+        {
             continue;
         }
         user_tokens = user_tokens.saturating_add(message_tokens);
@@ -931,8 +1008,11 @@ fn resolve_retention_selection(
         if total <= budget_tokens {
             break;
         }
-        if !retained_users.is_empty() {
-            let removed = retained_users.remove(0);
+        if let Some(index) = retained_users
+            .iter()
+            .position(|m| Some(m.message_id) != active_user)
+        {
+            let removed = retained_users.remove(index);
             dropped.push(removed);
             dropped.sort_by_key(|message| message.created_at);
             continue;
@@ -963,6 +1043,7 @@ fn compact_messages(
     user_budget_config: u64,
     previous_summary: Option<&str>,
     summary_override: Option<&str>,
+    shortened_results: bool,
 ) -> (Vec<Message>, Option<ContextCompaction>) {
     let selection = resolve_retention_selection(
         messages,
@@ -979,17 +1060,31 @@ fn compact_messages(
     let summary_token_room = budget_tokens
         .saturating_sub(non_summary_tokens)
         .clamp(16, selection.summary_budget.max(16));
+    if selection.dropped.is_empty() && !shortened_results {
+        let mut original = selection.pinned_prefix;
+        original.extend(selection.retained_users);
+        original.extend(selection.tail);
+        return (original, None);
+    }
+    let sources = source_pointers(&selection.dropped, summary_token_room);
+    let prose_room = if sources.is_empty() {
+        summary_token_room
+    } else {
+        summary_token_room
+            .saturating_sub(estimate_text_tokens(&sources))
+            .max(1)
+    };
     let summary_body = match summary_override {
-        Some(text) if !text.trim().is_empty() => Some(truncate_to_token_estimate(
-            text.trim(),
-            summary_token_room.max(selection.summary_budget),
-        )),
+        Some(text) if !text.trim().is_empty() => Some(text.trim().to_owned()),
         _ => compose_fallback_summary_body(
             &selection.dropped,
             &selection.folded_summaries,
             &file_activity,
-            summary_token_room,
-        ),
+            prose_room,
+        )
+        .or_else(|| {
+            shortened_results.then(|| "Large tool results can be read by message ID.".to_owned())
+        }),
     };
 
     let Some(summary_body) = summary_body else {
@@ -1001,7 +1096,10 @@ fn compact_messages(
         return (original, None);
     };
 
-    let summary_text = format!("{COMPACTION_SUMMARY_MARKER}\n{summary_body}");
+    let summary_text = format!(
+        "{COMPACTION_SUMMARY_MARKER}\n{}{sources}",
+        truncate_to_token_estimate(&summary_body, prose_room)
+    );
     let summary_message = Message::text(Role::System, summary_text.clone());
     let summary_message_id = summary_message.message_id;
     let first_kept_message_id = selection
@@ -1115,10 +1213,43 @@ fn truncate_to_token_estimate(text: &str, budget_tokens: u64) -> String {
     if estimate_text_tokens(text) <= budget_tokens {
         return text.to_owned();
     }
-    let approx_chars = (budget_tokens.saturating_mul(4)) as usize;
-    let mut truncated = text.chars().take(approx_chars).collect::<String>();
-    truncated.push_str("...");
-    truncated
+    let characters =
+        usize::try_from(budget_tokens.saturating_sub(8).saturating_mul(4)).unwrap_or(usize::MAX);
+    let prefix: String = text.chars().take(characters.saturating_sub(3)).collect();
+    format!("{prefix}...")
+}
+
+/// A small set of real IDs gives even a fallback digest a route back to
+/// original evidence. Leave most of the handoff budget for its prose.
+fn source_pointers(dropped: &[Message], room: u64) -> String {
+    let mut sources = String::new();
+    let limit = room / 3;
+    for message in dropped
+        .iter()
+        .rev()
+        .filter(|m| m.role == Role::User)
+        .chain(
+            dropped
+                .iter()
+                .rev()
+                .filter(|m| matches!(m.role, Role::Assistant | Role::Tool)),
+        )
+        .take(4)
+    {
+        let candidate = if sources.is_empty() {
+            format!(
+                "\nSource messages (inspect by message_id): {}",
+                message.message_id
+            )
+        } else {
+            format!("{sources}, {}", message.message_id)
+        };
+        if estimate_text_tokens(&candidate) > limit {
+            break;
+        }
+        sources = candidate;
+    }
+    sources
 }
 
 /// Renders the summarization input: previous summaries first, then the
@@ -1150,7 +1281,7 @@ fn render_summarization_transcript(
     let mut used = 0u64;
     while start > 0 {
         let next = used.saturating_add(line_tokens[start - 1]);
-        if next > body_budget && start < lines.len() {
+        if next > body_budget {
             break;
         }
         used = next;
@@ -1158,17 +1289,27 @@ fn render_summarization_transcript(
     }
 
     let mut transcript = header;
-    if lines.is_empty() {
-        transcript.push_str("No additional messages are being dropped in this compaction.\n");
-        return transcript;
-    }
     if start > 0 {
         transcript.push_str(&format!(
-            "[{start} older dropped messages omitted from this excerpt; they are covered by the previous summary and remain in session history]\n"
+            "[{start} earlier messages omitted from this excerpt; originals are available in session history]\n"
         ));
     }
     transcript.push_str("Messages being dropped from the model-visible context:\n");
-    transcript.push_str(&lines[start..].join("\n"));
+    if lines.is_empty() {
+        transcript.push_str("(No additional messages.)");
+    } else if start == lines.len() {
+        // A single large message can exceed the entire summarizer window.
+        // Keep its reference and a bounded excerpt.
+        transcript.push_str(&truncate_to_token_estimate(
+            lines.last().expect("nonempty"),
+            body_budget,
+        ));
+    } else {
+        transcript.push_str(&lines[start..].join("\n"));
+    }
+    // Give the maintenance call a current assignment after the quoted history,
+    // whose last line can itself be an old instruction to the assistant.
+    transcript.push_str("\n\nEnd of archived messages. Write the handoff for the next agent now. Describe what happened and include the source message IDs needed to continue.");
     transcript
 }
 
@@ -1212,7 +1353,7 @@ fn render_message_for_transcript(message: &Message) -> String {
     } else {
         rendered
     };
-    format!("[{role}] {rendered}")
+    format!("[{role}] [message_id={}] {rendered}", message.message_id)
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -1264,6 +1405,106 @@ fn build_message_units(messages: Vec<Message>) -> Vec<MessageUnit> {
         });
     }
     units
+}
+
+/// A single parallel batch must keep every call and answer. Replace oversized
+/// result bodies in the working copy with a preview and a journal pointer so
+/// the current assignment and a handoff still fit. The journal keeps every byte.
+fn bound_recent_tool_batch(
+    messages: &mut [Message],
+    budget: u64,
+) -> Vec<bt_core::ContextToolPreview> {
+    let mut previews = Vec::new();
+    let Some(call) = messages
+        .iter()
+        .rposition(|message| message.role == Role::Assistant)
+    else {
+        return previews;
+    };
+    let (history, batch) = messages.split_at_mut(call);
+    if batch[0].tool_call().is_none() {
+        return previews;
+    }
+    // Include the assistant's arguments and any user steering inside the batch.
+    let prefix = history
+        .iter()
+        .take_while(|m| m.role == Role::System && summary_message_body(m).is_none())
+        .map(estimate_message_tokens)
+        .sum::<u64>();
+    let user = if batch.iter().any(|m| m.role == Role::User) {
+        0
+    } else {
+        history
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::User)
+            .map_or(0, estimate_message_tokens)
+    };
+    let available = budget.saturating_sub(prefix);
+    let summary = (available / 8).clamp(SUMMARY_BUDGET_MIN_TOKENS, SUMMARY_BUDGET_MAX_TOKENS);
+    let batch_budget = available.saturating_sub(summary).saturating_sub(user);
+    let mut size = estimate_messages_tokens(batch);
+    if size <= batch_budget {
+        return previews;
+    }
+
+    let mut outputs = Vec::new();
+    for (index, message) in batch.iter().enumerate() {
+        for (part_index, part) in message.parts.iter().enumerate() {
+            if let MessagePart::ToolResult { result } = part {
+                outputs.push((
+                    estimate_text_tokens(&result.output.to_string()),
+                    index,
+                    part_index,
+                ));
+            }
+        }
+    }
+    // Keep as much original output as will fit. The largest reduction comes first.
+    outputs.sort_unstable_by(|a, b| b.cmp(a));
+    for (old_size, index, part_index) in outputs {
+        let message = &mut batch[index];
+        let MessagePart::ToolResult { result } = &message.parts[part_index] else {
+            continue;
+        };
+        let text = result.output.to_string();
+        if text.chars().count() <= 200 {
+            continue;
+        }
+        let preview = bt_core::ContextToolPreview {
+            message_id: message.message_id,
+            part_index,
+            preview: truncate_chars(&text, 200),
+        };
+        let replacement = preview_output(&preview);
+        let new_size = estimate_text_tokens(&replacement.to_string());
+        if new_size >= old_size {
+            continue;
+        }
+        if let MessagePart::ToolResult { result } = &mut message.parts[part_index] {
+            result.output = replacement;
+        }
+        previews.push(preview);
+        size = size.saturating_sub(old_size - new_size);
+        if size <= batch_budget {
+            break;
+        }
+    }
+    previews
+}
+
+/// Reapply the same excerpt after restoring a checkpoint from its journal.
+pub fn restore_tool_preview(message: &mut Message, preview: &bt_core::ContextToolPreview) {
+    if let Some(MessagePart::ToolResult { result }) = message.parts.get_mut(preview.part_index) {
+        result.output = preview_output(preview);
+    }
+}
+
+fn preview_output(preview: &bt_core::ContextToolPreview) -> Value {
+    serde_json::json!({
+        "truncated": true, "message_id": preview.message_id,
+        "part_index": preview.part_index, "preview": preview.preview
+    })
 }
 
 fn message_tool_call_ids(message: &Message) -> Vec<String> {

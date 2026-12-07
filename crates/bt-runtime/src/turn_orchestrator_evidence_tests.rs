@@ -38,8 +38,17 @@ impl Provider for PartialProvider {
                                 reported_cost_usd: None,
                                 serving_provider: None,
                                 llm_call_ordinal: None,
-                                deltas: vec![CompletionDelta::AppendText {
-                                    text: "partial 科学 🧬".into(),
+                                deltas: vec![if capped {
+                                    CompletionDelta::AppendReasoning {
+                                        text: Some("reasoning with no answer".into()),
+                                        summary: false,
+                                        redacted: false,
+                                        opaque_replay: None,
+                                    }
+                                } else {
+                                    CompletionDelta::AppendText {
+                                        text: "partial 科学 🧬".into(),
+                                    }
                                 }],
                                 usage: None,
                                 raw: Some(json!({"exact":"partial evidence"})),
@@ -118,6 +127,7 @@ async fn failed_and_cancelled_compactions_keep_partial_evidence_across_restart_a
             capped,
         };
         let plan = TurnContextPlan {
+            boundary: None,
             observed_context_tokens: Some(1024),
             summarization: Some(crate::runtime::TurnContextSummarizationPlan {
                 transcript: "exact history to summarize".into(),
@@ -136,6 +146,8 @@ async fn failed_and_cancelled_compactions_keep_partial_evidence_across_restart_a
                 turn,
                 &plan,
                 &signal,
+                bt_core::CONTEXT_MAINTENANCE_LLM_CALL_ORDINAL,
+                &tokio::sync::OnceCell::new(),
             )
             .await
             .unwrap();

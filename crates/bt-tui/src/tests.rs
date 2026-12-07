@@ -505,7 +505,7 @@ fn streamed_assistant_text_commits_completed_lines_and_keeps_partial_tail_live()
     app.apply_stream_event(event(
         1,
         EventPayload::CompletionRequested {
-            llm_call_ordinal: 0,
+            llm_call_ordinal: 1,
             provider: "openai".to_owned(),
             model: "o4-mini".to_owned(),
             message_count: 1,
@@ -514,7 +514,7 @@ fn streamed_assistant_text_commits_completed_lines_and_keeps_partial_tail_live()
     app.apply_stream_event(event(
         2,
         EventPayload::CompletionChunk {
-            llm_call_ordinal: Some(0),
+            llm_call_ordinal: Some(1),
             raw_chunk_index: None,
             deltas: vec![CompletionDelta::AppendText {
                 text: "Hello\npartial tail".to_owned(),
@@ -534,12 +534,67 @@ fn streamed_assistant_text_commits_completed_lines_and_keeps_partial_tail_live()
 }
 
 #[test]
+fn context_maintenance_does_not_stream_text_or_change_the_assistant_status() {
+    let mut app = test_app();
+    app.set_task_status("Working", Some("primary model".to_owned()));
+    let ready_status = app.status.clone();
+
+    for (index, ordinal) in [0, bt_core::post_tool_maintenance_ordinal(2)]
+        .into_iter()
+        .enumerate()
+    {
+        let seq = 1 + index as i64 * 3;
+        app.apply_stream_event(event(
+            seq,
+            EventPayload::CompletionRequested {
+                llm_call_ordinal: ordinal,
+                provider: "summary-provider".to_owned(),
+                model: "summarizer".to_owned(),
+                message_count: 1,
+            },
+        ));
+        app.apply_stream_event(event(
+            seq + 1,
+            EventPayload::CompletionChunk {
+                llm_call_ordinal: Some(ordinal),
+                raw_chunk_index: None,
+                deltas: vec![CompletionDelta::AppendText {
+                    text: "Internal summary draft.\n".to_owned(),
+                }],
+            },
+        ));
+        app.apply_stream_event(event(
+            seq + 2,
+            EventPayload::CompletionFinished {
+                serving_provider: None,
+                llm_call_ordinal: ordinal,
+                provider: "summary-provider".to_owned(),
+                model: "summarizer".to_owned(),
+                usage: TokenUsage::unavailable(),
+                cost: None,
+                finish_reason: "Stop".to_owned(),
+                latency_ms: 1,
+            },
+        ));
+    }
+
+    app.run_stream_commit_tick();
+    assert!(app.take_new_history_lines().is_none());
+    assert!(!lines_to_text(&app.active_view_lines(80)).contains("Internal summary draft"));
+    assert_eq!(app.status, ready_status);
+    assert_eq!(
+        app.task_status.as_ref().unwrap().detail.as_deref(),
+        Some("primary model")
+    );
+}
+
+#[test]
 fn streamed_assistant_markdown_collapses_repeated_blank_lines() {
     let mut app = test_app();
     app.apply_stream_event(event(
         1,
         EventPayload::CompletionRequested {
-            llm_call_ordinal: 0,
+            llm_call_ordinal: 1,
             provider: "openai".to_owned(),
             model: "o4-mini".to_owned(),
             message_count: 1,
@@ -548,7 +603,7 @@ fn streamed_assistant_markdown_collapses_repeated_blank_lines() {
     app.apply_stream_event(event(
         2,
         EventPayload::CompletionChunk {
-            llm_call_ordinal: Some(0),
+            llm_call_ordinal: Some(1),
             raw_chunk_index: None,
             deltas: vec![CompletionDelta::AppendText {
                 text: "first\n\n\n\nsecond\n".to_owned(),
@@ -587,7 +642,7 @@ fn finalized_stream_history_consolidates_to_markdown_source_for_reset() {
     app.apply_stream_event(event(
         1,
         EventPayload::CompletionRequested {
-            llm_call_ordinal: 0,
+            llm_call_ordinal: 1,
             provider: "openai".to_owned(),
             model: "o4-mini".to_owned(),
             message_count: 1,
@@ -596,7 +651,7 @@ fn finalized_stream_history_consolidates_to_markdown_source_for_reset() {
     app.apply_stream_event(event(
         2,
         EventPayload::CompletionChunk {
-            llm_call_ordinal: Some(0),
+            llm_call_ordinal: Some(1),
             raw_chunk_index: None,
             deltas: vec![CompletionDelta::AppendText {
                 text: "alpha beta gamma delta\n".to_owned(),
@@ -611,7 +666,7 @@ fn finalized_stream_history_consolidates_to_markdown_source_for_reset() {
         3,
         EventPayload::CompletionFinished {
             serving_provider: None,
-            llm_call_ordinal: 0,
+            llm_call_ordinal: 1,
             provider: "openai".to_owned(),
             model: "o4-mini".to_owned(),
             usage: TokenUsage {
@@ -1524,7 +1579,7 @@ fn pure_conversational_turn_does_not_emit_final_work_separator() {
     app.apply_stream_event(event(
         1,
         EventPayload::CompletionRequested {
-            llm_call_ordinal: 0,
+            llm_call_ordinal: 1,
             provider: "openai".to_owned(),
             model: "o4-mini".to_owned(),
             message_count: 1,
@@ -1533,7 +1588,7 @@ fn pure_conversational_turn_does_not_emit_final_work_separator() {
     app.apply_stream_event(event(
         2,
         EventPayload::CompletionChunk {
-            llm_call_ordinal: Some(0),
+            llm_call_ordinal: Some(1),
             raw_chunk_index: None,
             deltas: vec![CompletionDelta::AppendText {
                 text: "Hello there.\n".to_owned(),
@@ -2846,7 +2901,7 @@ fn completion_requested_updates_task_status_without_overwriting_stable_status() 
     app.apply_stream_event(event(
         1,
         EventPayload::CompletionRequested {
-            llm_call_ordinal: 0,
+            llm_call_ordinal: 1,
             provider: "openai".to_owned(),
             model: "gpt-5.4-mini".to_owned(),
             message_count: 1,

@@ -31,6 +31,7 @@ pub(super) fn compaction_report_from_context(
         context_boundary_seq_id: None,
         source_event_id: None,
         summary_message_id: compaction.summary_message_id,
+        checkpoint: None,
         first_kept_message_id: compaction.first_kept_message_id,
         first_kept_branch_id: None,
         first_kept_seq_id: None,

@@ -517,6 +517,23 @@ impl BelltowerRuntime {
         report: &ContextCompactionReport,
         turn_id: Option<TurnId>,
     ) -> Result<(i64, bt_core::EventId)> {
+        self.try_record_context_compacted(session_id, branch_id, report, turn_id)?
+            .ok_or_else(|| {
+                bt_core::BelltowerError::InvalidState(
+                    "context compaction predecessor changed while preparing the checkpoint".into(),
+                )
+            })
+    }
+
+    /// Record and publish a compaction only if the branch still has the
+    /// predecessor captured by the context build.
+    pub fn try_record_context_compacted(
+        &self,
+        session_id: SessionId,
+        branch_id: bt_core::BranchId,
+        report: &ContextCompactionReport,
+        turn_id: Option<TurnId>,
+    ) -> Result<Option<(i64, bt_core::EventId)>> {
         let event = EventEnvelope::new(
             session_id,
             branch_id,
@@ -534,6 +551,7 @@ impl BelltowerRuntime {
                 model: report.model.clone(),
                 context_boundary_seq_id: report.context_boundary_seq_id,
                 summary_message_id: report.summary_message_id,
+                checkpoint: report.checkpoint.clone(),
                 first_kept_message_id: report.first_kept_message_id,
                 first_kept_branch_id: report.first_kept_branch_id,
                 first_kept_seq_id: report.first_kept_seq_id,
@@ -549,8 +567,17 @@ impl BelltowerRuntime {
         );
         let event = apply_turn_id(event, turn_id);
         let event_id = event.event_id;
-        self.append_optional_active_turn_event(event, turn_id)
-            .map(|seq_id| (seq_id, event_id))
+        self.ensure_session_started(&event)?;
+        self.take_store_append_fault_for_test()?;
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
+        let Some(commit) = store.try_commit_context_compacted(event)? else {
+            return Ok(None);
+        };
+        let seq_ids = self.publish_commit(&store, commit);
+        Ok(Some((seq_ids[0], event_id)))
     }
 
     pub fn record_session_error(

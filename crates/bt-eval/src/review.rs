@@ -148,7 +148,7 @@ pub async fn grade(
         .iter()
         .filter_map(|event| match &event.payload {
             bt_core::EventPayload::TurnContextManifestRecorded { manifest }
-                if manifest.llm_call_ordinal > 0 =>
+                if !bt_core::is_context_maintenance(manifest.llm_call_ordinal) =>
             {
                 manifest.request.as_ref()
             }

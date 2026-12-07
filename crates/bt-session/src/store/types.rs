@@ -274,8 +274,21 @@ pub struct SequencedMessageRecord {
     pub message: Message,
 }
 
+/// An incoming mailbox receipt visible within a branch's fork boundaries.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VisibleRelatedMessage {
+    pub message: bt_core::RelatedSessionMessage,
+    pub source_event_id: EventId,
+    pub source_seq_id: i64,
+    pub visible_event_id: EventId,
+    pub visible_seq_id: i64,
+    pub resulting_turn_id: Option<bt_core::TurnId>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContextMessageRecord {
+    /// Portable journal identity for the first model-visible event.
+    pub visible_event_id: Option<EventId>,
     /// Sequence at which this message became available as model input.
     pub visible_seq_id: Option<i64>,
     pub message: Message,

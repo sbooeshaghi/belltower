@@ -131,6 +131,18 @@ impl BelltowerRuntime {
         Ok(to_runtime_page(page, last_seq_id))
     }
 
+    pub fn branch_message_by_id(
+        &self,
+        session_id: SessionId,
+        branch_id: bt_core::BranchId,
+        message_id: bt_core::MessageId,
+    ) -> Result<Option<bt_core::Message>> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .branch_message_by_id(session_id, branch_id, message_id)
+    }
+
     pub fn search_session_history(
         &self,
         session_id: SessionId,
