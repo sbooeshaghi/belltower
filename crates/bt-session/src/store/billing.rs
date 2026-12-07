@@ -1,4 +1,5 @@
 //! One replay of model requests and their receipts, shared by live and offline readers.
+mod cache;
 use super::{SqliteSessionStore, count_query, storage_error, to_sql_conversion};
 use bt_core::{
     BILLING_CONNECTION_ATTRIBUTE, BILLING_RATE_ATTRIBUTE, BILLING_RATED_USD_ATTRIBUTE, BillingRate,
@@ -6,6 +7,8 @@ use bt_core::{
     PendingReceipt, Result, SessionId, SessionUsageSummary, TaskSessionUsage, TaskUsage, TurnId,
     billing_receipt::OpenRouterReceiptReader,
 };
+pub use cache::UsageCacheUpdates;
+use cache::{ReceiptRow, SessionRow};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,6 +43,20 @@ fn receipts(
     branch: BranchId,
     turn: TurnId,
     ordinal: u32,
+) -> Result<Vec<Receipt>> {
+    let mut updates = UsageCacheUpdates::default();
+    let found = read_receipts(db, session, branch, turn, ordinal, &mut updates)?;
+    updates.apply(db)?;
+    Ok(found)
+}
+
+fn read_receipts(
+    db: &Connection,
+    session: SessionId,
+    branch: BranchId,
+    turn: TurnId,
+    ordinal: u32,
+    updates: &mut UsageCacheUpdates,
 ) -> Result<Vec<Receipt>> {
     let (sid, bid, tid) = (session.to_string(), branch.to_string(), turn.to_string());
     let high: i64 = db.query_row(
@@ -84,10 +101,13 @@ fn receipts(
             ambiguous: a.ambiguous_generation(),
         })
         .collect();
-    if !db.is_readonly("main").map_err(storage_error)? {
-        db.execute("INSERT INTO model_receipt_cache(session_id,turn_id,ordinal,through_chunk,attempts) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(session_id,turn_id,ordinal) DO UPDATE SET through_chunk=excluded.through_chunk, attempts=excluded.attempts",
-        params![sid,tid,ordinal,high,serde_json::to_string(&attempts)?]).map_err(storage_error)?;
-    }
+    updates.receipts.push(ReceiptRow {
+        session,
+        turn,
+        ordinal,
+        through_chunk: high,
+        attempts: serde_json::to_string(&attempts)?,
+    });
     Ok(attempts)
 }
 
@@ -99,6 +119,7 @@ fn price_request(
     event: &EventEnvelope,
     ordinal: u32,
     active: Option<&str>,
+    updates: &mut UsageCacheUpdates,
 ) -> Result<(ModelCost, Option<InspectionCallCharge>)> {
     let (provider, terminal, estimate) = match &event.payload {
         EventPayload::CompletionRequested { provider, .. } => (provider, false, None),
@@ -112,7 +133,14 @@ fn price_request(
         && let Some(turn) = event.turn_id
         && (terminal || active != Some(turn.to_string().as_str()))
     {
-        for receipt in receipts(db, event.session_id, event.branch_id, turn, ordinal)? {
+        for receipt in read_receipts(
+            db,
+            event.session_id,
+            event.branch_id,
+            turn,
+            ordinal,
+            updates,
+        )? {
             let number = if receipt.id.is_some() {
                 0
             } else {
@@ -192,7 +220,10 @@ impl SqliteSessionStore {
         db: &Connection,
         session: SessionId,
     ) -> Result<SessionUsageSummary> {
-        Ok(Self::usage_view(db, session)?.summary)
+        let mut updates = UsageCacheUpdates::default();
+        let view = Self::usage_view(db, session, &mut updates)?;
+        updates.apply(db)?;
+        Ok(view.summary)
     }
 
     pub fn inspection_call_charges(
@@ -203,7 +234,9 @@ impl SqliteSessionStore {
             .connection
             .unchecked_transaction()
             .map_err(storage_error)?;
-        let view = Self::usage_view(&tx, session)?;
+        let mut updates = UsageCacheUpdates::default();
+        let view = Self::usage_view(&tx, session, &mut updates)?;
+        updates.apply(&tx)?;
         tx.commit().map_err(storage_error)?;
         Ok(view
             .evidence
@@ -212,7 +245,11 @@ impl SqliteSessionStore {
             .collect())
     }
 
-    fn usage_view(db: &Connection, session: SessionId) -> Result<UsageView> {
+    fn usage_view(
+        db: &Connection,
+        session: SessionId,
+        updates: &mut UsageCacheUpdates,
+    ) -> Result<UsageView> {
         let sid = session.to_string();
         // Both indexes are append-only. Repeated reads of an idle root or child
         // need no historical replay, including when enforcing ancestor budgets.
@@ -284,7 +321,7 @@ impl SqliteSessionStore {
                 summary.calls_without_usage += 1;
                 summary.models.insert(model.clone());
             }
-            let (cost, source) = price_request(db, &event, ordinal, active.as_deref())?;
+            let (cost, source) = price_request(db, &event, ordinal, active.as_deref(), updates)?;
             summary.cost.add(&cost)?;
             if let Some(source) = source {
                 provider_reported += u64::from(source.reported_usd.is_some());
@@ -307,17 +344,55 @@ impl SqliteSessionStore {
             .parse::<f64>()
             .map_err(|e| bt_core::BelltowerError::Storage(e.to_string()))?;
         let view = UsageView { summary, evidence };
-        if (through_event > 0 || through_chunk > 0)
-            && !db.is_readonly("main").map_err(storage_error)?
-        {
-            db.execute("INSERT INTO session_usage_cache(session_id,through_event,through_chunk,usage) VALUES (?1,?2,?3,?4)
-                ON CONFLICT(session_id) DO UPDATE SET through_event=excluded.through_event,through_chunk=excluded.through_chunk,usage=excluded.usage",
-                params![sid,through_event,through_chunk,serde_json::to_string(&view)?]).map_err(storage_error)?;
+        if through_event > 0 || through_chunk > 0 {
+            updates.sessions.push(SessionRow {
+                session,
+                through_event,
+                through_chunk,
+                usage: serde_json::to_string(&view)?,
+            });
         }
         Ok(view)
     }
 
     pub fn task_usage(&self, session: SessionId) -> Result<TaskUsage> {
+        let (task, updates) = self.task_usage_snapshot(session)?;
+        self.save_usage_cache(&updates)?;
+        Ok(task)
+    }
+
+    pub fn save_usage_cache(&self, updates: &UsageCacheUpdates) -> Result<()> {
+        if updates.is_empty() || self.connection.is_readonly("main").map_err(storage_error)? {
+            return Ok(());
+        }
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(storage_error)?;
+        updates.apply(&tx)?;
+        tx.commit().map_err(storage_error)
+    }
+
+    pub fn session_usage_snapshot(
+        &self,
+        session: SessionId,
+    ) -> Result<(SessionUsageSummary, UsageCacheUpdates)> {
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(storage_error)?;
+        let mut updates = UsageCacheUpdates::default();
+        let summary = Self::usage_view(&tx, session, &mut updates)?.summary;
+        tx.commit().map_err(storage_error)?;
+        Ok((summary, updates))
+    }
+
+    /// All usage, budgets and child links in the report share one SQLite snapshot.
+    pub fn task_usage_snapshot(
+        &self,
+        session: SessionId,
+    ) -> Result<(TaskUsage, UsageCacheUpdates)> {
+        let mut updates = UsageCacheUpdates::default();
         let tx = self
             .connection
             .unchecked_transaction()
@@ -349,7 +424,7 @@ impl SqliteSessionStore {
                     "cyclic task lineage".into(),
                 ));
             }
-            let usage = Self::exact_session_usage_with(&tx, member.session_id)?;
+            let usage = Self::usage_view(&tx, member.session_id, &mut updates)?.summary;
             task.total.add_session(&usage)?;
             let budget = self
                 .load_session_budget(member.session_id)?
@@ -367,7 +442,7 @@ impl SqliteSessionStore {
             );
         }
         tx.commit().map_err(storage_error)?;
-        Ok(task)
+        Ok((task, updates))
     }
 
     pub fn billing_rate(

@@ -7,6 +7,7 @@ import {markUnread, messageNotices} from './notifications.mjs';
 import {fileBrowser} from './file-browser.mjs';
 import {fileView, treeEntries} from './files.mjs';
 import {activitySummary, appendChunk, callModel, conversation, isContextMaintenance, kind, reportExcerpt, timestamp, toolLabel, toolOutcome} from './thread.mjs';
+import {bindChatSearch, materializeOnOpen, mergeChatEvents, sessionChat, snapshotPartial} from './chat-window.mjs';
 import {agentActivity, mentionsAgent, liveClient, messageId, wireTime} from './live.mjs';
 
 import {$, button, dropdown, element} from './dom.mjs';
@@ -70,6 +71,7 @@ function closeFile() {
   $('file-preview').hidden = true;
   $('details-body').hidden = false;
 }
+let inspectorVersion = 0;
 function inspect(title, meta, text) {
   $('inspector-title').textContent = title;
   $('inspector-meta').textContent = meta;
@@ -77,6 +79,7 @@ function inspect(title, meta, text) {
   body.replaceChildren(element('pre',text));
   if (!$('inspector').open) $('inspector').showModal();
   body.scrollTop = 0;
+  return ++inspectorVersion;
 }
 
 function inspectFile(path, read, live = false, downloadFile) {
@@ -123,8 +126,21 @@ async function refreshPreview(view) {
   } finally { view.loading = false; }
 }
 
-function evidence(event, label = 'Recorded event') {
-  return button(label, () => inspect(label, `${kind(event)} · ${event.event_id}`, pretty(event)), 'evidence');
+function evidence(event, label = 'Recorded event', exact) {
+  const reference = `${kind(event)} · ${event.event_id}`;
+  return button(label, async () => {
+    if (!Object.hasOwn(event, 'deferred')) {
+      inspect(label, reference, pretty(event));
+      return;
+    }
+    const version = inspect(label, reference, 'Loading the original event…');
+    try {
+      const original = await exact(event);
+      if (version === inspectorVersion && $('inspector').open) inspect(label, reference, pretty(original));
+    } catch (error) {
+      if (version === inspectorVersion && $('inspector').open) inspect(label, reference, error.message);
+    }
+  }, 'evidence');
 }
 
 function plainBlock(text, query) {
@@ -172,6 +188,33 @@ function prose(text, query, excerpt = text, toggle = 'Read full message', mentio
   return wrap;
 }
 
+function hydrateDisclosure(container, preview, event, label, readExact, draw) {
+  const disclosure = element('details', null, 'text-limit');
+  const heading = element('summary', label);
+  const body = element('div', null, 'long-text');
+  disclosure.append(heading, body);
+  container.append(preview, disclosure);
+  let loading = false, ready = false;
+  async function load() {
+    if (!disclosure.open || loading || ready) return;
+    loading = true;
+    body.replaceChildren(element('p', 'Loading the full message…'));
+    try {
+      const original = await readExact(event);
+      body.replaceChildren(draw(original), evidence(original));
+      ready = true;
+      update();
+    } catch (error) {
+      body.replaceChildren(element('p', error.message), button('Retry', load, 'text-button'));
+    } finally { loading = false; }
+  }
+  function update() {
+    preview.hidden = disclosure.open && ready;
+    heading.textContent = preview.hidden ? 'Show less' : label;
+  }
+  disclosure.addEventListener('toggle', () => { update(); void load(); });
+}
+
 function imagePreviews(parent, images, session, live) {
   for (const image of images || []) {
     const details = element('details',null,'recorded-image');
@@ -192,18 +235,9 @@ function imagePreviews(parent, images, session, live) {
   }
 }
 
-function tool(item, query, live) {
+function toolBody(content, item, query, live, exact) {
   const {data, event, result} = item;
   const outcome = toolOutcome(item);
-  const details = element('section', null, 'tool');
-  const label = element('header', null, 'tool-heading');
-  highlight(label, toolLabel(data), query);
-  if (!outcome || outcome.is_error) {
-    label.append(element('span', outcome ? 'Failed' : 'No recorded result', `tool-state${outcome ? ' error' : ''}`));
-  }
-  label.append(time(event));
-  details.append(label);
-  const content = element('div', null, 'tool-content');
   const inputs = element('details', null, 'tool-input');
   inputs.append(element('summary', 'Input'));
   if (data.tool_name === 'write' && typeof data.arguments?.content === 'string') {
@@ -221,14 +255,67 @@ function tool(item, query, live) {
       content.append(element('div', Number.isInteger(output.status) ? `Exit ${output.status}` : 'Output', 'part-label'));
       content.append(plainBlock([output.stdout, output.stderr].filter(Boolean).join('\n') || '(No output)', query));
     } else {
-      content.append(element('div', 'Output', 'part-label'), plainBlock(typeof output?.content === 'string' ? output.content : pretty(output), query));
+      content.append(element('div', 'Output', 'part-label'), plainBlock(typeof output?.content === 'string' ? output.content : pretty(output ?? null), query));
     }
   }
   imagePreviews(content, outcome?.images, event.session_id, live);
-  content.append(evidence(event, item.type === 'result' ? 'Result event' : 'Call event'));
-  if (result) content.append(evidence(result, 'Result event'));
-  if (item.policyApproval) content.append(evidence(item.policyApproval, 'Policy approval'));
+  content.append(evidence(event, item.type === 'result' ? 'Result event' : 'Call event', exact));
+  if (result) content.append(evidence(result, 'Result event', exact));
+  if (item.policyApproval) content.append(evidence(item.policyApproval, 'Policy approval', exact));
+}
+
+function tool(item, query, live, exact, searchEvent) {
+  const {data, event, result} = item;
+  const outcome = toolOutcome(item);
+  const details = element('section', null, 'tool');
+  const label = element('header', null, 'tool-heading');
+  highlight(label, toolLabel(data), query);
+  if (!outcome || outcome.is_error) {
+    label.append(element('span', outcome ? 'Failed' : 'No recorded result', `tool-state${outcome ? ' error' : ''}`));
+  }
+  label.append(time(event));
+  details.append(label);
+  const content = element('div', null, 'tool-content');
   details.append(content);
+  if (!event.deferred && !result?.deferred) {
+    toolBody(content, item, query, live, exact);
+    return details;
+  }
+
+  const matched = searchEvent === event.event_id && !event.deferred ? event :
+    searchEvent === result?.event_id && !result?.deferred ? result : null;
+  const exactMatch = matched && element('div');
+  if (exactMatch) {
+    toolBody(exactMatch, {type:matched === result ? 'result' : item.type, event:matched,
+      data:matched.payload[kind(matched)]}, query, live, exact);
+    content.append(exactMatch);
+  }
+  const reveal = element('details');
+  const status = element('div', null, 'tool-content');
+  reveal.append(element('summary', 'Load full tool details'), status);
+  content.append(reveal);
+  let loading = false, resolved = false;
+  async function load() {
+    if (!reveal.open || loading || resolved) return;
+    loading = true;
+    status.textContent = 'Loading tool details…';
+    try {
+      const [original, output] = await Promise.all([
+        event.deferred ? exact(event) : event,
+        result?.deferred ? exact(result) : result
+      ]);
+      status.replaceChildren();
+      toolBody(status, {...item, event:original, data:original.payload[kind(original)], result:output}, query, live, exact);
+      resolved = true;
+      if (exactMatch) exactMatch.hidden = reveal.open;
+    } catch (error) {
+      status.replaceChildren(element('p', error.message), button('Retry', load, 'text-button'));
+    } finally { loading = false; }
+  }
+  reveal.addEventListener('toggle', () => {
+    if (exactMatch) exactMatch.hidden = resolved && reveal.open;
+    void load();
+  });
   return details;
 }
 
@@ -238,7 +325,7 @@ function activityMatches(item, query) {
     || pretty(item.result?.payload || '').toLowerCase().includes(query);
 }
 
-function renderActivity(block, query, live) {
+function renderActivity(block, query, live, exact, prior, searchEvent) {
   const group = element('details', null, 'activity');
   const {label, failed, missing} = activitySummary(block.items);
   const heading = element('summary', label);
@@ -246,9 +333,18 @@ function renderActivity(block, query, live) {
   if (missing) heading.append(element('span', `${missing} without result`, 'tool-state'));
   heading.append(time(block.event));
   const body = element('div', null, 'activity-body');
-  body.append(...block.items.map(item => tool(item, query, live)));
   group.append(heading, body);
-  group.open = Boolean(query);
+  const populate = materializeOnOpen(group, () => {
+    for (const item of block.items) {
+      const matched = searchEvent && [item.event, item.result, item.policyApproval].some(event => event?.event_id === searchEvent);
+      const row = tool(item, searchEvent && !matched ? '' : query, live, exact, matched ? searchEvent : undefined);
+      if (matched) row.classList.add('current-match');
+      body.append(row);
+    }
+    if (prior) [...body.querySelectorAll('details')].forEach((item, index) => { item.open = Boolean(prior.nested[index]); });
+  });
+  group.open = Boolean(query || searchEvent || prior?.open);
+  populate();
   return group;
 }
 
@@ -256,13 +352,13 @@ function reasoningKey(event, ordinal, summary) {
   return (summary ? 'summary:' : 'reasoning:') + (ordinal == null ? event.event_id : event.turn_id + '/' + ordinal);
 }
 
-function reasoningDetails(event, text, query, recorded, summary) {
+function reasoningDetails(event, text, query, recorded, summary, exact) {
   const details = element('details', null, 'activity');
   const heading = element('summary', summary ? 'Reasoning summary' : 'Reasoning');
   heading.append(time(event));
   const body = element('div', null, 'tool-content');
   body.append(plainBlock(text, query));
-  if (recorded) body.append(evidence(event));
+  if (recorded) body.append(evidence(event, 'Recorded event', exact));
   details.append(heading, body);
   details.open = Boolean(query);
   return details;
@@ -279,9 +375,9 @@ async function connect(hosted) {
   const client = liveClient(null, () => { if (connected || hosted) location.reload(); }, hosted ? '/w/'+encodeURIComponent(hosted.space) : '', hosted?.account.subject);
   async function enter(name) {
     const chatListPath = '/chats?' + new URLSearchParams({activity_for:name});
-    const [listing, {connections}] = await Promise.all([client.json(chatListPath), client.json('/connections')]);
+    const {sessions} = await client.json('/chats');
     connected = true;
-    return {...client, sessions:listing.sessions, listing, chatListPath, connections, name};
+    return {...client, sessions, chatListPath, connections:[], name};
   }
   if (hosted) return enter(hosted.account.subject);
   let saved;
@@ -477,7 +573,7 @@ async function start() {
     saveBlob(data,path.split('/').pop() + (folder ? '.zip' : ''));
   }
   async function loadFiles(force = false) {
-    if (!live || !root) return;
+    if (!live || !root?.workspaceReady || !(mode.project_root || root.session.project_root)) return;
     const id = root.session.session_id;
     if (!force && listingSession === id) return;
     listingSession = id;
@@ -664,7 +760,7 @@ async function start() {
   }
 
   function setDate() {
-    if (!root) return;
+    if (!root?.session.created_at) return;
     const started = timestamp(root.session.created_at);
     $('date').dateTime = started.toISOString();
     $('date').textContent = dates.format(started);
@@ -729,7 +825,7 @@ async function start() {
     }));
   }
   function refreshUsage(task = root, delay = 0) {
-    if (!live || !task || task !== root || task.usageTimer != null) return;
+    if (!live || !task?.workspaceReady || task !== root || task.usageTimer != null) return;
     if (task.usagePending) { task.usageDirty = true; return; }
     task.usageTimer = setTimeout(async () => {
       task.usageTimer = null;
@@ -811,93 +907,143 @@ async function start() {
     button.setAttribute('aria-label', action + ': ' + label);
   }
 
+  function chatView(session, branch, toolCount) {
+    return {session, branch, toolCount, name:session.display_name || (session.parent_session_id ? 'Subagent ' + (sessions.size || 1) : 'Task agent'),
+      chat:sessionChat(live, session.session_id), blocks:[], events:[], eventIds:new Set(), approvals:new Map(), tools:new Map()};
+  }
+
   function mergeWorkflow(nodes) {
-    let added = false;
     for (const {session, active_branch_id:branch, tool_call_count:toolCount} of nodes) {
       const previous = sessions.get(session.session_id);
       if (previous) {
         previous.branch = branch; previous.toolCount = toolCount;
-        if (session.settings_revision_id >= previous.session.settings_revision_id) previous.session = session;
+        if (session.settings_revision_id >= (previous.session.settings_revision_id ?? 0)) previous.session = session;
+        if (session.display_name) previous.name = session.display_name;
       } else {
-        added = true;
-        sessions.set(session.session_id, {session, branch, toolCount, name:session.display_name || (session.parent_session_id ? 'Subagent ' + (sessions.size || 1) : 'Task agent'),
-          blocks:[], events:[], approvals:new Map(), tools:new Map(), dirty:false});
+        sessions.set(session.session_id, chatView(session, branch, toolCount));
       }
     }
-    return added;
   }
 
+  let locations;
   async function openLiveTask(id) {
     const version = ++switchingTask;
+    locations?.abort();
     if (root?.session.session_id === id) {
       if (selected !== root) select(id);
       if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
       return;
     }
+    const controller = new AbortController();
+    locations = controller;
+    const {signal} = controller;
     try {
-      const {inspection} = await live.json(`/sessions/${id}/workflow`);
-      const access = hosted ? await live.json('/sessions/'+inspection.root_session_id+'/audience') : null;
+      const record = tasks.get(id);
+      const location = record || sessions.has(id) ? null : await live.json('/sessions/'+encodeURIComponent(id)+'/location', undefined, signal);
       if (version !== switchingTask) return;
-      readers = access?.readers?.map(row => row.subject).filter(id => id !== state.name) ?? null;
-      for (const controller of streams.values()) controller.abort();
+      const taskId = location?.root_session_id ?? (sessions.has(id) ? activeChat : id);
+      if (taskId === root?.session.session_id) {
+        if (sessions.has(id)) select(id);
+        else {
+          sessions.set(id, chatView({session_id:id, parent_session_id:taskId}, location.active_branch_id));
+          renderSessionButtons();
+          select(id);
+          void refreshWorkflow(root);
+        }
+        return;
+      }
+      readers = hosted ? [] : null;
+      for (const stream of streams.values()) stream.abort();
       streams.clear();
       if (selected) drafts.set(selected.session.session_id, input.value);
       childRequests = [];
       sessions.clear();
       sessionPositions.clear();
-      mergeWorkflow(inspection.nodes);
-      activeChat = inspection.root_session_id;
-      root = sessions.get(activeChat);
-      selected = sessions.get(id) || root;
+      activeChat = taskId;
+      root = chatView(tasks.get(taskId) || {session_id:taskId}, id === taskId ? location?.active_branch_id : undefined);
+      sessions.set(taskId, root);
+      if (id !== taskId) sessions.set(id, chatView({session_id:id, parent_session_id:taskId}, location.active_branch_id));
+      selected = sessions.get(id);
       terminals.reset();
       if (browser.page()?.kind === 'terminal') browser.navigate({kind:'home'});
       endRename();
-      refreshUsage();
-      void loadFiles();
       jumpTurn = null;
       setStatus('');
-      const link = new URL(location.href);
+      const link = new URL(window.location.href);
       link.searchParams.set('task', activeChat);
       if (hosted) link.searchParams.set('space',hosted.space);
       history.replaceState(null, '', link);
       input.value = drafts.get(selected.session.session_id) || '';
       setSearch(false);
 
-      $('summary').hidden = !root.session.objective;
-      $('summary-body').replaceChildren(...(root.session.objective
-        ? [prose(root.session.objective, '', root.session.objective, 'Read full summary')] : []));
+      drawTaskSummary();
       renderChats();
       renderSessionButtons();
       renderHeader();
       renderSession();
       if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
       else renderTrays();
-      watchTask();
+      await watchTask();
     } catch (error) {
       if (version === switchingTask) setStatus(error.message);
+    } finally {
+      if (locations === controller) locations = null;
     }
   }
 
-  async function refreshWorkflow(task = root) {
-    if (!task) return;
-    try {
-      const {inspection} = await live.json(`/sessions/${task.session.session_id}/workflow`);
+  function drawTaskSummary() {
+    setDate();
+    $('summary').hidden = !root.session.objective;
+    $('summary-body').replaceChildren(...(root.session.objective
+      ? [prose(root.session.objective, '', root.session.objective, 'Read full summary')] : []));
+  }
+
+  function startTaskDetails(task) {
+    if (task.workspaceScheduled) return;
+    task.workspaceScheduled = true;
+    // Give the bounded transcript its own paint before work that reads the task tree.
+    requestAnimationFrame(() => setTimeout(() => {
       if (task !== root) return;
-      const added = mergeWorkflow(inspection.nodes);
+      task.workspaceReady = true;
+      void refreshWorkflow(task);
+      refreshUsage(task);
+      void loadFiles();
+      if (hosted) live.json('/sessions/'+task.session.session_id+'/audience').then(access => {
+        if (task !== root) return;
+        readers = access?.readers?.map(row => row.subject).filter(id => id !== state.name) ?? null;
+        renderPeople();
+        restoreAnchor(renderThread);
+        refreshMentionMenu?.();
+      }).catch(error => { if (task === root) setStatus(error.message); });
+    }, 0));
+  }
+
+  function refreshWorkflow(task = root) {
+    if (!task || task !== root) return;
+    if (task.workflowPending) return task.workflowPending;
+    task.workflowPending = live.json(`/sessions/${task.session.session_id}/workflow`).then(({inspection}) => {
+      if (task !== root) return;
+      const previousSize = sessions.size;
+      const oldBranch = selected?.branch;
+      const oldName = selected?.name;
+      mergeWorkflow(inspection.nodes);
+      drawTaskSummary();
+      drawModel();
       drawUsage();
-      if (added) {
+      if (sessions.size !== previousSize || selected?.name !== oldName || selected?.branch !== oldBranch) {
         renderSessionButtons();
         renderSession();
       }
       updateComposer();
-    } catch (error) {
-      if (task === root) setStatus(error.message);
-    }
+    }).catch(error => { if (task === root) setStatus(error.message); })
+      .finally(() => { task.workflowPending = null; });
+    return task.workflowPending;
   }
 
   let workflowTimer;
   function watchTask() {
-    const watching = new Set([root,selected]);
+    if (!selected) return;
+    const watching = new Set([selected,root]);
     for (const [view, controller] of streams) {
       if (watching.has(view)) continue;
       controller.abort();
@@ -913,7 +1059,8 @@ async function start() {
       const {signal} = controller;
       const receive = (event, historical = false) => {
         if (signal.aborted) return;
-        view.cursor = event.seq_id;
+        if (!historical) view.cursor = Math.max(view.cursor ?? 0, event.seq_id);
+        if (view.eventIds.has(event.event_id)) return;
         const type = kind(event);
         const payload = event.payload[type];
         if (!historical && type === 'MessageAppended' && view === selected) requestAnimationFrame(markVisible);
@@ -934,28 +1081,36 @@ async function start() {
           if (payload.settings_revision_id >= view.session.settings_revision_id) {
             Object.assign(view.session, {connection_id:payload.connection_id, model_id:payload.model_id, provider_endpoint:payload.provider_endpoint,
               settings_revision_id:payload.settings_revision_id});
-            if (view === selected) drawModel();
+            if (!historical && view === selected) drawModel();
           }
           return;
         }
         if (event.branch_id === view.branch) {
           if (type === 'TurnStarted') view.activeTurn = event.turn_id || payload.turn_id;
           if (type === 'TurnFinished' && view.activeTurn === (event.turn_id || payload.turn_id)) view.activeTurn = null;
-          if (selected === view && (type === 'TurnStarted' || type === 'TurnFinished')) drawActivity();
+          if (!historical && selected === view && (type === 'TurnStarted' || type === 'TurnFinished')) drawActivity();
           const status = agentActivity(view.activity || '', event);
           if (view.activity !== status) {
             view.activity = status;
-            if (view === selected) drawActivity();
+            if (!historical && view === selected) drawActivity();
           }
         }
         if (type === 'CompletionChunk') {
-          if (payload.deltas.some(d => d.Finished || d.OpenToolCall || d.AppendToolCallArguments)) view.events.push(event);
+          if (payload.deltas.some(d => d.Finished || d.OpenToolCall || d.AppendToolCallArguments)) {
+            view.events.push(event);
+            view.eventIds.add(event.event_id);
+          }
+          if (historical) return;
           const call = view.liveCall;
           view.partial = appendChunk(view.partial, event, call?.turn === event.turn_id && call.ordinal === payload.llm_call_ordinal ? call.model : undefined);
           if (!view.partial) return;
+        } else if (type === 'SessionParticipantsRecorded') {
+          view.names = payload.participants;
+          if (!historical) view.dirty = true;
         } else if (!recordedTags.has(type)) return;
         else {
           view.events.push(event);
+          view.eventIds.add(event.event_id);
           view.dirty = true;
           const primaryRequest = type === 'CompletionRequested' && !isContextMaintenance(payload.llm_call_ordinal);
           if (primaryRequest) {
@@ -965,11 +1120,11 @@ async function start() {
             view.queuedMessage = null;
             if (view === selected) setStatus('');
           }
-          if (type === 'SessionSpawned' && !sessions.has(payload.child_session_id)) void refreshWorkflow();
+          if (!historical && type === 'SessionSpawned' && !sessions.has(payload.child_session_id)) void refreshWorkflow();
           if (type === 'TurnStarted' || type === 'TurnFinished' || primaryRequest || type === 'SessionError'
               || (type === 'MessageAppended' && payload.message.role === 'Assistant')) view.partial = null;
-          if (type === 'ToolCallRequested') view.tools.set(payload.call_id, event);
-          if (type === 'ToolApprovalRequested') view.approvals.set(payload.call_id, event);
+          if (type === 'ToolCallRequested') view.tools.set(payload.call_id ?? event.event_id, event);
+          if (type === 'ToolApprovalRequested') view.approvals.set(payload.call_id ?? event.event_id, event);
           if (type === 'ToolApprovalResolved' || type === 'ToolExecutionFinished') view.approvals.delete(payload.call_id);
           if (type === 'ToolExecutionFinished') {
             if (!historical) { clearTimeout(fileTimer); fileTimer = setTimeout(loadFiles, 500); }
@@ -986,7 +1141,7 @@ async function start() {
             }
           }
         }
-        if (needsRender) return;
+        if (historical || needsRender) return;
         needsRender = true;
         requestAnimationFrame(() => {
           needsRender = false;
@@ -996,10 +1151,13 @@ async function start() {
             candidate.blocks = conversation(candidate.events,display);
             candidate.dirty = false;
           }
-          const follow = !$('search').value.trim() && nearLatest();
+          const follow = !selected?.searchContext && !$('search').value.trim() && nearLatest();
           renderPeople();
-          if (redraw) renderThread();
-          else renderPartial();
+          if (selected?.searchContext) renderLiveActions();
+          else if (redraw) {
+            if (follow) renderThread();
+            else restoreAnchor(renderThread);
+          } else renderPartial();
           if (jumpTurn) jumpToTurn();
           else if (follow && !$('inspector').open) thread.scrollTop = thread.scrollHeight;
           updateLatest();
@@ -1014,65 +1172,118 @@ async function start() {
           drawActivity();
         }
       };
-      void (async () => {
-        if (view.cursor == null) {
-          try {
-            const page = await live.json('/sessions/'+view.session.session_id+'/chat/history', undefined, signal);
-            if (signal.aborted) return;
-            for (const event of page.events) receive(event, true);
-            view.cursor = page.cursor;
-            view.older = page.older;
-            markVisible();
-            if (!page.events.length && selected === view) renderThread();
-          } catch {
-            if (signal.aborted) return;
-            // Older servers can still replay the canonical stream from the beginning.
+      async function recent() {
+        if (view.cursor != null) return true;
+        view.recentError = null;
+        const id = view.session.session_id;
+        try {
+          const [page, location] = await Promise.all([
+            view.chat.window(null, signal),
+            view.branch ? null : live.json('/sessions/'+encodeURIComponent(id)+'/location', undefined, signal)
+          ]);
+          if (signal.aborted) return false;
+          if (location) view.branch = location.active_branch_id;
+          for (const event of mergeChatEvents(page.context, page.events)) receive(event, true);
+          view.cursor = page.cursor ?? 0;
+          view.older = page.older;
+          view.partial = snapshotPartial(page.partial, view.liveCall);
+          if (view.partial) view.activity = view.partial.text ? 'Writing' : (view.partial.reasoning || view.partial.summary ? 'Thinking' : view.activity);
+          view.blocks = conversation(view.events, display);
+          view.dirty = false;
+          if (selected === view) {
+            const follow = nearLatest();
+            renderSession();
+            if (jumpTurn) jumpToTurn();
+            else if (follow) thread.scrollTop = thread.scrollHeight;
+            updateLatest();
           }
+          markVisible();
+          return true;
+        } catch (error) {
+          if (signal.aborted) return false;
+          view.recentError = error.message;
+          streams.delete(view);
+          statusChanged('Chat history unavailable');
+          if (selected === view) renderThread();
+          return false;
         }
-        await live.watch(view.session.session_id, view.cursor, signal, receive, statusChanged);
-      })();
+      }
+      view.recentReady = recent();
+      void view.recentReady.then(ready => {
+        if (ready && !signal.aborted) return live.watch(view.session.session_id, view.cursor, signal, receive, statusChanged);
+      });
     }
+    const task = root;
+    const opening = selected.recentReady;
+    void opening?.then(ready => { if (ready && task === root) startTaskDetails(task); });
+    return opening;
+  }
+
+  function addChatPage(view, page) {
+    view.events = mergeChatEvents(page.context, page.events, view.events)
+      .filter(event => recordedTags.has(kind(event)) || kind(event) === 'CompletionChunk');
+    view.eventIds = new Set(view.events.map(event => event.event_id));
+    view.older = page.older;
+    view.blocks = conversation(view.events, display);
+  }
+
+  function restoreAnchor(paint) {
+    const origin = thread.getBoundingClientRect().top;
+    const anchor = [...thread.children].find(el => el.dataset.record && el.getBoundingClientRect().bottom >= origin);
+    const top = anchor?.getBoundingClientRect().top;
+    paint();
+    const replacement = anchor && (thread.querySelector('[data-record="'+CSS.escape(anchor.dataset.record)+'"]')
+      || (anchor.dataset.event && thread.querySelector('[data-event-ids~="'+CSS.escape(anchor.dataset.event)+'"]')));
+    if (replacement) thread.scrollTop += replacement.getBoundingClientRect().top - top;
   }
 
   async function olderMessages(view) {
-    if (view?.older == null || view.loadingOlder) return;
-    view.loadingOlder = true;
+    const history = view?.searchContext || view;
+    if (history?.older == null || history.loadingOlder) return;
+    history.loadingOlder = true;
     try {
-      const page = await live.json('/sessions/'+view.session.session_id+'/chat/history?through='+view.older);
-      if (sessions.get(view.session.session_id) !== view) return;
-      view.older = page.older;
-      view.historyError = false;
-      view.events = [...page.events.filter(event => recordedTags.has(kind(event)) || kind(event) === 'CompletionChunk'), ...view.events];
-      view.blocks = conversation(view.events,display);
-      if (selected !== view) return;
-      const anchor = [...thread.children].find(el => el.dataset.record && el.getBoundingClientRect().bottom >= thread.getBoundingClientRect().top);
-      const top = anchor?.getBoundingClientRect().top;
-      const wasSeeking = $('search').value.trim() && !matchRecord;
-      renderPeople(); renderThread();
-      const next = anchor && thread.querySelector('[data-record="'+CSS.escape(anchor.dataset.record)+'"]');
-      if (next && !(wasSeeking && matchRecord)) thread.scrollTop += next.getBoundingClientRect().top - top;
-      if (jumpTurn) jumpToTurn();
+      const page = await view.chat.window(history.older);
+      if (sessions.get(view.session.session_id) !== view || (history !== view && history !== view.searchContext)) return;
+      if (page.older != null && page.older >= history.older) throw new Error('The history cursor did not advance.');
+      addChatPage(history, page);
+      history.historyError = false;
+      if (selected !== view || history !== (view.searchContext || view)) return;
+      restoreAnchor(() => { renderPeople(); renderThread(); });
     } catch (error) {
-      view.historyError = true;
-      if (selected === view) { setStatus(error.message); renderThread(); }
-      return;
-    } finally { view.loadingOlder = false; }
-    if (selected === view && (jumpTurn || $('search').value.trim())) void olderMessages(view);
+      history.historyError = true;
+      if (selected === view && history === (view.searchContext || view)) {
+        setStatus(error.message);
+        restoreAnchor(renderThread);
+      }
+    } finally { history.loadingOlder = false; }
+    if (jumpTurn && selected === view && !history.historyError) jumpToTurn();
   }
   const latest = $('jump-latest');
   const nearLatest = () => thread.scrollHeight - thread.scrollTop - thread.clientHeight < 40;
-  function updateLatest() { latest.hidden = nearLatest(); }
+  function updateLatest() { latest.hidden = !selected?.searchContext && nearLatest(); }
   latest.onclick = () => {
+    if (selected?.searchContext) {
+      selected.searchContext = null;
+      selected.searchFocus = null;
+      renderThread();
+    }
     thread.scrollTop = thread.scrollHeight;
     thread.focus({preventScroll:true});
     updateLatest();
   };
   new ResizeObserver(updateLatest).observe(thread);
   thread.addEventListener('toggle', updateLatest, true);
+  let lastScrollTop = 0;
+  function requestEarlier(scrollUp) {
+    const view = selected?.searchContext || selected;
+    if (scrollUp && thread.scrollTop < 32 && !view?.historyError && !chatSearch?.active) void olderMessages(selected);
+  }
   thread.addEventListener('scroll', () => {
     updateLatest();
-    if (thread.scrollTop < 32 && thread.scrollHeight > thread.clientHeight && selected?.older != null) void olderMessages(selected);
+    requestEarlier(thread.scrollTop < lastScrollTop);
+    lastScrollTop = thread.scrollTop;
   });
+  thread.addEventListener('wheel', event => requestEarlier(event.deltaY < 0), {passive:true});
 
   async function operation(path, body) {
     try {
@@ -1084,6 +1295,23 @@ async function start() {
   }
 
   let actionsKey, inboxBusy = false, childRequests = [];
+  const actionOriginals = new WeakMap();
+  function reviewAction(events, row, label) {
+    const waiting = events.filter(event => event?.deferred && !actionOriginals.has(event));
+    if (!waiting.length) return false;
+    const load = button(label, async () => {
+      load.disabled = true;
+      try {
+        const originals = await Promise.all(waiting.map(exactEvent));
+        waiting.forEach((event, index) => actionOriginals.set(event, originals[index]));
+        renderLiveActions();
+      } catch (error) { setStatus(error.message); }
+      finally { load.disabled = false; }
+    }, 'text-button');
+    row.append(load);
+    return true;
+  }
+  const actionEvent = event => actionOriginals.get(event) ?? event;
   async function refreshChildRequests() {
     if (!live || !root || selected !== root || sessions.size < 2 || document.hidden || inboxBusy) return;
     const target = root;
@@ -1102,18 +1330,26 @@ async function start() {
     const approvals = [...(selected?.approvals?.values() || [])].filter(event => event.branch_id === selected.branch);
     if (selected === root) approvals.push(...childRequests.filter(e => sessions.get(e.session_id)?.branch === e.branch_id));
     const ask = selected?.ask?.branch_id === selected?.branch ? selected?.ask : null;
-    const key = approvals.map(event => event.event_id).concat(ask?.event_id || '').join();
+    const requestEvents = approvals.flatMap(event => [
+      event, sessions.get(event.session_id)?.tools.get(actionEvent(event).payload.ToolApprovalRequested.call_id)
+    ]).concat(ask || []);
+    const key = requestEvents.filter(Boolean).map(event =>
+      event.event_id + (event.deferred && !actionOriginals.has(event) ? ':deferred' : '')).join();
     if (actionsKey === key) return;
     actionsKey = key;
     container.replaceChildren();
     container.hidden = !approvals.length && !ask;
     for (const event of approvals) {
-      const {call_id, tool_name} = event.payload.ToolApprovalRequested;
+      const request = actionEvent(event).payload.ToolApprovalRequested;
+      const {call_id, tool_name} = request;
       const sessionPath = `/sessions/${event.session_id}`;
       const approvingView = sessions.get(event.session_id);
-      const call = approvingView.tools.get(call_id)?.payload.ToolCallRequested;
-      const args = call?.arguments || event.payload.ToolApprovalRequested.snapshot?.redacted_arguments_preview;
+      const call = approvingView.tools.get(call_id);
       const row = element('div', null, 'live-action');
+      row.append(element('strong', `${approvingView === selected ? "Approval requested" : approvingView.name + " requests approval"} · ${tool_name}`));
+      container.append(row);
+      if (reviewAction([event, call], row, 'Review tool request')) continue;
+      const args = actionEvent(call)?.payload.ToolCallRequested.arguments || request.snapshot?.redacted_arguments_preview;
       const actions = element('div', null, 'action-buttons');
       const resolve = async (approved, automatic = false) => {
         actions.querySelectorAll('button').forEach(item => { item.disabled = true; });
@@ -1132,17 +1368,17 @@ async function start() {
         } finally { actions.querySelectorAll('button').forEach(item => { item.disabled = false; }); }
       };
       actions.append(button('Approve once', () => resolve(true), 'control'), button(approvingView === selected ? 'Always approve in this chat' : 'Always approve for this agent', () => resolve(true,true), 'control'), button('Deny', () => resolve(false), 'control'));
-      row.append(element('strong', `${approvingView === selected ? "Approval requested" : approvingView.name + " requests approval"} · ${tool_name}`));
       if (args) {
         const inspectCall = button('Tool request', () => inspect('Tool request', tool_name, pretty(args)), 'text-button');
         row.append(inspectCall);
       }
       row.append(actions);
-      container.append(row);
     }
     if (ask) {
-      const {call_id, arguments:args} = ask.payload.ToolCallRequested;
       const form = element('form', null, 'live-action');
+      container.append(form);
+      if (reviewAction([ask], form, 'Load question')) return;
+      const {call_id, arguments:args} = actionEvent(ask).payload.ToolCallRequested;
       const answer = args.choices?.length ? element('select') : element('input');
       answer.required = true;
       answer.setAttribute('aria-label', args.question);
@@ -1155,7 +1391,6 @@ async function start() {
         void operation(`/sessions/${ask.session_id}/answer`, {call_id, response:answer.value})
           .finally(() => { submit.disabled = false; });
       };
-      container.append(form);
     }
   }
 
@@ -1365,8 +1600,8 @@ async function start() {
   }
   if (hosted || !live) inbox = directMessages({live,storageKey:storageKey+'.direct',roster,own:() => state.name,
     name:memberLabel,avatar,enterToSend:() => state.enterToSend,onSelect:enterDirect,download:saveBlob,notices,onView:markVisible,
-    render:(block,peer) => messageRow(block, '', mentionOptions([...new Set([state.name,peer])]
-      .map(subject => ({subject,name:display(subject)}))))});
+    render:(block,peer,readEvent) => messageRow(block, '', mentionOptions([...new Set([state.name,peer])]
+      .map(subject => ({subject,name:display(subject)}))), readEvent && (event => readEvent(event.event_id)))});
   const pageRoute = bindSettings({hosted:Boolean(hosted),showWorkspace:showWorkspacePage,
     hideWorkspace:() => inbox?.show(null), loadApproval:loadApprovalSetting});
   async function loadApprovalSetting() {
@@ -1611,10 +1846,26 @@ async function start() {
     if (focusInput) input.focus();
   }
 
-  $('new-chat').onclick = () => {
+  let loadingConnections;
+  function loadConnections() {
+    loadingConnections ??= live.json('/connections').then(({connections}) => {
+      live.connections = connections;
+      $('browse-models').hidden = !connections.length;
+      drawModel();
+      return connections;
+    }).catch(error => {
+      loadingConnections = null;
+      throw error;
+    });
+    return loadingConnections;
+  }
+
+  $('new-chat').onclick = async () => {
     leaveDirect();
-    if (hosted) {
-      return selectHostedAudience();
+    if (hosted) return selectHostedAudience();
+    if (live) {
+      try { await loadConnections(); }
+      catch (error) { setStatus(error.message); return; }
     }
     if (live && mode.project_root && live.connections.length === 1) {
       const create = $('new-chat');
@@ -1647,8 +1898,41 @@ async function start() {
     $('search-bar').hidden = !open;
     $('show-search').setAttribute('aria-expanded', String(open));
     if (open) $('search').focus();
-    else { $('search').value = ''; matchRecord = null; }
+    else {
+      $('search').value = ''; matchRecord = null;
+      chatSearch?.reset();
+    }
   }
+
+  const chatSearch = live && bindChatSearch(async (view, result, signal) => {
+    let original;
+    const hit = view.events.find(event => event.event_id === result.event_id);
+    if (hit) {
+      if (hit.deferred) original = await view.chat.event(hit.event_id);
+      if (signal.aborted) return;
+      view.searchContext = null;
+      view.searchFocus = {id:result.event_id, original};
+    } else {
+      const [page, exact] = await Promise.all([
+        view.chat.window(result.seq_id, signal),
+        view.chat.event(result.event_id)
+      ]);
+      if (signal.aborted) return;
+      original = exact;
+      const context = {events:[original]};
+      addChatPage(context, page);
+      view.searchContext = context;
+      view.searchFocus = {id:result.event_id};
+    }
+    renderThread();
+    const target = thread.querySelector('.current-match');
+    if (target) target.scrollIntoView({block:'center'});
+    else {
+      original ??= await view.chat.event(result.event_id);
+      if (!signal.aborted) inspect('Search match', result.event_id, pretty(original));
+    }
+  });
+
   $('show-search').onclick = async () => {
     if (chatMenu.visible()) {
       const id = menuId;
@@ -1663,11 +1947,16 @@ async function start() {
     const record = matchRecord;
     setSearch($('search-bar').hidden);
     if (filtered) {
-      renderThread();
-      if (record) thread.querySelector('[data-record="'+CSS.escape(record)+'"]')?.scrollIntoView({block:'center'});
+      if (live) restoreAnchor(renderThread);
+      else {
+        renderThread();
+        if (record) thread.querySelector('[data-record="'+CSS.escape(record)+'"]')?.scrollIntoView({block:'center'});
+      }
     }
   };
+
   function moveMatch(direction) {
+    if (live) { chatSearch.move(direction); return; }
     const rows = [...thread.querySelectorAll('[data-match]')];
     if (!rows.length) return;
     const here = rows.findIndex(row => row.dataset.record === matchRecord);
@@ -1802,11 +2091,16 @@ async function start() {
     if (!next) return;
     if (live && selected) drafts.set(selected.session.session_id, input.value);
     selected = next;
+    if (next.dirty) {
+      next.blocks = conversation(next.events, display);
+      next.dirty = false;
+    }
     if (live) {
       input.value = drafts.get(id) || '';
       setStatus('');
     }
     jumpTurn = turn;
+    if (turn) { next.searchContext = null; next.searchFocus = null; }
     setSearch(false);
     renderSession();
     if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
@@ -1818,15 +2112,20 @@ async function start() {
 
   function jumpToTurn() {
     const target = thread.querySelector(`[data-turn="${CSS.escape(jumpTurn)}"]`);
-    if (!target) { if (selected?.older != null) void olderMessages(selected); return; }
+    if (!target) {
+      if (selected?.older != null && !selected.historyError) void olderMessages(selected);
+      return;
+    }
     target.scrollIntoView({block:'start'});
     jumpTurn = null;
   }
 
-  function renderBlock(block, query) {
+  const exactEvent = event => sessions.get(event.session_id).chat.event(event.event_id);
+  const eventEvidence = (event, label) => evidence(event, label, exactEvent);
+  function renderBlock(block, query, prior, searchEvent) {
     const {event} = block;
-    if (block.type === 'activity') return renderActivity(block, query, live);
-    if (block.type === 'reasoning') return reasoningDetails(event, block.text, query, true, block.summary);
+    if (block.type === 'activity') return renderActivity(block, query, live, exactEvent, prior, searchEvent);
+    if (block.type === 'reasoning') return reasoningDetails(event, block.text, query, true, block.summary, exactEvent);
     if (block.type === 'turn') {
       const node = element('div', null, 'turn');
       node.dataset.turn = block.turn;
@@ -1857,7 +2156,7 @@ async function start() {
     }
     if (block.type === 'failure') {
       const node = element('div', null, 'notice');
-      node.append(element('span', block.text), time(event), evidence(event, 'Call outcome'));
+      node.append(element('span', block.text), time(event), eventEvidence(event, 'Call outcome'));
       if (live) {
         const ordinal = event.payload.CompletionFinished.llm_call_ordinal;
         const show = async before => {
@@ -1874,12 +2173,12 @@ async function start() {
     }
     if (block.type === 'notice') {
       const node = element('div', null, 'notice');
-      const detail = evidence(event, block.text);
+      const detail = eventEvidence(event, block.text);
       detail.replaceChildren();
       highlight(detail, block.text, query);
       if (block.author) tint(detail, 'person:' + block.author);
       node.append(detail, time(event));
-      if (block.resolution) node.append(evidence(block.resolution, 'Delivery'));
+      if (block.resolution) node.append(eventEvidence(block.resolution, 'Delivery'));
       if (live && block.canDispatch) node.append(button('Send queued message', async () => {
         try { await live.json(`/sessions/${event.session_id}/queue/${event.event_id}/dispatch`, {}); }
         catch (error) { setStatus(error.message); }
@@ -1893,14 +2192,19 @@ async function start() {
       meta.append(sender
         ? button(sender === root ? 'Task agent' : sender.name, () => select(block.session, block.turn), 'review-link')
         : element('strong', 'Agent'), time(event));
-      node.append(meta, block.report ? prose(block.text, query, reportExcerpt(block.text), 'Read full report')
-        : prose(block.text, query), evidence(event, block.report ? 'Report evidence' : 'Message evidence'));
+      node.append(meta);
+      if (event.deferred) {
+        const label = block.report ? 'Read full report' : 'Read full message';
+        hydrateDisclosure(node, messageText(block.text, query, 'message-body'), event, label, exactEvent, original =>
+          messageText(original.payload.RelatedSessionMessageRecorded.message.text, query, 'message-body'));
+      } else node.append(block.report ? prose(block.text, query, reportExcerpt(block.text), 'Read full report')
+        : prose(block.text, query), eventEvidence(event, block.report ? 'Report evidence' : 'Message evidence'));
       return node;
     }
     return messageRow(block, query, chatMentions());
   }
 
-  function messageRow(block, query, mentions) {
+  function messageRow(block, query, mentions, readExact = exactEvent) {
     const event = block.event, user = block.role === 'User';
     const author = block.author || (user ? 'Participant' : (selected === root ? 'Task agent' : selected.name));
     const alignment = block.local || block.author === (live ? state.name : firstSpeaker) ? ' initiating-speaker' : '';
@@ -1913,9 +2217,18 @@ async function start() {
     if (event.occurred_at) meta.append(time(event));
     if (block.model) meta.append(element('span', block.model, 'reply-model'));
     const body = element('div', null, 'bubble');
-    body.append(live ? messageText(block.text, query, 'message-body', user ? mentions : undefined)
-      : prose(block.text, query, block.text, 'Read full message', user ? mentions : undefined));
-    imagePreviews(body,block.images,event.session_id,live);
+    const people = user ? mentions : undefined;
+    if (event.deferred) {
+      hydrateDisclosure(body, messageText(block.text, query, 'message-body', people), event, 'Read full message', readExact, original => {
+        const message = conversation([original]).find(item => item.type === 'message');
+        const full = messageText(message?.text || '', query, 'message-body', people);
+        imagePreviews(full, message?.images, event.session_id, live);
+        return full;
+      });
+    } else {
+      body.append(live ? messageText(block.text, query, 'message-body', people) : prose(block.text, query, block.text, 'Read full message', people));
+      imagePreviews(body, block.images, event.session_id, live);
+    }
     if (user && live && mentionParts(block.text,mentions).some(part => part.target?.subject === state.name)) {
       node.classList.add('mentioned-you');
     }
@@ -1954,46 +2267,88 @@ async function start() {
 
   function renderThread() {
     const query = $('search').value.trim().toLowerCase();
-    const recorded = selected?.blocks || [];
+    const focus = selected?.searchFocus;
+    const history = selected?.searchContext || selected;
+    let recorded = history?.blocks || [];
+    if (focus?.original) recorded = conversation(mergeChatEvents(selected.events, [focus.original]), display);
     const messages = live ? [] : (selected && selected === root ? state.replies : (localChat()?.messages || []));
     const local = messages.map(message => ({...message, local:true, role:'User', event:message}));
     const disclosure = new Map();
-    if (live && !query && !thread.dataset.searching) {
+    if (live && thread.dataset.session === selected?.session.session_id) {
       for (const block of thread.children) {
-        if (block.dataset.record) disclosure.set(block.dataset.record, {open:block.open,
-          nested:[...block.querySelectorAll('details')].map(item => item.open)});
+        if (!block.dataset.record) continue;
+        const state = {open:block.open, nested:[...block.querySelectorAll('details')].map(item => item.open)};
+        disclosure.set(block.dataset.record, state);
+        for (const id of block.dataset.eventIds?.split(' ') || []) disclosure.set('event:' + id, state);
       }
     }
-    thread.dataset.searching = query;
+    thread.dataset.session = selected?.session.session_id || '';
     const matches = [];
     function entry(block, index) {
-      const match = query && searchable(block, query);
-      const node = renderBlock(block, match ? query : '');
+      const id = block.event.event_id;
+      const ids = block.type === 'activity' ? block.items.flatMap(item =>
+        [item.event.event_id, item.result?.event_id, item.policyApproval?.event_id].filter(Boolean)) : [id];
+      const record = block.local ? 'local:' + index : block.type === 'reasoning' ?
+        reasoningKey(block.event, block.ordinal, block.summary) : block.type + ':' + id;
+      const activeHit = Boolean(focus && ids.includes(focus.id));
+      const match = live ? activeHit : query && searchable(block, query);
+      const prior = disclosure.get(record) || ids.map(event => disclosure.get('event:' + event)).find(Boolean);
+      const node = renderBlock(block, match && (!live || chatSearch.current === focus.id) ? query : '',
+        prior, activeHit ? focus.id : undefined);
       if (!node.dataset) return node;
-      node.dataset.record = block.local ? 'local:' + index : block.type === 'reasoning' ?
-        reasoningKey(block.event, block.ordinal, block.summary) : block.type + ':' + block.event.event_id;
-      if (match) { node.dataset.match = ''; matches.push(node); }
-      const previous = disclosure.get(node.dataset.record);
-      if (previous) {
-        if (node.localName === 'details') node.open = previous.open;
-        [...node.querySelectorAll('details')].forEach((item, i) => { item.open = Boolean(previous.nested[i]); });
+      node.dataset.record = record;
+      if (id) {
+        node.dataset.event = id;
+        node.dataset.eventIds = ids.join(' ');
+      }
+      if (match) {
+        node.dataset.match = '';
+        if (live && block.type !== 'activity') node.classList.add('current-match');
+        matches.push(node);
+      }
+      if (prior && block.type !== 'activity') {
+        if (node.localName === 'details' && !match) node.open = prior.open;
+        [...node.querySelectorAll('details')].forEach((item, i) => { item.open = Boolean(prior.nested[i]); });
       }
       return node;
     }
     thread.replaceChildren(...recorded.map(entry));
-    if (live && selected?.older != null) thread.prepend(button('Earlier messages', () => olderMessages(selected), 'text-button'));
+    if (live && history?.older != null)
+      thread.prepend(button(history.historyError ? 'Retry earlier messages' : 'Earlier messages', () => olderMessages(selected), 'text-button'));
+    if (selected?.searchContext) thread.prepend(element('p', 'Earlier conversation', 'turn-label'));
     if (selected && selected === root && local.length) thread.append(element('p', 'Local messages', 'turn-label'));
     thread.append(...local.map(entry));
     renderPartial(disclosure);
-    if (!recorded.length && !local.length && !selected?.partial) thread.append(element('p',
-      live && !root ? 'Open a chat or start one.' : 'No messages yet.', 'empty'));
-    showMatch(matches, Boolean(query && !matchRecord));
+    if (!recorded.length && !local.length && !selected?.partial) {
+      const error = live && selected?.recentError;
+      const loading = live && selected && selected.cursor == null && !error;
+      thread.append(element('p', error || (loading ? 'Loading recent messages…' :
+        live && !root ? 'Open a chat or start one.' : 'No messages yet.'), 'empty'));
+      if (error) thread.append(button('Retry loading chat', () => {
+        selected.recentError = null;
+        renderThread();
+        void watchTask();
+      }, 'text-button'));
+    }
     if (live) renderLiveActions();
+    else showMatch(matches, Boolean(query && !matchRecord));
     updateLatest();
   }
 
+  function updatePartialText(container, value, omittedAfter) {
+    const prefix = omittedAfter == null ? value : value.slice(0, omittedAfter);
+    const text = container.firstChild;
+    if (text.length < prefix.length) text.appendData(prefix.slice(text.length));
+    if (omittedAfter == null) return;
+    if (container.childNodes.length === 1) container.append(
+      element('span', '\n… Live snapshot truncated …\n', 'stream-gap'), document.createTextNode(''));
+    const suffix = value.slice(omittedAfter);
+    const newer = container.lastChild;
+    if (newer.length < suffix.length) newer.appendData(suffix.slice(newer.length));
+  }
+
   function renderPartial(disclosure) {
-    const partial = selected?.partial;
+    const partial = selected?.searchContext ? null : selected?.partial;
     let reply = thread.querySelector('[data-streaming]');
     if (!partial) {
       thread.querySelectorAll('[data-stream-reasoning]').forEach(node => node.remove());
@@ -2011,8 +2366,7 @@ async function start() {
         reasoning.open = disclosure?.get(reasoning.dataset.record)?.open || false;
         thread.insertBefore(reasoning, reply);
       }
-      const text = reasoning.querySelector('pre').firstChild;
-      if (text.length < partial[kind].length) text.appendData(partial[kind].slice(text.length));
+      updatePartialText(reasoning.querySelector('pre'), partial[kind], partial.omittedAfter?.[kind]);
     }
     if (partial.text) {
       if (!reply) {
@@ -2021,8 +2375,7 @@ async function start() {
         reply.dataset.streaming = '';
         thread.append(reply);
       }
-      const text = reply.querySelector('.message-body').firstChild;
-      if (text.length < partial.text.length) text.appendData(partial.text.slice(text.length));
+      updatePartialText(reply.querySelector('.message-body'), partial.text, partial.omittedAfter?.text);
     }
   }
 
@@ -2067,9 +2420,10 @@ async function start() {
   setDate();
   renderSessionButtons();
   $('search').addEventListener('input', () => {
-    matchRecord = null;
-    renderThread();
-    if ($('search').value.trim() && selected?.older != null) void olderMessages(selected);
+    if (!live) { matchRecord = null; renderThread(); return; }
+    const query = $('search').value.trim();
+    chatSearch.start(selected, query);
+    if (!query) restoreAnchor(renderThread);
   });
   refreshProfile();
   applySettings();
@@ -2184,7 +2538,11 @@ async function start() {
       setInterval(refresh, 10000);
     }
     $('close-setup').onclick = () => $('setup-dialog').close();
-    $('add-agent').onclick = () => openSetup(true);
+    $('add-agent').onclick = async () => {
+      if (!selected?.branch) return;
+      try { await loadConnections(); openSetup(true); }
+      catch (error) { setStatus(error.message); }
+    };
 
     const exportButton = $('export-session');
     const exportStatus = $('export-status');
@@ -2232,8 +2590,7 @@ async function start() {
     };
     const requested = new URL(location.href).searchParams.get('task');
     const first = requested || tasks.keys().next().value;
-    if (first) await openLiveTask(first);
-    notices.update(live.listing, visiblePosition());
+    const opened = first ? openLiveTask(first) : Promise.resolve();
     // The sidebar and unread indicators share one poll for the whole workspace.
     let refreshing = false;
     syncChatNames = async function discoverChats() {
@@ -2267,6 +2624,10 @@ async function start() {
         refreshing = false;
       }
     }
+    void opened.then(() => {
+      void syncChatNames();
+      void loadConnections().then(warmCatalog).catch(error => setStatus(error.message));
+    });
     setInterval(syncChatNames, 5000);
     document.addEventListener('visibilitychange', syncChatNames);
   }

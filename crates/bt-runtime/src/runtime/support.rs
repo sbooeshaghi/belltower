@@ -105,6 +105,25 @@ pub(super) fn collect_lineage_nodes(
     Ok(())
 }
 
+pub(super) fn session_runtime_state(
+    pending_inputs: u32,
+    pending_approvals: u32,
+    active_turns: u32,
+    cancel_requested: bool,
+) -> SessionRuntimeState {
+    if pending_inputs > 0 {
+        SessionRuntimeState::WaitingOnInput
+    } else if pending_approvals > 0 {
+        SessionRuntimeState::WaitingOnApproval
+    } else if active_turns > 0 && cancel_requested {
+        SessionRuntimeState::CancelRequested
+    } else if active_turns > 0 {
+        SessionRuntimeState::Working
+    } else {
+        SessionRuntimeState::Idle
+    }
+}
+
 pub(super) fn collect_workflow_nodes(
     runtime: &BelltowerRuntime,
     session: SessionRecord,
@@ -114,35 +133,48 @@ pub(super) fn collect_workflow_nodes(
     runtime_counts: &mut WorkflowRuntimeCounts,
     status_counts: &mut WorkflowStatusCounts,
 ) -> Result<()> {
-    let inspection = runtime
-        .inspect_session(session.session_id)?
-        .ok_or_else(|| bt_core::BelltowerError::InvalidState("session not found".to_owned()))?;
-    let children = runtime
-        .store
-        .lock()
-        .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?
-        .load_child_sessions(session.session_id)?;
-
-    increment_workflow_runtime_counts(runtime_counts, inspection.runtime_state);
-    increment_workflow_status_counts(status_counts, &inspection.session.status);
-
+    let id = session.session_id;
+    let (metrics, state, active_branch_id, children) = {
+        let store = runtime
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
+        let metrics = store.load_session_inspection_metrics(id)?;
+        let state = session_runtime_state(
+            store.pending_input_count(id)?,
+            metrics.pending_approval_count,
+            metrics.active_turn_count,
+            store
+                .load_session_control(id)?
+                .is_some_and(|c| c.cancel_requested),
+        );
+        let active_branch_id = store
+            .load_branches(id)?
+            .into_iter()
+            .find(|b| b.is_default)
+            .map(|b| b.branch_id);
+        (
+            metrics,
+            state,
+            active_branch_id,
+            store.load_child_sessions(id)?,
+        )
+    };
+    increment_workflow_runtime_counts(runtime_counts, state);
+    increment_workflow_status_counts(status_counts, &session.status);
     nodes.push(WorkflowSessionNode {
-        session: inspection.session,
+        session,
         depth,
-        is_focus: session.session_id == focus_session_id,
-        runtime_state: inspection.runtime_state,
-        active_branch_id: inspection
-            .active_branch
-            .as_ref()
-            .map(|branch| branch.branch_id),
-        turn_count: inspection.turn_count,
-        message_count: inspection.message_count,
-        tool_call_count: inspection.tool_call_count,
-        pending_approval_count: inspection.pending_approval_count,
+        is_focus: id == focus_session_id,
+        runtime_state: state,
+        active_branch_id,
+        turn_count: metrics.turn_count,
+        message_count: metrics.message_count,
+        tool_call_count: metrics.tool_call_count,
+        pending_approval_count: metrics.pending_approval_count,
         child_session_count: children.len() as u32,
-        last_seq_id: inspection.last_seq_id,
+        last_seq_id: metrics.last_seq_id,
     });
-
     for child in children {
         collect_workflow_nodes(
             runtime,

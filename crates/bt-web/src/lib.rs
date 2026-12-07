@@ -94,6 +94,7 @@ pub fn router() -> Router {
                     "prose.mjs" => PROSE_JS,
                     "katex.mjs" => KATEX_JS,
                     "live.mjs" => include_str!("workspace/live.mjs"),
+                    "chat-window.mjs" => include_str!("workspace/chat-window.mjs"),
                     "file-browser.mjs" => include_str!("workspace/file-browser.mjs"),
                     "files.mjs" => include_str!("workspace/files.mjs"),
                     "thread.mjs" => include_str!("workspace/thread.mjs"),

@@ -194,6 +194,14 @@ pub struct SessionSearchResponse {
     pub results: Vec<SessionSearchMatch>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ChatSearchResponse {
+    pub results: Vec<SessionSearchMatch>,
+    /// Search strictly before this sequence for the next page.
+    /// A sparse search can have another page even when this one has no matches.
+    pub older: Option<i64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SessionLineageResponse {
     pub inspection: SessionLineageInspection,

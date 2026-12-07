@@ -138,7 +138,10 @@ server transports the resulting state and never owns a second budget predicate.
 `GET /sessions/{session_id}/task-usage` accepts any session in a task and
 returns the whole task’s total and each session’s own usage. The browser and
 `bt-record usage` read the same journal projection, including settled charges,
-catalog estimates and pending requests.
+catalog estimates and pending requests. On a file-backed journal the runtime
+reads a consistent snapshot for each usage report. Chat reads and writes can
+continue during receipt replay. When the report finishes, the runtime caches
+the derived amounts with the event and raw-chunk sequences they cover.
 
 ## 3. Local API Security
 
@@ -200,6 +203,20 @@ the session head, not the page cursor. `BelltowerClient::all_session_events` fol
 each delivered page's final sequence through the initially observed head; it
 rejects incomplete or non-advancing pages. This is the bounded read used for
 evaluation evidence lookup on long coding traces.
+
+The browser opens `GET /sessions/{id}/chat/window`. The response contains a
+bounded page of display events and the context needed to read it mid-turn.
+The browser merges both by event ID, orders them by journal sequence and resumes
+the event stream after `cursor`. To read earlier activity it passes `older`
+as the next window's inclusive `through` value. It can request the original
+chat event at `/sessions/{id}/chat/events/{event_id}` when a reader opens a
+tool result or inspects evidence. Each read is scoped to the same session.
+
+`GET /sessions/{id}/chat/search?q=…` returns literal matches in messages,
+handoffs and tool activity. Each match carries its source event ID, sequence
+and an excerpt. The optional `before` cursor is exclusive. A page can return a
+cursor with zero matches when the scanned range contains no matching text.
+These reads use the existing journal and do not append events.
 
 Operator shell requests also detach their bounded execution after durable tool
 admission. The HTTP route awaits the result, but disconnecting the client does

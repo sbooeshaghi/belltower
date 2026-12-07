@@ -120,8 +120,11 @@ use codec::{
 };
 mod admission;
 mod billing;
+pub use billing::UsageCacheUpdates;
 mod capture;
+mod chat_window;
 mod paging;
+pub(crate) use chat_window::{CHAT_INDEX_FILTER, CHAT_MESSAGE_FILTER, CHAT_STREAM_FILTER};
 use paging::visible_branch_ranges;
 mod attachments;
 mod budget;
@@ -3947,6 +3950,30 @@ impl SqliteSessionStore {
         let mut unfinished = operations.into_values().collect::<Vec<_>>();
         unfinished.sort_by_key(|record| record.requested_seq_id);
         Ok(unfinished)
+    }
+
+    /// Same question validity as the action form, without loading completed tool
+    /// bodies or hydrating call provenance for a display count.
+    pub fn pending_input_count(&self, session: SessionId) -> Result<u32> {
+        let mut statement = self
+            .connection
+            .prepare_cached(
+                "SELECT json_extract(arguments_json,'$.question') FROM tool_run_projection
+             WHERE session_id=?1 AND tool_name='ask' AND status='requested'
+               AND json_type(arguments_json,'$.question')='text'",
+            )
+            .map_err(storage_error)?;
+        let mut rows = statement
+            .query([session.to_string()])
+            .map_err(storage_error)?;
+        let mut count = 0;
+        while let Some(row) = rows.next().map_err(storage_error)? {
+            let question: String = row.get(0).map_err(storage_error)?;
+            if !question.trim().is_empty() {
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 
     pub fn load_tool_runs(&self, session_id: SessionId) -> Result<Vec<ToolRunProjection>> {

@@ -54,6 +54,7 @@ impl BelltowerRuntime {
             instructions: MarkdownInstructionResolver::installed(global_skills)?,
             config,
             store: Mutex::new(store),
+            usage_reports: Mutex::new(()),
             #[cfg(any(test, feature = "test-support"))]
             store_append_fault: Mutex::new(None),
             approval_evaluator,

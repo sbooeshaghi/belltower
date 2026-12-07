@@ -136,7 +136,13 @@ For local UI development, run the debug server with
 during edits. The same setting works with `bt-record serve --workspace` for a
 recorded example. Release binaries embed the client.
 
-The session usage control reads completed calls and turn durations from the native journal, including context summarization. Its latency is the mean duration of a completed model call. Costs use the amounts recorded by the harness and flag calls with missing prices. Use the arrows or Enter and Shift+Enter to move between message search results. Earlier pages load while you search. A stop request names the active turn so a delayed click cannot cancel a subsequent turn.
+The session usage control reads completed calls and turn durations from the native journal, including context summarization. Its latency is the mean duration of a completed model call. Costs use the amounts recorded by the harness and flag calls with missing prices. A stop request names the active turn so a delayed click cannot cancel a subsequent turn.
+
+Opening a live chat shows the latest exchange first. The session list, usage
+totals, and workspace files can finish loading afterward. Scroll up to read
+earlier messages. Select **Read full message** for long replies, or expand a
+tool to read its full output. Chat search finds earlier passages directly in
+the journal. The arrows or Enter and Shift+Enter move between matches.
 
 Scientific prose in live chat and the portable viewer uses the same renderer. It loads a bundled MIT-licensed KaTeX module on the first formula and produces browser-native MathML. Code and the original message text remain available in the trace.
 

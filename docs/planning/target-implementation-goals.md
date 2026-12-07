@@ -578,6 +578,16 @@ Goal: the harness remains responsive on sessions with very large histories.
   - Expected: the TUI loads a latest transcript window quickly instead of replaying the entire session.
 - Scroll upward near the top of the transcript.
   - Expected: older history is backfilled lazily without blocking the live operator loop.
+- Open a browser chat whose latest turn contains thousands of events. The first
+  screen reads a bounded window and can display the latest exchange before the
+  rest of the task tree arrives. Older windows use journal sequence cursors. A
+  continued turn keeps its model, pending actions and live reply across a page
+  boundary. Large tool bodies are retrievable by their original event IDs.
+- Find an earlier passage without rendering intervening windows. Verify that
+  opening, paging and searching leave the exported trace byte-for-byte intact.
+- Open the same chat from a second browser while the first calculates task
+  usage from uncached receipts. Chat reads and new journal writes can proceed
+  while the usage report reads its own consistent snapshot.
 
 ### M5. Branching And Tree Continuity
 

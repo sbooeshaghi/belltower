@@ -3,6 +3,7 @@
 mod agent_tools;
 mod billing;
 mod browser_session;
+mod chat_read;
 mod endpoint_cache;
 mod exports;
 mod inspection_tools;
@@ -303,7 +304,16 @@ fn build_app(state: AppState) -> Router {
         .route("/sessions/{session_id}/budget", post(update_session_budget))
         .route("/sessions/{session_id}/images/{hash}", get(session_image))
         .route("/sessions/{session_id}/chat", post(post_chat))
-        .route("/sessions/{session_id}/chat/history", get(chat_history))
+        .route("/sessions/{session_id}/chat/search", get(chat_read::search))
+        .route(
+            "/sessions/{session_id}/chat/history",
+            get(chat_read::history),
+        )
+        .route("/sessions/{session_id}/chat/window", get(chat_read::window))
+        .route(
+            "/sessions/{session_id}/chat/events/{event_id}",
+            get(chat_read::source),
+        )
         .route("/sessions/{session_id}/usage", get(session_usage))
         .route("/sessions/{session_id}/task-usage", get(task_usage))
         .route("/sessions/{session_id}/message", post(send_message))
@@ -1234,31 +1244,18 @@ async fn activate_branch(
     Ok(StatusCode::ACCEPTED)
 }
 
-#[derive(Deserialize)]
-struct ChatHistoryQuery {
-    through: Option<i64>,
-}
-
-async fn chat_history(
-    State(state): State<AppState>,
-    Path(session_id): Path<SessionId>,
-    Query(query): Query<ChatHistoryQuery>,
-) -> Result<Json<bt_protocol::ChatHistoryResponse>, ApiError> {
-    let _ = require_session(&state, session_id)?;
-    let page = state.runtime.chat_history(session_id, query.through)?;
-    Ok(Json(bt_protocol::ChatHistoryResponse {
-        events: page.items,
-        cursor: page.newest_seq_id.unwrap_or(0),
-        older: page.oldest_seq_id,
-    }))
-}
-
 async fn session_usage(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
 ) -> Result<Json<bt_core::SessionUsageSummary>, ApiError> {
     require_session(&state, session_id)?;
-    Ok(Json(state.runtime.session_usage(session_id)?))
+    let runtime = state.runtime.clone();
+    let usage = tokio::task::spawn_blocking(move || runtime.session_usage(session_id))
+        .await
+        .map_err(|error| {
+            bt_core::BelltowerError::Runtime(format!("could not read session usage: {error}"))
+        })??;
+    Ok(Json(usage))
 }
 
 async fn task_usage(
@@ -1660,9 +1657,12 @@ async fn session_workflow(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
 ) -> Result<Json<SessionWorkflowResponse>, ApiError> {
-    let inspection = state
-        .runtime
-        .session_workflow(session_id)?
+    let runtime = state.runtime.clone();
+    let inspection = tokio::task::spawn_blocking(move || runtime.session_workflow(session_id))
+        .await
+        .map_err(|e| {
+            bt_core::BelltowerError::Runtime(format!("could not read session workflow: {e}"))
+        })??
         .ok_or_else(|| not_found_error("session"))?;
     Ok(Json(SessionWorkflowResponse { inspection }))
 }

@@ -425,6 +425,16 @@ pub fn apply_migrations(connection: &Connection) -> rusqlite::Result<()> {
         "settled_at",
         "TEXT",
     )?;
+    // Keep scrollback seeks independent of raw telemetry and text-only token chunks.
+    connection.execute_batch(&format!(
+        "CREATE INDEX IF NOT EXISTS idx_events_chat_seq
+        ON events(session_id, seq_id) WHERE {};
+         CREATE INDEX IF NOT EXISTS idx_events_chat_stream
+         ON events(session_id, seq_id) WHERE {};
+         CREATE INDEX IF NOT EXISTS idx_events_chat_role
+         ON events(session_id, json_extract(event_json, '$.payload.MessageAppended.message.role'), seq_id) WHERE {}",
+        crate::store::CHAT_INDEX_FILTER, crate::store::CHAT_STREAM_FILTER, crate::store::CHAT_MESSAGE_FILTER
+    ))?;
     connection.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_message_projection_session_branch ON message_projection(session_id, branch_id);
          CREATE INDEX IF NOT EXISTS idx_message_projection_id ON message_projection(session_id, message_id);
@@ -544,6 +554,10 @@ pub fn apply_migrations(connection: &Connection) -> rusqlite::Result<()> {
     drop_column_if_exists(connection, "events", "trace_id")?;
     rewrite_legacy_event_json_without_trace_id(connection)?;
     cut_over_tool_and_approval_projection_identity(connection)?;
+    connection.execute_batch("CREATE INDEX IF NOT EXISTS idx_chat_pending_approval
+        ON approval_projection(session_id,requested_seq_id) WHERE status='pending';
+        CREATE INDEX IF NOT EXISTS idx_chat_pending_ask ON tool_run_projection(session_id,requested_seq_id)
+        WHERE status='requested' AND tool_name='ask'")?;
     if !migration_marker_exists(connection, ACTIVE_TURN_REBUILD_MARKER)? {
         rebuild_active_turn_projection(connection)?;
     }

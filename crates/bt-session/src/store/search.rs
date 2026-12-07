@@ -16,6 +16,8 @@ use rusqlite::{OptionalExtension, params, params_from_iter};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
+mod chat;
+
 const SEARCH_EVENT_KINDS: &[&str] = &[
     "message.appended",
     "session.related_message.recorded",
@@ -729,11 +731,29 @@ fn snippet_for_match(haystack: &str, query: &str) -> Option<String> {
     let lower_haystack = haystack.to_lowercase();
     let lower_query = query.to_lowercase();
     let start = lower_haystack.find(&lower_query)?;
+    let end = start + lower_query.len();
+    // Lowercase can change byte length (for example, İ). Translate the match
+    // back to the original text before choosing a human-readable excerpt.
+    let (start, end) = if haystack.is_ascii() {
+        (start, end)
+    } else {
+        let mut folded = 0;
+        let mut first = None;
+        let mut last = haystack.len();
+        for (position, ch) in haystack.char_indices() {
+            folded += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+            if folded > start && first.is_none() {
+                first = Some(position);
+            }
+            if folded >= end {
+                last = position + ch.len_utf8();
+                break;
+            }
+        }
+        (first.unwrap_or(0), last)
+    };
     let byte_start = floor_char_boundary(haystack, start.saturating_sub(DEFAULT_SNIPPET_RADIUS));
-    let byte_end = ceil_char_boundary(
-        haystack,
-        (start + lower_query.len() + DEFAULT_SNIPPET_RADIUS).min(haystack.len()),
-    );
+    let byte_end = ceil_char_boundary(haystack, (end + DEFAULT_SNIPPET_RADIUS).min(haystack.len()));
     let prefix = if byte_start > 0 { "..." } else { "" };
     let suffix = if byte_end < haystack.len() { "..." } else { "" };
     let snippet = haystack[byte_start..byte_end]

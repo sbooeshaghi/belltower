@@ -78,6 +78,36 @@ class HostedCase(unittest.IsolatedAsyncioTestCase):
 
 
 class HostedTests(HostedCase):
+    async def test_window_search_and_event_reads_use_the_chat_audience(self):
+        def account(subject):
+            return {"Cookie": COOKIE + "=" + self.store.login(subject, subject), "X-Belltower-Workspace": "1"}
+        owner, guest = account("owner"), account("guest")
+        space = self.store.create("owner", "Lab")
+        self.store.redeem(self.store.invite(space, "owner"), "guest")
+        private, child, direct, evidence = (str(uuid.uuid4()) for _ in range(4))
+        self.store.register_chat(space, private, "owner", [])
+        self.store.direct_root(space, "guest", "guest", register=direct)
+
+        async def native_read(request):
+            if request.match_info["action"] == "location":
+                sid = request.match_info["id"]
+                return web.json_response({"root_session_id": private if sid == child else sid})
+            return web.json_response({"q": request.query.get("q")})
+
+        native = web.Application()
+        native.router.add_get("/sessions/{id}/{action:.*}", native_read)
+        async with TestServer(native) as upstream:
+            endpoint = str(upstream.make_url("/")).rstrip("/")
+            with patch.object(self.app["workers"], "get", return_value=(endpoint, "test-token")):
+                for session, allowed, denied in ((private, owner, guest), (child, owner, guest), (direct, guest, owner)):
+                    url = "/w/" + space + "/sessions/" + session + "/"
+                    for path in ("chat/window", "chat/search?q=needle", "chat/events/" + evidence):
+                        response = await self.client.get(url + path, headers=allowed)
+                        self.assertEqual(response.status, 200, path)
+                        if path.startswith("chat/search"):
+                            self.assertEqual((await response.json())["q"], "needle")
+                        self.assertEqual((await self.client.get(url + path, headers=denied)).status, 404, path)
+
     async def test_health_reports_exhausted_state_storage(self):
         self.assertEqual((await self.client.get("/health")).status, 200)
         for blocks, inodes in [(0, 100), (100, 0)]:

@@ -1,0 +1,370 @@
+//! Bounded journal projections for the live workspace. Cursor membership depends
+//! only on immutable records. Mutable action projections are used on open only.
+mod display;
+use self::display::{display_at, display_event, prefix};
+use super::{SqliteSessionStore, storage_error};
+use bt_core::{
+    ChatDisplayEvent, ChatPartialReply, ChatWindowResponse, EventEnvelope, EventId, EventPayload,
+    Result, SessionId, TurnId,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::{BTreeMap, BTreeSet};
+
+const PAGE: usize = 48;
+const MAX_PARTIAL_BYTES: usize = 16 * 1024;
+
+// The partial index uses the exact same predicate as the read. The durable
+// compact JSON representation makes quoted keys distinguishable from quoted prose.
+pub(crate) const CHAT_INDEX_FILTER: &str = r#"(
+    event_kind IN ('turn.started','turn.finished','completion.requested','completion.finished',
+        'session.participants.recorded','session.error','tool.call.requested','tool.execution.finished','tool.approval.requested',
+        'tool.approval.resolved','session.spawned','session.settings.updated',
+        'session.queued_message.enqueued','session.queued_message.resolved')
+    OR (event_kind='message.appended' AND
+        json_extract(event_json,'$.payload.MessageAppended.message.role') IN ('User','Assistant') AND (
+        instr(event_json,'"Text":') OR instr(event_json,'"Reasoning":') OR
+        instr(event_json,'"Refusal":') OR instr(event_json,'"Image":')))
+    OR (event_kind='context.compacted' AND instr(json_extract(event_json,'$.payload.ContextCompacted.reason'),'summary=fallback_digest'))
+    OR (event_kind='session.related_message.recorded' AND
+        json_extract(event_json,'$.payload.RelatedSessionMessageRecorded.direction')='received' AND
+        json_extract(event_json,'$.payload.RelatedSessionMessageRecorded.message.kind') IN ('instruction','result','progress'))
+    OR (event_kind='completion.chunk' AND (instr(event_json,'"Finished":') OR
+        instr(event_json,'"OpenToolCall":') OR instr(event_json,'"AppendToolCallArguments":')))
+)"#;
+
+// This index skips tool arguments and non-text telemetry before partial-reply replay.
+pub(crate) const CHAT_STREAM_FILTER: &str = r#"(event_kind='completion.chunk' AND
+    (instr(event_json,'"AppendText":') OR instr(event_json,'"AppendReasoning":') OR instr(event_json,'"AppendRefusal":')))"#;
+
+const TOOL_DELTA: &str = "EXISTS (SELECT 1 FROM json_each(event_json,'$.payload.CompletionChunk.deltas') d
+    WHERE json_type(d.value,'$.OpenToolCall')='object' OR json_type(d.value,'$.AppendToolCallArguments')='object'
+       OR json_type(d.value,'$.Finished')='object')";
+
+// Restrict the message anchor index to possible visible parts before checking
+// actual JSON elements. Tool-result and call-only message projections can be huge.
+pub(crate) const CHAT_MESSAGE_FILTER: &str = r#"(event_kind='message.appended' AND
+    (instr(event_json,'"Text":') OR instr(event_json,'"Refusal":') OR instr(event_json,'"Image":') OR instr(event_json,'"Reasoning":')))"#;
+
+const VISIBLE_PART: &str =
+    "EXISTS (SELECT 1 FROM json_each(e.event_json,'$.payload.MessageAppended.message.parts') p
+    WHERE length(json_extract(p.value,'$.Text.text'))>0
+       OR length(json_extract(p.value,'$.Refusal.text'))>0
+       OR json_type(p.value,'$.Image.image.hash')='text'
+       OR (length(json_extract(p.value,'$.Reasoning.text'))>0 AND
+           COALESCE(json_extract(p.value,'$.Reasoning.redacted'),0)=0))";
+
+impl SqliteSessionStore {
+    pub fn chat_display_source(
+        &self,
+        session: SessionId,
+        event: EventId,
+    ) -> Result<Option<EventEnvelope>> {
+        let sql = format!(
+            "SELECT 1 FROM events e WHERE session_id=?1 AND event_id=?2
+            AND (({CHAT_INDEX_FILTER} AND (event_kind!='message.appended' OR {VISIBLE_PART}) AND (event_kind!='completion.chunk' OR {TOOL_DELTA}))
+              OR (event_kind='completion.chunk' AND json_extract(event_json,'$.payload.CompletionChunk.llm_call_ordinal') BETWEEN 1 AND 2147483647 AND EXISTS (
+                SELECT 1 FROM json_each(event_json,'$.payload.CompletionChunk.deltas') d
+                WHERE length(json_extract(d.value,'$.AppendText.text'))>0 OR
+                      length(json_extract(d.value,'$.AppendRefusal.text'))>0 OR
+                      (length(json_extract(d.value,'$.AppendReasoning.text'))>0 AND
+                       COALESCE(json_extract(d.value,'$.AppendReasoning.redacted'),0)=0))))"
+        );
+        let visible = self
+            .connection
+            .query_row(
+                &sql,
+                params![session.to_string(), event.to_string()],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(storage_error)?
+            .is_some();
+        if visible {
+            self.load_event(session, event)
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn chat_window(
+        &self,
+        session: SessionId,
+        through: Option<i64>,
+    ) -> Result<ChatWindowResponse> {
+        // Readers in other processes can append. Keep projections and the stream
+        // resume point at one SQLite snapshot.
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(storage_error)?;
+        let id = session.to_string();
+        let cursor = tx
+            .query_row(
+                "SELECT coalesce(max(seq_id),0) FROM events WHERE session_id=?1 AND seq_id<=?2",
+                params![id, through.unwrap_or(i64::MAX)],
+                |r| r.get(0),
+            )
+            .map_err(storage_error)?;
+        let query = format!(
+            "SELECT seq_id FROM events e INDEXED BY idx_events_chat_seq
+            WHERE session_id=?1 AND seq_id<=?2 AND {CHAT_INDEX_FILTER}
+            AND (event_kind!='message.appended' OR {VISIBLE_PART}) AND (event_kind!='completion.chunk' OR {TOOL_DELTA})
+            ORDER BY seq_id DESC LIMIT ?3"
+        );
+        let mut seqs = read_seqs(&tx, &query, params![id, cursor, (PAGE + 1) as i64])?;
+        let older = (seqs.len() > PAGE).then(|| seqs.pop().unwrap());
+        seqs.reverse();
+        let events: Vec<_> = seqs
+            .iter()
+            .map(|&seq| display_at(&tx, &id, seq))
+            .collect::<Result<_>>()?;
+        let mut context = BTreeSet::new();
+        if through.is_none() {
+            latest_context(&tx, &id, cursor, &mut context)?;
+        }
+        paired_tool_requests(&tx, &id, &events, &mut context)?;
+        model_context(&tx, &id, &events, &mut context)?;
+        let partial = if through.is_none() {
+            active_partial(&tx, &id, cursor, &mut context)?
+        } else {
+            None
+        };
+        let context = context
+            .into_iter()
+            .filter(|seq| seqs.binary_search(seq).is_err())
+            .map(|seq| display_at(&tx, &id, seq))
+            .collect::<Result<_>>()?;
+        tx.commit().map_err(storage_error)?;
+        Ok(ChatWindowResponse {
+            events,
+            context,
+            cursor,
+            older,
+            partial,
+        })
+    }
+}
+
+fn latest_context(
+    conn: &Connection,
+    id: &str,
+    cursor: i64,
+    context: &mut BTreeSet<i64>,
+) -> Result<()> {
+    // The latest real exchange can precede thousands of tool calls.
+    let message = format!("SELECT seq_id FROM events e INDEXED BY idx_events_chat_role WHERE session_id=?1 AND {CHAT_MESSAGE_FILTER}
+        AND seq_id<=?2 AND json_extract(event_json,'$.payload.MessageAppended.message.role')=?3
+        AND {VISIBLE_PART} ORDER BY seq_id DESC LIMIT 1");
+    for role in ["User", "Assistant"] {
+        context.extend(read_seqs(conn, &message, params![id, cursor, role])?);
+    }
+    // Reasoning can arrive in a separate assistant message. Keep the most
+    // recent actual answer visible as well as that reasoning record.
+    context.extend(read_seqs(conn, &format!("SELECT e.seq_id FROM events e INDEXED BY idx_events_chat_role WHERE session_id=?1
+        AND {CHAT_MESSAGE_FILTER} AND seq_id<=?2
+        AND json_extract(event_json,'$.payload.MessageAppended.message.role')='Assistant'
+        AND EXISTS (SELECT 1 FROM json_each(event_json,'$.payload.MessageAppended.message.parts') p
+            WHERE length(json_extract(p.value,'$.Text.text'))>0 OR length(json_extract(p.value,'$.Refusal.text'))>0
+            OR json_type(p.value,'$.Image.image.hash')='text')
+        ORDER BY seq_id DESC LIMIT 1"),params![id,cursor])?);
+    // Seek only pending rows. A terminal turn can leave historical
+    // unresolved attempts in an imported or interrupted journal.
+    for select in [
+        "SELECT a.requested_seq_id FROM approval_projection a WHERE a.session_id=?1 AND a.status='pending'",
+        "SELECT a.requested_seq_id FROM tool_run_projection a WHERE a.session_id=?1 AND a.status='requested' AND a.tool_name='ask'",
+        "SELECT a.requested_seq_id FROM approval_projection p CROSS JOIN tool_run_projection a
+            ON a.session_id=p.session_id AND a.call_id=p.call_id WHERE p.session_id=?1 AND p.status='pending' AND a.status='requested'"
+    ] {
+        let sql=format!("{select} AND a.requested_seq_id IS NOT NULL AND NOT EXISTS
+            (SELECT 1 FROM turn_projection t WHERE t.session_id=a.session_id AND t.turn_id=a.turn_id
+            AND t.status IN ('cancelled','failed','completed'))
+            ORDER BY a.requested_seq_id DESC LIMIT 16");
+        context.extend(read_seqs(conn,&sql,[id])?);
+    }
+    for kind in [
+        "turn.started",
+        "turn.finished",
+        "session.participants.recorded",
+    ] {
+        context.extend(read_seqs(
+            conn,
+            "SELECT seq_id FROM events WHERE session_id=?1 AND event_kind=?2
+            AND seq_id<=?3 ORDER BY seq_id DESC LIMIT 1",
+            params![id, kind, cursor],
+        )?);
+    }
+    Ok(())
+}
+
+fn paired_tool_requests(
+    conn: &Connection,
+    id: &str,
+    events: &[ChatDisplayEvent],
+    context: &mut BTreeSet<i64>,
+) -> Result<()> {
+    // A human answer/approval starts a fresh turn. Its durable start
+    // explicitly points to the original call. Disallow unrelated turns and
+    // overwritten call IDs, even when the tool names happen to match.
+    for e in events {
+        if let Some(call) = e.payload["ToolExecutionFinished"]["call_id"].as_str() {
+            context.extend(read_seqs(conn,"SELECT r.requested_seq_id FROM tool_run_projection r
+                WHERE r.session_id=?1 AND r.call_id=?2 AND r.branch_id=?5 AND r.requested_seq_id<?4
+                AND (r.turn_id IS ?3 OR EXISTS (
+                    SELECT 1 FROM turn_projection t JOIN events s ON s.seq_id=t.event_seq_start
+                    WHERE t.session_id=r.session_id AND t.turn_id=?3 AND s.session_id=r.session_id
+                      AND s.branch_id=r.branch_id AND s.seq_id BETWEEN r.requested_seq_id AND ?4
+                      AND s.event_kind='turn.started'
+                      AND json_extract(s.event_json,'$.payload.TurnStarted.source') IN ('InputResume','ApprovalResume')
+                      AND json_extract(s.event_json,'$.payload.TurnStarted.resumed_from_call_id')=r.call_id))",
+                params![id,call,e.turn_id.map(|v|v.to_string()),e.seq_id,e.branch_id.to_string()])?);
+        }
+    }
+    Ok(())
+}
+
+fn model_context(
+    conn: &Connection,
+    id: &str,
+    events: &[ChatDisplayEvent],
+    context: &mut BTreeSet<i64>,
+) -> Result<()> {
+    // Find the latest primary model decision at the start of each visible
+    // turn segment (including the distant message anchors).
+    let mut anchors: BTreeMap<TurnId, i64> = BTreeMap::new();
+    for e in events {
+        if let Some(turn) = e.turn_id {
+            anchors.entry(turn).or_insert(e.seq_id);
+        }
+    }
+    let mut model_at: BTreeSet<i64> = anchors.into_values().collect();
+    model_at.extend(context.iter().copied());
+    for seq in model_at {
+        for sql in [
+            "SELECT s.seq_id FROM events e JOIN turn_projection t ON t.session_id=e.session_id AND t.turn_id=json_extract(e.event_json,'$.turn_id')
+                JOIN events s ON s.session_id=e.session_id AND s.event_kind='turn.started' AND s.seq_id BETWEEN t.event_seq_start AND ?2
+                WHERE e.session_id=?1 AND e.seq_id=?2 AND json_extract(s.event_json,'$.payload.TurnStarted.turn_id')=t.turn_id
+                ORDER BY s.seq_id DESC LIMIT 1",
+            "SELECT c.seq_id FROM events e JOIN turn_projection t ON t.session_id=e.session_id AND t.turn_id=json_extract(e.event_json,'$.turn_id')
+                JOIN events c ON c.session_id=e.session_id AND c.event_kind='completion.requested' AND c.seq_id BETWEEN t.event_seq_start AND ?2
+                WHERE e.session_id=?1 AND e.seq_id=?2 AND json_extract(c.event_json,'$.turn_id')=t.turn_id
+                  AND json_extract(c.event_json,'$.payload.CompletionRequested.llm_call_ordinal') BETWEEN 1 AND 2147483647
+                ORDER BY c.seq_id DESC LIMIT 1"
+        ] {
+            context.extend(read_seqs(conn, sql, params![id, seq])?);
+        }
+    }
+    // A finished call can record a different serving provider than its
+    // request. Anchor it for an assistant message, even across page cuts.
+    let message_seqs = context.iter().copied().chain(
+        events
+            .iter()
+            .filter(|e| e.payload["MessageAppended"]["message"]["role"] == "Assistant")
+            .map(|e| e.seq_id),
+    );
+    let mut finished_models = Vec::new();
+    for seq in message_seqs {
+        finished_models.extend(read_seqs(conn, "SELECT c.seq_id FROM events m
+            JOIN turn_projection t ON t.session_id=m.session_id AND t.turn_id=json_extract(m.event_json,'$.turn_id')
+            JOIN events c ON c.session_id=m.session_id AND c.event_kind='completion.finished'
+                AND c.seq_id BETWEEN t.event_seq_start AND m.seq_id
+            WHERE m.session_id=?1 AND m.seq_id=?2 AND m.event_kind='message.appended'
+                AND json_extract(m.event_json,'$.payload.MessageAppended.message.role')='Assistant'
+                AND json_extract(c.event_json,'$.turn_id')=t.turn_id
+                AND json_extract(c.event_json,'$.payload.CompletionFinished.llm_call_ordinal') BETWEEN 1 AND 2147483647
+            ORDER BY c.seq_id DESC LIMIT 1",params![id,seq])?);
+    }
+    context.extend(finished_models);
+    Ok(())
+}
+
+fn read_seqs(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(sql).map_err(storage_error)?;
+    stmt.query_map(params, |r| r.get(0))
+        .map_err(storage_error)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(storage_error)
+}
+
+fn active_partial(
+    conn: &Connection,
+    id: &str,
+    cursor: i64,
+    context: &mut BTreeSet<i64>,
+) -> Result<Option<ChatPartialReply>> {
+    let call = conn.query_row("SELECT e.seq_id,a.turn_id,json_extract(e.event_json,'$.payload.CompletionRequested.llm_call_ordinal')
+        FROM active_turn_projection a JOIN events e ON e.session_id=a.session_id AND e.event_kind='completion.requested'
+        WHERE a.session_id=?1 AND e.seq_id BETWEEN a.started_seq_id AND ?2 AND json_extract(e.event_json,'$.turn_id')=a.turn_id
+        AND json_extract(e.event_json,'$.payload.CompletionRequested.llm_call_ordinal') BETWEEN 1 AND 2147483647
+        ORDER BY e.seq_id DESC LIMIT 1",params![id,cursor],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,u32>(2)?)))
+        .optional().map_err(storage_error)?;
+    let Some((start, turn, ordinal)) = call else {
+        return Ok(None);
+    };
+    context.insert(start);
+    let reset = conn.query_row("SELECT 1 FROM events WHERE session_id=?1 AND event_kind IN ('message.appended','session.error','turn.finished')
+        AND seq_id BETWEEN ?2 AND ?3 AND json_extract(event_json,'$.turn_id')=?4
+        AND (event_kind!='message.appended' OR json_extract(event_json,'$.payload.MessageAppended.message.role')='Assistant') LIMIT 1",
+        params![id,start,cursor,turn],|_|Ok(())).optional().map_err(storage_error)?;
+    if reset.is_some() {
+        return Ok(None);
+    }
+    let sql = format!("SELECT seq_id,event_json FROM events INDEXED BY idx_events_chat_stream
+        WHERE session_id=?1 AND {CHAT_STREAM_FILTER} AND seq_id BETWEEN ?2 AND ?3 AND json_extract(event_json,'$.turn_id')=?4
+        AND json_extract(event_json,'$.payload.CompletionChunk.llm_call_ordinal')=?5 ORDER BY seq_id");
+    let mut stmt = conn.prepare_cached(&sql).map_err(storage_error)?;
+    let mut rows = stmt
+        .query(params![id, start, cursor, turn, ordinal])
+        .map_err(storage_error)?;
+    let mut partial: Option<ChatPartialReply> = None;
+    let mut budget = MAX_PARTIAL_BYTES;
+    while let Some(row) = rows.next().map_err(storage_error)? {
+        let event: EventEnvelope =
+            serde_json::from_str(&row.get::<_, String>(1).map_err(storage_error)?)?;
+        let EventPayload::CompletionChunk { deltas, .. } = &event.payload else {
+            continue;
+        };
+        for delta in deltas {
+            use bt_core::CompletionDelta::*;
+            let (field, value) = match delta {
+                AppendText { text }
+                | AppendRefusal {
+                    text: Some(text), ..
+                } => (0, text),
+                AppendReasoning {
+                    text: Some(text),
+                    summary,
+                    redacted: false,
+                    ..
+                } => (if *summary { 2 } else { 1 }, text),
+                _ => continue,
+            };
+            if value.is_empty() {
+                continue;
+            }
+            if partial.is_none() {
+                partial = Some(ChatPartialReply {
+                    event: display_event(event.clone(), row.get(0).map_err(storage_error)?)?,
+                    llm_call_ordinal: ordinal,
+                    text: String::new(),
+                    reasoning: String::new(),
+                    summary: String::new(),
+                    truncated: false,
+                });
+            }
+            let p = partial.as_mut().unwrap();
+            let target = match field {
+                0 => &mut p.text,
+                1 => &mut p.reasoning,
+                _ => &mut p.summary,
+            };
+            let visible = prefix(value, budget);
+            target.push_str(visible);
+            budget -= visible.len();
+            if visible.len() < value.len() {
+                p.truncated = true;
+                return Ok(partial);
+            }
+        }
+    }
+    Ok(partial)
+}

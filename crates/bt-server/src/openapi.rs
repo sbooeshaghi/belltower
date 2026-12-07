@@ -85,8 +85,15 @@ fn operation(route: &RouteSpec) -> Value {
     operation.insert("tags".to_owned(), json!([route.tag]));
     let mut parameters = path_parameters(route.path);
     let file = route.path.ends_with("/file");
+    if route.path.ends_with("/chat/search") {
+        parameters.push(json!({"name":"q","in":"query","required":true,"schema":{"type":"string","minLength":1,"maxLength":512}}));
+        parameters.push(json!({"name":"before","in":"query","description":"Exclusive journal sequence from the preceding response","schema":{"type":"integer","format":"int64"}}));
+    }
     if route.path == "/chats" {
         parameters.push(json!({"name":"activity_for","in":"query","schema":{"type":"string"},"description":"Participant whose own messages are excluded from incoming message heads"}));
+    }
+    if route.path.ends_with("/chat/window") {
+        parameters.push(json!({"name":"through","in":"query","description":"Inclusive upper journal sequence for backfill","schema":{"type":"integer","format":"int64"}}));
     }
     if route.path.ends_with("/endpoints") {
         parameters
@@ -324,11 +331,38 @@ const ROUTES: &[RouteSpec] = &[
     },
     RouteSpec {
         method: HttpMethod::Get,
+        path: "/sessions/{session_id}/chat/window",
+        tag: "sessions",
+        summary: "Read a bounded display window with continuation context.",
+        request: None,
+        response: Some("ChatWindowResponse"),
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Get,
+        path: "/sessions/{session_id}/chat/events/{event_id}",
+        tag: "sessions",
+        summary: "Read the original journal envelope for one displayable chat event.",
+        request: None,
+        response: Some("EventEnvelope"),
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Get,
         path: "/chats",
         tag: "sessions",
         summary: "List root conversations. Optional activity_for includes the latest incoming message sequence for each chat.",
         request: None,
         response: Some("ListSessionsResponse"),
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Get,
+        path: "/sessions/{session_id}/chat/search",
+        tag: "sessions",
+        summary: "Find literal text in chat messages and tool activity with q and an optional exclusive before sequence.",
+        request: None,
+        response: Some("ChatSearchResponse"),
         auth_required: true,
     },
     RouteSpec {

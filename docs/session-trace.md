@@ -252,7 +252,9 @@ and a subsequent `inspect` of a message are ordinary, independently recorded
 tool calls, so an offline reader can compare the retrieved passage with the
 original and the request the model received.
 
-The server also offers convenience views such as session and turn inspection. These combine facts into counts, status, or summaries. Some of their OpenAPI components still describe only a generic object. Clients that need the full typed history can read the event endpoints directly. [Protocol schemas](../crates/bt-protocol/src/openapi.rs)
+The browser's chat window is a read-only projection. Each message or tool preview points to its journal event by ID. Opening its evidence retrieves the original event. Export includes the full task regardless of which pages the reader opened.
+
+Session and turn inspections combine recorded facts into counts, status, or summaries. Some inspection schemas still describe a generic object. Clients that need the full typed history can read the event endpoints directly. [Protocol schemas](../crates/bt-protocol/src/openapi.rs)
 
 Each push freezes an independently retrievable snapshot. The filesystem remote shares identical content across turns, sessions and tasks. Use the archive’s existing `snapshot_hash` to pull a whole multiplayer task, including its child sessions, into the offline viewer. [Remote storage behavior](architecture/session-bundles-and-trace-sync.md#remote-sync)
 

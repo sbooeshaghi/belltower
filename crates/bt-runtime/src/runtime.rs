@@ -71,6 +71,8 @@ pub struct BelltowerRuntime {
     workspace: bt_workspace::Workspace,
     config: BelltowerConfig,
     store: Mutex<SqliteSessionStore>,
+    /// Let simultaneous dashboards share one cold replay without holding the journal writer.
+    usage_reports: Mutex<()>,
     #[cfg(any(test, feature = "test-support"))]
     store_append_fault: Mutex<Option<(usize, bt_core::BelltowerError)>>,
     approvals: Arc<ApprovalState>,

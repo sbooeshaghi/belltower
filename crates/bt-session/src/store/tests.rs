@@ -3475,6 +3475,398 @@ fn event_log_reconstructs_turn_instruction_provenance() {
 }
 
 #[test]
+fn chat_window_pages_inside_a_turn_without_losing_the_exchange_or_exact_sources() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+    let sid = session.session_id;
+    let turn = TurnId::new();
+    let event = |payload| {
+        EventEnvelope::new(sid, branch.branch_id, SpanKind::Agent, payload).with_turn_id(turn)
+    };
+    let mut expected = vec![
+        store
+            .append_event(&turn_started_event(&session, &branch, turn))
+            .unwrap(),
+    ];
+    for role in [Role::User, Role::Assistant, Role::System] {
+        let message = event(EventPayload::MessageAppended {
+            message: Message::text(role.clone(), "a real exchange"),
+        });
+        let seq = store.append_event(&message).unwrap();
+        if role == Role::System {
+            assert!(
+                store
+                    .chat_display_source(sid, message.event_id)
+                    .unwrap()
+                    .is_none()
+            );
+        } else {
+            expected.push(seq);
+        }
+    }
+    let call = ToolCallId::new("paired");
+    expected.push(
+        store
+            .append_event(&event(EventPayload::ToolCallRequested {
+                call_id: call.clone(),
+                tool_name: "read".into(),
+                arguments: serde_json::json!({"path":"a.txt"}),
+            }))
+            .unwrap(),
+    );
+    for i in 0..112 {
+        expected.push(
+            store
+                .append_event(&event(EventPayload::ToolCallRequested {
+                    call_id: ToolCallId::new(format!("other-{i}")),
+                    tool_name: "list".into(),
+                    arguments: serde_json::json!({}),
+                }))
+                .unwrap(),
+        );
+    }
+    let result = event(EventPayload::ToolExecutionFinished {
+        call_id: call.clone(),
+        tool_name: "read".into(),
+        result: bt_core::ToolResultEnvelope {
+            call_id: call,
+            tool_name: "read".into(),
+            images: vec![],
+            is_error: true,
+            output: serde_json::json!({"stdout":"δ".repeat(1_000_000),"exit_code":2}),
+            duration_ms: None,
+        },
+    });
+    let end = store.append_event(&result).unwrap();
+    expected.push(end);
+    let mut page = store.chat_window(sid, None).unwrap();
+    assert_eq!(page.cursor, end);
+    assert!(serde_json::to_vec(&page).unwrap().len() < 64 * 1024);
+    assert_eq!(page.events.len(), 48);
+    let shown = page.events.last().unwrap();
+    assert_eq!(shown.event_id, result.event_id);
+    assert!(shown.deferred);
+    assert_eq!(
+        shown.payload["ToolExecutionFinished"]["result"]["is_error"],
+        true
+    );
+    assert_eq!(
+        page.context
+            .iter()
+            .filter(|e| e.payload.get("MessageAppended").is_some())
+            .count(),
+        2
+    );
+    assert!(
+        page.context
+            .iter()
+            .any(|e| e.payload["ToolCallRequested"]["call_id"] == "paired")
+    );
+    assert_eq!(
+        store
+            .chat_display_source(sid, result.event_id)
+            .unwrap()
+            .unwrap()
+            .payload,
+        result.payload
+    );
+    assert!(
+        store
+            .chat_display_source(bt_core::SessionId::new(), result.event_id)
+            .unwrap()
+            .is_none()
+    );
+    store
+        .append_event(&turn_finished_event(&session, &branch, turn))
+        .unwrap();
+    let mut actual = vec![];
+    loop {
+        actual.extend(page.events.iter().map(|e| e.seq_id));
+        let Some(older) = page.older else { break };
+        page = store.chat_window(sid, Some(older)).unwrap();
+        assert_eq!(page.events.last().unwrap().seq_id, older);
+    }
+    actual.sort_unstable();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn chat_window_pairs_across_turns_only_with_a_recorded_resume_of_that_call() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+    let sid = session.session_id;
+    let original = TurnId::new();
+    let resumed = TurnId::new();
+    let event =
+        |turn, p| EventEnvelope::new(sid, branch.branch_id, SpanKind::Agent, p).with_turn_id(turn);
+    store
+        .append_event(&turn_started_event(&session, &branch, original))
+        .unwrap();
+    let request = |turn, id: &str| {
+        event(
+            turn,
+            EventPayload::ToolCallRequested {
+                tool_name: "ask".into(),
+                call_id: ToolCallId::new(id),
+                arguments: serde_json::json!({"question":id}),
+            },
+        )
+    };
+    let good = request(original, "question-A");
+    let unrelated = request(original, "other-id");
+    store.append_event(&good).unwrap();
+    store.append_event(&unrelated).unwrap();
+    store
+        .append_event(&turn_finished_event(&session, &branch, original))
+        .unwrap();
+    let mut resume =
+        turn_started_event_with_source(&session, &branch, resumed, TurnStartSource::InputResume);
+    if let EventPayload::TurnStarted {
+        resumed_from_call_id,
+        ..
+    } = &mut resume.payload
+    {
+        *resumed_from_call_id = Some(ToolCallId::new("question-A"));
+    }
+    store.append_event(&resume).unwrap();
+    for n in 0..54 {
+        let filler = event(
+            resumed,
+            EventPayload::SessionError {
+                class: bt_core::ErrorClass::Runtime,
+                code: "note".into(),
+                message: format!("note {n}"),
+                retryable: false,
+            },
+        );
+        store.append_event(&filler).unwrap();
+    }
+    for id in ["question-A", "other-id"] {
+        let call_id = ToolCallId::new(id);
+        let result = ToolResultEnvelope {
+            tool_name: "ask".into(),
+            call_id: call_id.clone(),
+            images: vec![],
+            is_error: false,
+            output: serde_json::json!({"value":"green"}),
+            duration_ms: None,
+        };
+        store
+            .append_event(&event(
+                resumed,
+                EventPayload::ToolExecutionFinished {
+                    call_id,
+                    tool_name: "ask".into(),
+                    result,
+                },
+            ))
+            .unwrap();
+    }
+    let page = store.chat_window(sid, None).unwrap();
+    assert!(!page.events.iter().any(|e| e.event_id == good.event_id));
+    assert!(page.context.iter().any(|e| e.event_id == good.event_id));
+    assert!(
+        !page
+            .context
+            .iter()
+            .any(|e| e.event_id == unrelated.event_id)
+    );
+}
+
+#[test]
+fn chat_window_preserves_reply_and_call_identity_when_previewing_large_records() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+    let sid = session.session_id;
+    let event = |p| EventEnvelope::new(sid, branch.branch_id, SpanKind::Agent, p);
+    let thought = || bt_core::MessagePart::Reasoning {
+        text: Some("thinking ".repeat(2000)),
+        summary: false,
+        redacted: false,
+        opaque_replay: Some(serde_json::json!({"internal":"test sentinel"})),
+    };
+    let answer = event(EventPayload::MessageAppended {
+        message: Message::new(
+            Role::Assistant,
+            vec![
+                thought(),
+                bt_core::MessagePart::Text {
+                    text: "The measured result is 7.".into(),
+                },
+            ],
+        ),
+    });
+    store.append_event(&answer).unwrap();
+    store
+        .append_event(&event(EventPayload::MessageAppended {
+            message: Message::new(Role::Assistant, vec![thought()]),
+        }))
+        .unwrap();
+    for i in 0..56 {
+        store
+            .append_event(&event(EventPayload::ToolCallRequested {
+                call_id: ToolCallId::new(format!("q{i}")),
+                tool_name: "read".into(),
+                arguments: serde_json::json!({"path":"./sample"}),
+            }))
+            .unwrap();
+    }
+    let actor = serde_json::json!({"origin":"operator","participant":"Lin"});
+    let spawn = event(EventPayload::SessionSpawned {
+        child_session_id: bt_core::SessionId::new(),
+        child_branch_id: bt_core::BranchId::new(),
+        objective: "Read sample".to_owned(),
+    })
+    .with_attribute("belltower.spawn.actor", actor.clone());
+    store.append_event(&spawn).unwrap();
+    let call_id = "i".repeat(450);
+    let nested = serde_json::json!({"giant":vec!["parameter data";8_000]});
+    let call = event(EventPayload::ToolCallRequested {
+        call_id: ToolCallId::new(call_id.clone()),
+        tool_name: "ask".into(),
+        arguments: serde_json::json!({"question":"Which sample?","choices":nested}),
+    });
+    store.append_event(&call).unwrap();
+    let page = store.chat_window(sid, None).unwrap();
+    let view = page
+        .context
+        .iter()
+        .find(|e| e.event_id == answer.event_id)
+        .unwrap();
+    assert!(view.deferred);
+    let msg = &view.payload["MessageAppended"]["message"];
+    assert_eq!(msg["role"], "Assistant");
+    assert!(
+        msg["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["Text"]["text"] == "The measured result is 7.")
+    );
+    assert!(!view.payload.to_string().contains("test sentinel"));
+    let v = page.events.last().unwrap();
+    assert!(v.deferred);
+    let args = &v.payload["ToolCallRequested"];
+    assert_eq!(args["call_id"], call_id);
+    assert_eq!(
+        page.events
+            .iter()
+            .find(|e| e.event_id == spawn.event_id)
+            .unwrap()
+            .attributes["belltower.spawn.actor"],
+        actor
+    );
+    assert_eq!(args["tool_name"], "ask");
+    assert_eq!(args["arguments"]["question"], "Which sample?");
+    assert_eq!(
+        store
+            .chat_display_source(sid, call.event_id)
+            .unwrap()
+            .unwrap()
+            .payload,
+        call.payload
+    );
+}
+
+#[test]
+fn chat_window_recovers_partial_model_and_pending_actions_before_the_page() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+    let sid = session.session_id;
+    let turn = TurnId::new();
+    store
+        .append_event(&turn_started_event(&session, &branch, turn))
+        .unwrap();
+    let event =
+        |p| EventEnvelope::new(sid, branch.branch_id, SpanKind::Agent, p).with_turn_id(turn);
+    let request = event(EventPayload::CompletionRequested {
+        llm_call_ordinal: 1,
+        provider: "local".into(),
+        model: "sample".into(),
+        message_count: 1,
+    });
+    store.append_event(&request).unwrap();
+    let ask = event(EventPayload::ToolCallRequested {
+        call_id: ToolCallId::new("pending"),
+        tool_name: "ask".into(),
+        arguments: serde_json::json!({"question":"Continue?"}),
+    });
+    store.append_event(&ask).unwrap();
+    let approval = event(EventPayload::ToolApprovalRequested {
+        call_id: ToolCallId::new("pending"),
+        tool_name: "ask".into(),
+        snapshot: None,
+    });
+    store.append_event(&approval).unwrap();
+    let fragment = |s: &str| {
+        event(EventPayload::CompletionChunk {
+            llm_call_ordinal: Some(1),
+            raw_chunk_index: None,
+            deltas: vec![bt_core::CompletionDelta::AppendText { text: s.into() }],
+        })
+    };
+    let internal = event(EventPayload::CompletionChunk {
+        llm_call_ordinal: Some(0),
+        raw_chunk_index: None,
+        deltas: vec![bt_core::CompletionDelta::AppendText {
+            text: "internal summary".to_owned(),
+        }],
+    })
+    .with_attribute("probe", serde_json::json!({"Finished":{}}));
+    store.append_event(&internal).unwrap();
+    assert!(
+        store
+            .chat_display_source(sid, internal.event_id)
+            .unwrap()
+            .is_none()
+    );
+    let prefix = fragment("before ");
+    store.append_event(&prefix).unwrap();
+    for n in 0..60 {
+        store
+            .append_event(&event(EventPayload::ToolCallRequested {
+                call_id: ToolCallId::new(n.to_string()),
+                tool_name: "list".into(),
+                arguments: serde_json::json!({}),
+            }))
+            .unwrap();
+    }
+    let end = store.append_event(&fragment("after")).unwrap();
+    let page = store.chat_window(sid, None).unwrap();
+    assert_eq!(page.cursor, end);
+    for id in [ask.event_id, approval.event_id, request.event_id] {
+        assert!(page.context.iter().any(|e| e.event_id == id));
+    }
+    let partial = page.partial.unwrap();
+    assert_eq!(partial.text, "before after");
+    assert_eq!(partial.event.event_id, prefix.event_id);
+    assert!(!partial.truncated);
+    assert!(
+        store
+            .chat_display_source(sid, prefix.event_id)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .chat_window(sid, page.older)
+            .unwrap()
+            .partial
+            .is_none()
+    );
+    store
+        .append_event(&event(EventPayload::MessageAppended {
+            message: Message::text(Role::Assistant, "saved"),
+        }))
+        .unwrap();
+    assert!(store.chat_window(sid, None).unwrap().partial.is_none());
+}
+
+#[test]
 fn chat_history_pages_from_the_tail_without_splitting_turns_or_replaying_new_posts() {
     let mut store = SqliteSessionStore::open_in_memory().unwrap();
     let (session, branch) = sample_session();
@@ -3746,7 +4138,8 @@ fn task_usage_keeps_each_generation_and_rejects_conflicting_attribution() {
         store.append_event(&finish).unwrap();
     }
     let reader = store.independent_reader().unwrap().unwrap();
-    let usage = reader.task_usage(sid).unwrap().total;
+    let (snapshot, old_cache) = reader.task_usage_snapshot(sid).unwrap();
+    let usage = snapshot.total;
     assert_eq!(usage.calls, 2);
     assert_eq!(usage.cost.usd.to_string(), "0.021");
     assert_eq!((usage.cost.settled_calls, usage.cost.pending_calls), (1, 2));
@@ -3765,6 +4158,24 @@ fn task_usage_keeps_each_generation_and_rejects_conflicting_attribution() {
         (updated.cost.settled_calls, updated.cost.pending_calls),
         (2, 1)
     );
+    // A newer receipt may arrive while a dashboard is reading the old snapshot.
+    // Saving that older report must preserve both newer cache entries.
+    store.save_usage_cache(&old_cache).unwrap();
+    let (fresh, misses) = reader.session_usage_snapshot(sid).unwrap();
+    assert_eq!(fresh, updated);
+    assert!(misses.is_empty());
+    store
+        .connection
+        .execute("DELETE FROM session_usage_cache", [])
+        .unwrap();
+    let (reread, _) = reader.session_usage_snapshot(sid).unwrap();
+    assert_eq!(reread, updated);
+    let reception_is_current: bool = store.connection.query_row(
+        "SELECT through_chunk=(SELECT max(chunk_id) FROM raw_chunks WHERE session_id=?1 AND llm_call_ordinal=1)
+         FROM model_receipt_cache WHERE session_id=?1 AND ordinal=1",
+        [sid.to_string()], |r| r.get(0),
+    ).unwrap();
+    assert!(reception_is_current);
 }
 
 #[test]
@@ -6682,6 +7093,94 @@ fn branch_message_and_command_pages_load_latest_window_then_backfill_older_histo
         .map(|command| command.raw_input)
         .collect::<Vec<_>>();
     assert_eq!(older_inputs, vec!["/one", "/two"]);
+}
+
+#[test]
+fn chat_search_pages_sparse_results_and_only_returns_visible_text() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    let (other, elsewhere) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+    store.create_session(&other, &elsewhere).unwrap();
+    let post = |store: &mut SqliteSessionStore, session_id, branch_id, message| {
+        let event = EventEnvelope::new(
+            session_id,
+            branch_id,
+            SpanKind::Session,
+            EventPayload::MessageAppended { message },
+        );
+        store.append_event(&event).unwrap();
+        event.event_id
+    };
+    let source = format!("{} quote: éclair {}", "İ".repeat(220), "x".repeat(200));
+    let first = post(
+        &mut store,
+        session.session_id,
+        branch.branch_id,
+        Message::text(Role::User, source),
+    );
+    for _ in 0..205 {
+        post(
+            &mut store,
+            session.session_id,
+            branch.branch_id,
+            Message::text(Role::User, "later"),
+        );
+    }
+    post(
+        &mut store,
+        other.session_id,
+        elsewhere.branch_id,
+        Message::text(Role::User, "éclair elsewhere"),
+    );
+    post(
+        &mut store,
+        session.session_id,
+        branch.branch_id,
+        Message::text(Role::System, "system éclair"),
+    );
+    post(
+        &mut store,
+        session.session_id,
+        branch.branch_id,
+        Message::from_part(
+            Role::Assistant,
+            bt_core::MessagePart::Reasoning {
+                text: Some("hidden éclair".into()),
+                summary: false,
+                redacted: true,
+                opaque_replay: None,
+            },
+        ),
+    );
+    let (empty, older) = store
+        .search_chat_page(session.session_id, "ÉCLAIR", None)
+        .unwrap();
+    assert!(empty.is_empty());
+    assert!(older.is_some());
+    let (matches, older) = store
+        .search_chat_page(session.session_id, "ÉCLAIR", older)
+        .unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].event_id, first);
+    assert!(matches[0].snippet.contains("quote: éclair"));
+    assert_eq!(older, None);
+
+    let mut hits = Vec::new();
+    let mut cursor = None;
+    loop {
+        let (matches, next) = store
+            .search_chat_page(session.session_id, "later", cursor)
+            .unwrap();
+        hits.extend(matches.into_iter().map(|hit| hit.seq_id));
+        if next.is_none() {
+            break;
+        }
+        assert!(cursor.is_none_or(|old| next.unwrap() < old));
+        cursor = next;
+    }
+    assert_eq!(hits.len(), 205);
+    assert!(hits.windows(2).all(|pair| pair[0] > pair[1]));
 }
 
 #[test]

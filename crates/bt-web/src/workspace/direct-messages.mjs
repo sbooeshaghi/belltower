@@ -1,6 +1,7 @@
 import {$, button, element} from './dom.mjs';
 import {messageId, wireTime} from './live.mjs';
 import {conversation} from './thread.mjs';
+import {mergeChatEvents, sessionChat} from './chat-window.mjs';
 import {markUnread} from './notifications.mjs';
 
 function stored(key) {
@@ -61,7 +62,7 @@ export function directMessages({live, storageKey, roster, own, name, avatar, ent
     thread.replaceChildren();
     if (v.older != null) thread.append(button('Earlier messages', () => earlier(v), 'text-button'));
     const rows = [...v.rows.values()].sort((a,b) => a.event.seq_id - b.event.seq_id);
-    for (const block of rows) thread.append(render(block, v.peer));
+    for (const block of rows) thread.append(render(block, v.peer, v.chat?.event));
     if (!rows.length) thread.append(element('p', 'Start a conversation with '+name(v.peer)+'.', 'empty'));
     if (position === 'prepend') thread.scrollTop = top + thread.scrollHeight - height;
     else if (position === 'end' || atEnd) thread.scrollTop = thread.scrollHeight;
@@ -71,9 +72,9 @@ export function directMessages({live, storageKey, roster, own, name, avatar, ent
     if (view !== v || v.loading || v.older == null) return;
     v.loading = true;
     try {
-      const page = await live.json(v.path+'/chat/history?through='+v.older, undefined, v.controller.signal);
+      const page = await v.chat.window(v.older, v.controller.signal);
       if (view !== v) return;
-      include(v, page.events); v.older = page.older; paint(v, 'prepend');
+      include(v, mergeChatEvents(page.context, page.events)); v.older = page.older; paint(v, 'prepend');
     } catch (error) { if (view === v) status.textContent = error.message; }
     finally { v.loading = false; }
   }
@@ -85,12 +86,13 @@ export function directMessages({live, storageKey, roster, own, name, avatar, ent
       if (view !== v) return;
       v.path = '/sessions/'+session.session_id;
       v.branch = session.branch_id;
-      const page = await live.json(v.path+'/chat/history', undefined, signal);
+      v.chat = sessionChat(live, session.session_id);
+      const page = await v.chat.window(null, signal);
       if (view !== v) return;
-      v.ready = true; v.older = page.older; v.cursor = page.cursor;
-      include(v, page.events); paint(v, 'end'); controls();
+      v.ready = true; v.older = page.older; v.cursor = page.cursor ?? 0;
+      include(v, mergeChatEvents(page.context, page.events)); paint(v, 'end'); controls();
       onView?.();
-      await live.watch(session.session_id, page.cursor, signal, event => {
+      await live.watch(session.session_id, v.cursor, signal, event => {
         if (view === v && include(v, [event])) {
           v.cursor = event.seq_id; paint(v); onView?.();
         }

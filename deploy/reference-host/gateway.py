@@ -21,8 +21,10 @@ from workers import REPO, Workers
 COOKIE = "__Host-bt-user"
 FLOW = "__Host-bt-login"
 ID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
+CHAT_READ = r"chat/(?:history|window|search|events/" + ID + ")"
 GET = re.compile(
-    r"(?:approval-mode|approvals|workflow|usage|task-usage|chat/history|events/stream|images/sha256:[0-9a-f]{64}|directory|file|task\.bttrace|branches/"
+    r"(?:approval-mode|approvals|location|workflow|usage|task-usage|" + CHAT_READ
+    + r"|events/stream|images/sha256:[0-9a-f]{64}|directory|file|task\.bttrace|branches/"
     + ID
     + "/turns/"
     + ID
@@ -359,6 +361,7 @@ async def asset(request):
     if name not in {
         "style.css",
         "app.mjs",
+        "chat-window.mjs",
         "dom.mjs",
         "direct-messages.mjs",
         "notifications.mjs",
@@ -512,7 +515,8 @@ async def proxy_workspace(request):
         direct = [] if session in roots else store.direct_readers(space, session, subject)
         if direct and not (
             (method == "POST" and action == "chat") or
-            (method == "GET" and (action in ("chat/history", "events/stream", "task.bttrace")
+            (method == "GET" and (action in ("events/stream", "task.bttrace")
+                                  or re.fullmatch(CHAT_READ, action)
                                   or re.fullmatch(r"images/sha256:[0-9a-f]{64}", action)))
         ):
             raise PermissionError()

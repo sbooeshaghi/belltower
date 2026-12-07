@@ -15,6 +15,28 @@ impl BelltowerRuntime {
             .load_events_after(session_id, after_seq_id, limit)
     }
 
+    pub fn chat_window(
+        &self,
+        session_id: SessionId,
+        through: Option<i64>,
+    ) -> Result<bt_core::ChatWindowResponse> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .chat_window(session_id, through)
+    }
+
+    pub fn chat_display_source(
+        &self,
+        session_id: SessionId,
+        event_id: bt_core::EventId,
+    ) -> Result<Option<EventEnvelope>> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .chat_display_source(session_id, event_id)
+    }
+
     pub fn chat_history(
         &self,
         session_id: SessionId,
@@ -27,18 +49,38 @@ impl BelltowerRuntime {
     }
 
     pub fn session_usage(&self, session_id: SessionId) -> Result<bt_core::SessionUsageSummary> {
-        let store = self
-            .store
-            .lock()
-            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
-        store.exact_session_usage(session_id)
+        self.usage_report(|reader| reader.session_usage_snapshot(session_id))
     }
 
     pub fn task_usage(&self, session_id: SessionId) -> Result<bt_core::TaskUsage> {
-        self.store
-            .lock()
-            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
-            .task_usage(session_id)
+        self.usage_report(|reader| reader.task_usage_snapshot(session_id))
+    }
+
+    fn usage_report<T>(
+        &self,
+        read: impl FnOnce(&SqliteSessionStore) -> Result<(T, bt_session::UsageCacheUpdates)>,
+    ) -> Result<T> {
+        let _report = self.usage_reports.lock().map_err(|_| {
+            bt_core::BelltowerError::InvalidState("usage reporting lock poisoned".into())
+        })?;
+        let writer = || {
+            self.store
+                .lock()
+                .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))
+        };
+        let store = writer()?;
+        if let Some(reader) = store.independent_reader()? {
+            drop(store);
+            let (report, updates) = read(&reader)?;
+            if !updates.is_empty() {
+                writer()?.save_usage_cache(&updates)?;
+            }
+            Ok(report)
+        } else {
+            let (report, updates) = read(&store)?;
+            store.save_usage_cache(&updates)?;
+            Ok(report)
+        }
     }
 
     pub fn pending_billing_receipts(&self) -> Result<Vec<bt_core::PendingReceipt>> {
@@ -154,6 +196,18 @@ impl BelltowerRuntime {
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?
             .search_session_history(session_id, branch_id, query, limit)
+    }
+
+    pub fn search_chat_page(
+        &self,
+        session_id: SessionId,
+        query: &str,
+        before: Option<i64>,
+    ) -> Result<(Vec<bt_core::SessionSearchMatch>, Option<i64>)> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .search_chat_page(session_id, query, before)
     }
 
     pub fn raw_chunks(&self, session_id: SessionId, limit: usize) -> Result<Vec<RawChunkRecord>> {
@@ -297,5 +351,46 @@ impl BelltowerRuntime {
             .load_branches(session_id)?
             .into_iter()
             .find(|branch| branch.is_default))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_report_can_wait_while_the_workspace_accepts_a_message() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let runtime =
+            BelltowerRuntime::open(BelltowerConfig::from_embedded().unwrap(), file.path()).unwrap();
+        let (session, branch) = runtime
+            .create_session(
+                "/tmp/project".into(),
+                ConnectionId::new("openai"),
+                None,
+                SessionToolMode::Extended,
+                None,
+                None,
+            )
+            .unwrap();
+        let sid = session.session_id;
+        let before = runtime.chat_window(sid, None).unwrap().cursor;
+        runtime
+            .usage_report(|reader| {
+                let snapshot = reader.task_usage_snapshot(sid)?;
+                assert!(
+                    runtime.store.try_lock().is_ok(),
+                    "usage replay holds the controller lock"
+                );
+                runtime.append_message(
+                    &session,
+                    &branch,
+                    Role::User,
+                    "Message during usage replay",
+                )?;
+                Ok(snapshot)
+            })
+            .unwrap();
+        assert!(runtime.chat_window(sid, None).unwrap().cursor > before);
     }
 }

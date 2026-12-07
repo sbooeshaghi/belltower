@@ -6,6 +6,8 @@ pub use execution::*;
 mod billing;
 pub mod billing_receipt;
 mod branches;
+mod chat_window;
+pub use chat_window::*;
 mod completion_identity;
 pub use billing::*;
 pub use completion_identity::*;

@@ -5543,6 +5543,22 @@ fn session_workflow_reports_runtime_and_status_counts() {
         )
         .expect("approval requested");
 
+    // A workflow read needs readiness and counts. It must not replay accounting
+    // for this tree or populate the persistent usage cache.
+    let audit = rusqlite::Connection::open(file.path()).unwrap();
+    audit
+        .execute("DELETE FROM session_usage_cache", [])
+        .unwrap();
+    runtime
+        .record_tool_call_requested(
+            root_session.session_id,
+            root_branch.branch_id,
+            ToolCallId::new("empty-ask"),
+            "ask".into(),
+            serde_json::json!({"question":"\u{2003}"}),
+            None,
+        )
+        .unwrap();
     let workflow = runtime
         .session_workflow(working_child.session_id)
         .expect("workflow inspection")
@@ -5556,6 +5572,34 @@ fn session_workflow_reports_runtime_and_status_counts() {
     assert_eq!(workflow.status_counts.completed, 0);
     assert_eq!(workflow.nodes[0].child_session_count, 1);
     assert!(workflow.nodes[1].is_focus);
+    let cached: u32 = audit
+        .query_row("SELECT count(*) FROM session_usage_cache", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(cached, 0);
+    runtime
+        .record_tool_call_requested(
+            root_session.session_id,
+            root_branch.branch_id,
+            ToolCallId::new("valid-ask"),
+            "ask".into(),
+            serde_json::json!({"question":"Which reference?"}),
+            None,
+        )
+        .unwrap();
+    let workflow = runtime
+        .session_workflow(root_session.session_id)
+        .unwrap()
+        .unwrap();
+    let inspect = runtime
+        .inspect_session(root_session.session_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(inspect.pending_input_count, 1);
+    assert_eq!(
+        workflow.nodes[0].runtime_state,
+        SessionRuntimeState::WaitingOnInput
+    );
+    assert_eq!(workflow.nodes[0].runtime_state, inspect.runtime_state);
 }
 
 #[test]

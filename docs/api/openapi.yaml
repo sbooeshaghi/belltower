@@ -886,6 +886,118 @@
         ],
         "type": "object"
       },
+      "ChatDisplayEvent": {
+        "properties": {
+          "attributes": {
+            "additionalProperties": true,
+            "description": "Display-only attribution carried by a recorded spawn.",
+            "type": "object"
+          },
+          "branch_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "deferred": {
+            "description": "Presentation content was shortened; fetch the source by event_id.",
+            "type": "boolean"
+          },
+          "event_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "occurred_at": {
+            "description": "Timestamp in the `time` crate's default serde representation: [year, day_of_year, hour, minute, second, nanosecond, offset_hour, offset_minute, offset_second].",
+            "items": false,
+            "maxItems": 9,
+            "minItems": 9,
+            "prefixItems": [
+              {
+                "description": "calendar year",
+                "maximum": 9999,
+                "minimum": -9999,
+                "type": "integer"
+              },
+              {
+                "description": "ordinal day of the year",
+                "maximum": 366,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "description": "hour",
+                "maximum": 23,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "description": "minute",
+                "maximum": 59,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "description": "second",
+                "maximum": 59,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "description": "nanosecond",
+                "maximum": 999999999,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "description": "UTC offset hours",
+                "maximum": 25,
+                "minimum": -25,
+                "type": "integer"
+              },
+              {
+                "description": "UTC offset minutes",
+                "maximum": 59,
+                "minimum": -59,
+                "type": "integer"
+              },
+              {
+                "description": "UTC offset seconds",
+                "maximum": 59,
+                "minimum": -59,
+                "type": "integer"
+              }
+            ],
+            "type": "array"
+          },
+          "payload": {
+            "description": "Display payload, using the original journal variant and field names."
+          },
+          "seq_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "session_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "turn_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "seq_id",
+          "event_id",
+          "session_id",
+          "branch_id",
+          "occurred_at",
+          "payload",
+          "deferred"
+        ],
+        "type": "object"
+      },
       "ChatHistoryResponse": {
         "properties": {
           "cursor": {
@@ -910,6 +1022,107 @@
         },
         "required": [
           "events",
+          "cursor"
+        ],
+        "type": "object"
+      },
+      "ChatPartialReply": {
+        "properties": {
+          "event": {
+            "$ref": "#/components/schemas/ChatDisplayEvent"
+          },
+          "llm_call_ordinal": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reasoning": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "event",
+          "llm_call_ordinal",
+          "text",
+          "reasoning",
+          "summary",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "ChatSearchResponse": {
+        "properties": {
+          "older": {
+            "description": "Search strictly before this sequence for the next page.\nA sparse search can have another page even when this one has no matches.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/SessionSearchMatch"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "type": "object"
+      },
+      "ChatWindowResponse": {
+        "properties": {
+          "context": {
+            "description": "Out-of-window records. Merge by event_id in journal order.",
+            "items": {
+              "$ref": "#/components/schemas/ChatDisplayEvent"
+            },
+            "type": "array"
+          },
+          "cursor": {
+            "description": "Resume SSE strictly after this journal sequence.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/ChatDisplayEvent"
+            },
+            "type": "array"
+          },
+          "older": {
+            "description": "Inclusive upper bound for the preceding page.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "partial": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatPartialReply"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "events",
+          "context",
           "cursor"
         ],
         "type": "object"
@@ -1458,6 +1671,41 @@
         },
         "type": "object"
       },
+      "ContextCheckpoint": {
+        "additionalProperties": false,
+        "description": "Portable working history at a checkpoint. The ordered IDs include the\nsynthetic summary at its actual position. Later messages remain visible.",
+        "properties": {
+          "message_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "through_event_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "through_message_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "tool_previews": {
+            "items": {
+              "$ref": "#/components/schemas/ContextToolPreview"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "through_message_id",
+          "message_ids"
+        ],
+        "type": "object"
+      },
       "ContextCompactionDto": {
         "additionalProperties": false,
         "properties": {
@@ -1618,7 +1866,8 @@
       "ContextCompactionPhase": {
         "enum": [
           "manual",
-          "pre_turn"
+          "pre_turn",
+          "post_tool"
         ],
         "type": "string"
       },
@@ -1801,6 +2050,30 @@
         "required": [
           "present",
           "char_count"
+        ],
+        "type": "object"
+      },
+      "ContextToolPreview": {
+        "additionalProperties": false,
+        "description": "The bounded excerpt that replaced one result part in the working prompt.",
+        "properties": {
+          "message_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "part_index": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "preview": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id",
+          "part_index",
+          "preview"
         ],
         "type": "object"
       },
@@ -3269,6 +3542,16 @@
               "ContextCompacted": {
                 "additionalProperties": false,
                 "properties": {
+                  "checkpoint": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/ContextCheckpoint"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "compaction_id": {
                     "default": "00000000-0000-0000-0000-000000000000",
                     "format": "uuid",
@@ -5764,8 +6047,161 @@
         "type": "object"
       },
       "SessionSearchMatch": {
-        "description": "SessionSearchMatch is defined in bt-core or bt-protocol and serialized through bt-protocol.",
+        "properties": {
+          "branch_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "command_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "event_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SessionSearchMatchKind"
+          },
+          "matched_field": {
+            "type": "string"
+          },
+          "message_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "occurred_at": {
+            "description": "Timestamp in the `time` crate's default serde representation: [year, day_of_year, hour, minute, second, nanosecond, offset_hour, offset_minute, offset_second].",
+            "items": false,
+            "maxItems": 9,
+            "minItems": 9,
+            "prefixItems": [
+              {
+                "description": "calendar year",
+                "maximum": 9999,
+                "minimum": -9999,
+                "type": "integer"
+              },
+              {
+                "description": "ordinal day of the year",
+                "maximum": 366,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "description": "hour",
+                "maximum": 23,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "description": "minute",
+                "maximum": 59,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "description": "second",
+                "maximum": 59,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "description": "nanosecond",
+                "maximum": 999999999,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "description": "UTC offset hours",
+                "maximum": 25,
+                "minimum": -25,
+                "type": "integer"
+              },
+              {
+                "description": "UTC offset minutes",
+                "maximum": 59,
+                "minimum": -59,
+                "type": "integer"
+              },
+              {
+                "description": "UTC offset seconds",
+                "maximum": 59,
+                "minimum": -59,
+                "type": "integer"
+              }
+            ],
+            "type": "array"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Role"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "seq_id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "session_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "tool_call_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tool_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "turn_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_id",
+          "branch_id",
+          "seq_id",
+          "event_id",
+          "occurred_at",
+          "kind",
+          "matched_field",
+          "snippet"
+        ],
         "type": "object"
+      },
+      "SessionSearchMatchKind": {
+        "enum": [
+          "message",
+          "operator_command",
+          "tool_call",
+          "tool_result",
+          "session_error",
+          "plan",
+          "context"
+        ],
+        "type": "string"
       },
       "SessionSearchResponse": {
         "additionalProperties": false,
@@ -8252,6 +8688,59 @@
         ]
       }
     },
+    "/sessions/{session_id}/chat/events/{event_id}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "event_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventEnvelope"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Belltower error response"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Read the original journal envelope for one displayable chat event.",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
     "/sessions/{session_id}/chat/history": {
       "get": {
         "parameters": [
@@ -8292,6 +8781,124 @@
           }
         ],
         "summary": "Read recent chat activity, or an older page through an inclusive sequence.",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/sessions/{session_id}/chat/search": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exclusive journal sequence from the preceding response",
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSearchResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Belltower error response"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Find literal text in chat messages and tool activity with q and an optional exclusive before sequence.",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/sessions/{session_id}/chat/window": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive upper journal sequence for backfill",
+            "in": "query",
+            "name": "through",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatWindowResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Belltower error response"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Read a bounded display window with continuation context.",
         "tags": [
           "sessions"
         ]

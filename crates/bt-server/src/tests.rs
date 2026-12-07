@@ -743,6 +743,47 @@ async fn shared_chat_posts_are_attributed_and_retryable_without_starting_a_turn(
         })
         .collect();
     assert_eq!(posts, ["Ada", "Lin"]);
+    let client = Client::new();
+    let get = |suffix: &str| {
+        server.request(
+            &client,
+            Method::GET,
+            &format!("sessions/{session}/chat/{suffix}"),
+        )
+    };
+    let hits: bt_protocol::ChatSearchResponse = get("search?q=reading")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(hits.results.len(), 2);
+    assert_eq!(hits.older, None);
+    let hit = &hits.results[0];
+    assert_eq!(hit.snippet, "Second reading: 12");
+    let source: EventEnvelope = get(&format!("events/{}", hit.event_id))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        Some(&source),
+        events
+            .events
+            .iter()
+            .find(|event| event.event_id == hit.event_id)
+    );
+    assert_eq!(
+        get("search?q=%20").send().await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
     assert!(api.session_turns(session).await.unwrap().turns.is_empty());
 }
 
@@ -754,6 +795,12 @@ async fn missing_session_read_routes_return_not_found() {
 
     let paths = vec![
         format!("sessions/{missing_session_id}"),
+        format!("sessions/{missing_session_id}/chat/window"),
+        format!("sessions/{missing_session_id}/chat/search?q=reading"),
+        format!(
+            "sessions/{missing_session_id}/chat/events/{}",
+            bt_core::EventId::new()
+        ),
         format!("sessions/{missing_session_id}/events"),
         format!("sessions/{missing_session_id}/turns"),
         format!("sessions/{missing_session_id}/messages"),

@@ -922,6 +922,25 @@ dialog pre {
 #setup-limits[open] > :not(summary) { margin-top: 8px; }
 #budget-error:empty { display: none; }
 
+#thread { overflow-anchor: none; }
+.stream-gap { color: var(--muted); white-space: pre-wrap; }
+.search-results {
+  display: grid;
+  gap: 3px;
+  max-height: min(24vh, 12rem);
+  overflow: auto;
+  padding: 5px max(20px, calc((100% - var(--width)) / 2));
+}
+.search-hit {
+  border: 0;
+  border-radius: 5px;
+  padding: 5px 8px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.search-hit[aria-current], .search-hit:hover { background: var(--tint); }
 .thread .current-match { outline: 2px solid #bc8733; outline-offset: 2px; border-radius: 5px; }
 @media (max-width: 560px) { #matches { white-space: normal; max-width: 14ch; } }
 

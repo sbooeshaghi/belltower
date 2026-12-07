@@ -14,6 +14,7 @@ impl BelltowerRuntime {
         let branches = store.load_branches(session_id)?;
         let active_branch = branches.iter().find(|branch| branch.is_default).cloned();
         let metrics = store.load_session_inspection_metrics(session_id)?;
+        let pending_input_count = store.pending_input_count(session_id)?;
         let usage = store.exact_session_usage(session_id)?;
         let cost_projection = store.load_cost_summary(session_id)?;
         let cost_summary = match cost_projection {
@@ -68,20 +69,13 @@ impl BelltowerRuntime {
 
         let control = self.load_session_control(session_id)?;
         let pending_steers = self.load_pending_steers(session_id)?;
-        let pending_input_count = self.pending_inputs(session_id)?.len() as u32;
         let cancel_requested = control.as_ref().is_some_and(|state| state.cancel_requested);
-        let active_turn_in_progress = metrics.active_turn_count > 0;
-        let runtime_state = if pending_input_count > 0 {
-            SessionRuntimeState::WaitingOnInput
-        } else if metrics.pending_approval_count > 0 {
-            SessionRuntimeState::WaitingOnApproval
-        } else if active_turn_in_progress && cancel_requested {
-            SessionRuntimeState::CancelRequested
-        } else if active_turn_in_progress {
-            SessionRuntimeState::Working
-        } else {
-            SessionRuntimeState::Idle
-        };
+        let runtime_state = session_runtime_state(
+            pending_input_count,
+            metrics.pending_approval_count,
+            metrics.active_turn_count,
+            cancel_requested,
+        );
 
         Ok(Some(SessionInspection {
             session,

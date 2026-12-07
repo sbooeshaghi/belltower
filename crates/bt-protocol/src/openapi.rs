@@ -23,7 +23,9 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
     generator.subschema_for::<crate::SendMessageOutcome>();
     generator.subschema_for::<crate::SendMessageResponse>();
     generator.subschema_for::<crate::ApproveToolRequest>();
+    generator.subschema_for::<crate::ChatSearchResponse>();
     generator.subschema_for::<crate::ChatHistoryResponse>();
+    generator.subschema_for::<crate::ChatWindowResponse>();
     generator.subschema_for::<bt_core::SessionUsageSummary>();
     generator.subschema_for::<bt_core::TaskUsage>();
     generator.subschema_for::<crate::SessionEventsResponse>();
@@ -57,7 +59,6 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
         "SessionInspection",
         "SessionLineageInspection",
         "SessionQueueInspection",
-        "SessionSearchMatch",
         "SessionToolCallInspection",
         "SessionTreeInspection",
         "SessionWorkflowInspection",
