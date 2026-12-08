@@ -4,16 +4,18 @@ Belltower uses the same workspace UI in the desktop app and the browser. A Mac c
 
 ## Open the app
 
-Download the **Apple silicon** or **Intel** Mac artifact from a successful [Belltower desktop build](https://github.com/sbooeshaghi/belltower/actions/workflows/desktop.yml). Unzip the download and move **Belltower.app** to Applications. The preview supports macOS 13 or later. These builds have an ad-hoc signature. Apple notarization is pending.
+Unzip the Mac ZIP and move **Belltower.app** to Applications. A universal ZIP works on both Apple silicon and Intel. The architecture-specific ZIPs from a successful [Belltower desktop build](https://github.com/sbooeshaghi/belltower/actions/workflows/desktop.yml) also include a prebuilt workspace runtime. The preview supports macOS 13 or later. These builds have an ad-hoc signature. Apple notarization is pending.
 
 **To join**, paste an invitation into **Join a workspace** and sign in with ORCID, or open the same link directly in a browser. Joining requires only the invitation and an internet connection.
 
-**To host**, open Docker Desktop on your Mac and choose **Start hosting** in Belltower. The first time, the app installs the bundled runtime in Docker. Choose **Approve with ORCID**, compare the code, and approve this computer. Your workspace opens when OpenSci confirms the connection.
+**To host**, open Docker Desktop on your Mac and choose **Start hosting** in Belltower. On first use the app loads the bundled runtime, or builds it locally for the lightweight universal ZIP. Choose **Approve with ORCID**, compare the code, and approve this computer. Your workspace opens when OpenSci confirms the connection.
 
 1. Open **Provider keys** on the app home or **Settings** inside your workspace. Add your model and search keys using the same credential store as the CLI.
 2. Choose **Invite** from the workspace menu and send the single-use link to your collaborator. Each person signs in with their own ORCID.
 3. Keep the Mac awake, Docker running, and the host online while collaborating. Closing the window leaves hosting active. **Stop hosting** disconnects guests and preserves the workspace. **Start hosting** reconnects it.
 4. Use **Download trace (.bttrace)** from a chat's menu to review the session offline.
+
+For a [bug report](https://github.com/sbooeshaghi/belltower/issues/new), include whether you were hosting or joining, what you clicked, what happened, and the event ID if the chat showed one. A full trace can contain both participants' messages and files. Share that evidence privately when needed.
 
 The Mac stores its host identity, provider credentials, and workspace journals under `~/Library/Application Support/OpenSci/WorkspaceHost/`. Shared files live in the original Docker engine's per-workspace volumes. Each workspace worker is isolated from the host filesystem, credentials, Docker socket, and network. Model calls and web search/fetch use the gateway's connection. To bring a public file into a workspace, ask the agent to download it with `web_fetch`.
 

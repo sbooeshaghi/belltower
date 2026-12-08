@@ -39,3 +39,18 @@ These commands verify both public example archives from a checkout.
 cargo run --locked --bin bt-record -- verify examples/recording/plate-reader.bttrace
 cargo run --locked --bin bt-record -- verify examples/recording/multiplayer-plate-reader.bttrace
 ```
+
+## Desktop and OpenSci follow-up
+
+The desktop pass followed both entry points from enrollment and invitation through the team gateway to the native controller, worker, provider credential store, journal and offline reader. The [crate map](../architecture/overview.md#workspace-structure) and the earlier findings above cover the harness beneath both entry points.
+
+| Area | Finding and disposition |
+| --- | --- |
+| Browser state | On one router origin, two hosts can serve copies with identical workspace, chat and participant IDs. Drafts, read positions and closed subagent tabs now include the host route in their storage scope. Direct installations and recorded examples keep their existing scope. The first chat listing also supplies notification positions. |
+| Invitations | The browser checks membership before attempting redemption. A temporary host failure preserves the invitation. If the reply is lost after a successful redemption, opening it again resumes the existing membership. A successful reply identifies the workspace to open. Recorded examples only show workspace actions they can perform. |
+| Sign-in and credentials | The original author.link adapter owns its optional public-profile refresh. Direct ORCID and routed hosts use the verified name from sign-in. The native launcher and client share the endpoint-first token file order, including the fallback for older installations. Provider keys still use the installation's existing CLI store. |
+| Release and tests | The two-person routed test covers host enrollment, guest access, owner-only keys and reopening after a restart. Its Docker case retries a direct message with the same ID and verifies the attribution and single message in a native export. Both desktop packaging jobs explicitly install the Go toolchain. |
+
+The existing Lean reconnect export verified offline with 221 events and 53 raw evidence entries. Its two terminal connections identified the same compiler process, one compiler start, exit status zero and a matching compiled object. Both public plate-reader archives also passed native verification. These checks can be repeated on the saved evidence without contacting a model.
+
+Standalone server hosting, direct and container workers, historic event versions and existing operator-enrolled hosts remain supported. Each still has a reader, an installation, or a tested workflow. The old top-level project summary now points to the maintained module map.

@@ -1,4 +1,5 @@
 import {configureWorkspaceTransport} from './assets/live.mjs';
+import {openInvitation} from './invitation.mjs';
 
 const pin = location.pathname.split('/')[2];
 const page = document.getElementById('loading');
@@ -97,22 +98,19 @@ async function start() {
   }
   const invite = JSON.parse(sessionStorage.getItem(inviteKey) || 'null');
   if (!invite) { await open(); return; }
-  const [token, space] = invite;
-  if (!/^[a-zA-Z0-9_-]{43}$/.test(token) || !/^[a-f0-9-]{36}$/.test(space)) throw new Error('Invalid invitation.');
-  const existing = await request('/api/workspace?space=' + space);
-  await existing.body?.cancel();
-  async function enter() {
-    sessionStorage.removeItem(inviteKey);
-    const url = new URL(location.href); url.searchParams.set('space', space);
-    history.replaceState(null, '', url);
-    await open();
-  }
-  if (existing.ok) { await enter(); return; }
-  offer('Join this workspace as ' + account.name + '.', 'Accept invitation', async () => {
-    const response = await request('/join/' + token, {method:'POST'});
-    await response.body?.cancel();
-    if (response.status !== 303) throw new Error('This invitation expired or was already used.');
-    await enter();
+  await openInvitation(request, invite, {
+    offer:accept => offer('Join this workspace as ' + account.name + '.', 'Accept invitation', accept),
+    invalid() {
+      sessionStorage.removeItem(inviteKey);
+      page.textContent = 'This invitation is invalid, expired, or already used. Ask the workspace owner for a new link.';
+    },
+    async enter(space) {
+      sessionStorage.removeItem(inviteKey);
+      const url = new URL(location.href);
+      url.searchParams.set('space', space);
+      history.replaceState(null, '', url);
+      await open();
+    }
   });
 }
 

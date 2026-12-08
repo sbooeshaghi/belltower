@@ -1,11 +1,32 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {messageNotices} from '../src/workspace/notifications.mjs';
+import {workspaceStorageScope} from '../src/workspace/live.mjs';
 
 function browserStorage() {
   const values = new Map();
   return {getItem:key => values.get(key), setItem:(key, value) => values.set(key, value)};
 }
+
+test('copies of a workspace on two hosts keep separate read positions after reconnect', () => {
+  const storage = browserStorage();
+  const space = 'shared-workspace', account = 'same-orcid';
+  assert.equal(workspaceStorageScope(space, '/workspace'), space);
+  const open = host => messageNotices(
+    workspaceStorageScope(space, '/connect/' + host + '/workspace') + '.' + account + '.notices.',
+    storage, () => {});
+  const first = open('first-host'), second = open('second-host');
+  const empty = {incoming:{}}, message = {incoming:{chat:7}, direct_incoming:{peer:12}};
+  for (const host of [first, second]) { host.update(empty); host.update(message); }
+  first.read('chat/chat', 7);
+  first.read('dm/peer', 12);
+  for (const [host, unread] of [['first-host', false], ['second-host', true]]) {
+    const reopened = open(host);
+    reopened.update(message);
+    assert.equal(reopened.isUnread('chat/chat'), unread);
+    assert.equal(reopened.isUnread('dm/peer'), unread);
+  }
+});
 
 test('existing history is quiet, later chat and DM heads mark only their conversations', () => {
   const paints = [], storage = browserStorage();

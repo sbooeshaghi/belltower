@@ -20,14 +20,14 @@ export function previewSpaces(recording) {
       const space = {id:messageId(), name, members};
       localStorage.setItem(key, JSON.stringify([...savedSpaces(), space]));
       return space;
-    }, {defaultId:study.id, localPreview:true, rename(name) {
+    }, {defaultId:study.id, rename(name) {
       if (current.id === study.id) localStorage.setItem(key+'.name',name);
       else localStorage.setItem(key,JSON.stringify(savedSpaces().map(space => space.id === current.id ? {...space,name} : space)));
     }});
   }};
 }
 
-export function bindSpaces(current, available, createSpace, {defaultId, invite, remove, rename, localPreview} = {}) {
+export function bindSpaces(current, available, createSpace, {defaultId, invite, remove, rename} = {}) {
   const dialog = $('spaces-dialog'), form = $('space-form'), list = $('space-list'), input = $('space-name');
   const trigger = $('manage-space'), menu = $('workspace-menu'), actions = dropdown(menu);
   let editing = false;
@@ -67,7 +67,7 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
       return row;
     });
     rows.push(element('hr'), entry('New workspace',() => edit(false)));
-    if (invite || localPreview) rows.push(entry('Invite to workspace',invitePeople));
+    if (invite) rows.push(entry('Invite to workspace',invitePeople));
     if (rename) rows.push(entry('Rename workspace',() => edit(true)));
     if (remove) rows.push(entry('Delete workspace…',async () => {
       if (!confirm('Delete “'+current.name+'” for everyone? Its chats, traces and shared files will be erased.')) return;
@@ -77,10 +77,6 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
     menu.replaceChildren(...rows); actions.open(trigger);
   }
   async function invitePeople() {
-    if (!invite) {
-      showList('Invite to workspace',[element('p','Invitations are available on a hosted workspace. This example runs on this device.')]);
-      return;
-    }
     showList('Invite to workspace',[element('p','Creating invitation…')]);
     try {
       const {url} = await invite();

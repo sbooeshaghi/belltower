@@ -2,8 +2,8 @@
 
 use async_stream::try_stream;
 use bt_core::{
-    BelltowerError, BranchId, ErrorClass, SessionId, ToolCallId, TurnId, auth_token_path,
-    server_auth_token_path_for_url,
+    BelltowerError, BranchId, ErrorClass, SessionId, ToolCallId, TurnId,
+    server_auth_token_paths_for_url,
 };
 use bt_protocol::{
     ActivateBranchRequest, AnswerToolRequest, ApproveToolRequest, BranchMessagesPageResponse,
@@ -1177,16 +1177,7 @@ fn discovered_auth_token_paths(base_url: &Url) -> Result<Vec<std::path::PathBuf>
         )
         .into());
     }
-    let mut paths = Vec::new();
-    let endpoint = server_auth_token_path_for_url(base_url)
-        .map_err(ClientError::Core)?
-        .into_std_path_buf();
-    paths.push(endpoint.clone());
-    let legacy = auth_token_path().into_std_path_buf();
-    if legacy != endpoint {
-        paths.push(legacy);
-    }
-    Ok(paths)
+    server_auth_token_paths_for_url(base_url).map_err(ClientError::Core)
 }
 
 fn load_auth_token_from_paths(paths: &[std::path::PathBuf]) -> Result<String> {

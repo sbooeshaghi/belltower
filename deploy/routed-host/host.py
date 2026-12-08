@@ -21,6 +21,7 @@ from aiohttp import ClientError, ClientTimeout, WSMsgType, web
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "reference-host"))
 import gateway
+from identity import clean_name
 from site_config import ORCID_ID, https_origin
 from store import Store
 from relay import FRAME, until_either
@@ -70,7 +71,7 @@ class RouterIdentity:
                 or person.get("iss") != self.issuer or person.get("aud") != self.pin):
             raise web.HTTPUnauthorized()
         store = request.app["store"]
-        name = gateway.clean_name(person.get("name")) or subject
+        name = clean_name(person.get("name")) or subject
         token = store.login(subject, name, initial_owner=request.app["initial_owner"])
         result = web.json_response({"subject": subject, "name": name})
         gateway.cookie(result, gateway.COOKIE, token, 43200)

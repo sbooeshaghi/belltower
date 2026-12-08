@@ -46,7 +46,7 @@ Examples of things we should copy the spirit of aggressively:
 
 ## 2. Package-Style System Table
 
-This table is intentionally modeled after the `pi` package list format, but adapted to what Belltower actually needs.
+This table groups the planned subsystems. The [architecture overview](../architecture/overview.md#workspace-structure) lists the crates present in the checkout.
 
 | Belltower crate / surface | Description |
 | --- | --- |
@@ -67,7 +67,7 @@ This table is intentionally modeled after the `pi` package list format, but adap
 | `bt-models` | Local model discovery, recommendations, and later model lifecycle actions like pull/import/remove/load/unload. |
 | `bt-otel` | Export from the canonical session store into JSONL, HTML, ShareGPT, and OTLP/OpenInference traces. |
 | `bt-eval` | Native repeated trials, rubric self-checks, frozen evidence, child-session graders and human review. |
-| `bt-improve` | Experimental self-improvement subsystem, isolated worktrees only, outside the first compatibility promise. |
+| Proposed self-improvement subsystem | Future work on reviewable proposals in isolated worktrees. |
 
 ## 3. Case-Study Mapping
 

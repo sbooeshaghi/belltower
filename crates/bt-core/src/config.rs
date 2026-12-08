@@ -1351,6 +1351,14 @@ pub fn server_auth_token_path_for_url(server_url: &Url) -> Result<Utf8PathBuf> {
     Ok(local_server_auth_dir().join(format!("{scheme}_{host}_{port}.token")))
 }
 
+/// Ordered file locations used when an operator discovers a local server token.
+pub fn server_auth_token_paths_for_url(server_url: &Url) -> Result<Vec<std::path::PathBuf>> {
+    Ok(vec![
+        server_auth_token_path_for_url(server_url)?.into_std_path_buf(),
+        auth_token_path().into_std_path_buf(),
+    ])
+}
+
 fn sanitize_server_auth_component(raw: &str) -> String {
     raw.chars()
         .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })

@@ -101,7 +101,6 @@ class DirectSignIn(HostedCase):
             )["hosted"]
             self.assertEqual(hosted["space"], space)
             self.assertEqual({u["name"] for u in hosted["members"]}, {"Ada", "Lin"})
-        self.assertEqual(self.app["profile_tasks"], set())
         self.assertEqual(redeemed, list(users))
         self.assertNotIn(b"unused-orcid-token", self.store.path.read_bytes())
 

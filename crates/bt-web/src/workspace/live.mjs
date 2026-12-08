@@ -8,6 +8,11 @@ export function configureWorkspaceTransport(request, path) {
   workspacePath = path;
 }
 
+// Direct hosts already have their own origin. Routed hosts share the router's origin.
+export function workspaceStorageScope(space, path = workspacePath) {
+  return path === '/workspace' ? space : path + ':' + space;
+}
+
 export function liveClient(token, expired, prefix = '', participant) {
   async function request(path, {body, headers, signal} = {}) {
     const response = await workspaceFetch(prefix + path, {

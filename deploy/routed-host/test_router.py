@@ -136,6 +136,9 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
     async def test_relay_serves_its_own_client_and_exact_enrollment(self):
         page = await self.client.get("/connect/" + self.pin + "/workspace")
         self.assertIn("/connect/bootstrap.mjs", await page.text())
+        script = await self.client.get("/connect/invitation.mjs")
+        self.assertEqual(script.status, 200)
+        self.assertIn("openInvitation", await script.text())
         self.assertEqual(page.headers["Referrer-Policy"], "no-referrer")
         self.assertEqual((await self.client.get("/connect/assets/nonexistent.mjs")).status,404)
         self.assertEqual((await self.client.get("/connect/" + "0"*64 + "/workspace")).status,404)

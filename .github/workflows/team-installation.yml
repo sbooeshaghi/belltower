@@ -38,5 +38,16 @@ jobs:
         env:
           BT_TEST_DOCKER: "1"
         run: python -m unittest discover -v -s deploy/reference-host
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Test two desktop identities, encrypted invitations, stored keys and a DM across restart
+        env:
+          BT_TEST_DOCKER: "1"
+        run: |
+          python -m unittest discover -v -s deploy/routed-host
+          (cd deploy/routed-host/browser && go test -mod=readonly ./...)
+          (cd deploy/desktop/hostctl && go test -mod=readonly ./...)
       - name: Test browser clients
-        run: node --test crates/bt-web/tests/*.mjs crates/bt-recorder/tests/*.mjs
+        run: node --test crates/bt-web/tests/*.mjs crates/bt-recorder/tests/*.mjs deploy/routed-host/*.test.mjs

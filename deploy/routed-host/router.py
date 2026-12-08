@@ -179,7 +179,7 @@ def application(config, assets, build, *, signin=None):
 
     async def client_asset(request):
         name = request.match_info["name"]
-        return web.FileResponse((HERE if name == "bootstrap.mjs" else build) / name)
+        return web.FileResponse((HERE if name.endswith(".mjs") else build) / name)
 
     async def resources(app):
         try:
@@ -206,7 +206,7 @@ def application(config, assets, build, *, signin=None):
     app.add_routes(relay.routes() + enroll_routes(origin, registry, relay, account, same_origin, Expiring(2048)) + [
         web.get("/connect/{pin:" + PIN + "}/workspace", workspace),
         web.get("/connect/assets/{name}", asset),
-        web.get(r"/connect/{name:bootstrap\.mjs|wasm_exec\.js|client\.wasm}", client_asset),
+        web.get(r"/connect/{name:bootstrap\.mjs|invitation\.mjs|wasm_exec\.js|client\.wasm}", client_asset),
         web.get("/connect/login/{pin:" + PIN + "}", login),
         web.get("/connect/login/desktop", login),
         web.get("/auth/callback", callback), web.post("/connect/logout", logout),

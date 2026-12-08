@@ -93,7 +93,7 @@ class HostedTests(HostedCase):
         self.store.redeem(self.store.invite(space, "other"), OWNER)
         self.store.redeem(self.store.invite(space, "other"), "member")
         base = "/api/admin/credentials"
-        with patch("gateway.refresh_names"):
+        with patch.object(self.app["signin"], "refresh_names"):
             for login, can_manage in ((owner, True), (other, False), (member, False)):
                 info = await (await self.client.get("/api/workspace", headers=login)).json()
                 self.assertIs(info["hosted"]["account"]["can_manage_provider_keys"], can_manage)
@@ -395,7 +395,8 @@ class HostedTests(HostedCase):
         self.provider_routes["GET", "/api/getAuthor/renamed"] = public_profile
         headers = {"Cookie": COOKIE + "=" + cookie}
         await self.client.get("/api/workspace", headers=headers)
-        await asyncio.gather(*self.app["profile_tasks"])
+        adapter = self.app["signin"]
+        await asyncio.gather(*adapter.profile_tasks)
         current = await (
             await self.client.get("/api/workspace", headers=headers)
         ).json()
@@ -405,12 +406,12 @@ class HostedTests(HostedCase):
         )
         self.assertEqual(hits, ["resolve"])
         profile.update(userName="renamed")
-        self.app["profile_due"].clear()
+        adapter.profile_due.clear()
         await self.client.get("/api/workspace", headers=headers)
-        await asyncio.gather(*self.app["profile_tasks"])
+        await asyncio.gather(*adapter.profile_tasks)
         self.assertEqual(self.store.account(cookie)["name"], "renamed")
         profile.update(orcid="0000-0000-0000-0002", creditName="Different person")
-        await gateway.sync_profile_name(self.app, subject)
+        await adapter.sync_profile_name(self.app["http"], self.store, subject)
         self.assertEqual(self.store.account(cookie)["name"], "renamed")
 
     async def test_only_owner_can_rename_a_workspace(self):

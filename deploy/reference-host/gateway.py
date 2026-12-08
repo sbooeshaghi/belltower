@@ -15,7 +15,7 @@ from functools import partial
 from pathlib import Path
 from urllib.parse import unquote, urlencode
 from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar, web
-from identity import AuthorLink, Orcid
+from identity import AuthorLink, Orcid, clean_name
 from site_config import CALLBACK, ORCID_ID, ORCID_SITES, https_origin, load_site, provider_environment
 from store import Store, digest
 from workers import REPO, Workers
@@ -195,39 +195,6 @@ async def home(request):
     return web.FileResponse(request.app["assets"] / "index.html")
 
 
-def clean_name(name):
-    return re.sub(r"[\x00-\x1f\x7f]", " ", name).strip()[:100] if isinstance(name, str) else ""
-
-
-async def sync_profile_name(app, subject):
-    name = clean_name(await app["signin"].profile_name(app["http"], subject))
-    if name:
-        app["store"].update_name(subject, name)
-
-
-async def profile_refreshes(app):
-    pending = app["profile_tasks"] = set()
-    app["profile_due"] = {}
-    yield
-    for task in pending:
-        task.cancel()
-    await asyncio.gather(*pending, return_exceptions=True)
-
-
-def refresh_names(app, members):
-    if not hasattr(app["signin"], "profile_name"):
-        return
-    now = time.monotonic()
-    for member in members:
-        subject = member["subject"]
-        if not re.fullmatch(ORCID_ID, subject) or now < app["profile_due"].get(subject, 0):
-            continue
-        app["profile_due"][subject] = now + 60
-        task = asyncio.create_task(sync_profile_name(app, subject))
-        app["profile_tasks"].add(task)
-        task.add_done_callback(app["profile_tasks"].discard)
-
-
 async def workspace(request):
     account = identity(request)
     spaces = request.app["store"].workspaces(account["subject"])
@@ -235,7 +202,8 @@ async def workspace(request):
         raise PermissionError()
     space = request.query.get("space") or spaces[0]["id"]
     members = request.app["store"].members(space, account["subject"])
-    refresh_names(request.app, members)
+    if refresh := getattr(request.app["signin"], "refresh_names", None):
+        refresh(request.app["http"], request.app["store"], members)
     return web.json_response(
         {
             "live": True,
@@ -821,7 +789,9 @@ def application(store, resources, *, origin, signin, initial_owner, connection, 
         workspace_requests={},
         deleting_chats=set(),
     )
-    app.cleanup_ctx.extend([resources, profile_refreshes, resume_removals])
+    app.cleanup_ctx.extend([resources, resume_removals])
+    if close_profiles := getattr(signin, "close_profiles", None):
+        app.on_shutdown.append(close_profiles)
     app.on_response_prepare.append(headers)
     app.add_routes(
         [

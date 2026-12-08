@@ -4,11 +4,16 @@ import asyncio
 import base64
 import hashlib
 import re
+import time
 from urllib.parse import urlencode
 
 from aiohttp import ClientError, ClientTimeout, web
 
-from site_config import CALLBACK
+from site_config import CALLBACK, ORCID_ID
+
+
+def clean_name(name):
+    return re.sub(r"[\x00-\x1f\x7f]", " ", name).strip()[:100] if isinstance(name, str) else ""
 
 
 async def exchange(http, endpoint, form):
@@ -76,10 +81,36 @@ class Orcid:
 
 
 class AuthorLink:
+    """Compatibility adapter for installations using the original author.link handoff."""
+
     label = "Sign in with ORCID via author.link"
 
     def __init__(self, issuer):
         self.issuer = issuer
+        self.profile_due = {}
+        self.profile_tasks = set()
+
+    async def close_profiles(self, app):
+        pending = tuple(self.profile_tasks)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+    def refresh_names(self, http, store, members):
+        now = time.monotonic()
+        for member in members:
+            subject = member["subject"]
+            if not re.fullmatch(ORCID_ID, subject) or now < self.profile_due.get(subject, 0):
+                continue
+            self.profile_due[subject] = now + 60
+            task = asyncio.create_task(self.sync_profile_name(http, store, subject))
+            self.profile_tasks.add(task)
+            task.add_done_callback(self.profile_tasks.discard)
+
+    async def sync_profile_name(self, http, store, subject):
+        name = clean_name(await self.profile_name(http, subject))
+        if name:
+            store.update_name(subject, name)
 
     def authorize(self, origin, state, verifier):
         digest = hashlib.sha256(verifier.encode()).digest()

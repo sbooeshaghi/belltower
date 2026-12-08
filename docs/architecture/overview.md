@@ -31,6 +31,8 @@ native chat operation journals those messages and their attribution without
 starting a model turn. Reconnecting clients and offline readers see the same
 committed messages. The hosting database contains only the pair and root ID.
 
+A desktop host runs this same gateway, worker and journal on the owner's machine. OpenSci verifies ORCID identities and relays connections to the host. The browser and Mac window load the same workspace client from OpenSci and use the host certificate in the invitation to encrypt requests. Workspace membership, provider credentials, files and execution history belong to the host. Browser preferences use the host identity as well as the workspace and participant to distinguish copies of a workspace. [Desktop setup](../../deploy/desktop/README.md) · [Routed workspace design](../planning/routed-workspaces.md)
+
 Reasoning is optional evidence. A completed answer or tool request can carry
 provider-disclosed text, a summary, opaque replay data, or no reasoning.
 Record what arrived and keep summaries identifiable. Model and endpoint

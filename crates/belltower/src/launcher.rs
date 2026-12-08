@@ -4,9 +4,7 @@
 //! compatibility checks. CLI command parsing, provider setup, and readiness
 //! reporting remain in `main.rs`.
 
-use bt_core::{
-    BelltowerError, Result, StartupTrace, auth_token_path, server_auth_token_path_for_url,
-};
+use bt_core::{BelltowerError, Result, StartupTrace, server_auth_token_paths_for_url};
 use reqwest::StatusCode;
 use reqwest::header::{AUTHORIZATION, HeaderValue};
 use std::collections::BTreeSet;
@@ -488,15 +486,7 @@ pub(crate) async fn server_auth_compatible_with_token_path(
 pub(crate) fn server_auth_token_candidate_paths(
     server_url: &str,
 ) -> Result<Vec<std::path::PathBuf>> {
-    let mut paths = Vec::new();
-    let url = Url::parse(server_url).map_err(BelltowerError::Url)?;
-    let endpoint = server_auth_token_path_for_url(&url)?.into_std_path_buf();
-    paths.push(endpoint.clone());
-    let legacy = auth_token_path().into_std_path_buf();
-    if legacy != endpoint {
-        paths.push(legacy);
-    }
-    Ok(paths)
+    server_auth_token_paths_for_url(&Url::parse(server_url)?)
 }
 
 pub(crate) async fn wait_for_server(

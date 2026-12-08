@@ -4,6 +4,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 import secrets
 import socket
 import ssl
@@ -11,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
+import zipfile
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,6 +58,85 @@ async def guest_tunnel(http, origin, pin, browser):
 
 
 class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
+    async def send_guest_dm(self, request, space):
+        # Only this test's freshly allocated workspace creates Docker resources.
+        container = "bt-space-" + str(uuid.UUID(space))
+        self.addCleanup(
+            subprocess.run,
+            ["docker", "volume", "rm", container + "-files"],
+            capture_output=True,
+        )
+        self.addCleanup(
+            subprocess.run, ["docker", "rm", "-f", container], capture_output=True
+        )
+        direct = await request(
+            "POST", f"/w/{space}/direct", json={"peer": PEOPLE["first"][0]}
+        )
+        self.assertEqual(direct.status, 200, await direct.text())
+        chat = await direct.json()
+        path = f"/w/{space}/sessions/{chat['session_id']}"
+        message = {
+            "branch_id": chat["branch_id"],
+            "message_id": str(uuid.uuid4()),
+            "text": "The proof is ready for review.",
+        }
+        reply = await request("POST", path + "/chat", json=message)
+        self.assertEqual(reply.status, 200, await reply.text())
+        return chat["session_id"], message, await reply.json()
+
+    async def check_reconnected_dm(self, request, space, sent, root):
+        chat, message, original_receipt = sent
+        direct = await request(
+            "POST", f"/w/{space}/direct", json={"peer": PEOPLE["first"][0]}
+        )
+        self.assertEqual((await direct.json())["session_id"], chat)
+        path = f"/w/{space}/sessions/{chat}"
+        retry = await request("POST", path + "/chat", json=message)
+        self.assertEqual(await retry.json(), original_receipt)
+        response = await request("GET", path + "/task.bttrace")
+        self.assertEqual(response.status, 200)
+        archive = root / "review.bttrace"
+        archive.write_bytes(await response.read())
+        record = Path(os.environ["BT_SERVER_BIN"]).with_name("bt-record")
+        verification = json.loads(subprocess.check_output([record, "verify", archive]))
+        self.assertEqual(verification["session_id"], chat)
+        with (
+            zipfile.ZipFile(archive) as bundle,
+            bundle.open(f"evidence/{chat}/events.jsonl") as rows,
+        ):
+            payloads = [json.loads(row)["event"]["payload"] for row in rows]
+        messages = [
+            p["MessageAppended"]["message"] for p in payloads if "MessageAppended" in p
+        ]
+        self.assertEqual(
+            [(m["participant"], m["parts"][0]["Text"]["text"]) for m in messages],
+            [(PEOPLE["second"][0], message["text"])],
+        )
+        self.assertFalse(
+            any("CompletionRequested" in p or "TurnStarted" in p for p in payloads)
+        )
+
+    async def check_host_credentials(self, mine, theirs, state):
+        base = "/api/admin/credentials"
+        expected = {("model", "openrouter"), ("search", "exa")}
+        for kind, provider in expected:
+            # Test-generated credentials exercise the real CLI store without calling a paid provider.
+            secret = "desktop-test-" + secrets.token_hex(18)
+            path = f"{base}/{kind}/{provider}/set"
+            self.assertEqual(
+                (await theirs("POST", path, json={"key": secret})).status, 404
+            )
+            saved = await mine("POST", path, json={"key": secret})
+            self.assertEqual(saved.status, 200)
+            public = await saved.json()
+            self.assertTrue(public["credential"]["stored"])
+            self.assertNotIn(secret, str(public))
+        inventory = (await (await mine("GET", base)).json())["credentials"]
+        self.assertEqual(
+            {(row["kind"], row["id"]) for row in inventory if row["stored"]}, expected
+        )
+        self.assertEqual((state / "provider/auth.json").stat().st_mode & 0o777, 0o600)
+
     async def test_new_host_invite_join_and_reopen(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -88,7 +170,9 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
             trust = ssl.create_default_context(cafile=str(cert))
 
             def client(**kwargs):
-                return ClientSession(connector=TCPConnector(ssl=trust, force_close=True), **kwargs)
+                return ClientSession(
+                    connector=TCPConnector(ssl=trust, force_close=True), **kwargs
+                )
 
             sock = socket.socket()
             sock.bind(("127.0.0.1", 0))
@@ -114,8 +198,8 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
             )
             options = SimpleNamespace(
                 origin=origin,
-                server=sys.executable,
-                image="unused",
+                server=os.environ.get("BT_SERVER_BIN", sys.executable),
+                image=os.environ.get("BT_WORKER_IMAGE", "unused"),
                 connection="openrouter",
             )
 
@@ -147,7 +231,6 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                 with (
                     patch.object(desktop_host, "ClientSession", client),
                     patch.object(host.gateway, "ClientSession", client),
-                    patch.object(host.gateway, "refresh_names"),
                 ):
                     async with client(cookie_jar=DummyCookieJar()) as http:
 
@@ -249,6 +332,7 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                                     )
                                     yield request
 
+                            sent = None
                             async with (
                                 signed_in(owner) as mine,
                                 signed_in(guest) as theirs,
@@ -257,6 +341,10 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                                     await (await mine("GET", "/api/workspace")).json()
                                 )["hosted"]
                                 space = info["space"]
+                                if os.environ.get("BT_SERVER_BIN"):
+                                    await self.check_host_credentials(
+                                        mine, theirs, state
+                                    )
                                 self.assertTrue(
                                     info["account"]["can_manage_provider_keys"]
                                 )
@@ -301,6 +389,8 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                                 self.assertFalse(
                                     info["account"]["can_manage_provider_keys"]
                                 )
+                                if os.environ.get("BT_TEST_DOCKER") == "1":
+                                    sent = await self.send_guest_dm(theirs, space)
                                 self.assertIn(
                                     (
                                         await theirs("GET", "/api/admin/credentials")
@@ -317,6 +407,10 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                                     ).json()
                                 )["hosted"]
                                 self.assertEqual(info["space"], space)
+                                if sent is not None:
+                                    await self.check_reconnected_dm(
+                                        reopened, space, sent, root
+                                    )
                             self.assertEqual(
                                 json.loads(
                                     (state / "desktop-binding.json").read_text()

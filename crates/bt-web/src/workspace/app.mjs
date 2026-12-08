@@ -1,4 +1,4 @@
-import {budgetScopes, budgetValues, durationText, formatUsd, imageInput, taskUsage, workspaceFetch, workspacePath} from './live.mjs';
+import {budgetScopes, budgetValues, durationText, formatUsd, imageInput, taskUsage, workspaceFetch, workspacePath, workspaceStorageScope} from './live.mjs';
 import {renderProse} from './prose.mjs';
 import {addressesPerson, bindMentions, mentionOptions, mentionParts} from './mentions.mjs';
 import {previewSpaces, bindSpaces, chooseAudience} from './preview.mjs';
@@ -376,9 +376,9 @@ async function connect(hosted) {
   const client = liveClient(null, () => { if (connected || hosted) location.reload(); }, hosted ? '/w/'+encodeURIComponent(hosted.space) : '', hosted?.account.subject);
   async function enter(name) {
     const chatListPath = '/chats?' + new URLSearchParams({activity_for:name});
-    const {sessions} = await client.json('/chats');
+    const listing = await client.json(chatListPath);
     connected = true;
-    return {...client, sessions, chatListPath, connections:[], name};
+    return {...client, listing, chatListPath, connections:[], name};
   }
   if (hosted) return enter(hosted.account.subject);
   let saved;
@@ -428,7 +428,7 @@ async function start() {
   let readers = null;
   const preview = live ? null : previewSpaces(mode);
   const workspace = preview?.isStudy ? mode : {root:null, sessions:[], checks:[], files:[]};
-  const tasks = new Map(live?.sessions
+  const tasks = new Map(live?.listing.sessions
     .map(session => [session.session_id, session]) || []);
   const sessions = new Map(workspace.sessions.map(view => {
     const record = view.session, names = recordedRoster(view);
@@ -441,7 +441,8 @@ async function start() {
   let people = [];
   let mentionDirectory, mentionAudience, cachedMentions, refreshMentionMenu;
   let agentsKey;
-  const storageKey = `belltower.workspace.v1.${live ? (hosted ? hosted.space + '.' + hosted.account.subject : 'live') : preview.current.id}`;
+  const hostedScope = hosted && workspaceStorageScope(hosted.space);
+  const storageKey = `belltower.workspace.v1.${live ? (hosted ? hostedScope + '.' + hosted.account.subject : 'live') : preview.current.id}`;
   const state = {name:'You', enterToSend:true, timestamps:true, chats:[], replies:[]};
   try {
     Object.assign(state, JSON.parse(localStorage.getItem(storageKey)));
@@ -707,7 +708,6 @@ async function start() {
     const accountClient = liveClient(null, () => location.reload(), '', hosted?.account.subject);
     const owner = current.owner === hosted.account.subject;
     bindSpaces(current, () => hosted.spaces, name => accountClient.json('/api/spaces', {name}), {
-      localPreview:localDesign,
       invite:owner && !localDesign && (() => accountClient.json('/api/spaces/'+current.id+'/invite', {})),
       rename:owner && (name => accountClient.json('/api/spaces/'+current.id+'/name', {name})),
       remove:owner && !localDesign && (() => accountClient.json('/api/spaces/'+current.id+'/delete', {})),
@@ -2515,7 +2515,7 @@ async function start() {
     $('browser-home').querySelector('[data-page=graph]').hidden = !available;
     $('graph-panel').hidden = !available || browser.page()?.kind !== 'graph';
     const approvals = new Set(childRequests.map(request => request.session_id));
-    navigation.update([hosted?.space || (live ? 'local' : 'preview'), state.name],
+    navigation.update([hostedScope || (live ? 'local' : 'preview'), state.name],
       root?.session.session_id, selected?.session.session_id, Array.from(sessions.values(), view => ({
         id:view.session.session_id, parent:view.session.parent_session_id, name:view === root ? 'Main chat' : view.name,
         status:approvals.has(view.session.session_id) ? 'Needs approval' : (view.agentStatus || 'Idle'), objective:view.session.objective,
@@ -2707,6 +2707,7 @@ async function start() {
     };
     const requested = new URL(location.href).searchParams.get('task');
     const first = requested || tasks.keys().next().value;
+    notices.update(live.listing, visiblePosition());
     const opened = first ? openLiveTask(first) : Promise.resolve();
     // The sidebar and unread indicators share one poll for the whole workspace.
     let refreshing = false;
@@ -2742,7 +2743,6 @@ async function start() {
       }
     }
     void opened.then(() => {
-      void syncChatNames();
       void loadConnections().then(warmCatalog).catch(error => setStatus(error.message));
     });
     setInterval(syncChatNames, 5000);
