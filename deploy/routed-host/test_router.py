@@ -32,7 +32,8 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.state = Path(directory.name)
         self.pin, cert, self.secret = initialize(self.state)
         self.cert = base64.b64encode(cert).decode()
-        config = {"origin": ORIGIN, "hosts": {self.pin: router.digest(self.secret)}}
+        config = {"origin": ORIGIN, "hosts": {self.pin: router.digest(self.secret)},
+                  "host_registry": str(self.state/"hosts.sqlite")}
         self.app = router.application(config, router.HERE.parents[1] / "crates/bt-web/src/workspace",
                                       self.state, signin=TestOrcid())
         self.client = TestClient(TestServer(self.app))
@@ -40,8 +41,8 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.client.close)
         self.auth = {"Authorization": "Bearer " + self.secret}
 
-    async def login(self, person):
-        first = await self.client.get("/connect/login/" + self.pin, allow_redirects=False)
+    async def login(self, person, destination=None):
+        first = await self.client.get("/connect/login/" + (destination or self.pin), allow_redirects=False)
         state = parse_qs(urlparse(first.headers["Location"]).query)["state"][0]
         params = {"state": state, "code": person}
         path = "/auth/callback"
@@ -49,6 +50,8 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get(path, params=params,
             headers={"Cookie": router.FLOW + "=" + first.cookies[router.FLOW].value}, allow_redirects=False)
         self.assertEqual(response.status, 303)
+        if destination == "desktop":
+            self.assertEqual(response.headers["Location"], "/connect/desktop")
         self.assertEqual((await self.client.get(path, params=params)).status, 401)
         return {"Origin": ORIGIN, "Cookie": router.SESSION + "=" + response.cookies[router.SESSION].value}
 
@@ -69,6 +72,40 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((signed["sub"],signed["name"]), PEOPLE[person])
             self.assertEqual((signed["iss"],signed["aud"]), (ORIGIN,self.pin))
             self.assertEqual((await self.client.post(path, data=fields, headers=self.auth)).status, 401)
+
+    async def test_desktop_registers_two_hosts_and_keeps_their_owners_separate(self):
+        from desktop_host import pairing
+        import sqlite3
+        from contextlib import closing
+        for person in PEOPLE:
+            state = self.state/person
+            pin, cert, secret = initialize(state)
+            browser = await self.login(person, "desktop")
+            url, proof = pairing(ORIGIN, state, pin, cert, secret)
+            fields = dict(x.split("=",1) for x in url.split("#")[1].split("&"))
+            owner = PEOPLE[person][0]
+            claim, approve = "/connect/desktop/claim", "/connect/desktop/approve"
+            self.assertEqual((await self.client.post(claim, data=proof)).status, 202)
+            self.assertEqual((await self.client.post(approve, data=fields)).status, 403)
+            self.assertEqual((await self.client.post(approve, data=fields, headers=browser)).status, 200)
+            self.assertEqual((await self.client.post(claim, data=proof | {"credential":"0"*64})).status, 403)
+            self.assertEqual((await (await self.client.post(claim, data=proof)).json())["owner"], owner)
+            self.assertEqual((await self.client.post(claim, data=proof)).status, 202)
+            path = "/connect/desktop/hosts/"+pin
+            self.assertEqual((await self.client.get(path)).status, 401)
+            auth = {"Authorization":"Bearer "+secret}
+            self.assertEqual((await (await self.client.get(path, headers=auth)).json())["owner"], owner)
+            other = await self.login("second" if person == "first" else "first", "desktop")
+            self.assertEqual((await self.client.post(approve, data=fields, headers=other)).status, 200)
+            self.assertEqual((await self.client.post(claim, data=proof)).status, 409)
+            with closing(sqlite3.connect(self.state/"hosts.sqlite")) as db:
+                self.assertEqual(db.execute("SELECT owner,credential FROM hosts WHERE pin=?", (pin,)).fetchone(),
+                                 (owner, router.digest(secret)))
+            ws = await self.client.ws_connect("/connect/control/"+pin, headers=auth | {"X-Belltower-Control":"ack-v1"})
+            await ws.send_str(base64.b64encode(cert).decode())
+            self.assertTrue((await ws.receive_json(timeout=2))["ready"])
+            self.assertTrue((await (await self.client.get(path, headers=auth)).json())["online"])
+            await ws.close()
 
     async def test_relay_reconnects_without_replaying_frames(self):
         browser = await self.login("first")

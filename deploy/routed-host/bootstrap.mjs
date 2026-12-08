@@ -3,6 +3,7 @@ import {configureWorkspaceTransport} from './assets/live.mjs';
 const pin = location.pathname.split('/')[2];
 const page = document.getElementById('loading');
 const inviteKey = 'opensci.invite.' + pin;
+const returnKey = 'opensci.return.' + pin;
 const original = new URLSearchParams(location.hash.slice(1));
 if (original.has('invite')) {
   sessionStorage.setItem(inviteKey, JSON.stringify([original.get('invite'), original.get('space')]));
@@ -54,10 +55,23 @@ async function start() {
   const peer = await fetch('/connect/hosts/' + pin, {cache:'no-store'});
   if (peer.status === 401) {
     offer('Sign in to open this workspace.', 'Sign in with ORCID',
-      async () => location.assign('/connect/login/' + pin));
+      async () => {
+        sessionStorage.setItem(returnKey, location.search);
+        location.assign('/connect/login/' + pin);
+      });
     return;
   }
   if (!peer.ok) throw new Error('The workspace host is offline.');
+  const saved = sessionStorage.getItem(returnKey);
+  sessionStorage.removeItem(returnKey);
+  if (saved && !location.search) {
+    const params = new URLSearchParams(saved), url = new URL(location.href);
+    for (const name of ['task','space']) {
+      const id = params.get(name);
+      if (/^[a-f0-9-]{36}$/.test(id || '')) url.searchParams.set(name, id);
+    }
+    history.replaceState(null, '', url);
+  }
   page.textContent = 'Connecting securely to the workspace…';
   await import('./wasm_exec.js');
   const go = new Go();

@@ -19,6 +19,7 @@ sys.path.insert(0, str(HERE.parent / "reference-host"))
 from identity import Orcid
 from site_config import ORCID_ID, ORCID_SITES, https_origin
 from relay import PIN, Relay
+from enrollment import Registry, enroll_routes
 
 SESSION = "__Host-opensci-route"
 FLOW = "__Host-opensci-route-login"
@@ -38,13 +39,19 @@ class Expiring:
     def __init__(self, capacity):
         self.items, self.capacity = {}, capacity
 
-    def put(self, value, lifetime):
+    def put(self, value, lifetime, *, token=None):
         now = time.monotonic()
+        if token is not None:
+            existing = self.items.get(digest(token))
+            if existing and existing["until"] > now:
+                if any(existing.get(k) != v for k, v in value.items()):
+                    raise web.HTTPConflict()
+                return token
         if len(self.items) >= self.capacity:
             self.items = {key: row for key, row in self.items.items() if row["until"] > now}
         if len(self.items) >= self.capacity:
             raise web.HTTPServiceUnavailable(text="Please try signing in again shortly.")
-        token = secrets.token_urlsafe(32)
+        token = token or secrets.token_urlsafe(32)
         self.items[digest(token)] = dict(value, until=now + lifetime)
         return token
 
@@ -63,6 +70,10 @@ def application(config, assets, build, *, signin=None):
     keys = config["hosts"]
     if any(not re.fullmatch(PIN, k) or not re.fullmatch(PIN, v) for k, v in keys.items()):
         raise ValueError("Expected certificate and enrollment SHA-256 hashes.")
+    owners = config.get("host_owners", {})
+    if any(k not in keys or not re.fullmatch(ORCID_ID, v) for k, v in owners.items()):
+        raise ValueError("Expected an enrolled host and an ORCID owner.")
+    registry = Registry(keys, owners, config.get("host_registry"))
     if signin is None:
         signin = Orcid(ORCID_SITES[config.get("environment", "production")],
                        config["client_id"], config["client_secret"])
@@ -77,12 +88,12 @@ def application(config, assets, build, *, signin=None):
 
     def host_id(request):
         pin = request.match_info["pin"]
-        if pin not in keys:
+        if pin not in registry:
             raise web.HTTPNotFound(text="This workspace host is not enrolled.")
         return pin
 
     async def login(request):
-        pin = host_id(request)
+        pin = "desktop" if request.path == "/connect/login/desktop" else host_id(request)
         binding = secrets.token_urlsafe(32)
         flow = flows.put({"binding": digest(binding), "pin": pin}, 600)
         redirect = web.HTTPFound(signin.authorize(origin, "route." + flow, ""))
@@ -110,7 +121,8 @@ def application(config, assets, build, *, signin=None):
             sessions.discard(old)
         token = sessions.put({"sub": subject, "name": name if isinstance(name, str) else subject,
                               "ended": asyncio.Event()}, 43200)
-        redirect = web.HTTPSeeOther("/connect/" + flow["pin"] + "/workspace")
+        path = "/connect/desktop" if flow["pin"] == "desktop" else "/connect/" + flow["pin"] + "/workspace"
+        redirect = web.HTTPSeeOther(path)
         set_cookie(redirect, FLOW, "", 0)
         set_cookie(redirect, SESSION, token, 43200)
         raise redirect
@@ -170,9 +182,13 @@ def application(config, assets, build, *, signin=None):
         return web.FileResponse((HERE if name == "bootstrap.mjs" else build) / name)
 
     async def resources(app):
-        async with ClientSession(cookie_jar=DummyCookieJar()) as http:
-            app["http"] = http
-            yield
+        try:
+            async with ClientSession(cookie_jar=DummyCookieJar()) as http:
+                app["http"] = http
+                yield
+        finally:
+            if registry.db is not None:
+                registry.db.close()
 
     async def headers(request, response):
         cache = "no-cache" if isinstance(response, web.FileResponse) else "no-store"
@@ -184,14 +200,15 @@ def application(config, assets, build, *, signin=None):
                 "img-src 'self' blob: data:; frame-src blob:; media-src blob:"})
 
     app = web.Application(client_max_size=16384)
-    relay = Relay(keys, account, origin)
+    relay = Relay(registry, account, origin)
     app.cleanup_ctx.append(resources)
     app.on_response_prepare.append(headers)
-    app.add_routes(relay.routes() + [
+    app.add_routes(relay.routes() + enroll_routes(origin, registry, relay, account, same_origin, Expiring(2048)) + [
         web.get("/connect/{pin:" + PIN + "}/workspace", workspace),
         web.get("/connect/assets/{name}", asset),
         web.get(r"/connect/{name:bootstrap\.mjs|wasm_exec\.js|client\.wasm}", client_asset),
         web.get("/connect/login/{pin:" + PIN + "}", login),
+        web.get("/connect/login/desktop", login),
         web.get("/auth/callback", callback), web.post("/connect/logout", logout),
         web.post("/connect/grant/{pin:" + PIN + "}", grant),
         web.post("/connect/redeem/{pin:" + PIN + "}", redeem),

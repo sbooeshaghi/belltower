@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+out=${1:?provide an output directory}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+here=$(cd "$(dirname "$0")" && pwd)
+version=$(python3 "$here/package.py" context --out "$out")
+short=$(printf %.16s "$version")
+host=belltower-desktop-host:$short
+workspace=belltower-desktop-workspace:$short
+for kind in host workspace; do
+    if [ "$kind" = host ]; then tag=$host; file=deploy/reference-host/Dockerfile; else tag=$workspace; file=containers/workspace/Dockerfile; fi
+    docker build --label "org.belltower.runtime=$version" -f "$file" -t "$tag" - < "$out/source.tar.gz"
+done
+docker run --rm --network none "$host" python3 /opt/belltower/deploy/routed-host/host.py --help >/dev/null
+# Save directly from the daemon and check both processes before publishing metadata.
+python3 - "$out" "$host" "$workspace" <<'PY'
+import hashlib,json,subprocess,sys
+from pathlib import Path
+out=Path(sys.argv[1]);image=sys.argv[2];dst=out/'runtime.tar.gz'
+with dst.open('wb') as f,subprocess.Popen(['docker','save',*sys.argv[2:]],stdout=subprocess.PIPE) as p:
+ subprocess.run(['gzip','-1n'],stdin=p.stdout,stdout=f,check=True);p.stdout.close()
+ if p.wait():raise SystemExit('docker save failed')
+meta=out/'runtime.json';m=json.loads(meta.read_text());m['arch']=subprocess.check_output(['docker','image','inspect','--format','{{.Architecture}}',image],text=True).strip()
+with dst.open('rb') as f:m['archive_sha256']=hashlib.file_digest(f,'sha256').hexdigest()
+meta.write_text(json.dumps(m)+'\n')
+PY

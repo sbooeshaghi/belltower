@@ -27,6 +27,10 @@ flowchart TD
 
 The arrows follow requests and recorded evidence. Project commands run in a local directory or a Docker worker dedicated to one workspace. The journal saves raw model output and commits events before clients see them. Evaluations run trials through the API and freeze the resulting sessions for grading. The standalone recorder, `bt-record`, can also capture existing Codex and Claude Code sessions. [Module and hosting index](docs/architecture/overview.md#workspace-structure) · [Recorder guide](docs/subsystems/standalone-recorder.md)
 
+## Use the Mac app
+
+Open **Belltower** and choose **Start hosting** to run a workspace on your Mac. Sign in with ORCID, add provider keys in Settings, and invite a collaborator from the workspace menu. They can open your invitation in their browser or paste it into **Join a workspace** in their own app. OpenSci signs people in and relays the encrypted connection. Your Mac holds the files and session trace. [Desktop setup and downloads](deploy/desktop/README.md)
+
 ## Try it locally
 
 With Rust installed, run a local model or set `OPENROUTER_API_KEY` in your shell. For this example, choose a chat model that supports tool calls.

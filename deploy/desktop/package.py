@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Build the portable Docker context or a self-contained Mac application bundle."""
+
+import argparse
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import tarfile
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+ORIGIN = "https://opensci.chat"
+
+
+def inputs():
+    tracked = subprocess.check_output(
+        [
+            "git",
+            "ls-files",
+            "-z",
+            "--",
+            "Cargo.toml",
+            "Cargo.lock",
+            "crates",
+            "data",
+            "containers/workspace",
+            "deploy/reference-host",
+        ],
+        cwd=ROOT,
+    )
+    paths = {os.fsdecode(n) for n in tracked.split(b"\0") if n}
+    for name in ("host.py", "relay.py", "enrollment.py", "desktop_host.py"):
+        paths.add("deploy/routed-host/" + name)
+    return sorted(paths)
+
+
+def context(output):
+    output.mkdir(parents=True, exist_ok=True)
+    target = output / "source.tar.gz"
+    with (
+        target.open("wb") as sink,
+        gzip.GzipFile(filename="", mode="wb", fileobj=sink, mtime=0) as zipped,
+        tarfile.open(fileobj=zipped, mode="w|") as tar,
+    ):
+        for name in inputs():
+            path = ROOT / name
+            if path.is_symlink():
+                raise ValueError("Unexpected symlink in desktop build inputs: " + name)
+            data = path.read_bytes()
+            item = tarfile.TarInfo(name)
+            item.mode = 0o755 if os.access(path, os.X_OK) else 0o644
+            item.size = len(data)
+            tar.addfile(item, io.BytesIO(data))
+    version = digest(target, decompress=True)
+    (output / "runtime.json").write_text(
+        json.dumps({"origin": ORIGIN, "version": version}) + "\n"
+    )
+    return version
+
+
+def digest(path, decompress=False):
+    h = hashlib.sha256()
+    with gzip.open(path, "rb") if decompress else path.open("rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def run(*args, **opts):
+    subprocess.run(args, check=True, **opts)
+
+
+def app(out, arch, runtime, identity):
+    # A fresh staging directory prevents old images or signatures entering a new app.
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        stage = Path(tmp)
+        bundle = stage / "Belltower.app"
+        contents = bundle / "Contents"
+        resources = contents / "Resources"
+        macos = contents / "MacOS"
+        macos.mkdir(parents=True)
+        resources.mkdir()
+        version = context(resources)
+        if runtime:
+            manifest = json.loads((runtime / "runtime.json").read_text())
+            archive = runtime / "runtime.tar.gz"
+            if (
+                manifest["version"] != version
+                or manifest["arch"] != arch
+                or manifest["archive_sha256"] != digest(archive)
+            ):
+                raise ValueError(
+                    "Runtime architecture, revision or checksum differs from the selected source."
+                )
+            shutil.copyfile(archive, resources / archive.name)
+            (resources / "source.tar.gz").unlink()
+            (resources / "runtime.json").write_text(
+                json.dumps(dict(manifest, origin=ORIGIN)) + "\n"
+            )
+        shutil.copytree(HERE / "home", resources / "home")
+        shutil.copy2(ROOT / "LICENSE", resources / "LICENSE")
+        sdk = subprocess.check_output(
+            ["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True
+        ).strip()
+        arches = ["arm64", "amd64"] if arch == "universal" else [arch]
+        clang = []
+        helpers = []
+        for a in arches:
+            clang += ["-arch", "x86_64" if a == "amd64" else "arm64"]
+            helper = stage / ("desktop-host-" + a)
+            helpers.append(helper)
+            run(
+                "go",
+                "build",
+                "-mod=readonly",
+                "-trimpath",
+                "-ldflags=-s -w",
+                "-o",
+                str(helper),
+                ".",
+                cwd=HERE / "hostctl",
+                env=dict(os.environ, CGO_ENABLED="0", GOOS="darwin", GOARCH=a),
+            )
+        run(
+            "xcrun",
+            "clang",
+            *clang,
+            "-isysroot",
+            sdk,
+            "-mmacosx-version-min=13.0",
+            "-Os",
+            "-fobjc-arc",
+            "-framework",
+            "Cocoa",
+            "-framework",
+            "WebKit",
+            str(HERE / "macos/main.m"),
+            "-o",
+            str(macos / "Belltower"),
+        )
+        run(
+            "lipo",
+            "-create",
+            *map(str, helpers),
+            "-output",
+            str(resources / "desktop-host"),
+        )
+        icon = HERE / "macos/AppIcon.icns"
+        if icon.exists():
+            shutil.copy2(icon, resources / "AppIcon.icns")
+        plist = {
+            "CFBundleIdentifier": "org.belltower.desktop",
+            "CFBundleName": "Belltower",
+            "CFBundleDisplayName": "Belltower",
+            "CFBundleExecutable": "Belltower",
+            "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": "0.1.0",
+            "CFBundleVersion": "1",
+            "LSMinimumSystemVersion": "13.0",
+            "LSApplicationCategoryType": "public.app-category.productivity",
+            "NSHighResolutionCapable": True,
+            "CFBundleURLTypes": [
+                {
+                    "CFBundleURLName": "Belltower workspace",
+                    "CFBundleURLSchemes": ["belltower"],
+                }
+            ],
+            "CFBundleIconFile": "AppIcon",
+        }
+        (contents / "Info.plist").write_bytes(plistlib.dumps(plist))
+        sign = ["codesign", "--force", "--sign", identity, "--options", "runtime"]
+        sign += ["--timestamp"] if identity != "-" else []
+        run(*sign, str(resources / "desktop-host"))
+        run(*sign, str(bundle))
+        run("codesign", "--verify", "--deep", "--strict", str(bundle))
+        dest = out / "Belltower.app"
+        if dest.exists():
+            raise ValueError("Choose a fresh output directory for this build.")
+        bundle.rename(dest)
+        return dest
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("action", choices=["context", "mac"])
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument(
+        "--arch", choices=["arm64", "amd64", "universal"], default="universal"
+    )
+    p.add_argument("--runtime", type=Path)
+    p.add_argument("--sign", default="-")
+    a = p.parse_args()
+    out = a.out.resolve()
+    print(
+        context(out) if a.action == "context" else app(out, a.arch, a.runtime, a.sign)
+    )

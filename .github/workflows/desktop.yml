@@ -1,0 +1,76 @@
+name: Belltower desktop
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+          - {arch: amd64, runner: ubuntu-24.04}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test enrollment and the desktop lifecycle
+        run: |
+          python -m pip install -r deploy/reference-host/requirements.txt
+          python -m unittest discover -s deploy/routed-host -q
+          (cd deploy/desktop/hostctl && go test ./...)
+      - name: Build and check the bundled workspace runtime
+        run: |
+          deploy/desktop/build-runtime "$RUNNER_TEMP/runtime"
+          (cd deploy/desktop/hostctl && go build -o "$RUNNER_TEMP/desktop-host" .)
+          python3 deploy/desktop/check-runtime.py "$RUNNER_TEMP/desktop-host" "$RUNNER_TEMP/runtime"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/runtime/runtime.json
+            ${{ runner.temp }}/runtime/runtime.tar.gz
+          compression-level: 0
+          retention-days: 1
+
+  app:
+    needs: runtime
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: arm64, runner: macos-15, name: Apple-silicon}
+          - {arch: amd64, runner: macos-15-intel, name: Intel}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime-${{ matrix.arch }}
+          path: ${{ runner.temp }}/runtime
+      - name: Package, sign and check the app
+        env:
+          ARCH: ${{ matrix.arch }}
+          MAC: ${{ matrix.name }}
+        run: |
+          python3 deploy/desktop/package.py mac --out "$RUNNER_TEMP/dist" --arch "$ARCH" --runtime "$RUNNER_TEMP/runtime"
+          cd "$RUNNER_TEMP/dist"
+          codesign --verify --deep --strict Belltower.app
+          Belltower.app/Contents/Resources/desktop-host status Belltower.app/Contents/Resources "$RUNNER_TEMP/new-workspace" | jq -e '.stage == "new"'
+          ditto -c -k --keepParent Belltower.app "Belltower-$MAC.zip"
+          shasum -a 256 "Belltower-$MAC.zip" > "Belltower-$MAC.zip.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Belltower-Mac-${{ matrix.name }}
+          path: |
+            ${{ runner.temp }}/dist/*.zip
+            ${{ runner.temp }}/dist/*.sha256
+          compression-level: 0
+          retention-days: 14

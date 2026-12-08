@@ -1,0 +1,356 @@
+// The desktop window manages one trusted gateway. All workspace operations use bt-web.
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+)
+
+type settings struct {
+	Origin     string `json:"origin"`
+	Version    string `json:"version"`
+	ArchiveSHA string `json:"archive_sha256"`
+}
+type status struct {
+	Stage     string `json:"stage"`
+	Workspace string `json:"workspace,omitempty"`
+	Approval  string `json:"approval,omitempty"`
+	Code      string `json:"code,omitempty"`
+	Message   string `json:"message,omitempty"`
+	Managed   bool   `json:"managed"`
+}
+type host struct {
+	dir, resources, name, label string
+	config                      settings
+}
+
+var hexPin = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f-]{27}$`)
+
+func readJSON(path string, dest any) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, dest)
+}
+func load(resources, dir string) (host, error) {
+	h := host{dir: dir, resources: resources}
+	err := readJSON(filepath.Join(resources, "runtime.json"), &h.config)
+	if err != nil {
+		return h, err
+	}
+	u, err := url.Parse(h.config.Origin)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || !hexPin.MatchString(h.config.Version) {
+		return h, errors.New("Invalid bundled runtime configuration.")
+	}
+	sum := sha256.Sum256([]byte(dir))
+	h.label = hex.EncodeToString(sum[:])
+	h.name = "belltower-desktop-" + h.label[:12]
+	return h, nil
+}
+func output(args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	b, err := exec.CommandContext(ctx, "docker", args...).Output()
+	return strings.TrimSpace(string(b)), err
+}
+func (h host) workspace() string {
+	b, err := os.ReadFile(filepath.Join(h.dir, "identity", "host.pem"))
+	if err != nil {
+		return ""
+	}
+	block, _ := pem.Decode(b)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return ""
+	}
+	hash := sha256.Sum256(block.Bytes)
+	return fmt.Sprintf("%s/connect/%x/workspace", h.config.Origin, hash)
+}
+func (h host) inspect() (label, state, version string) {
+	if _, err := localEngine(); err != nil {
+		return "", "", ""
+	}
+	s, err := output("container", "inspect", "--format", `{{index .Config.Labels "org.belltower.desktop"}} {{.State.Status}} {{index .Config.Labels "org.belltower.runtime"}}`, h.name)
+	parts := strings.Fields(s)
+	if err == nil && len(parts) == 3 {
+		return parts[0], parts[1], parts[2]
+	}
+	return "", "", ""
+}
+func (h host) status() status {
+	workspace := h.workspace()
+	label, phase, _ := h.inspect()
+	if label != "" && label != h.label {
+		return status{Stage: "error", Message: "A different container already uses this host name."}
+	}
+	st := status{}
+	_ = readJSON(filepath.Join(h.dir, "desktop-status.json"), &st)
+	st.Workspace = workspace
+	if phase == "running" || phase == "restarting" {
+		st.Managed = true
+		if st.Stage == "" {
+			st.Stage = "connecting"
+		}
+		return st
+	}
+	if phase != "" {
+		st.Managed = true
+		if st.Stage != "error" && st.Stage != "external" {
+			st.Stage = "stopped"
+		}
+		return st
+	}
+	if workspace != "" {
+		return status{Stage: "existing", Workspace: workspace}
+	}
+	return status{Stage: "new"}
+}
+func (h host) isExternalOnline() bool {
+	workspace := h.workspace()
+	if workspace == "" {
+		return false
+	}
+	u, _ := url.Parse(workspace)
+	pin := strings.Split(u.Path, "/")[2]
+	secret, err := os.ReadFile(filepath.Join(h.dir, "identity", "enrollment"))
+	if err != nil {
+		return false
+	}
+	req, _ := http.NewRequest("GET", h.config.Origin+"/connect/desktop/hosts/"+pin, nil)
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(secret)))
+	client := http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	var s struct {
+		Online bool `json:"online"`
+	}
+	return res.StatusCode == 200 && json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&s) == nil && s.Online
+}
+func localEngine() (string, error) {
+	endpoint := os.Getenv("DOCKER_HOST")
+	if endpoint == "" || os.Getenv("DOCKER_CONTEXT") != "" {
+		var err error
+		endpoint, err = output("context", "inspect", "--format", `{{(index .Endpoints "docker").Host}}`)
+		if err != nil {
+			return "", errors.New("Open Docker Desktop or start your local Docker engine, then try again.")
+		}
+	}
+	if !strings.HasPrefix(endpoint, "unix:///") {
+		return "", errors.New("Hosting requires a local Docker engine.")
+	}
+	socket := strings.TrimPrefix(endpoint, "unix://")
+	if runtime.GOOS == "darwin" {
+		socket = "/var/run/docker.sock"
+	}
+	return socket, nil
+}
+func (h host) tagged(kind string) string {
+	return "belltower-desktop-" + kind + ":" + h.config.Version[:16]
+}
+func (h host) imageReady(tag string) bool {
+	label, err := output("image", "inspect", "--format", `{{index .Config.Labels "org.belltower.runtime"}}`, tag)
+	return err == nil && label == h.config.Version
+}
+func logged(log io.Writer, input io.Reader, args ...string) error {
+	cmd := exec.Command("docker", args...)
+	cmd.Stdin = input
+	cmd.Stdout = log
+	cmd.Stderr = log
+	return cmd.Run()
+}
+func (h host) images(log io.Writer) error {
+	hostTag, workerTag := h.tagged("host"), h.tagged("workspace")
+	if h.imageReady(hostTag) && h.imageReady(workerTag) {
+		return nil
+	}
+	if h.config.ArchiveSHA != "" {
+		file, err := os.Open(filepath.Join(h.resources, "runtime.tar.gz"))
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		hash := sha256.New()
+		if _, err = io.Copy(hash, file); err != nil {
+			return err
+		}
+		if hex.EncodeToString(hash.Sum(nil)) != h.config.ArchiveSHA {
+			return errors.New("The bundled runtime failed its checksum. Download the app again.")
+		}
+		if _, err = file.Seek(0, 0); err != nil {
+			return err
+		}
+		if err = logged(log, file, "load"); err != nil {
+			return errors.New("Docker could not load the bundled runtime. Check Docker disk space and the setup log.")
+		}
+	} else {
+		for _, item := range []struct{ tag, path string }{{hostTag, "deploy/reference-host/Dockerfile"}, {workerTag, "containers/workspace/Dockerfile"}} {
+			if h.imageReady(item.tag) {
+				continue
+			}
+			f, err := os.Open(filepath.Join(h.resources, "source.tar.gz"))
+			if err != nil {
+				return err
+			}
+			err = logged(log, f, "build", "--label", "org.belltower.runtime="+h.config.Version, "-t", item.tag, "-f", item.path, "-")
+			f.Close()
+			if err != nil {
+				return errors.New("Docker could not prepare the workspace runtime. Check free disk space and the setup log.")
+			}
+		}
+	}
+	if !h.imageReady(hostTag) || !h.imageReady(workerTag) {
+		return errors.New("The installed images do not match this app.")
+	}
+	return nil
+}
+func (h host) start() (status, error) {
+	st := h.status()
+	if st.Managed && (st.Stage == "online" || st.Stage == "approval" || st.Stage == "connecting") {
+		return st, nil
+	}
+	if h.isExternalOnline() {
+		return status{Stage: "external", Workspace: h.workspace()}, nil
+	}
+	socket, err := localEngine()
+	if err != nil {
+		return st, err
+	}
+	engine, err := output("info", "--format", "{{.ID}}")
+	if err != nil || engine == "" {
+		return st, errors.New("Open Docker Desktop or start your local Docker engine, then try again.")
+	}
+	if err = os.MkdirAll(h.dir, 0700); err != nil {
+		return st, err
+	}
+	info, err := os.Lstat(h.dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return st, errors.New("The local host data directory must be private to your account.")
+	}
+	idPath := filepath.Join(h.dir, "desktop-engine")
+	if old, e := os.ReadFile(idPath); e == nil && string(old) != engine {
+		return st, errors.New("Select this host’s original Docker engine to reopen its workspace files.")
+	} else if e != nil && !errors.Is(e, os.ErrNotExist) {
+		return st, e
+	}
+	entries, err := os.ReadDir(h.dir)
+	if err != nil {
+		return st, err
+	}
+	for _, f := range entries {
+		if f.IsDir() && uuid.MatchString(f.Name()) {
+			if _, e := os.Stat(filepath.Join(h.dir, f.Name(), "journal.sqlite")); e == nil {
+				if _, e = output("volume", "inspect", "bt-space-"+f.Name()+"-files"); e != nil {
+					return st, errors.New("The original workspace volume is missing from this Docker engine.")
+				}
+			}
+		}
+	}
+	label, phase, version := h.inspect()
+	if label != "" && label != h.label {
+		return st, errors.New("Existing container belongs to another installation.")
+	}
+	if phase == "running" || phase == "restarting" {
+		return h.status(), nil
+	}
+	log, err := os.OpenFile(filepath.Join(h.dir, "desktop-setup.log"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		return st, err
+	}
+	defer log.Close()
+	if err = h.images(log); err != nil {
+		return st, err
+	}
+	if phase != "" && version != h.config.Version {
+		if _, err = output("rm", h.name); err != nil {
+			return st, errors.New("Could not replace the stopped gateway.")
+		}
+		phase = ""
+	}
+	if phase == "" {
+		mount := "type=bind,src=" + socket + ",dst=/run/desktop-engine.sock"
+		gid, err := output("run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--mount", mount+",readonly", "--entrypoint", "stat", h.tagged("host"), "-c", "%g", "/run/desktop-engine.sock")
+		if err != nil || !regexp.MustCompile(`^[0-9]+$`).MatchString(gid) {
+			return st, errors.New("Docker cannot expose its local engine to the host gateway.")
+		}
+		account, err := user.Current()
+		if err != nil {
+			return st, err
+		}
+		uid := account.Uid + ":" + account.Gid
+		security, err := output("info", "--format", "{{json .SecurityOptions}}")
+		if err != nil {
+			return st, err
+		}
+		if strings.Contains(security, "name=rootless") {
+			uid = "0:0"
+		}
+		args := []string{"create", "--name", h.name, "--label", "org.belltower.desktop=" + h.label, "--label", "org.belltower.runtime=" + h.config.Version, "--init", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", uid, "--group-add", gid, "--tmpfs", "/tmp:rw,nosuid,nodev", "--mount", mount, "--mount", "type=bind,src=" + h.dir + ",dst=/state", "-e", "DOCKER_HOST=unix:///run/desktop-engine.sock", "-e", "HOME=/state", "-e", "BT_WORKSPACE_NETWORK=offline", h.tagged("host"), "python3", "/opt/belltower/deploy/routed-host/host.py", "desktop", "--state", "/state", "--origin", h.config.Origin, "--server", "/usr/local/bin/bt-server", "--connection", "openrouter", "--image", h.tagged("workspace")}
+		if err = logged(log, nil, args...); err != nil {
+			return st, errors.New("Could not create the gateway. See the setup log.")
+		}
+	}
+	if err = os.WriteFile(idPath, []byte(engine), 0600); err != nil {
+		return st, err
+	}
+	if err = os.Remove(filepath.Join(h.dir, "desktop-status.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return st, err
+	}
+	if _, err = output("start", h.name); err != nil {
+		return st, errors.New("Could not start the gateway. Check Docker and try again.")
+	}
+	return status{Stage: "connecting", Workspace: h.workspace(), Managed: true}, nil
+}
+func main() {
+	if len(os.Args) != 4 {
+		fmt.Fprintln(os.Stderr, "Usage: desktop-host status|start|stop RESOURCE_DIR STATE_DIR")
+		os.Exit(2)
+	}
+	h, err := load(os.Args[2], os.Args[3])
+	st := status{}
+	if err == nil {
+		switch os.Args[1] {
+		case "status":
+			st = h.status()
+		case "start":
+			st, err = h.start()
+		case "stop":
+			label, phase, _ := h.inspect()
+			if label != h.label {
+				err = errors.New("This app does not manage that host.")
+			} else if phase == "running" || phase == "restarting" {
+				_, err = output("stop", "--time", "8", h.name)
+			}
+			st = h.status()
+		default:
+			err = errors.New("Unknown host action.")
+		}
+	}
+	if err != nil {
+		st.Stage = "error"
+		st.Message = err.Error()
+	}
+	json.NewEncoder(os.Stdout).Encode(st)
+	if err != nil {
+		os.Exit(1)
+	}
+}

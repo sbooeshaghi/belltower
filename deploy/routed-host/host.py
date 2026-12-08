@@ -105,19 +105,25 @@ async def attach(http, url, auth, local_port):
         return
 
 
-async def connect(http, origin, pin, enrollment, cert, port):
+async def connect(http, origin, pin, enrollment, cert, port, on_status=None):
     base = origin.replace("https://", "wss://") + "/connect/"
     auth = {"Authorization": "Bearer " + enrollment}
+    control_auth = auth | ({"X-Belltower-Control": "ack-v1"} if on_status else {})
     delay = 1
     while True:
         streams = set()
         try:
-            async with http.ws_connect(base + "control/" + pin, headers=auth, heartbeat=30) as ws:
+            async with http.ws_connect(base + "control/" + pin, headers=control_auth, heartbeat=30) as ws:
                 await ws.send_str(base64.b64encode(cert).decode())
                 async for packet in ws:
                     if packet.type != WSMsgType.TEXT:
                         break
-                    ticket = json.loads(packet.data).get("connect")
+                    message = json.loads(packet.data)
+                    if on_status and message.get("ready") is True:
+                        on_status("online")
+                        delay = 1
+                        continue
+                    ticket = message.get("connect")
                     if not isinstance(ticket, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", ticket):
                         break
                     delay = 1
@@ -127,6 +133,8 @@ async def connect(http, origin, pin, enrollment, cert, port):
         except (ClientError, OSError, ValueError, TimeoutError):
             pass
         finally:
+            if on_status:
+                on_status("connecting")
             for task in streams:
                 task.cancel()
             await asyncio.gather(*streams, return_exceptions=True)
@@ -134,7 +142,7 @@ async def connect(http, origin, pin, enrollment, cert, port):
         delay = min(delay * 2, 30)
 
 
-async def serve(args, state, pin, cert, secret):
+async def serve(args, state, pin, cert, secret, on_status=None):
     origin = https_origin(args.origin)
     if not re.fullmatch(ORCID_ID, args.owner or ""):
         raise ValueError("Set --owner to the workspace owner's ORCID iD.")
@@ -156,7 +164,7 @@ async def serve(args, state, pin, cert, secret):
     try:
         await site.start()
         print(path, flush=True)
-        await connect(app["http"], origin, pin, secret, cert, runner.addresses[0][1])
+        await connect(app["http"], origin, pin, secret, cert, runner.addresses[0][1], on_status)
     finally:
         await runner.cleanup()
 
@@ -164,7 +172,7 @@ async def serve(args, state, pin, cert, secret):
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["enroll", "serve"])
+    parser.add_argument("action", choices=["enroll", "serve", "desktop"])
     parser.add_argument("--state", required=True, type=Path)
     parser.add_argument("--origin", default="https://opensci.chat")
     parser.add_argument("--owner")
@@ -176,5 +184,8 @@ if __name__ == "__main__":
     pin, cert, secret = initialize(state)
     if args.action == "enroll":
         print(json.dumps({pin: hashlib.sha256(secret.encode()).hexdigest()}))
+    elif args.action == "desktop":
+        from desktop_host import desktop
+        asyncio.run(desktop(args, state, pin, cert, secret, serve))
     else:
         asyncio.run(serve(args, state, pin, cert, secret))

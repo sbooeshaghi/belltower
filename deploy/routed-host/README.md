@@ -4,6 +4,8 @@ A guest signs in at the router's HTTPS address. The workspace owner's computer c
 
 ## Connect a host
 
+For a Mac, open the [Belltower desktop app](../desktop/README.md) and choose **Start hosting**. The app registers this computer through ORCID and connects outbound. The following commands support a manually enrolled host.
+
 Install the [team host prerequisites](../reference-host/README.md), build the Belltower binaries and workspace image, and choose a private state directory. Run from the repository root with Python 3.11 or later and the reference host's Python dependencies.
 
 ```sh
@@ -29,6 +31,8 @@ deploy/routed-host/build-browser "$PWD/deploy/routed-host/build"
 ```
 
 Set `BT_ROUTE_CONFIG` to the path of a private JSON file with `origin`, `environment` (`production` or `sandbox`), the ORCID application's `client_id` and `client_secret`, and a `hosts` object containing the enrolled hash pairs. Register `<origin>/auth/callback` with ORCID. Start `python3 deploy/routed-host/router.py` behind HTTPS. The default listener is `127.0.0.1:7426`. The router needs its own code, the built browser client, and the workspace UI assets.
+
+To allow self-service desktop hosting, set `host_registry` to a persistent, private SQLite file writable by the router and install OpenSSL. `hosts` can be empty. To let an existing manually enrolled host move into the app, map its fingerprint to its verified owner ORCID in an optional `host_owners` object. Keep the same router origin and registry volume across upgrades.
 
 An existing hosted installation can use the [Apache routing rules](apache.conf) in its HTTPS virtual host. Keep OAuth query strings out of access logs. The router keeps sign-in sessions in memory. Restarting it requires a fresh browser sign-in and hosts reconnect automatically.
 

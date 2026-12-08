@@ -67,6 +67,8 @@ class Relay:
             if hashlib.sha256(cert).hexdigest() != pin or pin in self.hosts:
                 return ws
             self.hosts[pin] = (ws, first.data)
+            if request.headers.get("X-Belltower-Control") == "ack-v1":
+                await ws.send_json({"ready": True})
             async for _ in ws:
                 break
         except (ValueError, TimeoutError, ConnectionError):
