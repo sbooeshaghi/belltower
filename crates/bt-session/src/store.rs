@@ -120,7 +120,7 @@ use codec::{
 };
 mod admission;
 mod billing;
-pub use billing::UsageCacheUpdates;
+pub use billing::{SessionTelemetrySnapshot, UsageCacheUpdates};
 mod execution;
 pub use execution::ExecutionWindow;
 pub(crate) use execution::backfill_execution_index;

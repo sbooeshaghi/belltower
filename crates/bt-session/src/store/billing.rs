@@ -4,14 +4,48 @@ use super::{SqliteSessionStore, count_query, storage_error, to_sql_conversion};
 use bt_core::{
     BILLING_CONNECTION_ATTRIBUTE, BILLING_RATE_ATTRIBUTE, BILLING_RATED_USD_ATTRIBUTE, BillingRate,
     BranchId, ConnectionId, Decimal, EventEnvelope, EventPayload, InspectionCallCharge, ModelCost,
-    PendingReceipt, Result, SessionId, SessionUsageSummary, TaskSessionUsage, TaskUsage, TurnId,
-    billing_receipt::OpenRouterReceiptReader,
+    PendingReceipt, Result, SessionId, SessionRecord, SessionUsageSummary, TaskSessionUsage,
+    TaskUsage, TurnId, billing_receipt::OpenRouterReceiptReader,
 };
 pub use cache::UsageCacheUpdates;
 use cache::{ReceiptRow, SessionRow};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The journal and its reconciled charges as observed at the same SQLite snapshot.
+pub struct SessionTelemetrySnapshot {
+    pub session: SessionRecord,
+    pub events: Vec<EventEnvelope>,
+    pub charges: BTreeMap<(TurnId, u32), InspectionCallCharge>,
+}
+
+impl SqliteSessionStore {
+    pub fn session_telemetry_snapshot(
+        &self,
+        session: SessionId,
+    ) -> Result<(SessionTelemetrySnapshot, UsageCacheUpdates)> {
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(storage_error)?;
+        let record = self
+            .load_session(session)?
+            .ok_or_else(|| bt_core::BelltowerError::NotFound(format!("session {session}")))?;
+        let events = self.load_all_events(session)?;
+        let mut updates = UsageCacheUpdates::default();
+        let charges = charges_for_events(&tx, session, &events, &mut updates)?;
+        tx.commit().map_err(storage_error)?;
+        Ok((
+            SessionTelemetrySnapshot {
+                session: record,
+                events,
+                charges,
+            },
+            updates,
+        ))
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct Receipt {

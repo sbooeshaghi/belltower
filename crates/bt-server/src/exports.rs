@@ -8,7 +8,9 @@ use super::{ApiError, ApiJson, AppState, require_session};
 use axum::Json;
 use axum::extract::{Path, State};
 use bt_core::SessionId;
-use bt_otel::{export_otlp_protobuf, export_session as render_session_export};
+use bt_otel::{
+    export_otlp_json, export_otlp_protobuf_with_charges, export_session as render_session_export,
+};
 use bt_protocol::{
     ExportFormat, PushOtlpExportRequest, PushOtlpExportResponse, SessionExportResponse,
 };
@@ -73,14 +75,26 @@ pub(super) async fn session_export(
 ) -> Result<Json<SessionExportResponse>, ApiError> {
     let _ = require_session(&state, session_id)?;
     let format = ExportFormat::parse(&format)?;
-    let bundle = state.runtime.export_legacy_bundle(session_id)?;
     let (content_type, content) = match format.clone() {
-        ExportFormat::LegacyBundle => (
-            format.content_type().to_owned(),
-            serde_json::to_string_pretty(&bundle)
-                .map_err(|error| bt_core::BelltowerError::Storage(error.to_string()))?,
-        ),
+        ExportFormat::LegacyBundle => {
+            let bundle = state.runtime.export_legacy_bundle(session_id)?;
+            (
+                format.content_type().to_owned(),
+                serde_json::to_string_pretty(&bundle)
+                    .map_err(|error| bt_core::BelltowerError::Storage(error.to_string()))?,
+            )
+        }
+        ExportFormat::Otlp => {
+            let content = tokio::task::spawn_blocking(move || {
+                let snapshot = state.runtime.session_telemetry(session_id)?;
+                export_otlp_json(&snapshot.session, &snapshot.events, Some(&snapshot.charges))
+            })
+            .await
+            .map_err(|error| bt_core::BelltowerError::Runtime(error.to_string()))??;
+            (format.content_type().to_owned(), content)
+        }
         other => {
+            let bundle = state.runtime.export_legacy_bundle(session_id)?;
             let rendered =
                 render_session_export(&bundle.session, &bundle.messages, &bundle.events, other)?;
             (rendered.content_type, rendered.content)
@@ -100,14 +114,19 @@ pub(super) async fn push_otlp_export(
     ApiJson(request): ApiJson<PushOtlpExportRequest>,
 ) -> Result<Json<PushOtlpExportResponse>, ApiError> {
     let _ = require_session(&state, session_id)?;
-    let bundle = state.runtime.export_legacy_bundle(session_id)?;
     let request_url = normalize_otlp_endpoint(request.endpoint.as_deref())?;
-    let payload = export_otlp_protobuf(
-        &bundle.session,
-        &bundle.events,
-        request.project_name.as_deref(),
-    )?;
     let mut headers = resolved_otlp_headers(&request)?;
+    let payload = tokio::task::spawn_blocking(move || {
+        let snapshot = state.runtime.session_telemetry(session_id)?;
+        export_otlp_protobuf_with_charges(
+            &snapshot.session,
+            &snapshot.events,
+            &snapshot.charges,
+            request.project_name.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| bt_core::BelltowerError::Runtime(error.to_string()))??;
     headers.insert(
         REQWEST_CONTENT_TYPE,
         ReqwestHeaderValue::from_static("application/x-protobuf"),

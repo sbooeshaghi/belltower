@@ -3887,6 +3887,256 @@ async fn otlp_push_uploads_real_protobuf_to_collector() {
 }
 
 #[tokio::test]
+async fn otlp_exports_use_charge_evidence_from_the_journal_snapshot() {
+    use bt_core::{CompletionRequest, ContextManifest};
+    use opentelemetry_proto::tonic::common::v1::any_value::Value::DoubleValue;
+
+    let server = spawn_server(BelltowerConfig::from_embedded().unwrap()).await;
+    let collector = spawn_mock_otlp_collector().await;
+    let client = Client::new();
+    let runtime = &server.runtime;
+    let provider = "openrouter";
+    let model = "example/model";
+    let request_url = "https://openrouter.ai/api/v1/chat/completions";
+    let (session, branch) = runtime
+        .create_session(
+            "/tmp/project".into(),
+            ConnectionId::new(provider),
+            None,
+            SessionToolMode::Extended,
+            None,
+            None,
+        )
+        .unwrap();
+    let (sid, bid, turn) = (session.session_id, branch.branch_id, TurnId::new());
+    runtime
+        .record_turn_started(
+            sid,
+            bid,
+            turn,
+            provider.into(),
+            model.into(),
+            1,
+            session.settings_revision_id,
+            TurnStartSource::UserMessage,
+            None,
+        )
+        .unwrap();
+    let request = CompletionRequest {
+        connection_id: session.connection_id.clone(),
+        model: model.into(),
+        provider_endpoint: None,
+        system_prompt: None,
+        messages: vec![],
+        tools: vec![],
+        structured_output: None,
+        max_tokens: None,
+        seed: None,
+        temperature: None,
+        thinking: None,
+    };
+    let write_raw = |ordinal, event| {
+        runtime
+            .record_raw_chunk(
+                sid,
+                bid,
+                provider.into(),
+                "completion".into(),
+                Some(ordinal),
+                &serde_json::to_vec(&event).unwrap(),
+                Some(turn),
+            )
+            .unwrap();
+    };
+    for (ordinal, attempts, estimate, reported) in [
+        (1, vec![("zero", None)], Some(0.6), None),
+        (
+            2,
+            vec![
+                ("paid-retry", Some(("paid-retry", 0.25))),
+                ("estimated-final", None),
+            ],
+            Some(0.5),
+            None,
+        ),
+        (
+            3,
+            vec![("header-id", Some(("other-body-id", 9.0)))],
+            None,
+            Some(9.0),
+        ),
+        (4, vec![("interrupted", None)], None, None),
+    ] {
+        runtime
+            .record_context_manifest(
+                sid,
+                bid,
+                ContextManifest::from_completion_request(
+                    turn,
+                    bid,
+                    ordinal,
+                    provider,
+                    model,
+                    session.settings_revision_id,
+                    None,
+                    &request,
+                    false,
+                    &[],
+                ),
+            )
+            .unwrap();
+        runtime
+            .record_completion_requested(sid, bid, ordinal, provider.into(), model.into(), 1, turn)
+            .unwrap();
+        for (index, (generation_id, response)) in attempts.into_iter().enumerate() {
+            let attempt = index + 1;
+            write_raw(
+                ordinal,
+                json!({"kind":"http_request","version":1,"method":"POST","url":request_url,"attempt":attempt}),
+            );
+            write_raw(
+                ordinal,
+                json!({"kind":"http_response","version":1,"generation_id":generation_id,"status":200,"attempt":attempt}),
+            );
+            if let Some((id, cost)) = response {
+                let frame = format!(
+                    "data: {}\n\n",
+                    json!({"id":id,"choices":[],"usage":{"cost":cost}})
+                );
+                write_raw(
+                    ordinal,
+                    json!({"kind":"http_response_bytes","version":1,"attempt":attempt,"offset":0,"bytes":frame.into_bytes()}),
+                );
+            }
+        }
+        if ordinal != 4 {
+            runtime
+                .record_completion_finished(
+                    sid,
+                    bid,
+                    CompletionSummary {
+                        response_model: None,
+                        reported_cost_usd: reported,
+                        serving_provider: None,
+                        provider: provider.into(),
+                        model: model.into(),
+                        finish_reason: FinishReason::Stop,
+                        usage: TokenUsage::unavailable(),
+                        cost: estimate.map(|total| CostBreakdown {
+                            total_usd: total,
+                            prompt_usd: total,
+                            completion_usd: 0.0,
+                            cache_read_usd: None,
+                            cache_write_usd: None,
+                            reasoning_usd: None,
+                        }),
+                        latency_ms: 1,
+                    },
+                    ordinal,
+                    turn,
+                )
+                .unwrap();
+        }
+    }
+    runtime
+        .record_turn_finished(
+            sid,
+            bid,
+            turn,
+            provider.into(),
+            model.into(),
+            "failed".into(),
+            None,
+            10,
+        )
+        .unwrap();
+
+    let preview = || async {
+        let export: SessionExportResponse = server
+            .request(&client, Method::GET, &format!("sessions/{sid}/export/otlp"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        serde_json::from_str::<ExportTraceServiceRequest>(&export.content).unwrap()
+    };
+    let costs = |export: &ExportTraceServiceRequest| -> Vec<BTreeMap<String, f64>> {
+        export.resource_spans[0].scope_spans[0]
+            .spans
+            .iter()
+            .filter(|span| span.name == "llm_call")
+            .map(|span| {
+                span.attributes
+                    .iter()
+                    .filter_map(|attr| {
+                        let DoubleValue(usd) = attr.value.as_ref()?.value.as_ref()? else {
+                            return None;
+                        };
+                        (attr.key.starts_with("llm.cost.")
+                            || attr.key.starts_with("belltower.cost."))
+                        .then(|| (attr.key.clone(), *usd))
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let before = costs(&preview().await);
+    assert_eq!(before[0]["llm.cost.total"], 0.6);
+    assert_eq!(before[0]["belltower.cost.estimated_usd"], 0.6);
+    assert_eq!(before[1]["belltower.cost.reported_usd"], 0.25);
+    assert_eq!(before[1]["belltower.cost.estimated_usd"], 0.5);
+    assert_eq!(before[1]["llm.cost.total"], 0.75);
+    assert!(
+        before[2].is_empty(),
+        "an ambiguous amount cannot settle a call"
+    );
+    assert!(before[3].is_empty(), "an interrupted call has no estimate");
+
+    let jobs = runtime.pending_billing_receipts().unwrap();
+    for (id, amount) in [("zero", 0.0_f64), ("interrupted", 0.125)] {
+        let job = jobs.iter().find(|job| job.generation_id == id).unwrap();
+        runtime.record_billing_receipt(job, json!({
+            "kind":"openrouter_generation_receipt","version":1,"attempt":1,"generation_id":id,
+            "request_url":request_url,"total_cost":amount.to_string(),
+            "body":format!(r#"{{"data":{{"id":"{id}","total_cost":{amount}}}}}"#)
+        })).unwrap();
+    }
+    let after = costs(&preview().await);
+    assert_eq!(after[0]["llm.cost.total"], 0.0);
+    assert_eq!(after[0]["belltower.cost.reported_usd"], 0.0);
+    assert!(!after[0].contains_key("llm.cost.prompt"));
+    assert!(!after[0].contains_key("belltower.cost.estimated_usd"));
+    assert_eq!(after[1..3], before[1..3]);
+    assert_eq!(after[3]["llm.cost.total"], 0.125);
+    assert_eq!(after[3]["belltower.cost.reported_usd"], 0.125);
+
+    server
+        .request(
+            &client,
+            Method::POST,
+            &format!("sessions/{sid}/export/otlp/push"),
+        )
+        .json(&PushOtlpExportRequest {
+            endpoint: Some(collector.base_url.clone()),
+            project_name: None,
+            api_key: None,
+            headers: BTreeMap::new(),
+        })
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let captured = collector.captured.lock().unwrap().clone().unwrap();
+    let pushed = ExportTraceServiceRequest::decode(captured.body.as_slice()).unwrap();
+    assert_eq!(costs(&pushed), after);
+}
+
+#[tokio::test]
 async fn otlp_push_reports_protobuf_partial_success_details() {
     let mock_provider = spawn_mock_provider().await;
     let server = spawn_server(config_for_mock_provider(&mock_provider.base_url)).await;

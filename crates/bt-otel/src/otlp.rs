@@ -3,8 +3,8 @@
 //! while export dispatch and mirrored tracing stay in sibling modules.
 
 use bt_core::{
-    CostBreakdown, EventEnvelope, EventPayload, Message, MessagePart, Result, SessionRecord,
-    TokenUsage, TurnId, oi_attrs,
+    CompletionCharge, CostBreakdown, EventEnvelope, EventPayload, InspectionCallCharge, Message,
+    MessagePart, Result, SessionRecord, TokenUsage, TurnId, oi_attrs,
 };
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
 use prost::Message as _;
@@ -60,7 +60,7 @@ struct OtlpLlmSpan {
     finish_reason: Option<String>,
     usage: Option<TokenUsage>,
     cost: Option<CostBreakdown>,
-    total_cost_usd: Option<f64>,
+    event_charge: Option<CompletionCharge>,
     chunk_count: u32,
     input_messages: Vec<Message>,
     output_messages: Vec<Message>,
@@ -134,12 +134,13 @@ struct OtlpTurnBuilder {
     tool_spans: Vec<OtlpToolSpan>,
 }
 
-pub(crate) fn export_otlp_json(
+pub fn export_otlp_json(
     session: &SessionRecord,
     events: &[EventEnvelope],
+    charges: Option<&BTreeMap<(TurnId, u32), InspectionCallCharge>>,
 ) -> Result<String> {
     Ok(serde_json::to_string_pretty(&build_otlp_export(
-        session, events, None,
+        session, events, charges, None,
     ))?)
 }
 
@@ -148,14 +149,33 @@ pub fn export_otlp_protobuf(
     events: &[EventEnvelope],
     project_name: Option<&str>,
 ) -> Result<Vec<u8>> {
+    encode_otlp_protobuf(session, events, None, project_name)
+}
+
+pub fn export_otlp_protobuf_with_charges(
+    session: &SessionRecord,
+    events: &[EventEnvelope],
+    charges: &BTreeMap<(TurnId, u32), InspectionCallCharge>,
+    project_name: Option<&str>,
+) -> Result<Vec<u8>> {
+    encode_otlp_protobuf(session, events, Some(charges), project_name)
+}
+
+fn encode_otlp_protobuf(
+    session: &SessionRecord,
+    events: &[EventEnvelope],
+    charges: Option<&BTreeMap<(TurnId, u32), InspectionCallCharge>>,
+    project_name: Option<&str>,
+) -> Result<Vec<u8>> {
     let request: ExportTraceServiceRequest =
-        serde_json::from_value(build_otlp_export(session, events, project_name))?;
+        serde_json::from_value(build_otlp_export(session, events, charges, project_name))?;
     Ok(request.encode_to_vec())
 }
 
 fn build_otlp_export(
     session: &SessionRecord,
     events: &[EventEnvelope],
+    charges: Option<&BTreeMap<(TurnId, u32), InspectionCallCharge>>,
     project_name: Option<&str>,
 ) -> Value {
     let mut turns = derive_otlp_turns(events);
@@ -185,7 +205,7 @@ fn build_otlp_export(
                 "kind": 1,
                 "startTimeUnixNano": unix_nanos(llm.start),
                 "endTimeUnixNano": unix_nanos(llm.end),
-                "attributes": llm_span_attributes(llm, session, turn.turn_id),
+                "attributes": llm_span_attributes(llm, session, turn.turn_id, charges),
                 "events": llm.events,
                 "status": llm_status(llm.finish_reason.as_deref()),
             }));
@@ -344,7 +364,7 @@ fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan>
                     finish_reason: None,
                     usage: None,
                     cost: None,
-                    total_cost_usd: None,
+                    event_charge: None,
                     chunk_count: 0,
                     input_messages,
                     output_messages: Vec::new(),
@@ -388,7 +408,7 @@ fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan>
                     span.serving_provider.clone_from(serving_provider);
                     span.usage = Some(usage.clone());
                     span.cost = cost.clone();
-                    span.total_cost_usd = event.completion_charge().map(|charge| charge.usd());
+                    span.event_charge = event.completion_charge();
                     span.finish_reason = Some(finish_reason.clone());
                     span.events.push(span_event);
                 }
@@ -1017,7 +1037,12 @@ fn turn_span_attributes(turn: &OtlpTurnSpan, session: &SessionRecord) -> Vec<Val
     attributes
 }
 
-fn llm_span_attributes(llm: &OtlpLlmSpan, session: &SessionRecord, turn_id: TurnId) -> Vec<Value> {
+fn llm_span_attributes(
+    llm: &OtlpLlmSpan,
+    session: &SessionRecord,
+    turn_id: TurnId,
+    charges: Option<&BTreeMap<(TurnId, u32), InspectionCallCharge>>,
+) -> Vec<Value> {
     let mut attributes = vec![
         string_attr(OI_SPAN_KIND, "LLM"),
         string_attr("session.id", session.session_id.to_string()),
@@ -1080,7 +1105,12 @@ fn llm_span_attributes(llm: &OtlpLlmSpan, session: &SessionRecord, turn_id: Turn
         ));
         attributes.push(int_attr("gen_ai.usage.total_tokens", usage.total_tokens));
     }
-    if let Some(cost) = &llm.cost {
+    let evidence = charges.and_then(|charges| charges.get(&(turn_id, llm.ordinal)));
+    let breakdown = llm
+        .cost
+        .as_ref()
+        .filter(|_| !evidence.is_some_and(|charge| charge.replaces_estimate));
+    if let Some(cost) = breakdown {
         attributes.push(double_attr(oi_attrs::LLM_COST_PROMPT, cost.prompt_usd));
         attributes.push(double_attr(
             oi_attrs::LLM_COST_COMPLETION,
@@ -1092,7 +1122,40 @@ fn llm_span_attributes(llm: &OtlpLlmSpan, session: &SessionRecord, turn_id: Turn
             cost.completion_usd,
         ));
     }
-    if let Some(usd) = llm.total_cost_usd {
+    let total = if charges.is_some() {
+        let (reported, configured) = match evidence {
+            Some(charge) => (
+                charge.reported_usd.and_then(|usd| f64::try_from(usd).ok()),
+                charge
+                    .configured_usd
+                    .and_then(|usd| f64::try_from(usd).ok()),
+            ),
+            None => match llm.event_charge {
+                Some(CompletionCharge::Reported(usd)) => (Some(usd), None),
+                Some(charge @ CompletionCharge::Configured(_)) => (None, Some(charge.usd())),
+                _ => (None, None),
+            },
+        };
+        let amounts = [
+            ("belltower.cost.reported_usd", reported),
+            ("belltower.cost.configured_usd", configured),
+            (
+                "belltower.cost.estimated_usd",
+                breakdown.map(|cost| cost.total_usd),
+            ),
+        ];
+        let mut total = None;
+        for (key, usd) in amounts {
+            if let Some(usd) = usd {
+                attributes.push(double_attr(key, usd));
+                *total.get_or_insert(0.0) += usd;
+            }
+        }
+        total
+    } else {
+        llm.event_charge.map(CompletionCharge::usd)
+    };
+    if let Some(usd) = total {
         attributes.push(double_attr(oi_attrs::LLM_COST_TOTAL, usd));
         attributes.push(double_attr("belltower.cost.total_usd", usd));
     }

@@ -14,4 +14,4 @@ mod tests;
 
 pub use exports::{SessionExport, export_session};
 pub use mirror::mirror_event;
-pub use otlp::export_otlp_protobuf;
+pub use otlp::{export_otlp_json, export_otlp_protobuf, export_otlp_protobuf_with_charges};

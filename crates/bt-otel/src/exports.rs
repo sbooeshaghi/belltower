@@ -31,7 +31,7 @@ pub fn export_session(
         ExportFormat::Jsonl => export_jsonl(events)?,
         ExportFormat::Html => export_html(session, messages)?,
         ExportFormat::ShareGpt => export_sharegpt(session, messages)?,
-        ExportFormat::Otlp => export_otlp_json(session, events)?,
+        ExportFormat::Otlp => export_otlp_json(session, events, None)?,
     };
 
     Ok(SessionExport {

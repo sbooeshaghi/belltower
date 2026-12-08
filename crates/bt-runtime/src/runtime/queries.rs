@@ -255,6 +255,13 @@ impl BelltowerRuntime {
             .export_legacy_bundle(session_id)
     }
 
+    pub fn session_telemetry(
+        &self,
+        session_id: SessionId,
+    ) -> Result<bt_session::SessionTelemetrySnapshot> {
+        self.usage_report(|reader| reader.session_telemetry_snapshot(session_id))
+    }
+
     pub fn turn_raw_chunks_page(
         &self,
         session_id: SessionId,
