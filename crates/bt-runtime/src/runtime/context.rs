@@ -215,6 +215,19 @@ impl BelltowerRuntime {
         self.instructions.core_prompt(!tools.is_empty())
     }
 
+    pub fn plan_for_prompt(
+        &self,
+        session_id: SessionId,
+        branch_id: BranchId,
+        tools: &[ToolSpec],
+    ) -> Result<Option<PlanInspection>> {
+        if tools.iter().any(|tool| tool.name == "plan") {
+            self.current_plan(session_id, branch_id)
+        } else {
+            Ok(None)
+        }
+    }
+
     #[must_use]
     pub fn provider_prompt_overlay(
         &self,

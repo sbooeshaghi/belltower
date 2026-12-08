@@ -62,7 +62,7 @@ Examples:
 
 - `read`
 - `search`
-- `plan`
+- `write`
 - `inspect`
 
 ### Skill
@@ -291,7 +291,7 @@ The normal harness prompt should continue to include:
 - runtime context
 - tool guidance
 - instruction overlays
-- active plan
+- active checklist when the turn offers the opt-in `plan` tool
 
 Skills should not all be loaded automatically into every turn.
 

@@ -19,7 +19,7 @@ Belltower already has a working normalized tool system for the initial release:
 
 - the canonical built-in names are now short and normalized
 - self-inspection is now exposed to the model through a single `inspect` tool
-- `plan` and `ask` now exist as native built-ins
+- `ask` is a native built-in, and the deprecated `plan` tool is opt-in
 - built-ins are now gated by session tool mode
 - there is no model-facing alias layer
 - richer tool metadata now exists, but runtime use of it is still early
@@ -27,7 +27,8 @@ Belltower already has a working normalized tool system for the initial release:
 
 This document defines the durable direction on top of that current state.
 
-Backward compatibility is not a design constraint here.
+Trace readers use the tool names and payloads recorded when a call ran,
+independently of the controller’s current tool set.
 
 ## Current Belltower State
 
@@ -42,11 +43,14 @@ Today Belltower exposes:
   - `shell`
   - `web_search`
   - `web_fetch`
-  - `plan`
+  - `session_search`
   - `ask`
   - `inspect`
+  - `spawn_agent`, `send_agent_message`, `list_agents`, `wait_agent`
 - conditional built-in meta-tool:
   - `catalogue`
+- opt-in compatibility tool:
+  - `plan`
 - human-facing inspection still exists through slash commands and protocol routes
 - MCP tools using server-defined MCP names
 
@@ -277,9 +281,9 @@ These are the tools Belltower should actively normalize toward.
 - `search`
 - `list`
 
-#### Planning And Interaction
+#### Session History And Interaction
 
-- `plan`
+- `session_search`
 - `ask`
 - `inspect`
 
@@ -287,8 +291,6 @@ These are the tools Belltower should actively normalize toward.
 
 - `web_search`
 - `web_fetch`
-
-This gives Belltower a clean eleven-tool built-in vocabulary that is large enough to carry intent and small enough to stay practical.
 
 ### Later Canonical Built-Ins
 
@@ -476,15 +478,10 @@ Note:
 
 ### `plan`
 
-Purpose:
-
-- create, update, complete, and inspect active plan items
-
-This should be a native built-in because:
-
-- it survives compaction better than prose planning
-- it produces clean trace signal
-- it supports human and agent inspection naturally
+The structured checklist is deprecated. Installations can enable it for
+extended sessions. The registry controls whether the prompt includes the active
+checklist. The trace preserves its update history, and `inspect` can read the
+latest recorded checklist regardless of this setting. See the [controller configuration](../subsystems/tools-context-and-approvals.md#built-in-tools).
 
 ### `ask`
 
@@ -556,7 +553,7 @@ The intended broad risk classes are:
 - `read`
 - `list`
 - `search`
-- `plan`
+- `plan` (when enabled)
 - `inspect`
 - later `memory.search`
 - later `memory.view`
@@ -614,7 +611,7 @@ Why:
 So the intended sequence is:
 
 1. normalize the canonical Belltower tool vocabulary
-2. add `plan` / `ask` / unified `inspect`
+2. expose `ask` and unified `inspect`
 3. gate the exposed built-ins by session mode
 4. only then consider model-family alias tables if the evidence justifies them
 
@@ -637,7 +634,7 @@ Recommended initial shape:
 
 Adds:
 
-- `plan`
+- `session_search`
 - `web_search`
 - `web_fetch`
 - `ask`
@@ -658,7 +655,7 @@ The main normalization work is already done:
 
 - built-ins use the canonical short names
 - `inspect` replaced the earlier model-facing inspection family
-- `plan` and `ask` are native built-ins
+- extended sessions offer `ask` and can opt in to the deprecated `plan` tool
 - session-mode gating exists
 - `catalogue` exists as a conditional meta-tool
 

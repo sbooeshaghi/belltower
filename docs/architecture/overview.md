@@ -311,7 +311,7 @@ v1 prompt assembly is intentionally small and explicit:
 - generated runtime context including the session working directory (`cwd`)
 - generated tool guidance from the actual visible tool specs
 - global and project markdown instruction overlays
-- active plan injection
+- the branch’s active checklist when the turn offers the opt-in `plan` tool
 
 At the foundation layer, instruction provenance and reconstructability
 touch both `bt-context` and `bt-runtime`:

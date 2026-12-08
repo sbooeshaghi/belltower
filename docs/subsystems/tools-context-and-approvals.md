@@ -29,29 +29,26 @@ It is responsible for:
 
 ## Built-In Tools
 
-The stable harness should provide at least:
+Standard sessions offer `read`, `write`, `edit`, `list`, `search`, and `shell`.
+Extended sessions also offer `web_search`, `web_fetch`, `session_search`,
+`inspect`, `ask`, and the subagent tools. Workspace `search` uses the
+native ripgrep crates. `session_search` finds earlier messages, and
+`web_search` discovers sources that `web_fetch` can read.
 
-- `read`
-- `write`
-- `edit`
-- `list`
-- `search`
-- `shell`
-- `web_search`
-- `web_fetch`
-- `plan`
-- `ask`
-- `inspect`
+The structured `plan` tool is deprecated and off by default. An agent can
+keep a checklist in a workspace file with its ordinary file tools. To
+enable structured checklists for extended sessions, add this to the
+controller’s `config.toml` and restart the controller.
 
-The current `search` implementation now uses the native ripgrep crate
-stack for repository-scale content and path search rather than shelling
-out to `rg`. External web research is split into `web_search` (ranked
-source discovery) and `web_fetch` (a bounded read of a specific public URL).
+```toml
+[tools]
+plan = true
+```
 
-The current initial-release mode inventories are intentionally explicit:
-
-- `standard`: `read`, `write`, `edit`, `list`, `search`, `shell`
-- `extended`: `standard` plus `web_search`, `web_fetch`, `plan`, `ask`, `inspect`
+With the tool enabled, the model sees the branch’s active checklist in
+its system prompt. With either setting, exports preserve each recorded
+`plan.updated` event and `inspect({"query":"plan"})` reads the branch’s
+latest checklist.
 
 There is no separate autonomous session mode in the current public surface.
 If Belltower later adds one, it should only appear once it has distinct runtime semantics and a wider tool inventory.
@@ -396,7 +393,8 @@ The controller selects these assets at startup. It reads them from a source
 checkout or an explicit `BELLTOWER_DATA_DIR/prompts/` directory. A standalone
 binary carries the same defaults. Each turn combines its selected
 prompt with the session objective, available tools or a tools-disabled notice,
-provider notes, enabled global and project instructions, and the active plan.
+provider notes, and enabled global and project instructions. A turn that
+offers the optional `plan` tool also includes its active checklist.
 Keep project conventions in `.belltower/skills/*.md` in the workspace.
 
 ### PDF skill
@@ -469,6 +467,6 @@ This is intentionally smaller than a general plugin system.
 
 - expand runtime use of tool metadata beyond approval, pause semantics, and deferred discovery
 - improve approval rule richness and inspection
-- continue hardening `plan`, `ask`, and `inspect` operator flows
+- continue hardening `ask` and `inspect` operator flows
 - keep MCP external, unaliased, and discoverable through `catalogue`
 - continue hardening tool guardrails and tool-result structure

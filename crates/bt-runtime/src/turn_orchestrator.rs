@@ -12,9 +12,9 @@ use bt_agent::{
 use bt_context::{SystemPromptBuilder, SystemPromptInput};
 use bt_core::{
     BelltowerError, BranchId, BranchRecord, CompletionDelta, CompletionRequest, CompletionSummary,
-    ConnectionDescriptor, FinishReason, InstructionDocument, Message, PlanInspection, Result, Role,
-    SessionId, SessionRecord, TokenUsage, ToolResultEnvelope, ToolSpec, TurnId,
-    TurnInstructionProvenance, traits::Provider,
+    ConnectionDescriptor, FinishReason, InstructionDocument, Message, Result, Role, SessionId,
+    SessionRecord, TokenUsage, ToolResultEnvelope, ToolSpec, TurnId, TurnInstructionProvenance,
+    traits::Provider,
 };
 use bt_tools::BuiltInToolRegistry;
 use futures_util::StreamExt;
@@ -786,9 +786,6 @@ impl TurnOrchestrator<'_> {
                     let instructions = if execution.load_instructions {
                         self.runtime.resolve_instructions(Some(&turn_session.project_root)).await?
                     } else { Vec::new() };
-                    let plan = self
-                        .runtime
-                        .current_plan(turn_session.session_id, current_branch.branch_id)?;
                     let tool_specs = tools.specs();
                     let built_system_prompt = build_turn_system_prompt(
                         self.runtime,
@@ -796,7 +793,6 @@ impl TurnOrchestrator<'_> {
                         current_branch.branch_id, turn_id,
                         &tool_specs,
                         &instructions,
-                        plan.as_ref(),
                     ).await?;
                     let (connection, model_id) = self
                         .runtime
@@ -1281,7 +1277,6 @@ async fn build_turn_system_prompt(
     turn: TurnId,
     tools: &[ToolSpec],
     instructions: &[InstructionDocument],
-    plan: Option<&PlanInspection>,
 ) -> Result<BuiltTurnSystemPrompt> {
     let connection = runtime.connection(&session.connection_id).ok_or_else(|| {
         BelltowerError::InvalidState(format!("connection `{}` not found", session.connection_id))
@@ -1304,7 +1299,9 @@ async fn build_turn_system_prompt(
             core_prompt: &core_prompt,
             provider_overlay: provider_overlay.as_ref(),
             instructions,
-            plan,
+            plan: runtime
+                .plan_for_prompt(session.session_id, branch, tools)?
+                .as_ref(),
             tools,
         },
         &surfaces,

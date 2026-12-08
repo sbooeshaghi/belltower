@@ -47,6 +47,13 @@ pub struct DefaultsConfig {
     pub default_connection: ConnectionId,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ToolsConfig {
+    /// Opt in to the deprecated structured checklist in extended sessions.
+    #[serde(default)]
+    pub plan: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WebRetrievalConfig {
     pub search_backend: Option<String>,
@@ -286,6 +293,8 @@ pub struct BelltowerConfig {
     pub context: ContextConfig,
     pub approval: ApprovalConfig,
     pub defaults: DefaultsConfig,
+    #[serde(default)]
+    pub tools: ToolsConfig,
     pub web: WebRetrievalConfig,
     pub mcp: McpConfig,
     pub models: ModelsConfig,
@@ -320,6 +329,11 @@ struct PartialApprovalConfig {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct PartialDefaultsConfig {
     default_connection: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct PartialToolsConfig {
+    plan: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -392,6 +406,7 @@ struct PartialBelltowerConfig {
     context: Option<PartialContextConfig>,
     approval: Option<PartialApprovalConfig>,
     defaults: Option<PartialDefaultsConfig>,
+    tools: Option<PartialToolsConfig>,
     web: Option<PartialWebRetrievalConfig>,
     mcp: Option<BTreeMap<String, PartialMcpServerConfig>>,
     models: Option<PartialModelsConfig>,
@@ -454,6 +469,7 @@ impl BelltowerConfig {
             defaults: DefaultsConfig {
                 default_connection: ConnectionId::new("local"),
             },
+            tools: ToolsConfig::default(),
             web: WebRetrievalConfig {
                 search_backend: None,
                 fetch_backend: "direct_http".to_owned(),
@@ -621,6 +637,10 @@ impl BelltowerConfig {
             && let Some(connection) = defaults.default_connection
         {
             self.defaults.default_connection = ConnectionId::new(connection);
+        }
+
+        if let Some(plan) = partial.tools.and_then(|tools| tools.plan) {
+            self.tools.plan = plan;
         }
 
         if let Some(web) = partial.web {
@@ -852,6 +872,7 @@ fn reject_unknown_override_keys(raw_toml: &str) -> Result<()> {
             "context",
             "approval",
             "defaults",
+            "tools",
             "billing_rates",
             "web",
             "mcp",
@@ -894,6 +915,7 @@ fn reject_unknown_override_keys(raw_toml: &str) -> Result<()> {
         &["default_connection"],
         &mut unknown_paths,
     );
+    validate_named_table(root.get("tools"), "tools", &["plan"], &mut unknown_paths);
 
     if let Some(web) = root.get("web").and_then(toml::Value::as_table) {
         validate_table_keys(
@@ -1595,6 +1617,17 @@ auth_sources = ["env:CUSTOM_EXA_KEY"]
         );
         assert!(matches!(web.selected_fetch_backend(),
             Ok(super::WebFetchBackendConfig::OpenAiAlpha(b)) if b.id == "openai_alpha"));
+    }
+
+    #[test]
+    fn structured_plan_requires_an_explicit_opt_in() {
+        let mut config = BelltowerConfig::from_embedded().unwrap();
+        assert!(!config.tools.plan);
+        config.apply_overrides("[tools]\nplan = true").unwrap();
+        config.apply_overrides("[tools]").unwrap();
+        assert!(config.tools.plan);
+        config.apply_overrides("[tools]\nplan = false").unwrap();
+        assert!(!config.tools.plan);
     }
 
     #[test]

@@ -944,13 +944,16 @@ async fn compact_session(
     } else {
         Vec::new()
     };
-    let plan = state
-        .runtime
-        .current_plan(session.session_id, branch.branch_id)?;
     let tool_specs = tools.specs();
     let system_prompt = Some(
-        build_session_system_prompt(&state, &session, &tool_specs, &instructions, plan.as_ref())
-            .await?,
+        build_session_system_prompt(
+            &state,
+            &session,
+            branch.branch_id,
+            &tool_specs,
+            &instructions,
+        )
+        .await?,
     );
     let prepared =
         state
@@ -2304,12 +2307,12 @@ struct BuiltSessionSystemPrompt {
 async fn build_session_system_prompt(
     state: &AppState,
     session: &bt_core::SessionRecord,
+    branch_id: bt_core::BranchId,
     tools: &[bt_core::ToolSpec],
     instructions: &[bt_core::InstructionDocument],
-    plan: Option<&bt_core::PlanInspection>,
 ) -> Result<String, ApiError> {
     Ok(
-        build_session_system_prompt_with_provenance(state, session, tools, instructions, plan)
+        build_session_system_prompt_with_provenance(state, session, branch_id, tools, instructions)
             .await?
             .prompt,
     )
@@ -2318,9 +2321,9 @@ async fn build_session_system_prompt(
 async fn build_session_system_prompt_with_provenance(
     state: &AppState,
     session: &bt_core::SessionRecord,
+    branch_id: bt_core::BranchId,
     tools: &[bt_core::ToolSpec],
     instructions: &[bt_core::InstructionDocument],
-    plan: Option<&bt_core::PlanInspection>,
 ) -> Result<BuiltSessionSystemPrompt, ApiError> {
     let connection = state
         .runtime
@@ -2350,7 +2353,10 @@ async fn build_session_system_prompt_with_provenance(
             core_prompt: &core_prompt,
             provider_overlay: provider_overlay.as_ref(),
             instructions,
-            plan,
+            plan: state
+                .runtime
+                .plan_for_prompt(session.session_id, branch_id, tools)?
+                .as_ref(),
             tools,
         },
         &surfaces,

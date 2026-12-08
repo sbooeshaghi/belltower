@@ -7767,16 +7767,17 @@ async fn built_system_prompt_includes_runtime_context_instructions_and_plan() {
     )
     .expect("project skill");
 
-    let config = config_for_mock_provider("http://127.0.0.1:11434/v1");
+    let default_config = config_for_mock_provider("http://127.0.0.1:11434/v1");
+    let mut config = default_config.clone();
+    config.tools.plan = true;
     let database_path = temp_dir.path().join("sessions.sqlite");
-    let runtime =
-        Arc::new(BelltowerRuntime::open(config, &database_path).expect("runtime should open"));
-    let state = AppState {
-        runtime: runtime.clone(),
+    let open_controller = |config| AppState {
+        runtime: Arc::new(BelltowerRuntime::open(config, &database_path).expect("open journal")),
         token: Arc::new("test-token".to_owned()),
     };
-
-    let (session, branch) = runtime
+    let state = open_controller(config);
+    let (session, branch) = state
+        .runtime
         .create_session(
             project_root.clone(),
             ConnectionId::new("local"),
@@ -7786,37 +7787,33 @@ async fn built_system_prompt_includes_runtime_context_instructions_and_plan() {
             Some("Summarize the workspace honestly.".to_owned()),
         )
         .expect("session");
-    runtime
-        .record_plan_updated(
-            session.session_id,
-            branch.branch_id,
-            vec![bt_core::PlanItem {
-                id: "p1".to_owned(),
-                content: "Read Cargo.toml".to_owned(),
-                status: bt_core::PlanStatus::InProgress,
-            }],
-            None,
-        )
-        .expect("plan");
-
     let tools = build_tool_registry(&state, &session, branch.branch_id)
         .await
         .expect("tools");
+    let saved = tools
+        .get("plan")
+        .expect("opted-in plan tool")
+        .execute(
+            json!({"call_id":"plan-1", "action":"create", "items":[
+                {"id":"p1", "content":"Read Cargo.toml", "status":"in_progress"}
+            ]}),
+            bt_core::ToolContext::new(project_root.clone()),
+        )
+        .await
+        .expect("save plan");
     let tool_specs = tools.specs();
-    let instructions = runtime
+    let instructions = state
+        .runtime
         .resolve_instructions(Some(&session.project_root))
         .await
         .expect("instructions");
-    let plan = runtime
-        .current_plan(session.session_id, branch.branch_id)
-        .expect("plan inspection");
 
     let built_prompt = build_session_system_prompt_with_provenance(
         &state,
         &session,
+        branch.branch_id,
         &tool_specs,
         &instructions,
-        plan.as_ref(),
     )
     .await
     .expect("prompt");
@@ -7851,10 +7848,15 @@ async fn built_system_prompt_includes_runtime_context_instructions_and_plan() {
     assert!(prompt.contains("Active plan:"));
     assert!(prompt.contains("Read Cargo.toml"));
 
-    let chat =
-        build_session_system_prompt_with_provenance(&state, &session, &[], &instructions, None)
-            .await
-            .expect("conversation prompt");
+    let chat = build_session_system_prompt_with_provenance(
+        &state,
+        &session,
+        branch.branch_id,
+        &[],
+        &instructions,
+    )
+    .await
+    .expect("conversation prompt");
     assert!(std::path::Path::new(&chat.core_prompt.source).ends_with("prompts/00-conversation.md"));
     assert_eq!(
         chat.core_prompt.body,
@@ -7864,6 +7866,39 @@ async fn built_system_prompt_includes_runtime_context_instructions_and_plan() {
     assert!(chat.prompt.contains("Tools are disabled"));
     assert!(!chat.prompt.contains("Tool guidance:"));
     assert!(!chat.prompt.contains("Runtime context:"));
+    assert!(!chat.prompt.contains("Active plan:"));
+
+    // Resume the same journal under the default configuration.
+    drop(tools);
+    drop(state);
+    let state = open_controller(default_config);
+    let tools = build_tool_registry(&state, &session, branch.branch_id)
+        .await
+        .unwrap();
+    assert!(tools.get("plan").is_none());
+    assert!(tools.get("ask").is_some());
+    let inspected = tools
+        .get("inspect")
+        .unwrap()
+        .execute(
+            json!({"call_id":"inspect-1", "query":"plan"}),
+            bt_core::ToolContext::new(project_root),
+        )
+        .await
+        .unwrap();
+    assert_eq!(inspected.output["inspection"], saved.output["inspection"]);
+    let resumed = build_session_system_prompt_with_provenance(
+        &state,
+        &session,
+        branch.branch_id,
+        &tools.specs(),
+        &instructions,
+    )
+    .await
+    .unwrap();
+    assert!(!resumed.prompt.contains("- `plan`"));
+    assert!(!resumed.prompt.contains("Active plan:"));
+    assert!(!resumed.prompt.contains("Read Cargo.toml"));
 }
 
 #[tokio::test]

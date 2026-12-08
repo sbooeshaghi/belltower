@@ -18,11 +18,9 @@ pub fn register_session_tools(
     session_id: SessionId,
     branch_id: BranchId,
 ) {
-    registry.register_arc(Arc::new(PlanTool::new(
-        runtime.clone(),
-        session_id,
-        branch_id,
-    )));
+    if runtime.config().tools.plan {
+        registry.register_arc(Arc::new(PlanTool::new(runtime, session_id, branch_id)));
+    }
     registry.register_arc(Arc::new(AskTool::new(session_id, branch_id)));
 }
 
