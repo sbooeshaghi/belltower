@@ -239,6 +239,23 @@ CREATE TABLE IF NOT EXISTS turn_projection (
 CREATE INDEX IF NOT EXISTS idx_turn_projection_session_seq_start
     ON turn_projection(session_id, event_seq_start);
 
+CREATE TABLE IF NOT EXISTS execution_event_index (
+    seq_id INTEGER PRIMARY KEY REFERENCES events(seq_id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL,
+    turn_id TEXT,
+    first_in_turn INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_execution_events_turn ON execution_event_index(session_id, turn_id, seq_id)
+    WHERE turn_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_execution_recent ON execution_event_index(session_id, seq_id, turn_id)
+    WHERE first_in_turn = 1;
+CREATE TABLE IF NOT EXISTS execution_span_counts (
+    session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+    span_kind TEXT NOT NULL,
+    event_count INTEGER NOT NULL,
+    PRIMARY KEY (session_id, span_kind)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS workspace_binding (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     target TEXT NOT NULL
@@ -564,6 +581,7 @@ pub fn apply_migrations(connection: &Connection) -> rusqlite::Result<()> {
     if !migration_marker_exists(connection, TURN_PROJECTION_REBUILD_MARKER)? {
         rebuild_turn_projection(connection)?;
     }
+    crate::store::backfill_execution_index(connection)?;
     Ok(())
 }
 

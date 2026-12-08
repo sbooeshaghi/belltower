@@ -121,6 +121,9 @@ use codec::{
 mod admission;
 mod billing;
 pub use billing::UsageCacheUpdates;
+mod execution;
+pub use execution::ExecutionWindow;
+pub(crate) use execution::backfill_execution_index;
 mod capture;
 mod chat_window;
 mod paging;
@@ -2216,6 +2219,7 @@ impl SqliteSessionStore {
         ])
         .map_err(storage_error)?;
         let seq_id = tx.last_insert_rowid();
+        execution::index_execution_event(tx, event, seq_id).map_err(storage_error)?;
         Self::refresh_projections(tx, event, seq_id)?;
         Ok(seq_id)
     }

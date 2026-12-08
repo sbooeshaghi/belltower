@@ -8202,6 +8202,90 @@ fn reference_turn_history_fold(events: &[EventEnvelope]) -> Vec<TurnInspection> 
 }
 
 #[test]
+fn execution_window_reads_only_selected_turns_after_upgrade() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    let sid = session.session_id;
+    store.create_session(&session, &branch).unwrap();
+    let fixture = turn_projection_fixture(&session, &branch);
+    store.append_events(&fixture.events).unwrap();
+    // A repeated start is the latest event, but does not make this the newest turn.
+    let mut late = turn_started_event(&session, &branch, fixture.first_turn);
+    late.turn_id = None;
+    store.append_event(&late).unwrap();
+    let events = store.load_all_events(sid).unwrap();
+    let selected: Vec<_> = events
+        .iter()
+        .filter(|e| crate::turn_projection::projected_turn_id(e) == Some(fixture.unstarted_turn))
+        .cloned()
+        .collect();
+    let before = store.load_execution_window(sid, 1).unwrap();
+    assert_eq!(before.events, selected);
+    assert_eq!(before.total_events as usize, events.len());
+    assert_eq!(
+        before.event_counts.llm as usize,
+        events
+            .iter()
+            .filter(|e| e.span_kind == SpanKind::Llm)
+            .count()
+    );
+
+    // Reopen a pre-index database whose first selected event uses a historical UUID spelling.
+    store
+        .connection
+        .execute_batch("DROP TABLE execution_event_index; DROP TABLE execution_span_counts;")
+        .unwrap();
+    store
+        .connection
+        .execute(
+            "UPDATE events SET event_json=json_set(event_json,'$.turn_id',?1) WHERE event_id=?2",
+            rusqlite::params![
+                fixture.unstarted_turn.to_string().to_uppercase(),
+                selected[0].event_id.to_string()
+            ],
+        )
+        .unwrap();
+    crate::apply_migrations(&store.connection).unwrap();
+    let restored = store.load_execution_window(sid, 1).unwrap();
+    assert_eq!(restored.events, selected);
+    assert_eq!(restored.event_counts, before.event_counts);
+    let two_turns = store.load_execution_window(sid, 2).unwrap();
+    let expected: Vec<_> = [fixture.second_turn, fixture.unstarted_turn]
+        .into_iter()
+        .flat_map(|id| {
+            events
+                .iter()
+                .filter(move |e| crate::turn_projection::projected_turn_id(e) == Some(id))
+                .cloned()
+        })
+        .collect();
+    assert_eq!(two_turns.events, expected);
+    // An unreadable old request catches both a full event replay and a full cold billing scan.
+    let old_request = events
+        .iter()
+        .find(|e| {
+            e.turn_id == Some(fixture.first_turn)
+                && matches!(e.payload, EventPayload::CompletionRequested { .. })
+        })
+        .unwrap();
+    store
+        .connection
+        .execute(
+            "UPDATE events SET event_json='{}' WHERE event_id=?1",
+            [old_request.event_id.to_string()],
+        )
+        .unwrap();
+    assert_eq!(
+        store.load_execution_window(sid, 1).unwrap().events,
+        selected
+    );
+    assert!(store.load_execution_window(sid, 5).is_err());
+    let empty = store.load_execution_window(sid, 0).unwrap();
+    assert!(empty.events.is_empty());
+    assert_eq!(empty.total_events, before.total_events);
+}
+
+#[test]
 fn turn_projection_matches_replay_fold_reference() {
     let mut store = SqliteSessionStore::open_in_memory().expect("store");
     let (session, branch) = sample_session();

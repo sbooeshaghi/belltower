@@ -648,6 +648,22 @@ impl BelltowerRuntime {
         &self,
         session_id: SessionId,
     ) -> Result<Option<SessionExecutionInspection>> {
+        self.execution_inspection(session_id, None)
+    }
+
+    pub fn recent_session_execution(
+        &self,
+        session_id: SessionId,
+        limit: usize,
+    ) -> Result<Option<SessionExecutionInspection>> {
+        self.execution_inspection(session_id, Some(limit))
+    }
+
+    fn execution_inspection(
+        &self,
+        session_id: SessionId,
+        limit: Option<usize>,
+    ) -> Result<Option<SessionExecutionInspection>> {
         let store = self
             .store
             .lock()
@@ -655,9 +671,24 @@ impl BelltowerRuntime {
         let Some(session) = store.load_session(session_id)? else {
             return Ok(None);
         };
+        let related_sessions = related_session_summaries(&store, &session)?;
+        if let Some(limit) = limit {
+            let mut window = store.load_execution_window(session_id, limit)?;
+            drop(store);
+            let (mut turns, _) = build_trace_turns(&window.events, window.charges);
+            for turn in &mut turns {
+                turn.context_manifests = window.manifests.remove(&turn.turn_id).unwrap_or_default();
+            }
+            return Ok(Some(SessionExecutionInspection {
+                session_id,
+                total_events: window.total_events,
+                event_counts: window.event_counts,
+                related_sessions,
+                turns,
+            }));
+        }
         let events = store.load_all_events(session_id)?;
         let charges = store.inspection_call_charges(session_id)?;
-        let related_sessions = related_session_summaries(&store, &session)?;
         drop(store);
         let (mut turns, event_counts) = build_trace_turns(&events, charges);
         let store = self

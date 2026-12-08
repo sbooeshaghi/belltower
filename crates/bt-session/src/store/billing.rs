@@ -35,6 +35,51 @@ fn dollars(value: &str) -> Option<Decimal> {
         .filter(|n| *n >= Decimal::ZERO)
 }
 
+fn completion_ordinal(event: &EventEnvelope) -> Option<u32> {
+    match &event.payload {
+        EventPayload::CompletionRequested {
+            llm_call_ordinal, ..
+        }
+        | EventPayload::CompletionFinished {
+            llm_call_ordinal, ..
+        } => Some(*llm_call_ordinal),
+        _ => None,
+    }
+}
+
+fn active_turn(db: &Connection, session: &str) -> Result<Option<String>> {
+    db.query_row(
+        "SELECT turn_id FROM active_turn_projection WHERE session_id=?1",
+        [session],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(storage_error)
+}
+
+/// Reconcile just the calls whose events were selected for inspection. As in
+/// the full usage view, the last request/finish for a call determines its price.
+pub(super) fn charges_for_events(
+    db: &Connection,
+    session: SessionId,
+    events: &[EventEnvelope],
+    updates: &mut UsageCacheUpdates,
+) -> Result<BTreeMap<(TurnId, u32), InspectionCallCharge>> {
+    let active = active_turn(db, &session.to_string())?;
+    let calls: BTreeMap<_, _> = events
+        .iter()
+        .filter_map(|event| Some(((event.turn_id?, completion_ordinal(event)?), event)))
+        .collect();
+    let mut charges = BTreeMap::new();
+    for (key, event) in calls {
+        let (_, evidence) = price_request(db, event, key.1, active.as_deref(), updates)?;
+        if let Some(charge) = evidence {
+            charges.insert(key, charge);
+        }
+    }
+    Ok(charges)
+}
+
 /// The cache is disposable. Its key includes the last chunk of this particular call;
 /// importing or receiving a late generation receipt makes the next read recompute it.
 fn receipts(
@@ -279,17 +324,9 @@ impl SqliteSessionStore {
                     .as_str()
                     .map_err(|e| bt_core::BelltowerError::Storage(e.to_string()))?,
             )?;
-            let ordinal = match &event.payload {
-                EventPayload::CompletionRequested {
-                    llm_call_ordinal, ..
-                }
-                | EventPayload::CompletionFinished {
-                    llm_call_ordinal, ..
-                } => *llm_call_ordinal,
-                _ => {
-                    summary.observe(&event);
-                    continue;
-                }
+            let Some(ordinal) = completion_ordinal(&event) else {
+                summary.observe(&event);
+                continue;
             };
             let key = (
                 event
@@ -300,14 +337,7 @@ impl SqliteSessionStore {
             );
             calls.insert(key, event);
         }
-        let active: Option<String> = db
-            .query_row(
-                "SELECT turn_id FROM active_turn_projection WHERE session_id=?1 LIMIT 1",
-                [&sid],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(storage_error)?;
+        let active = active_turn(db, &sid)?;
         for ((_, ordinal), event) in calls {
             let (model, terminal) = match &event.payload {
                 EventPayload::CompletionRequested { model, .. } => (model, false),

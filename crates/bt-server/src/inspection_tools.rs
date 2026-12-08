@@ -170,14 +170,9 @@ impl InspectionTool {
                 let limit = parse_limit(&arguments, "limit", DEFAULT_TURN_LIMIT, MAX_TURN_LIMIT)?;
                 let inspection = self
                     .runtime
-                    .session_execution(self.session_id)?
+                    .recent_session_execution(self.session_id, limit)?
                     .ok_or_else(|| missing_session(self.session_id))?;
-                let turns = inspection
-                    .turns
-                    .into_iter()
-                    .rev()
-                    .take(limit)
-                    .collect::<Vec<_>>();
+                let turns = inspection.turns.into_iter().rev().collect::<Vec<_>>();
                 Ok(json!({
                     "session_id": inspection.session_id,
                     "total_events": inspection.total_events,

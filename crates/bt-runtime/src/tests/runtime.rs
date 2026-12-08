@@ -2011,6 +2011,10 @@ fn session_and_turn_inspection_refresh_when_raw_receipts_arrive() {
         assert_eq!(after.unpriced_completion_count, 0);
         let execution = runtime.session_execution(sid).unwrap().unwrap();
         assert_eq!(execution.turns[0].reported_cost_usd, Some(charge));
+        assert_eq!(
+            runtime.recent_session_execution(sid, 1).unwrap().unwrap(),
+            execution
+        );
         assert_eq!(execution.turns[0].known_cost_usd(), Some(charge));
         assert!(execution.turns[0].cost.is_none());
     }
