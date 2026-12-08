@@ -156,7 +156,10 @@ tool to read its full output. Chat search finds earlier passages directly in
 the journal. The arrows or Enter and Shift+Enter move between matches.
 Clearing or closing the search returns from an earlier match to the live chat.
 After a failed turn, the first waiting follow-up is available to send even when
-it was queued before the recent window.
+it was queued before the recent window. The latest window supplies
+`pending_queue_event_id` from the controller's pending queue in the same
+journal snapshot. Earlier windows carry no dispatch authority. The browser
+refreshes this ID after a live failure and uses it for the retry button.
 
 Scientific prose in live chat and the portable viewer uses the same renderer. It loads a bundled MIT-licensed KaTeX module on the first formula and produces browser-native MathML. Code and the original message text remain available in the trace.
 

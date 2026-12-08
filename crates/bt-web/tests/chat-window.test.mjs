@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {bindChatSearch, materializeOnOpen, mergeChatEvents, queueRetryButton, refreshQueueAnchor, sessionChat, snapshotPartial} from '../src/workspace/chat-window.mjs';
+import {applyQueueWindow, bindChatSearch, materializeOnOpen, mergeChatEvents, queueRetryButton, refreshQueueAnchor, sessionChat, snapshotPartial} from '../src/workspace/chat-window.mjs';
 import {appendChunk, conversation} from '../src/workspace/thread.mjs';
 
 function event(seq_id, payload, deferred) {
@@ -129,39 +129,53 @@ test('a second failure restores the next out-of-window FIFO head without changin
   const fail = seq => event(seq, {TurnFinished:{status:'failed'}});
   const dispatches = [];
   const live = {async json(path, body) { dispatches.push([path, body]); }};
-  const retry = (events, historical) => queueRetryButton(
-    conversation(events).find(block => block.canDispatch) || {}, live, historical, assert.fail);
-  const events = [first, fail(100)];
-  retry(events, false).dispatchEvent(new Event('click'));
+  const retry = view => queueRetryButton(
+    conversation(view.events, undefined, undefined, view.queueHead ?? null).find(block => block.canDispatch) || {},
+    live, view, assert.fail);
+  const imported = queued(0);
+  const events = [imported, first, fail(100)];
+  const view = {events, eventIds:new Set(events.map(e => e.event_id)), older:52, cursor:100};
+  const initial = {events:[imported, fail(100)], context:[first], cursor:100, pending_queue_event_id:first.event_id};
+  applyQueueWindow(view, initial);
+  retry(view).dispatchEvent(new Event('click'));
   events.push(event(101, {SessionQueuedMessageResolved:{queue_event_id:first.event_id, outcome:'Dispatched'}}),
     event(102, {TurnStarted:{turn_id:'retry'}}), fail(103));
   const history = {events:[queued(4)], older:3};
-  const view = {events, eventIds:new Set(events.map(e => e.event_id)), older:52, cursor:103, searchContext:history};
+  Object.assign(view, {eventIds:new Set(events.map(e => e.event_id)), cursor:103, searchContext:history});
   let finish;
   view.chat = {window(through) {
     assert.equal(through, null);
     return new Promise(resolve => {finish = resolve;});
   }};
-  assert.equal(retry(view.events, false), null);
+  assert.equal(retry(view), null);
   const updating = refreshQueueAnchor(view);
   const later = event(104, {MessageAppended:{message:{role:'User', parts:[{Text:{text:'A live arrival'}}]}}});
   view.events.push(later);
   view.eventIds.add(later.event_id);
   view.cursor = 104;
-  const page = {events:[fail(103)], context:[next], cursor:107, older:57};
+  const page = {events:[fail(103)], context:[next], cursor:103, older:57, pending_queue_event_id:next.event_id};
   finish(page);
   assert.equal(await updating, true);
   assert.equal(view.cursor, 104);
   assert.equal(view.older, 52);
   assert.equal(view.searchContext, history);
-  assert.deepEqual(view.events.map(e => e.seq_id), [1,2,100,101,102,103,104]);
-  assert.equal(retry(view.events, view.searchContext), null);
+  assert.deepEqual(view.events.map(e => e.seq_id), [0,1,2,100,101,102,103,104]);
+  assert.equal(retry(view), null);
   view.searchContext = null;
-  retry(view.events, view.searchContext).dispatchEvent(new Event('click'));
+  retry(view).dispatchEvent(new Event('click'));
   assert.deepEqual(dispatches, [['/sessions/chat/queue/event-1/dispatch', {}], ['/sessions/chat/queue/event-2/dispatch', {}]]);
   const again = refreshQueueAnchor(view);
   finish(page);
   assert.equal(await again, false);
+  assert.equal(applyQueueWindow(view, initial), false, 'a delayed older snapshot cannot restore A');
+  assert.equal(view.queueHead, next.event_id);
+  const inProgress = event(105, {TurnStarted:{turn_id:'new'}});
+  applyQueueWindow(view, {...page, events:[fail(103), inProgress], cursor:105});
+  assert.equal(retry(view), null, 'an ahead-of-stream snapshot already shows an active turn');
+  const legacy = {...initial, cursor:106};
+  delete legacy.pending_queue_event_id;
+  applyQueueWindow(view, legacy);
+  assert.equal(retry(view), null, 'old and imported enqueues cannot grant themselves dispatch authority');
 });
 
 test('session evidence is fetched by stable ID, shares concurrent requests and can retry a failure', async () => {

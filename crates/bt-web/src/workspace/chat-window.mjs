@@ -47,19 +47,27 @@ export function mergeChatEvents(...groups) {
 
 // A live failure can expose another FIFO head older than every loaded history
 // page. Only SQLite knows which original enqueue still needs dispatch.
-export async function refreshQueueAnchor(view) {
-  if (view.older == null) return false;
-  const page = await view.chat.window(null);
-  const missing = page.context.filter(event => event.payload.SessionQueuedMessageEnqueued
-    && event.seq_id <= view.cursor && !view.eventIds.has(event.event_id));
-  if (!missing.length) return false;
-  view.events = mergeChatEvents(missing, view.events);
-  for (const event of missing) view.eventIds.add(event.event_id);
+export function applyQueueWindow(view, page) {
+  if (page.cursor < (view.queueRevision ?? 0)) return false;
+  view.queueRevision = page.cursor;
+  const events = mergeChatEvents(page.context, page.events);
+  const boundary = events.findLast(e => e.payload.TurnStarted || e.payload.TurnFinished);
+  const head = boundary?.payload.TurnFinished?.status === 'failed' ? page.pending_queue_event_id ?? null : null;
+  const changed = view.queueHead !== head;
+  view.queueHead = head;
+  const anchor = head && events.find(e => e.event_id === head && e.payload.SessionQueuedMessageEnqueued);
+  if (!anchor || anchor.seq_id > view.cursor || view.eventIds.has(head)) return changed;
+  view.events = mergeChatEvents([anchor], view.events);
+  view.eventIds.add(head);
   return true;
 }
 
-export function queueRetryButton(block, live, historical, onError) {
-  if (!block.canDispatch || !live || historical) return null;
+export async function refreshQueueAnchor(view) {
+  return applyQueueWindow(view, await view.chat.window(null));
+}
+
+export function queueRetryButton(block, live, view, onError) {
+  if (!block.canDispatch || !live || view?.searchContext || view?.queueHead !== block.event.event_id) return null;
   const {session_id, event_id} = block.event;
   return button('Send queued message', async () => {
     try { await live.json(`/sessions/${session_id}/queue/${event_id}/dispatch`, {}); }

@@ -4034,8 +4034,11 @@ fn latest_chat_window_recovers_only_the_pending_fifo_head_after_a_long_failed_tu
             .iter()
             .all(|e| ![first.event_id, next.event_id].contains(&e.event_id))
     );
+    assert_eq!(recent.pending_queue_event_id, Some(first.event_id));
     assert_eq!(queue_anchors(recent), [first.event_id]);
-    assert!(queue_anchors(store.chat_window(sid, Some(failed)).unwrap()).is_empty());
+    let historical = store.chat_window(sid, Some(failed)).unwrap();
+    assert_eq!(historical.pending_queue_event_id, None);
+    assert!(queue_anchors(historical).is_empty());
 
     append(
         &mut store,
@@ -4045,10 +4048,9 @@ fn latest_chat_window_recovers_only_the_pending_fifo_head_after_a_long_failed_tu
             reason: None,
         },
     );
-    assert_eq!(
-        queue_anchors(store.chat_window(sid, None).unwrap()),
-        [next.event_id]
-    );
+    let recent = store.chat_window(sid, None).unwrap();
+    assert_eq!(recent.pending_queue_event_id, Some(next.event_id));
+    assert_eq!(queue_anchors(recent), [next.event_id]);
 }
 
 #[test]

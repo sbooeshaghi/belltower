@@ -39,6 +39,9 @@ pub struct ChatWindowResponse {
     /// Out-of-window records. Merge by event_id in journal order.
     pub context: Vec<ChatDisplayEvent>,
     pub partial: Option<ChatPartialReply>,
+    /// Original enqueue eligible at the head of the controller queue in a latest window.
+    #[serde(default)]
+    pub pending_queue_event_id: Option<EventId>,
     /// Resume SSE strictly after this journal sequence.
     pub cursor: i64,
     /// Inclusive upper bound for the preceding page.

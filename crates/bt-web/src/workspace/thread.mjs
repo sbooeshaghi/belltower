@@ -42,7 +42,7 @@ export function appendChunk(partial, event, model) {
   return partial;
 }
 
-export function conversation(events, display = id => id, reportSources) {
+export function conversation(events, display = id => id, reportSources, queueHead) {
   const blocks = [];
   const reports = new Map();
   const calls = new Map();
@@ -203,7 +203,10 @@ export function conversation(events, display = id => id, reportSources) {
     }
   }
   for (const notice of pending.values()) notice.text += paused ? ' · waiting after failure' : ' · pending';
-  if (paused && pending.size) pending.values().next().value.canDispatch = true;
+  if (paused) {
+    const head = queueHead === undefined ? pending.values().next().value : pending.get(queueHead);
+    if (head) head.canDispatch = true;
+  }
   return blocks;
 }
 

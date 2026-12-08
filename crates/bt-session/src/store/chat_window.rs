@@ -122,9 +122,11 @@ impl SqliteSessionStore {
             .map(|&seq| display_at(&tx, &id, seq))
             .collect::<Result<_>>()?;
         let mut context = BTreeSet::new();
-        if through.is_none() {
-            latest_context(&tx, &id, cursor, &mut context)?;
-        }
+        let pending_queue_event_id = if through.is_none() {
+            latest_context(&tx, &id, cursor, &mut context)?
+        } else {
+            None
+        };
         paired_tool_requests(&tx, &id, &events, &mut context)?;
         model_context(&tx, &id, &events, &mut context)?;
         let partial = if through.is_none() {
@@ -144,6 +146,7 @@ impl SqliteSessionStore {
             cursor,
             older,
             partial,
+            pending_queue_event_id,
         })
     }
 }
@@ -153,7 +156,7 @@ fn latest_context(
     id: &str,
     cursor: i64,
     context: &mut BTreeSet<i64>,
-) -> Result<()> {
+) -> Result<Option<EventId>> {
     // The latest real exchange can precede thousands of tool calls.
     let message = format!("SELECT seq_id FROM events e INDEXED BY idx_events_chat_role WHERE session_id=?1 AND {CHAT_MESSAGE_FILTER}
         AND seq_id<=?2 AND json_extract(event_json,'$.payload.MessageAppended.message.role')=?3
@@ -186,13 +189,26 @@ fn latest_context(
     }
     // The browser can retry the pending FIFO head after a failure even when
     // its enqueue event predates the visible transcript.
-    context.extend(read_seqs(
-        conn,
-        "SELECT source_seq FROM queued_message_projection
+    let head = conn
+        .query_row(
+            "SELECT source_seq, queue_event_id FROM queued_message_projection
          WHERE session_id=?1 AND status='pending' AND source_seq<=?2
          ORDER BY source_seq LIMIT 1",
-        params![id, cursor],
-    )?);
+            params![id, cursor],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?
+                        .parse::<EventId>()
+                        .map_err(super::to_sql_conversion)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(storage_error)?;
+    if let Some((seq, _)) = head {
+        context.insert(seq);
+    }
     for kind in [
         "turn.started",
         "turn.finished",
@@ -205,7 +221,7 @@ fn latest_context(
             params![id, kind, cursor],
         )?);
     }
-    Ok(())
+    Ok(head.map(|(_, event)| event))
 }
 
 fn paired_tool_requests(

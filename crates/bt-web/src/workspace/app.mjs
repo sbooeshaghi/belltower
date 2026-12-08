@@ -8,7 +8,7 @@ import {fileBrowser} from './file-browser.mjs';
 import {agentNavigation, eventLabel, workflowLabel} from './agent-graph.mjs';
 import {fileView, treeEntries} from './files.mjs';
 import {activitySummary, appendChunk, callModel, conversation, isContextMaintenance, kind, reportExcerpt, timestamp, toolLabel, toolOutcome} from './thread.mjs';
-import {bindChatSearch, materializeOnOpen, mergeChatEvents, queueRetryButton, refreshQueueAnchor, sessionChat, snapshotPartial} from './chat-window.mjs';
+import {applyQueueWindow, bindChatSearch, materializeOnOpen, mergeChatEvents, queueRetryButton, refreshQueueAnchor, sessionChat, snapshotPartial} from './chat-window.mjs';
 import {agentActivity, mentionsAgent, liveClient, messageId, wireTime} from './live.mjs';
 
 import {$, button, dropdown, element} from './dom.mjs';
@@ -1167,10 +1167,16 @@ async function start() {
             view.tools.delete(payload.call_id);
             if (view.ask?.payload.ToolCallRequested.call_id === payload.call_id) view.ask = null;
           }
-          if (!historical && type === 'TurnFinished' && payload.status === 'failed') {
+          if (type === 'TurnStarted' || type === 'TurnFinished') view.queuePaused = payload.status === 'failed';
+          const queueChange = type === 'SessionQueuedMessageResolved' || type === 'SessionQueuedMessageEnqueued';
+          if (!historical && (queueChange || type === 'TurnStarted' || type === 'TurnFinished') && event.seq_id >= (view.queueRevision ?? 0)) {
+            view.queueRevision = event.seq_id;
+            view.queueHead = null;
+          }
+          if (!historical && view.queuePaused && (type === 'TurnFinished' || queueChange)) {
             void refreshQueueAnchor(view).then(changed => {
               if (!changed) return;
-              view.blocks = conversation(view.events, display);
+              view.blocks = chatBlocks(view);
               if (selected === view && !view.searchContext) restoreAnchor(renderThread);
             }).catch(error => { if (selected === view) setStatus(error.message); });
           }
@@ -1191,7 +1197,7 @@ async function start() {
           const redraw = selected?.dirty;
           for (const candidate of new Set([root, selected])) {
             if (!candidate?.dirty) continue;
-            candidate.blocks = conversation(candidate.events,display);
+            candidate.blocks = chatBlocks(candidate);
             candidate.dirty = false;
           }
           const follow = !selected?.searchContext && !$('search').value.trim() && nearLatest();
@@ -1228,10 +1234,11 @@ async function start() {
           if (location) view.branch = location.active_branch_id;
           for (const event of mergeChatEvents(page.context, page.events)) receive(event, true);
           view.cursor = page.cursor ?? 0;
+          applyQueueWindow(view, page);
           view.older = page.older;
           view.partial = snapshotPartial(page.partial, view.liveCall);
           if (view.partial) view.activity = view.partial.text ? 'Writing' : (view.partial.reasoning || view.partial.summary ? 'Thinking' : view.activity);
-          view.blocks = conversation(view.events, display);
+          view.blocks = chatBlocks(view);
           view.dirty = false;
           if (selected === view) {
             const follow = nearLatest();
@@ -1262,12 +1269,16 @@ async function start() {
     return opening;
   }
 
+  function chatBlocks(view, events = view.events, sources = view.reports) {
+    return conversation(events, display, sources, live ? view.queueHead ?? null : undefined);
+  }
+
   function addChatPage(view, page) {
     view.events = mergeChatEvents(page.context, page.events, view.events)
       .filter(event => recordedTags.has(kind(event)) || kind(event) === 'CompletionChunk');
     view.eventIds = new Set(view.events.map(event => event.event_id));
     view.older = page.older;
-    view.blocks = conversation(view.events, display);
+    view.blocks = chatBlocks(view);
   }
 
   function restoreAnchor(paint) {
@@ -2141,7 +2152,7 @@ async function start() {
     if (live && selected) drafts.set(selected.session.session_id, input.value);
     selected = next;
     if (next.dirty) {
-      next.blocks = conversation(next.events, display, next.reports);
+      next.blocks = chatBlocks(next);
       next.dirty = false;
     }
     if (live) {
@@ -2261,7 +2272,7 @@ async function start() {
       if (block.author) tint(detail, 'person:' + block.author);
       node.append(detail, time(event));
       if (block.resolution) node.append(eventEvidence(block.resolution, 'Delivery'));
-      const retry = queueRetryButton(block, live, selected?.searchContext, setStatus);
+      const retry = queueRetryButton(block, live, selected, setStatus);
       if (retry) node.append(retry);
       return node;
     }
@@ -2365,7 +2376,7 @@ async function start() {
     if (focus?.original) {
       const hit = history.events.find(e => e.event_id === focus.id);
       const source = hit?.attributes?.['belltower.report'];
-      recorded = conversation(mergeChatEvents(history.events, [focus.original]), display, {[focus.id]:source});
+      recorded = chatBlocks(history, mergeChatEvents(history.events, [focus.original]), {[focus.id]:source});
     }
     const messages = live ? [] : (selected && selected === root ? state.replies : (localChat()?.messages || []));
     const local = messages.map(message => ({...message, local:true, role:'User', event:message}));
