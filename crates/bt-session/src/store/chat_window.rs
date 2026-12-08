@@ -184,6 +184,15 @@ fn latest_context(
             ORDER BY a.requested_seq_id DESC LIMIT 16");
         context.extend(read_seqs(conn,&sql,[id])?);
     }
+    // The browser can retry the pending FIFO head after a failure even when
+    // its enqueue event predates the visible transcript.
+    context.extend(read_seqs(
+        conn,
+        "SELECT source_seq FROM queued_message_projection
+         WHERE session_id=?1 AND status='pending' AND source_seq<=?2
+         ORDER BY source_seq LIMIT 1",
+        params![id, cursor],
+    )?);
     for kind in [
         "turn.started",
         "turn.finished",

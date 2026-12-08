@@ -154,6 +154,9 @@ totals, and workspace files can finish loading afterward. Scroll up to read
 earlier messages. Select **Read full message** for long replies, or expand a
 tool to read its full output. Chat search finds earlier passages directly in
 the journal. The arrows or Enter and Shift+Enter move between matches.
+Clearing or closing the search returns from an earlier match to the live chat.
+After a failed turn, the first waiting follow-up is available to send even when
+it was queued before the recent window.
 
 Scientific prose in live chat and the portable viewer uses the same renderer. It loads a bundled MIT-licensed KaTeX module on the first formula and produces browser-native MathML. Code and the original message text remain available in the trace.
 

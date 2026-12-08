@@ -67,8 +67,8 @@ export function materializeOnOpen(details, render) {
 }
 
 // A search result can open a separate history window while the live one keeps
-// receiving events. The controller owns only the result list and its requests.
-export function bindChatSearch(locate) {
+// receiving events. Reset closes that history window and cancels its requests.
+export function bindChatSearch(locate, restore) {
   const panel = $('search-results');
   const matches = $('matches');
   const controls = [$('previous-match'), $('next-match')];
@@ -105,8 +105,15 @@ export function bindChatSearch(locate) {
     clearTimeout(timer);
     state?.controller.abort();
     state?.jump?.abort();
+    const view = state?.view;
     state = null;
     draw();
+    if (view?.searchFocus || view?.searchContext) {
+      const wasHistorical = Boolean(view.searchContext);
+      view.searchFocus = null;
+      view.searchContext = null;
+      restore(view, wasHistorical);
+    }
   }
 
   async function request(search) {

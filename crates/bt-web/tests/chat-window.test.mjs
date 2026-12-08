@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {materializeOnOpen, mergeChatEvents, sessionChat, snapshotPartial} from '../src/workspace/chat-window.mjs';
+import {bindChatSearch, materializeOnOpen, mergeChatEvents, sessionChat, snapshotPartial} from '../src/workspace/chat-window.mjs';
 import {appendChunk, conversation} from '../src/workspace/thread.mjs';
 
 function event(seq_id, payload, deferred) {
@@ -55,6 +55,66 @@ test('search advances past empty batches and only the chosen older result opens 
     '/sessions/chat/chat/search?q=needle', '/sessions/chat/chat/search?q=needle&before=90',
     '/sessions/chat/chat/search?q=needle&before=30', '/sessions/chat/chat/window?through=18'
   ]);
+});
+
+test('closing, clearing or replacing a search restores the live chat and cancels the old jump', async t => {
+  const elements = new Map();
+  function node() {
+    return {dataset:{}, contains:() => false, replaceChildren() {}, append() {},
+      setAttribute() {}, addEventListener() {}};
+  }
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  globalThis.document = {
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, node());
+      return elements.get(id);
+    },
+    createElement:node
+  };
+  t.after(() => {
+    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+    else delete globalThis.document;
+  });
+  const restored = [];
+  const hit = {event_id:'event-18', seq_id:18, snippet:'Old message'};
+  let searchLookup, jump;
+  const view = {chat:{async search() {
+    searchLookup();
+    return {results:[hit], older:null};
+  }}};
+  const search = bindChatSearch((target, result, signal) => {
+    jump = signal;
+    target.searchContext = {events:[]};
+    target.searchFocus = {id:result.event_id};
+  }, (target, wasHistorical) => restored.push([target, wasHistorical]));
+
+  for (const end of [() => search.reset(), () => search.start(view, ''), () => search.start(view, 'new query')]) {
+    const loaded = new Promise(resolve => { searchLookup = resolve; });
+    search.start(view, 'old message');
+    await loaded;
+    await new Promise(resolve => setImmediate(resolve));
+    search.move(1);
+    assert.deepEqual(view.searchFocus, {id:hit.event_id});
+    assert.ok(view.searchContext);
+    end();
+    assert.equal(jump.aborted, true);
+    assert.equal(view.searchFocus, null);
+    assert.equal(view.searchContext, null);
+    assert.equal(search.current, undefined);
+  }
+  assert.deepEqual(restored, [[view, true], [view, true], [view, true]]);
+  search.reset();
+});
+
+test('the pending queue anchor offers retry after failure until its resolution arrives', () => {
+  const enqueued = event(1, {SessionQueuedMessageEnqueued:{message:{participant:'Pat'}}});
+  const failed = event(100, {TurnFinished:{status:'failed'}});
+  const resolved = event(101, {SessionQueuedMessageResolved:{
+    queue_event_id:enqueued.event_id, outcome:'Dispatched'
+  }});
+  const notice = conversation(mergeChatEvents([enqueued], [failed]))[0];
+  assert.equal(notice.canDispatch, true);
+  assert.equal(conversation([enqueued, failed, resolved])[0].canDispatch, undefined);
 });
 
 test('session evidence is fetched by stable ID, shares concurrent requests and can retry a failure', async () => {

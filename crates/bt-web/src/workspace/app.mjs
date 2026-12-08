@@ -1298,11 +1298,7 @@ async function start() {
   const nearLatest = () => thread.scrollHeight - thread.scrollTop - thread.clientHeight < 40;
   function updateLatest() { latest.hidden = !selected?.searchContext && nearLatest(); }
   latest.onclick = () => {
-    if (selected?.searchContext) {
-      selected.searchContext = null;
-      selected.searchFocus = null;
-      renderThread();
-    }
+    if (selected?.searchContext) setSearch(false);
     thread.scrollTop = thread.scrollHeight;
     thread.focus({preventScroll:true});
     updateLatest();
@@ -1972,6 +1968,13 @@ async function start() {
       original ??= await view.chat.event(result.event_id);
       if (!signal.aborted) inspect('Search match', result.event_id, pretty(original));
     }
+  }, (view, wasHistorical) => {
+    if (view !== selected) return;
+    if (wasHistorical) {
+      renderThread();
+      thread.scrollTop = thread.scrollHeight;
+      updateLatest();
+    } else restoreAnchor(renderThread);
   });
 
   $('show-search').onclick = async () => {
@@ -1987,12 +1990,9 @@ async function start() {
     const filtered = Boolean($('search').value.trim());
     const record = matchRecord;
     setSearch($('search-bar').hidden);
-    if (filtered) {
-      if (live) restoreAnchor(renderThread);
-      else {
-        renderThread();
-        if (record) thread.querySelector('[data-record="'+CSS.escape(record)+'"]')?.scrollIntoView({block:'center'});
-      }
+    if (filtered && !live) {
+      renderThread();
+      if (record) thread.querySelector('[data-record="'+CSS.escape(record)+'"]')?.scrollIntoView({block:'center'});
     }
   };
 
@@ -2254,7 +2254,7 @@ async function start() {
       if (block.author) tint(detail, 'person:' + block.author);
       node.append(detail, time(event));
       if (block.resolution) node.append(eventEvidence(block.resolution, 'Delivery'));
-      if (live && block.canDispatch) node.append(button('Send queued message', async () => {
+      if (live && !selected.searchContext && block.canDispatch) node.append(button('Send queued message', async () => {
         try { await live.json(`/sessions/${event.session_id}/queue/${event.event_id}/dispatch`, {}); }
         catch (error) { setStatus(error.message); }
       }, 'jump'));
@@ -2521,7 +2521,6 @@ async function start() {
     if (!live) { matchRecord = null; renderThread(); return; }
     const query = $('search').value.trim();
     chatSearch.start(selected, query);
-    if (!query) restoreAnchor(renderThread);
   });
   refreshProfile();
   applySettings();

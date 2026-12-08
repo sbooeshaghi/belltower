@@ -3974,6 +3974,84 @@ fn chat_window_recovers_partial_model_and_pending_actions_before_the_page() {
 }
 
 #[test]
+fn latest_chat_window_recovers_only_the_pending_fifo_head_after_a_long_failed_turn() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+    let sid = session.session_id;
+    let turn = TurnId::new();
+    let append = |store: &mut SqliteSessionStore, payload| {
+        store
+            .append_event(
+                &EventEnvelope::new(sid, branch.branch_id, SpanKind::Agent, payload)
+                    .with_turn_id(turn),
+            )
+            .unwrap()
+    };
+    store
+        .append_event(&turn_started_event(&session, &branch, turn))
+        .unwrap();
+    let first = queued_message_event(&session, &branch, "First follow-up");
+    let next = queued_message_event(&session, &branch, "Second follow-up");
+    for enqueued in [&first, &next] {
+        store.append_event(enqueued).unwrap();
+    }
+    for index in 0..100 {
+        append(
+            &mut store,
+            EventPayload::ToolCallRequested {
+                call_id: ToolCallId::new(index.to_string()),
+                tool_name: "list".into(),
+                arguments: serde_json::json!({}),
+            },
+        );
+    }
+    let failed = append(
+        &mut store,
+        EventPayload::TurnFinished {
+            turn_id: turn,
+            provider: "test".into(),
+            model: "test-model".into(),
+            status: "failed".into(),
+            finish_reason: Some("test".into()),
+            latency_ms: 1,
+        },
+    );
+
+    let queue_anchors = |page: bt_core::ChatWindowResponse| {
+        page.context
+            .into_iter()
+            .filter(|e| e.payload.get("SessionQueuedMessageEnqueued").is_some())
+            .map(|e| e.event_id)
+            .collect::<Vec<_>>()
+    };
+    let recent = store.chat_window(sid, None).unwrap();
+    assert_eq!(recent.cursor, failed);
+    assert_eq!(recent.events.len(), 48);
+    assert!(
+        recent
+            .events
+            .iter()
+            .all(|e| ![first.event_id, next.event_id].contains(&e.event_id))
+    );
+    assert_eq!(queue_anchors(recent), [first.event_id]);
+    assert!(queue_anchors(store.chat_window(sid, Some(failed)).unwrap()).is_empty());
+
+    append(
+        &mut store,
+        EventPayload::SessionQueuedMessageResolved {
+            queue_event_id: first.event_id,
+            outcome: bt_core::QueuedMessageResolutionOutcome::Dropped,
+            reason: None,
+        },
+    );
+    assert_eq!(
+        queue_anchors(store.chat_window(sid, None).unwrap()),
+        [next.event_id]
+    );
+}
+
+#[test]
 fn chat_history_pages_from_the_tail_without_splitting_turns_or_replaying_new_posts() {
     let mut store = SqliteSessionStore::open_in_memory().unwrap();
     let (session, branch) = sample_session();
