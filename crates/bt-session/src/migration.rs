@@ -57,6 +57,12 @@ CREATE TABLE IF NOT EXISTS sessions (
     parent_turn_id    TEXT
 );
 
+-- Sequence of the latest independently relocated workspace branch for each member.
+CREATE TABLE IF NOT EXISTS workspace_fork_boundary (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id),
+    seq_id INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS chat_auto_approvals (
     session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE
 );
@@ -575,6 +581,8 @@ pub fn apply_migrations(connection: &Connection) -> rusqlite::Result<()> {
         ON approval_projection(session_id,requested_seq_id) WHERE status='pending';
         CREATE INDEX IF NOT EXISTS idx_chat_pending_ask ON tool_run_projection(session_id,requested_seq_id)
         WHERE status='requested' AND tool_name='ask'")?;
+    connection.execute_batch(include_str!("store/controller_views.sql"))?;
+    backfill_workspace_fork_boundaries(connection)?;
     if !migration_marker_exists(connection, ACTIVE_TURN_REBUILD_MARKER)? {
         rebuild_active_turn_projection(connection)?;
     }
@@ -583,6 +591,50 @@ pub fn apply_migrations(connection: &Connection) -> rusqlite::Result<()> {
     }
     crate::store::backfill_execution_index(connection)?;
     Ok(())
+}
+
+/// Earlier checkouts recorded one workspace fork on the root. Each member's original
+/// event count is local import metadata. Its events were inserted contiguously in one
+/// transaction. Leave later local operations (and ordinary native restores) recoverable.
+fn backfill_workspace_fork_boundaries(db: &Connection) -> rusqlite::Result<()> {
+    const MARKER: &str = "workspace_fork_boundaries_v1";
+    if migration_marker_exists(db, MARKER)? {
+        return Ok(());
+    }
+    let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)?;
+    if migration_marker_exists(&tx, MARKER)? {
+        return Ok(());
+    }
+    tx.execute_batch(r#"
+        INSERT INTO workspace_fork_boundary
+        SELECT session_id, max(seq_id) FROM events WHERE event_kind='branch.created'
+          AND json_type(event_json,'$.attributes."belltower.workspace.fork"')='object'
+        GROUP BY session_id
+        ON CONFLICT(session_id) DO UPDATE SET seq_id=max(seq_id,excluded.seq_id);
+
+        WITH RECURSIVE members(id, fork_seq) AS (
+            SELECT session_id, seq_id FROM workspace_fork_boundary
+            UNION SELECT s.session_id, m.fork_seq FROM sessions s JOIN members m ON s.parent_session_id=m.id
+        ), imports AS (
+            SELECT m.id, m.fork_seq, (SELECT min(seq_id) FROM events e WHERE e.session_id=m.id)
+                   + json_extract(a.assets_json,'$.original_encoding.event_count') - 1 AS through_seq
+            FROM members m JOIN imported_bundle_assets a ON a.session_id=m.id
+        )
+        INSERT OR IGNORE INTO workspace_fork_boundary
+        SELECT id, through_seq FROM imports WHERE through_seq < fork_seq;
+
+        DELETE FROM active_turn_projection AS a WHERE EXISTS (
+            SELECT 1 FROM workspace_fork_boundary b WHERE b.session_id=a.session_id AND a.started_seq_id<=b.seq_id);
+        DELETE FROM session_control_projection AS c WHERE EXISTS (
+            SELECT 1 FROM workspace_fork_boundary b WHERE b.session_id=c.session_id AND NOT EXISTS (
+                SELECT 1 FROM events e WHERE e.session_id=c.session_id AND e.seq_id>b.seq_id
+                AND e.event_kind IN ('session.cancelled','session.cancel.cleared')));
+    "#)?;
+    tx.execute(
+        "INSERT INTO migration_metadata VALUES (?1, 'complete')",
+        [MARKER],
+    )?;
+    tx.commit()
 }
 
 fn migration_marker_exists(connection: &Connection, key: &str) -> rusqlite::Result<bool> {
@@ -600,7 +652,7 @@ fn rebuild_active_turn_projection(connection: &Connection) -> rusqlite::Result<(
     let result = (|| {
         let boundaries = {
             let mut statement = connection.prepare(
-                "SELECT seq_id, event_json FROM events
+                "SELECT seq_id, event_json FROM controller_events
                  WHERE event_kind IN ('turn.started', 'turn.finished')
                  ORDER BY seq_id ASC",
             )?;

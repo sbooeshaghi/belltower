@@ -218,6 +218,28 @@ impl SqliteSessionStore {
 
         Self::refresh_turn_projection(tx, event, seq_id)?;
 
+        if matches!(event.payload, EventPayload::BranchCreated { .. })
+            && event
+                .attributes
+                .contains_key(crate::SESSION_BT_FORK_WORKSPACE_ATTR)
+        {
+            tx.execute(
+                "INSERT INTO workspace_fork_boundary VALUES (?1, ?2)
+                 ON CONFLICT(session_id) DO UPDATE SET seq_id=excluded.seq_id",
+                params![event.session_id.to_string(), seq_id],
+            )
+            .map_err(storage_error)?;
+            // These two projections describe the controller's current state only.
+            for sql in [
+                "DELETE FROM active_turn_projection WHERE session_id=?1",
+                "DELETE FROM session_control_projection WHERE session_id=?1",
+                "DELETE FROM chat_auto_approvals WHERE session_id=?1",
+            ] {
+                tx.execute(sql, [event.session_id.to_string()])
+                    .map_err(storage_error)?;
+            }
+        }
+
         match &event.payload {
             EventPayload::MessageAppended { message } => {
                 tx.execute(

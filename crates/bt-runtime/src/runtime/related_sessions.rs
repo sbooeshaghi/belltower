@@ -178,6 +178,16 @@ impl BelltowerRuntime {
             .load_related_session_messages(session_id)
     }
 
+    fn controller_mailbox(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Vec<RelatedSessionMessageRecord>> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .load_controller_related_session_messages(session_id)
+    }
+
     /// Resolve the message being answered without changing the addressed session or branch.
     fn resolve_related_session_reply(
         &self,
@@ -191,7 +201,7 @@ impl BelltowerRuntime {
         let reply = match (in_reply_to, reply_turn) {
             (Some(reply_id), _) => {
                 let original = self
-                    .related_session_messages(source_session_id)?
+                    .controller_mailbox(source_session_id)?
                     .into_iter()
                     .find(|record| {
                         record.direction == RelatedSessionMessageDirection::Received
@@ -223,7 +233,7 @@ impl BelltowerRuntime {
             }
             (None, Some((turn, kind))) => {
                 let mut candidates = self
-                    .related_session_messages(source_session_id)?
+                    .controller_mailbox(source_session_id)?
                     .into_iter()
                     .filter(|record| {
                         is_claimed_receipt(record)
@@ -408,7 +418,7 @@ impl BelltowerRuntime {
         text: String,
         final_message: Option<bt_core::MessageId>,
     ) -> Result<usize> {
-        let records = self.related_session_messages(session_id)?;
+        let records = self.controller_mailbox(session_id)?;
         let obligations = records
             .iter()
             .filter(|record| {

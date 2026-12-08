@@ -555,7 +555,7 @@ impl BelltowerRuntime {
             .store
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?
-            .load_approvals(session_id)?;
+            .load_controller_approvals(session_id)?;
         approvals
             .into_iter()
             .filter(|approval| approval.status == "pending")
@@ -590,7 +590,7 @@ impl BelltowerRuntime {
             .store
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?
-            .load_tool_runs(session_id)?;
+            .load_controller_tool_runs(session_id)?;
         tool_runs
             .into_iter()
             .filter(|run| run.tool_name == "ask" && run.status == "requested")

@@ -130,11 +130,21 @@ pub(crate) fn fork(
     };
     let mut store = SqliteSessionStore::open_durable(journal.path().join("session.sqlite"))?;
     for member in &task.members {
-        import_session_for_workspace(
-            &mut store,
-            &source.join(evidence_path(member.session_id)),
-            &placement.project_root,
-        )?;
+        let bundle = source.join(evidence_path(member.session_id));
+        let imported = import_session_for_workspace(&mut store, &bundle, &placement.project_root)?;
+        if member.session_id != task.root && imported.event_count != 0 {
+            // Give each member a recorded execution boundary of its own. Its bundle
+            // can later be replayed independently of the order in which members arrive.
+            continue_session_in_workspace(
+                &mut store,
+                &bundle,
+                None,
+                &ForkWorkspace {
+                    project_root: placement.project_root.clone(),
+                    files: Vec::new(),
+                },
+            )?;
+        }
     }
     let continuation = continue_session_in_workspace(&mut store, &root_bundle, event, &placement)?;
     drop(store); // Close and checkpoint SQLite before publishing the private journal.

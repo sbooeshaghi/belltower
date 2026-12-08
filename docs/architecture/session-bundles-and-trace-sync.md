@@ -398,6 +398,16 @@ its own journal outside the working directory. Imported event bytes retain
 their original paths and IDs. The fork records its destination, the external
 parent node and an inventory of restored files on its branch creation event.
 
+The selected node bounds the new branch's conversation. Imported events in every
+member, including events after that node, remain available for inspection. The
+recipient owns execution. Its controller starts with no imported active turns,
+queued instructions, pending approvals, asks, mailbox obligations or reusable
+tool grants. Only work accepted locally participates in dispatch and restart
+recovery. An ordinary restart of a native journal retains its local coordination
+state. Each nonempty member records its own workspace fork on a fresh branch.
+The root points to the selected event and a child's branch points to its source
+head. Re-importing the members reconstructs each boundary from the journal.
+
 Task packing can include named workspace files as root-session bundle artifacts.
 Each `workspace_file` artifact uses its relative workspace path as its ID, its
 content reference for the exact bytes, and its source node for the checkpoint.

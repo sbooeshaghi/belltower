@@ -173,9 +173,9 @@ fn latest_context(
     // Seek only pending rows. A terminal turn can leave historical
     // unresolved attempts in an imported or interrupted journal.
     for select in [
-        "SELECT a.requested_seq_id FROM approval_projection a WHERE a.session_id=?1 AND a.status='pending'",
-        "SELECT a.requested_seq_id FROM tool_run_projection a WHERE a.session_id=?1 AND a.status='requested' AND a.tool_name='ask'",
-        "SELECT a.requested_seq_id FROM approval_projection p CROSS JOIN tool_run_projection a
+        "SELECT a.requested_seq_id FROM controller_approvals a WHERE a.session_id=?1 AND a.status='pending'",
+        "SELECT a.requested_seq_id FROM controller_tools a WHERE a.session_id=?1 AND a.status='requested' AND a.tool_name='ask'",
+        "SELECT a.requested_seq_id FROM controller_approvals p CROSS JOIN controller_tools a
             ON a.session_id=p.session_id AND a.call_id=p.call_id WHERE p.session_id=?1 AND p.status='pending' AND a.status='requested'"
     ] {
         let sql=format!("{select} AND a.requested_seq_id IS NOT NULL AND NOT EXISTS

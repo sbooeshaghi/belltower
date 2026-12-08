@@ -1476,7 +1476,7 @@ impl SqliteSessionStore {
             }
             let position = tx
                 .query_row(
-                    "SELECT COUNT(*) FROM queued_message_projection
+                    "SELECT COUNT(*) FROM controller_queue
                      WHERE session_id = ?1 AND status = 'pending'",
                     params![session_id.to_string()],
                     |row| row.get::<_, i64>(0),
@@ -1513,8 +1513,11 @@ impl SqliteSessionStore {
         Self::ensure_active_turn_owner_in_tx(&tx, session_id, branch_id, turn_id)?;
         let mut events = Vec::new();
         {
-            let mut stmt = tx.prepare_cached("SELECT queue_event_id, branch_id, settings_revision_id, message_json
-                FROM queued_message_projection WHERE session_id=?1 AND status='pending' ORDER BY source_seq")
+            let mut stmt = tx
+                .prepare_cached(
+                    "SELECT queue_event_id, branch_id, settings_revision_id, message_json
+                FROM controller_queue WHERE session_id=?1 AND status='pending' ORDER BY source_seq",
+                )
                 .map_err(storage_error)?;
             let mut rows = stmt
                 .query([session_id.to_string()])
@@ -1576,7 +1579,7 @@ impl SqliteSessionStore {
         }
         let next_queue = tx
             .query_row(
-                "SELECT queue_event_id, settings_revision_id FROM queued_message_projection
+                "SELECT queue_event_id, settings_revision_id FROM controller_queue
                  WHERE session_id = ?1 AND status = 'pending'
                  ORDER BY source_seq ASC LIMIT 1",
                 params![session_id.to_string()],
@@ -1630,7 +1633,7 @@ impl SqliteSessionStore {
         let pending_sources = {
             let mut statement = tx
                 .prepare(
-                    "SELECT steer_event_id, settings_revision_id FROM steer_projection
+                    "SELECT steer_event_id, settings_revision_id FROM controller_steers
                      WHERE session_id = ?1 AND branch_id = ?2 AND status = 'pending'
                      ORDER BY source_seq ASC",
                 )
@@ -1708,7 +1711,7 @@ impl SqliteSessionStore {
         }
         let pending = tx
             .query_row(
-                "SELECT message_id, message_json FROM related_session_message_projection
+                "SELECT message_id, message_json FROM controller_mailbox
                  WHERE session_id = ?1 AND direction = 'received' AND status = 'pending'
                  ORDER BY source_seq ASC LIMIT 1",
                 params![session_id.to_string()],
@@ -1816,7 +1819,7 @@ impl SqliteSessionStore {
             let pending = tx
                 .query_row(
                     "SELECT message_json, status
-                     FROM related_session_message_projection
+                     FROM controller_mailbox
                      WHERE session_id = ?1 AND message_id = ?2 AND direction = 'received'",
                     params![session_id.to_string(), message_id.to_string()],
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
@@ -1871,7 +1874,7 @@ impl SqliteSessionStore {
         let pending = match kind {
             ResumedContinuationKind::Approval | ResumedContinuationKind::ApprovalForChat => tx.query_row(
                 "SELECT EXISTS(
-                    SELECT 1 FROM approval_projection
+                    SELECT 1 FROM controller_approvals
                     WHERE session_id = ?1 AND call_id = ?2 AND tool_name = ?3 AND status = 'pending'
                       AND branch_id = ?4 AND turn_id = ?5 AND requested_seq_id = ?6
                 )",
@@ -1880,7 +1883,7 @@ impl SqliteSessionStore {
             ),
             ResumedContinuationKind::Input => tx.query_row(
                 "SELECT EXISTS(
-                    SELECT 1 FROM tool_run_projection
+                    SELECT 1 FROM controller_tools
                     WHERE session_id = ?1 AND call_id = ?2 AND tool_name = ?3 AND status = 'requested'
                       AND branch_id = ?4 AND turn_id = ?5 AND requested_seq_id = ?6
                 )",
@@ -2349,13 +2352,13 @@ impl SqliteSessionStore {
         tx.query_row(
             "SELECT
                 EXISTS(SELECT 1 FROM active_turn_projection WHERE session_id = ?1)
-                OR EXISTS(SELECT 1 FROM approval_projection
+                OR EXISTS(SELECT 1 FROM controller_approvals
                           WHERE session_id = ?1 AND status = 'pending')
-                OR EXISTS(SELECT 1 FROM tool_run_projection
+                OR EXISTS(SELECT 1 FROM controller_tools
                           WHERE session_id = ?1 AND tool_name = 'ask' AND status = 'requested')
-                OR EXISTS(SELECT 1 FROM queued_message_projection
+                OR EXISTS(SELECT 1 FROM controller_queue
                           WHERE session_id = ?1 AND status = 'pending')
-                OR EXISTS(SELECT 1 FROM steer_projection
+                OR EXISTS(SELECT 1 FROM controller_steers
                           WHERE session_id = ?1 AND status = 'pending')",
             params![session_id.to_string()],
             |row| row.get::<_, i64>(0),
@@ -2604,16 +2607,36 @@ impl SqliteSessionStore {
         &self,
         session_id: SessionId,
     ) -> Result<Vec<RelatedMessageProjection>> {
+        self.load_related_session_messages_with_scope(session_id, false)
+    }
+
+    pub fn load_controller_related_session_messages(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Vec<RelatedMessageProjection>> {
+        self.load_related_session_messages_with_scope(session_id, true)
+    }
+
+    fn load_related_session_messages_with_scope(
+        &self,
+        session_id: SessionId,
+        local_only: bool,
+    ) -> Result<Vec<RelatedMessageProjection>> {
+        let table = if local_only {
+            "controller_mailbox"
+        } else {
+            "related_session_message_projection"
+        };
         let mut statement = self
             .connection
-            .prepare(
+            .prepare(&format!(
                 "SELECT message_json, direction, status, event_id, counterpart_event_id,
                         source_seq, resulting_turn_id, resolved_at, settlement_event_id,
                         settlement_reply_message_id, settlement_reply_kind, settling_turn_id,
                         settlement_seq, settled_at
-                 FROM related_session_message_projection
+                 FROM {table}
                  WHERE session_id = ?1 ORDER BY source_seq ASC",
-            )
+            ))
             .map_err(storage_error)?;
         let rows = statement
             .query_map(
@@ -2635,7 +2658,7 @@ impl SqliteSessionStore {
         let mut statement = self
             .connection
             .prepare_cached(
-                "SELECT message_json FROM related_session_message_projection
+                "SELECT message_json FROM controller_mailbox
              WHERE session_id = ?1 AND destination_branch_id = ?2 AND direction = 'received'
                AND (status = 'pending' OR (status = 'delivered' AND source_seq > ?3))
              ORDER BY source_seq",
@@ -2665,7 +2688,7 @@ impl SqliteSessionStore {
                         source_seq, resulting_turn_id, resolved_at, settlement_event_id,
                         settlement_reply_message_id, settlement_reply_kind, settling_turn_id,
                         settlement_seq, settled_at
-                 FROM related_session_message_projection
+                 FROM controller_mailbox
                  WHERE session_id = ?1 AND direction = 'received' AND status = 'pending'
                  ORDER BY source_seq ASC",
             )
@@ -2690,7 +2713,7 @@ impl SqliteSessionStore {
                         source_seq, resulting_turn_id, resolved_at, settlement_event_id,
                         settlement_reply_message_id, settlement_reply_kind, settling_turn_id,
                         settlement_seq, settled_at
-                 FROM related_session_message_projection
+                 FROM controller_mailbox
                  WHERE direction = 'received' AND status = 'pending'
                  ORDER BY source_seq ASC",
             )
@@ -2712,7 +2735,7 @@ impl SqliteSessionStore {
                         source_seq, resulting_turn_id, resolved_at, settlement_event_id,
                         settlement_reply_message_id, settlement_reply_kind, settling_turn_id,
                         settlement_seq, settled_at
-                 FROM related_session_message_projection
+                 FROM controller_mailbox
                  WHERE direction = 'received'
                    AND status = 'claimed'
                    AND delivery_mode = ?1 AND kind IN (?2, ?3)
@@ -2997,7 +3020,7 @@ impl SqliteSessionStore {
             .connection
             .prepare(
                 "SELECT event_json, seq_id
-                 FROM events
+                 FROM controller_events
                  WHERE event_kind IN ('turn.started', 'turn.finished')
                  ORDER BY seq_id ASC",
             )
@@ -3293,7 +3316,7 @@ impl SqliteSessionStore {
     pub fn task_pending_approvals(&self, root: SessionId) -> Result<Vec<EventEnvelope>> {
         let mut stmt = self.connection.prepare_cached(
             "WITH RECURSIVE tree(id) AS (SELECT ?1 UNION SELECT session_id FROM sessions JOIN tree ON parent_session_id = tree.id)
-             SELECT e.seq_id, e.event_json FROM tree JOIN approval_projection a ON a.session_id = tree.id
+             SELECT e.seq_id, e.event_json FROM tree JOIN controller_approvals a ON a.session_id = tree.id
              JOIN events e ON e.seq_id = a.requested_seq_id
              WHERE a.status='pending' AND e.event_kind='tool.approval.requested' ORDER BY e.seq_id"
         ).map_err(storage_error)?;
@@ -3534,14 +3557,34 @@ impl SqliteSessionStore {
     }
 
     pub fn load_approvals(&self, session_id: SessionId) -> Result<Vec<ApprovalProjection>> {
+        self.load_approvals_with_scope(session_id, false)
+    }
+
+    pub fn load_controller_approvals(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Vec<ApprovalProjection>> {
+        self.load_approvals_with_scope(session_id, true)
+    }
+
+    fn load_approvals_with_scope(
+        &self,
+        session_id: SessionId,
+        local_only: bool,
+    ) -> Result<Vec<ApprovalProjection>> {
+        let table = if local_only {
+            "controller_approvals"
+        } else {
+            "approval_projection"
+        };
         let mut statement = self
             .connection
-            .prepare(
+            .prepare(&format!(
                 "SELECT call_id, session_id, tool_name, status, branch_id, turn_id, requested_seq_id, request_fingerprint, request_snapshot_json, decision_json, resolution_json, updated_at
-             FROM approval_projection
+             FROM {table}
              WHERE session_id = ?1
              ORDER BY updated_at ASC",
-            )
+            ))
             .map_err(storage_error)?;
         let rows = statement
             .query_map(params![session_id.to_string()], |row| {
@@ -3628,7 +3671,7 @@ impl SqliteSessionStore {
             .connection
             .prepare(
                 "SELECT queue_event_id, session_id, branch_id, message_json, settings_revision_id, status, source_seq, enqueued_at, resolved_at
-                 FROM queued_message_projection
+                 FROM controller_queue
                  WHERE session_id = ?1 AND status = 'pending'
                  ORDER BY source_seq ASC",
             )
@@ -3705,7 +3748,7 @@ impl SqliteSessionStore {
             .connection
             .prepare(
                 "SELECT steer_event_id, session_id, branch_id, message, settings_revision_id, status, source_seq, enqueued_at, resolved_at
-                 FROM steer_projection
+                 FROM controller_steers
                  WHERE session_id = ?1 AND status = 'pending'
                  ORDER BY source_seq ASC",
             )
@@ -3749,7 +3792,7 @@ impl SqliteSessionStore {
             .connection
             .prepare(
                 "SELECT steer_event_id, session_id, branch_id, message, settings_revision_id, status, source_seq, enqueued_at, resolved_at
-                 FROM steer_projection
+                 FROM controller_steers
                  WHERE session_id = ?1 AND branch_id = ?2 AND status = 'pending'
                  ORDER BY source_seq ASC",
             )
@@ -3810,7 +3853,7 @@ impl SqliteSessionStore {
             .connection
             .prepare(
                 "SELECT event_json, seq_id
-                 FROM events
+                 FROM controller_events
                  WHERE event_kind = 'tool.approval.resolved'
                  ORDER BY seq_id ASC",
             )
@@ -3865,7 +3908,7 @@ impl SqliteSessionStore {
             .connection
             .prepare(
                 "SELECT event_json, seq_id
-                 FROM events
+                 FROM controller_events
                  WHERE event_kind IN (
                     'tool.operation.recorded',
                     'tool.call.requested',
@@ -3933,7 +3976,7 @@ impl SqliteSessionStore {
         let mut statement = self
             .connection
             .prepare_cached(
-                "SELECT json_extract(arguments_json,'$.question') FROM tool_run_projection
+                "SELECT json_extract(arguments_json,'$.question') FROM controller_tools
              WHERE session_id=?1 AND tool_name='ask' AND status='requested'
                AND json_type(arguments_json,'$.question')='text'",
             )
@@ -3952,12 +3995,32 @@ impl SqliteSessionStore {
     }
 
     pub fn load_tool_runs(&self, session_id: SessionId) -> Result<Vec<ToolRunProjection>> {
-        let mut statement = self.connection.prepare(
+        self.load_tool_runs_with_scope(session_id, false)
+    }
+
+    pub fn load_controller_tool_runs(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Vec<ToolRunProjection>> {
+        self.load_tool_runs_with_scope(session_id, true)
+    }
+
+    fn load_tool_runs_with_scope(
+        &self,
+        session_id: SessionId,
+        local_only: bool,
+    ) -> Result<Vec<ToolRunProjection>> {
+        let table = if local_only {
+            "controller_tools"
+        } else {
+            "tool_run_projection"
+        };
+        let mut statement = self.connection.prepare(&format!(
             "SELECT call_id, session_id, tool_name, status, branch_id, turn_id, requested_seq_id, arguments_json, result_json, updated_at
-             FROM tool_run_projection
+             FROM {table}
              WHERE session_id = ?1
              ORDER BY updated_at ASC",
-        ).map_err(storage_error)?;
+        )).map_err(storage_error)?;
         let rows = statement
             .query_map(params![session_id.to_string()], |row| {
                 Ok(ToolRunProjection {
@@ -4296,7 +4359,7 @@ impl SqliteSessionStore {
         )?;
         let pending_approval_count = count_query(
             &self.connection,
-            "SELECT COUNT(*) FROM approval_projection WHERE session_id = ?1 AND status = 'pending'",
+            "SELECT COUNT(*) FROM controller_approvals WHERE session_id = ?1 AND status = 'pending'",
             session_id,
         )?;
         let raw_chunk_count = count_query(

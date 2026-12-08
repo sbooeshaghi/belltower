@@ -709,6 +709,184 @@ async fn terminal_report_requires_a_choice_between_two_claimed_assignments_on_on
 }
 
 #[tokio::test]
+async fn forked_task_recovers_only_recipient_work_after_reopening_and_repacking() {
+    use bt_recorder::{Recorder, fork_archive};
+    use bt_session::{PortableSessionBundleExporter, SessionBundleEventRecord, SqliteSessionStore};
+
+    let (sender, parent, branch, file) = fixture();
+    let root = parent.session_id;
+    let bt_runtime::UserMessageAdmission::Started(source_turn) = sender
+        .runtime
+        .admit_user_message(
+            &parent,
+            &branch,
+            bt_core::Message::text(Role::User, "review the source data"),
+        )
+        .unwrap()
+    else {
+        panic!("source turn should start")
+    };
+    let (child, _, objective) = sender
+        .runtime
+        .spawn_child_session_with_initial_objective(
+            root,
+            branch.branch_id,
+            Some(source_turn.turn_id()),
+            "original assignment".into(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let request = bt_core::ApprovalRequest {
+        session_id: root,
+        call_id: ToolCallId::new("source-approval"),
+        tool_name: "spawn_agent".into(),
+        arguments: json!({"objective": "review"}),
+        requirement: ApprovalRequirement::Always,
+        tool_metadata: registry(sender.clone(), root, branch.branch_id)
+            .get("spawn_agent")
+            .unwrap()
+            .spec()
+            .metadata
+            .clone(),
+        requested_at: time::OffsetDateTime::now_utc(),
+    };
+    sender
+        .runtime
+        .record_approval_for_request(
+            root,
+            branch.branch_id,
+            &request,
+            bt_core::ApprovalDecision::Approved {
+                decided_at: time::OffsetDateTime::now_utc(),
+                decided_by: "sender".into(),
+                scope: bt_core::ApprovalScope::Always,
+                source: bt_core::ApprovalDecisionSource::Human,
+            },
+            Some(source_turn.turn_id()),
+        )
+        .unwrap();
+
+    let tmp = tempfile::tempdir().unwrap();
+    let bundle = tmp.path().join("root.bt");
+    SqliteSessionStore::open(file.path())
+        .unwrap()
+        .export_session_bundle_directory(root, &bundle)
+        .unwrap();
+    let lines = std::fs::read_to_string(bundle.join("events.jsonl")).unwrap();
+    let first: SessionBundleEventRecord =
+        serde_json::from_str(lines.lines().next().unwrap()).unwrap();
+    let archive = tmp.path().join("source.bttrace");
+    Recorder::open(file.path())
+        .unwrap()
+        .pack(root, &archive)
+        .unwrap();
+    let fork = fork_archive(
+        &archive,
+        &tmp.path().join("copy"),
+        Some(&first.event_hash),
+        false,
+    )
+    .unwrap();
+    let open = |db: &std::path::Path| AppState {
+        runtime: Arc::new(
+            BelltowerRuntime::open(BelltowerConfig::from_embedded().unwrap(), db).unwrap(),
+        ),
+        token: Arc::new("test-token".into()),
+    };
+    let receiver = open(&fork.database);
+    assert_eq!(recover_pending_agent_turns(receiver.clone()).unwrap(), 0);
+    assert!(
+        receiver
+            .runtime
+            .approval_evaluator()
+            .evaluate(&request)
+            .unwrap()
+            .is_none()
+    );
+    assert!(receiver.runtime.active_turn_claim(root).unwrap().is_none());
+    let received = receiver
+        .runtime
+        .related_session_messages(child.session_id)
+        .unwrap();
+    assert!(
+        received
+            .iter()
+            .any(|r| r.message.message_id == objective.message_id
+                && r.status == RelatedSessionMessageStatus::Pending)
+    );
+    assert!(receiver.runtime.all_events(root).unwrap().iter().all(|e|
+        !matches!(&e.payload, EventPayload::TurnFinished { turn_id, .. } if *turn_id == source_turn.turn_id())));
+
+    let local_branch = receiver.runtime.default_branch(root).unwrap().unwrap();
+    assert!(matches!(
+        receiver
+            .runtime
+            .admit_user_message(
+                &parent,
+                &local_branch,
+                bt_core::Message::text(Role::User, "new local work")
+            )
+            .unwrap(),
+        bt_runtime::UserMessageAdmission::Started(_)
+    ));
+    let child_branch = receiver
+        .runtime
+        .default_branch(child.session_id)
+        .unwrap()
+        .unwrap();
+    let local = receiver
+        .runtime
+        .send_related_session_message(
+            root,
+            local_branch.branch_id,
+            None,
+            child.session_id,
+            child_branch.branch_id,
+            RelatedSessionMessageKind::Instruction,
+            RelatedSessionDeliveryMode::Wake,
+            None,
+            "new local assignment".into(),
+            vec![],
+        )
+        .unwrap();
+    let copy = tmp.path().join("continued.bttrace");
+    Recorder::open(&fork.database)
+        .unwrap()
+        .pack(root, &copy)
+        .unwrap();
+    drop(receiver);
+
+    let restored = tmp.path().join("restored.sqlite");
+    Recorder::open(&restored).unwrap().import(&copy).unwrap();
+    let reopened = open(&restored);
+    // A normal native restart recovers the new local turn and keeps its new wake claimable.
+    let pending = reopened
+        .runtime
+        .all_pending_related_session_messages()
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].message.message_id, local.message_id);
+    assert!(
+        reopened
+            .runtime
+            .claim_next_related_session_message(child.session_id)
+            .unwrap()
+            .is_some()
+    );
+    let terminals: Vec<_> = reopened
+        .runtime
+        .all_events(root)
+        .unwrap()
+        .into_iter()
+        .filter(|e| matches!(e.payload, EventPayload::TurnFinished { .. }))
+        .collect();
+    assert_eq!(terminals.len(), 1);
+    assert_ne!(terminals[0].turn_id, Some(source_turn.turn_id()));
+}
+
+#[tokio::test]
 async fn startup_recovery_claims_a_pending_child_wake() {
     let (state, parent, parent_branch, _file) = fixture();
     let (child, _child_branch, receipt) = state
