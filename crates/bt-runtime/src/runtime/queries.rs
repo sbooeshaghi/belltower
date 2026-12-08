@@ -185,6 +185,18 @@ impl BelltowerRuntime {
             .branch_message_by_id(session_id, branch_id, message_id)
     }
 
+    pub fn branch_search_event(
+        &self,
+        session_id: SessionId,
+        branch_id: bt_core::BranchId,
+        event_id: bt_core::EventId,
+    ) -> Result<Option<EventEnvelope>> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .branch_search_event(session_id, branch_id, event_id)
+    }
+
     pub fn search_session_history(
         &self,
         session_id: SessionId,
@@ -192,10 +204,16 @@ impl BelltowerRuntime {
         query: &str,
         limit: usize,
     ) -> Result<Vec<bt_core::SessionSearchMatch>> {
-        self.store
+        let store = self
+            .store
             .lock()
-            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?
-            .search_session_history(session_id, branch_id, query, limit)
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
+        if let Some(reader) = store.independent_reader()? {
+            drop(store);
+            reader.search_session_history(session_id, branch_id, query, limit)
+        } else {
+            store.search_session_history(session_id, branch_id, query, limit)
+        }
     }
 
     pub fn search_chat_page(

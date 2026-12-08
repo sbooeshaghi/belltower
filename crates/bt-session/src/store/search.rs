@@ -21,7 +21,6 @@ mod chat;
 const SEARCH_EVENT_KINDS: &[&str] = &[
     "message.appended",
     "session.related_message.recorded",
-    "session.related_message.resolved",
     "operator.command.recorded",
     "tool.call.requested",
     "tool.operation.recorded",
@@ -80,12 +79,7 @@ impl SqliteSessionStore {
             .visible_related_messages(session_id, branch_id)?
             .into_iter()
             .find(|record| record.message.context_message_id == message_id)
-            .map(|record| {
-                let mut message = Message::text(Role::User, record.message.text);
-                message.message_id = record.message.context_message_id;
-                message.created_at = record.message.created_at;
-                message
-            }))
+            .map(|record| record.message.into_history_message()))
     }
 
     /// Resolve a portable visibility event only within the history the branch inherited.
@@ -125,15 +119,59 @@ impl SqliteSessionStore {
         session_id: SessionId,
         branch_id: BranchId,
     ) -> Result<Vec<VisibleRelatedMessage>> {
-        let events = self.load_branch_search_events(
-            session_id,
-            branch_id,
-            &[
-                "session.related_message.recorded",
-                "session.related_message.resolved",
-            ],
-        )?;
+        let (scope, params) = self.search_scope(session_id, Some(branch_id))?;
+        self.visible_receipts_in_scope(&scope, &params)
+    }
+
+    fn visible_receipts_in_scope(
+        &self,
+        scope: &str,
+        params: &[SqlValue],
+    ) -> Result<Vec<VisibleRelatedMessage>> {
+        let sql = format!(
+            "SELECT event_json, seq_id FROM events WHERE {scope}
+             AND event_kind IN ('session.related_message.recorded', 'session.related_message.resolved')
+             ORDER BY seq_id"
+        );
+        let mut statement = self.connection.prepare(&sql).map_err(storage_error)?;
+        let events = statement
+            .query_map(params_from_iter(params), parse_search_event)
+            .map_err(storage_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(storage_error)?;
         Ok(visible_receipts(&events))
+    }
+
+    /// Open an event that could be returned by history search in this branch.
+    pub fn branch_search_event(
+        &self,
+        session_id: SessionId,
+        branch_id: BranchId,
+        event_id: bt_core::EventId,
+    ) -> Result<Option<EventEnvelope>> {
+        if self
+            .visible_event_seq(session_id, branch_id, event_id)?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let Some(event) = self.load_event(session_id, event_id)? else {
+            return Ok(None);
+        };
+        if !SEARCH_EVENT_KINDS.contains(&event.payload.kind()) {
+            return Ok(None);
+        }
+        if matches!(
+            event.payload,
+            EventPayload::RelatedSessionMessageRecorded { .. }
+        ) && !self
+            .visible_related_messages(session_id, branch_id)?
+            .iter()
+            .any(|receipt| receipt.source_event_id == event_id)
+        {
+            return Ok(None);
+        }
+        Ok(Some(event))
     }
 
     pub fn search_session_history(
@@ -150,13 +188,34 @@ impl SqliteSessionStore {
             ));
         }
         let limit = limit.max(1);
-        let events = self.load_search_events(session_id, branch_id)?;
-        let visible_receipts: HashSet<_> = visible_receipts(&events)
+        let snapshot = self
+            .connection
+            .unchecked_transaction()
+            .map_err(storage_error)?;
+        let (scope, mut params) = self.search_scope(session_id, branch_id)?;
+        let visible_receipts: HashSet<_> = self
+            .visible_receipts_in_scope(&scope, &params)?
             .into_iter()
             .map(|r| r.source_event_id)
             .collect();
+        let kinds = vec!["?"; SEARCH_EVENT_KINDS.len()].join(", ");
+        params.extend(
+            SEARCH_EVENT_KINDS
+                .iter()
+                .map(|kind| SqlValue::from((*kind).to_owned())),
+        );
+        // Walk in journal order so SQLite can stop at the limit without sorting event bodies.
+        let sql = format!(
+            "SELECT event_json, seq_id FROM events INDEXED BY idx_events_session_seq
+             WHERE {scope} AND event_kind IN ({kinds}) ORDER BY seq_id"
+        );
+        let mut statement = self.connection.prepare(&sql).map_err(storage_error)?;
+        let rows = statement
+            .query_map(params_from_iter(params), parse_search_event)
+            .map_err(storage_error)?;
         let mut matches = Vec::new();
-        for event in events {
+        for row in rows {
+            let event = row.map_err(storage_error)?;
             if let EventPayload::RelatedSessionMessageRecorded { message, .. } = &event.payload {
                 if visible_receipts.contains(&event.event_id) {
                     push_if_matches(
@@ -165,7 +224,7 @@ impl SqliteSessionStore {
                         "message.text",
                         &message.text,
                         needle,
-                        SearchMetadata::default().role(Role::User),
+                        SearchMetadata::text_part(Role::User, 0),
                         &mut matches,
                     );
                 }
@@ -174,103 +233,35 @@ impl SqliteSessionStore {
             }
             if matches.len() >= limit {
                 matches.truncate(limit);
-                return Ok(matches);
+                break;
             }
         }
+        drop(statement);
+        snapshot.commit().map_err(storage_error)?;
         Ok(matches)
     }
 
-    fn load_search_events(
+    fn search_scope(
         &self,
         session_id: SessionId,
         branch_id: Option<BranchId>,
-    ) -> Result<Vec<EventEnvelope>> {
+    ) -> Result<(String, Vec<SqlValue>)> {
+        let mut params = vec![SqlValue::from(session_id.to_string())];
+        let mut scope = String::from("session_id = ?");
         if let Some(branch_id) = branch_id {
-            self.load_branch_search_events(session_id, branch_id, SEARCH_EVENT_KINDS)
-        } else {
-            self.load_session_search_events(session_id)
+            let mut clauses = Vec::new();
+            for (source, end) in self.branch_lineage_bounds(session_id, branch_id)? {
+                params.push(SqlValue::from(source.to_string()));
+                if let Some(end) = end {
+                    params.push(SqlValue::from(end));
+                    clauses.push("(branch_id = ? AND seq_id <= ?)");
+                } else {
+                    clauses.push("branch_id = ?");
+                }
+            }
+            scope.push_str(&format!(" AND ({})", clauses.join(" OR ")));
         }
-    }
-
-    fn load_session_search_events(&self, session_id: SessionId) -> Result<Vec<EventEnvelope>> {
-        let kind_placeholders = SEARCH_EVENT_KINDS
-            .iter()
-            .enumerate()
-            .map(|(index, _)| format!("?{}", index + 2))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT event_json, seq_id
-             FROM events
-             WHERE session_id = ?1 AND event_kind IN ({kind_placeholders})
-             ORDER BY seq_id ASC"
-        );
-        let mut params = Vec::with_capacity(SEARCH_EVENT_KINDS.len() + 1);
-        params.push(SqlValue::from(session_id.to_string()));
-        for kind in SEARCH_EVENT_KINDS {
-            params.push(SqlValue::from((*kind).to_owned()));
-        }
-        self.query_search_events(&sql, params)
-    }
-
-    fn load_branch_search_events(
-        &self,
-        session_id: SessionId,
-        branch_id: BranchId,
-        kinds: &[&str],
-    ) -> Result<Vec<EventEnvelope>> {
-        let lineage_bounds = self.branch_lineage_bounds(session_id, branch_id)?;
-        let mut params = Vec::with_capacity(1 + (lineage_bounds.len() * 2) + kinds.len());
-        params.push(SqlValue::from(session_id.to_string()));
-
-        let mut clauses = Vec::with_capacity(lineage_bounds.len());
-        for (branch_id, upper_bound) in lineage_bounds {
-            params.push(SqlValue::from(branch_id.to_string()));
-            let branch_idx = params.len();
-            params.push(match upper_bound {
-                Some(seq_id) => SqlValue::from(seq_id),
-                None => SqlValue::Null,
-            });
-            let upper_idx = params.len();
-            clauses.push(format!(
-                "(e.branch_id = ?{branch_idx} AND (?{upper_idx} IS NULL OR e.seq_id <= ?{upper_idx}))"
-            ));
-        }
-
-        let kind_start = params.len() + 1;
-        for kind in kinds {
-            params.push(SqlValue::from((*kind).to_owned()));
-        }
-        let kind_placeholders = (kind_start..kind_start + kinds.len())
-            .map(|idx| format!("?{idx}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-
-        let sql = format!(
-            "SELECT e.event_json, e.seq_id
-             FROM events e
-             WHERE e.session_id = ?1
-               AND ({})
-               AND e.event_kind IN ({kind_placeholders})
-             ORDER BY e.seq_id ASC",
-            clauses.join(" OR "),
-        );
-
-        let mut statement = self.connection.prepare(&sql).map_err(storage_error)?;
-        let rows = statement
-            .query_map(params_from_iter(params), parse_search_event)
-            .map_err(storage_error)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(storage_error)
-    }
-
-    fn query_search_events(&self, sql: &str, params: Vec<SqlValue>) -> Result<Vec<EventEnvelope>> {
-        let mut statement = self.connection.prepare(sql).map_err(storage_error)?;
-        let rows = statement
-            .query_map(params_from_iter(params), parse_search_event)
-            .map_err(storage_error)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(storage_error)
+        Ok((scope, params))
     }
 }
 
@@ -593,7 +584,7 @@ fn collect_message_matches(
                 &format!("message.parts[{index}].text"),
                 text,
                 query,
-                SearchMetadata::default().role(message.role.clone()),
+                SearchMetadata::text_part(message.role.clone(), index),
                 matches,
             ),
             MessagePart::Refusal {
@@ -604,7 +595,7 @@ fn collect_message_matches(
                 &format!("message.parts[{index}].refusal"),
                 text,
                 query,
-                SearchMetadata::default().role(message.role.clone()),
+                SearchMetadata::text_part(message.role.clone(), index),
                 matches,
             ),
             MessagePart::ToolCall { call } => {
@@ -614,7 +605,7 @@ fn collect_message_matches(
                     &format!("message.parts[{index}].tool_name"),
                     &call.tool_name,
                     query,
-                    SearchMetadata::default().role(message.role.clone()).tool(
+                    SearchMetadata::message_part(message.role.clone(), index).tool(
                         ToolCallId::new(call.call_id.clone()),
                         call.tool_name.clone(),
                     ),
@@ -627,7 +618,7 @@ fn collect_message_matches(
                         &format!("message.parts[{index}].arguments"),
                         &arguments,
                         query,
-                        SearchMetadata::default().role(message.role.clone()).tool(
+                        SearchMetadata::message_part(message.role.clone(), index).tool(
                             ToolCallId::new(call.call_id.clone()),
                             call.tool_name.clone(),
                         ),
@@ -645,8 +636,7 @@ fn collect_message_matches(
                         &format!("message.parts[{index}].result"),
                         &rendered,
                         query,
-                        SearchMetadata::default()
-                            .role(message.role.clone())
+                        SearchMetadata::message_part(message.role.clone(), index)
                             .tool(result.call_id.clone(), result.tool_name.clone()),
                         matches,
                     );
@@ -660,7 +650,7 @@ fn collect_message_matches(
                         &format!("message.parts[{index}].structured"),
                         &rendered,
                         query,
-                        SearchMetadata::default().role(message.role.clone()),
+                        SearchMetadata::message_part(message.role.clone(), index),
                         matches,
                     );
                 }
@@ -700,7 +690,7 @@ fn push_if_matches(
     metadata: SearchMetadata,
     matches: &mut Vec<SessionSearchMatch>,
 ) {
-    let Some(snippet) = snippet_for_match(haystack, query) else {
+    let Some((snippet, byte_start)) = snippet_for_match(haystack, query) else {
         return;
     };
     matches.push(SessionSearchMatch {
@@ -718,6 +708,10 @@ fn push_if_matches(
             }
             _ => None,
         },
+        part_index: metadata.part_index,
+        offset: metadata
+            .text_part
+            .then(|| haystack[..byte_start].chars().count()),
         matched_field: field.to_owned(),
         snippet,
         role: metadata.role,
@@ -727,7 +721,7 @@ fn push_if_matches(
     });
 }
 
-fn snippet_for_match(haystack: &str, query: &str) -> Option<String> {
+fn snippet_for_match(haystack: &str, query: &str) -> Option<(String, usize)> {
     let lower_haystack = haystack.to_lowercase();
     let lower_query = query.to_lowercase();
     let start = lower_haystack.find(&lower_query)?;
@@ -760,7 +754,7 @@ fn snippet_for_match(haystack: &str, query: &str) -> Option<String> {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    Some(format!("{prefix}{snippet}{suffix}"))
+    Some((format!("{prefix}{snippet}{suffix}"), byte_start))
 }
 
 fn floor_char_boundary(value: &str, mut index: usize) -> usize {
@@ -779,6 +773,8 @@ fn ceil_char_boundary(value: &str, mut index: usize) -> usize {
 
 #[derive(Default)]
 struct SearchMetadata {
+    text_part: bool,
+    part_index: Option<usize>,
     role: Option<Role>,
     tool_call_id: Option<ToolCallId>,
     tool_name: Option<String>,
@@ -786,6 +782,21 @@ struct SearchMetadata {
 }
 
 impl SearchMetadata {
+    fn message_part(role: Role, index: usize) -> Self {
+        Self {
+            role: Some(role),
+            part_index: Some(index),
+            ..Self::default()
+        }
+    }
+
+    fn text_part(role: Role, index: usize) -> Self {
+        Self {
+            text_part: true,
+            ..Self::message_part(role, index)
+        }
+    }
+
     fn role(mut self, role: Role) -> Self {
         self.role = Some(role);
         self

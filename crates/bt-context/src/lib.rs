@@ -790,11 +790,11 @@ fn render_tool_guidance(tools: &[ToolSpec]) -> Option<String> {
         ),
         (
             "session_search",
-            "find earlier messages by text and get their message IDs",
+            "find earlier messages and tool evidence by text, then open a hit with inspect(query=event) using its event_id and any part_index and offset",
         ),
         (
             "inspect",
-            "read an original message by ID with query=message, or check prior harness state",
+            "read an original message by ID with query=message, or inspect recorded harness state",
         ),
     ];
 

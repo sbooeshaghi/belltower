@@ -75,6 +75,17 @@ pub struct RelatedSessionMessage {
 }
 
 impl RelatedSessionMessage {
+    /// The sender's original text as a message in the recipient's history.
+    pub fn into_history_message(self) -> crate::Message {
+        crate::Message {
+            message_id: self.context_message_id,
+            participant: None,
+            role: crate::Role::User,
+            parts: vec![crate::MessagePart::Text { text: self.text }],
+            created_at: self.created_at,
+        }
+    }
+
     pub fn requests_reply(&self) -> bool {
         self.delivery_mode == RelatedSessionDeliveryMode::Wake
             && matches!(

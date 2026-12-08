@@ -448,8 +448,9 @@ and any shortened tool excerpts. Reopening a session restores that working
 view and appends later messages. Forks inherit only checkpoints visible at
 the fork. A successor is recorded against its expected predecessor, so a
 concurrent manual compaction cannot replace newer work with an older summary.
-`session_search` finds a source ID and `inspect` with `query="message"`
-reads the original part in exact, bounded pages.
+`session_search` finds a journal event and `inspect(query="event")` opens it.
+Compaction pointers also support `inspect(query="message")` with the original
+message ID. Both return bounded pages.
 
 ## Branching Model
 
@@ -475,7 +476,7 @@ The owning seam is:
 - `bt-session` searches canonical stored events and returns stable references
 - `bt-runtime` exposes the query as a read-only runtime facade
 - `bt-server` and clients transport the typed response
-- model-facing access uses the normal read-only `session_search` tool path
+- agents use the read-only `session_search` and `inspect` tools
 
 The default search scope is the active branch lineage so the model searches the
 same durable history that would be considered relevant to the current branch.

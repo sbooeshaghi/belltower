@@ -1894,6 +1894,12 @@ pub struct SessionSearchMatch {
     pub kind: SessionSearchMatchKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<crate::MessageId>,
+    /// Zero-based message part containing the match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_index: Option<usize>,
+    /// Unicode scalar offset to open this excerpt within a verbatim text part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<usize>,
     pub matched_field: String,
     pub snippet: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

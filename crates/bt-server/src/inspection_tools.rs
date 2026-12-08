@@ -36,6 +36,7 @@ pub fn register_inspection_tools(
 #[derive(Clone, Copy)]
 enum InspectionQuery {
     Session,
+    Event,
     Message,
     Queue,
     Errors,
@@ -53,6 +54,7 @@ impl InspectionQuery {
     fn parse(raw: &str) -> Result<Self> {
         match raw {
             "session" => Ok(Self::Session),
+            "event" => Ok(Self::Event),
             "message" => Ok(Self::Message),
             "queue" => Ok(Self::Queue),
             "errors" => Ok(Self::Errors),
@@ -95,6 +97,7 @@ impl InspectionTool {
                     .ok_or_else(|| missing_session(self.session_id))?;
                 Ok(json!({ "inspection": inspection }))
             }
+            InspectionQuery::Event => self.inspect_event(&arguments),
             InspectionQuery::Message => self.inspect_message(&arguments),
             InspectionQuery::Queue => {
                 let inspection = self
@@ -225,79 +228,69 @@ impl InspectionTool {
         }
     }
 
+    fn history_branch(&self, arguments: &Value) -> Result<BranchId> {
+        match arguments.get("branch_id") {
+            Some(_) => history_id(arguments, "branch_id"),
+            None => Ok(self.branch_id),
+        }
+    }
+
     fn inspect_message(&self, arguments: &Value) -> Result<Value> {
-        let message_id = arguments
-            .get("message_id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| BelltowerError::InvalidState("missing message_id".into()))?
-            .parse::<bt_core::MessageId>()
-            .map_err(|error| {
-                BelltowerError::InvalidState(format!("invalid message_id: {error}"))
-            })?;
-        let part_index = parse_index(arguments, "part_index")?;
-        let offset = parse_index(arguments, "offset")?;
+        let message_id = history_id(arguments, "message_id")?;
+        let branch_id = self.history_branch(arguments)?;
         let message = self
             .runtime
-            .branch_message_by_id(self.session_id, self.branch_id, message_id)?
+            .branch_message_by_id(self.session_id, branch_id, message_id)?
             .ok_or_else(|| {
                 BelltowerError::InvalidState(format!(
                     "message {message_id} not found in branch history"
                 ))
             })?;
-        let part = message.parts.get(part_index).ok_or_else(|| {
-            BelltowerError::InvalidState(format!(
-                "part_index {part_index} exceeds message part count {}",
-                message.parts.len()
-            ))
-        })?;
-        use bt_core::MessagePart;
-        use std::borrow::Cow;
-        let (part_type, body): (&str, Cow<'_, str>) = match part {
-            MessagePart::Text { text } => ("text", Cow::Borrowed(text)),
-            MessagePart::Reasoning {
-                text,
-                redacted,
-                summary,
-                ..
-            } => (
-                if *summary {
-                    "reasoning_summary"
-                } else {
-                    "reasoning"
-                },
-                Cow::Borrowed(if *redacted {
-                    ""
-                } else {
-                    text.as_deref().unwrap_or("")
-                }),
-            ),
-            MessagePart::Refusal { text, .. } => {
-                ("refusal", Cow::Borrowed(text.as_deref().unwrap_or("")))
+        message_page(
+            &message,
+            parse_index(arguments, "part_index")?,
+            parse_index(arguments, "offset")?,
+        )
+    }
+
+    fn inspect_event(&self, arguments: &Value) -> Result<Value> {
+        let event_id = history_id(arguments, "event_id")?;
+        let event = self
+            .runtime
+            .branch_search_event(self.session_id, self.history_branch(arguments)?, event_id)?
+            .ok_or_else(|| {
+                BelltowerError::InvalidState(format!(
+                    "event {event_id} not found in searchable branch history"
+                ))
+            })?;
+        let part_index = parse_index(arguments, "part_index")?;
+        let offset = parse_index(arguments, "offset")?;
+        let kind = event.payload.kind();
+        let mut page = match event.payload {
+            bt_core::EventPayload::MessageAppended { message } => {
+                message_page(&message, part_index, offset)?
             }
-            MessagePart::ToolCall { call } => {
-                ("tool_call", Cow::Owned(serde_json::to_string(call)?))
+            bt_core::EventPayload::RelatedSessionMessageRecorded { message, .. } => {
+                let source_session_id = message.source_session_id;
+                let mut page = message_page(&message.into_history_message(), part_index, offset)?;
+                page["source_session_id"] = json!(source_session_id);
+                page
             }
-            MessagePart::ToolResult { result } => {
-                ("tool_result", Cow::Owned(serde_json::to_string(result)?))
+            payload => {
+                if part_index != 0 {
+                    return Err(BelltowerError::InvalidState(
+                        "part_index only addresses message parts".into(),
+                    ));
+                }
+                let (text, next_offset) = text_page(&serde_json::to_string(&payload)?, offset)?;
+                json!({ "part_type": "event_payload", "text": text, "offset": offset, "next_offset": next_offset })
             }
-            MessagePart::Structured { value, .. } => {
-                ("structured", Cow::Owned(serde_json::to_string(value)?))
-            }
-            MessagePart::Image { image } => ("image", Cow::Owned(serde_json::to_string(image)?)),
         };
-        let mut chars = body.chars();
-        if offset > 0 && chars.nth(offset - 1).is_none() {
-            return Err(BelltowerError::InvalidState(format!(
-                "offset {offset} exceeds part length"
-            )));
-        }
-        let text: String = chars.by_ref().take(MESSAGE_PAGE_CHARS).collect();
-        let next_offset = chars.next().map(|_| offset + MESSAGE_PAGE_CHARS);
-        Ok(json!({
-            "message_id": message_id, "role": message.role, "participant": message.participant,
-            "part_count": message.parts.len(), "part_index": part_index, "part_type": part_type,
-            "offset": offset, "next_offset": next_offset, "text": text
-        }))
+        page["event_id"] = json!(event_id);
+        page["event_kind"] = json!(kind);
+        page["branch_id"] = json!(event.branch_id);
+        page["session_id"] = json!(event.session_id);
+        Ok(page)
     }
 
     fn recent_tool_call_ids(&self) -> Result<Vec<String>> {
@@ -371,7 +364,7 @@ impl ToolExecutor for InspectionTool {
         ToolSpec {
             name: "inspect".to_owned(),
             description:
-                "Read a journaled message part by message_id with exact whitespace and paginated Unicode text, or inspect session, queue, errors, a tool call by id, plan, turns, execution, raw chunks, MCP, lineage, or workflow state."
+                "Open a session_search hit with query=event and its event_id, part_index and offset when present, or a compaction pointer with query=message and its message_id. Text preserves whitespace. Also inspect recorded harness state."
                     .to_owned(),
             parameters_schema: json!({
                 "type": "object",
@@ -380,11 +373,13 @@ impl ToolExecutor for InspectionTool {
                     "call_id": {"type": "string"},
                     "query": {
                         "type": "string",
-                        "enum": ["session", "message", "queue", "errors", "tool", "plan", "current_plan", "turns", "execution", "raw_turn", "mcp", "lineage", "workflow"]
+                        "enum": ["session", "event", "message", "queue", "errors", "tool", "plan", "current_plan", "turns", "execution", "raw_turn", "mcp", "lineage", "workflow"]
                     },
-                    "message_id": {"type": "string", "description": "Stable message ID from session_search or a context summary."},
+                    "event_id": {"type": "string", "description": "Event ID from a session_search hit (query=event)."},
+                    "message_id": {"type": "string", "description": "Original message ID from a context summary or search (query=message)."},
+                    "branch_id": {"type": "string", "description": "For event or message reads, defaults to the current branch and its inherited history. Pass the hit’s branch_id after an all-branches search."},
                     "part_index": {"type": "integer", "minimum": 0, "description": "Zero-based message part, defaults to zero."},
-                    "offset": {"type": "integer", "minimum": 0, "description": "Unicode character offset for a message page. Pass next_offset to continue."},
+                    "offset": {"type": "integer", "minimum": 0, "description": "Unicode character offset for an event or message page. Pass next_offset to continue."},
                     "target_call_id": {"type": "string"},
                     "tool_call_id": {"type": "string"},
                     "id": {"type": "string"},
@@ -442,6 +437,78 @@ fn parse_call_id(arguments: &Value) -> Result<ToolCallId> {
         .and_then(Value::as_str)
         .map(ToolCallId::new)
         .ok_or_else(|| BelltowerError::InvalidState("missing string argument `call_id`".to_owned()))
+}
+
+fn history_id<T: FromStr>(arguments: &Value, field: &str) -> Result<T>
+where
+    T::Err: std::fmt::Display,
+{
+    arguments
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| BelltowerError::InvalidState(format!("missing {field}")))?
+        .parse()
+        .map_err(|error| BelltowerError::InvalidState(format!("invalid {field}: {error}")))
+}
+
+fn message_page(message: &bt_core::Message, part_index: usize, offset: usize) -> Result<Value> {
+    let part = message.parts.get(part_index).ok_or_else(|| {
+        BelltowerError::InvalidState(format!(
+            "part_index {part_index} exceeds message part count {}",
+            message.parts.len()
+        ))
+    })?;
+    use bt_core::MessagePart;
+    use std::borrow::Cow;
+    let (part_type, body): (&str, Cow<'_, str>) = match part {
+        MessagePart::Text { text } => ("text", Cow::Borrowed(text)),
+        MessagePart::Reasoning {
+            text,
+            redacted,
+            summary,
+            ..
+        } => (
+            if *summary {
+                "reasoning_summary"
+            } else {
+                "reasoning"
+            },
+            Cow::Borrowed(if *redacted {
+                ""
+            } else {
+                text.as_deref().unwrap_or("")
+            }),
+        ),
+        MessagePart::Refusal { text, .. } => {
+            ("refusal", Cow::Borrowed(text.as_deref().unwrap_or("")))
+        }
+        MessagePart::ToolCall { call } => ("tool_call", Cow::Owned(serde_json::to_string(call)?)),
+        MessagePart::ToolResult { result } => {
+            ("tool_result", Cow::Owned(serde_json::to_string(result)?))
+        }
+        MessagePart::Structured { value, .. } => {
+            ("structured", Cow::Owned(serde_json::to_string(value)?))
+        }
+        MessagePart::Image { image } => ("image", Cow::Owned(serde_json::to_string(image)?)),
+    };
+    let (text, next_offset) = text_page(&body, offset)?;
+    Ok(json!({
+        "message_id": message.message_id, "role": message.role, "participant": message.participant,
+        "part_count": message.parts.len(), "part_index": part_index, "part_type": part_type,
+        "offset": offset, "next_offset": next_offset, "text": text
+    }))
+}
+
+fn text_page(body: &str, offset: usize) -> Result<(String, Option<usize>)> {
+    let mut chars = body.chars();
+    if offset > 0 && chars.nth(offset - 1).is_none() {
+        return Err(BelltowerError::InvalidState(format!(
+            "offset {offset} exceeds part length"
+        )));
+    }
+    let text: String = chars.by_ref().take(MESSAGE_PAGE_CHARS).collect();
+    let next_offset = chars.next().map(|_| offset + MESSAGE_PAGE_CHARS);
+    Ok((text, next_offset))
 }
 
 fn parse_query(arguments: &Value) -> Result<InspectionQuery> {
@@ -687,6 +754,168 @@ mod tests {
             r#"{"count":3}"#
         );
         args["part_index"] = json!(2);
+        assert!(inspect.execute(args, context()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn search_hit_opens_the_matched_part_and_passage_on_its_branch() {
+        use bt_core::{Message, MessagePart};
+        let (runtime, session, root, _file) = fixture();
+        let sid = session.session_id;
+        runtime
+            .append_message(&session, &root, Role::User, "shared fork point")
+            .unwrap();
+        let anchor = runtime
+            .search_session_history(sid, Some(root.branch_id), "fork point", 1)
+            .unwrap()
+            .remove(0);
+        let fork = runtime
+            .create_branch(sid, root.branch_id, Some(anchor.event_id), false, None)
+            .unwrap();
+        let body = format!("{}\r\n  source  İSTANBUL\t🦉 ", "λ".repeat(5_000));
+        let message = Message::new(
+            Role::User,
+            vec![
+                MessagePart::Structured {
+                    schema_name: None,
+                    value: json!({"title":"introduction"}),
+                },
+                MessagePart::Text { text: body.clone() },
+            ],
+        );
+        runtime
+            .append_raw_message(&session, &root, message, None)
+            .unwrap();
+
+        let mut registry = bt_tools::BuiltInToolRegistry::default();
+        crate::session_search_tool::register_session_search_tool(
+            &mut registry,
+            runtime.clone(),
+            sid,
+            fork.branch_id,
+        );
+        super::register_inspection_tools(&mut registry, runtime.clone(), sid, fork.branch_id);
+        let search = registry.get("session_search").unwrap();
+        let inspect = registry.get("inspect").unwrap();
+        let mut search_args = json!({"call_id": "find", "query": "source  i"});
+        let hits = search
+            .execute(search_args.clone(), context())
+            .await
+            .unwrap()
+            .output;
+        assert_eq!(hits["results"], json!([]));
+        search_args["include_all_branches"] = json!(true);
+        let hits = search.execute(search_args, context()).await.unwrap().output;
+        let hit = &hits["results"][0];
+        assert_eq!(hit["part_index"], 1);
+        assert_eq!(hit["branch_id"], json!(root.branch_id));
+        let offset = hit["offset"].as_u64().unwrap() as usize;
+        assert!(offset > super::MESSAGE_PAGE_CHARS);
+        let mut args = json!({"call_id": "open", "query": "event", "event_id": hit["event_id"],
+            "part_index": hit["part_index"], "offset": hit["offset"]});
+        assert!(inspect.execute(args.clone(), context()).await.is_err());
+        args["branch_id"] = hit["branch_id"].clone();
+        let page = inspect
+            .execute(args.clone(), context())
+            .await
+            .unwrap()
+            .output;
+        assert_eq!(page["text"], body.chars().skip(offset).collect::<String>());
+        assert!(
+            page["text"]
+                .as_str()
+                .unwrap()
+                .contains("\r\n  source  İSTANBUL\t🦉 ")
+        );
+        assert_eq!(page["message_id"], hit["message_id"]);
+        assert_eq!(page["event_id"], hit["event_id"]);
+        assert_eq!(page["event_kind"], "message.appended");
+        assert!(page["next_offset"].is_null());
+        let inherited = inspect
+            .execute(
+                json!({"call_id":"inherited","query":"event","event_id":anchor.event_id}),
+                context(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(inherited.output["text"], "shared fork point");
+
+        let (other, other_root) = runtime
+            .create_session(
+                "/tmp/project".into(),
+                ConnectionId::new("local"),
+                None,
+                bt_core::SessionToolMode::Extended,
+                None,
+                None,
+            )
+            .unwrap();
+        let other_inspect = tool(runtime, other, other_root);
+        assert!(
+            other_inspect
+                .execute(args.clone(), context())
+                .await
+                .is_err()
+        );
+        args["query"] = json!("message");
+        args["message_id"] = hit["message_id"].clone();
+        assert!(other_inspect.execute(args, context()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn inspect_event_pages_the_historical_record_returned_by_search() {
+        let (runtime, session, branch, _file) = fixture();
+        let original = bt_core::PlanItem {
+            id: "check".into(),
+            content: format!("original step {}", "🦉".repeat(2_050)),
+            status: bt_core::PlanStatus::Pending,
+        };
+        let updated = bt_core::PlanItem {
+            content: "replacement step".into(),
+            status: bt_core::PlanStatus::Completed,
+            ..original.clone()
+        };
+        for item in [original.clone(), updated] {
+            runtime
+                .record_plan_updated(session.session_id, branch.branch_id, vec![item], None)
+                .unwrap();
+        }
+        let hit = runtime
+            .search_session_history(
+                session.session_id,
+                Some(branch.branch_id),
+                "original step",
+                1,
+            )
+            .unwrap()
+            .remove(0);
+        assert!(hit.part_index.is_none());
+        let expected = serde_json::to_string(&bt_core::EventPayload::PlanUpdated {
+            items: vec![original],
+        })
+        .unwrap();
+        let inspect = tool(runtime, session, branch);
+        let mut args = json!({"query":"event", "event_id":hit.event_id, "call_id":"reread"});
+        let first = inspect
+            .execute(args.clone(), context())
+            .await
+            .unwrap()
+            .output;
+        assert_eq!(first["event_kind"], "plan.updated");
+        assert_eq!(first["part_type"], "event_payload");
+        assert_eq!(first["next_offset"], super::MESSAGE_PAGE_CHARS);
+        args["offset"] = first["next_offset"].clone();
+        let last = inspect
+            .execute(args.clone(), context())
+            .await
+            .unwrap()
+            .output;
+        assert_eq!(
+            first["text"].as_str().unwrap().to_owned() + last["text"].as_str().unwrap(),
+            expected
+        );
+        assert!(last["next_offset"].is_null());
+        args["part_index"] = json!(1);
         assert!(inspect.execute(args, context()).await.is_err());
     }
 

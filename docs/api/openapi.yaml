@@ -6226,6 +6226,24 @@
             ],
             "type": "array"
           },
+          "offset": {
+            "description": "Unicode scalar offset to open this excerpt within a verbatim text part.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "part_index": {
+            "description": "Zero-based message part containing the match.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "role": {
             "anyOf": [
               {

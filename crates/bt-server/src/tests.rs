@@ -7840,7 +7840,7 @@ async fn built_system_prompt_includes_runtime_context_instructions_and_plan() {
     assert!(prompt.contains("- `web_fetch`: Set save_to to a new relative workspace path"));
     assert!(prompt.contains("- `plan`: track multi-step work explicitly"));
     assert!(prompt.contains("- `ask`: pause and ask the human"));
-    assert!(prompt.contains("- `session_search`: find earlier messages by text"));
+    assert!(prompt.contains("open a hit with inspect(query=event)"));
     assert!(prompt.contains("- `inspect`: read an original message by ID with query=message"));
     assert!(prompt.contains("Provider notes (openai-compatible):"));
     assert!(prompt.contains("## 10-project"));

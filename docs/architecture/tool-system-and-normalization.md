@@ -508,6 +508,8 @@ their own tool when the separate trace semantics are useful, as with
 
 Recommended shape:
 
+- `inspect({ query: "event", event_id: "…", part_index: 1 })` opens the part named by a history search hit.
+- `inspect({ query: "message", message_id: "…" })` opens a message directly from a compaction pointer.
 - `inspect({ query: "session" })`
 - `inspect({ query: "queue" })`
 - `inspect({ query: "errors", limit: 10 })`
@@ -534,11 +536,14 @@ The concept is `session.search`, but the provider-facing tool name is
 It is a read-only inspection tool, not memory, semantic retrieval, or hidden
 prompt injection.
 
-Default behavior searches the current branch lineage. Callers may explicitly
-request all branches when they need cross-branch provenance. Results return
-stable canonical references such as `session_id`, `branch_id`, `turn_id`,
-`seq_id`, `event_id`, and `tool_call_id` where applicable so the model or a
-human operator can follow up through normal inspection surfaces.
+Search and fetch use the same journal. By default both see the current
+branch and inherited history through its fork points. Every hit has an
+`event_id`. A message-part hit also has a zero-based `part_index`. For verbatim text,
+`offset` locates the excerpt in Unicode scalar values.
+`inspect(query="event")` opens that original part or the recorded event
+payload. After an explicit all-branches search, pass the hit’s `branch_id`
+to open it on that branch. Both tools stay within the executing session.
+Delivered subagent reports are readable in the recipient’s history.
 
 This should stay separate from `memory.search`. Session search answers "what
 happened in this durable session trace"; memory search, when it exists, should

@@ -32,8 +32,8 @@ It is responsible for:
 Standard sessions offer `read`, `write`, `edit`, `list`, `search`, and `shell`.
 Extended sessions also offer `web_search`, `web_fetch`, `session_search`,
 `inspect`, `ask`, and the subagent tools. Workspace `search` uses the
-native ripgrep crates. `session_search` finds earlier messages, and
-`web_search` discovers sources that `web_fetch` can read.
+native ripgrep crates. `session_search` finds journal entries that `inspect`
+can read. `web_search` discovers external sources that `web_fetch` can read.
 
 The structured `plan` tool is deprecated and off by default. An agent can
 keep a checklist in a workspace file with its ordinary file tools. To
@@ -86,17 +86,23 @@ That means:
 - agent-facing self-inspection is exposed through normal read-only tools
 - inspection tools use the same tool-call and tool-result event flow as any other tool
 - the broad model-facing inspection built-in is a single `inspect` tool with typed queries instead of a large family of separate `inspect_*` names
-- `session_search` searches exact text in canonical history. Message hits
-  include a stable `message_id` alongside the event, turn and tool references.
-- `inspect(query="message", message_id=…, part_index=0, offset=0)` reads the
-  journaled part from the current session and branch lineage, through each
-  ancestor's fork point. The response carries role, participant, part type and
-  count. `text` preserves the original text and whitespace. Tool data and other
-  structured values use JSON. Read the next page using `next_offset` until
-  it is null. Offsets count Unicode scalar values. Part indices start at zero.
-  Incoming related-session messages use their stable context message ID. Search
-  and inspection return the sender's original text. A notification is visible at
-  receipt and a wake at claim. Forks observe those events through their fork point.
+- `session_search` finds a literal phrase, ignoring case, in the current
+  branch and the history it inherited. Each hit includes an `event_id`.
+  For example, a phrase in the second text part of a message returns
+  `part_index: 1` and the character `offset` where the excerpt starts.
+- `inspect(query="event", event_id=…, part_index=1, offset=…)` opens that
+  passage with its original whitespace. Tool events, errors, and other
+  searchable records open as JSON. Pass `next_offset` to read another
+  page. To read from the beginning, omit `offset`. Offsets count Unicode
+  scalar values.
+- A compaction summary can point directly to a message. Open it with
+  `inspect(query="message", message_id=…)`. The response includes the
+  author, role, part count, and part type.
+- Both reads follow the current branch through its fork points. To open a
+  result from `session_search(include_all_branches=true)`, pass its
+  `branch_id`. Search and fetch are bound to the caller’s session. A
+  subagent report becomes readable through the incoming message recorded
+  there. Notifications are visible at receipt and wake messages at claim.
 
 This keeps human and agent inspection aligned while preserving one auditable tool system.
 

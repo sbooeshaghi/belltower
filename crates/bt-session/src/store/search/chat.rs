@@ -67,7 +67,7 @@ fn chat_hit(event: &EventEnvelope, query: &str) -> Result<Option<SessionSearchMa
             if !matches!(message.role, Role::User | Role::Assistant) {
                 return Ok(None);
             }
-            for part in &message.parts {
+            for (index, part) in message.parts.iter().enumerate() {
                 let (field, text) = match part {
                     MessagePart::Text { text } => ("text", text),
                     MessagePart::Refusal {
@@ -86,7 +86,7 @@ fn chat_hit(event: &EventEnvelope, query: &str) -> Result<Option<SessionSearchMa
                     field,
                     text,
                     query,
-                    SearchMetadata::default().role(message.role.clone()),
+                    SearchMetadata::text_part(message.role.clone(), index),
                     &mut matches,
                 );
                 if !matches.is_empty() {
@@ -124,7 +124,7 @@ fn chat_hit(event: &EventEnvelope, query: &str) -> Result<Option<SessionSearchMa
                 "message.text",
                 &message.text,
                 query,
-                SearchMetadata::default(),
+                SearchMetadata::text_part(Role::User, 0),
                 &mut matches,
             );
         }

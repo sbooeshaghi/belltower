@@ -251,10 +251,11 @@ kept for the next request, and any bounded tool-result excerpts. These IDs
 survive export and import. The next request manifest identifies its checkpoint
 by event ID. Maintenance calls use ordinal 0 at turn admission and set bit 31
 on the next primary call's ordinal after tools. Each has its own usage receipt.
-Original messages and tool results remain in the journal. A history search
-and a subsequent `inspect` of a message are ordinary, independently recorded
-tool calls, so an offline reader can compare the retrieved passage with the
-original and the request the model received.
+Original messages and tool results remain in the journal. A `session_search`
+hit identifies its source event. For message text it also identifies the part
+and character offset. The search and subsequent `inspect` are independently
+recorded tool calls, so an offline reader can compare the returned passage
+with the original and with the request the model received.
 
 The browser's chat window is a read-only projection. Each message or tool preview points to its journal event by ID. Opening its evidence retrieves the original event. Export includes the full task regardless of which pages the reader opened.
 

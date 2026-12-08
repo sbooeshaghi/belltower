@@ -65,7 +65,7 @@ impl ToolExecutor for SessionSearchTool {
         ToolSpec {
             name: "session_search".to_owned(),
             description:
-                "Search the canonical session history by exact text. Message hits include a message_id for reading exact text with inspect(query=message), alongside event, turn, and tool references."
+                "Find a literal phrase in this session’s journal. Open a hit with inspect(query=event), passing its event_id and any part_index and offset."
                     .to_owned(),
             parameters_schema: json!({
                 "type": "object",
@@ -74,12 +74,12 @@ impl ToolExecutor for SessionSearchTool {
                     "call_id": {"type": "string"},
                     "query": {
                         "type": "string",
-                        "description": "Exact text to search for in the current branch's canonical session history."
+                        "description": "Case-insensitive literal text in the journal."
                     },
                     "limit": {"type": "integer", "minimum": 1, "maximum": MAX_SEARCH_LIMIT},
                     "include_all_branches": {
                         "type": "boolean",
-                        "description": "Search all branches in the session instead of the current branch lineage."
+                        "description": "Include other branches of this session. Pass the hit’s branch_id to inspect when using this option."
                     }
                 },
                 "additionalProperties": false

@@ -890,6 +890,19 @@ fn incoming_mail_recall_observes_claim_and_fork_boundaries() {
     let after = search(&after_claim);
     assert_eq!(after.len(), 2);
     assert_eq!(after[1].event_id, wake.event_id);
+    let can_fetch = |branch: &BranchRecord, event: &EventEnvelope| {
+        store
+            .branch_search_event(branch.session_id, branch.branch_id, event.event_id)
+            .unwrap()
+            .is_some()
+    };
+    assert!(can_fetch(&before_claim, &notify));
+    assert!(!can_fetch(&before_claim, &wake));
+    assert!(can_fetch(&after_claim, &wake));
+    assert!(!can_fetch(&sender_branch, &notify_sent));
+    assert!(!can_fetch(&sender_branch, &wake));
+    assert!(!can_fetch(&after_claim, &claimed));
+    assert_eq!(after[1].part_index, Some(0));
     assert_eq!(
         after[1].message_id,
         Some(visible_wake.message.context_message_id)
@@ -7535,6 +7548,39 @@ fn session_history_search_returns_canonical_references() {
         .expect("late search");
     assert_eq!(late_matches.len(), 1);
     assert!(late_matches[0].snippet.contains("durable-history"));
+}
+
+#[test]
+fn session_history_search_stops_reading_when_the_limit_is_filled() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+    let note = |text: &str| {
+        EventEnvelope::new(
+            session.session_id,
+            branch.branch_id,
+            SpanKind::Agent,
+            EventPayload::MessageAppended {
+                message: Message::text(Role::User, text),
+            },
+        )
+    };
+    store.append_event(&note("first match")).unwrap();
+    let later = note("later");
+    store.append_event(&later).unwrap();
+    // A decode failure marks a row the limited query should never visit.
+    store
+        .connection
+        .execute(
+            "UPDATE events SET event_json = '{}' WHERE event_id = ?1",
+            [later.event_id.to_string()],
+        )
+        .unwrap();
+    let search = |phrase| {
+        store.search_session_history(session.session_id, Some(branch.branch_id), phrase, 1)
+    };
+    assert_eq!(search("match").unwrap().len(), 1);
+    assert!(search("absent").is_err());
 }
 
 #[test]
