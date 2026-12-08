@@ -382,8 +382,12 @@ The clean model is:
   once new user and agent messages have been admitted. A resumed batch uses
   the same path. It compares the last primary call's reported usage plus
   intervening input with `context.compaction_trigger_fraction` (default 0.9)
-  of the selected model's window. It also checks the estimated prompt size
-  against the space left after reserving output tokens. A checkpoint starts
+  of the selected route's advertised window, falling back to the model window
+  when routing is automatic or the limit is unavailable. The measured total
+  already includes the previous call's tools. The runtime adjusts it by the
+  difference in estimated schema cost when the offered definitions change.
+  Its independent prompt estimate includes the current system prompt, messages,
+  and tool definitions, with the output reserve held back. A checkpoint starts
   a fresh window for those observations
 - retention is a sliding window on the canonical substrate: pinned system
   prefix, then older real user messages verbatim (newest-first within

@@ -125,6 +125,7 @@ struct RuntimeToolLifecycleObserver<'runtime> {
     summary_thinking: &'runtime tokio::sync::OnceCell<Option<bt_core::ThinkingConfig>>,
     compaction_attachment: Option<bt_core::ContextAttachment>,
     pending_terminal: Option<ToolResultEnvelope>,
+    last_tool_tokens: Option<u64>,
 }
 
 impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
@@ -142,38 +143,58 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
                 &mut request.messages,
             )?;
             let observed = previous_total.map(|total| {
+                let baseline = crate::runtime::ObservedContextSize {
+                    total,
+                    tool_tokens: self.last_tool_tokens,
+                }
+                .with_tools(&request.tools);
                 request.messages[appended_from..]
                     .iter()
                     .filter(|m| m.role != Role::Assistant)
-                    .fold(total, |n, m| {
+                    .fold(baseline, |n, m| {
                         n.saturating_add(bt_context::estimate_messages_tokens(
                             std::slice::from_ref(m),
                         ))
                     })
             });
-            if !self
-                .context
-                .needs_compaction(&self.connection.provider, request, observed)
+            // After an approval/input resume there is no in-memory previous call.
+            // Reload its manifest and measurement before testing newly promoted tools.
+            if self.last_tool_tokens.is_some()
+                && !self
+                    .context
+                    .needs_compaction(&self.connection.provider, request, observed)
             {
                 return Ok(true);
             }
             let mut frame =
                 self.runtime
                     .context_frame(self.session_id, self.branch_id, Some(self.turn_id))?;
+            if self.last_tool_tokens.is_none()
+                && !self.context.needs_compaction(
+                    &self.connection.provider,
+                    request,
+                    frame.observed_for(&request.tools),
+                )
+            {
+                return Ok(true);
+            }
             if let Some(total) = observed {
                 frame.set_observed(total);
             }
             let plan = self.runtime.plan_turn_context_compaction(
+                self.context,
                 &frame,
                 self.connection,
                 &request.model,
                 request.system_prompt.as_deref(),
+                &request.tools,
                 false,
             )?;
             let Some(inputs) = self
                 .runtime
                 .turn_orchestrator()
                 .run_planned_summarization(
+                    self.context,
                     self.client,
                     self.connection,
                     self.session,
@@ -192,6 +213,7 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
                 return Ok(false);
             }
             let prepared = self.runtime.prepare_turn_context_for_resolved_settings(
+                self.context,
                 self.session,
                 self.branch,
                 self.connection.clone(),
@@ -219,6 +241,7 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
         Box::pin(async move {
             self.context
                 .check_request_fit(&self.connection.provider, &call.request)?;
+            self.last_tool_tokens = Some(bt_context::estimate_tool_tokens(&call.request.tools));
             let (boundary, sources) = self.runtime.context_message_sources_for_request(
                 self.session_id,
                 self.branch_id,
@@ -239,8 +262,15 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
             manifest
                 .attachments
                 .extend(self.compaction_attachment.clone());
-            self.runtime
-                .record_context_manifest(self.session_id, self.branch_id, manifest)?;
+            self.runtime.record_context_manifest_with_window(
+                self.session_id,
+                self.branch_id,
+                manifest,
+                Some(
+                    self.context
+                        .context_window_with_source(&self.connection.provider, &call.model),
+                ),
+            )?;
             self.runtime
                 .admit_provider_request(
                     self.session_id,
@@ -480,6 +510,7 @@ impl TurnOrchestrator<'_> {
     /// failures propagate: they mean the canonical log itself is broken.
     async fn run_planned_summarization(
         &self,
+        context: &bt_context::ContextAssembler,
         provider: &dyn Provider,
         connection: &ConnectionDescriptor,
         session: &SessionRecord,
@@ -512,9 +543,10 @@ impl TurnOrchestrator<'_> {
             value = thinking_cache.get_or_init(|| async {
                 let advertised = if profile == "openrouter" {
                     let discovery = async {
-                        if let Some(tag) = &endpoint {
-                            Ok::<_, BelltowerError>(provider.model_endpoints(model).await?.iter().any(|route|
-                                route.tag.as_ref() == Some(tag) && route.supported_parameters.iter().any(|p| p == "reasoning")))
+                        if endpoint.is_some() {
+                            let route = self.runtime.endpoint_cache().selected_endpoint(
+                                provider, &connection.id, model, endpoint.as_deref()).await;
+                            Ok::<_, BelltowerError>(route.is_some_and(|r| r.supported_parameters.iter().any(|p| p == "reasoning")))
                         } else {
                             Ok(provider.model_options().await?.iter().any(|option|
                                 option.model_id == *model && option.details.as_ref().is_some_and(|d| d.reasoning)))
@@ -539,7 +571,14 @@ impl TurnOrchestrator<'_> {
             temperature: None,
             thinking,
         };
-        self.runtime.record_context_manifest(
+        if let Err(error) = context.check_request_fit(&connection.provider, &request) {
+            return Ok(Some(TurnContextCompactionInputs {
+                observed_context_tokens,
+                summary_override: None,
+                reason_suffix: Some(format!("summary=fallback_digest; {error}")),
+            }));
+        }
+        self.runtime.record_context_manifest_with_window(
             session.session_id,
             branch.branch_id,
             bt_core::ContextManifest::from_completion_request(
@@ -554,6 +593,7 @@ impl TurnOrchestrator<'_> {
                 false,
                 &[],
             ),
+            Some(context.context_window_with_source(&connection.provider, &request.model)),
         )?;
         let admitted = tokio::select! {
             biased;
@@ -794,6 +834,14 @@ impl TurnOrchestrator<'_> {
                         provider = adapters.provider_for_connection(&connection) => provider?,
                         () = wait_for_cancellation(&cancellation) => return Ok(None),
                     };
+                    // Freeze the catalog row for this admitted turn, including all tool rounds.
+                    // A cold process refreshes the existing picker cache; automatic routing
+                    // has no selected endpoint whose window could be applied here.
+                    let route = self.runtime.endpoint_cache().selected_endpoint(
+                        provider.as_ref(), &connection.id, &model_id, turn_session.provider_endpoint.as_deref(),
+                    ).await;
+                    let context = bt_context::ContextAssembler::new(self.runtime.config().clone())?
+                        .with_route_window(&connection.provider, &model_id, route.and_then(|r| r.context_tokens));
                     // Compaction check point: runs for the initial pre-turn
                     // preflight and for every continuation dispatch
                     // (steer/queued/related-session follow-ups), since each
@@ -811,7 +859,7 @@ impl TurnOrchestrator<'_> {
                         &instructions,
                     ).await?;
                     let mut context_plan = self.runtime.plan_turn_context_compaction(
-                        &frame, &connection, &model_id, Some(built_system_prompt.prompt.as_str()), false)?;
+                        &context, &frame, &connection, &model_id, Some(built_system_prompt.prompt.as_str()), &tool_specs, false)?;
                     // The unresolved proposals form the newest indivisible context unit.
                     // Use local compaction until every result can reach the next model step.
                     if pending_batch.is_some() {
@@ -820,6 +868,7 @@ impl TurnOrchestrator<'_> {
                     summarizing.store(true, std::sync::atomic::Ordering::Relaxed);
                     let compaction_inputs = self
                         .run_planned_summarization(
+                            &context,
                             provider.as_ref(),
                             &connection,
                             &turn_session,
@@ -839,6 +888,7 @@ impl TurnOrchestrator<'_> {
                         return Ok(None);
                     }
                     let prepared = self.runtime.prepare_turn_context_for_resolved_settings(
+                        &context,
                         &turn_session,
                         &current_branch,
                         connection,
@@ -859,6 +909,7 @@ impl TurnOrchestrator<'_> {
                     completion_request.seed = execution.seed;
                     let observed_model = self.runtime.observe_model(&connection, &model_id).await;
                     Ok(Some((
+                        context,
                         turn_session,
                         tools,
                         instructions,
@@ -876,6 +927,7 @@ impl TurnOrchestrator<'_> {
                 };
                 let preflight = preflight_with_cancellation(preflight_future, &summarizing, &cancellation).await;
                 let (
+                    context,
                     turn_session,
                     tools,
                     instructions,
@@ -971,7 +1023,6 @@ impl TurnOrchestrator<'_> {
                             .with_image_capabilities(self.runtime.image_capabilities().clone())
                             .with_file_versions(file_versions)
                             .with_pending_batch(pending_batch.take());
-                    let context = bt_context::ContextAssembler::new(self.runtime.config().clone())?;
                     let mut tool_lifecycle = RuntimeToolLifecycleObserver {
                         runtime: self.runtime,
                         session_id: turn_session.session_id,
@@ -989,6 +1040,7 @@ impl TurnOrchestrator<'_> {
                         summary_thinking: &summary_thinking,
                         compaction_attachment: context_compaction,
                         pending_terminal: None,
+                        last_tool_tokens: None,
                     };
                     let result = match turn_loop
                         .run_turn_with_tool_observer_and_cancellation(

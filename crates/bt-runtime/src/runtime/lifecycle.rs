@@ -60,6 +60,7 @@ impl BelltowerRuntime {
             approval_evaluator,
             approvals,
             image_capabilities: Arc::default(),
+            endpoints: Default::default(),
             event_bus,
             active_cancellations: Mutex::new(HashMap::new()),
         };

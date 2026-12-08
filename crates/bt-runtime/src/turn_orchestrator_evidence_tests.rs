@@ -141,6 +141,7 @@ async fn failed_and_cancelled_compactions_keep_partial_evidence_across_restart_a
         let result = runtime
             .turn_orchestrator()
             .run_planned_summarization(
+                &bt_context::ContextAssembler::new(config.clone()).unwrap(),
                 &provider,
                 &connection,
                 &session,
@@ -179,7 +180,9 @@ async fn failed_and_cancelled_compactions_keep_partial_evidence_across_restart_a
             .position(|e| matches!(e.payload, EventPayload::CompletionFinished { .. }))
             .unwrap();
         assert!(requested < chunk && chunk < finished);
-        assert!(events.iter().any(|e| matches!(&e.payload, EventPayload::TurnContextManifestRecorded {manifest}
+        assert!(events.iter().any(|e| e.attributes.get("context.window_tokens") == Some(&json!(32768))
+            && e.attributes.get("context.window_source") == Some(&json!("default"))
+            && matches!(&e.payload, EventPayload::TurnContextManifestRecorded {manifest}
             if manifest.request.as_ref().unwrap()["messages"][0]["parts"][0]["Text"]["text"] == "exact history to summarize")));
         assert!(
             matches!(&events[finished].payload, EventPayload::CompletionFinished { finish_reason, usage, .. }

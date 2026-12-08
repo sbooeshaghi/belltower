@@ -3195,6 +3195,23 @@ impl SqliteSessionStore {
             .map_err(storage_error)
     }
 
+    /// Definitions actually offered on the measured call. Older manifests may
+    /// carry references only, in which case their schema cost is unknown.
+    pub fn completion_tools(
+        &self,
+        session_id: SessionId,
+        turn_id: TurnId,
+        ordinal: u32,
+    ) -> Result<Option<Vec<bt_core::ToolSpec>>> {
+        let json: Option<String> = self.connection.query_row(
+            "SELECT json_extract(manifest_json, '$.request.tools') FROM context_manifest_projection
+             WHERE session_id = ?1 AND turn_id = ?2 AND llm_call_ordinal = ?3",
+            params![session_id.to_string(), turn_id.to_string(), ordinal],
+            |row| row.get(0),
+        ).optional().map_err(storage_error)?.flatten();
+        Ok(json.as_deref().map(serde_json::from_str).transpose()?)
+    }
+
     pub fn load_turn_context_manifests(
         &self,
         session_id: SessionId,

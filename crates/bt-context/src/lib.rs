@@ -40,6 +40,8 @@ const SUMMARIZATION_PROMPT_OVERHEAD_TOKENS: u64 = 768;
 pub struct ContextAssembler {
     config: BelltowerConfig,
     windows: ContextWindowCatalog,
+    /// Exact model window advertised for this turn's pinned route.
+    route_window: Option<(String, String, u64)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -133,8 +135,17 @@ impl ContextAssembler {
     pub fn new(config: BelltowerConfig) -> Result<Self> {
         Ok(Self {
             config,
+            route_window: None,
             windows: BelltowerConfig::context_window_catalog()?,
         })
+    }
+
+    #[must_use]
+    pub fn with_route_window(mut self, provider: &str, model: &str, window: Option<u64>) -> Self {
+        self.route_window = window
+            .filter(|n| *n > 0)
+            .map(|n| (provider.to_owned(), model.to_owned(), n));
+        self
     }
 
     pub fn build_request(
@@ -172,17 +183,14 @@ impl ContextAssembler {
     ) -> ContextBuildOutput {
         let window_tokens = self.context_window_for(provider, model);
         let max_prompt_tokens = window_tokens.saturating_sub(self.config.context.reserve_tokens);
-        let system_tokens = system_prompt
-            .as_deref()
-            .map(estimate_text_tokens)
-            .unwrap_or(0);
+        let fixed_tokens = estimate_fixed_input(system_prompt.as_deref(), &tools);
         let mut normalized_messages = normalize_messages(
             messages,
             self.config.context.max_tool_result_lines,
             self.config.context.max_tool_result_bytes,
         );
         let tokens_before =
-            estimate_messages_tokens(&normalized_messages).saturating_add(system_tokens);
+            estimate_messages_tokens(&normalized_messages).saturating_add(fixed_tokens);
 
         let trigger = compaction_trigger(
             options.force_compaction,
@@ -194,6 +202,7 @@ impl ContextAssembler {
                 self.config.context.compaction_trigger_fraction,
             ),
         );
+        let trigger = trigger.filter(|_| fixed_tokens < max_prompt_tokens);
         let mut tool_previews = Vec::new();
         let (selected_messages, compaction) = if let Some(trigger) = trigger {
             let effective_budget = effective_prompt_budget(
@@ -203,11 +212,11 @@ impl ContextAssembler {
             );
             tool_previews = bound_recent_tool_batch(
                 &mut normalized_messages,
-                effective_budget.saturating_sub(system_tokens),
+                effective_budget.saturating_sub(fixed_tokens),
             );
             let (candidate_messages, candidate_compaction) = compact_messages(
                 normalized_messages.clone(),
-                effective_budget.saturating_sub(system_tokens),
+                effective_budget.saturating_sub(fixed_tokens),
                 trigger,
                 self.config.context.compaction_user_message_budget_tokens,
                 options.previous_summary.as_deref(),
@@ -215,7 +224,7 @@ impl ContextAssembler {
                 !tool_previews.is_empty(),
             );
             let candidate_tokens =
-                estimate_messages_tokens(&candidate_messages).saturating_add(system_tokens);
+                estimate_messages_tokens(&candidate_messages).saturating_add(fixed_tokens);
             match candidate_compaction {
                 Some(mut compaction)
                     if trigger != ContextCompactionTrigger::Forced
@@ -300,16 +309,47 @@ impl ContextAssembler {
         observed_context_tokens: Option<u64>,
         previous_summary: Option<&str>,
     ) -> Option<CompactionPlan> {
+        self.plan_compaction_with_tools(
+            provider,
+            model,
+            summarizer_model,
+            system_prompt,
+            messages,
+            &[],
+            force_compaction,
+            observed_context_tokens,
+            previous_summary,
+        )
+    }
+
+    /// Plan against the tool definitions that will accompany this exact call.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan_compaction_with_tools(
+        &self,
+        provider: &str,
+        model: &str,
+        summarizer_model: &str,
+        system_prompt: Option<&str>,
+        messages: &[Message],
+        tools: &[ToolSpec],
+        force_compaction: bool,
+        observed_context_tokens: Option<u64>,
+        previous_summary: Option<&str>,
+    ) -> Option<CompactionPlan> {
         let window_tokens = self.context_window_for(provider, model);
         let max_prompt_tokens = window_tokens.saturating_sub(self.config.context.reserve_tokens);
-        let system_tokens = system_prompt.map(estimate_text_tokens).unwrap_or(0);
+        let fixed_tokens = estimate_fixed_input(system_prompt, tools);
+        if fixed_tokens >= max_prompt_tokens {
+            return None;
+        }
         let mut normalized_messages = normalize_messages(
             messages.to_vec(),
             self.config.context.max_tool_result_lines,
             self.config.context.max_tool_result_bytes,
         );
         let tokens_before =
-            estimate_messages_tokens(&normalized_messages).saturating_add(system_tokens);
+            estimate_messages_tokens(&normalized_messages).saturating_add(fixed_tokens);
         let trigger = compaction_trigger(
             force_compaction,
             tokens_before,
@@ -324,11 +364,11 @@ impl ContextAssembler {
             effective_prompt_budget(max_prompt_tokens, tokens_before, observed_context_tokens);
         bound_recent_tool_batch(
             &mut normalized_messages,
-            effective_budget.saturating_sub(system_tokens),
+            effective_budget.saturating_sub(fixed_tokens),
         );
         let selection = resolve_retention_selection(
             normalized_messages,
-            effective_budget.saturating_sub(system_tokens),
+            effective_budget.saturating_sub(fixed_tokens),
             self.config.context.compaction_user_message_budget_tokens,
             trigger == ContextCompactionTrigger::Forced,
             previous_summary,
@@ -348,25 +388,45 @@ impl ContextAssembler {
             .saturating_sub(generation_budget)
             .saturating_sub(SUMMARIZATION_PROMPT_OVERHEAD_TOKENS)
             .max(512);
+        // Even an inherited summary or a very small route cannot push the
+        // maintenance request beyond its own input plus output allowance.
+        let transcript_limit = summarizer_window
+            .saturating_sub(generation_budget)
+            .saturating_sub(estimate_text_tokens(bt_core::COMPACTION_SUMMARY_PROMPT));
+        if transcript_limit < SUMMARY_BUDGET_MIN_TOKENS {
+            return None;
+        }
+        let transcript = render_summarization_transcript(
+            &selection.folded_summaries,
+            &selection.dropped,
+            input_budget.min(transcript_limit),
+        );
         Some(CompactionPlan {
             trigger,
-            summarization_transcript: render_summarization_transcript(
-                &selection.folded_summaries,
-                &selection.dropped,
-                input_budget,
-            ),
+            summarization_transcript: truncate_to_token_estimate(&transcript, transcript_limit),
             summary_budget_tokens: generation_budget,
         })
     }
 
     #[must_use]
     pub fn context_window_for(&self, provider: &str, model: &str) -> u64 {
+        self.context_window_with_source(provider, model).0
+    }
+
+    #[must_use]
+    pub fn context_window_with_source(&self, provider: &str, model: &str) -> (u64, &'static str) {
+        if let Some((route_provider, route_model, window)) = &self.route_window
+            && route_provider == provider
+            && route_model == model
+        {
+            return (*window, "endpoint_catalog");
+        }
         self.windows
             .window
             .iter()
             .find(|entry| entry.provider == provider && model.contains(&entry.model_pattern))
-            .map(|entry| entry.context_window_tokens)
-            .unwrap_or(32_768)
+            .map(|entry| (entry.context_window_tokens, "model_window_table"))
+            .unwrap_or((32_768, "default"))
     }
 
     /// Fast check for a request whose tools and messages already have their
@@ -378,13 +438,7 @@ impl ContextAssembler {
         observed: Option<u64>,
     ) -> bool {
         let window = self.context_window_for(provider, &request.model);
-        let estimate = estimate_messages_tokens(&request.messages).saturating_add(
-            request
-                .system_prompt
-                .as_deref()
-                .map(estimate_text_tokens)
-                .unwrap_or(0),
-        );
+        let estimate = estimate_request_input(request);
         compaction_trigger(
             false,
             estimate,
@@ -398,18 +452,15 @@ impl ContextAssembler {
     /// An indivisible tool proposal or user instruction may exceed even an
     /// otherwise empty window. Detect that before spending a provider request.
     pub fn check_request_fit(&self, provider: &str, request: &CompletionRequest) -> Result<()> {
-        let available = self
-            .context_window_for(provider, &request.model)
-            .saturating_sub(self.config.context.reserve_tokens);
-        let needed = estimate_messages_tokens(&request.messages).saturating_add(
-            request
-                .system_prompt
-                .as_deref()
-                .map_or(0, estimate_text_tokens),
-        );
-        if needed > available {
+        let window = self.context_window_for(provider, &request.model);
+        let output = request
+            .max_tokens
+            .unwrap_or(self.config.context.reserve_tokens);
+        let available = window.saturating_sub(output);
+        let needed = estimate_request_input(request);
+        if needed > available || output > window {
             return Err(bt_core::BelltowerError::InvalidState(format!(
-                "The retained instructions and tool batch need about {needed} input tokens. The configured limit for {} is {available}. Continue with a larger context window or shorten the request.",
+                "The retained messages, instructions and tool definitions need about {needed} input tokens. The configured limit for {} is {available}. Continue with a larger context window or shorten the request.",
                 request.model
             )));
         }
@@ -1730,6 +1781,39 @@ fn summary_line(message: &Message) -> String {
     )
 }
 
+/// The model receives names, descriptions and JSON schemas. Runtime policy
+/// metadata belongs to Belltower and contributes no provider input.
+#[must_use]
+pub fn estimate_tool_tokens(tools: &[ToolSpec]) -> u64 {
+    tools
+        .iter()
+        .map(|tool| {
+            let definition = serde_json::json!({
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.parameters_schema
+                }
+            });
+            estimate_text_tokens(&definition.to_string())
+        })
+        .sum()
+}
+
+fn estimate_fixed_input(system_prompt: Option<&str>, tools: &[ToolSpec]) -> u64 {
+    system_prompt
+        .map_or(0, estimate_text_tokens)
+        .saturating_add(estimate_tool_tokens(tools))
+}
+
+fn estimate_request_input(request: &CompletionRequest) -> u64 {
+    estimate_messages_tokens(&request.messages).saturating_add(estimate_fixed_input(
+        request.system_prompt.as_deref(),
+        &request.tools,
+    ))
+}
+
 #[must_use]
 pub fn estimate_messages_tokens(messages: &[Message]) -> u64 {
     messages.iter().map(estimate_message_tokens).sum()
@@ -2784,6 +2868,86 @@ mod tests {
                 .summary
                 .contains("Earlier conversation compacted"),
             "the model summary replaces the deterministic digest"
+        );
+    }
+
+    #[test]
+    fn route_budget_reserves_the_current_tools_in_planning_build_and_admission() {
+        let mut config = bt_core::BelltowerConfig::from_embedded().unwrap();
+        config.context.reserve_tokens = 256;
+        let default = ContextAssembler::new(config).unwrap();
+        let context = default
+            .clone()
+            .with_route_window("gateway", "model", Some(2048));
+        let mut tool = test_tool("promoted");
+        tool.parameters_schema = json!({"type":"object","description":"x".repeat(3600)});
+        let messages = vec![
+            Message::text(Role::User, "old question"),
+            Message::text(Role::Assistant, "old answer ".repeat(400)),
+            Message::text(Role::User, "new question"),
+        ];
+        let build = |context: &ContextAssembler, tools| {
+            context.build_request_with_metadata(
+                ConnectionId::new("test"),
+                "gateway",
+                "model",
+                Some("instructions".into()),
+                messages.clone(),
+                tools,
+                None,
+            )
+        };
+        let mut uncompressed = build(&default, vec![tool.clone()]).request;
+        assert!(context.needs_compaction("gateway", &uncompressed, None));
+        assert!(context.check_request_fit("gateway", &uncompressed).is_err());
+        assert!(default.check_request_fit("gateway", &uncompressed).is_ok());
+        assert_eq!(context.context_window_for("gateway", "other"), 32_768);
+        assert_eq!(context.context_window_for("other", "model"), 32_768);
+        assert!(build(&context, vec![]).compaction.is_none());
+        let plan = context
+            .plan_compaction_with_tools(
+                "gateway",
+                "model",
+                "model",
+                Some("instructions"),
+                &messages,
+                &uncompressed.tools,
+                false,
+                None,
+                None,
+            )
+            .expect("plan before admission");
+        assert!(plan.summarization_transcript.contains("old answer"));
+        let built = build(&context, vec![tool]);
+        let stats = built.compaction.expect("compacted");
+        assert_eq!(
+            stats.tokens_before,
+            super::estimate_request_input(&uncompressed)
+        );
+        assert_eq!(
+            stats.tokens_after,
+            super::estimate_request_input(&built.request)
+        );
+        context
+            .check_request_fit("gateway", &built.request)
+            .unwrap();
+        uncompressed.messages.clear();
+        uncompressed.tools[0].description = "x".repeat(9000);
+        assert!(context.check_request_fit("gateway", &uncompressed).is_err());
+        assert!(
+            context
+                .plan_compaction_with_tools(
+                    "gateway",
+                    "model",
+                    "model",
+                    Some("instructions"),
+                    &messages,
+                    &uncompressed.tools,
+                    false,
+                    None,
+                    None
+                )
+                .is_none()
         );
     }
 

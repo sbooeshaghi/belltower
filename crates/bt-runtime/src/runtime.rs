@@ -58,7 +58,7 @@ mod tests;
 mod types;
 
 pub(crate) use context::{
-    ObservedContextTokensInput, TurnContextCompactionInputs, TurnContextPlan,
+    ObservedContextSize, ObservedContextTokensInput, TurnContextCompactionInputs, TurnContextPlan,
 };
 pub use types::{
     ActiveTurnFinishOutcome, AdmittedTurn, BranchTranscriptPage, BudgetEnforcementOutcome,
@@ -78,6 +78,7 @@ pub struct BelltowerRuntime {
     approvals: Arc<ApprovalState>,
     approval_evaluator: Arc<PolicyApprovalEvaluator>,
     image_capabilities: Arc<bt_agent::ImageCapabilities>,
+    endpoints: crate::EndpointCache,
     connections: ConnectionRegistry,
     mcp: McpRegistry,
     models: LocalModelManager,
@@ -126,6 +127,10 @@ impl Drop for ActiveTurnCancellation<'_> {
 pub(crate) use context::TurnContextSummarizationPlan;
 
 impl BelltowerRuntime {
+    pub fn endpoint_cache(&self) -> &crate::EndpointCache {
+        &self.endpoints
+    }
+
     pub fn image_capabilities(&self) -> &Arc<bt_agent::ImageCapabilities> {
         &self.image_capabilities
     }

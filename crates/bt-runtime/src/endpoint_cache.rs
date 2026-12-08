@@ -1,4 +1,4 @@
-//! Per-server cache of public route metadata shared by the model lists and detail pages.
+//! Serving-route catalog shared by the picker, context preparation and maintenance calls.
 use bt_core::{ConnectionId, ModelEndpoint};
 use std::{
     collections::HashMap,
@@ -12,33 +12,61 @@ type Key = (ConnectionId, String);
 const TTL: Duration = Duration::from_secs(300);
 
 #[derive(Default)]
-pub(super) struct EndpointCache(Mutex<HashMap<Key, (Instant, Slot)>>);
+pub struct EndpointCache(Mutex<HashMap<Key, (Instant, Slot)>>);
 
 impl EndpointCache {
     /// Compare the picker echo with the exact catalog record served by this process.
     /// A selection never triggers discovery or borrows a policy from another route.
-    pub(super) fn issued_policy(
+    pub fn issued_policy(
         &self,
         connection: &ConnectionId,
         model: &str,
         tag: &str,
         policy: &bt_core::EndpointRetentionPolicy,
     ) -> bool {
+        self.cached_endpoint(connection, model, tag)
+            .is_some_and(|route| route.retention_policy.as_ref() == Some(policy))
+    }
+
+    pub(crate) fn cached_endpoint(
+        &self,
+        connection: &ConnectionId,
+        model: &str,
+        tag: &str,
+    ) -> Option<ModelEndpoint> {
         self.0
             .lock()
             .expect("endpoint cache lock")
             .get(&(connection.clone(), model.to_owned()))
             .filter(|(created, _)| created.elapsed() < TTL)
             .and_then(|(_, slot)| slot.get())
-            .is_some_and(|endpoints| {
-                endpoints.iter().any(|row| {
-                    row.tag.as_deref() == Some(tag) && row.retention_policy.as_ref() == Some(policy)
-                })
-            })
+            .and_then(|endpoints| endpoints.iter().find(|row| row.tag.as_deref() == Some(tag)))
+            .cloned()
+    }
+
+    /// Fetch a cold picker entry, or reuse a recent one, before a pinned turn.
+    /// Missing metadata leaves the model's ordinary fallback in effect.
+    pub(crate) async fn selected_endpoint(
+        &self,
+        provider: &dyn bt_core::traits::Provider,
+        connection: &ConnectionId,
+        model: &str,
+        tag: Option<&str>,
+    ) -> Option<ModelEndpoint> {
+        let tag = tag?;
+        let slot = self.slot(connection, model);
+        let lookup = slot.get_or_try_init(|| provider.model_endpoints(model));
+        let rows = tokio::time::timeout(Duration::from_secs(3), lookup)
+            .await
+            .ok()?
+            .ok()?;
+        rows.iter()
+            .find(|row| row.tag.as_deref() == Some(tag))
+            .cloned()
     }
 
     // Each model has a separate slot, so concurrent clients share one discovery request.
-    pub(super) fn slot(&self, connection: &ConnectionId, model: &str) -> Slot {
+    pub fn slot(&self, connection: &ConnectionId, model: &str) -> Slot {
         let now = Instant::now();
         let mut entries = self.0.lock().expect("endpoint cache lock");
         entries.retain(|_, (created, _)| now.duration_since(*created) < TTL);

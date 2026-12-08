@@ -347,6 +347,22 @@ Important invariants copied from `pi` in spirit:
 - summaries must preserve actionable work state
 - the compacted request must actually fit the target budget
 
+For an explicitly selected provider route, the runtime uses the context window
+advertised for the admitted connection, concrete model and exact endpoint tag.
+The picker and runtime share the endpoint catalog cache. The runtime holds the
+selected window for the turn. Automatic routing and routes without an available
+positive limit use the configured model-window table and its default.
+
+Before each ordinary model call, the input estimate covers messages, the
+system prompt, and the names, descriptions and parameter schemas of the tools
+offered on that call. Space for the configured output reserve is held back.
+A catalogue lookup can promote a tool before the next call. Its definition
+therefore participates in the next compaction decision, including after a
+resume. The compaction event's before and after estimates include those fixed
+input costs. If retained content and tools still exceed the input budget, the
+call fails before provider admission. A maintenance call has its own tool-free
+input and output allowance.
+
 ## Instructions and Skills
 
 The workspace prompt tells the agent how to interpret speakers and mentions,

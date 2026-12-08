@@ -345,6 +345,16 @@ impl BelltowerRuntime {
         branch_id: bt_core::BranchId,
         manifest: bt_core::ContextManifest,
     ) -> Result<i64> {
+        self.record_context_manifest_with_window(session_id, branch_id, manifest, None)
+    }
+
+    pub(crate) fn record_context_manifest_with_window(
+        &self,
+        session_id: SessionId,
+        branch_id: bt_core::BranchId,
+        manifest: bt_core::ContextManifest,
+        window: Option<(u64, &'static str)>,
+    ) -> Result<i64> {
         let turn_id = manifest.turn_id;
         let provider = manifest.provider.clone();
         let model = manifest.model.clone();
@@ -382,6 +392,11 @@ impl BelltowerRuntime {
             "settings.revision_id",
             serde_json::Value::Number(settings_revision_id.into()),
         );
+        if let Some((tokens, source)) = window {
+            event = event
+                .with_attribute("context.window_tokens", tokens.into())
+                .with_attribute("context.window_source", source.into());
+        }
         if let Some(id) = &connection_id {
             event = event.with_attribute(bt_core::BILLING_CONNECTION_ATTRIBUTE, id.as_str().into());
         }

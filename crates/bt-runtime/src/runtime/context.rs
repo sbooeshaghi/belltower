@@ -86,7 +86,27 @@ pub(crate) struct ContextFrame {
     file_versions: bt_tools::FileVersions,
     through: Option<ContextFrontier>,
     previous: Option<PreviousCompactionState>,
-    observed: Option<u64>,
+    observed: Option<ObservedContextSize>,
+}
+
+/// The measured total already includes the tools on that call. Apply only
+/// the estimated difference when the next call's definitions change.
+#[derive(Clone, Copy)]
+pub(crate) struct ObservedContextSize {
+    pub(crate) total: u64,
+    pub(crate) tool_tokens: Option<u64>,
+}
+
+impl ObservedContextSize {
+    pub(crate) fn with_tools(self, tools: &[ToolSpec]) -> u64 {
+        let Some(previous) = self.tool_tokens else {
+            return self.total;
+        };
+        let next = bt_context::estimate_tool_tokens(tools);
+        self.total
+            .saturating_sub(previous.saturating_sub(next))
+            .saturating_add(next.saturating_sub(previous))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -113,8 +133,15 @@ impl ContextFrame {
         specs
     }
 
+    pub(crate) fn observed_for(&self, tools: &[ToolSpec]) -> Option<u64> {
+        self.observed.map(|size| size.with_tools(tools))
+    }
+
     pub(crate) fn set_observed(&mut self, total: u64) {
-        self.observed = Some(total);
+        self.observed = Some(ObservedContextSize {
+            total,
+            tool_tokens: None,
+        });
     }
 }
 
@@ -267,7 +294,17 @@ impl BelltowerRuntime {
             self.resolve_model(&session.connection_id, session.model_id.as_deref())?;
         let execution = self.session_execution_config(session.session_id)?;
         execution.validate_model(&connection, &model_id)?;
+        let route = session.provider_endpoint.as_deref().and_then(|tag| {
+            self.endpoint_cache()
+                .cached_endpoint(&connection.id, &model_id, tag)
+        });
+        let assembler = ContextAssembler::new(self.config.clone())?.with_route_window(
+            &connection.provider,
+            &model_id,
+            route.and_then(|r| r.context_tokens),
+        );
         self.prepare_turn_context_for_resolved_settings(
+            &assembler,
             &session,
             branch,
             connection,
@@ -297,7 +334,7 @@ impl BelltowerRuntime {
         branch_id: bt_core::BranchId,
         context_messages: &[ContextMessageRecord],
         after: Option<i64>,
-    ) -> Result<Option<u64>> {
+    ) -> Result<Option<ObservedContextSize>> {
         let finished = self.events_of_kind(session_id, "completion.finished", Some(branch_id))?;
         let last = finished
             .iter()
@@ -310,15 +347,24 @@ impl BelltowerRuntime {
                 } if !bt_core::is_context_maintenance(*llm_call_ordinal)
                     && event.seq_id > after =>
                 {
-                    Some((event.seq_id, usage.total_tokens))
+                    Some((event.seq_id, event.turn_id, *llm_call_ordinal, usage))
                 }
                 _ => None,
             });
-        let Some((boundary_seq_id, base_tokens)) = last else {
+        let Some((boundary_seq_id, turn, ordinal, usage)) = last else {
             return Ok(None);
         };
-        let Some(boundary_seq_id) = boundary_seq_id else {
-            return Ok(Some(base_tokens));
+        if usage.reported == Some(false) {
+            return Ok(None);
+        }
+        let tool_tokens = if let Some(turn) = turn {
+            self.store
+                .lock()
+                .map_err(|_| bt_core::BelltowerError::Storage("store lock poisoned".into()))?
+                .completion_tools(session_id, turn, ordinal)?
+                .map(|tools| bt_context::estimate_tool_tokens(&tools))
+        } else {
+            None
         };
         let appended_tokens: u64 = context_messages
             .iter()
@@ -326,13 +372,17 @@ impl BelltowerRuntime {
                 record.message.role != Role::Assistant
                     && record
                         .visible_seq_id
-                        .is_some_and(|seq_id| seq_id > boundary_seq_id)
+                        .zip(boundary_seq_id)
+                        .is_some_and(|(seq, boundary)| seq > boundary)
             })
             .map(|record| {
                 bt_context::estimate_messages_tokens(std::slice::from_ref(&record.message))
             })
             .sum();
-        Ok(Some(base_tokens.saturating_add(appended_tokens)))
+        Ok(Some(ObservedContextSize {
+            total: usage.total_tokens.saturating_add(appended_tokens),
+            tool_tokens,
+        }))
     }
 
     /// Chain state from the most recent `context.compacted` event on the
@@ -447,32 +497,34 @@ impl BelltowerRuntime {
     /// recorded here.
     pub(crate) fn plan_turn_context_compaction(
         &self,
+        assembler: &ContextAssembler,
         frame: &ContextFrame,
         connection: &ConnectionDescriptor,
         model_id: &str,
         system_prompt: Option<&str>,
+        tools: &[ToolSpec],
         force_compaction: bool,
     ) -> Result<TurnContextPlan> {
-        let observed = frame.observed;
+        let observed = frame.observed_for(tools);
         let previous = &frame.previous;
         let messages = frame
             .records
             .iter()
             .map(|record| record.message.clone())
             .collect::<Vec<_>>();
-        let assembler = ContextAssembler::new(self.config.clone())?;
         let summarizer_model = self
             .config
             .context
             .summarizer_model
             .clone()
             .unwrap_or_else(|| model_id.to_owned());
-        let plan = assembler.plan_compaction(
+        let plan = assembler.plan_compaction_with_tools(
             &connection.provider,
             model_id,
             &summarizer_model,
             system_prompt,
             &messages,
+            tools,
             force_compaction,
             observed,
             previous.as_ref().map(|state| state.summary.as_str()),
@@ -494,6 +546,7 @@ impl BelltowerRuntime {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_turn_context_for_resolved_settings(
         &self,
+        context: &ContextAssembler,
         session: &SessionRecord,
         branch: &BranchRecord,
         connection: ConnectionDescriptor,
@@ -512,7 +565,7 @@ impl BelltowerRuntime {
         for _ in 0..3 {
             let force_compaction = phase == bt_core::ContextCompactionPhase::Manual;
             let observed_context_tokens = match compaction_inputs.observed_context_tokens {
-                ObservedContextTokensInput::Compute => frame.observed,
+                ObservedContextTokensInput::Compute => frame.observed_for(&tools),
                 ObservedContextTokensInput::Provided(value) => value,
             };
             let previous_compaction = frame.previous;
@@ -524,7 +577,6 @@ impl BelltowerRuntime {
                 .into_iter()
                 .map(|record| record.message)
                 .collect::<Vec<_>>();
-            let context = ContextAssembler::new(self.config.clone())?;
             let build_started = Instant::now();
             let mut output = context.build_request_with_options(
                 connection.id.clone(),

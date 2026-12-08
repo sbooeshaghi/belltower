@@ -5,7 +5,6 @@ mod agent_tools;
 mod billing;
 mod browser_session;
 mod chat_read;
-mod endpoint_cache;
 mod exports;
 mod inspection_tools;
 mod metadata_routes;
@@ -451,9 +450,6 @@ fn build_app(state: AppState) -> Router {
         .route("/health", get(health))
         .merge(protected)
         .layer(axum::Extension(catalogs))
-        .layer(axum::Extension(Arc::new(
-            endpoint_cache::EndpointCache::default(),
-        )))
         .with_state(state)
 }
 
@@ -586,7 +582,6 @@ pub(crate) fn apply_auto_approval_mode(
 async fn update_session(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
-    axum::Extension(cache): axum::Extension<Arc<endpoint_cache::EndpointCache>>,
     ApiJson(request): ApiJson<UpdateSessionRequest>,
 ) -> Result<Response, ApiError> {
     let _ = require_session(&state, session_id)?;
@@ -612,7 +607,11 @@ async fn update_session(
         };
         match (request.provider_endpoint.as_deref(), disclosure) {
             (Some(tag), bt_core::PickerRetention::Catalog(policy)) => {
-                if !cache.issued_policy(&connection.id, model, tag, policy) {
+                if !state
+                    .runtime
+                    .endpoint_cache()
+                    .issued_policy(&connection.id, model, tag, policy)
+                {
                     let error = bt_core::BelltowerError::Protocol(
                         "The displayed retention policy changed or expired. Refresh provider routes and select again.".into()
                     );
@@ -1989,9 +1988,11 @@ async fn model_endpoints(
     State(state): State<AppState>,
     Path(connection): Path<bt_core::ConnectionId>,
     Query(query): Query<ModelQuery>,
-    axum::Extension(cache): axum::Extension<Arc<endpoint_cache::EndpointCache>>,
 ) -> Result<Json<bt_protocol::ModelEndpointsResponse>, ApiError> {
-    let slot = cache.slot(&connection, &query.model);
+    let slot = state
+        .runtime
+        .endpoint_cache()
+        .slot(&connection, &query.model);
     let endpoints = slot
         .get_or_try_init(|| {
             bt_readiness::inspect_model_endpoints(state.runtime.config(), &connection, &query.model)

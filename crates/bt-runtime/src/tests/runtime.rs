@@ -7441,11 +7441,11 @@ fn oversized_parallel_results_restore_the_same_working_view_and_keep_the_origina
 }
 
 #[test]
-fn compaction_trigger_fraction_config_gates_observed_usage() {
+fn compaction_trigger_fraction_accounts_for_changed_schemas_on_reopen() {
     let mut config = BelltowerConfig::from_embedded().expect("config");
     config.context.compaction_trigger_fraction = 1.0;
     let file = NamedTempFile::new().expect("tempfile");
-    let runtime = BelltowerRuntime::open(config, file.path()).expect("runtime");
+    let runtime = BelltowerRuntime::open(config.clone(), file.path()).expect("runtime");
     let (session, branch) = runtime
         .create_session(
             "/tmp/project".into(),
@@ -7470,8 +7470,38 @@ fn compaction_trigger_fraction_config_gates_observed_usage() {
         UserMessageAdmission::Started(admitted) => admitted,
         UserMessageAdmission::Queued { .. } => panic!("idle session should start the turn"),
     };
-    // 31_000 observed tokens sit under a 1.0 fraction of the 32768 window,
-    // so the proactive trigger must not fire.
+    let mut tool = BuiltInToolRegistry::new().specs().remove(0);
+    tool.parameters_schema = json!({"type":"object","description":"x".repeat(9_000)});
+    let request = runtime
+        .prepare_turn_context(
+            &session,
+            &branch,
+            None,
+            vec![tool.clone()],
+            None,
+            Some(admitted.turn_id()),
+            admitted.settings_revision_id(),
+        )
+        .unwrap()
+        .request;
+    runtime
+        .record_context_manifest(
+            session.session_id,
+            branch.branch_id,
+            ContextManifest::from_completion_request(
+                admitted.turn_id(),
+                branch.branch_id,
+                1,
+                "openai-compatible",
+                "qwen3:latest",
+                admitted.settings_revision_id(),
+                None,
+                &request,
+                false,
+                &[],
+            ),
+        )
+        .unwrap();
     runtime
         .record_completion_finished(
             session.session_id,
@@ -7500,21 +7530,28 @@ fn compaction_trigger_fraction_config_gates_observed_usage() {
         )
         .expect("record observed usage");
 
-    let prepared = runtime
-        .prepare_turn_context(
-            &session,
-            &branch,
-            None,
-            Vec::new(),
-            None,
-            Some(admitted.turn_id()),
-            admitted.settings_revision_id(),
-        )
-        .expect("prepare turn context");
-    assert!(
-        prepared.compaction.is_none(),
-        "raising the trigger fraction must defer proactive compaction"
-    );
+    drop(runtime);
+    let runtime = BelltowerRuntime::open(config, file.path()).unwrap();
+    let prepare = |tools| {
+        runtime
+            .prepare_turn_context(
+                &session,
+                &branch,
+                None,
+                tools,
+                None,
+                None,
+                admitted.settings_revision_id(),
+            )
+            .unwrap()
+    };
+    // The measured 31k already includes the original tool's ~2.3k tokens.
+    assert!(prepare(vec![tool.clone()]).compaction.is_none());
+    assert!(prepare(vec![]).compaction.is_none());
+    tool.parameters_schema["description"] = "x".repeat(18_000).into();
+    // Only the ~2.3k growth crosses the 32,768 threshold. The local prompt
+    // estimate alone fits easily, and even the tool name is unchanged.
+    assert!(prepare(vec![tool]).compaction.is_some());
 }
 
 #[test]
@@ -7990,6 +8027,7 @@ fn new_ancestor_deadline_interrupts_active_child_and_survives_restart() {
 
 #[derive(Default)]
 struct ReportCaptureProvider {
+    catalog_lookups: std::sync::atomic::AtomicUsize,
     requests: std::sync::Mutex<Vec<CompletionRequest>>,
 }
 
@@ -8000,6 +8038,20 @@ impl Provider for ReportCaptureProvider {
 
     fn validate(&self) -> BoxFuture<'_, bt_core::Result<ConnectionStatus>> {
         Box::pin(async { Ok(ConnectionStatus::Healthy) })
+    }
+
+    fn model_endpoints<'a>(
+        &'a self,
+        _model: &'a str,
+    ) -> BoxFuture<'a, bt_core::Result<Vec<bt_core::ModelEndpoint>>> {
+        self.catalog_lookups
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async {
+            Ok([("service/small", Some(16_000)), ("service/large", Some(64_000)), ("service/missing", None)]
+                .into_iter().map(|(tag, tokens)| serde_json::from_value(json!({
+                    "provider":"Service", "tag":tag, "context_tokens":tokens, "supported_parameters":[]
+                })).unwrap()).collect())
+        })
     }
 
     fn stream_completion(
@@ -8073,6 +8125,94 @@ impl TurnExecutionAdapters for ReportCaptureAdapters {
     ) -> TurnAdapterFuture<'a, Arc<dyn Provider>> {
         let provider: Arc<dyn Provider> = self.0.clone();
         Box::pin(async move { Ok(provider) })
+    }
+}
+
+#[tokio::test]
+async fn each_turn_records_its_exact_route_window_and_automatic_skips_discovery() {
+    use std::sync::atomic::Ordering;
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("session.sqlite");
+    std::fs::write(directory.path().join("fixture.txt"), "small read").unwrap();
+    let mut config = BelltowerConfig::from_embedded().unwrap();
+    config.context.reserve_tokens = 1024;
+    let mut runtime = BelltowerRuntime::open(config.clone(), &db).unwrap();
+    let (mut session, branch) = runtime
+        .create_session(
+            directory.path().to_str().unwrap().into(),
+            ConnectionId::new("openrouter"),
+            Some("fixture/model".into()),
+            SessionToolMode::Standard,
+            None,
+            None,
+        )
+        .unwrap();
+    let adapters = ReportCaptureAdapters(Arc::default());
+    for (tag, tokens, source, lookups) in [
+        (None, 32768, "default", 0),
+        (Some("service/small"), 16000, "endpoint_catalog", 1),
+        (Some("service/large"), 64000, "endpoint_catalog", 2),
+        (Some("service/missing"), 32768, "default", 2),
+        (Some("service/unknown"), 32768, "default", 2),
+        (None, 32768, "default", 2),
+    ] {
+        session = runtime
+            .update_session_settings(
+                session.session_id,
+                branch.branch_id,
+                Some(session.connection_id.clone()),
+                Some(session.model_id.clone()),
+                None,
+                tag.map(str::to_owned),
+            )
+            .unwrap();
+        if tag == Some("service/large") {
+            // The persisted pin is admitted by a fresh process with a cold catalog.
+            drop(runtime);
+            runtime = BelltowerRuntime::open(config.clone(), &db).unwrap();
+        }
+        let UserMessageAdmission::Started(turn) = runtime
+            .admit_user_message(&session, &branch, Message::text(Role::User, "Continue."))
+            .unwrap()
+        else {
+            panic!("expected new turn");
+        };
+        let turn_id = turn.turn_id();
+        let outcome = runtime
+            .turn_orchestrator()
+            .run_session_turns(
+                &adapters,
+                TurnRunRequest::new(session.clone(), branch.clone(), turn).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.stop_reason, crate::TurnRunStopReason::Complete);
+        assert_eq!(adapters.0.catalog_lookups.load(Ordering::SeqCst), lookups);
+        let manifests: Vec<_> = runtime
+            .events_of_kind(
+                session.session_id,
+                "turn.context_manifest.recorded",
+                Some(branch.branch_id),
+            )
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.turn_id == Some(turn_id))
+            .collect();
+        assert!(!manifests.is_empty());
+        for event in manifests {
+            assert_eq!(
+                event.attributes.get("context.window_tokens"),
+                Some(&json!(tokens))
+            );
+            assert_eq!(
+                event.attributes.get("context.window_source"),
+                Some(&json!(source))
+            );
+            let EventPayload::TurnContextManifestRecorded { manifest } = event.payload else {
+                unreachable!()
+            };
+            assert_eq!(manifest.request.unwrap()["provider_endpoint"].as_str(), tag);
+        }
     }
 }
 
