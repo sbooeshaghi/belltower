@@ -1,4 +1,4 @@
-import {budgetScopes, budgetValues, durationText, formatUsd, imageInput, taskUsage} from './live.mjs';
+import {budgetScopes, budgetValues, durationText, formatUsd, imageInput, taskUsage, workspaceFetch, workspacePath} from './live.mjs';
 import {renderProse} from './prose.mjs';
 import {addressesPerson, bindMentions, mentionOptions, mentionParts} from './mentions.mjs';
 import {previewSpaces, bindSpaces, chooseAudience} from './preview.mjs';
@@ -417,7 +417,7 @@ const recordedTags = new Set([
 ]);
 
 async function start() {
-  const response = await fetch('/api/workspace'+location.search);
+  const response = await workspaceFetch('/api/workspace'+location.search);
   if (!response.ok) throw new Error('Could not open the workspace.');
   const mode = await response.json();
   const hosted = mode.hosted;
@@ -718,7 +718,7 @@ async function start() {
       try {
         await accountClient.json('/api/spaces/'+current.id+'/chats/'+id+'/delete', {});
         chatMenu.close();
-        if (id === activeChat) location.assign('/workspace?space='+encodeURIComponent(current.id));
+        if (id === activeChat) location.assign(workspacePath+'?space='+encodeURIComponent(current.id));
         else { tasks.delete(id); renderChats(); }
       } catch (error) { $('chat-menu-status').textContent = error.message; }
     };
@@ -2693,7 +2693,7 @@ async function start() {
       }
     };
     $('copy-chat-link').onclick = async () => {
-      const link = new URL('/workspace', location.origin);
+      const link = new URL(workspacePath, location.origin);
       link.searchParams.set('task', menuId);
       if (hosted) link.searchParams.set('space',hosted.space);
       try {
@@ -2735,7 +2735,7 @@ async function start() {
         }
         notices.update(listing, visiblePosition());
       } catch (error) {
-        if (hosted && error.status === 404) location.replace('/workspace');
+        if (hosted && error.status === 404) location.replace(workspacePath);
         // Transient failures retain the last list until the next refresh.
       } finally {
         refreshing = false;

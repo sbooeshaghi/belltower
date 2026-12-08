@@ -1,0 +1,15 @@
+# Routed workspaces
+
+A workspace owner connects a machine to an OpenSci router. Guests open an invitation on the router's existing HTTPS origin and sign in using ORCID. Every host uses the same public endpoint. The host opens outbound connections and can run behind NAT.
+
+| Owner | Responsibility |
+| --- | --- |
+| Router | Serve the trusted browser client, authenticate people with ORCID, and pair authenticated browser and host WebSockets. Keep expiring sign-in codes and online connections in memory. |
+| Host | Hold its private TLS key, verify the router's identity handoff, redeem invitations, enforce chat access, and run the existing team gateway and isolated workers. The journal and files stay here. |
+| Browser | Pin the host certificate from the invitation, run standard TLS over the paired connection, and speak the existing HTTP and streaming API to the host. |
+
+The invitation URL identifies the host by its certificate fingerprint. Its fragment carries the one-time invite token. The client removes the token before sign-in redirects. A fresh host session is established inside TLS by redeeming a one-time code bound to the verified ORCID identity, intended host and a browser-generated S256 verifier. The browser keeps the resulting host cookie inside the encrypted transport's HTTP client. Workspace credentials and commands have no route on the public relay.
+
+The router can see who connected to which host, connection timing, and traffic volume. Its relay handles ciphertext. The guest trusts the browser program delivered by the OpenSci origin. An independently distributed desktop client can pin the host without depending on that origin for its program. Losing a connection ends that client's streams. Reopening a chat reads the host's journal and does not submit an earlier command again.
+
+The first acceptance test uses two ORCID accounts, a Mac host, and Lean in an isolated workspace. Disconnect the guest after the proof has entered the compiler. Reopen the same chat, export it, and check the journal for one invocation, one successful finish and the expected proof output. The router must work without a per-host DNS or certificate-authority registration.

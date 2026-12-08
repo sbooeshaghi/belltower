@@ -412,10 +412,9 @@ async def remove_chat(request):
 
 
 async def invite(request):
-    token = request.app["store"].invite(
-        request.match_info["space"], identity(request)["subject"]
-    )
-    return web.json_response({"url": request.app["origin"] + "/join/" + token})
+    space = request.match_info["space"]
+    token = request.app["store"].invite(space, identity(request)["subject"])
+    return web.json_response({"url": request.app["invite_url"](space, token)})
 
 
 def revoke_login(request):
@@ -791,12 +790,25 @@ async def health(request):
     return web.json_response({"status": "ok", "service": "belltower-hosted"})
 
 
-def application(store, resources, *, origin, signin, initial_owner, connection, credential_command):
+async def worker_resources(app, *, state, server, image, connection):
+    async with ClientSession(cookie_jar=DummyCookieJar(),
+                             timeout=ClientTimeout(total=None, sock_connect=10)) as client:
+        app["http"] = client
+        app["workers"] = Workers(state, client, server=server, image=image, connection=connection)
+        try:
+            yield
+        finally:
+            await app["workers"].close()
+
+
+def application(store, resources, *, origin, signin, initial_owner, connection, credential_command,
+                invite_url=None):
     store.bind_issuer(signin.issuer)
     app = web.Application(middlewares=[guard], client_max_size=32 * 1024 * 1024)
     app.update(
         store=store,
         origin=origin,
+        invite_url=invite_url or (lambda space, token: origin + "/join/" + token),
         signin=signin,
         initial_owner=initial_owner,
         connection=connection,
@@ -865,23 +877,9 @@ if __name__ == "__main__":
         os.environ.get("BT_SERVER_BIN", REPO / "target/debug/bt-server")
     ).resolve()
 
-    async def resources(app):
-        async with ClientSession(
-            cookie_jar=DummyCookieJar(),
-            timeout=ClientTimeout(total=None, sock_connect=10),
-        ) as client:
-            app["http"] = client
-            app["workers"] = Workers(
-                state, client, server=server, image=image, connection=connection
-            )
-            try:
-                yield
-            finally:
-                await app["workers"].close()
-
     app = application(
         Store(state / "access.sqlite"),
-        resources,
+        partial(worker_resources, state=state, server=server, image=image, connection=connection),
         origin=origin,
         signin=signin,
         initial_owner=owner,

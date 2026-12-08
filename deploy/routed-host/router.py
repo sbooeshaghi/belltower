@@ -1,0 +1,208 @@
+"""OpenSci sign-in, trusted browser assets and an outbound workspace relay."""
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import sys
+import time
+from pathlib import Path
+
+from aiohttp import ClientSession, DummyCookieJar, web
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "reference-host"))
+from identity import Orcid
+from site_config import ORCID_ID, ORCID_SITES, https_origin
+from relay import PIN, Relay
+
+SESSION = "__Host-opensci-route"
+FLOW = "__Host-opensci-route-login"
+TOKEN = r"[A-Za-z0-9_-]{43}"
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def set_cookie(response, name, value, age):
+    response.set_cookie(name, value, secure=True, httponly=True, samesite="Lax",
+                        path="/", max_age=age)
+
+
+class Expiring:
+    def __init__(self, capacity):
+        self.items, self.capacity = {}, capacity
+
+    def put(self, value, lifetime):
+        now = time.monotonic()
+        if len(self.items) >= self.capacity:
+            self.items = {key: row for key, row in self.items.items() if row["until"] > now}
+        if len(self.items) >= self.capacity:
+            raise web.HTTPServiceUnavailable(text="Please try signing in again shortly.")
+        token = secrets.token_urlsafe(32)
+        self.items[digest(token)] = dict(value, until=now + lifetime)
+        return token
+
+    def get(self, token):
+        result = self.items.get(digest(token))
+        if not result or result["until"] <= time.monotonic():
+            raise web.HTTPUnauthorized(text="Sign in to continue.")
+        return result
+
+    def discard(self, token):
+        self.items.pop(digest(token), None)
+
+
+def application(config, assets, build, *, signin=None):
+    origin = https_origin(config["origin"])
+    keys = config["hosts"]
+    if any(not re.fullmatch(PIN, k) or not re.fullmatch(PIN, v) for k, v in keys.items()):
+        raise ValueError("Expected certificate and enrollment SHA-256 hashes.")
+    if signin is None:
+        signin = Orcid(ORCID_SITES[config.get("environment", "production")],
+                       config["client_id"], config["client_secret"])
+    flows, sessions, grants = Expiring(2048), Expiring(8192), Expiring(4096)
+
+    def account(request):
+        return sessions.get(request.cookies.get(SESSION, ""))
+
+    def same_origin(request):
+        if request.headers.get("Origin") != origin:
+            raise web.HTTPForbidden()
+
+    def host_id(request):
+        pin = request.match_info["pin"]
+        if pin not in keys:
+            raise web.HTTPNotFound(text="This workspace host is not enrolled.")
+        return pin
+
+    async def login(request):
+        pin = host_id(request)
+        binding = secrets.token_urlsafe(32)
+        flow = flows.put({"binding": digest(binding), "pin": pin}, 600)
+        redirect = web.HTTPFound(signin.authorize(origin, "route." + flow, ""))
+        set_cookie(redirect, FLOW, binding, 600)
+        raise redirect
+
+    async def callback(request):
+        state = request.query.get("state", "")
+        if not re.fullmatch(r"route\." + TOKEN, state):
+            raise web.HTTPBadRequest()
+        flow = flows.get(state[6:])
+        if not hmac.compare_digest(flow["binding"], digest(request.cookies.get(FLOW, ""))):
+            raise web.HTTPUnauthorized()
+        flows.discard(state[6:])
+        if "error" in request.query:
+            raise web.HTTPUnauthorized(text="ORCID sign-in was cancelled.")
+        subject, name = await signin.identify(request.app["http"], origin, request.query, "")
+        if not isinstance(subject, str) or not re.fullmatch(ORCID_ID, subject):
+            raise web.HTTPUnauthorized()
+        old = request.cookies.get(SESSION, "")
+        if old:
+            previous = sessions.items.get(digest(old))
+            if previous:
+                previous["ended"].set()
+            sessions.discard(old)
+        token = sessions.put({"sub": subject, "name": name if isinstance(name, str) else subject,
+                              "ended": asyncio.Event()}, 43200)
+        redirect = web.HTTPSeeOther("/connect/" + flow["pin"] + "/workspace")
+        set_cookie(redirect, FLOW, "", 0)
+        set_cookie(redirect, SESSION, token, 43200)
+        raise redirect
+
+    async def logout(request):
+        same_origin(request)
+        account(request)["ended"].set()
+        sessions.discard(request.cookies[SESSION])
+        response = web.Response(text="Signed out of routed workspaces.")
+        set_cookie(response, SESSION, "", 0)
+        return response
+
+    async def grant(request):
+        same_origin(request)
+        user = account(request)
+        pin = host_id(request)
+        challenge = (await request.post()).get("challenge", "")
+        if not isinstance(challenge, str) or not re.fullmatch(TOKEN, challenge):
+            raise web.HTTPBadRequest()
+        return web.json_response({"code": grants.put({"pin": pin, "challenge": challenge,
+            "sub": user["sub"], "name": user["name"]}, 90)})
+
+    async def redeem(request):
+        pin = host_id(request)
+        relay.authorized_host(request, pin)
+        fields = await request.post()
+        code, verifier = fields.get("code", ""), fields.get("verifier", "")
+        if not all(isinstance(s, str) and re.fullmatch(TOKEN, s) for s in (code, verifier)):
+            raise web.HTTPBadRequest()
+        item = grants.get(code)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        if item["pin"] != pin or not hmac.compare_digest(item["challenge"], challenge):
+            raise web.HTTPUnauthorized()
+        grants.discard(code)
+        return web.json_response({"iss": origin, "aud": pin, "sub": item["sub"], "name": item["name"]})
+
+    # Only installation-owned code reaches the guest's browser. Workspace documents
+    # and tool output stay data consumed by that code.
+    index = (assets / "index.html").read_text().replace('href="/workspace.css"', 'href="/connect/assets/style.css"').replace(
+        'href="/workspace/', 'href="/connect/assets/').replace('src="/workspace/app.mjs"', 'src="/connect/bootstrap.mjs"').replace(
+        'action="/auth/logout"', 'action="/connect/logout"')
+    async def workspace(request):
+        host_id(request)
+        return web.Response(text=index, content_type="text/html")
+
+    async def asset(request):
+        name = request.match_info["name"]
+        if not re.fullmatch(r"[A-Za-z0-9-]+\.(?:mjs|css|woff2)", name):
+            raise web.HTTPNotFound()
+        item = assets / name
+        if not item.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(item)
+
+    async def client_asset(request):
+        name = request.match_info["name"]
+        return web.FileResponse((HERE if name == "bootstrap.mjs" else build) / name)
+
+    async def resources(app):
+        async with ClientSession(cookie_jar=DummyCookieJar()) as http:
+            app["http"] = http
+            yield
+
+    async def headers(request, response):
+        cache = "no-cache" if isinstance(response, web.FileResponse) else "no-store"
+        response.headers.update({"Referrer-Policy": "no-referrer", "Cache-Control": cache,
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; "
+                "connect-src 'self' " + origin.replace("https://", "wss://") + "; frame-ancestors 'none'; "
+                "object-src 'none'; base-uri 'none'; form-action 'self'; style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' blob: data:; frame-src blob:; media-src blob:"})
+
+    app = web.Application(client_max_size=16384)
+    relay = Relay(keys, account, origin)
+    app.cleanup_ctx.append(resources)
+    app.on_response_prepare.append(headers)
+    app.add_routes(relay.routes() + [
+        web.get("/connect/{pin:" + PIN + "}/workspace", workspace),
+        web.get("/connect/assets/{name}", asset),
+        web.get(r"/connect/{name:bootstrap\.mjs|wasm_exec\.js|client\.wasm}", client_asset),
+        web.get("/connect/login/{pin:" + PIN + "}", login),
+        web.get("/auth/callback", callback), web.post("/connect/logout", logout),
+        web.post("/connect/grant/{pin:" + PIN + "}", grant),
+        web.post("/connect/redeem/{pin:" + PIN + "}", redeem),
+    ])
+    return app
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    config = json.loads(Path(os.environ["BT_ROUTE_CONFIG"]).read_text())
+    assets = Path(os.environ.get("BT_ROUTE_ASSETS", HERE.parents[1] / "crates/bt-web/src/workspace"))
+    build = Path(os.environ.get("BT_ROUTE_BUILD", HERE / "build"))
+    web.run_app(application(config, assets, build), host=os.environ.get("BT_ROUTE_BIND", "127.0.0.1"),
+                port=int(os.environ.get("BT_ROUTE_PORT", "7426")), access_log=None)

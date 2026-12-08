@@ -1,9 +1,16 @@
 import {isContextMaintenance} from './thread.mjs';
 
-// The browser speaks the native authenticated HTTP protocol to its own server.
+// A routed host supplies an authenticated Fetch-compatible transport before startup.
+export let workspaceFetch = (...args) => fetch(...args);
+export let workspacePath = '/workspace';
+export function configureWorkspaceTransport(request, path) {
+  workspaceFetch = request;
+  workspacePath = path;
+}
+
 export function liveClient(token, expired, prefix = '', participant) {
   async function request(path, {body, headers, signal} = {}) {
-    const response = await fetch(prefix + path, {
+    const response = await workspaceFetch(prefix + path, {
       method: body === undefined ? 'GET' : 'POST',
       headers: {
         ...(token ? {Authorization:`Bearer ${token}`} : {'X-Belltower-Workspace':'1'}),

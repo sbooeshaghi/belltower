@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/browser"
+out=${1:?pass an absolute output directory}
+mkdir -p "$out"
+GOOS=js GOARCH=wasm go build -mod=readonly -trimpath -ldflags="-s -w" -o "$out/client.wasm" .
+gzip -n -9 -c "$out/client.wasm" >"$out/client.wasm.gz"
+cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$out/wasm_exec.js"

@@ -2,6 +2,8 @@
 
 Install once on a Linux machine. People sign in directly with ORCID and join workspaces by invitation. Each workspace has a private native controller, SQLite journal, and Docker volume for files shared across its chats.
 
+To run the workspace on a collaborator’s computer and let people join through a shared HTTPS address, see [Routed workspaces](../routed-host/README.md).
+
 ## Install
 
 Use an account that can build and run Docker containers. Install Git, Python 3.12+ with venv and pip, the Rust toolchain in `rust-toolchain.toml`, and a C compiler/linker. Point your site's DNS at the host and have an HTTPS reverse proxy available.

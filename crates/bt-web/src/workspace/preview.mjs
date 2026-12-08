@@ -1,5 +1,5 @@
 // Browser-local navigation for a recorded workspace and its prototype chats.
-import {messageId} from './live.mjs';
+import {messageId, workspacePath} from './live.mjs';
 
 import {$, button, dropdown, element} from './dom.mjs';
 
@@ -43,7 +43,7 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
   function go(space) {
     dialog.close();
     if (space.id === current.id) return;
-    const url = new URL('/workspace', location.origin);
+    const url = new URL(workspacePath, location.origin);
     if (space.id !== defaultId) url.searchParams.set('space',space.id);
     location.assign(url);
   }
@@ -71,7 +71,7 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
     if (rename) rows.push(entry('Rename workspace',() => edit(true)));
     if (remove) rows.push(entry('Delete workspace…',async () => {
       if (!confirm('Delete “'+current.name+'” for everyone? Its chats, traces and shared files will be erased.')) return;
-      try { await remove(); location.assign('/workspace'); }
+      try { await remove(); location.assign(workspacePath); }
       catch (error) { showList('Workspace actions',[element('p',error.message)]); }
     }));
     menu.replaceChildren(...rows); actions.open(trigger);
