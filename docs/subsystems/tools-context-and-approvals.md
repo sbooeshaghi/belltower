@@ -121,8 +121,10 @@ The optional `openai_alpha` adapter uses OpenAI's Alpha Search API for both
 discovery and reading. Search returns the provider's source snippets. A
 `web_fetch` excerpt can take a zero-based `line` from the provider's rendering.
 The receipt keeps the numbered text, its source and its returned line range.
+To read beyond the excerpt, request one past its last line at the same URL.
 If the requested line is missing, the error retains the passage actually
-returned. Line numbers belong to that URL's rendering and can change over time.
+returned. It explains how to find another copy and open it to verify a
+quotation. Line numbers belong to that URL's rendering and can change over time.
 The controller supplies the provider conversation identity for each native
 session. The normal tool result and the subsequent model request carry the
 evidence into the session trace.

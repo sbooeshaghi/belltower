@@ -195,7 +195,6 @@ fn passage(backend: &str, url: &str, output: &str, options: FetchOptions) -> Res
     let target = options
         .line
         .and_then(|n| lines.iter().position(|(index, _)| *index == n));
-    let missing = options.line.is_some() && target.is_none();
     let max_lines = crate::text::MAX_TOOL_RESULT_LINES;
     let mut first = 0;
     // With a smaller caller budget, retain the requested line before spending bytes on context.
@@ -238,11 +237,15 @@ fn passage(backend: &str, url: &str, output: &str, options: FetchOptions) -> Res
         body,
         verified_https: Vec::new(),
     };
-    if missing {
+    if let Some(line) = options.line.filter(|_| target.is_none()) {
         Ok(FetchResult::Error(
             receipt,
             "line_unavailable",
-            format!("The requested line was absent. The provider returned lines {start}–{end}."),
+            format!(
+                "Line {line} was absent. The provider returned lines {start}–{end}. \
+                 If you still need the passage, use web_search to find another copy and web_fetch \
+                 to open it before quoting. Each URL has its own line numbers."
+            ),
         ))
     } else {
         Ok(FetchResult::Excerpt(receipt))

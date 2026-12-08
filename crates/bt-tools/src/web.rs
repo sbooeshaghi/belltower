@@ -272,7 +272,7 @@ impl ToolExecutor for WebFetchTool {
             let properties = &mut spec.parameters_schema["properties"];
             properties["line"] = json!({
                 "type": "integer", "minimum": 0, "maximum": u32::MAX,
-                "description": "Optional zero-based line to read in this URL's numbered text. Omit to open the beginning."
+                "description": "Zero-based line in this URL's text. Omit to start at the beginning. To continue reading, request one past the returned lines.end. Cite the line where the quoted words appear."
             });
             properties["format"]["enum"] = json!(["text"]);
             properties["format"]["description"] = json!("Numbered text from this URL.");

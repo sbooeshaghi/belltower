@@ -93,6 +93,13 @@ async fn alpha_search_and_open_keep_verbatim_evidence_in_the_same_session() {
     assert!(missing.is_error);
     assert_eq!(missing.output["body"], BODY);
     assert_eq!(missing.output["error"]["code"], "line_unavailable");
+    assert!(
+        missing.output["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Line 220 was absent")
+    );
+    assert_eq!(missing.output["lines"], opened.output["lines"]);
     let mut other = ctx.clone();
     other.session_id = Some(bt_core::SessionId::new());
     fetch
