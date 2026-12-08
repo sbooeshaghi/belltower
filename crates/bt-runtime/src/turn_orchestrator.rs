@@ -841,7 +841,9 @@ impl TurnOrchestrator<'_> {
                         provider.as_ref(), &connection.id, &model_id, turn_session.provider_endpoint.as_deref(),
                     ).await;
                     let context = bt_context::ContextAssembler::new(self.runtime.config().clone())?
-                        .with_route_window(&connection.provider, &model_id, route.and_then(|r| r.context_tokens));
+                        .with_route_limits(&connection.provider, &model_id,
+                            route.as_ref().and_then(|r| r.context_tokens),
+                            route.as_ref().and_then(|r| r.max_output_tokens));
                     // Compaction check point: runs for the initial pre-turn
                     // preflight and for every continuation dispatch
                     // (steer/queued/related-session follow-ups), since each

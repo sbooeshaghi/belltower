@@ -298,10 +298,11 @@ impl BelltowerRuntime {
             self.endpoint_cache()
                 .cached_endpoint(&connection.id, &model_id, tag)
         });
-        let assembler = ContextAssembler::new(self.config.clone())?.with_route_window(
+        let assembler = ContextAssembler::new(self.config.clone())?.with_route_limits(
             &connection.provider,
             &model_id,
-            route.and_then(|r| r.context_tokens),
+            route.as_ref().and_then(|r| r.context_tokens),
+            route.as_ref().and_then(|r| r.max_output_tokens),
         );
         self.prepare_turn_context_for_resolved_settings(
             &assembler,

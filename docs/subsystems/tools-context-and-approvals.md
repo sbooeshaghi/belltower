@@ -355,13 +355,19 @@ positive limit use the configured model-window table and its default.
 
 Before each ordinary model call, the input estimate covers messages, the
 system prompt, and the names, descriptions and parameter schemas of the tools
-offered on that call. Space for the configured output reserve is held back.
+offered on that call. The ordinary call reserves and requests the smaller of
+the configured output reserve and the selected endpoint's positive advertised
+output maximum. A missing or zero output maximum leaves the configured reserve
+in effect. If that reserve leaves no room for input, the error reports both
+the reserve and the window so the operator can adjust the configuration.
 A catalogue lookup can promote a tool before the next call. Its definition
 therefore participates in the next compaction decision, including after a
 resume. The compaction event's before and after estimates include those fixed
 input costs. If retained content and tools still exceed the input budget, the
 call fails before provider admission. A maintenance call has its own tool-free
-input and output allowance.
+input and output allowance. When it uses the same pinned model, its output
+budget also respects the endpoint maximum. A separately configured summarizer
+uses its own model window and output budget.
 
 ## Instructions and Skills
 

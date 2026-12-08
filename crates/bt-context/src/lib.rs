@@ -40,8 +40,15 @@ const SUMMARIZATION_PROMPT_OVERHEAD_TOKENS: u64 = 768;
 pub struct ContextAssembler {
     config: BelltowerConfig,
     windows: ContextWindowCatalog,
-    /// Exact model window advertised for this turn's pinned route.
-    route_window: Option<(String, String, u64)>,
+    route: Option<RouteLimits>,
+}
+
+#[derive(Clone, Debug)]
+struct RouteLimits {
+    provider: String,
+    model: String,
+    window: Option<u64>,
+    max_output: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -135,17 +142,45 @@ impl ContextAssembler {
     pub fn new(config: BelltowerConfig) -> Result<Self> {
         Ok(Self {
             config,
-            route_window: None,
+            route: None,
             windows: BelltowerConfig::context_window_catalog()?,
         })
     }
 
     #[must_use]
-    pub fn with_route_window(mut self, provider: &str, model: &str, window: Option<u64>) -> Self {
-        self.route_window = window
-            .filter(|n| *n > 0)
-            .map(|n| (provider.to_owned(), model.to_owned(), n));
+    pub fn with_route_limits(
+        mut self,
+        provider: &str,
+        model: &str,
+        window: Option<u64>,
+        max_output: Option<u64>,
+    ) -> Self {
+        let window = window.filter(|n| *n > 0);
+        let max_output = max_output.filter(|n| *n > 0);
+        self.route = (window.is_some() || max_output.is_some()).then(|| RouteLimits {
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            window,
+            max_output,
+        });
         self
+    }
+
+    fn route_limits(&self, provider: &str, model: &str) -> Option<&RouteLimits> {
+        self.route
+            .as_ref()
+            .filter(|r| r.provider == provider && r.model == model)
+    }
+
+    fn max_output_for(&self, provider: &str, model: &str) -> Option<u64> {
+        self.route_limits(provider, model)
+            .and_then(|r| r.max_output)
+    }
+
+    fn output_reserve_for(&self, provider: &str, model: &str) -> u64 {
+        let configured = self.config.context.reserve_tokens;
+        self.max_output_for(provider, model)
+            .map_or(configured, |cap| cap.min(configured))
     }
 
     pub fn build_request(
@@ -182,7 +217,8 @@ impl ContextAssembler {
         options: ContextBuildOptions,
     ) -> ContextBuildOutput {
         let window_tokens = self.context_window_for(provider, model);
-        let max_prompt_tokens = window_tokens.saturating_sub(self.config.context.reserve_tokens);
+        let output_tokens = self.output_reserve_for(provider, model);
+        let max_prompt_tokens = window_tokens.saturating_sub(output_tokens);
         let fixed_tokens = estimate_fixed_input(system_prompt.as_deref(), &tools);
         let mut normalized_messages = normalize_messages(
             messages,
@@ -246,8 +282,7 @@ impl ContextAssembler {
             .iter()
             .find(|conn| conn.id == connection_id && conn.provider == provider)
             .map_or(provider, bt_core::ConnectionDescriptor::provider_profile);
-        let thinking =
-            effective_thinking_config(profile, model, self.config.context.reserve_tokens, thinking);
+        let thinking = effective_thinking_config(profile, model, output_tokens, thinking);
 
         ContextBuildOutput {
             request: CompletionRequest {
@@ -258,7 +293,7 @@ impl ContextAssembler {
                 messages: selected_messages,
                 tools,
                 structured_output: None,
-                max_tokens: Some(self.config.context.reserve_tokens),
+                max_tokens: Some(output_tokens),
                 seed: None,
                 temperature: None,
                 thinking,
@@ -338,7 +373,8 @@ impl ContextAssembler {
         previous_summary: Option<&str>,
     ) -> Option<CompactionPlan> {
         let window_tokens = self.context_window_for(provider, model);
-        let max_prompt_tokens = window_tokens.saturating_sub(self.config.context.reserve_tokens);
+        let output_tokens = self.output_reserve_for(provider, model);
+        let max_prompt_tokens = window_tokens.saturating_sub(output_tokens);
         let fixed_tokens = estimate_fixed_input(system_prompt, tools);
         if fixed_tokens >= max_prompt_tokens {
             return None;
@@ -378,13 +414,16 @@ impl ContextAssembler {
         }
 
         let summarizer_window = self.context_window_for(provider, summarizer_model);
+        let summarizer_reserve = self.output_reserve_for(provider, summarizer_model);
         let generation_budget = (selection.summary_budget
-            + selection
-                .summary_budget
-                .min(self.config.context.reserve_tokens))
-        .min((summarizer_window / 2).max(1));
+            + selection.summary_budget.min(summarizer_reserve))
+        .min((summarizer_window / 2).max(1))
+        .min(
+            self.max_output_for(provider, summarizer_model)
+                .unwrap_or(u64::MAX),
+        );
         let input_budget = summarizer_window
-            .saturating_sub(self.config.context.reserve_tokens)
+            .saturating_sub(summarizer_reserve)
             .saturating_sub(generation_budget)
             .saturating_sub(SUMMARIZATION_PROMPT_OVERHEAD_TOKENS)
             .max(512);
@@ -415,11 +454,11 @@ impl ContextAssembler {
 
     #[must_use]
     pub fn context_window_with_source(&self, provider: &str, model: &str) -> (u64, &'static str) {
-        if let Some((route_provider, route_model, window)) = &self.route_window
-            && route_provider == provider
-            && route_model == model
+        if let Some(window) = self
+            .route_limits(provider, model)
+            .and_then(|route| route.window)
         {
-            return (*window, "endpoint_catalog");
+            return (window, "endpoint_catalog");
         }
         self.windows
             .window
@@ -442,7 +481,11 @@ impl ContextAssembler {
         compaction_trigger(
             false,
             estimate,
-            window.saturating_sub(self.config.context.reserve_tokens),
+            window.saturating_sub(
+                request
+                    .max_tokens
+                    .unwrap_or_else(|| self.output_reserve_for(provider, &request.model)),
+            ),
             observed,
             trigger_tokens(window, self.config.context.compaction_trigger_fraction),
         )
@@ -455,10 +498,24 @@ impl ContextAssembler {
         let window = self.context_window_for(provider, &request.model);
         let output = request
             .max_tokens
-            .unwrap_or(self.config.context.reserve_tokens);
-        let available = window.saturating_sub(output);
+            .unwrap_or_else(|| self.output_reserve_for(provider, &request.model));
+        if let Some(cap) = self.max_output_for(provider, &request.model)
+            && output > cap
+        {
+            return Err(bt_core::BelltowerError::InvalidState(format!(
+                "The request asks for {output} output tokens. The selected route for {} advertises a maximum of {cap}.",
+                request.model
+            )));
+        }
         let needed = estimate_request_input(request);
-        if needed > available || output > window {
+        if output > window || (output == window && needed > 0) {
+            return Err(bt_core::BelltowerError::InvalidState(format!(
+                "The {output}-token output allowance leaves no input space in the {window}-token context window for {}. Lower context.reserve_tokens or select a larger route.",
+                request.model
+            )));
+        }
+        let available = window - output;
+        if needed > available {
             return Err(bt_core::BelltowerError::InvalidState(format!(
                 "The retained messages, instructions and tool definitions need about {needed} input tokens. The configured limit for {} is {available}. Continue with a larger context window or shorten the request.",
                 request.model
@@ -2878,7 +2935,7 @@ mod tests {
         let default = ContextAssembler::new(config).unwrap();
         let context = default
             .clone()
-            .with_route_window("gateway", "model", Some(2048));
+            .with_route_limits("gateway", "model", Some(2048), None);
         let mut tool = test_tool("promoted");
         tool.parameters_schema = json!({"type":"object","description":"x".repeat(3600)});
         let messages = vec![
@@ -2949,6 +3006,73 @@ mod tests {
                 )
                 .is_none()
         );
+    }
+
+    #[test]
+    fn route_output_maximum_applies_only_to_calls_on_the_selected_model() {
+        let config = bt_core::BelltowerConfig::from_embedded().unwrap();
+        let reserve = config.context.reserve_tokens;
+        let fallback = ContextAssembler::new(config).unwrap();
+        let context =
+            fallback
+                .clone()
+                .with_route_limits("gateway", "pinned", Some(4096), Some(128));
+        let messages = vec![
+            Message::text(Role::Assistant, "old answer ".repeat(2000)),
+            Message::text(Role::User, "continue"),
+        ];
+        let build = |context: &ContextAssembler, messages| {
+            context.build_request_with_metadata(
+                ConnectionId::new("test"),
+                "gateway",
+                "pinned",
+                None,
+                messages,
+                vec![],
+                None,
+            )
+        };
+        let built = build(&context, messages.clone());
+        assert!(built.compaction.is_some());
+        assert_eq!(built.request.max_tokens, Some(128));
+        context
+            .check_request_fit("gateway", &built.request)
+            .unwrap();
+        assert!(!context.needs_compaction("gateway", &built.request, None));
+        let plan = |summary_model| {
+            context
+                .plan_compaction(
+                    "gateway",
+                    "pinned",
+                    summary_model,
+                    None,
+                    &messages,
+                    false,
+                    None,
+                    None,
+                )
+                .unwrap()
+        };
+        assert_eq!(plan("pinned").summary_budget_tokens, 128);
+        assert!(plan("other-model").summary_budget_tokens > 128);
+        let mut invalid = built.request;
+        invalid.max_tokens = Some(129);
+        assert!(
+            context
+                .check_request_fit("gateway", &invalid)
+                .unwrap_err()
+                .to_string()
+                .contains("maximum of 128")
+        );
+        let unknown_output = fallback.with_route_limits("gateway", "pinned", Some(4096), Some(0));
+        let request = build(&unknown_output, vec![Message::text(Role::User, "go")]).request;
+        assert_eq!(request.max_tokens, Some(reserve));
+        let error = unknown_output
+            .check_request_fit("gateway", &request)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(&format!("{reserve}-token output allowance")));
+        assert!(error.contains("4096-token context window"));
     }
 
     #[test]

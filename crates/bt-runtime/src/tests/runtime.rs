@@ -8047,9 +8047,9 @@ impl Provider for ReportCaptureProvider {
         self.catalog_lookups
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async {
-            Ok([("service/small", Some(16_000)), ("service/large", Some(64_000)), ("service/missing", None)]
-                .into_iter().map(|(tag, tokens)| serde_json::from_value(json!({
-                    "provider":"Service", "tag":tag, "context_tokens":tokens, "supported_parameters":[]
+            Ok([("service/small", Some(16_000), Some(512)), ("service/large", Some(64_000), None), ("service/missing", None, Some(256))]
+                .into_iter().map(|(tag, tokens, output)| serde_json::from_value(json!({
+                    "provider":"Service", "tag":tag, "context_tokens":tokens, "max_output_tokens":output, "supported_parameters":[]
                 })).unwrap()).collect())
         })
     }
@@ -8134,8 +8134,8 @@ async fn each_turn_records_its_exact_route_window_and_automatic_skips_discovery(
     let directory = tempfile::tempdir().unwrap();
     let db = directory.path().join("session.sqlite");
     std::fs::write(directory.path().join("fixture.txt"), "small read").unwrap();
-    let mut config = BelltowerConfig::from_embedded().unwrap();
-    config.context.reserve_tokens = 1024;
+    let config = BelltowerConfig::from_embedded().unwrap();
+    let reserve = config.context.reserve_tokens;
     let mut runtime = BelltowerRuntime::open(config.clone(), &db).unwrap();
     let (mut session, branch) = runtime
         .create_session(
@@ -8148,13 +8148,13 @@ async fn each_turn_records_its_exact_route_window_and_automatic_skips_discovery(
         )
         .unwrap();
     let adapters = ReportCaptureAdapters(Arc::default());
-    for (tag, tokens, source, lookups) in [
-        (None, 32768, "default", 0),
-        (Some("service/small"), 16000, "endpoint_catalog", 1),
-        (Some("service/large"), 64000, "endpoint_catalog", 2),
-        (Some("service/missing"), 32768, "default", 2),
-        (Some("service/unknown"), 32768, "default", 2),
-        (None, 32768, "default", 2),
+    for (tag, tokens, source, output, lookups) in [
+        (None, 32768, "default", reserve, 0),
+        (Some("service/small"), 16000, "endpoint_catalog", 512, 1),
+        (Some("service/large"), 64000, "endpoint_catalog", reserve, 2),
+        (Some("service/missing"), 32768, "default", 256, 2),
+        (Some("service/unknown"), 32768, "default", reserve, 2),
+        (None, 32768, "default", reserve, 2),
     ] {
         session = runtime
             .update_session_settings(
@@ -8211,7 +8211,9 @@ async fn each_turn_records_its_exact_route_window_and_automatic_skips_discovery(
             let EventPayload::TurnContextManifestRecorded { manifest } = event.payload else {
                 unreachable!()
             };
-            assert_eq!(manifest.request.unwrap()["provider_endpoint"].as_str(), tag);
+            let request = manifest.request.unwrap();
+            assert_eq!(request["provider_endpoint"].as_str(), tag);
+            assert_eq!(request["max_tokens"].as_u64(), Some(output));
         }
     }
 }
