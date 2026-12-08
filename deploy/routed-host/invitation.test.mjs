@@ -1,9 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {openInvitation} from './invitation.mjs';
+import {workspaceLink} from './home.mjs';
 
 const space = '2c666e68-d388-4439-b315-bf2065db040f';
 const invite = ['a'.repeat(43), space];
+
+test('the router home opens same-site chat and invitation links with their fragments intact', () => {
+  const origin = 'https://router.example.org';
+  const path = '/connect/' + 'b'.repeat(64) + '/workspace';
+  for (const suffix of ['', '?task=some-chat', '#invite=' + invite[0] + '&space=' + space]) {
+    assert.equal(workspaceLink(origin + path + suffix, origin), origin + path + suffix);
+  }
+  for (const invalid of ['text', origin + '/workspace', 'https://other.example' + path,
+    'https://name@router.example.org' + path, origin + path + '/other']) {
+    assert.equal(workspaceLink(invalid, origin), null);
+  }
+});
 
 function browser() {
   const view = {accept:null, space:null, invalid:false};

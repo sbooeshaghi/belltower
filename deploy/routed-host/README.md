@@ -34,6 +34,17 @@ Set `BT_ROUTE_CONFIG` to the path of a private JSON file with `origin`, `environ
 
 To allow self-service desktop hosting, set `host_registry` to a persistent, private SQLite file writable by the router and install OpenSSL. `hosts` can be empty. To let an existing manually enrolled host move into the app, map its fingerprint to its verified owner ORCID in an optional `host_owners` object. Keep the same router origin and registry volume across upgrades.
 
-An existing hosted installation can use the [Apache routing rules](apache.conf) in its HTTPS virtual host. Keep OAuth query strings out of access logs. The router keeps sign-in sessions in memory. Restarting it requires a fresh browser sign-in and hosts reconnect automatically.
+For a dedicated router such as opensci.chat, proxy the entire HTTPS origin to the router. With Apache 2.4.47 or later, set the following directives in its TLS virtual host.
+
+```apache
+ProxyRequests Off
+ProxyPass / http://127.0.0.1:7426/ upgrade=websocket connectiontimeout=5 timeout=600
+ProxyPassReverse / http://127.0.0.1:7426/
+CustomLog ${APACHE_LOG_DIR}/opensci-router-access.log "%t %m %>s"
+```
+
+The root page opens a host-issued invitation or chat link. `GET /health` identifies the service as `belltower-router`. ORCID callbacks, host connections and browser connections use that same origin. Only the host computer runs the workspace gateway and worker. Its files, keys and traces stay there.
+
+Installations that share a domain with a separate gateway can use the [path-specific Apache rules](apache.conf). In either configuration, keep OAuth query strings and invitation links out of access logs. The router keeps sign-in sessions in memory. Restarting it requires a fresh browser sign-in and hosts reconnect automatically.
 
 The invite URL pins the host's certificate. Standard TLS 1.3 protects the workspace traffic between the guest's browser and the host, inside the relay connection. The router authenticates the ORCID identity and supplies the browser client. It sees connection metadata. Files, session journals and workspace credentials belong to the host. See the [trust boundaries and reconnect test](../../docs/planning/routed-workspaces.md).

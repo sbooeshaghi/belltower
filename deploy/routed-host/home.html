@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenSci · Join a workspace</title>
+  <style>
+    :root { font: 16px/1.5 system-ui, sans-serif; color: #242824; background: #f7f7f3; }
+    * { box-sizing: border-box; }
+    main { max-width: 34rem; margin: clamp(3rem, 12vh, 8rem) auto; padding: 0 1.5rem; }
+    header { color: #254e43; font-weight: 650; }
+    h1 { font-size: 2.25rem; letter-spacing: -.04em; margin: 1.8rem 0 .5rem; }
+    h2 { font-size: 1.125rem; margin-bottom: .35rem; }
+    p { margin: .35rem 0 1.1rem; }
+    form { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1.25rem 0 .5rem; }
+    input, button { font: inherit; border-radius: .45rem; padding: .6rem .8rem; }
+    input { min-width: 10rem; flex: 1; border: 1px solid #868e87; }
+    button { background: #254e43; border: 0; color: white; cursor: pointer; font-weight: 600; }
+    section { margin-top: 2.5rem; border-top: 1px solid #cdd3cd; padding-top: .65rem; }
+    [role=alert] { color: #8d3025; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>OpenSci</header>
+    <h1>Join a workspace</h1>
+    <p>Open the link from your host and sign in with ORCID.</p>
+    <form id="join">
+      <input id="link" aria-label="Workspace link" placeholder="Paste a workspace link" required type="url" autocomplete="off" spellcheck="false">
+      <button>Open workspace</button>
+    </form>
+    <p id="error" role="alert" hidden>Use a workspace link from this OpenSci site.</p>
+    <section>
+      <h2>Host on your Mac</h2>
+      <p>Choose <strong>Start hosting</strong> in Belltower, then invite collaborators from the workspace menu. Your computer runs the tools and keeps the files and chat history.</p>
+    </section>
+  </main>
+  <script type="module" src="/connect/home.mjs"></script>
+</body>
+</html>

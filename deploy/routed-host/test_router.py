@@ -41,6 +41,16 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.client.close)
         self.auth = {"Authorization": "Bearer " + self.secret}
 
+    async def test_router_origin_serves_join_and_health_without_a_workspace_gateway(self):
+        home = await self.client.get("/")
+        self.assertEqual(home.status, 200)
+        self.assertIn("/connect/home.mjs", await home.text())
+        self.assertEqual((await self.client.get("/connect/home.mjs")).status, 200)
+        health = await self.client.get("/health")
+        self.assertEqual(await health.json(), {"status": "ok", "service": "belltower-router"})
+        for path in ("/workspace", "/api/workspaces"):
+            self.assertEqual((await self.client.get(path)).status, 404)
+
     async def login(self, person, destination=None):
         first = await self.client.get("/connect/login/" + (destination or self.pin), allow_redirects=False)
         state = parse_qs(urlparse(first.headers["Location"]).query)["state"][0]
