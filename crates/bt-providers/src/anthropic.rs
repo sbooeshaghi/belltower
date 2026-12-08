@@ -86,6 +86,26 @@ impl Provider for AnthropicProvider {
         &self.provider_id
     }
 
+    fn reasoning_replay_sizer(&self) -> Option<bt_core::ReplaySizer> {
+        Some(|target, message| {
+            if !target.thinking_enabled || message.role == Role::System {
+                return 0;
+            }
+            message
+                .parts
+                .iter()
+                .filter_map(|part| match part {
+                    MessagePart::Reasoning {
+                        opaque_replay: Some(replay),
+                        ..
+                    } => anthropic_replay_block(replay),
+                    _ => None,
+                })
+                .map(|block| block.to_string().chars().count())
+                .sum()
+        })
+    }
+
     fn validate(&self) -> BoxFuture<'_, Result<ConnectionStatus>> {
         Box::pin(async move {
             let response = self
@@ -310,9 +330,9 @@ fn message_to_anthropic_blocks(parts: &[MessagePart], include_thinking: bool) ->
 
 /// A signed provider block captured at stream time, replayable only to the
 /// provider that signed it.
-fn anthropic_replay_block(replay: &Value) -> Option<Value> {
+fn anthropic_replay_block(replay: &Value) -> Option<&Value> {
     (replay.get("provider").and_then(Value::as_str) == Some("anthropic"))
-        .then(|| replay.get("block").cloned())
+        .then(|| replay.get("block"))
         .flatten()
 }
 
@@ -361,7 +381,10 @@ fn message_part_to_anthropic_blocks(part: &MessagePart, include_thinking: bool) 
         MessagePart::Reasoning {
             opaque_replay: Some(replay),
             ..
-        } if include_thinking => anthropic_replay_block(replay).into_iter().collect(),
+        } if include_thinking => anthropic_replay_block(replay)
+            .cloned()
+            .into_iter()
+            .collect(),
         MessagePart::Reasoning { .. } | MessagePart::Refusal { text: None, .. } => Vec::new(),
     }
 }

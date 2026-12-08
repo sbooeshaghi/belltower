@@ -47,19 +47,15 @@ pub(super) fn body(request: &CompletionRequest) -> Result<Value> {
                         Value::Array(blocks)
                     }
                 }),
-                MessagePart::Reasoning {
-                    opaque_replay: Some(replay),
-                    ..
-                } if role == "assistant"
-                    && replay["provider"] == "openai"
-                    && replay["model"] == request.model
-                    && replay["connection"] == request.connection_id.0
-                    && replay["item"]["type"] == "reasoning"
-                    && replay["item"]["encrypted_content"].is_string() =>
-                {
-                    replay["item"].clone()
+                MessagePart::Reasoning { .. } => {
+                    let Some(item) =
+                        replay_item(&request.connection_id, &request.model, &message.role, part)
+                    else {
+                        continue;
+                    };
+                    item.clone()
                 }
-                MessagePart::Reasoning { .. } | MessagePart::Refusal { text: None, .. } => continue,
+                MessagePart::Refusal { text: None, .. } => continue,
             };
             flush_content(&mut input, role, &mut text, &mut blocks);
             input.push(item);
@@ -138,4 +134,26 @@ fn flush_content(input: &mut Vec<Value>, role: &str, text: &mut String, blocks: 
 
 fn responses_image(image: &bt_core::ImageInput) -> Value {
     json!({"type":"input_image","image_url":image.data_url()})
+}
+
+pub(super) fn replay_item<'a>(
+    connection: &bt_core::ConnectionId,
+    model: &str,
+    role: &Role,
+    part: &'a MessagePart,
+) -> Option<&'a Value> {
+    let MessagePart::Reasoning {
+        opaque_replay: Some(replay),
+        ..
+    } = part
+    else {
+        return None;
+    };
+    (role == &Role::Assistant
+        && replay["provider"] == "openai"
+        && replay["model"] == model
+        && replay["connection"] == connection.0
+        && replay["item"]["type"] == "reasoning"
+        && replay["item"]["encrypted_content"].is_string())
+    .then(|| &replay["item"])
 }

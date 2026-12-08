@@ -312,6 +312,26 @@ pub(super) fn message_to_openai(
         .tool_result()
         .map(|result| result.call_id.to_string());
 
+    let (reasoning_details, reasoning_content) =
+        chat_replay(provider_id, model, provider_endpoint, message);
+    OpenAiMessage {
+        tool_images,
+        role: role.to_owned(),
+        content: Some(content),
+        tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
+        tool_call_id,
+        reasoning: None,
+        reasoning_details,
+        reasoning_content,
+    }
+}
+
+fn chat_replay(
+    provider_id: &str,
+    model: &str,
+    provider_endpoint: Option<&str>,
+    message: &Message,
+) -> (Vec<Value>, Option<String>) {
     let mut reasoning_details = Vec::new();
     let mut typed_history = false;
     if provider_id == "openrouter" && message.role == Role::Assistant {
@@ -332,32 +352,40 @@ pub(super) fn message_to_openai(
             }
         }
     }
-    OpenAiMessage {
-        tool_images,
-        role: role.to_owned(),
-        content: Some(content),
-        tool_calls: (!tool_calls.is_empty()).then_some(tool_calls),
-        tool_call_id,
-        reasoning: None,
-        reasoning_details,
-        reasoning_content: (matches!(provider_id, "openrouter" | "kimi")
-            && message.role == Role::Assistant
-            && !typed_history)
-            .then(|| {
-                message
-                    .parts
-                    .iter()
-                    .filter_map(|part| match part {
-                        MessagePart::Reasoning {
-                            text: Some(text),
-                            redacted: false,
-                            summary: false,
-                            ..
-                        } => Some(text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<String>()
-            }),
+    let flat = (matches!(provider_id, "openrouter" | "kimi")
+        && message.role == Role::Assistant
+        && !typed_history)
+        .then(|| {
+            message
+                .parts
+                .iter()
+                .filter_map(|part| match part {
+                    MessagePart::Reasoning {
+                        text: Some(text),
+                        redacted: false,
+                        summary: false,
+                        ..
+                    } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<String>()
+        });
+    (reasoning_details, flat)
+}
+
+pub(super) fn replay_chars(
+    provider: &str,
+    target: &bt_core::ReplayTarget,
+    message: &Message,
+) -> usize {
+    let (details, flat) = chat_replay(provider, &target.model, target.endpoint.as_deref(), message);
+    if details.is_empty() {
+        flat.as_deref().map_or(0, |s| s.chars().count())
+    } else {
+        serde_json::to_string(&details)
+            .expect("JSON values serialize")
+            .chars()
+            .count()
     }
 }
 

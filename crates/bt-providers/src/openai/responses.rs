@@ -17,6 +17,20 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
+pub(super) fn replay_chars(target: &bt_core::ReplayTarget, message: &bt_core::Message) -> usize {
+    if !bt_core::model_capability::openai_uses_responses(&target.model) {
+        return 0;
+    }
+    message
+        .parts
+        .iter()
+        .filter_map(|part| {
+            request::replay_item(&target.connection, &target.model, &message.role, part)
+        })
+        .map(|item| item.to_string().chars().count())
+        .sum()
+}
+
 pub(super) fn stream(
     http: reqwest::RequestBuilder,
     request: CompletionRequest,

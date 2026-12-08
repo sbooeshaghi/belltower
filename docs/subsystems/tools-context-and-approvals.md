@@ -355,7 +355,11 @@ positive limit use the configured model-window table and its default.
 
 Before each ordinary model call, the input estimate covers messages, the
 system prompt, and the names, descriptions and parameter schemas of the tools
-offered on that call. The ordinary call reserves and requests the smaller of
+offered on that call. The provider adapter identifies the reasoning text or
+replay blocks it will send to the selected model and route. The estimate
+includes that representation once. Compaction keeps replay required by the
+latest tool batch with its proposals and accounts for every proposal’s
+arguments when sizing result previews. The ordinary call reserves and requests the smaller of
 the configured output reserve and the selected endpoint's positive advertised
 output maximum. A missing or zero output maximum leaves the configured reserve
 in effect. If that reserve leaves no room for input, the error reports both

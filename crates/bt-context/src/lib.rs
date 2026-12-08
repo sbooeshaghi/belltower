@@ -41,6 +41,7 @@ pub struct ContextAssembler {
     config: BelltowerConfig,
     windows: ContextWindowCatalog,
     route: Option<RouteLimits>,
+    replay: Option<(bt_core::ReplayTarget, bt_core::ReplaySizer)>,
 }
 
 #[derive(Clone, Debug)]
@@ -143,6 +144,7 @@ impl ContextAssembler {
         Ok(Self {
             config,
             route: None,
+            replay: None,
             windows: BelltowerConfig::context_window_catalog()?,
         })
     }
@@ -164,6 +166,54 @@ impl ContextAssembler {
             max_output,
         });
         self
+    }
+
+    /// Bind the adapter's history projection to the same admitted route and effective
+    /// thinking settings used to construct ordinary requests throughout this turn.
+    #[must_use]
+    pub fn with_replay_sizing(
+        mut self,
+        sizer: Option<bt_core::ReplaySizer>,
+        connection: &bt_core::ConnectionDescriptor,
+        model: &str,
+        endpoint: Option<String>,
+        thinking: Option<ThinkingConfig>,
+    ) -> Self {
+        let thinking = effective_thinking_config(
+            connection.provider_profile(),
+            model,
+            self.output_reserve_for(&connection.provider, model),
+            thinking,
+        );
+        self.replay = sizer.map(|sizer| {
+            (
+                bt_core::ReplayTarget {
+                    connection: connection.id.clone(),
+                    model: model.to_owned(),
+                    endpoint,
+                    thinking_enabled: thinking.is_some_and(|t| t.enabled),
+                },
+                sizer,
+            )
+        });
+        self
+    }
+
+    fn replay_costs(&self, messages: &[Message]) -> ReplayCosts {
+        let mut costs = BTreeMap::new();
+        if let Some((target, sizer)) = &self.replay {
+            for message in messages.iter().filter(|m| {
+                m.parts
+                    .iter()
+                    .any(|p| matches!(p, MessagePart::Reasoning { .. }))
+            }) {
+                let chars = sizer(target, message);
+                if chars > 0 {
+                    costs.insert(message.message_id, chars as u64 / 4 + 8);
+                }
+            }
+        }
+        ReplayCosts(costs)
     }
 
     fn route_limits(&self, provider: &str, model: &str) -> Option<&RouteLimits> {
@@ -225,8 +275,10 @@ impl ContextAssembler {
             self.config.context.max_tool_result_lines,
             self.config.context.max_tool_result_bytes,
         );
-        let tokens_before =
-            estimate_messages_tokens(&normalized_messages).saturating_add(fixed_tokens);
+        let costs = self.replay_costs(&normalized_messages);
+        let tokens_before = costs
+            .messages(&normalized_messages)
+            .saturating_add(fixed_tokens);
 
         let trigger = compaction_trigger(
             options.force_compaction,
@@ -247,10 +299,12 @@ impl ContextAssembler {
                 options.observed_context_tokens,
             );
             tool_previews = bound_recent_tool_batch(
+                &costs,
                 &mut normalized_messages,
                 effective_budget.saturating_sub(fixed_tokens),
             );
             let (candidate_messages, candidate_compaction) = compact_messages(
+                &costs,
                 normalized_messages.clone(),
                 effective_budget.saturating_sub(fixed_tokens),
                 trigger,
@@ -259,8 +313,9 @@ impl ContextAssembler {
                 options.summary_override.as_deref(),
                 !tool_previews.is_empty(),
             );
-            let candidate_tokens =
-                estimate_messages_tokens(&candidate_messages).saturating_add(fixed_tokens);
+            let candidate_tokens = costs
+                .messages(&candidate_messages)
+                .saturating_add(fixed_tokens);
             match candidate_compaction {
                 Some(mut compaction)
                     if trigger != ContextCompactionTrigger::Forced
@@ -384,8 +439,10 @@ impl ContextAssembler {
             self.config.context.max_tool_result_lines,
             self.config.context.max_tool_result_bytes,
         );
-        let tokens_before =
-            estimate_messages_tokens(&normalized_messages).saturating_add(fixed_tokens);
+        let costs = self.replay_costs(&normalized_messages);
+        let tokens_before = costs
+            .messages(&normalized_messages)
+            .saturating_add(fixed_tokens);
         let trigger = compaction_trigger(
             force_compaction,
             tokens_before,
@@ -399,10 +456,12 @@ impl ContextAssembler {
         let effective_budget =
             effective_prompt_budget(max_prompt_tokens, tokens_before, observed_context_tokens);
         bound_recent_tool_batch(
+            &costs,
             &mut normalized_messages,
             effective_budget.saturating_sub(fixed_tokens),
         );
         let selection = resolve_retention_selection(
+            &costs,
             normalized_messages,
             effective_budget.saturating_sub(fixed_tokens),
             self.config.context.compaction_user_message_budget_tokens,
@@ -477,7 +536,7 @@ impl ContextAssembler {
         observed: Option<u64>,
     ) -> bool {
         let window = self.context_window_for(provider, &request.model);
-        let estimate = estimate_request_input(request);
+        let estimate = estimate_request_input(request, &self.replay_costs(&request.messages));
         compaction_trigger(
             false,
             estimate,
@@ -507,7 +566,7 @@ impl ContextAssembler {
                 request.model
             )));
         }
-        let needed = estimate_request_input(request);
+        let needed = estimate_request_input(request, &self.replay_costs(&request.messages));
         if output > window || (output == window && needed > 0) {
             return Err(bt_core::BelltowerError::InvalidState(format!(
                 "The {output}-token output allowance leaves no input space in the {window}-token context window for {}. Lower context.reserve_tokens or select a larger route.",
@@ -1006,6 +1065,7 @@ struct RetentionSelection {
 /// then shrinks deterministically until the estimated total (with the
 /// summary budget as a placeholder) fits `budget_tokens`.
 fn resolve_retention_selection(
+    costs: &ReplayCosts,
     messages: Vec<Message>,
     budget_tokens: u64,
     user_budget_config: u64,
@@ -1031,8 +1091,8 @@ fn resolve_retention_selection(
                 .any(|m| m.role == Role::Tool)
                 .then_some(remainder[i].message_id)
         });
-    let prefix_tokens = estimate_messages_tokens(&pinned_prefix);
-    let units = build_message_units(remainder);
+    let prefix_tokens = costs.messages(&pinned_prefix);
+    let units = build_message_units(remainder, costs);
 
     let available = budget_tokens.saturating_sub(prefix_tokens);
     let summary_budget =
@@ -1047,7 +1107,7 @@ fn resolve_retention_selection(
     let mut tail_tokens = 0u64;
     let mut cut_index = units.len();
     for (index, unit) in units.iter().enumerate().rev() {
-        let unit_tokens = estimate_messages_tokens(&unit.messages);
+        let unit_tokens = costs.messages(&unit.messages);
         if tail_units.is_empty() || tail_tokens.saturating_add(unit_tokens) <= tail_budget {
             tail_units.insert(0, unit.clone());
             tail_tokens = tail_tokens.saturating_add(unit_tokens);
@@ -1079,7 +1139,7 @@ fn resolve_retention_selection(
         if message.text_parts().next().is_none() {
             continue;
         }
-        let message_tokens = estimate_message_tokens(message);
+        let message_tokens = costs.message(message);
         if Some(message.message_id) != active_user
             && user_tokens.saturating_add(message_tokens) > user_budget
         {
@@ -1110,9 +1170,9 @@ fn resolve_retention_selection(
     loop {
         let tail_messages = flatten_units(&tail_units);
         let total = prefix_tokens
-            .saturating_add(estimate_messages_tokens(&retained_users))
+            .saturating_add(costs.messages(&retained_users))
             .saturating_add(summary_budget)
-            .saturating_add(estimate_messages_tokens(&tail_messages));
+            .saturating_add(costs.messages(&tail_messages));
         if total <= budget_tokens {
             break;
         }
@@ -1145,6 +1205,7 @@ fn resolve_retention_selection(
 }
 
 fn compact_messages(
+    costs: &ReplayCosts,
     messages: Vec<Message>,
     budget_tokens: u64,
     trigger: ContextCompactionTrigger,
@@ -1154,6 +1215,7 @@ fn compact_messages(
     shortened_results: bool,
 ) -> (Vec<Message>, Option<ContextCompaction>) {
     let selection = resolve_retention_selection(
+        costs,
         messages,
         budget_tokens,
         user_budget_config,
@@ -1162,9 +1224,10 @@ fn compact_messages(
     );
     let file_activity = collect_file_activity(&selection.dropped);
 
-    let non_summary_tokens = estimate_messages_tokens(&selection.pinned_prefix)
-        .saturating_add(estimate_messages_tokens(&selection.retained_users))
-        .saturating_add(estimate_messages_tokens(&selection.tail));
+    let non_summary_tokens = costs
+        .messages(&selection.pinned_prefix)
+        .saturating_add(costs.messages(&selection.retained_users))
+        .saturating_add(costs.messages(&selection.tail));
     let summary_token_room = budget_tokens
         .saturating_sub(non_summary_tokens)
         .clamp(16, selection.summary_budget.max(16));
@@ -1488,14 +1551,24 @@ fn split_system_prefix(messages: Vec<Message>) -> (Vec<Message>, Vec<Message>) {
 /// interposed between a call and its result). Cuts happen only at unit
 /// boundaries, so a tool_use and its tool_result — and an approval-paused
 /// assistant call and its later result — are never split.
-fn build_message_units(messages: Vec<Message>) -> Vec<MessageUnit> {
+fn build_message_units(messages: Vec<Message>, costs: &ReplayCosts) -> Vec<MessageUnit> {
     let mut units = Vec::new();
     let mut index = 0usize;
     while index < messages.len() {
+        let mut unit_messages = Vec::new();
+        if costs.0.contains_key(&messages[index].message_id)
+            && messages[index].role == Role::Assistant
+            && messages[index + 1..]
+                .first()
+                .is_some_and(|m| m.tool_call().is_some())
+        {
+            unit_messages.push(messages[index].clone());
+            index += 1;
+        }
         let mut pending = message_tool_call_ids(&messages[index])
             .into_iter()
             .collect::<BTreeSet<_>>();
-        let mut unit_messages = vec![messages[index].clone()];
+        unit_messages.push(messages[index].clone());
         index += 1;
         while !pending.is_empty() && index < messages.len() {
             let next = &messages[index];
@@ -1519,6 +1592,7 @@ fn build_message_units(messages: Vec<Message>) -> Vec<MessageUnit> {
 /// result bodies in the working copy with a preview and a journal pointer so
 /// the current assignment and a handoff still fit. The journal keeps every byte.
 fn bound_recent_tool_batch(
+    costs: &ReplayCosts,
     messages: &mut [Message],
     budget: u64,
 ) -> Vec<bt_core::ContextToolPreview> {
@@ -1529,15 +1603,27 @@ fn bound_recent_tool_batch(
     else {
         return previews;
     };
-    let (history, batch) = messages.split_at_mut(call);
-    if batch[0].tool_call().is_none() {
+    if messages[call].tool_call().is_none() {
         return previews;
     }
+    // Native parallel proposals are consecutive assistant messages. Include all
+    // siblings before deciding how many result bodies need a journal preview.
+    let first_call = messages[..call]
+        .iter()
+        .rposition(|m| m.tool_call().is_none())
+        .map_or(0, |i| i + 1);
+    let start = first_call
+        .checked_sub(1)
+        .filter(|&i| {
+            messages[i].role == Role::Assistant && costs.0.contains_key(&messages[i].message_id)
+        })
+        .unwrap_or(first_call);
+    let (history, batch) = messages.split_at_mut(start);
     // Include the assistant's arguments and any user steering inside the batch.
     let prefix = history
         .iter()
         .take_while(|m| m.role == Role::System && summary_message_body(m).is_none())
-        .map(estimate_message_tokens)
+        .map(|m| costs.message(m))
         .sum::<u64>();
     let user = if batch.iter().any(|m| m.role == Role::User) {
         0
@@ -1546,12 +1632,12 @@ fn bound_recent_tool_batch(
             .iter()
             .rev()
             .find(|m| m.role == Role::User)
-            .map_or(0, estimate_message_tokens)
+            .map_or(0, |m| costs.message(m))
     };
     let available = budget.saturating_sub(prefix);
     let summary = (available / 8).clamp(SUMMARY_BUDGET_MIN_TOKENS, SUMMARY_BUDGET_MAX_TOKENS);
     let batch_budget = available.saturating_sub(summary).saturating_sub(user);
-    let mut size = estimate_messages_tokens(batch);
+    let mut size = costs.messages(batch);
     if size <= batch_budget {
         return previews;
     }
@@ -1864,11 +1950,27 @@ fn estimate_fixed_input(system_prompt: Option<&str>, tools: &[ToolSpec]) -> u64 
         .saturating_add(estimate_tool_tokens(tools))
 }
 
-fn estimate_request_input(request: &CompletionRequest) -> u64 {
-    estimate_messages_tokens(&request.messages).saturating_add(estimate_fixed_input(
-        request.system_prompt.as_deref(),
-        &request.tools,
-    ))
+#[derive(Default)]
+struct ReplayCosts(BTreeMap<MessageId, u64>);
+
+impl ReplayCosts {
+    fn message(&self, message: &Message) -> u64 {
+        estimate_message_tokens(message)
+            .saturating_add(self.0.get(&message.message_id).copied().unwrap_or_default())
+    }
+
+    fn messages(&self, messages: &[Message]) -> u64 {
+        messages.iter().map(|m| self.message(m)).sum()
+    }
+}
+
+fn estimate_request_input(request: &CompletionRequest, costs: &ReplayCosts) -> u64 {
+    costs
+        .messages(&request.messages)
+        .saturating_add(estimate_fixed_input(
+            request.system_prompt.as_deref(),
+            &request.tools,
+        ))
 }
 
 #[must_use]
@@ -2979,11 +3081,11 @@ mod tests {
         let stats = built.compaction.expect("compacted");
         assert_eq!(
             stats.tokens_before,
-            super::estimate_request_input(&uncompressed)
+            super::estimate_request_input(&uncompressed, &Default::default())
         );
         assert_eq!(
             stats.tokens_after,
-            super::estimate_request_input(&built.request)
+            super::estimate_request_input(&built.request, &Default::default())
         );
         context
             .check_request_fit("gateway", &built.request)
@@ -3005,6 +3107,103 @@ mod tests {
                     None
                 )
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn preview_budget_includes_earlier_parallel_arguments_and_replayed_reasoning() {
+        let mut config = bt_core::BelltowerConfig::from_embedded().unwrap();
+        config.context.reserve_tokens = 800;
+        let connection = config.connections[0].clone();
+        let route = ContextAssembler::new(config).unwrap().with_route_limits(
+            &connection.provider,
+            "m",
+            Some(2400),
+            None,
+        );
+        let sizing = |_: &bt_core::ReplayTarget, m: &Message| {
+            m.parts
+                .iter()
+                .find_map(|p| match p {
+                    MessagePart::Reasoning { text: Some(s), .. } => Some(s.chars().count()),
+                    _ => None,
+                })
+                .unwrap_or(0)
+        };
+        let route = route.with_replay_sizing(Some(sizing), &connection, "m", None, None);
+        let question = Message::text(Role::User, "Read both files");
+        let thought = Message::from_part(
+            Role::Assistant,
+            MessagePart::Reasoning {
+                text: Some("working ".repeat(100)),
+                redacted: false,
+                summary: false,
+                opaque_replay: None,
+            },
+        );
+        let call = |id: &str, n| {
+            Message::from_part(
+                Role::Assistant,
+                MessagePart::ToolCall {
+                    call: ToolCall {
+                        tool_name: "read".into(),
+                        call_id: id.into(),
+                        arguments: json!({"path": "a".repeat(n)}),
+                    },
+                },
+            )
+        };
+        let result = |id: &str, n| {
+            Message::from_part(
+                Role::Tool,
+                MessagePart::ToolResult {
+                    result: ToolResultEnvelope {
+                        call_id: bt_core::ToolCallId::new(id),
+                        tool_name: "read".into(),
+                        output: json!("x".repeat(n)),
+                        is_error: false,
+                        duration_ms: None,
+                        images: vec![],
+                    },
+                },
+            )
+        };
+        let history = vec![
+            question,
+            thought.clone(),
+            call("a", 2000),
+            call("b", 4),
+            result("a", 2500),
+            result("b", 2200),
+        ];
+        let built = route.build_request_with_metadata(
+            connection.id.clone(),
+            &connection.provider,
+            "m",
+            None,
+            history.clone(),
+            vec![],
+            None,
+        );
+        assert!(!built.tool_previews.is_empty());
+        assert!(
+            built
+                .request
+                .messages
+                .iter()
+                .any(|m| m.message_id == thought.message_id)
+        );
+        route
+            .check_request_fit(&connection.provider, &built.request)
+            .unwrap();
+
+        let mut no_room = built.request;
+        no_room.messages = history;
+        assert!(route.needs_compaction(&connection.provider, &no_room, None));
+        assert!(
+            route
+                .check_request_fit(&connection.provider, &no_room)
+                .is_err()
         );
     }
 
