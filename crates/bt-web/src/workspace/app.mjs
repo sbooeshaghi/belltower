@@ -8,7 +8,7 @@ import {fileBrowser} from './file-browser.mjs';
 import {agentNavigation, eventLabel, workflowLabel} from './agent-graph.mjs';
 import {fileView, treeEntries} from './files.mjs';
 import {activitySummary, appendChunk, callModel, conversation, isContextMaintenance, kind, reportExcerpt, timestamp, toolLabel, toolOutcome} from './thread.mjs';
-import {bindChatSearch, materializeOnOpen, mergeChatEvents, sessionChat, snapshotPartial} from './chat-window.mjs';
+import {bindChatSearch, materializeOnOpen, mergeChatEvents, queueRetryButton, refreshQueueAnchor, sessionChat, snapshotPartial} from './chat-window.mjs';
 import {agentActivity, mentionsAgent, liveClient, messageId, wireTime} from './live.mjs';
 
 import {$, button, dropdown, element} from './dom.mjs';
@@ -1167,6 +1167,13 @@ async function start() {
             view.tools.delete(payload.call_id);
             if (view.ask?.payload.ToolCallRequested.call_id === payload.call_id) view.ask = null;
           }
+          if (!historical && type === 'TurnFinished' && payload.status === 'failed') {
+            void refreshQueueAnchor(view).then(changed => {
+              if (!changed) return;
+              view.blocks = conversation(view.events, display);
+              if (selected === view && !view.searchContext) restoreAnchor(renderThread);
+            }).catch(error => { if (selected === view) setStatus(error.message); });
+          }
           if (type === 'TurnFinished') {
             view.ask = payload.status === 'awaiting_input' ? [...view.tools.values()].reverse().find(
               tool => tool.turn_id === event.turn_id && tool.payload.ToolCallRequested.tool_name === 'ask') : null;
@@ -2254,10 +2261,8 @@ async function start() {
       if (block.author) tint(detail, 'person:' + block.author);
       node.append(detail, time(event));
       if (block.resolution) node.append(eventEvidence(block.resolution, 'Delivery'));
-      if (live && !selected.searchContext && block.canDispatch) node.append(button('Send queued message', async () => {
-        try { await live.json(`/sessions/${event.session_id}/queue/${event.event_id}/dispatch`, {}); }
-        catch (error) { setStatus(error.message); }
-      }, 'jump'));
+      const retry = queueRetryButton(block, live, selected?.searchContext, setStatus);
+      if (retry) node.append(retry);
       return node;
     }
     if (block.type === 'handoff') {

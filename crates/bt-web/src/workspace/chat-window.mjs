@@ -45,6 +45,28 @@ export function mergeChatEvents(...groups) {
   return Array.from(events.values()).sort((a, b) => a.seq_id - b.seq_id);
 }
 
+// A live failure can expose another FIFO head older than every loaded history
+// page. Only SQLite knows which original enqueue still needs dispatch.
+export async function refreshQueueAnchor(view) {
+  if (view.older == null) return false;
+  const page = await view.chat.window(null);
+  const missing = page.context.filter(event => event.payload.SessionQueuedMessageEnqueued
+    && event.seq_id <= view.cursor && !view.eventIds.has(event.event_id));
+  if (!missing.length) return false;
+  view.events = mergeChatEvents(missing, view.events);
+  for (const event of missing) view.eventIds.add(event.event_id);
+  return true;
+}
+
+export function queueRetryButton(block, live, historical, onError) {
+  if (!block.canDispatch || !live || historical) return null;
+  const {session_id, event_id} = block.event;
+  return button('Send queued message', async () => {
+    try { await live.json(`/sessions/${session_id}/queue/${event_id}/dispatch`, {}); }
+    catch (error) { onError(error.message); }
+  }, 'jump');
+}
+
 export function snapshotPartial(partial, call) {
   if (!partial) return null;
   const {event, llm_call_ordinal:ordinal, text, reasoning, summary, truncated} = partial;

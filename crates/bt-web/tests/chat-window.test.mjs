@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {bindChatSearch, materializeOnOpen, mergeChatEvents, sessionChat, snapshotPartial} from '../src/workspace/chat-window.mjs';
+import {bindChatSearch, materializeOnOpen, mergeChatEvents, queueRetryButton, refreshQueueAnchor, sessionChat, snapshotPartial} from '../src/workspace/chat-window.mjs';
 import {appendChunk, conversation} from '../src/workspace/thread.mjs';
 
 function event(seq_id, payload, deferred) {
@@ -115,6 +115,53 @@ test('the pending queue anchor offers retry after failure until its resolution a
   const notice = conversation(mergeChatEvents([enqueued], [failed]))[0];
   assert.equal(notice.canDispatch, true);
   assert.equal(conversation([enqueued, failed, resolved])[0].canDispatch, undefined);
+});
+
+test('a second failure restores the next out-of-window FIFO head without changing navigation or replay', async t => {
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  globalThis.document = {createElement:() => new EventTarget()};
+  t.after(() => {
+    if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+    else delete globalThis.document;
+  });
+  const queued = seq => event(seq, {SessionQueuedMessageEnqueued:{message:{participant:'Pat'}}}, false);
+  const first = queued(1), next = queued(2);
+  const fail = seq => event(seq, {TurnFinished:{status:'failed'}});
+  const dispatches = [];
+  const live = {async json(path, body) { dispatches.push([path, body]); }};
+  const retry = (events, historical) => queueRetryButton(
+    conversation(events).find(block => block.canDispatch) || {}, live, historical, assert.fail);
+  const events = [first, fail(100)];
+  retry(events, false).dispatchEvent(new Event('click'));
+  events.push(event(101, {SessionQueuedMessageResolved:{queue_event_id:first.event_id, outcome:'Dispatched'}}),
+    event(102, {TurnStarted:{turn_id:'retry'}}), fail(103));
+  const history = {events:[queued(4)], older:3};
+  const view = {events, eventIds:new Set(events.map(e => e.event_id)), older:52, cursor:103, searchContext:history};
+  let finish;
+  view.chat = {window(through) {
+    assert.equal(through, null);
+    return new Promise(resolve => {finish = resolve;});
+  }};
+  assert.equal(retry(view.events, false), null);
+  const updating = refreshQueueAnchor(view);
+  const later = event(104, {MessageAppended:{message:{role:'User', parts:[{Text:{text:'A live arrival'}}]}}});
+  view.events.push(later);
+  view.eventIds.add(later.event_id);
+  view.cursor = 104;
+  const page = {events:[fail(103)], context:[next], cursor:107, older:57};
+  finish(page);
+  assert.equal(await updating, true);
+  assert.equal(view.cursor, 104);
+  assert.equal(view.older, 52);
+  assert.equal(view.searchContext, history);
+  assert.deepEqual(view.events.map(e => e.seq_id), [1,2,100,101,102,103,104]);
+  assert.equal(retry(view.events, view.searchContext), null);
+  view.searchContext = null;
+  retry(view.events, view.searchContext).dispatchEvent(new Event('click'));
+  assert.deepEqual(dispatches, [['/sessions/chat/queue/event-1/dispatch', {}], ['/sessions/chat/queue/event-2/dispatch', {}]]);
+  const again = refreshQueueAnchor(view);
+  finish(page);
+  assert.equal(await again, false);
 });
 
 test('session evidence is fetched by stable ID, shares concurrent requests and can retry a failure', async () => {
