@@ -1118,6 +1118,15 @@
                 "type": "null"
               }
             ]
+          },
+          "pending_queue_event_id": {
+            "default": null,
+            "description": "Original enqueue eligible at the head of the controller queue in a latest window.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

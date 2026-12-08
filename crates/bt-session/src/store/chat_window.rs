@@ -191,7 +191,7 @@ fn latest_context(
     // its enqueue event predates the visible transcript.
     let head = conn
         .query_row(
-            "SELECT source_seq, queue_event_id FROM queued_message_projection
+            "SELECT source_seq, queue_event_id FROM controller_queue
          WHERE session_id=?1 AND status='pending' AND source_seq<=?2
          ORDER BY source_seq LIMIT 1",
             params![id, cursor],

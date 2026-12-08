@@ -738,6 +738,20 @@ async fn forked_task_recovers_only_recipient_work_after_reopening_and_repacking(
             None,
         )
         .unwrap();
+    sender
+        .runtime
+        .queue_message(
+            root,
+            branch.branch_id,
+            bt_core::Message::text(Role::User, "original follow-up"),
+        )
+        .unwrap();
+    let source_queue = sender
+        .runtime
+        .chat_window(root, None)
+        .unwrap()
+        .pending_queue_event_id
+        .expect("the sender has a pending queue head");
     let request = bt_core::ApprovalRequest {
         session_id: root,
         call_id: ToolCallId::new("source-approval"),
@@ -796,6 +810,16 @@ async fn forked_task_recovers_only_recipient_work_after_reopening_and_repacking(
         token: Arc::new("test-token".into()),
     };
     let receiver = open(&fork.database);
+    let window = receiver.runtime.chat_window(root, None).unwrap();
+    assert!(window.pending_queue_event_id.is_none());
+    assert!(
+        receiver
+            .runtime
+            .all_events(root)
+            .unwrap()
+            .iter()
+            .any(|e| e.event_id == source_queue)
+    );
     assert_eq!(recover_pending_agent_turns(receiver.clone()).unwrap(), 0);
     assert!(
         receiver
