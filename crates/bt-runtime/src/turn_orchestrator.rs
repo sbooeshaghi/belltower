@@ -786,14 +786,6 @@ impl TurnOrchestrator<'_> {
                     let instructions = if execution.load_instructions {
                         self.runtime.resolve_instructions(Some(&turn_session.project_root)).await?
                     } else { Vec::new() };
-                    let tool_specs = tools.specs();
-                    let built_system_prompt = build_turn_system_prompt(
-                        self.runtime,
-                        &turn_session,
-                        current_branch.branch_id, turn_id,
-                        &tool_specs,
-                        &instructions,
-                    ).await?;
                     let (connection, model_id) = self
                         .runtime
                         .resolve_model(&turn_session.connection_id, turn_session.model_id.as_deref())?;
@@ -810,6 +802,14 @@ impl TurnOrchestrator<'_> {
                     // recorded summarization completion cannot shift the
                     // trigger decision for the build below.
                     let frame = self.runtime.context_frame(turn_session.session_id, current_branch.branch_id, Some(turn_id))?;
+                    let tool_specs = frame.tool_specs(&tools);
+                    let built_system_prompt = build_turn_system_prompt(
+                        self.runtime,
+                        &turn_session,
+                        current_branch.branch_id, turn_id,
+                        &tool_specs,
+                        &instructions,
+                    ).await?;
                     let mut context_plan = self.runtime.plan_turn_context_compaction(
                         &frame, &connection, &model_id, Some(built_system_prompt.prompt.as_str()), false)?;
                     // The unresolved proposals form the newest indivisible context unit.

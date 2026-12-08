@@ -22,7 +22,7 @@ impl ToolExecutor for CatalogueTool {
         ToolSpec {
             name: "catalogue".to_owned(),
             description:
-                "Discover available tools by searching names, descriptions, tags, and groups."
+                "Find tools by name, description, tag, or group. Matching tools can be called on the next model step."
                     .to_owned(),
             parameters_schema: json!({
                 "type": "object",

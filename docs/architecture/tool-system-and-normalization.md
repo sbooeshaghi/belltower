@@ -131,7 +131,7 @@ The current code now includes the first Claude-Code-inspired slice:
 - conditional `catalogue` registration
 - exact session-history search through the provider-compatible `session_search`
   built-in
-- deferred MCP tools hidden from the model-facing prompt once `catalogue` is present
+- deferred MCP tools advertised after discovery through `catalogue`
 
 What is still not implemented:
 
@@ -316,17 +316,17 @@ that subsystem rather than a foundational canonical built-in.
 
 ### Conditional Meta-Tool
 
-`catalogue` is useful, but it should not be part of the core built-in set by default.
+Small tool registries advertise their definitions directly. Larger registries
+offer `catalogue` and initially omit tools marked for deferred discovery.
+After a successful lookup, the next model request includes the definitions of
+the tools the lookup returned. The registry supplies their current schemas.
+Later turns and approval continuations recover discoveries from catalogue
+results retained in their branch context. An agent can repeat a lookup after
+compaction.
 
-It should be registered only when:
-
-- the available MCP/custom tool count is large enough that prompt cost becomes material
-- and tool discovery is clearly better than listing all tools directly
-
-So the recommendation is:
-
-- `catalogue` is conditional and optional
-- not part of the core canonical built-in vocabulary
+The context manifest records the definitions offered on each call. The model
+can propose only those tools in its response. Execution and approval use the
+ordinary tool path.
 
 ## Recommended Built-In Shapes
 

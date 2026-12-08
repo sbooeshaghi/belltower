@@ -98,6 +98,21 @@ struct ContextFrontier {
 }
 
 impl ContextFrame {
+    pub(crate) fn tool_specs(
+        &self,
+        registry: &bt_tools::BuiltInToolRegistry,
+    ) -> Vec<bt_core::ToolSpec> {
+        let mut specs = registry.specs();
+        for record in &self.records {
+            if record.message.role == Role::Tool
+                && let Some(result) = record.message.tool_result()
+            {
+                registry.include_catalogue_result(&mut specs, result);
+            }
+        }
+        specs
+    }
+
     pub(crate) fn set_observed(&mut self, total: u64) {
         self.observed = Some(total);
     }

@@ -640,6 +640,18 @@ impl TurnLoop {
                     "model returned duplicate tool call IDs in one response".into(),
                 ));
             }
+            if let Some(call) = response.tool_calls.iter().find(|call| {
+                !started_call
+                    .request
+                    .tools
+                    .iter()
+                    .any(|spec| spec.name == call.tool_name)
+            }) {
+                return Err(bt_core::BelltowerError::Provider(format!(
+                    "model requested tool `{}` that was not offered on this call",
+                    call.tool_name
+                )));
+            }
             let messages = response
                 .tool_calls
                 .into_iter()
@@ -818,6 +830,8 @@ impl TurnLoop {
             };
             let mut message = tool_result_message(result.clone());
             tool_lifecycle.tool_execution_finished(&mut result, &mut message)?;
+            self.tools
+                .include_catalogue_result(&mut turn.request.tools, &result);
             turn.request
                 .messages
                 .push(tool_lifecycle.model_message(message.clone()));
@@ -1926,6 +1940,57 @@ mod tests {
         assert!(matches!(error, BelltowerError::Storage(_)));
         assert_eq!(provider.call_count(), 1);
         assert!(!project_root.join("should-not-exist.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn unoffered_tool_rejects_the_whole_batch_before_proposal_or_execution() {
+        let root = TempDir::new().unwrap();
+        let project_root = Utf8PathBuf::from_path_buf(root.path().to_owned()).unwrap();
+        let provider = Arc::new(MockProvider::new(vec![vec![
+            tool_call_chunk(
+                "first",
+                "write",
+                json!({"path":"first.txt", "content":"early"}),
+            ),
+            tool_call_chunk("unoffered", "ask", json!({"question":"Continue?"})),
+        ]]));
+        let mut registry = BuiltInToolRegistry::new();
+        let offered = registry.specs();
+        registry.register(AskTool);
+        let turn_loop = TurnLoop::new(provider.clone(), registry, Arc::new(AlwaysApproveEvaluator));
+        let mut observer = TestToolLifecycleObserver::new(false, false);
+        let error = turn_loop
+            .run_turn_with_tool_observer(
+                TurnRequest {
+                    session_id: SessionId::new(),
+                    project_root: project_root.clone(),
+                    request: CompletionRequest {
+                        provider_endpoint: None,
+                        connection_id: ConnectionId::new("local"),
+                        model: "test".into(),
+                        system_prompt: None,
+                        messages: vec![bt_core::Message::text(Role::User, "write a file")],
+                        tools: offered,
+                        structured_output: None,
+                        max_tokens: None,
+                        seed: None,
+                        temperature: None,
+                        thinking: None,
+                    },
+                },
+                |_| Ok(()),
+                |_| Ok(()),
+                |_| Ok(()),
+                &mut observer,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, BelltowerError::Provider(msg) if msg.contains("`ask`") && msg.contains("not offered"))
+        );
+        assert!(observer.events.lock().unwrap().is_empty());
+        assert!(!project_root.join("first.txt").exists());
+        assert_eq!(provider.call_count(), 1);
     }
 
     #[tokio::test]

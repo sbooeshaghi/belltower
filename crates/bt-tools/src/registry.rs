@@ -2,7 +2,9 @@ use crate::web::WebSearchCredential;
 use crate::{
     EditTool, ListTool, ReadTool, SearchTool, ShellTool, WebFetchTool, WebSearchTool, WriteTool,
 };
-use bt_core::{BelltowerConfig, SessionToolMode, ToolSpec, traits::ToolExecutor};
+use bt_core::{
+    BelltowerConfig, SessionToolMode, ToolResultEnvelope, ToolSpec, traits::ToolExecutor,
+};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -79,6 +81,31 @@ impl BuiltInToolRegistry {
             .filter(|spec| !has_catalogue || !spec.metadata.should_defer)
             .map(sanitize_model_facing_spec)
             .collect()
+    }
+
+    /// Offer the registered definitions for the deferred names this lookup returned.
+    pub fn include_catalogue_result(
+        &self,
+        offered: &mut Vec<ToolSpec>,
+        result: &ToolResultEnvelope,
+    ) {
+        if result.tool_name != "catalogue" || result.is_error {
+            return;
+        }
+        let Some(entries) = result.output["tools"].as_array() else {
+            return;
+        };
+        for name in entries.iter().filter_map(|entry| entry["name"].as_str()) {
+            if offered.iter().any(|spec| spec.name == name) {
+                continue;
+            }
+            if let Some(tool) = self.tools.get(name) {
+                let spec = tool.spec();
+                if spec.metadata.should_defer {
+                    offered.push(sanitize_model_facing_spec(spec));
+                }
+            }
+        }
     }
 
     #[must_use]

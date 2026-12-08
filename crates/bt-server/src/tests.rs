@@ -7076,7 +7076,9 @@ async fn inspection_contract_min_reconstructs_canonical_session_truth() {
             },
         },
     ];
-    let server = spawn_server(config).await;
+    let journal = TempDir::new().unwrap();
+    let database = journal.path().join("belltower.sqlite");
+    let server = spawn_server_with_database_path(config.clone(), &database).await;
     let client = api_client(&server);
     let project_root = tempfile::TempDir::new().expect("project root");
 
@@ -7171,6 +7173,9 @@ async fn inspection_contract_min_reconstructs_canonical_session_truth() {
         "mcp_fixture_echo_remote"
     );
 
+    drop(server);
+    let restarted = spawn_server_with_database_path(config, &database).await;
+    let client = api_client(&restarted);
     let mcp_approval = client
         .approve_tool(
             created.session.session_id,
@@ -7201,7 +7206,7 @@ async fn inspection_contract_min_reconstructs_canonical_session_truth() {
     );
     assert_eq!(inspection.inspection.pending_approval_count, 0);
     assert_eq!(inspection.inspection.pending_input_count, 0);
-    assert_eq!(inspection.inspection.tool_call_count, 2);
+    assert_eq!(inspection.inspection.tool_call_count, 3);
     assert!(inspection.inspection.raw_chunk_count > 0);
 
     let final_queue = client
@@ -7341,7 +7346,7 @@ async fn inspection_contract_min_reconstructs_canonical_session_truth() {
         .await
         .expect("events");
 
-    for call_id in ["call-shell-approval", "call-mcp-approval"] {
+    for call_id in ["call-shell-approval", "call-discover", "call-mcp-approval"] {
         let requested = events
             .events
             .iter()
@@ -7503,7 +7508,33 @@ async fn inspection_contract_min_reconstructs_canonical_session_truth() {
         .expect("captured requests")
         .lock()
         .expect("requests lock");
-    assert_eq!(requests.len(), 3);
+    let manifests: Vec<_> = events
+        .events
+        .iter()
+        .filter_map(|event| match &event.payload {
+            EventPayload::TurnContextManifestRecorded { manifest } => Some(manifest),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(manifests.len(), requests.len());
+    for (index, (request, manifest)) in requests.iter().zip(manifests).enumerate() {
+        let offered: Vec<_> = request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["function"]["name"].as_str().unwrap())
+            .collect();
+        let recorded: Vec<_> = manifest
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        assert_eq!(offered, recorded);
+        assert!(offered.contains(&"catalogue"));
+        assert_eq!(offered.contains(&"mcp_fixture_echo_remote"), index >= 2);
+        assert!(!offered.contains(&"mcp_fixture_list_items"));
+    }
 }
 
 #[tokio::test]
@@ -11684,6 +11715,12 @@ async fn spawn_mock_inspection_contract_provider() -> MockProvider {
         axum::extract::State(state): axum::extract::State<MockInspectionProviderState>,
         Json(payload): Json<Value>,
     ) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+        let offers_echo = payload["tools"].as_array().is_some_and(|tools| {
+            tools.iter().any(|tool| {
+                tool["function"]["name"] == "mcp_fixture_echo_remote"
+                    && tool["function"]["parameters"]["properties"]["text"]["type"] == "string"
+            })
+        });
         state.requests.lock().expect("requests lock").push(payload);
         let request_index = state.counter.fetch_add(1, Ordering::SeqCst);
         let events = match request_index {
@@ -11694,6 +11731,13 @@ async fn spawn_mock_inspection_contract_provider() -> MockProvider {
                 Event::default().data("[DONE]"),
             ],
             1 => vec![
+                Event::default().data(json!({"choices":[{"delta":{"tool_calls":[{
+                    "index":0,"id":"call-discover","function":{
+                        "name":"catalogue","arguments":json!({"query":"echo_remote","limit":1}).to_string()}}]},
+                    "finish_reason":"tool_calls"}]}).to_string()),
+                Event::default().data("[DONE]"),
+            ],
+            2 if offers_echo => vec![
                 Event::default().data(
                     "{\"choices\":[{\"delta\":{\"reasoning\":\"fixture reasoning\",\"tool_calls\":[{\"index\":0,\"id\":\"call-mcp-approval\",\"function\":{\"name\":\"mcp_fixture_echo_remote\",\"arguments\":\"{\\\"text\\\":\\\"remote hello\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}",
                 ),
@@ -11778,6 +11822,10 @@ async fn spawn_mock_http_mcp_server() -> MockHttpMcpServer {
                         "required": ["text"],
                         "additionalProperties": false
                     }
+                }, {
+                    "name": "list_items",
+                    "description": "List fixture items",
+                    "inputSchema": {"type":"object","properties":{}}
                 }]
             }),
             "tools/call" => {
