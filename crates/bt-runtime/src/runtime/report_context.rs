@@ -316,7 +316,7 @@ mod tests {
         }
         assert_eq!(rows["messages"].as_array().unwrap().len(), 2);
 
-        let mut tool_only = vec![messages[1].clone()];
+        let mut tool_only = [messages[1].clone()];
         projection.render(tool_only.iter_mut());
         let rows = tool_only[0].tool_result().unwrap().output["messages"]
             .as_array()
