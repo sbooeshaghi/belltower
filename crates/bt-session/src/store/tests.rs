@@ -4643,6 +4643,49 @@ fn migration_normalizes_only_fresh_legacy_cost_budgets() {
 }
 
 #[test]
+fn turn_budget_reader_resolves_payload_ids_and_skips_unrelated_journal_bytes() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+
+    let old = TurnId::new();
+    let old_finish = turn_finished_event(&session, &branch, old);
+    store.append_event(&old_finish).unwrap();
+
+    let turn = TurnId::new();
+    let mut start = turn_started_event(&session, &branch, turn);
+    start.turn_id = None;
+    store.append_event(&start).unwrap();
+    let irrelevant =
+        queued_message_event(&session, &branch, "leave this event unread").with_turn_id(turn);
+    store.append_event(&irrelevant).unwrap();
+    let mut finish = turn_finished_event(&session, &branch, turn);
+    finish.turn_id = None;
+    store.append_event(&finish).unwrap();
+
+    let expected = store
+        .load_all_events(session.session_id)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.event_id == start.event_id || e.event_id == finish.event_id)
+        .collect::<Vec<_>>();
+    for id in [old_finish.event_id, irrelevant.event_id] {
+        store
+            .connection
+            .execute(
+                "UPDATE events SET event_json='{}' WHERE event_id=?1",
+                [id.to_string()],
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        store.turn_budget_events(session.session_id, turn).unwrap(),
+        expected
+    );
+    assert!(store.turn_budget_events(session.session_id, old).is_err());
+}
+
+#[test]
 fn stale_budget_checkpoint_cannot_regress_durable_counters() {
     let mut store = SqliteSessionStore::open_in_memory().expect("store");
     let (session, branch) = sample_session();

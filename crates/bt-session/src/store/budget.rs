@@ -11,6 +11,35 @@ pub enum CompletionAdmission {
 }
 
 impl SqliteSessionStore {
+    /// Facts used by a turn checkpoint, in journal order. The turn index also
+    /// resolves older starts and finishes that carry the ID only in their payload.
+    pub fn turn_budget_events(
+        &self,
+        session: SessionId,
+        turn: TurnId,
+    ) -> Result<Vec<EventEnvelope>> {
+        let mut stmt = self
+            .connection
+            .prepare_cached(
+                "SELECT e.event_json, i.seq_id FROM execution_event_index i
+             CROSS JOIN events e ON e.seq_id=i.seq_id
+             WHERE i.session_id=?1 AND i.turn_id=?2 AND e.event_kind IN
+                ('turn.started','completion.finished','budget.checkpoint','turn.finished')
+             ORDER BY i.seq_id",
+            )
+            .map_err(storage_error)?;
+        let rows = stmt
+            .query_map(params![session.to_string(), turn.to_string()], |row| {
+                let mut event: EventEnvelope =
+                    serde_json::from_str(&row.get::<_, String>(0)?).map_err(to_sql_conversion)?;
+                event.seq_id = Some(row.get(1)?);
+                Ok(event)
+            })
+            .map_err(storage_error)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(storage_error)
+    }
+
     pub fn budget_scopes(&self, session_id: SessionId) -> Result<Vec<SessionBudgetScope>> {
         Self::budget_scopes_with(&self.connection, session_id)
     }

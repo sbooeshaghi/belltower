@@ -2304,12 +2304,32 @@ fn checkpoint_session_budget_is_restart_safe_and_does_not_double_count_resumed_t
             turn_id,
         )
         .expect("first completion");
+    // The configuration is already projected. Its journal payload is unrelated to this
+    // turn's accounting window. Keep it unreadable until the first checkpoint commits.
+    let audit = rusqlite::Connection::open(file.path()).unwrap();
+    let (config_seq, config_json): (i64, String) = audit.query_row(
+        "SELECT seq_id, event_json FROM events WHERE session_id=?1 AND event_kind='budget.configured'",
+        [session.session_id.to_string()], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    audit
+        .execute(
+            "UPDATE events SET event_json='{}' WHERE seq_id=?1",
+            [config_seq],
+        )
+        .unwrap();
     assert_eq!(
         runtime
             .checkpoint_session_budget(session.session_id, branch.branch_id, turn_id)
             .expect("first checkpoint"),
         BudgetEnforcementOutcome::WithinBudget
     );
+
+    audit
+        .execute(
+            "UPDATE events SET event_json=?1 WHERE seq_id=?2",
+            rusqlite::params![config_json, config_seq],
+        )
+        .unwrap();
 
     let first_budget = runtime
         .session_budget(session.session_id)

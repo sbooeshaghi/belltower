@@ -10,7 +10,11 @@ impl BelltowerRuntime {
         projection: &SessionBudgetProjection,
         terminal_at: Option<time::OffsetDateTime>,
     ) -> Result<TurnBudgetWindow> {
-        let events = self.all_events(session_id)?;
+        let events = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .turn_budget_events(session_id, turn_id)?;
         let mut window = TurnBudgetWindow {
             base_tokens_used: projection.tokens_used,
             base_turns_used: projection.turns_used,
@@ -26,11 +30,6 @@ impl BelltowerRuntime {
         let mut started_at = None;
 
         for event in events {
-            let event_turn_id = event.turn_id.or_else(|| payload_turn_id(&event.payload));
-            if event_turn_id != Some(turn_id) {
-                continue;
-            }
-
             match &event.payload {
                 EventPayload::TurnStarted { .. } => {
                     started_at = Some(event.occurred_at);
