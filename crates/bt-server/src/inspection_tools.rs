@@ -313,6 +313,16 @@ impl InspectionTool {
     fn inspect_raw_turn(&self, arguments: Value) -> Result<Value> {
         let limit = parse_limit(&arguments, "limit", DEFAULT_RAW_LIMIT, MAX_RAW_LIMIT)?;
         let llm_call_ordinal = parse_llm_call_ordinal(&arguments)?;
+        let before_chunk_id = arguments
+            .get("before_chunk_id")
+            .map(|value| {
+                value.as_i64().filter(|id| *id > 0).ok_or_else(|| {
+                    BelltowerError::InvalidState(
+                        "before_chunk_id must be a positive integer".into(),
+                    )
+                })
+            })
+            .transpose()?;
         let turns = self.runtime.turn_history(self.session_id)?;
         let (selected_turn_id, selected_branch_id, selected_turn) =
             select_turn(&turns, self.branch_id, parse_turn_id(&arguments)?)?;
@@ -322,7 +332,7 @@ impl InspectionTool {
             selected_branch_id,
             selected_turn_id,
             llm_call_ordinal,
-            None,
+            before_chunk_id,
             limit,
         )?;
 
@@ -383,9 +393,10 @@ impl ToolExecutor for InspectionTool {
                     "target_call_id": {"type": "string"},
                     "tool_call_id": {"type": "string"},
                     "id": {"type": "string"},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_TURN_LIMIT},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_RAW_LIMIT, "description": "Raw chunk pages allow up to 100 entries. Other queries allow up to 50."},
                     "turn_id": {"type": "string"},
-                    "llm_call_ordinal": {"type": "integer", "minimum": 1}
+                    "llm_call_ordinal": {"type": "integer", "minimum": 1},
+                    "before_chunk_id": {"type": "integer", "minimum": 1, "description": "For raw_turn, pass the previous page’s oldest_chunk_id with the same turn_id and optional llm_call_ordinal to read earlier chunks."}
                 },
                 "additionalProperties": false
             }),
@@ -1301,6 +1312,75 @@ mod tests {
         assert_eq!(result.output["selected_turn"]["turn_id"], json!(turn_id));
         assert_eq!(result.output["chunks"][0]["llm_call_ordinal"], 1);
         assert_eq!(result.output["chunks"][0]["preview_kind"], "utf8");
+    }
+
+    #[tokio::test]
+    async fn inspect_pages_a_recorded_model_call_back_to_its_first_chunk() {
+        let archive = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/recording/multiplayer-plate-reader.bttrace");
+        let tmp = tempfile::tempdir().unwrap();
+        let fork =
+            bt_recorder::fork_archive(&archive, &tmp.path().join("assay"), None, false).unwrap();
+        let runtime = Arc::new(
+            BelltowerRuntime::open(BelltowerConfig::from_embedded().unwrap(), &fork.database)
+                .unwrap(),
+        );
+        let session_id = fork.continuation.session_id;
+        let branch_id = fork.continuation.parent_branch_id;
+        let turn_id: TurnId = "8dec066b-269e-44e0-ad82-1300455fe14a".parse().unwrap();
+        let expected: Vec<_> = bt_session::SqliteSessionStore::open(&fork.database)
+            .unwrap()
+            .load_all_raw_chunks(session_id)
+            .unwrap()
+            .into_iter()
+            .filter(|row| {
+                row.branch_id == Some(branch_id)
+                    && row.turn_id == Some(turn_id)
+                    && row.llm_call_ordinal == Some(3)
+            })
+            .map(|row| (row.chunk_id, super::render_raw_preview(&row.content).1))
+            .collect();
+        assert_eq!(expected.len(), 98);
+        let inspect = InspectionTool::new(runtime, session_id, branch_id);
+        let mut args = json!({"call_id":"read-page", "query":"raw_turn", "turn_id":turn_id, "llm_call_ordinal":3});
+        let mut pages = Vec::new();
+        loop {
+            let page = inspect
+                .execute(args.clone(), context())
+                .await
+                .unwrap()
+                .output;
+            let rows = page["chunks"].as_array().unwrap();
+            assert!(!rows.is_empty() && rows.len() <= super::DEFAULT_RAW_LIMIT);
+            pages.push(
+                rows.iter()
+                    .map(|row| {
+                        (
+                            row["chunk_id"].as_i64().unwrap(),
+                            row["preview"].as_str().unwrap().to_owned(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            if page["has_more_before"] == false {
+                break;
+            }
+            let oldest = page["oldest_chunk_id"].as_i64().unwrap();
+            assert!(
+                args["before_chunk_id"]
+                    .as_i64()
+                    .is_none_or(|previous| oldest < previous)
+            );
+            args["before_chunk_id"] = json!(oldest);
+        }
+        assert_eq!(
+            pages.into_iter().rev().flatten().collect::<Vec<_>>(),
+            expected
+        );
+        for invalid in [json!(0), json!(-1), json!("last")] {
+            args["before_chunk_id"] = invalid;
+            assert!(inspect.execute(args.clone(), context()).await.is_err());
+        }
     }
 
     #[tokio::test]

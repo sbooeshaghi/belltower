@@ -516,7 +516,7 @@ Recommended shape:
 - `inspect({ query: "plan" })`
 - `inspect({ query: "turns", limit: 10 })`
 - `inspect({ query: "execution", limit: 10 })`
-- `inspect({ query: "raw_turn", turn_id: "...", limit: 20 })`
+- `inspect({ query: "raw_turn", turn_id: "...", limit: 20 })` returns the newest page of recorded provider chunks. When `has_more_before` is true, pass its `oldest_chunk_id` as `before_chunk_id` with the same turn and optional model call number to read the preceding page.
 - `inspect({ query: "lineage" })`
 - `inspect({ query: "workflow" })`
 - later:
