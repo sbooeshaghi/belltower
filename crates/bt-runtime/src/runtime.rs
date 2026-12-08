@@ -79,6 +79,7 @@ pub struct BelltowerRuntime {
     approval_evaluator: Arc<PolicyApprovalEvaluator>,
     image_capabilities: Arc<bt_agent::ImageCapabilities>,
     endpoints: crate::EndpointCache,
+    replay_sizer_for_profile: fn(&str) -> Option<bt_core::ReplaySizer>,
     connections: ConnectionRegistry,
     mcp: McpRegistry,
     models: LocalModelManager,
@@ -127,6 +128,16 @@ impl Drop for ActiveTurnCancellation<'_> {
 pub(crate) use context::TurnContextSummarizationPlan;
 
 impl BelltowerRuntime {
+    /// Supply the adapter projection for offline context preparation.
+    #[must_use]
+    pub fn with_replay_sizer_for_profile(
+        mut self,
+        selector: fn(&str) -> Option<bt_core::ReplaySizer>,
+    ) -> Self {
+        self.replay_sizer_for_profile = selector;
+        self
+    }
+
     pub fn endpoint_cache(&self) -> &crate::EndpointCache {
         &self.endpoints
     }

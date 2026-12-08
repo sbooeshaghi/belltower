@@ -63,20 +63,24 @@ impl OpenAiCompatibleProvider {
     }
 }
 
+pub(super) fn reasoning_replay_sizer(profile: &str) -> Option<bt_core::ReplaySizer> {
+    match profile {
+        "openrouter" => {
+            Some(|target, message| request::replay_chars("openrouter", target, message))
+        }
+        "kimi" => Some(|target, message| request::replay_chars("kimi", target, message)),
+        "openai" => Some(responses::replay_chars),
+        _ => None,
+    }
+}
+
 impl Provider for OpenAiCompatibleProvider {
     fn provider_id(&self) -> &str {
         &self.provider_id
     }
 
     fn reasoning_replay_sizer(&self) -> Option<bt_core::ReplaySizer> {
-        match self.provider_id.as_str() {
-            "openrouter" => {
-                Some(|target, message| request::replay_chars("openrouter", target, message))
-            }
-            "kimi" => Some(|target, message| request::replay_chars("kimi", target, message)),
-            "openai" => Some(responses::replay_chars),
-            _ => None,
-        }
+        reasoning_replay_sizer(&self.provider_id)
     }
 
     fn validate(&self) -> BoxFuture<'_, Result<ConnectionStatus>> {
@@ -700,6 +704,9 @@ fn token_usage_from_openai(usage: &OpenAiUsage) -> Option<TokenUsage> {
 }
 
 #[cfg(test)]
+mod replay_tests;
+
+#[cfg(test)]
 mod tests {
     use super::request::message_to_openai;
     use super::{
@@ -749,66 +756,6 @@ mod tests {
             );
             let other = completion_chunks_from_sse_event(&data, &mut vec![], None).unwrap();
             assert!(other.iter().all(|c| c.reported_cost_usd.is_none()));
-        }
-    }
-
-    #[test]
-    fn router_replay_sizing_tracks_the_actual_route_and_counts_the_wire_form_once() {
-        let provider = OpenAiCompatibleProvider::new(
-            "openrouter",
-            Url::parse("http://localhost/").unwrap(),
-            None,
-        )
-        .unwrap();
-        let detail = serde_json::json!({"type":"reasoning.text","text":"readings ".repeat(500)});
-        let message = Message::new(
-            Role::Assistant,
-            vec![
-                MessagePart::Reasoning {
-                    text: Some("readings ".repeat(500)),
-                    summary: false,
-                    redacted: false,
-                    opaque_replay: None,
-                },
-                MessagePart::Reasoning {
-                    text: None,
-                    summary: false,
-                    redacted: false,
-                    opaque_replay: Some(
-                        serde_json::json!({"provider":"openrouter", "model":"m", "provider_endpoint":"p", "details":[detail]}),
-                    ),
-                },
-            ],
-        );
-        let mut target = bt_core::ReplayTarget {
-            connection: ConnectionId::new("c"),
-            model: "m".into(),
-            endpoint: Some("p".into()),
-            thinking_enabled: false,
-        };
-        let size = provider.reasoning_replay_sizer().unwrap();
-        for route in ["p", "other"] {
-            target.endpoint = Some(route.into());
-            let request = CompletionRequest {
-                provider_endpoint: target.endpoint.clone(),
-                connection_id: target.connection.clone(),
-                model: target.model.clone(),
-                system_prompt: None,
-                messages: vec![message.clone()],
-                tools: vec![],
-                structured_output: None,
-                max_tokens: Some(256),
-                seed: None,
-                temperature: None,
-                thinking: None,
-            };
-            let wire = serde_json::to_value(provider.build_request(request)).unwrap();
-            assert!(wire["messages"][0].get("reasoning").is_none());
-            let expected = wire["messages"][0]
-                .get("reasoning_details")
-                .map_or(0, |d| d.to_string().chars().count());
-            assert_eq!(size(&target, &message), expected);
-            assert_eq!(expected > 0, route == "p");
         }
     }
 
@@ -1004,58 +951,6 @@ mod tests {
         assert_eq!(tool_calls[0].kind, "function");
         assert_eq!(tool_calls[0].function.name, "shell");
         assert_eq!(tool_calls[0].function.arguments, "{\"command\":\"pwd\"}");
-    }
-
-    #[test]
-    fn reasoning_only_assistant_messages_for_openai_compatible_backends_include_empty_content() {
-        let translated = message_to_openai(
-            "local",
-            "model",
-            None,
-            &Message {
-                participant: None,
-                message_id: bt_core::MessageId::new(),
-                role: Role::Assistant,
-                parts: vec![MessagePart::Reasoning {
-                    text: Some("thinking".to_owned()),
-                    summary: false,
-                    redacted: false,
-                    opaque_replay: None,
-                }],
-                created_at: time::OffsetDateTime::now_utc(),
-            },
-        );
-
-        assert_eq!(translated.role, "assistant");
-        assert_eq!(translated.content, Some(json!("")));
-        assert!(translated.tool_calls.is_none());
-        assert!(translated.tool_call_id.is_none());
-    }
-
-    #[test]
-    fn reasoning_only_assistant_messages_for_openai_include_empty_content() {
-        let translated = message_to_openai(
-            "openai",
-            "model",
-            None,
-            &Message {
-                participant: None,
-                message_id: bt_core::MessageId::new(),
-                role: Role::Assistant,
-                parts: vec![MessagePart::Reasoning {
-                    text: Some("thinking".to_owned()),
-                    summary: false,
-                    redacted: false,
-                    opaque_replay: None,
-                }],
-                created_at: time::OffsetDateTime::now_utc(),
-            },
-        );
-
-        assert_eq!(translated.role, "assistant");
-        assert_eq!(translated.content, Some(json!("")));
-        assert!(translated.tool_calls.is_none());
-        assert!(translated.tool_call_id.is_none());
     }
 
     #[test]

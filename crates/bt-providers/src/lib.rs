@@ -41,6 +41,15 @@ pub fn connection_supported(connection: &ConnectionDescriptor) -> bool {
     )
 }
 
+/// Select the live adapter's history projection without constructing a provider.
+#[must_use]
+pub fn reasoning_replay_sizer(profile: &str) -> Option<bt_core::ReplaySizer> {
+    match profile {
+        "anthropic" => Some(anthropic::replay_chars),
+        other => openai::reasoning_replay_sizer(other),
+    }
+}
+
 pub fn provider_for_connection(
     connection: &ConnectionDescriptor,
     credential: Option<RuntimeCredential>,

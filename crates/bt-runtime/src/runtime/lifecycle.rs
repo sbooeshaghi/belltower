@@ -61,6 +61,7 @@ impl BelltowerRuntime {
             approvals,
             image_capabilities: Arc::default(),
             endpoints: Default::default(),
+            replay_sizer_for_profile: |_| None,
             event_bus,
             active_cancellations: Mutex::new(HashMap::new()),
         };

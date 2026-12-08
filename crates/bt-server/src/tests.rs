@@ -3170,6 +3170,70 @@ async fn compact_route_runs_runtime_owned_compaction() {
 }
 
 #[tokio::test]
+async fn manual_compaction_counts_only_replay_for_the_selected_connection() {
+    let mut config = BelltowerConfig::from_embedded().unwrap();
+    let connection = config
+        .connections
+        .iter_mut()
+        .find(|c| c.id.0 == "openai")
+        .unwrap();
+    connection.auth_sources.clear();
+    let server = spawn_server(config).await;
+    let client = api_client(&server);
+    for recorded_connection in ["openai", "another-connection"] {
+        let (session, branch) = server
+            .runtime
+            .create_session(
+                "/tmp/project".into(),
+                ConnectionId::new("openai"),
+                Some("gpt-5.4".into()),
+                SessionToolMode::Standard,
+                None,
+                None,
+            )
+            .unwrap();
+        let mut assistant = Message::text(Role::Assistant, "acknowledged");
+        assistant.parts.push(MessagePart::Reasoning {
+            text: None,
+            redacted: true,
+            summary: false,
+            opaque_replay: Some(json!({
+                "provider": "openai", "connection": recorded_connection, "model": "gpt-5.4",
+                "item": {"type": "reasoning", "encrypted_content": "x".repeat(16_000)}
+            })),
+        });
+        server
+            .runtime
+            .append_raw_message(&session, &branch, assistant, None)
+            .unwrap();
+        server
+            .runtime
+            .append_message(&session, &branch, Role::User, "latest request")
+            .unwrap();
+        let result = client
+            .compact_session(
+                session.session_id,
+                &CompactSessionRequest {
+                    branch_id: branch.branch_id,
+                },
+            )
+            .await
+            .unwrap();
+        if recorded_connection == "openai" {
+            let compaction = result
+                .compaction
+                .expect("dropping replay should save input tokens");
+            assert!(compaction.tokens_before - compaction.tokens_after > 3_900);
+        } else {
+            assert!(
+                result.compaction.is_none(),
+                "foreign replay was never part of the input"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn compact_route_returns_truthful_noop_without_compaction_event() {
     let server = spawn_server(BelltowerConfig::from_embedded().expect("config")).await;
     let client = Client::new();
@@ -11434,8 +11498,11 @@ async fn start_test_server(
     database_path: &std::path::Path,
     temp_dir: Option<TempDir>,
 ) -> TestServer {
-    let runtime =
-        Arc::new(BelltowerRuntime::open(config, database_path).expect("runtime should open"));
+    let runtime = Arc::new(
+        BelltowerRuntime::open(config, database_path)
+            .expect("runtime should open")
+            .with_replay_sizer_for_profile(bt_providers::reasoning_replay_sizer),
+    );
     let token = "test-token".to_owned();
     let state = AppState {
         runtime: runtime.clone(),

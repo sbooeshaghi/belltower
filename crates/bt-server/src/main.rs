@@ -188,11 +188,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         config_dir().join(name).to_string()
     });
-    let runtime = Arc::new(BelltowerRuntime::open_with_workspace(
-        config.clone(),
-        database_path,
-        workspace,
-    )?);
+    let runtime = Arc::new(
+        BelltowerRuntime::open_with_workspace(config.clone(), database_path, workspace)?
+            .with_replay_sizer_for_profile(bt_providers::reasoning_replay_sizer),
+    );
     trace.mark("runtime.open.done");
     let token = match args.join_token_file {
         Some(path) => uuid::Uuid::parse_str(fs::read_to_string(path)?.trim())

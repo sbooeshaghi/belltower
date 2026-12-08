@@ -298,12 +298,21 @@ impl BelltowerRuntime {
             self.endpoint_cache()
                 .cached_endpoint(&connection.id, &model_id, tag)
         });
-        let assembler = ContextAssembler::new(self.config.clone())?.with_route_limits(
-            &connection.provider,
-            &model_id,
-            route.as_ref().and_then(|r| r.context_tokens),
-            route.as_ref().and_then(|r| r.max_output_tokens),
-        );
+        let thinking = execution.thinking().or(thinking);
+        let assembler = ContextAssembler::new(self.config.clone())?
+            .with_route_limits(
+                &connection.provider,
+                &model_id,
+                route.as_ref().and_then(|r| r.context_tokens),
+                route.as_ref().and_then(|r| r.max_output_tokens),
+            )
+            .with_replay_sizing(
+                (self.replay_sizer_for_profile)(connection.provider_profile()),
+                &connection,
+                &model_id,
+                session.provider_endpoint.clone(),
+                thinking.clone(),
+            );
         self.prepare_turn_context_for_resolved_settings(
             &assembler,
             &session,
@@ -312,7 +321,7 @@ impl BelltowerRuntime {
             model_id,
             system_prompt,
             tools,
-            execution.thinking().or(thinking),
+            thinking,
             turn_id,
             settings_revision_id,
             if force_compaction {
