@@ -15,6 +15,8 @@ use std::fmt::Write as _;
 use crate::mirror::{mirrored_event_fields, turn_start_source_label};
 use crate::render::{preview_json, render_message_text, role_name, serialize_json};
 
+mod cost;
+
 const OI_SPAN_KIND: &str = "openinference.span.kind";
 const INPUT_MIME_TYPE: &str = "input.mime_type";
 const OUTPUT_MIME_TYPE: &str = "output.mime_type";
@@ -1109,60 +1111,7 @@ fn llm_span_attributes(
         ));
         attributes.push(int_attr("gen_ai.usage.total_tokens", usage.total_tokens));
     }
-    let evidence = charges.and_then(|charges| charges.get(&(turn_id, llm.ordinal)));
-    let breakdown = llm
-        .cost
-        .as_ref()
-        .filter(|_| !evidence.is_some_and(|charge| charge.replaces_estimate));
-    if let Some(cost) = breakdown {
-        attributes.push(double_attr(oi_attrs::LLM_COST_PROMPT, cost.prompt_usd));
-        attributes.push(double_attr(
-            oi_attrs::LLM_COST_COMPLETION,
-            cost.completion_usd,
-        ));
-        attributes.push(double_attr("belltower.cost.prompt_usd", cost.prompt_usd));
-        attributes.push(double_attr(
-            "belltower.cost.completion_usd",
-            cost.completion_usd,
-        ));
-    }
-    let total = if charges.is_some() {
-        let (reported, configured) = match evidence {
-            Some(charge) => (
-                charge.reported_usd.and_then(|usd| f64::try_from(usd).ok()),
-                charge
-                    .configured_usd
-                    .and_then(|usd| f64::try_from(usd).ok()),
-            ),
-            None => match llm.event_charge {
-                Some(CompletionCharge::Reported(usd)) => (Some(usd), None),
-                Some(charge @ CompletionCharge::Configured(_)) => (None, Some(charge.usd())),
-                _ => (None, None),
-            },
-        };
-        let amounts = [
-            ("belltower.cost.reported_usd", reported),
-            ("belltower.cost.configured_usd", configured),
-            (
-                "belltower.cost.estimated_usd",
-                breakdown.map(|cost| cost.total_usd),
-            ),
-        ];
-        let mut total = None;
-        for (key, usd) in amounts {
-            if let Some(usd) = usd {
-                attributes.push(double_attr(key, usd));
-                *total.get_or_insert(0.0) += usd;
-            }
-        }
-        total
-    } else {
-        llm.event_charge.map(CompletionCharge::usd)
-    };
-    if let Some(usd) = total {
-        attributes.push(double_attr(oi_attrs::LLM_COST_TOTAL, usd));
-        attributes.push(double_attr("belltower.cost.total_usd", usd));
-    }
+    cost::push_attributes(&mut attributes, llm, turn_id, charges);
     push_message_bundle_attributes(
         &mut attributes,
         &llm.input_messages,

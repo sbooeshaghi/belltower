@@ -200,11 +200,7 @@ A charge can arrive without usable token counts. If the provider omits its charg
 the runtime uses the catalog available when the event is committed. It estimates
 a cost only when the reported token classes can all be priced.
 
-The core usage reader selects one amount per completed call. Session usage,
-budget checks, SQL projections, terminal inspection and OpenTelemetry use this
-reader. The web summary counts provider-priced, estimated and unpriced calls,
-including context maintenance. A zero charge is known. Calls in another
-session, including a reviewer, count toward that session's total.
+The session store reconciles charges by session, turn and model call. The usage display, budget checks and turn inspection read that evidence. A frozen OpenTelemetry export uses the price known at its snapshot, including a late provider receipt, a configured rate and an explicit zero. A separate paid attempt can coexist with an estimate for a later attempt. A receipt keeps its own timestamp. The recorded turn finish sets the duration of the work. Live event mirroring preserves what was known when each event was written.
 
 Cost reprojection can recalculate estimates with caller-supplied pricing.
 It preserves observed charges and the append-only journal. Older exports may
