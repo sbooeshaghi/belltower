@@ -830,46 +830,10 @@
       },
       "type": "object"
     },
-    "ContextCheckpoint": {
-      "additionalProperties": false,
-      "description": "Portable working history at a checkpoint. The ordered IDs include the\nsynthetic summary at its actual position. Later messages remain visible.",
-      "properties": {
-        "message_ids": {
-          "items": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "through_event_id": {
-          "format": "uuid",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "through_message_id": {
-          "format": "uuid",
-          "type": "string"
-        },
-        "tool_previews": {
-          "items": {
-            "$ref": "#/$defs/ContextToolPreview"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "through_message_id",
-        "message_ids"
-      ],
-      "type": "object"
-    },
     "ContextCompactionPhase": {
       "enum": [
         "manual",
-        "pre_turn",
-        "post_tool"
+        "pre_turn"
       ],
       "type": "string"
     },
@@ -912,30 +876,6 @@
       "required": [
         "present",
         "char_count"
-      ],
-      "type": "object"
-    },
-    "ContextToolPreview": {
-      "additionalProperties": false,
-      "description": "The bounded excerpt that replaced one result part in the working prompt.",
-      "properties": {
-        "message_id": {
-          "format": "uuid",
-          "type": "string"
-        },
-        "part_index": {
-          "format": "uint",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "preview": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "message_id",
-        "part_index",
-        "preview"
       ],
       "type": "object"
     },
@@ -2658,16 +2598,6 @@
             "ContextCompacted": {
               "additionalProperties": false,
               "properties": {
-                "checkpoint": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/ContextCheckpoint"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
                 "compaction_id": {
                   "default": "00000000-0000-0000-0000-000000000000",
                   "format": "uuid",

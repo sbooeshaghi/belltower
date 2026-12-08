@@ -17,7 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use time::OffsetDateTime;
 
 pub const LEGACY_SESSION_EXPORT_BUNDLE_SCHEMA_VERSION: u32 = 1;
-pub const SESSION_BT_SCHEMA_VERSION: u32 = 2;
+pub const SESSION_BT_SCHEMA_VERSION: u32 = 3;
 pub const SESSION_BT_MANIFEST: &str = "manifest.json";
 pub const SESSION_BT_EVENTS: &str = "events.jsonl";
 pub const SESSION_BT_RAW_CHUNK_REFS: &str = "raw_chunk_refs.jsonl";
@@ -1332,20 +1332,32 @@ fn emit_session_bundle(
     )?);
 
     checksums.sort_by(|left, right| left.path.cmp(&right.path));
-    // Text-only sessions retain their original checksum tree and bundle identity.
     let mut schema_version = 1;
     for record in &event_records {
         let payload = &record.event.payload;
-        if payload.images().next().is_some()
-            || matches!(payload,
-            PortableEventPayload::TurnContextManifestRecorded { manifest } if !manifest.request_images()?.is_empty())
-        {
-            schema_version = SESSION_BT_SCHEMA_VERSION;
+        if matches!(
+            payload,
+            PortableEventPayload::ContextCompacted {
+                phase: bt_core::ContextCompactionPhase::PostTool,
+                ..
+            } | PortableEventPayload::ContextCompacted {
+                checkpoint: Some(_),
+                ..
+            }
+        ) {
+            schema_version = 3;
             break;
         }
+        if schema_version == 1
+            && (payload.images().next().is_some()
+                || matches!(payload,
+            PortableEventPayload::TurnContextManifestRecorded { manifest } if !manifest.request_images()?.is_empty()))
+        {
+            schema_version = 2;
+        }
     }
-    // Verification re-exports an imported snapshot byte for byte, including early
-    // development snapshots that encoded images before v2 was introduced.
+    // A verified, unchanged import keeps its original encoding, even when an
+    // early writer assigned too low a version for an image or checkpoint.
     if let Some(original) =
         original_encoding.filter(|original| original.event_count == event_records.len())
     {

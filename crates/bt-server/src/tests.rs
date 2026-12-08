@@ -1118,7 +1118,7 @@ fn openapi_document_is_generated_from_server_routes_and_protocol_schemas() {
 fn openapi_exposes_the_published_journal_schema_in_history_and_sse() {
     let document = super::openapi::openapi_document();
     let components = &document["components"]["schemas"];
-    let published = include_str!("../../../schema/belltower-event-v2.schema.json")
+    let published = include_str!("../../../schema/belltower-event-v3.schema.json")
         .replace("#/$defs/", "#/components/schemas/");
     let mut event: Value = serde_json::from_str(&published).unwrap();
     let root = event.as_object_mut().unwrap();

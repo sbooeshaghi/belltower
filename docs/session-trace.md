@@ -39,7 +39,7 @@ The runtime appends events to SQLite. The browser and terminal replay the commit
 | `attributes` | A map from string keys to JSON values. Namespaced keys carry additional observations such as workspace execution details. |
 | `seq_id` | Store-assigned integer on committed live events. It orders appends across the whole journal, so a single session can have gaps. The portable event omits it. |
 
-`GET /sessions/{id}/events` returns `session_id`, up to 500 `events`, and the session's `last_seq_id`. Page forward with the `Last-Event-ID` header set to the last event **you consumed**. The session head can be ahead of that page. The same header resumes `GET /sessions/{id}/events/stream`. An SSE message uses the sequence as its ID, the dotted kind as its event name, and an object with `id`, `event`, `protocol_version`, and the envelope in `data`. Retain the durable event ID for cross-store references. [Event schema](../schema/belltower-event-v2.schema.json) · [HTTP contract](api/openapi.yaml)
+`GET /sessions/{id}/events` returns `session_id`, up to 500 `events`, and the session's `last_seq_id`. Page forward with the `Last-Event-ID` header set to the last event **you consumed**. The session head can be ahead of that page. The same header resumes `GET /sessions/{id}/events/stream`. An SSE message uses the sequence as its ID, the dotted kind as its event name, and an object with `id`, `event`, `protocol_version`, and the envelope in `data`. Retain the durable event ID for cross-store references. [Event schema](../schema/belltower-event-v3.schema.json) · [HTTP contract](api/openapi.yaml)
 
 ### What the events mean
 
@@ -78,7 +78,7 @@ The runtime appends events to SQLite. The browser and terminal replay the commit
 | Queue and control | `session.queued_message.enqueued`, `session.queued_message.resolved`, `session.steered`, `session.steers.resolved`, `session.cancelled`, `session.cancel.cleared` |
 | Other recorded work | `plan.updated`, `budget.configured`, `budget.checkpoint`, `context.compacted`, `operator.command.recorded`, `session.error` |
 
-The JSON Schema lists the required and optional fields of every payload. Each variant and its dotted kind are declared together. [Payload schemas](../schema/belltower-event-v2.schema.json) · [Event declarations](../crates/bt-core/src/events/payload.rs)
+The JSON Schema lists the required and optional fields of every payload. Each variant and its dotted kind are declared together. [Payload schemas](../schema/belltower-event-v3.schema.json) · [Event declarations](../crates/bt-core/src/events/payload.rs)
 
 A human workspace terminal uses `operator.command.recorded` on the chat branch. Group events by the terminal UUID in `raw_input` and read them in sequence order. The `output` of `terminal.open` contains JSON with the participant, columns and rows. Each `terminal.output` contains a Base64 chunk of the exact display bytes, including terminal control sequences. Decode each chunk separately before joining the bytes. The `output` of `terminal.close` gives the reason the stream ended. The journal captures what appeared on the terminal, including commands echoed by the shell.
 
@@ -98,11 +98,11 @@ task.bttrace                              ZIP
     checksums.json                        Session file checksums
 ```
 
-The inner session manifest and checksum tree carry the event format version. Writers use v1 when there are no image references and v2 when a message, tool result, or recorded model request includes one. Readers accept both. Re-exporting an imported, unmodified snapshot preserves its original bytes, including early v1 snapshots that contained images. The outer archive and derived task document keep their own versions.
+The inner session manifest and checksum tree carry the event format version. New snapshots use the earliest format that describes every event. Text events use v1. An image referenced by a message, tool result or model request requires at least v2. Compaction after tools return, or a compaction record with a checkpoint, requires v3. Readers accept all three versions. An unchanged imported snapshot keeps its original bytes, even if an earlier development build labeled an image or checkpoint with an older version. The outer archive and derived task document keep their own versions.
 
-**Portable events.** Each line of `events.jsonl` wraps the portable `event` with a zero-based `bundle_event_ordinal`, a dotted `event_kind`, and an `event_hash`. The hash covers the compact, recursively key-sorted JSON of the nested event. Export replaces typed local chunk IDs with `raw_chunk_content_ref` hashes and removes store-local context sequence references. Arbitrary tool arguments, outputs, and attributes retain their own keys and values. [Portable event schema](../schema/belltower-portable-event-v2.schema.json)
+**Portable events.** Each line of `events.jsonl` wraps the portable `event` with a zero-based `bundle_event_ordinal`, a dotted `event_kind`, and an `event_hash`. The hash covers the compact, recursively key-sorted JSON of the nested event. Export replaces typed local chunk IDs with `raw_chunk_content_ref` hashes and removes store-local context sequence references. Arbitrary tool arguments, outputs, and attributes retain their own keys and values. [Portable event schema](../schema/belltower-portable-event-v3.schema.json)
 
-**Session manifest.** The inner manifest records the session's settings, status, parent IDs, branches, branch heads, and event ranges. It also identifies the producer, content references, artifact mode, and redaction policy. A branch head references an event by session, branch, ordinal, UUID, and event hash. The manifest's `bundle_hash` is the SHA-256 of the bytes of `checksums.json`. [Bundle manifest schema](../schema/belltower-bundle-manifest-v2.schema.json)
+**Session manifest.** The inner manifest records the session's settings, status, parent IDs, branches, branch heads, and event ranges. It also identifies the producer, content references, artifact mode, and redaction policy. A branch head references an event by session, branch, ordinal, UUID, and event hash. The manifest's `bundle_hash` is the SHA-256 of the bytes of `checksums.json`. [Bundle manifest schema](../schema/belltower-bundle-manifest-v3.schema.json)
 
 **Raw model evidence.** A row in `raw_chunk_refs.jsonl` links a `chunk_ordinal` to a content hash, path, and byte length, with the available event, branch, turn, provider, stream, and call context. Several events can reference the same occurrence. Identical blobs are stored once. The assay below has 24 recorded chunks in 17 distinct blobs.
 
@@ -237,9 +237,9 @@ The native source of truth is the ordered journal, its captured bytes, and the d
 
 | Representation | Where it gets its facts | Contract |
 | --- | --- | --- |
-| Live event | `bt-core` declares the envelope and each payload. HTTP history returns these events. Each ordinary SSE frame wraps one under `data`. Stream errors carry a protocol error. | [Event v2](../schema/belltower-event-v2.schema.json) · [OpenAPI](api/openapi.yaml) |
-| One portable `events.jsonl` line | `bt-session` uses the same payload declaration. It translates database references, removes local cursors, and adds the ordinal, kind, and hash. | [Portable event v2](../schema/belltower-portable-event-v2.schema.json) |
-| Inner session `manifest.json` | The exporter freezes session and branch records plus an inventory of their evidence. | [Bundle manifest v2](../schema/belltower-bundle-manifest-v2.schema.json) |
+| Live event | `bt-core` declares the envelope and each payload. HTTP history returns these events. Each ordinary SSE frame wraps one under `data`. Stream errors carry a protocol error. | [Event v3](../schema/belltower-event-v3.schema.json) · [OpenAPI](api/openapi.yaml) |
+| One portable `events.jsonl` line | `bt-session` uses the same payload declaration. It translates database references, removes local cursors, and adds the ordinal, kind, and hash. | [Portable event v3](../schema/belltower-portable-event-v3.schema.json) |
+| Inner session `manifest.json` | The exporter freezes session and branch records plus an inventory of their evidence. | [Bundle manifest v3](../schema/belltower-bundle-manifest-v3.schema.json) |
 | Outer `manifest.json` | The packer inventories the package members and hashes their bytes. | [Trace archive v1](../schema/belltower-trace-archive-v1.schema.json) |
 | `task.json` | A versioned adapter derives the session tree, chat entries, source ranges and content scope. Ingestion rebuilds this view from the evidence and checks agreement. | [Current task schema](../schema/belltower-task-v3.schema.json) · [v2](../schema/belltower-task-v2.schema.json) · [v1](../schema/belltower-task-v1.schema.json) |
 

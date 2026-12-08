@@ -11,10 +11,12 @@ use std::path::{Path, PathBuf};
 
 use crate::export::{hash_bytes, validate_bundle_relative_path};
 use crate::{
-    SESSION_BT_CHECKSUMS, SESSION_BT_EVENTS, SESSION_BT_MANIFEST, SESSION_BT_SCHEMA_VERSION,
-    SessionBundleChecksums, validate_session_bundle_directory,
+    SESSION_BT_CHECKSUMS, SESSION_BT_EVENTS, SESSION_BT_MANIFEST, SessionBundleChecksums,
+    validate_session_bundle_directory,
 };
 
+// The remote heads index has its own format, independent of event payloads.
+const REMOTE_HEADS_VERSION: u32 = 2;
 const SESSION_BT_REMOTE_HEADS: &str = "heads.json";
 const SESSION_BT_REMOTE_LOCK: &str = ".heads.lock";
 const SESSION_BT_REMOTE_BUNDLES_DIR: &str = "bundles";
@@ -388,7 +390,7 @@ fn read_remote_state(
         read_existing_remote_state(session_dir, session_id)
     } else {
         Ok(SessionBundleRemoteState {
-            schema_version: SESSION_BT_SCHEMA_VERSION,
+            schema_version: REMOTE_HEADS_VERSION,
             session_id,
             default_branch_id: None,
             branch_heads: Vec::new(),
@@ -403,7 +405,7 @@ fn read_existing_remote_state(
     let state_path = session_dir.join(SESSION_BT_REMOTE_HEADS);
     let bytes = fs::read(&state_path)?;
     let state: SessionBundleRemoteState = serde_json::from_slice(&bytes)?;
-    if state.schema_version != SESSION_BT_SCHEMA_VERSION {
+    if !(1..=REMOTE_HEADS_VERSION).contains(&state.schema_version) {
         return Err(invalid_sync(format!(
             "unsupported remote schema version {}",
             state.schema_version
@@ -586,7 +588,7 @@ mod tests {
         write_remote_state(
             &session,
             &SessionBundleRemoteState {
-                schema_version: SESSION_BT_SCHEMA_VERSION,
+                schema_version: 1,
                 session_id: id,
                 default_branch_id: Some(branch),
                 branch_heads: vec![SessionBundleRemoteHead {

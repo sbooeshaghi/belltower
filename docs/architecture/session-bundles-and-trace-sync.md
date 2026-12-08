@@ -272,9 +272,9 @@ The `event` field in each `SessionBundleEventRecord` is a
 `PortableEventEnvelope`, not an `EventEnvelope` with keys removed after generic
 JSON serialization. The contracts are published separately:
 
-- `schema/belltower-event-v2.schema.json` describes the live/store
+- `schema/belltower-event-v3.schema.json` describes the live/store
   `EventEnvelope`, including `seq_id` and store-local raw chunk row ids.
-- `schema/belltower-portable-event-v2.schema.json` describes one complete
+- `schema/belltower-portable-event-v3.schema.json` describes one complete
   `events.jsonl` record, including its strict portable envelope and
   discriminated portable payload.
 

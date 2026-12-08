@@ -9293,10 +9293,29 @@ fn context_compaction_checkpoint_compares_the_visible_predecessor_and_turn_owner
 
 #[test]
 fn continuous_export_prefix_stability_with_context_compacted_event() {
-    // Compaction will soon append context.compacted events mid-stream. For
-    // continuous export they must behave as ordinary appended evidence: the
-    // already-exported prefix stays byte-identical, and the compaction
-    // event itself round-trips with its store-local seq refs stripped.
+    use bt_core::ContextCompactionPhase::{PostTool, PreTurn};
+    let kept = bt_core::MessageId::new();
+    let checkpoint = bt_core::ContextCheckpoint {
+        through_message_id: kept,
+        through_event_id: None,
+        message_ids: vec![kept],
+        tool_previews: Vec::new(),
+    };
+    for (phase, checkpoint, version) in [
+        (PreTurn, None, 1),
+        (PostTool, None, 3),
+        (PreTurn, Some(checkpoint.clone()), 3),
+        (PostTool, Some(checkpoint), 3),
+    ] {
+        check_compaction_export(phase, checkpoint, version);
+    }
+}
+
+fn check_compaction_export(
+    phase: bt_core::ContextCompactionPhase,
+    checkpoint: Option<bt_core::ContextCheckpoint>,
+    expected_version: u32,
+) {
     let (file, session, branch) = continuous_export_growing_store();
     let bundle_a = continuous_export_bundle(file.path(), session.session_id);
 
@@ -9312,14 +9331,14 @@ fn continuous_export_prefix_stability_with_context_compacted_event() {
                 previous_compaction_id: None,
                 first_compaction_id: None,
                 trigger: bt_core::ContextCompactionTrigger::TokenBudget,
-                phase: bt_core::ContextCompactionPhase::PreTurn,
+                phase,
                 status: bt_core::ContextCompactionStatus::Completed,
                 reason: Some("token budget exceeded".to_owned()),
                 provider: Some("test".to_owned()),
                 model: Some("test-model".to_owned()),
                 context_boundary_seq_id: Some(3),
                 summary_message_id: None,
-                checkpoint: None,
+                checkpoint: checkpoint.clone(),
                 first_kept_message_id: None,
                 first_kept_branch_id: Some(branch.branch_id),
                 first_kept_seq_id: Some(2),
@@ -9345,6 +9364,14 @@ fn continuous_export_prefix_stability_with_context_compacted_event() {
     drop(store);
     let bundle_b = continuous_export_bundle(file.path(), session.session_id);
 
+    assert_eq!(
+        continuous_export_manifest(bundle_a.path()).schema_version,
+        1
+    );
+    assert_eq!(
+        continuous_export_manifest(bundle_b.path()).schema_version,
+        expected_version
+    );
     let events_a = fs::read(bundle_a.path().join(SESSION_BT_EVENTS)).expect("events A");
     let events_b = fs::read(bundle_b.path().join(SESSION_BT_EVENTS)).expect("events B");
     assert!(
@@ -9356,9 +9383,15 @@ fn continuous_export_prefix_stability_with_context_compacted_event() {
     assert_eq!(records_b.len(), 9);
     let compacted = &records_b[4];
     assert_eq!(compacted.event_kind, "context.compacted");
-    let PortableEventPayload::ContextCompacted { summary, .. } = &compacted.event.payload else {
+    let PortableEventPayload::ContextCompacted {
+        summary,
+        checkpoint: exported_checkpoint,
+        ..
+    } = &compacted.event.payload
+    else {
         panic!("expected portable context compaction payload");
     };
+    assert_eq!(exported_checkpoint, &checkpoint);
     assert_eq!(summary, "compacted early turns");
     let portable_payload =
         serde_json::to_value(&compacted.event.payload).expect("portable payload value");
@@ -9371,6 +9404,14 @@ fn continuous_export_prefix_stability_with_context_compacted_event() {
     imported
         .import_session_bundle_directory(bundle_b.path())
         .expect("compacted bundle imports");
+    let reexport = tempdir().unwrap();
+    imported
+        .export_session_bundle_directory(session.session_id, reexport.path())
+        .unwrap();
+    assert_eq!(
+        continuous_export_dir_bytes(bundle_b.path()),
+        continuous_export_dir_bytes(reexport.path())
+    );
     let imported_events = imported
         .load_all_events(session.session_id)
         .expect("imported events");
