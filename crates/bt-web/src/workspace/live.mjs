@@ -165,8 +165,8 @@ export function mentionsAgent(text) {
 export function agentActivity(previous, event) {
   const p = event.payload;
   const completion = p.CompletionRequested || p.CompletionChunk || p.CompletionFinished;
-  if (isContextMaintenance(completion?.llm_call_ordinal)) return previous;
-  if (p.TurnFinished || p.SessionError) return '';
+  if (isContextMaintenance(completion?.llm_call_ordinal)) return 'Compacting context';
+  if (p.ContextCompacted || p.TurnFinished || p.SessionError) return '';
   if (p.TurnStarted) return 'Starting';
   if (p.CompletionRequested) return 'Contacting model';
   if (p.ToolApprovalRequested) return 'Awaiting approval';

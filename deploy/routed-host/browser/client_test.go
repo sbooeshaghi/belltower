@@ -41,6 +41,11 @@ func TestHostTLSProtectsHTTPAndChecksTheInvitedCertificate(t *testing.T) {
 		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
 	recorded := make(chan []byte, 2)
 	const marker = "only the workspace reads this proof"
+	const firstFrame = "data: first delta\n\n"
+	const lastFrame = "data: " + marker + "\n\n"
+	readFirst := make(chan struct{})
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ws, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -70,7 +75,13 @@ func TestHostTLSProtectsHTTPAndChecksTheInvitedCertificate(t *testing.T) {
 			if string(data) != marker {
 				t.Errorf("wrong proof body %q", data)
 			}
-			fmt.Fprintf(host, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\nSet-Cookie: mine=host; Secure; HttpOnly; Path=/\r\n\r\n%s", len(marker), marker)
+			fmt.Fprintf(host, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\nSet-Cookie: mine=host; Secure; HttpOnly; Path=/\r\n\r\n%x\r\n%s\r\n", len(firstFrame), firstFrame)
+			// A buffering transport cannot see the final frame until it delivers the first.
+			select {
+			case <-readFirst:
+				fmt.Fprintf(host, "%x\r\n%s\r\n0\r\n\r\n", len(lastFrame), lastFrame)
+			case <-ctx.Done():
+			}
 		}()
 		io.Copy(wire, io.TeeReader(encrypted, &outgoing))
 		ws.CloseNow()
@@ -88,16 +99,19 @@ func TestHostTLSProtectsHTTPAndChecksTheInvitedCertificate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "POST", "https://workspace.invalid/proof", strings.NewReader(marker))
 	response, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
+	first := make([]byte, len(firstFrame))
+	if _, err := io.ReadFull(response.Body, first); err != nil || string(first) != firstFrame {
+		t.Fatalf("first frame was not streamed: %q, %v", first, err)
+	}
+	close(readFirst)
 	b, err := io.ReadAll(response.Body)
 	response.Body.Close()
-	if err != nil || string(b) != marker {
+	if err != nil || string(b) != lastFrame {
 		t.Fatalf("wrong response: %q, %v", b, err)
 	}
 	u, _ := url.Parse("https://workspace.invalid")

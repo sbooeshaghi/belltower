@@ -216,7 +216,10 @@ fn thin_payload(tag: &str, v: &Value) -> Value {
             );
             out
         }
-        "ContextCompacted" => json!({"reason":"summary=fallback_digest"}),
+        "ContextCompacted" => fields(
+            v,
+            &["reason", "status", "messages_before", "messages_after"],
+        ),
         "SessionParticipantsRecorded" => {
             let mut names = serde_json::Map::new();
             if let Some(dir) = v["participants"].as_object() {

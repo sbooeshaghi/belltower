@@ -1,5 +1,5 @@
 import {budgetScopes, budgetValues, durationText, formatUsd, imageInput, taskUsage, workspaceFetch, workspacePath, workspaceStorageScope} from './live.mjs';
-import {renderProse} from './prose.mjs';
+import {renderProse, renderStreamingProse} from './prose.mjs';
 import {addressesPerson, bindMentions, mentionOptions, mentionParts} from './mentions.mjs';
 import {previewSpaces, bindSpaces, chooseAudience} from './preview.mjs';
 import {directMessages} from './direct-messages.mjs';
@@ -1091,6 +1091,7 @@ async function start() {
         if (view.eventIds.has(event.event_id)) return;
         const type = kind(event);
         const payload = event.payload[type];
+        const activeBranch = event.branch_id === view.branch;
         if (!historical && type === 'MessageAppended' && view === selected) requestAnimationFrame(markVisible);
         if (!historical && event.seq_id >= (view.agentStatusSeq ?? 0)) {
           const label = eventLabel(event);
@@ -1121,7 +1122,7 @@ async function start() {
           }
           return;
         }
-        if (event.branch_id === view.branch) {
+        if (activeBranch) {
           if (type === 'TurnStarted') view.activeTurn = event.turn_id || payload.turn_id;
           if (type === 'TurnFinished' && view.activeTurn === (event.turn_id || payload.turn_id)) view.activeTurn = null;
           if (!historical && selected === view && (type === 'TurnStarted' || type === 'TurnFinished')) drawActivity();
@@ -1136,7 +1137,7 @@ async function start() {
             view.events.push(event);
             view.eventIds.add(event.event_id);
           }
-          if (historical) return;
+          if (historical || !activeBranch || isContextMaintenance(payload.llm_call_ordinal)) return;
           const call = view.liveCall;
           view.partial = appendChunk(view.partial, event, call?.turn === event.turn_id && call.ordinal === payload.llm_call_ordinal ? call.model : undefined);
           if (!view.partial) return;
@@ -1148,7 +1149,7 @@ async function start() {
           view.events.push(event);
           view.eventIds.add(event.event_id);
           view.dirty = true;
-          const primaryRequest = type === 'CompletionRequested' && !isContextMaintenance(payload.llm_call_ordinal);
+          const primaryRequest = activeBranch && type === 'CompletionRequested' && !isContextMaintenance(payload.llm_call_ordinal);
           if (primaryRequest) {
             view.liveCall = {turn:event.turn_id, ordinal:payload.llm_call_ordinal, model:callModel(payload)};
           }
@@ -1157,8 +1158,8 @@ async function start() {
             if (view === selected) setStatus('');
           }
           if (!historical && type === 'SessionSpawned' && !sessions.has(payload.child_session_id)) void refreshWorkflow();
-          if (type === 'TurnStarted' || type === 'TurnFinished' || primaryRequest || type === 'SessionError'
-              || (type === 'MessageAppended' && payload.message.role === 'Assistant')) view.partial = null;
+          if (activeBranch && (type === 'TurnStarted' || type === 'TurnFinished' || primaryRequest || type === 'SessionError'
+              || (type === 'MessageAppended' && payload.message.role === 'Assistant'))) view.partial = null;
           if (type === 'ToolCallRequested') view.tools.set(payload.call_id ?? event.event_id, event);
           if (type === 'ToolApprovalRequested') view.approvals.set(payload.call_id ?? event.event_id, event);
           if (type === 'ToolApprovalResolved' || type === 'ToolExecutionFinished') view.approvals.delete(payload.call_id);
@@ -1201,7 +1202,7 @@ async function start() {
             candidate.dirty = false;
           }
           const follow = !selected?.searchContext && !$('search').value.trim() && nearLatest();
-          renderPeople();
+          if (redraw) renderPeople();
           if (selected?.searchContext) renderLiveActions();
           else if (redraw) {
             if (follow) renderThread();
@@ -2464,13 +2465,17 @@ async function start() {
       return;
     }
     thread.querySelector('.empty')?.remove();
+    const call = partial.event.turn_id + '/' + partial.ordinal;
+    if (reply && reply.dataset.streaming !== call) { reply.remove(); reply = null; }
     for (const kind of ['reasoning', 'summary']) {
       let reasoning = thread.querySelector('[data-stream-reasoning="' + kind + '"]');
+      const key = reasoningKey(partial.event, partial.ordinal, kind === 'summary');
+      if (reasoning && reasoning.dataset.record !== key) { reasoning.remove(); reasoning = null; }
       if (!partial[kind]) { reasoning?.remove(); continue; }
       if (!reasoning) {
         reasoning = reasoningDetails(partial.event, '', '', false, kind === 'summary');
         reasoning.dataset.streamReasoning = kind;
-        reasoning.dataset.record = reasoningKey(partial.event, partial.ordinal, kind === 'summary');
+        reasoning.dataset.record = key;
         reasoning.open = disclosure?.get(reasoning.dataset.record)?.open || false;
         thread.insertBefore(reasoning, reply);
       }
@@ -2479,11 +2484,20 @@ async function start() {
     if (partial.text) {
       if (!reply) {
         reply = renderBlock({...partial, text:''}, '');
-        reply.querySelector('.message-body').replaceChildren(document.createTextNode(''));
-        reply.dataset.streaming = '';
+        reply.dataset.streaming = call;
         thread.append(reply);
       }
-      updatePartialText(reply.querySelector('.message-body'), partial.text, partial.omittedAfter?.text);
+      const body = reply.querySelector('.message-body');
+      const gap = partial.omittedAfter?.text;
+      if (gap == null) renderStreamingProse(body, partial.text);
+      else {
+        // A reconnect snapshot can omit the middle of a long reply. A Markdown
+        // fence or formula must never span those missing bytes.
+        if (!body.querySelector('.stream-gap')) body.replaceChildren(element('div'),
+          element('span', '… Live snapshot truncated …', 'stream-gap'), element('div'));
+        renderStreamingProse(body.firstChild, partial.text.slice(0, gap));
+        renderStreamingProse(body.lastChild, partial.text.slice(gap));
+      }
     }
   }
 

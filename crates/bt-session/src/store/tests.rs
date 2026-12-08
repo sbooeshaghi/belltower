@@ -3974,6 +3974,81 @@ fn chat_window_recovers_partial_model_and_pending_actions_before_the_page() {
 }
 
 #[test]
+fn reconnecting_during_compaction_restores_the_activity_and_then_its_checkpoint() {
+    let db = NamedTempFile::new().unwrap();
+    let mut store = SqliteSessionStore::open(db.path()).unwrap();
+    let (session, branch) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+    let sid = session.session_id;
+    let turn = TurnId::new();
+    store
+        .append_event(&turn_started_event(&session, &branch, turn))
+        .unwrap();
+    let event =
+        |p| EventEnvelope::new(sid, branch.branch_id, SpanKind::Agent, p).with_turn_id(turn);
+    let maintenance = bt_core::post_tool_maintenance_ordinal(2);
+    for ordinal in [1, maintenance] {
+        store
+            .append_event(&event(EventPayload::CompletionRequested {
+                llm_call_ordinal: ordinal,
+                provider: "local".into(),
+                model: "sample".into(),
+                message_count: 1,
+            }))
+            .unwrap();
+        store
+            .append_event(&event(EventPayload::CompletionChunk {
+                llm_call_ordinal: Some(ordinal),
+                raw_chunk_index: None,
+                deltas: vec![bt_core::CompletionDelta::AppendText {
+                    text: "draft".into(),
+                }],
+            }))
+            .unwrap();
+    }
+    let page = store.chat_window(sid, None).unwrap();
+    assert!(page.partial.is_none());
+    assert!(
+        page.context
+            .iter()
+            .chain(&page.events)
+            .any(|e| e.payload["CompletionRequested"]["llm_call_ordinal"] == maintenance)
+    );
+    let checkpoint = event(
+        serde_json::from_value(serde_json::json!({"ContextCompacted":{
+            "summary":"x".repeat(64 * 1024), "messages_before":80, "messages_after":16,
+            "tokens_before":17_866, "tokens_after":8_937, "files_read":[], "files_modified":[],
+            "reason":"token_budget"
+        }}))
+        .unwrap(),
+    );
+    store.append_event(&checkpoint).unwrap();
+    // An older workspace may still be reading with its fallback-only index.
+    store.connection.execute_batch("DROP INDEX idx_events_chat_seq_v2;
+        CREATE INDEX idx_events_chat_seq ON events(session_id,seq_id) WHERE event_kind='context.compacted'
+        AND instr(json_extract(event_json,'$.payload.ContextCompacted.reason'),'summary=fallback_digest')").unwrap();
+    drop(store);
+    let store = SqliteSessionStore::open(db.path()).unwrap();
+    assert!(store.connection.prepare("SELECT seq_id FROM events INDEXED BY idx_events_chat_seq
+        WHERE event_kind='context.compacted' AND instr(json_extract(event_json,'$.payload.ContextCompacted.reason'),'summary=fallback_digest')").is_ok());
+    let page = store.chat_window(sid, None).unwrap();
+    let shown = page
+        .events
+        .iter()
+        .find(|e| e.event_id == checkpoint.event_id)
+        .unwrap();
+    assert!(shown.deferred);
+    assert_eq!(shown.payload["ContextCompacted"]["reason"], "token_budget");
+    assert_eq!(shown.payload["ContextCompacted"]["messages_after"], 16);
+    assert!(
+        store
+            .chat_display_source(sid, checkpoint.event_id)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
 fn latest_chat_window_recovers_only_the_pending_fifo_head_after_a_long_failed_turn() {
     let mut store = SqliteSessionStore::open_in_memory().unwrap();
     let (session, branch) = sample_session();

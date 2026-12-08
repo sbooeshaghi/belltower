@@ -44,6 +44,6 @@ separately.
 - Be factual. Do not invent content that is not present in the input.
 - Write plain text only: no markdown tables, no code fences.
 
-End with Lookup hints: a few distinctive search terms and supplied message_id \
-values for important evidence. Copy IDs exactly. The agent can find additional \
-messages with session_search and reread an original using inspect with query=message.";
+End with Lookup hints: a few distinctive terms for session_search. Belltower \
+appends the source message IDs for inspect. When referring to an identifier \
+inside a tool result, preserve its original type and purpose.";

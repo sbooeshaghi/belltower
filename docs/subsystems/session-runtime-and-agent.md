@@ -432,7 +432,8 @@ Compaction must remain a canonical event and record:
 - the synthetic summary message id
 - the first kept message id, branch id, and sequence id — message-id refs
   are mandatory (seq ids are stripped from portable bundles)
-- compaction latency
+- time spent assembling the checkpoint locally (`latency_ms`). The maintenance
+  call's `completion.finished` records the time spent on the provider request
 - what was dropped or summarized
 - the replacement summary (and, in `reason`, whether it was model-written
   or the digest fallback)

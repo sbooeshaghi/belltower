@@ -534,7 +534,7 @@ fn streamed_assistant_text_commits_completed_lines_and_keeps_partial_tail_live()
 }
 
 #[test]
-fn context_maintenance_does_not_stream_text_or_change_the_assistant_status() {
+fn context_maintenance_displays_activity_without_streaming_its_private_text() {
     let mut app = test_app();
     app.set_task_status("Working", Some("primary model".to_owned()));
     let ready_status = app.status.clone();
@@ -583,9 +583,16 @@ fn context_maintenance_does_not_stream_text_or_change_the_assistant_status() {
     assert!(!lines_to_text(&app.active_view_lines(80)).contains("Internal summary draft"));
     assert_eq!(app.status, ready_status);
     assert_eq!(
-        app.task_status.as_ref().unwrap().detail.as_deref(),
-        Some("primary model")
+        app.task_status.as_ref().unwrap().header,
+        "Compacting context"
     );
+    let checkpoint = serde_json::from_value(serde_json::json!({"ContextCompacted":{
+        "messages_before":80, "messages_after":16, "tokens_before":17_866,"tokens_after":8_937,
+        "files_read":[], "files_modified":[]
+    }}))
+    .unwrap();
+    app.apply_stream_event(event(7, checkpoint));
+    assert!(app.task_status.is_none());
 }
 
 #[test]

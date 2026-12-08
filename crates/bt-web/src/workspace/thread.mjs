@@ -182,15 +182,16 @@ export function conversation(events, display = id => id, reportSources, queueHea
         reports.set(key, block);
       }
       add(block);
-    } else if (tag === 'ContextCompacted' && data.reason?.includes('summary=fallback_digest')) {
+    } else if (tag === 'ContextCompacted') {
+      const fallback = data.reason?.includes('summary=fallback_digest');
+      const count = Number.isInteger(data.messages_before) && Number.isInteger(data.messages_after)
+        ? ` · ${data.messages_before} → ${data.messages_after} messages` : '';
+      const text = data.status === 'failed' ? 'Context compaction failed.'
+        : fallback ? 'Context summary used a fallback. The turn continued.' : 'Context compacted' + count;
       const failed = summaryFailures.get(event.turn_id);
-      if (failed) {
-        failed.type = 'notice';
-        failed.text = 'Context summary used a fallback. The turn continued.';
-        summaryFailures.delete(event.turn_id);
-      } else {
-        add({type:'notice', event, text:'Context summary used a fallback. The turn continued.'});
-      }
+      if (failed && fallback) Object.assign(failed, {type:'notice', event, text});
+      else add({type:'notice', event, text});
+      summaryFailures.delete(event.turn_id);
     } else if (tag === 'SessionError') {
       // Older journals also emitted a SessionError for the capped maintenance call.
       // Its original record remains in the trace, alongside the completion.

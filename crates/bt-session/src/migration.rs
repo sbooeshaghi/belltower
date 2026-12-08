@@ -448,9 +448,10 @@ pub fn apply_migrations(connection: &Connection) -> rusqlite::Result<()> {
         "settled_at",
         "TEXT",
     )?;
-    // Keep scrollback seeks independent of raw telemetry and text-only token chunks.
+    // Older readers explicitly select their fallback-only index by name. Leave
+    // it usable when a CLI and a running workspace share an existing journal.
     connection.execute_batch(&format!(
-        "CREATE INDEX IF NOT EXISTS idx_events_chat_seq
+        "CREATE INDEX IF NOT EXISTS idx_events_chat_seq_v2
         ON events(session_id, seq_id) WHERE {};
          CREATE INDEX IF NOT EXISTS idx_events_chat_stream
          ON events(session_id, seq_id) WHERE {};

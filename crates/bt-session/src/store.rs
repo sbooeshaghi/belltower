@@ -2845,7 +2845,7 @@ impl SqliteSessionStore {
                  'completion.finished','session.error','tool.call.requested','tool.execution.finished',
                  'tool.approval.requested','tool.approval.resolved','session.spawned','session.settings.updated',
                  'session.queued_message.enqueued','session.queued_message.resolved','session.related_message.recorded')
-               OR (e.event_kind='context.compacted' AND instr(e.event_json,'summary=fallback_digest'))
+               OR e.event_kind='context.compacted'
                OR (e.event_kind='completion.chunk' AND (
                  instr(e.event_json,'"Finished"') OR instr(e.event_json,'"OpenToolCall"')
                  OR instr(e.event_json,'"AppendToolCallArguments"') OR EXISTS (

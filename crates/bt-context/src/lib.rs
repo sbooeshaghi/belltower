@@ -1480,7 +1480,7 @@ fn render_summarization_transcript(
     }
     // Give the maintenance call a current assignment after the quoted history,
     // whose last line can itself be an old instruction to the assistant.
-    transcript.push_str("\n\nEnd of archived messages. Write the handoff for the next agent now. Describe what happened and include the source message IDs needed to continue.");
+    transcript.push_str("\n\nEnd of archived messages. Write the handoff for the next agent now.");
     transcript
 }
 

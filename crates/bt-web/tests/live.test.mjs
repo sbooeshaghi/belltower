@@ -195,7 +195,7 @@ test('the answer keeps its call model when an endpoint is recorded later or a su
   assert.equal(appendChunk(null, ev({CompletionChunk:{llm_call_ordinal:1,deltas:[{AppendText:{text:'hi'}}]}}),'answer').model,'answer');
 });
 
-test('post-tool maintenance keeps the assistant draft, activity and reply model intact', () => {
+test('maintenance is visible until the checkpoint while its text stays out of the reply', () => {
   const event = payload => ({turn_id:'t', payload});
   const ordinal = 0x8000_0002;
   const requested = event({CompletionRequested:{llm_call_ordinal:ordinal, model:'maintenance'}});
@@ -206,8 +206,13 @@ test('post-tool maintenance keeps the assistant draft, activity and reply model 
   assert.equal(appendChunk(null, chunk), null);
   assert.equal(appendChunk(partial, chunk), partial);
   for (const maintenanceEvent of [requested, chunk, finished]) {
-    assert.equal(agentActivity('Writing', maintenanceEvent), 'Writing');
+    assert.equal(agentActivity('Writing', maintenanceEvent), 'Compacting context');
   }
+  assert.equal(agentActivity('', event({CompletionRequested:{llm_call_ordinal:0}})), 'Compacting context');
+  const checkpoint = event({ContextCompacted:{status:'completed', messages_before:80, messages_after:16}});
+  assert.equal(agentActivity('Compacting context', checkpoint), '');
+  assert.equal(conversation([checkpoint])[0].text, 'Context compacted · 80 → 16 messages');
+  assert.equal(agentActivity('Compacting context', event({TurnFinished:{status:'cancelled'}})), '');
   const blocks = conversation([
     event({CompletionRequested:{llm_call_ordinal:1, model:'answer'}}),
     requested, chunk, finished,

@@ -811,11 +811,23 @@ impl ChatApp {
                 provider,
                 model,
                 ..
-            } if !is_context_maintenance(llm_call_ordinal) => {
-                self.mark_live_turn_start();
-                self.active_turn.live = true;
-                self.start_stream_controller_if_needed();
-                self.set_task_status("Working", Some(format!("{provider} ({model})")));
+            } => {
+                if is_context_maintenance(llm_call_ordinal) {
+                    self.set_task_status("Compacting context", None);
+                } else {
+                    self.mark_live_turn_start();
+                    self.active_turn.live = true;
+                    self.start_stream_controller_if_needed();
+                    self.set_task_status("Working", Some(format!("{provider} ({model})")));
+                }
+            }
+            EventPayload::ContextCompacted { .. }
+                if self
+                    .task_status
+                    .as_ref()
+                    .is_some_and(|s| s.header == "Compacting context") =>
+            {
+                self.clear_task_status();
             }
             EventPayload::CompletionChunk {
                 llm_call_ordinal,

@@ -74,7 +74,10 @@ impl ToolExecutor for SpawnAgentTool {
                         "type": "string",
                         "description": "A concrete, self-contained objective for the child agent."
                     },
-                    "display_name": {"type": "string"},
+                    "display_name": {
+                        "type": "string",
+                        "description": "Optional short name for the agent's tab and graph entry. Use its role when clear, for example Proof checker."
+                    },
                     "max_descendants": {
                         "type": "integer", "minimum": 0,
                         "description": "How many more agents the child and all its helpers may create in total. Set 0 for a reviewer that works alone. Omit to inherit the remaining task and parent limits."
@@ -223,6 +226,7 @@ impl ToolExecutor for SpawnAgentTool {
                 output: json!({
                     "child_session_id": child.session_id,
                     "child_branch_id": child_branch.branch_id,
+                    "display_name": child.display_name,
                     "connection_id": child.connection_id,
                     "model_id": child.model_id,
                     "objective": child.objective,
@@ -389,14 +393,14 @@ impl ToolExecutor for ListAgentsTool {
     fn execute(&self, arguments: Value, _context: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let call_id = ToolCallId::new(required_string(&arguments, "call_id")?);
-            let mailbox_session_id = match optional_string(&arguments, "target_session_id") {
-                Some(value) => {
-                    let target = parse_session_id_value(&value)?;
-                    ensure_same_lineage(&self.runtime, self.session_id, target)?;
-                    target
-                }
-                None => self.session_id,
-            };
+            let mailbox_session_id = optional_string(&arguments, "target_session_id")
+                .as_deref()
+                .map(parse_session_id_value)
+                .transpose()?
+                .unwrap_or(self.session_id);
+            if mailbox_session_id != self.session_id {
+                ensure_same_lineage(&self.runtime, self.session_id, mailbox_session_id)?;
+            }
             let workflow = self
                 .runtime
                 .session_workflow(self.session_id)?

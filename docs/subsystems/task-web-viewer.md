@@ -199,7 +199,10 @@ reports back, its message in the parent chat links to the source turn.
 
 The live client uses the native event stream with cursor replay, along with
 the existing approval, answer, and export routes. Live chat shows the full reply
-as text arrives and after it is saved. Reasoning and grouped tool calls start
+with the same Markdown renderer as text arrives and after it is saved. A
+maintenance completion shows “Compacting context” until its checkpoint is
+recorded. The conversation shows that checkpoint, including a fallback when
+one was used. Maintenance text stays in the trace. Reasoning and grouped tool calls start
 collapsed. Expand a group to inspect its output while the reply continues.
 **Download trace (.bttrace)** in the chat menu exports the whole task, including its child sessions. The standalone server authenticates with its join token. The reference host uses the signed-in account and enforces chat membership.
 

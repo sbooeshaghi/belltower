@@ -147,6 +147,11 @@ async fn spawn_agent_inherits_the_parent_connection_and_model() {
     assert_eq!(child.connection_id, parent.connection_id);
     assert_eq!(child.model_id, parent.model_id);
     assert_eq!(child.provider_endpoint, parent.provider_endpoint);
+    assert_eq!(child.display_name.as_deref(), Some("independent-reviewer"));
+    assert_eq!(
+        result.output["display_name"],
+        child.display_name.as_deref().unwrap()
+    );
     assert_eq!(result.output["status"], "running");
     let child_branch_id = result.output["child_branch_id"]
         .as_str()
@@ -950,7 +955,7 @@ async fn startup_recovery_claims_a_pending_child_wake() {
 }
 
 #[tokio::test]
-async fn agent_message_tool_rejects_unrelated_sessions() {
+async fn mailbox_tools_accept_own_reads_and_reject_unrelated_sessions() {
     let (state, session, branch, _file) = fixture();
     let (unrelated, unrelated_branch) = state
         .runtime
@@ -964,6 +969,27 @@ async fn agent_message_tool_rejects_unrelated_sessions() {
         )
         .expect("unrelated session");
     let tools = registry(state, session.session_id, branch.branch_id);
+    let list = tools.get("list_agents").unwrap();
+    let implicit = list
+        .execute(json!({"call_id":"list-own"}), context())
+        .await
+        .unwrap();
+    let explicit = list
+        .execute(
+            json!({"call_id":"list-own", "target_session_id":session.session_id}),
+            context(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(implicit.output, explicit.output);
+    let outside = list
+        .execute(
+            json!({"call_id":"list-other", "target_session_id":unrelated.session_id}),
+            context(),
+        )
+        .await
+        .unwrap_err();
+    assert!(outside.to_string().contains("same lineage tree"));
     let error = tools
         .get("send_agent_message")
         .expect("send tool")

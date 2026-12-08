@@ -97,7 +97,9 @@ That means:
   scalar values.
 - A compaction summary can point directly to a message. Open it with
   `inspect(query="message", message_id=…)`. The response includes the
-  author, role, part count, and part type.
+  author, role, part count, and part type. The summarizer supplies search
+  terms. The context assembler appends a bounded list of source message IDs
+  from the journal to both model summaries and fallback digests.
 - Both reads follow the current branch through its fork points. To open a
   result from `session_search(include_all_branches=true)`, pass its
   `branch_id`. Search and fetch are bound to the caller’s session. A

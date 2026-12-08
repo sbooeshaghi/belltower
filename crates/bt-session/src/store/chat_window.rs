@@ -19,12 +19,11 @@ pub(crate) const CHAT_INDEX_FILTER: &str = r#"(
     event_kind IN ('turn.started','turn.finished','completion.requested','completion.finished',
         'session.participants.recorded','session.error','tool.call.requested','tool.execution.finished','tool.approval.requested',
         'tool.approval.resolved','session.spawned','session.settings.updated',
-        'session.queued_message.enqueued','session.queued_message.resolved')
+        'session.queued_message.enqueued','session.queued_message.resolved','context.compacted')
     OR (event_kind='message.appended' AND
         json_extract(event_json,'$.payload.MessageAppended.message.role') IN ('User','Assistant') AND (
         instr(event_json,'"Text":') OR instr(event_json,'"Reasoning":') OR
         instr(event_json,'"Refusal":') OR instr(event_json,'"Image":')))
-    OR (event_kind='context.compacted' AND instr(json_extract(event_json,'$.payload.ContextCompacted.reason'),'summary=fallback_digest'))
     OR (event_kind='session.related_message.recorded' AND
         json_extract(event_json,'$.payload.RelatedSessionMessageRecorded.direction')='received' AND
         json_extract(event_json,'$.payload.RelatedSessionMessageRecorded.message.kind') IN ('instruction','result','progress'))
@@ -109,7 +108,7 @@ impl SqliteSessionStore {
             )
             .map_err(storage_error)?;
         let query = format!(
-            "SELECT seq_id FROM events e INDEXED BY idx_events_chat_seq
+            "SELECT seq_id FROM events e INDEXED BY idx_events_chat_seq_v2
             WHERE session_id=?1 AND seq_id<=?2 AND {CHAT_INDEX_FILTER}
             AND (event_kind!='message.appended' OR {VISIBLE_PART}) AND (event_kind!='completion.chunk' OR {TOOL_DELTA})
             ORDER BY seq_id DESC LIMIT ?3"
@@ -322,13 +321,30 @@ fn active_partial(
     let call = conn.query_row("SELECT e.seq_id,a.turn_id,json_extract(e.event_json,'$.payload.CompletionRequested.llm_call_ordinal')
         FROM active_turn_projection a JOIN events e ON e.session_id=a.session_id AND e.event_kind='completion.requested'
         WHERE a.session_id=?1 AND e.seq_id BETWEEN a.started_seq_id AND ?2 AND json_extract(e.event_json,'$.turn_id')=a.turn_id
-        AND json_extract(e.event_json,'$.payload.CompletionRequested.llm_call_ordinal') BETWEEN 1 AND 2147483647
+        AND json_extract(e.event_json,'$.payload.CompletionRequested.llm_call_ordinal') IS NOT NULL
         ORDER BY e.seq_id DESC LIMIT 1",params![id,cursor],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,u32>(2)?)))
         .optional().map_err(storage_error)?;
     let Some((start, turn, ordinal)) = call else {
         return Ok(None);
     };
     context.insert(start);
+    if bt_core::is_context_maintenance(ordinal) {
+        // Reconnecting during a summary restores its activity, never its text.
+        if let Some(checkpoint) = conn
+            .query_row(
+                "SELECT seq_id FROM events WHERE session_id=?1 AND event_kind='context.compacted'
+             AND seq_id BETWEEN ?2 AND ?3 AND json_extract(event_json,'$.turn_id')=?4
+             ORDER BY seq_id DESC LIMIT 1",
+                params![id, start, cursor, turn],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(storage_error)?
+        {
+            context.insert(checkpoint);
+        }
+        return Ok(None);
+    }
     let reset = conn.query_row("SELECT 1 FROM events WHERE session_id=?1 AND event_kind IN ('message.appended','session.error','turn.finished')
         AND seq_id BETWEEN ?2 AND ?3 AND json_extract(event_json,'$.turn_id')=?4
         AND (event_kind!='message.appended' OR json_extract(event_json,'$.payload.MessageAppended.message.role')='Assistant') LIMIT 1",

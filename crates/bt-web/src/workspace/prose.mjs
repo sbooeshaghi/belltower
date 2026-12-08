@@ -44,10 +44,11 @@ export function renderProse(parent, text, appendText = (node, value) => node.app
     appendCode(code, fence.lines.join('\n')); pre.append(code); wrap.append(pre); parent.append(wrap); fence = null;
   }
   const flush = () => { if (paragraph.length) { const p = element('p'); inline(p,paragraph.join(' ')); parent.append(p); paragraph = []; } };
-  const lines = text.split(/\r?\n/);
+  const lines = text.split('\n');
+  let stableLines = 0, stableChildren = 0;
   const cells = line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(s => s.trim());
   for (let index = 0; index < lines.length; index++) {
-    const line = lines[index];
+    const line = lines[index].replace(/\r$/, '');
     const next = lines[index + 1];
     if (fence === null && line.trim().startsWith('|') && next && cells(next).every(s => /^:?-{3,}:?$/.test(s)) && cells(line).length === cells(next).length) {
       flush(); list = null;
@@ -71,7 +72,14 @@ export function renderProse(parent, text, appendText = (node, value) => node.app
       flush(); list = null;
       fence = {marker:marker[1], language:marker[2].trim().split(/\s+/)[0], lines:[]};
     }
-    else if (!line.trim()) { flush(); list = null; }
+    else if (!line.trim()) {
+      flush(); list = null;
+      // Only a received newline can close a block while text is still arriving.
+      if (index + 1 < lines.length) {
+        stableLines = index + 1;
+        stableChildren = parent.childNodes.length;
+      }
+    }
     else if (/^\s*(?:[-*]|\d+[.)])\s+/.test(line)) {
       flush(); const tag = /^\s*\d/.test(line) ? 'ol' : 'ul';
       if (!list || list.tagName.toLowerCase() !== tag) { list = element(tag); parent.append(list); }
@@ -81,6 +89,22 @@ export function renderProse(parent, text, appendText = (node, value) => node.app
     } else { list = null; paragraph.push(line); }
   }
   flush(); if (fence !== null) finishFence();
+  let offset = 0;
+  for (let i = 0; i < stableLines; i++) offset += lines[i].length + 1;
+  return {offset, children:stableChildren};
+}
+
+// A reply body belongs to one append-only completion. Keep finalized blocks
+// mounted (including rendered math) and reparse only the open Markdown tail.
+const streaming = new WeakMap();
+export function renderStreamingProse(body, value) {
+  const state = streaming.get(body) ?? {offset:0, children:0, length:-1};
+  if (state.length === value.length) return;
+  const tail = document.createDocumentFragment();
+  const stable = renderProse(tail, value.slice(state.offset));
+  while (body.childNodes.length > state.children) body.lastChild.remove();
+  body.append(tail);
+  streaming.set(body, {offset:state.offset + stable.offset, children:state.children + stable.children, length:value.length});
 }
 
 // Presentation bounds only: expansion always uses the original, unchanged text.
