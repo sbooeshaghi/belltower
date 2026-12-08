@@ -1989,16 +1989,13 @@ async fn model_endpoints(
     Path(connection): Path<bt_core::ConnectionId>,
     Query(query): Query<ModelQuery>,
 ) -> Result<Json<bt_protocol::ModelEndpointsResponse>, ApiError> {
-    let slot = state
+    let endpoints = state
         .runtime
         .endpoint_cache()
-        .slot(&connection, &query.model);
-    let endpoints = slot
-        .get_or_try_init(|| {
+        .picker_endpoints(&connection, &query.model, || {
             bt_readiness::inspect_model_endpoints(state.runtime.config(), &connection, &query.model)
         })
-        .await?
-        .clone();
+        .await?;
     Ok(Json(bt_protocol::ModelEndpointsResponse {
         model_id: query.model,
         endpoints,

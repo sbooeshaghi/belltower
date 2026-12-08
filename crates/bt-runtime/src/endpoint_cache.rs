@@ -2,12 +2,20 @@
 use bt_core::{ConnectionId, ModelEndpoint};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::OnceCell;
 
-type Slot = Arc<OnceCell<Vec<ModelEndpoint>>>;
+#[derive(Default)]
+struct CatalogSnapshot {
+    rows: OnceCell<Vec<ModelEndpoint>>,
+    issued_to_picker: AtomicBool,
+}
+type Slot = Arc<CatalogSnapshot>;
 type Key = (ConnectionId, String);
 const TTL: Duration = Duration::from_secs(300);
 
@@ -24,8 +32,24 @@ impl EndpointCache {
         tag: &str,
         policy: &bt_core::EndpointRetentionPolicy,
     ) -> bool {
-        self.cached_endpoint(connection, model, tag)
-            .is_some_and(|route| route.retention_policy.as_ref() == Some(policy))
+        self.cached_slot(connection, model).is_some_and(|slot| {
+            slot.issued_to_picker.load(Ordering::Acquire)
+                && slot.rows.get().is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                        row.tag.as_deref() == Some(tag)
+                            && row.retention_policy.as_ref() == Some(policy)
+                    })
+                })
+        })
+    }
+
+    fn cached_slot(&self, connection: &ConnectionId, model: &str) -> Option<Slot> {
+        self.0
+            .lock()
+            .expect("endpoint cache lock")
+            .get(&(connection.clone(), model.to_owned()))
+            .filter(|(created, _)| created.elapsed() < TTL)
+            .map(|(_, slot)| Arc::clone(slot))
     }
 
     pub(crate) fn cached_endpoint(
@@ -34,14 +58,29 @@ impl EndpointCache {
         model: &str,
         tag: &str,
     ) -> Option<ModelEndpoint> {
-        self.0
-            .lock()
-            .expect("endpoint cache lock")
-            .get(&(connection.clone(), model.to_owned()))
-            .filter(|(created, _)| created.elapsed() < TTL)
-            .and_then(|(_, slot)| slot.get())
-            .and_then(|endpoints| endpoints.iter().find(|row| row.tag.as_deref() == Some(tag)))
+        let slot = self.cached_slot(connection, model)?;
+        slot.rows
+            .get()?
+            .iter()
+            .find(|row| row.tag.as_deref() == Some(tag))
             .cloned()
+    }
+
+    /// A runtime lookup can populate this same snapshot. Only returning the
+    /// catalog to the picker makes its retention disclosures eligible for echo.
+    pub async fn picker_endpoints<F>(
+        &self,
+        connection: &ConnectionId,
+        model: &str,
+        fetch: impl FnOnce() -> F,
+    ) -> bt_core::Result<Vec<ModelEndpoint>>
+    where
+        F: Future<Output = bt_core::Result<Vec<ModelEndpoint>>>,
+    {
+        let slot = self.slot(connection, model);
+        let rows = slot.rows.get_or_try_init(fetch).await?;
+        slot.issued_to_picker.store(true, Ordering::Release);
+        Ok(rows.clone())
     }
 
     /// Fetch a cold picker entry, or reuse a recent one, before a pinned turn.
@@ -55,7 +94,9 @@ impl EndpointCache {
     ) -> Option<ModelEndpoint> {
         let tag = tag?;
         let slot = self.slot(connection, model);
-        let lookup = slot.get_or_try_init(|| provider.model_endpoints(model));
+        let lookup = slot
+            .rows
+            .get_or_try_init(|| provider.model_endpoints(model));
         let rows = tokio::time::timeout(Duration::from_secs(3), lookup)
             .await
             .ok()?
@@ -66,7 +107,7 @@ impl EndpointCache {
     }
 
     // Each model has a separate slot, so concurrent clients share one discovery request.
-    pub fn slot(&self, connection: &ConnectionId, model: &str) -> Slot {
+    fn slot(&self, connection: &ConnectionId, model: &str) -> Slot {
         let now = Instant::now();
         let mut entries = self.0.lock().expect("endpoint cache lock");
         entries.retain(|_, (created, _)| now.duration_since(*created) < TTL);
@@ -94,8 +135,8 @@ impl EndpointCache {
 mod tests {
     use super::*;
 
-    #[test]
-    fn issued_policy_requires_the_exact_catalog_row() {
+    #[tokio::test]
+    async fn issued_policy_requires_the_exact_catalog_row_returned_to_the_picker() {
         let cache = EndpointCache::default();
         let connection = ConnectionId::new("openrouter");
         let policy = bt_core::EndpointRetentionPolicy {
@@ -109,7 +150,15 @@ mod tests {
         .unwrap();
         cache
             .slot(&connection, "model")
+            .rows
             .set(vec![endpoint])
+            .unwrap();
+        assert!(!cache.issued_policy(&connection, "model", "p/tier", &policy));
+        cache
+            .picker_endpoints(&connection, "model", || async {
+                panic!("catalog already cached")
+            })
+            .await
             .unwrap();
         assert!(cache.issued_policy(&connection, "model", "p/tier", &policy));
         assert!(!cache.issued_policy(&connection, "alias", "p/tier", &policy));
