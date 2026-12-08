@@ -306,7 +306,11 @@ fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan>
         if turn.start.is_none() {
             turn.start = Some(event.occurred_at);
         }
-        turn.end = Some(event.occurred_at);
+        // Later journal evidence keeps its own event timestamp. A recorded
+        // finish is the end of the work represented by the AGENT span.
+        if turn.status.is_none() {
+            turn.end = Some(event.occurred_at);
+        }
         turn.events.push(span_event.clone());
 
         match &event.payload {

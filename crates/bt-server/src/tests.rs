@@ -3888,10 +3888,13 @@ async fn otlp_push_uploads_real_protobuf_to_collector() {
 
 #[tokio::test]
 async fn otlp_exports_use_charge_evidence_from_the_journal_snapshot() {
-    use bt_core::{CompletionRequest, ContextManifest};
-    use opentelemetry_proto::tonic::common::v1::any_value::Value::DoubleValue;
+    use bt_core::{CompletionRequest, ContextManifest, SpanKind};
+    use opentelemetry_proto::tonic::common::v1::any_value::Value::{DoubleValue, StringValue};
 
-    let server = spawn_server(BelltowerConfig::from_embedded().unwrap()).await;
+    let directory = TempDir::new().unwrap();
+    let db = directory.path().join("journal.sqlite");
+    let server = start_test_server(BelltowerConfig::from_embedded().unwrap(), &db, None).await;
+    let mut journal = bt_session::SqliteSessionStore::open(&db).unwrap();
     let collector = spawn_mock_otlp_collector().await;
     let client = Client::new();
     let runtime = &server.runtime;
@@ -3909,18 +3912,26 @@ async fn otlp_exports_use_charge_evidence_from_the_journal_snapshot() {
         )
         .unwrap();
     let (sid, bid, turn) = (session.session_id, branch.branch_id, TurnId::new());
-    runtime
-        .record_turn_started(
-            sid,
-            bid,
-            turn,
-            provider.into(),
-            model.into(),
-            1,
-            session.settings_revision_id,
-            TurnStartSource::UserMessage,
-            None,
-        )
+    let start = time::macros::datetime!(2026-01-01 0:00 UTC);
+    let finish = start + time::Duration::seconds(5);
+    let turn_event = |payload, occurred_at| {
+        let mut event = EventEnvelope::new(sid, bid, SpanKind::Agent, payload).with_turn_id(turn);
+        event.occurred_at = occurred_at;
+        event
+    };
+    journal
+        .append_event(&turn_event(
+            EventPayload::TurnStarted {
+                turn_id: turn,
+                provider: provider.into(),
+                model: model.into(),
+                message_count: 1,
+                settings_revision_id: session.settings_revision_id,
+                source: TurnStartSource::UserMessage,
+                resumed_from_call_id: None,
+            },
+            start,
+        ))
         .unwrap();
     let request = CompletionRequest {
         connection_id: session.connection_id.clone(),
@@ -4038,17 +4049,18 @@ async fn otlp_exports_use_charge_evidence_from_the_journal_snapshot() {
                 .unwrap();
         }
     }
-    runtime
-        .record_turn_finished(
-            sid,
-            bid,
-            turn,
-            provider.into(),
-            model.into(),
-            "failed".into(),
-            None,
-            10,
-        )
+    journal
+        .append_event(&turn_event(
+            EventPayload::TurnFinished {
+                turn_id: turn,
+                provider: provider.into(),
+                model: model.into(),
+                status: "failed".into(),
+                finish_reason: None,
+                latency_ms: 5000,
+            },
+            finish,
+        ))
         .unwrap();
 
     let preview = || async {
@@ -4105,7 +4117,44 @@ async fn otlp_exports_use_charge_evidence_from_the_journal_snapshot() {
             "body":format!(r#"{{"data":{{"id":"{id}","total_cost":{amount}}}}}"#)
         })).unwrap();
     }
-    let after = costs(&preview().await);
+    let expected_receipts = journal
+        .load_all_events(sid)
+        .unwrap()
+        .into_iter()
+        .filter(|event| {
+            matches!(&event.payload, EventPayload::RawChunkPersisted { stream, .. } if stream == "billing_receipt")
+        })
+        .map(|event| (event.event_id.to_string(), event.occurred_at.unix_timestamp_nanos() as u64))
+        .collect::<Vec<_>>();
+    assert_eq!(expected_receipts.len(), 2);
+    let assert_turn_timestamps = |export: &ExportTraceServiceRequest| {
+        let span = export.resource_spans[0].scope_spans[0]
+            .spans
+            .iter()
+            .find(|span| span.name == "turn")
+            .unwrap();
+        assert_eq!(
+            span.start_time_unix_nano,
+            start.unix_timestamp_nanos() as u64
+        );
+        assert_eq!(
+            span.end_time_unix_nano,
+            finish.unix_timestamp_nanos() as u64
+        );
+        for (id, timestamp) in &expected_receipts {
+            assert!(*timestamp > span.end_time_unix_nano);
+            let receipt = span.events.iter().find(|event| {
+                event.attributes.iter().any(|attr| {
+                    attr.key == "belltower.event.id" &&
+                        matches!(attr.value.as_ref().and_then(|value| value.value.as_ref()), Some(StringValue(value)) if value == id)
+                })
+            }).expect("receipt in the exported turn events");
+            assert_eq!(receipt.time_unix_nano, *timestamp);
+        }
+    };
+    let json = preview().await;
+    assert_turn_timestamps(&json);
+    let after = costs(&json);
     assert_eq!(after[0]["llm.cost.total"], 0.0);
     assert_eq!(after[0]["belltower.cost.reported_usd"], 0.0);
     assert!(!after[0].contains_key("llm.cost.prompt"));
@@ -4134,6 +4183,7 @@ async fn otlp_exports_use_charge_evidence_from_the_journal_snapshot() {
     let captured = collector.captured.lock().unwrap().clone().unwrap();
     let pushed = ExportTraceServiceRequest::decode(captured.body.as_slice()).unwrap();
     assert_eq!(costs(&pushed), after);
+    assert_turn_timestamps(&pushed);
 }
 
 #[tokio::test]
