@@ -5803,6 +5803,12 @@ fn portable_session_bundle_preserves_semantic_nested_locality_keys() {
 fn portable_session_bundle_import_round_trips_canonical_evidence() {
     let (bundle_dir, session_id) = export_portable_bundle_fixture();
     let original_event_hashes = bundle_event_hashes(bundle_dir.path());
+    let manifest_path = bundle_dir.path().join(SESSION_BT_MANIFEST);
+    let mut manifest: SessionBundleManifest =
+        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    manifest.producer.version = "0.0.42".to_owned();
+    let original_manifest = serde_json::to_vec_pretty(&manifest).unwrap();
+    fs::write(&manifest_path, &original_manifest).unwrap();
 
     let mut imported = SqliteSessionStore::open_in_memory().expect("import store");
     let report = imported
@@ -5845,6 +5851,26 @@ fn portable_session_bundle_import_round_trips_canonical_evidence() {
         bundle_event_hashes(reexported_dir.path()),
         original_event_hashes
     );
+    assert_eq!(
+        fs::read(reexported_dir.path().join(SESSION_BT_MANIFEST)).unwrap(),
+        original_manifest
+    );
+
+    imported
+        .append_event(&EventEnvelope::new(
+            session_id,
+            manifest.branches[0].branch_id,
+            SpanKind::Agent,
+            EventPayload::MessageAppended {
+                message: Message::text(Role::User, "Continue"),
+            },
+        ))
+        .unwrap();
+    let updated = tempdir().unwrap();
+    let manifest = imported
+        .export_session_bundle_directory(session_id, updated.path())
+        .unwrap();
+    assert_eq!(manifest.producer.version, env!("CARGO_PKG_VERSION"));
 }
 
 #[test]

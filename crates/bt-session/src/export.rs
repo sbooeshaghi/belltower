@@ -736,8 +736,8 @@ fn import_session_bundle_directory(
     project_root: Option<&str>,
 ) -> Result<SessionBundleImportReport> {
     let report = validate_session_bundle_directory(bundle_dir)?;
-    let mut manifest: SessionBundleManifest =
-        read_json(&bundle_dir.join(SESSION_BT_MANIFEST), "manifest")?;
+    let manifest_bytes = fs::read(bundle_dir.join(SESSION_BT_MANIFEST))?;
+    let mut manifest: SessionBundleManifest = serde_json::from_slice(&manifest_bytes)?;
     if let Some(root) = project_root {
         manifest.session.project_root = root.into();
         // A checkout starts a new working tree. Keep the original archive encoding, but
@@ -827,6 +827,10 @@ fn import_session_bundle_directory(
     let event_records: Vec<SessionBundleEventRecord> =
         read_jsonl(&bundle_dir.join(SESSION_BT_EVENTS), "event records")?;
     let assets = ImportedBundleAssets {
+        original_writer: Some(ImportedWriter {
+            version: manifest.producer.version.clone(),
+            manifest_hash: hash_bytes(&manifest_bytes),
+        }),
         original_encoding: Some(ImportedEncoding {
             version: manifest.schema_version,
             event_count: event_records.len(),
@@ -1283,7 +1287,7 @@ fn emit_session_bundle(
         build_event_records(&stored_events, &raw_chunk_hashes_by_local_id)?;
     let (raw_chunk_refs, contents) =
         build_raw_chunk_refs(emit, &raw_chunks_by_local_id, &event_infos, &mut checksums)?;
-    let imported_assets = if options.artifacts.is_empty()
+    let mut imported_assets = if options.artifacts.is_empty()
         && matches!(options.artifact_mode, SessionBundleArtifactMode::TraceOnly)
     {
         store
@@ -1294,6 +1298,9 @@ fn emit_session_bundle(
         None
     };
     let original_encoding = imported_assets.as_ref().and_then(|a| a.original_encoding);
+    let original_writer = imported_assets
+        .as_mut()
+        .and_then(|a| a.original_writer.take());
     let (artifact_mode, exported_artifacts) =
         if let Some(assets) = imported_assets.filter(|_| preserve_imported_assets) {
             let mut exported = Vec::new();
@@ -1379,7 +1386,10 @@ fn emit_session_bundle(
         event_ranges: build_event_ranges(&branches, &event_infos),
         producer: ProducerInfo {
             name: "belltower".to_owned(),
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+            version: original_writer
+                .as_ref()
+                .map_or(env!("CARGO_PKG_VERSION"), |w| &w.version)
+                .to_owned(),
         },
         redaction: RedactionPolicy::None,
         artifact_mode,
@@ -1400,7 +1410,16 @@ fn emit_session_bundle(
     manifest
         .contents
         .sort_by(|left, right| left.hash.cmp(&right.hash));
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+    let mut manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+    // Replaying an older release must reproduce its evidence byte for byte.
+    // An edited session or different set of artifacts gets the current writer.
+    if let Some(writer) = original_writer
+        && writer.version != env!("CARGO_PKG_VERSION")
+        && hash_bytes(&manifest_bytes) != writer.manifest_hash
+    {
+        manifest.producer.version = env!("CARGO_PKG_VERSION").to_owned();
+        manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+    }
     emit(SESSION_BT_MANIFEST, &manifest_bytes)?;
     Ok(manifest)
 }
@@ -1528,9 +1547,16 @@ fn build_raw_chunk_refs(
 #[derive(Serialize, Deserialize)]
 struct ImportedBundleAssets {
     #[serde(default)]
+    original_writer: Option<ImportedWriter>,
+    #[serde(default)]
     original_encoding: Option<ImportedEncoding>,
     mode: SessionBundleArtifactMode,
     artifacts: Vec<ImportedBundleAsset>,
+}
+#[derive(Serialize, Deserialize)]
+struct ImportedWriter {
+    version: String,
+    manifest_hash: PortableHash,
 }
 #[derive(Clone, Copy, Serialize, Deserialize)]
 struct ImportedEncoding {
