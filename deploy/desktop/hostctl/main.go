@@ -4,6 +4,8 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -18,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -30,6 +33,7 @@ type settings struct {
 type status struct {
 	Stage     string `json:"stage"`
 	Workspace string `json:"workspace,omitempty"`
+	Local     string `json:"local,omitempty"`
 	Approval  string `json:"approval,omitempty"`
 	Code      string `json:"code,omitempty"`
 	Message   string `json:"message,omitempty"`
@@ -94,18 +98,67 @@ func (h host) inspect() (label, state, version string) {
 	}
 	return "", "", ""
 }
+
+// The descriptor is private to the OS account. Confirm the running peer with
+// its saved certificate before advertising a port, including after a restart.
+func (h host) deviceEndpoint() string {
+	var device struct {
+		Port      int    `json:"port"`
+		Token     string `json:"token"`
+		Container bool   `json:"container"`
+	}
+	if readJSON(filepath.Join(h.dir, "desktop-device.json"), &device) != nil || len(device.Token) != 43 {
+		return ""
+	}
+	port := device.Port
+	if device.Container {
+		binding, err := output("port", h.name, fmt.Sprintf("%d/tcp", port))
+		if err != nil || !strings.HasPrefix(binding, "127.0.0.1:") {
+			return ""
+		}
+		port, _ = strconv.Atoi(strings.TrimPrefix(binding, "127.0.0.1:"))
+	}
+	if port < 1 || port > 65535 {
+		return ""
+	}
+	cert, err := os.ReadFile(filepath.Join(h.dir, "identity", "host.pem"))
+	roots := x509.NewCertPool()
+	if err != nil || !roots.AppendCertsFromPEM(cert) {
+		return ""
+	}
+	origin := fmt.Sprintf("https://127.0.0.1:%d", port)
+	client := http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{
+		DisableKeepAlives: true,
+		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots, ServerName: "workspace.invalid"},
+	}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, _ := http.NewRequest("GET", origin+"/api/workspace", nil)
+	req.Header.Set("Authorization", "Bearer "+device.Token)
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	return origin + "/workspace"
+}
+
 func (h host) status() status {
 	workspace := h.workspace()
 	label, phase, _ := h.inspect()
 	if label != "" && label != h.label {
 		return status{Stage: "error", Message: "A different container already uses this host name."}
 	}
+	if local := h.deviceEndpoint(); local != "" {
+		return status{Stage: "local", Local: local, Workspace: workspace, Managed: label == h.label && phase == "running"}
+	}
 	st := status{}
 	_ = readJSON(filepath.Join(h.dir, "desktop-status.json"), &st)
 	st.Workspace = workspace
 	if phase == "running" || phase == "restarting" {
 		st.Managed = true
-		if st.Stage == "" {
+		if st.Stage == "" || st.Stage == "local" {
 			st.Stage = "connecting"
 		}
 		return st
@@ -225,11 +278,19 @@ func (h host) images(log io.Writer) error {
 }
 func (h host) start() (status, error) {
 	st := h.status()
+	if st.Local != "" {
+		return st, nil
+	}
+	if label, phase, version := h.inspect(); label == h.label && phase == "running" && version != h.config.Version {
+		return st, errors.New("Stop hosting in Belltower → Hosting, then reopen the workspace to use the updated runtime.")
+	}
 	if st.Managed && (st.Stage == "online" || st.Stage == "approval" || st.Stage == "connecting") {
 		return st, nil
 	}
-	if h.isExternalOnline() {
-		return status{Stage: "external", Workspace: h.workspace()}, nil
+	if !st.Managed {
+		if _, err := os.Stat(filepath.Join(h.dir, "access.sqlite")); err == nil && h.isExternalOnline() {
+			return st, errors.New("The original gateway is running outside the app. Enable its desktop listener or stop it before starting this host.")
+		}
 	}
 	socket, err := localEngine()
 	if err != nil {
@@ -304,7 +365,7 @@ func (h host) start() (status, error) {
 		if strings.Contains(security, "name=rootless") {
 			uid = "0:0"
 		}
-		args := []string{"create", "--name", h.name, "--label", "org.belltower.desktop=" + h.label, "--label", "org.belltower.runtime=" + h.config.Version, "--init", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", uid, "--group-add", gid, "--tmpfs", "/tmp:rw,nosuid,nodev", "--mount", mount, "--mount", "type=bind,src=" + h.dir + ",dst=/state", "-e", "DOCKER_HOST=unix:///run/desktop-engine.sock", "-e", "HOME=/state", "-e", "BT_WORKSPACE_NETWORK=offline", h.tagged("host"), "python3", "/opt/belltower/deploy/routed-host/host.py", "desktop", "--state", "/state", "--origin", h.config.Origin, "--server", "/usr/local/bin/bt-server", "--connection", "openrouter", "--image", h.tagged("workspace")}
+		args := []string{"create", "--name", h.name, "--label", "org.belltower.desktop=" + h.label, "--label", "org.belltower.runtime=" + h.config.Version, "--publish", "127.0.0.1::7427", "--init", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", uid, "--group-add", gid, "--tmpfs", "/tmp:rw,nosuid,nodev", "--mount", mount, "--mount", "type=bind,src=" + h.dir + ",dst=/state", "-e", "DOCKER_HOST=unix:///run/desktop-engine.sock", "-e", "HOME=/state", "-e", "BT_WORKSPACE_NETWORK=offline", h.tagged("host"), "python3", "/opt/belltower/deploy/routed-host/host.py", "desktop", "--device-port", "7427", "--device-container", "--state", "/state", "--origin", h.config.Origin, "--server", "/usr/local/bin/bt-server", "--connection", "openrouter", "--image", h.tagged("workspace")}
 		if err = logged(log, nil, args...); err != nil {
 			return st, errors.New("Could not create the gateway. See the setup log.")
 		}

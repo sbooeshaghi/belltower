@@ -1,15 +1,11 @@
 import {configureWorkspaceTransport} from './assets/live.mjs';
-import {openInvitation} from './invitation.mjs';
+import {openInvitation, prepareWorkspaceLink} from './invitation.mjs';
 
 const pin = location.pathname.split('/')[2];
 const page = document.getElementById('loading');
 const inviteKey = 'opensci.invite.' + pin;
 const returnKey = 'opensci.return.' + pin;
-const original = new URLSearchParams(location.hash.slice(1));
-if (original.has('invite')) {
-  sessionStorage.setItem(inviteKey, JSON.stringify([original.get('invite'), original.get('space')]));
-  history.replaceState(null, '', location.pathname + location.search);
-}
+const shareKey = 'opensci.share.' + pin;
 
 function base64url(bytes) {
   return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
@@ -26,6 +22,30 @@ function offer(text, label, action) {
 
 function failed(error) {
   offer(error.message || 'Connection lost.', 'Reconnect', async () => location.reload());
+}
+
+function invalidInvitation() {
+  sessionStorage.removeItem(inviteKey);
+  page.textContent = 'This invitation is invalid, expired, or already used. Ask the workspace owner for a new link.';
+}
+
+function chooseClient(desktopURL) {
+  const entry = document.createElement('main');
+  entry.className = 'hosting-entry';
+  entry.innerHTML = `<strong>Belltower</strong><h1>Workspace invitation</h1>
+    <div class="invitation-actions">
+      <a class="control" rel="noreferrer">Open in Belltower</a>
+      <button type="button" class="control">Continue in browser</button>
+    </div>`;
+  entry.querySelector('a').href = desktopURL;
+  page.hidden = true;
+  page.before(entry);
+  // The app opens its own copy. Keep this choice available if the app isn't installed.
+  return new Promise(resolve => entry.querySelector('button').addEventListener('click', () => {
+    entry.remove();
+    page.hidden = false;
+    resolve();
+  }, {once:true}));
 }
 
 function browserFetch(send) {
@@ -53,13 +73,16 @@ function browserFetch(send) {
 }
 
 async function start() {
+  const entry = await prepareWorkspaceLink(window, {inviteKey, returnKey, shareKey}, chooseClient);
+  if (entry === 'invalid') return invalidInvitation();
   const peer = await fetch('/connect/hosts/' + pin, {cache:'no-store'});
   if (peer.status === 401) {
-    offer('Sign in to open this workspace.', 'Sign in with ORCID',
-      async () => {
-        sessionStorage.setItem(returnKey, location.search);
-        location.assign('/connect/login/' + pin);
-      });
+    const signIn = async () => {
+      sessionStorage.setItem(returnKey, location.search);
+      location.assign('/connect/login/' + pin);
+    };
+    if (entry === 'invitation' || entry === 'share' || sessionStorage.getItem(shareKey)) return signIn();
+    offer('Sign in to open this workspace.', 'Sign in with ORCID', signIn);
     return;
   }
   if (!peer.ok) throw new Error('The workspace host is offline.');
@@ -92,6 +115,31 @@ async function start() {
     body:JSON.stringify({code, verifier})});
   if (!session.ok) throw new Error('The workspace host could not verify this sign-in.');
   const account = await session.json();
+  const share = JSON.parse(sessionStorage.getItem(shareKey) || 'null');
+  if (share) {
+    const [token, space] = share;
+    offer('Share this workspace as '+account.name+'?', 'Create invite link', async () => {
+      const result = await request('/routed/share', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({space, token})});
+      if (!result.ok) {
+        throw new Error(result.status === 403 ? 'Sign in with the OpenSci account that owns this Mac host.'
+          : 'Reopen Share via OpenSci on the host Mac to create an invitation.');
+      }
+      const {url} = await result.json();
+      sessionStorage.removeItem(shareKey);
+      const input = document.createElement('input');
+      input.readOnly = true; input.value = url; input.setAttribute('aria-label','Single-use invitation');
+      const copy = document.createElement('button'); copy.className = 'control'; copy.textContent = 'Copy invitation';
+      copy.onclick = async () => {
+        try { await navigator.clipboard.writeText(url); copy.textContent = 'Copied'; }
+        catch { input.focus(); input.select(); }
+      };
+      const back = document.createElement('a'); back.className = 'control'; back.textContent = 'Open workspace';
+      back.href = location.pathname + '?space=' + encodeURIComponent(space);
+      page.replaceChildren(input, copy, back);
+    });
+    return;
+  }
   async function open() {
     configureWorkspaceTransport(request, location.pathname);
     await import('./assets/app.mjs');
@@ -100,13 +148,10 @@ async function start() {
   if (!invite) { await open(); return; }
   await openInvitation(request, invite, {
     offer:accept => offer('Join this workspace as ' + account.name + '.', 'Accept invitation', accept),
-    invalid() {
-      sessionStorage.removeItem(inviteKey);
-      page.textContent = 'This invitation is invalid, expired, or already used. Ask the workspace owner for a new link.';
-    },
+    invalid:invalidInvitation,
     async enter(space) {
       sessionStorage.removeItem(inviteKey);
-      const url = new URL(location.href);
+      const url = new URL(location.pathname, location.origin);
       url.searchParams.set('space', space);
       history.replaceState(null, '', url);
       await open();

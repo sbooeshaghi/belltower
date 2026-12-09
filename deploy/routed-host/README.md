@@ -4,7 +4,7 @@ A guest signs in at the router's HTTPS address. The workspace owner's computer c
 
 ## Connect a host
 
-For a Mac, open the [Belltower desktop app](../desktop/README.md) and choose **Start hosting**. The app registers this computer through ORCID and connects outbound. The following commands support a manually enrolled host.
+For a Mac, open the [Belltower desktop app](../desktop/README.md) and choose **New workspace** to work locally. **Share via OpenSci** registers the computer through ORCID and connects it outbound. The following commands support a manually enrolled host.
 
 Install the [team host prerequisites](../reference-host/README.md), build the Belltower binaries and workspace image, and choose a private state directory. Run from the repository root with Python 3.11 or later and the reference host's Python dependencies.
 
@@ -20,7 +20,9 @@ python3 deploy/routed-host/host.py serve --state "$HOME/.belltower-host" \
   --server target/debug/bt-server --image belltower-workspace --connection openrouter
 ```
 
-Open the printed link and sign in as the owner. Use **Workspace → Invite** and give the resulting link to a collaborator privately. They sign in with their own ORCID and accept the invitation. After joining, they can bookmark their chat and reconnect with the same account. Model and search keys are managed on the host in Settings.
+Open the printed link and sign in as the owner. Use **Workspace → Invite** and give the resulting link to a collaborator privately. They open the link, choose **Open in Belltower** or **Continue in browser**, and sign in with their own ORCID if prompted. Accepting the invitation opens the workspace named by the host. After joining, they can bookmark their chat and reconnect with the same account. Model and search keys are managed on the host in Settings.
+
+An existing manually enrolled Mac host can add `--device-port 0` to its usual `serve` command to enable direct desktop access. Keep the same state directory, owner, Docker engine and workspace image. The app verifies the loopback endpoint against the private host certificate before opening a workspace.
 
 ## Run a router
 

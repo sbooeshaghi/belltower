@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import hashlib
+import io
 import json
 import os
 import secrets
@@ -58,7 +59,7 @@ async def guest_tunnel(http, origin, pin, browser):
 
 
 class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
-    async def send_guest_dm(self, request, space):
+    def cleanup_worker(self, space):
         # Only this test's freshly allocated workspace creates Docker resources.
         container = "bt-space-" + str(uuid.UUID(space))
         self.addCleanup(
@@ -69,8 +70,10 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(
             subprocess.run, ["docker", "rm", "-f", container], capture_output=True
         )
+
+    async def send_guest_dm(self, request, space, host_actor):
         direct = await request(
-            "POST", f"/w/{space}/direct", json={"peer": PEOPLE["first"][0]}
+            "POST", f"/w/{space}/direct", json={"peer": host_actor}
         )
         self.assertEqual(direct.status, 200, await direct.text())
         chat = await direct.json()
@@ -84,10 +87,10 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply.status, 200, await reply.text())
         return chat["session_id"], message, await reply.json()
 
-    async def check_reconnected_dm(self, request, space, sent, root):
+    async def check_reconnected_dm(self, request, space, host_actor, sent, root):
         chat, message, original_receipt = sent
         direct = await request(
-            "POST", f"/w/{space}/direct", json={"peer": PEOPLE["first"][0]}
+            "POST", f"/w/{space}/direct", json={"peer": host_actor}
         )
         self.assertEqual((await direct.json())["session_id"], chat)
         path = f"/w/{space}/sessions/{chat}"
@@ -190,7 +193,7 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
             )
             runner = web.AppRunner(app)
             await runner.setup()
-            await web.SockSite(runner, sock, ssl_context=tls).start()
+            router_site = web.SockSite(runner, sock, ssl_context=tls)
             state = root / "My Host"
             pin, der, secret = host.initialize(state)
             workspace_tls = ssl.create_default_context(
@@ -201,11 +204,12 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                 server=os.environ.get("BT_SERVER_BIN", sys.executable),
                 image=os.environ.get("BT_WORKER_IMAGE", "unused"),
                 connection="openrouter",
+                owner=None, device_port=0,
             )
 
             def start():
                 return asyncio.create_task(
-                    desktop_host.desktop(options, state, pin, der, secret, host.serve)
+                    host.serve(options, state, pin, der, secret)
                 )
 
             async def wait_stage(name, process):
@@ -215,11 +219,10 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                             await process
                             self.fail("Unexpected desktop gateway exit")
                         path = state / "desktop-status.json"
-                        if (
-                            path.exists()
-                            and (info := json.loads(path.read_text()))["stage"] == name
-                        ):
-                            return info
+                        if path.exists():
+                            info = json.loads(path.read_text())
+                            if name in (info["stage"], info.get("sharing")) and (state/"desktop-device.json").exists():
+                                return info
                         await asyncio.sleep(0.03)
 
             async def stop(process):
@@ -229,7 +232,6 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
 
             try:
                 with (
-                    patch.object(desktop_host, "ClientSession", client),
                     patch.object(host.gateway, "ClientSession", client),
                 ):
                     async with client(cookie_jar=DummyCookieJar()) as http:
@@ -256,10 +258,52 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                                 + r.cookies[router.SESSION].value,
                             }
 
-                        owner, guest = await login("first"), await login("second")
                         process = start()
                         try:
-                            pending = await wait_stage("approval", process)
+                            await wait_stage("local", process)
+                            async def local(method, path, **kwargs):
+                                desc = json.loads((state / "desktop-device.json").read_text())
+                                base = "https://127.0.0.1:" + str(desc["port"])
+                                return await http.request(method, base + path, ssl=workspace_tls,
+                                    server_hostname="workspace.invalid", allow_redirects=False,
+                                    headers={"Authorization":"Bearer " + desc["token"], "Origin":base,
+                                             "X-Belltower-Workspace":"1"}, **kwargs)
+
+                            fresh = (await (await local("GET", "/api/workspace")).json())["hosted"]
+                            self.assertEqual(fresh["spaces"], [])
+                            host_actor = fresh["account"]["subject"]
+                            create = await local("POST", "/api/spaces", json={"name":"Proof workshop"})
+                            space = (await create.json())["id"]
+                            other = (await (await local("POST", "/api/spaces", json={"name":"Private notes"})).json())["id"]
+                            self.assertFalse((state / "desktop-binding.json").exists())
+                            chat_path = None
+                            if os.environ.get("BT_TEST_DOCKER") == "1":
+                                self.cleanup_worker(space)
+                                created = await local("POST", f"/w/{space}/sessions", json={"display_name":"Local proof"})
+                                self.assertEqual(created.status, 200, await created.text())
+                                chat = (await created.json())["session"]["session_id"]
+                                chat_path = f"/w/{space}/sessions/{chat}"
+                                branch = (await (await local("GET", chat_path + "/location")).json())["active_branch_id"]
+                                note = {"branch_id":branch, "message_id":str(uuid.uuid4()), "text":"Saved before sharing."}
+                                self.assertEqual((await local("POST", chat_path + "/chat", json=note)).status, 200)
+                                self.assertEqual((await local("POST", chat_path + "/file?path=proof.txt", data=b"proof\n")).status, 201)
+                                async def events_from(request):
+                                    exported = await request("GET", chat_path+"/task.bttrace")
+                                    self.assertEqual(exported.status, 200)
+                                    with zipfile.ZipFile(io.BytesIO(await exported.read())) as bundle:
+                                        return [json.loads(row) for row in bundle.open(f"evidence/{chat}/events.jsonl")]
+                                original = await events_from(local)
+                            await stop(process)
+                            process = start()
+                            await wait_stage("local", process)
+                            self.assertEqual((await (await local("GET", "/api/workspace?space="+space)).json())["hosted"]["space"], space)
+                            if chat_path:
+                                self.assertEqual(await (await local("GET", chat_path+"/file?path=proof.txt")).read(), b"proof\n")
+                            await router_site.start()
+                            owner, guest = await login("first"), await login("second")
+                            await local("POST", f"/device/spaces/{space}/share", json={})
+                            await wait_stage("approval", process)
+                            pending = await (await local("GET", f"/device/spaces/{space}/share")).json()
                             fields = {
                                 k: v[0]
                                 for k, v in parse_qs(
@@ -337,10 +381,20 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                                 signed_in(owner) as mine,
                                 signed_in(guest) as theirs,
                             ):
+                                progress = await (await local("GET", f"/device/spaces/{space}/share")).json()
+                                share = {"space":space, "token":parse_qs(urlsplit(progress["url"]).fragment)["share"][0]}
+                                self.assertEqual((await mine("GET", "/api/workspace?space="+space)).status, 404)
+                                self.assertEqual((await mine("POST", f"/device/spaces/{other}/share", json={})).status, 404)
+                                self.assertEqual((await theirs("POST", "/routed/share", json=share)).status, 403)
+                                confirmed = await mine("POST", "/routed/share", json=share)
+                                self.assertEqual(confirmed.status, 200, await confirmed.text())
+                                link = (await confirmed.json())["url"]
                                 info = (
                                     await (await mine("GET", "/api/workspace")).json()
                                 )["hosted"]
-                                space = info["space"]
+                                self.assertEqual([w["id"] for w in info["spaces"]], [space])
+                                self.assertEqual(info["account"]["orcid"], PEOPLE["first"][0])
+                                self.assertEqual((await mine("GET", "/api/workspace?space="+other)).status, 404)
                                 if os.environ.get("BT_SERVER_BIN"):
                                     await self.check_host_credentials(
                                         mine, theirs, state
@@ -356,15 +410,6 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                                     ).status,
                                     404,
                                 )
-                                link = (
-                                    await (
-                                        await mine(
-                                            "POST",
-                                            "/api/spaces/" + space + "/invite",
-                                            json={},
-                                        )
-                                    ).json()
-                                )["url"]
                                 invited = parse_qs(urlsplit(link).fragment)
                                 self.assertEqual(invited["space"], [space])
                                 self.assertEqual(
@@ -384,13 +429,23 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                                 )["hosted"]
                                 self.assertEqual(
                                     {m["subject"] for m in info["members"]},
-                                    {p[0] for p in PEOPLE.values()},
+                                    {host_actor, PEOPLE["second"][0]},
                                 )
                                 self.assertFalse(
                                     info["account"]["can_manage_provider_keys"]
                                 )
                                 if os.environ.get("BT_TEST_DOCKER") == "1":
-                                    sent = await self.send_guest_dm(theirs, space)
+                                    self.assertEqual(await (await theirs("GET", chat_path+"/file?path=proof.txt")).read(), b"proof\n")
+                                    archive = root/"local-shared.bttrace"
+                                    archive.write_bytes(await (await theirs("GET", chat_path+"/task.bttrace")).read())
+                                    with zipfile.ZipFile(archive) as z:
+                                        events = z.read(f"evidence/{chat}/events.jsonl").decode()
+                                        self.assertIn("Saved before sharing.", events)
+                                        self.assertIn(host_actor, events)
+                                    record = Path(options.server).with_name("bt-record")
+                                    self.assertEqual(json.loads(subprocess.check_output([record, "verify", archive]))["session_id"], chat)
+                                    self.assertEqual((await events_from(theirs))[:len(original)], original)
+                                    sent = await self.send_guest_dm(theirs, space, host_actor)
                                 self.assertIn(
                                     (
                                         await theirs("GET", "/api/admin/credentials")
@@ -408,9 +463,20 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                                 )["hosted"]
                                 self.assertEqual(info["space"], space)
                                 if sent is not None:
-                                    await self.check_reconnected_dm(
-                                        reopened, space, sent, root
-                                    )
+                                    await self.check_reconnected_dm(reopened, space, host_actor, sent, root)
+                                async with signed_in(owner) as mine:
+                                    onward = await (await local("POST", f"/device/spaces/{other}/share", json={})).json()
+                                    intent = parse_qs(urlsplit(onward["url"]).fragment)["share"][0]
+                                    self.assertEqual((await mine("POST", "/routed/share", json={"space": other, "token":intent})).status, 200)
+                                    stale = await (await mine("POST", f"/api/spaces/{space}/invite", json={})).json()
+                                    self.assertEqual((await local("POST", f"/device/spaces/{space}/stop", json={})).status, 200)
+                                    self.assertEqual((await mine("GET", "/api/workspace?space="+other)).status, 200)
+                                    self.assertEqual((await reopened("GET", "/api/workspace?space="+space)).status, 404)
+                                    self.assertEqual((await reopened("GET", f"/w/{space}/chats")).status, 404)
+                                    self.assertEqual((await reopened("POST", "/join/"+parse_qs(urlsplit(stale["url"]).fragment)["invite"][0])).status, 400)
+                                    self.assertEqual((await local("POST", f"/device/spaces/{other}/stop", json={})).status, 200)
+                            self.assertEqual((await local("GET", "/api/workspace?space="+space)).status, 200)
+                            self.assertFalse(host.Store(state/"access.sqlite").shared(space))
                             self.assertEqual(
                                 json.loads(
                                     (state / "desktop-binding.json").read_text()

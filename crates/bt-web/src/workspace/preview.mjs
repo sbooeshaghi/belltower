@@ -27,7 +27,7 @@ export function previewSpaces(recording) {
   }};
 }
 
-export function bindSpaces(current, available, createSpace, {defaultId, invite, remove, rename} = {}) {
+export function bindSpaces(current, available, createSpace, {defaultId, invite, remove, rename, deviceShare} = {}) {
   const dialog = $('spaces-dialog'), form = $('space-form'), list = $('space-list'), input = $('space-name');
   const trigger = $('manage-space'), menu = $('workspace-menu'), actions = dropdown(menu);
   let editing = false;
@@ -68,6 +68,14 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
     });
     rows.push(element('hr'), entry('New workspace',() => edit(false)));
     if (invite) rows.push(entry('Invite to workspace',invitePeople));
+    if (deviceShare) {
+      rows.push(entry(current.sharing ? 'Invite via OpenSci' : 'Share via OpenSci', shareFromDevice));
+      if (current.sharing) rows.push(entry('Stop sharing…', async () => {
+        if (!confirm('Stop sharing “'+current.name+'”? Collaborators can reconnect if you share again.')) return;
+        try { await deviceShare('stop', {}); location.reload(); }
+        catch (error) { showList('Stop sharing',[element('p',error.message)]); }
+      }));
+    }
     if (rename) rows.push(entry('Rename workspace',() => edit(true)));
     if (remove) rows.push(entry('Delete workspace…',async () => {
       if (!confirm('Delete “'+current.name+'” for everyone? Its chats, traces and shared files will be erased.')) return;
@@ -75,6 +83,26 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
       catch (error) { showList('Workspace actions',[element('p',error.message)]); }
     }));
     menu.replaceChildren(...rows); actions.open(trigger);
+  }
+  async function shareFromDevice() {
+    const status = element('p','Connecting to OpenSci…');
+    showList('Share '+current.name, [status]);
+    try {
+      let state = await deviceShare('share', {});
+      while (dialog.open && status.isConnected) {
+        if (state.stage === 'online') { location.assign(state.url); return; }
+        if (state.stage === 'error') throw new Error(state.message);
+        if (state.stage === 'approval' && !list.querySelector('a')) {
+          status.textContent = 'Approve this Mac with ORCID. Match the code '+state.code+'.';
+          const link = element('a','Approve with ORCID','control');
+          link.href = state.approval; link.target = '_blank'; link.rel = 'noopener noreferrer';
+          list.append(link);
+        }
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        if (!dialog.open || !status.isConnected) return;
+        state = await deviceShare('share');
+      }
+    } catch (error) { if (status.isConnected) status.textContent = error.message; }
   }
   async function invitePeople() {
     showList('Invite to workspace',[element('p','Creating invitation…')]);

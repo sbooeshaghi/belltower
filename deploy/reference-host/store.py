@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, owner TEXT NOT NULL REFERENCES accounts
 );
+CREATE TABLE IF NOT EXISTS local_workspaces (
+    workspace TEXT PRIMARY KEY REFERENCES workspaces ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS deleted_workspaces (
     id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES accounts, purged INTEGER NOT NULL DEFAULT 0
 );
@@ -114,6 +117,11 @@ class Store:
                 (name, subject, name),
             )
 
+    def device_account(self, subject, name):
+        with self.connect() as db:
+            db.execute("INSERT OR IGNORE INTO accounts VALUES (?,?)", (subject, name))
+            return dict(db.execute("SELECT * FROM accounts WHERE subject=?", (subject,)).fetchone())
+
     def account(self, cookie):
         with self.connect() as db:
             return db.execute(
@@ -144,9 +152,12 @@ class Store:
             raise ValueError("Enter a workspace name of up to 80 characters.")
         return name.strip()
 
-    def create(self, subject, name):
+    def create(self, subject, name, *, local=False):
         with self.connect() as db:
-            return self._create(db, subject, self.workspace_name(name))
+            space = self._create(db, subject, self.workspace_name(name))
+            if local:
+                db.execute("INSERT INTO local_workspaces VALUES (?)", (space,))
+            return space
 
     def rename(self, workspace, subject, name):
         with self.connect() as db:
@@ -198,16 +209,30 @@ class Store:
         with self.connect() as db:
             db.execute("UPDATE deleted_workspaces SET purged=1 WHERE id=?", (workspace,))
 
-    def workspaces(self, subject):
+    def workspaces(self, subject, *, shared_only=False):
         with self.connect() as db:
             return [
                 dict(row)
                 for row in db.execute(
-                    """SELECT w.id,w.name,w.owner FROM workspaces w
-                JOIN members m ON m.workspace=w.id WHERE m.subject=? ORDER BY w.rowid""",
-                    (subject,),
+                    """SELECT w.id,w.name,w.owner,l.workspace IS NULL AS sharing FROM workspaces w
+                JOIN members m ON m.workspace=w.id LEFT JOIN local_workspaces l ON l.workspace=w.id
+                WHERE m.subject=? AND (NOT ? OR l.workspace IS NULL) ORDER BY w.rowid""",
+                    (subject, shared_only),
                 )
             ]
+
+    def shared(self, space=None):
+        with self.connect() as db:
+            return bool(db.execute("""SELECT 1 FROM workspaces w
+                LEFT JOIN local_workspaces l ON l.workspace=w.id
+                WHERE l.workspace IS NULL AND (? IS NULL OR w.id=?) LIMIT 1""", (space, space)).fetchone())
+
+    def stop_sharing(self, space, owner):
+        with self.connect() as db:
+            if not db.execute("SELECT 1 FROM workspaces WHERE id=? AND owner=?", (space, owner)).fetchone():
+                raise PermissionError()
+            db.execute("INSERT OR IGNORE INTO local_workspaces VALUES (?)", (space,))
+            db.execute("DELETE FROM invites WHERE workspace=?", (space,))
 
     def members(self, workspace, subject):
         with self.connect() as db:
@@ -225,13 +250,17 @@ class Store:
                 )
             ]
 
-    def invite(self, workspace, subject):
+    def invite(self, workspace, subject, *, enable_sharing=False):
         token = secrets.token_urlsafe(32)
         now = int(time.time())
         with self.connect() as db:
             if not db.execute(
                 "SELECT 1 FROM workspaces WHERE id=? AND owner=?", (workspace, subject)
             ).fetchone():
+                raise PermissionError()
+            if enable_sharing:
+                db.execute("DELETE FROM local_workspaces WHERE workspace=?", (workspace,))
+            elif db.execute("SELECT 1 FROM local_workspaces WHERE workspace=?", (workspace,)).fetchone():
                 raise PermissionError()
             db.execute("DELETE FROM invites WHERE expires<=?", (now,))
             db.execute(

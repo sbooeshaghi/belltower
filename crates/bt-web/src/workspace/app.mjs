@@ -659,7 +659,7 @@ async function start() {
     $('chat-menu-status').textContent = '';
     $('delete-chat').hidden = true;
     $('export-session').hidden = !live && !(workspace.hasArchive && id === workspace.root);
-    $('copy-chat-link').hidden = !live;
+    $('copy-chat-link').hidden = !live || (hosted?.device && !hosted.spaces.find(s => s.id === hosted.space)?.sharing);
     if (!chatMenu.open(anchor)) return;
     if (hosted) {
       try {
@@ -708,7 +708,9 @@ async function start() {
     const accountClient = liveClient(null, () => location.reload(), '', hosted?.account.subject);
     const owner = current.owner === hosted.account.subject;
     bindSpaces(current, () => hosted.spaces, name => accountClient.json('/api/spaces', {name}), {
-      invite:owner && !localDesign && (() => accountClient.json('/api/spaces/'+current.id+'/invite', {})),
+      invite:owner && !hosted.device && !localDesign && (() => accountClient.json('/api/spaces/'+current.id+'/invite', {})),
+      deviceShare:owner && hosted.device && ((action, body) =>
+        accountClient.json('/device/spaces/'+current.id+'/'+action, body)),
       rename:owner && (name => accountClient.json('/api/spaces/'+current.id+'/name', {name})),
       remove:owner && !localDesign && (() => accountClient.json('/api/spaces/'+current.id+'/delete', {})),
     });
@@ -1569,7 +1571,7 @@ async function start() {
     $('profile-card').replaceChildren(avatar(name), element('strong', display(name)),
       element('span', hosted ? name : own ? 'Local profile' : live ? 'Collaborator' : 'Recorded participant', 'profile-role'));
     $('profile-form').hidden = !own || Boolean(hosted);
-    $('signout').hidden = !(own && hosted);
+    $('signout').hidden = !(own && hosted && !hosted.device);
     $('display-name').value = own ? state.name : '';
     $('profile-dialog').showModal();
   }
@@ -2707,7 +2709,7 @@ async function start() {
       }
     };
     $('copy-chat-link').onclick = async () => {
-      const link = new URL(workspacePath, location.origin);
+      const link = new URL(hosted?.public_route || workspacePath, location.origin);
       link.searchParams.set('task', menuId);
       if (hosted) link.searchParams.set('space',hosted.space);
       try {

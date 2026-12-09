@@ -52,8 +52,16 @@ def cookie(response, name, value, age):
     )
 
 
+def account_for(request):
+    return request.get("device_account") or request.app["store"].account(request.cookies.get(COOKIE, ""))
+
+
+def available_spaces(request, account):
+    return request.app["store"].workspaces(account["subject"], shared_only="device_account" not in request)
+
+
 def identity(request):
-    account = request.app["store"].account(request.cookies.get(COOKIE, ""))
+    account = account_for(request)
     if not account:
         raise web.HTTPUnauthorized(text="Sign in with ORCID.")
     expected = request.headers.get("X-Belltower-Participant")
@@ -66,9 +74,12 @@ def identity(request):
 async def guard(request, handler):
     if (
         request.method == "POST"
-        and request.headers.get("Origin") != request.app["origin"]
+        and request.headers.get("Origin") != request.get("device_origin", request.app["origin"])
     ):
         raise web.HTTPForbidden()
+    space = request.match_info.get("space") or request.query.get("space")
+    if space and "device_account" not in request and not request.app["store"].shared(space):
+        raise web.HTTPNotFound()
     try:
         return await handler(request)
     except PermissionError:
@@ -182,10 +193,12 @@ async def join(request):
 
 async def home(request):
     store = request.app["store"]
-    account = store.account(request.cookies.get(COOKIE, ""))
+    account = account_for(request)
     if not account:
         return welcome(request)
-    if not store.workspaces(account["subject"]):
+    if not available_spaces(request, account):
+        if "device_account" in request:
+            return page("On this Mac", "<p>Create a workspace from Belltower Home.</p>")
         if store.can_create(account["subject"]):
             return page("Your workspaces", '<form method="post" action="/api/spaces"><label>Workspace name <input required maxlength="80" name="name"></label> <button class="control">Create workspace</button></form>')
         return page(
@@ -197,11 +210,15 @@ async def home(request):
 
 async def workspace(request):
     account = identity(request)
-    spaces = request.app["store"].workspaces(account["subject"])
-    if not spaces:
+    spaces = available_spaces(request, account)
+    device = request.app.get("desktop")
+    local = "device_account" in request
+    if not spaces and not local:
         raise PermissionError()
-    space = request.query.get("space") or spaces[0]["id"]
-    members = request.app["store"].members(space, account["subject"])
+    space = request.query.get("space") or (spaces[0]["id"] if spaces else None)
+    if space and not any(row["id"] == space for row in spaces):
+        raise PermissionError()
+    members = request.app["store"].members(space, account["subject"]) if space else []
     if refresh := getattr(request.app["signin"], "refresh_names", None):
         refresh(request.app["http"], request.app["store"], members)
     return web.json_response(
@@ -209,8 +226,11 @@ async def workspace(request):
             "live": True,
             "project_root": "/workspace",
             "hosted": {
+                **({"device": True, "public_route": device.route} if local else {}),
                 "account": {
                     **account,
+                    **({"orcid": device.owner} if device and device.owner and
+                       account["subject"] == device.subject else {}),
                     "can_manage_provider_keys": account["subject"] == request.app["initial_owner"],
                 },
                 "spaces": spaces,
@@ -263,7 +283,8 @@ async def admin_credentials(request):
     if account["subject"] != request.app["initial_owner"]:
         raise web.HTTPNotFound()
     if (request.headers.get("X-Belltower-Workspace") != "1"
-            or request.headers.get("Origin", request.app["origin"]) != request.app["origin"]):
+            or request.headers.get("Origin", request.get("device_origin", request.app["origin"]))
+            != request.get("device_origin", request.app["origin"])):
         raise web.HTTPForbidden()
     key = None
     args = ["list"]
@@ -297,7 +318,10 @@ async def admin_credentials(request):
 async def spaces(request):
     user = identity(request)["subject"]
     store = request.app["store"]
-    if not store.can_create(user):
+    local = "device_account" in request
+    if not local and not store.can_create(user):
+        raise PermissionError()
+    if request.app.get("desktop") and not local and not available_spaces(request, {"subject": user}):
         raise PermissionError()
     with store.connect() as db:
         n = db.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
@@ -305,9 +329,9 @@ async def spaces(request):
         raise web.HTTPConflict(text="Workspace limit reached.")
     if request.content_type == "application/x-www-form-urlencoded":
         form = await request.post()
-        raise web.HTTPSeeOther("/workspace?space=" + store.create(user, form["name"]))
+        raise web.HTTPSeeOther("/workspace?space=" + store.create(user, form["name"], local=local))
     body = await request.json()
-    return web.json_response({"id": store.create(user, body["name"])})
+    return web.json_response({"id": store.create(user, body["name"], local=local)})
 
 
 def disconnect(app, space, root=None):
@@ -380,6 +404,8 @@ async def remove_chat(request):
 
 
 async def invite(request):
+    if "device_account" in request:
+        raise web.HTTPForbidden(text="Sign in to OpenSci to create an invitation.")
     space = request.match_info["space"]
     token = request.app["store"].invite(space, identity(request)["subject"])
     return web.json_response({"url": request.app["invite_url"](space, token)})
@@ -684,10 +710,10 @@ async def proxy_workspace(request):
 
 
 async def viewer(request):
-    account = request.app["store"].account(request.cookies.get(COOKIE, ""))
+    account = account_for(request)
     if not account:
         return welcome(request)
-    spaces = request.app["store"].workspaces(account["subject"])
+    spaces = available_spaces(request, account)
     if not spaces:
         raise web.HTTPForbidden()
     if "space" not in request.query:
@@ -770,9 +796,10 @@ async def worker_resources(app, *, state, server, image, connection):
 
 
 def application(store, resources, *, origin, signin, initial_owner, connection, credential_command,
-                invite_url=None):
+                invite_url=None, desktop=None):
     store.bind_issuer(signin.issuer)
-    app = web.Application(middlewares=[guard], client_max_size=32 * 1024 * 1024)
+    app = web.Application(middlewares=[desktop.access, guard] if desktop else [guard],
+                          client_max_size=32 * 1024 * 1024)
     app.update(
         store=store,
         origin=origin,
@@ -789,6 +816,9 @@ def application(store, resources, *, origin, signin, initial_owner, connection, 
         workspace_requests={},
         deleting_chats=set(),
     )
+    if desktop:
+        app["desktop"] = desktop
+        app.add_routes(desktop.routes())
     app.cleanup_ctx.extend([resources, resume_removals])
     if close_profiles := getattr(signin, "close_profiles", None):
         app.on_shutdown.append(close_profiles)

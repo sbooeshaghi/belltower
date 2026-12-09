@@ -18,7 +18,7 @@ COPY data ./data
 COPY crates/bt-web/src/workspace ./crates/bt-web/src/workspace
 COPY crates/bt-recorder/src/web ./crates/bt-recorder/src/web
 COPY deploy/reference-host/gateway.py deploy/reference-host/identity.py deploy/reference-host/site_config.py deploy/reference-host/store.py deploy/reference-host/workers.py deploy/reference-host/workspace_network.py ./deploy/reference-host/
-COPY deploy/routed-host/host.py deploy/routed-host/desktop_host.py deploy/routed-host/enrollment.py deploy/routed-host/relay.py ./deploy/routed-host/
+COPY deploy/routed-host/host.py deploy/routed-host/desktop_host.py deploy/routed-host/device.py deploy/routed-host/enrollment.py deploy/routed-host/relay.py ./deploy/routed-host/
 COPY deploy/reference-host/container-entrypoint /usr/local/bin/bt-host-serve
 ENV BT_HOST_STATE=/state BT_GATEWAY_BIND=0.0.0.0 BT_SERVER_BIN=/usr/local/bin/bt-server \
     BELLTOWER_CONFIG_DIR=/state/provider BELLTOWER_AUTH_STORE=file DOCKER_HOST=unix:///run/site-engine.sock \

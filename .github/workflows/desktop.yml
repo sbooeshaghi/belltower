@@ -63,6 +63,8 @@ jobs:
         with:
           name: runtime-${{ matrix.arch }}
           path: ${{ runner.temp }}/runtime
+      - name: Test workspace navigation in WebKit
+        run: sh deploy/desktop/test-navigation
       - name: Package, sign and check the app
         env:
           ARCH: ${{ matrix.arch }}

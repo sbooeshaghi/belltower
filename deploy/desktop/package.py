@@ -36,7 +36,7 @@ def inputs():
         cwd=ROOT,
     )
     paths = {os.fsdecode(n) for n in tracked.split(b"\0") if n}
-    for name in ("host.py", "relay.py", "enrollment.py", "desktop_host.py"):
+    for name in ("host.py", "relay.py", "enrollment.py", "desktop_host.py", "device.py"):
         paths.add("deploy/routed-host/" + name)
     return sorted(paths)
 
@@ -106,6 +106,7 @@ def app(out, arch, runtime, identity):
                 json.dumps(dict(manifest, origin=ORIGIN)) + "\n"
             )
         shutil.copytree(HERE / "home", resources / "home")
+        shutil.copy2(HERE / "macos/workspace.js", resources / "workspace.js")
         shutil.copy2(ROOT / "LICENSE", resources / "LICENSE")
         sdk = subprocess.check_output(
             ["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True
@@ -142,7 +143,10 @@ def app(out, arch, runtime, identity):
             "Cocoa",
             "-framework",
             "WebKit",
+            "-framework",
+            "Security",
             str(HERE / "macos/main.m"),
+            str(HERE / "macos/WorkspaceDirectory.m"),
             "-o",
             str(macos / "Belltower"),
         )

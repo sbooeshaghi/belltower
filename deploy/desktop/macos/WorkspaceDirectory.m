@@ -1,0 +1,210 @@
+#import "WorkspaceDirectory.h"
+
+static BOOL isID(NSString *value) {
+    return [value isKindOfClass:NSString.class] && value.length == 36 &&
+           [[NSUUID alloc] initWithUUIDString:value];
+}
+static BOOL isText(id value) { return [value isKindOfClass:NSString.class] && [value length] > 0; }
+
+@implementation WorkspaceDirectory {
+    NSString *_origin;
+    NSUserDefaults *_defaults;
+    NSURL *_deviceURL, *_deviceRoute;
+}
+- (instancetype)initWithOrigin:(NSString *)origin defaults:(NSUserDefaults *)defaults {
+    if ((self = [super init])) {
+        _origin = [origin copy];
+        _defaults = defaults;
+    }
+    return self;
+}
+- (NSURL *)workspaceURL:(NSString *)input {
+    if (!isText(input))
+        return nil;
+    NSURLComponents *url = [NSURLComponents componentsWithString:input];
+    if ([url.scheme.lowercaseString isEqual:@"belltower"])
+        url.scheme = @"https";
+    if (![url.scheme.lowercaseString isEqual:@"https"] || url.user || url.password || url.port ||
+        ![url.host.lowercaseString isEqual:[NSURL URLWithString:_origin].host.lowercaseString] ||
+        ![url.percentEncodedPath hasPrefix:@"/connect/"] ||
+        [url.percentEncodedPath rangeOfString:@"^/connect/[0-9a-f]{64}/workspace$"
+                                      options:NSRegularExpressionSearch]
+                .location == NSNotFound)
+        return nil;
+    return url.URL;
+}
+- (NSURL *)route:(NSURL *)url {
+    if ([self isDeviceURL:url])
+        return _deviceRoute;
+    if (![self workspaceURL:url.absoluteString])
+        return nil;
+    return [NSURL URLWithString:[_origin stringByAppendingString:url.path]];
+}
+- (void)setDeviceURL:(NSURL *)url route:(NSURL *)route {
+    _deviceRoute = [self route:route];
+    _deviceURL = _deviceRoute && [url.host isEqual:@"127.0.0.1"] && [url.scheme isEqual:@"https"] &&
+        url.port && [url.path isEqual:@"/workspace"] && !url.user && !url.password && !url.query && !url.fragment ? url : nil;
+}
+- (BOOL)isDeviceURL:(NSURL *)url {
+    return _deviceURL && [url.scheme isEqual:_deviceURL.scheme] && [url.host isEqual:_deviceURL.host] &&
+        [url.port isEqual:_deviceURL.port] && [url.path isEqual:_deviceURL.path] && !url.user && !url.password;
+}
+- (NSURL *)deviceDestination:(NSURL *)url {
+    if (!_deviceURL) return nil;
+    NSURLComponents *dest = [NSURLComponents componentsWithURL:_deviceURL resolvingAgainstBaseURL:NO];
+    NSURLComponents *source = url ? [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO] : nil;
+    dest.percentEncodedQuery = source.percentEncodedQuery;
+    dest.percentEncodedFragment = source.percentEncodedFragment;
+    return dest.URL;
+}
+- (NSURL *)previousWorkspace {
+    return [self workspaceURL:[_defaults stringForKey:@"lastWorkspace"]];
+}
+- (void)rememberHost:(NSURL *)url {
+    NSURL *route = [self route:url];
+    if (route)
+        [_defaults setObject:route.absoluteString forKey:@"lastWorkspace"];
+}
+- (NSString *)keyAt:(NSURL *)url space:(NSString *)space {
+    NSURL *route = [self route:url];
+    return route && isID(space)
+               ? [NSString stringWithFormat:@"%@?space=%@", route.absoluteString, space.lowercaseString]
+               : nil;
+}
+- (NSArray *)accountEntries {
+    NSString *subject = [_defaults stringForKey:@"workspaceAccount"];
+    return subject ? [_defaults dictionaryForKey:@"workspaceDirectory"][subject] ?: @[] : @[];
+}
+- (NSArray *)deviceEntries {
+    return [_defaults arrayForKey:@"deviceWorkspaces"] ?: @[];
+}
+- (BOOL)hasJoinedHistory {
+    for (NSArray *rows in [_defaults dictionaryForKey:@"workspaceDirectory"].allValues)
+        if (rows.count) return YES;
+    return NO;
+}
+- (BOOL)isDeviceKey:(NSString *)key {
+    return [[self.deviceEntries valueForKey:@"key"] containsObject:key];
+}
+- (NSArray<NSDictionary *> *)entries {
+    NSMutableArray *all = [self.deviceEntries mutableCopy];
+    NSSet *device = [NSSet setWithArray:[all valueForKey:@"key"]];
+    for (NSDictionary *row in self.accountEntries)
+        if (![device containsObject:row[@"key"]]) [all addObject:row];
+    return all;
+}
+- (void)store:(NSArray *)entries device:(BOOL)device {
+    if (device) {
+        if (![entries isEqual:self.deviceEntries]) [_defaults setObject:entries forKey:@"deviceWorkspaces"];
+        return;
+    }
+    NSString *subject = [_defaults stringForKey:@"workspaceAccount"];
+    if (!subject || [entries isEqual:self.accountEntries])
+        return;
+    NSMutableDictionary *accounts =
+        [[_defaults dictionaryForKey:@"workspaceDirectory"] mutableCopy] ?: [NSMutableDictionary new];
+    accounts[subject] = entries;
+    [_defaults setObject:accounts forKey:@"workspaceDirectory"];
+}
+- (void)signOut {
+    [_defaults removeObjectForKey:@"workspaceAccount"];
+}
+- (void)useAccount:(NSString *)subject {
+    if (isText(subject))
+        [_defaults setObject:subject forKey:@"workspaceAccount"];
+}
+- (NSURL *)entryURL:(NSString *)key {
+    for (NSDictionary *row in self.entries) {
+        if (![row[@"key"] isEqual:key])
+            continue;
+        NSString *url = isID(row[@"task"]) ? [key stringByAppendingFormat:@"&task=%@", row[@"task"]] : key;
+        if (row[@"peer"])
+            url = [url stringByAppendingFormat:@"#dm/%@", row[@"peer"]];
+        NSURL *dest = [self workspaceURL:url];
+        return [row[@"device"] boolValue] && _deviceURL ? [self deviceDestination:dest] : dest;
+    }
+    return nil;
+}
+- (BOOL)reconcile:(NSDictionary *)snapshot at:(NSURL *)url {
+    NSURL *route = [self route:url];
+    NSString *subject = snapshot[@"subject"];
+    BOOL device = [self isDeviceURL:url];
+    NSArray *spaces = snapshot[@"spaces"];
+    if (!route || !isText(subject) || ![spaces isKindOfClass:NSArray.class])
+        return NO;
+    NSMutableDictionary *fresh = [NSMutableDictionary new];
+    NSMutableArray *order = [NSMutableArray new];
+    for (NSDictionary *space in spaces) {
+        if (![space isKindOfClass:NSDictionary.class])
+            return NO;
+        NSString *key = [self keyAt:route space:space[@"id"]];
+        if (!key || fresh[key] || !isText(space[@"name"]) || !isText(space[@"owner"]))
+            return NO;
+        NSString *label = [space[@"owner"] isEqual:subject] ? @"You" : space[@"ownerName"];
+        fresh[key] = @{
+            @"key" : key,
+            @"route" : route.absoluteString,
+            @"name" : space[@"name"],
+            @"owner" : space[@"owner"],
+            @"ownerName" : isText(label) ? label : space[@"owner"],
+            @"device" : @(device), @"sharing" : @([space[@"sharing"] boolValue])
+        };
+        [order addObject:key];
+    }
+    if (!device) [self useAccount:subject];
+    NSMutableArray *next = [NSMutableArray new];
+    NSArray *old = device ? self.deviceEntries : self.accountEntries;
+    if (device && !old.count)
+        old = [self.accountEntries filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"route == %@", route.absoluteString]];
+    for (NSDictionary *row in old) {
+        if (![row[@"route"] isEqual:route.absoluteString]) {
+            if (!device) [next addObject:row];
+            continue;
+        }
+        NSString *key = row[@"key"];
+        if (!fresh[key])
+            continue;
+        NSMutableDictionary *merged = [row mutableCopy];
+        [merged addEntriesFromDictionary:fresh[key]];
+        if ([merged[@"ownerName"] isEqual:merged[@"owner"]] && [row[@"owner"] isEqual:merged[@"owner"]] &&
+            row[@"ownerName"])
+            merged[@"ownerName"] = row[@"ownerName"];
+        [next addObject:merged];
+        [fresh removeObjectForKey:key];
+    }
+    for (NSString *key in order)
+        if (fresh[key])
+            [next addObject:fresh[key]];
+    [self store:next device:device];
+    if (device) {
+        // Clear migrated shortcuts so a deleted local workspace cannot reappear as joined.
+        NSArray *joined = [self.accountEntries filteredArrayUsingPredicate:
+            [NSPredicate predicateWithFormat:@"NOT (key IN %@)", [next valueForKey:@"key"]]];
+        [self store:joined device:NO];
+    }
+    return YES;
+}
+- (void)visit:(NSString *)key task:(NSString *)task peer:(NSString *)peer {
+    BOOL device = [self isDeviceKey:key];
+    NSMutableArray *next = [(device ? self.deviceEntries : self.accountEntries) mutableCopy];
+    for (NSUInteger i = 0; i < next.count; ++i) {
+        if (![next[i][@"key"] isEqual:key])
+            continue;
+        NSMutableDictionary *row = [next[i] mutableCopy];
+        if (isID(task))
+            row[@"task"] = task.lowercaseString;
+        else
+            [row removeObjectForKey:@"task"];
+        if (isText(peer) && [peer rangeOfString:@"^[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$"
+                                        options:NSRegularExpressionSearch]
+                                    .location != NSNotFound)
+            row[@"peer"] = peer;
+        else
+            [row removeObjectForKey:@"peer"];
+        row[@"opened"] = @([NSDate date].timeIntervalSince1970);
+        next[i] = row;
+        [self store:next device:device];
+        return;
+    }
+}
+@end

@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import base64
+import fcntl
 import hashlib
 import json
 import os
@@ -72,8 +73,12 @@ class RouterIdentity:
             raise web.HTTPUnauthorized()
         store = request.app["store"]
         name = clean_name(person.get("name")) or subject
-        token = store.login(subject, name, initial_owner=request.app["initial_owner"])
-        result = web.json_response({"subject": subject, "name": name})
+        device = request.app.get("desktop")
+        actor = device.subject if device and subject == device.owner else subject
+        token = store.login(actor, name, initial_owner=None if device else request.app["initial_owner"])
+        if device and actor == device.subject:
+            device.account = {"subject": actor, "name": name}
+        result = web.json_response({"subject": actor, "name": name})
         gateway.cookie(result, gateway.COOKIE, token, 43200)
         return result
 
@@ -143,16 +148,30 @@ async def connect(http, origin, pin, enrollment, cert, port, on_status=None):
         delay = min(delay * 2, 30)
 
 
-async def serve(args, state, pin, cert, secret, on_status=None):
+async def serve(args, state, pin, cert, secret):
+    with (state / "gateway.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("Another gateway already runs this host.") from exc
+        await run_gateway(args, state, pin, cert, secret)
+
+
+async def run_gateway(args, state, pin, cert, secret):
     origin = https_origin(args.origin)
-    if not re.fullmatch(ORCID_ID, args.owner or ""):
+    device = None
+    if getattr(args, "device_port", None) is not None:
+        from device import Device
+        device = Device(state, origin, pin, cert, secret, owner=args.owner)
+    elif not re.fullmatch(ORCID_ID, args.owner or ""):
         raise ValueError("Set --owner to the workspace owner's ORCID iD.")
     server = Path(args.server).resolve(strict=True)
     signin = RouterIdentity(origin, pin, secret)
     path = origin + "/connect/" + pin + "/workspace"
     app = gateway.application(Store(state / "access.sqlite"),
         partial(gateway.worker_resources, state=state, server=server, image=args.image, connection=args.connection),
-        origin=origin, signin=signin, initial_owner=args.owner, connection=args.connection,
+        origin=origin, signin=signin, initial_owner=device.subject if device else args.owner,
+        connection=args.connection, desktop=device,
         credential_command=partial(gateway.run_credential_command, server.with_name("belltower"), state),
         invite_url=lambda space, token: path + "#" + urlencode({"invite": token, "space": space}))
     app.router.add_post("/routed/session", signin.session)
@@ -165,8 +184,20 @@ async def serve(args, state, pin, cert, secret, on_status=None):
     try:
         await site.start()
         print(path, flush=True)
-        await connect(app["http"], origin, pin, secret, cert, runner.addresses[0][1], on_status)
+        relay_port = runner.addresses[0][1]
+        if device:
+            container = getattr(args, "device_container", False)
+            local = web.TCPSite(runner, "0.0.0.0" if container else "127.0.0.1",
+                                args.device_port, ssl_context=context)
+            await local.start()
+            local_port = next(port for _, port in runner.addresses if port != relay_port)
+            await device.start(app, local_port, relay_port, container=container)
+            await asyncio.Future()
+        else:
+            await connect(app["http"], origin, pin, secret, cert, relay_port)
     finally:
+        if device:
+            await device.close()
         await runner.cleanup()
 
 
@@ -177,6 +208,9 @@ if __name__ == "__main__":
     parser.add_argument("--state", required=True, type=Path)
     parser.add_argument("--origin", default="https://opensci.chat")
     parser.add_argument("--owner")
+    parser.add_argument("--device-port", type=int, help="Enable direct access for the desktop app.")
+    parser.add_argument("--device-container", action="store_true",
+                        help="Use the desktop controller's loopback-only published port.")
     parser.add_argument("--image", default="belltower-workspace")
     parser.add_argument("--connection", default="local")
     parser.add_argument("--server", default=str(gateway.REPO / "target/debug/bt-server"))
@@ -185,8 +219,7 @@ if __name__ == "__main__":
     pin, cert, secret = initialize(state)
     if args.action == "enroll":
         print(json.dumps({pin: hashlib.sha256(secret.encode()).hexdigest()}))
-    elif args.action == "desktop":
-        from desktop_host import desktop
-        asyncio.run(desktop(args, state, pin, cert, secret, serve))
     else:
+        if args.action == "desktop" and args.device_port is None:
+            args.device_port = 0
         asyncio.run(serve(args, state, pin, cert, secret))

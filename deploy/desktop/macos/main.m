@@ -1,22 +1,54 @@
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#import "WorkspaceDirectory.h"
 
-// Only the bundled home page has a native bridge. Routed workspaces get a separate web view.
+// Only a workspace that the host has authorized can be resumed in place.
+@interface WorkspaceWebView : WKWebView
+@property(nonatomic, copy) NSString *workspaceKey, *subject;
+@property(nonatomic) BOOL shellReady;
+@property(nonatomic) BOOL device;
+@end
+@implementation WorkspaceWebView
+@end
+
+// Host controls belong to the bundled home. A separate WebKit world handles rail navigation.
 @interface Desktop : NSObject <NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler,
                                WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate>
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, strong) NSView *content;
-@property(nonatomic, strong) WKWebView *home, *web;
+@property(nonatomic, strong) WKWebView *home;
+@property(nonatomic, strong) WorkspaceWebView *web;
+@property(nonatomic, strong) WKWebViewConfiguration *remoteConfiguration;
+@property(nonatomic, strong) WKWebViewConfiguration *deviceConfiguration;
+@property(nonatomic, strong) NSMutableArray<WorkspaceWebView *> *recentViews;
+@property(nonatomic, copy) NSString *openingKey;
 @property(nonatomic, strong) NSButton *back, *browser;
+@property(nonatomic, strong) NSStackView *bar;
 @property(nonatomic, strong) NSURL *resources, *state, *homeFile, *pendingURL;
 @property(nonatomic, copy) NSDictionary *host;
 @property(nonatomic, copy) NSString *origin;
-@property(nonatomic, strong) NSURL *settingsAfterSignIn;
+@property(nonatomic, strong) WorkspaceDirectory *directory;
+@property(nonatomic, strong) WKContentWorld *navigationWorld;
+@property(nonatomic, copy) NSString *railStyle, *workspaceScript, *activeKey, *createName, *restoreTask,
+    *restorePeer;
+@property(nonatomic, copy) NSArray *members;
+@property(nonatomic, strong) NSURL *localDestination;
+@property(nonatomic, strong) WKNavigation *requestedNavigation, *currentNavigation;
+@property(nonatomic) NSUInteger documentRevision;
+@property(nonatomic) NSUInteger accountCheck;
+@property(nonatomic) BOOL discovered, documentReady, readingDirectory, synced, checkedAccount;
+@property(nonatomic) BOOL needsSignIn, returnHomeAfterSignIn;
 @property(nonatomic) BOOL busy, waitingForHost, onHome, checking;
 @end
 
-static BOOL match(NSString *text, NSString *pattern) {
-    return text && [text rangeOfString:pattern options:NSRegularExpressionSearch].location != NSNotFound;
+static NSString *parameter(NSURL *url, NSString *name) {
+    if (!url)
+        return nil;
+    for (NSURLQueryItem *item in [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO]
+             .queryItems)
+        if ([item.name isEqual:name])
+            return item.value;
+    return nil;
 }
 
 @implementation Desktop
@@ -25,6 +57,11 @@ static BOOL match(NSString *text, NSString *pattern) {
     NSData *manifest =
         [NSData dataWithContentsOfURL:[self.resources URLByAppendingPathComponent:@"runtime.json"]];
     self.origin = [NSJSONSerialization JSONObjectWithData:manifest options:0 error:NULL][@"origin"];
+    self.directory = [[WorkspaceDirectory alloc] initWithOrigin:self.origin
+                                                       defaults:NSUserDefaults.standardUserDefaults];
+    self.navigationWorld = [WKContentWorld worldWithName:@"Belltower workspace navigation"];
+    self.railStyle = [self resourceText:@"home/rail.css"];
+    self.workspaceScript = [self resourceText:@"workspace.js"];
     NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
                                                           inDomains:NSUserDomainMask]
                          .firstObject;
@@ -43,27 +80,29 @@ static BOOL match(NSString *text, NSString *pattern) {
     [self.window center];
     NSView *root = self.window.contentView;
     NSStackView *bar = [NSStackView new];
+    self.bar = bar;
     bar.spacing = 8;
     bar.edgeInsets = NSEdgeInsetsMake(7, 12, 7, 12);
     bar.orientation = NSUserInterfaceLayoutOrientationHorizontal;
-    [bar addArrangedSubview:[NSButton buttonWithTitle:@"Workspaces" target:self action:@selector(showHome:)]];
+    NSButton *homeButton = [NSButton buttonWithTitle:@"Workspaces" target:self action:@selector(showHome:)];
+    [bar addArrangedSubview:homeButton];
     self.back = [NSButton buttonWithTitle:@"Back" target:self action:@selector(goBack:)];
     [bar addArrangedSubview:self.back];
     self.browser = [NSButton buttonWithTitle:@"Open in Browser" target:self action:@selector(inBrowser:)];
     [bar addArrangedSubview:self.browser];
     self.content = [NSView new];
-    for (NSView *v in @[ bar, self.content ]) {
-        v.translatesAutoresizingMaskIntoConstraints = NO;
-        [root addSubview:v];
-    }
+    NSStackView *column = [NSStackView stackViewWithViews:@[ bar, self.content ]];
+    column.orientation = NSUserInterfaceLayoutOrientationVertical;
+    column.alignment = NSLayoutAttributeLeading;
+    column.spacing = 0;
+    column.translatesAutoresizingMaskIntoConstraints = NO;
+    [root addSubview:column];
     [NSLayoutConstraint activateConstraints:@[
-        [bar.topAnchor constraintEqualToAnchor:root.topAnchor],
-        [bar.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
-        [bar.trailingAnchor constraintLessThanOrEqualToAnchor:root.trailingAnchor],
-        [self.content.topAnchor constraintEqualToAnchor:bar.bottomAnchor],
-        [self.content.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
-        [self.content.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
-        [self.content.bottomAnchor constraintEqualToAnchor:root.bottomAnchor]
+        [column.topAnchor constraintEqualToAnchor:root.topAnchor],
+        [column.bottomAnchor constraintEqualToAnchor:root.bottomAnchor],
+        [column.leadingAnchor constraintEqualToAnchor:root.leadingAnchor],
+        [column.trailingAnchor constraintEqualToAnchor:root.trailingAnchor],
+        [self.content.widthAnchor constraintEqualToAnchor:column.widthAnchor]
     ]];
     WKWebViewConfiguration *local = [WKWebViewConfiguration new];
     local.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
@@ -72,9 +111,18 @@ static BOOL match(NSString *text, NSString *pattern) {
     self.home.navigationDelegate = self;
     WKWebViewConfiguration *remote = [WKWebViewConfiguration new];
     remote.applicationNameForUserAgent = @"BelltowerDesktop/1";
-    self.web = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:remote];
-    self.web.navigationDelegate = self;
-    self.web.UIDelegate = self;
+    [remote.userContentController addScriptMessageHandler:self
+                                             contentWorld:self.navigationWorld
+                                                     name:@"workspaceNavigation"];
+    [remote.userContentController
+        addUserScript:[[WKUserScript alloc] initWithSource:[self resourceText:@"home/rail.js"]
+                                             injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
+                                          forMainFrameOnly:YES
+                                            inContentWorld:self.navigationWorld]];
+    self.remoteConfiguration = remote;
+    self.deviceConfiguration = [remote copy];
+    self.deviceConfiguration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+    [self useWorkspaceView:[self makeWorkspaceView]];
     [self.home loadFileURL:self.homeFile
         allowingReadAccessToURL:self.homeFile.URLByDeletingLastPathComponent];
     [self showHome:nil];
@@ -85,12 +133,75 @@ static BOOL match(NSString *text, NSString *pattern) {
                                       block:^(NSTimer *timer) {
                                         if (self.onHome || self.waitingForHost)
                                             [self refresh];
+                                        if (!self.synced)
+                                            [self readDirectory];
                                       }];
     if (self.pendingURL) {
         NSURL *u = self.pendingURL;
         self.pendingURL = nil;
         [self join:u.absoluteString];
     }
+}
+- (NSString *)resourceText:(NSString *)name {
+    return [NSString stringWithContentsOfURL:[self.resources URLByAppendingPathComponent:name]
+                                    encoding:NSUTF8StringEncoding
+                                       error:NULL];
+}
+- (WorkspaceWebView *)makeWorkspaceView {
+    return [[WorkspaceWebView alloc] initWithFrame:self.content.bounds configuration:self.remoteConfiguration];
+}
+- (WorkspaceWebView *)viewForURL:(NSURL *)url {
+    if (![self.directory isDeviceURL:url]) return [self makeWorkspaceView];
+    WorkspaceWebView *view = [[WorkspaceWebView alloc] initWithFrame:self.content.bounds
+                                                       configuration:self.deviceConfiguration];
+    view.device = YES;
+    return view;
+}
+- (void)useWorkspaceView:(WorkspaceWebView *)next {
+    if (!self.recentViews)
+        self.recentViews = [NSMutableArray new];
+    [self.recentViews removeObject:next];
+    if (next != self.web) {
+        WorkspaceWebView *old = self.web;
+        [old removeObserver:self forKeyPath:@"URL"];
+        if (old.workspaceKey && old.shellReady && !old.loading) {
+            for (WorkspaceWebView *view in self.recentViews.copy)
+                if ([view.workspaceKey isEqual:old.workspaceKey])
+                    [self.recentViews removeObject:view];
+            [self.recentViews addObject:old];
+            // Bound the number of live WebKit pages and their workspace subscriptions.
+            if (self.recentViews.count > 2)
+                [self.recentViews removeObjectAtIndex:0];
+        }
+        self.web = next;
+        next.navigationDelegate = self;
+        next.UIDelegate = self;
+        [next addObserver:self forKeyPath:@"URL" options:NSKeyValueObservingOptionNew context:NULL];
+    }
+    self.documentRevision++;
+    self.currentNavigation = self.requestedNavigation = nil;
+    self.activeKey = nil;
+    self.members = nil;
+    self.synced = self.readingDirectory = self.checkedAccount = NO;
+    self.documentReady = next.workspaceKey != nil;
+}
+- (void)markOpening:(NSString *)key {
+    self.openingKey = key;
+    NSDictionary *args = @{@"key" : key ?: @""};
+    [self.home callAsyncJavaScript:@"window.setOpening?.(key)" arguments:args inFrame:nil
+                   inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
+    NSView *visible = self.content.subviews.lastObject;
+    if ([visible isKindOfClass:WorkspaceWebView.class])
+        [(WorkspaceWebView *)visible callAsyncJavaScript:@"window.setWorkspaceOpening?.(key)" arguments:args
+                  inFrame:nil inContentWorld:self.navigationWorld completionHandler:nil];
+}
+- (void)revealWorkspace {
+    if (!self.openingKey || !self.web.shellReady || !self.synced || ![self.activeKey isEqual:self.openingKey])
+        return;
+    [self markOpening:nil];
+    [self display:self.web];
+    self.bar.hidden = YES;
+    [self recordChat];
 }
 - (void)display:(WKWebView *)view {
     for (NSView *v in self.content.subviews.copy)
@@ -99,11 +210,56 @@ static BOOL match(NSString *text, NSString *pattern) {
     view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [self.content addSubview:view];
     self.onHome = (view == self.home);
-    self.back.hidden = self.browser.hidden = self.onHome;
+    self.bar.hidden = self.onHome;
 }
 - (void)showHome:(id)sender {
+    [self recordChat];
+    [self markOpening:nil];
+    self.returnHomeAfterSignIn = NO;
+    self.createName = nil;
+    self.waitingForHost = NO;
+    self.localDestination = nil;
     [self display:self.home];
+    [self.home evaluateJavaScript:@"window.showPage?.('home')" completionHandler:nil];
+    [self drawDirectory];
+    [self checkJoinedAccount];
+    self.synced = NO;
+    [self readDirectory];
     [self refresh];
+}
+- (void)checkJoinedAccount {
+    if (!self.directory.hasJoinedHistory || !self.remoteConfiguration) return;
+    NSUInteger check = ++self.accountCheck;
+    NSURL *url = [NSURL URLWithString:[self.origin stringByAppendingString:@"/connect/desktop/account"]];
+    [self.remoteConfiguration.websiteDataStore.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+        if (check != self.accountCheck || !self.onHome) return;
+        NSHTTPCookie *login = nil;
+        for (NSHTTPCookie *cookie in cookies)
+            if ([cookie.name isEqual:@"__Host-opensci-route"] && [cookie.domain isEqual:url.host] &&
+                cookie.secure && (!cookie.expiresDate || cookie.expiresDate.timeIntervalSinceNow > 0)) login = cookie;
+        if (!login) {
+            [self.directory signOut]; self.needsSignIn = YES; [self drawDirectory]; return;
+        }
+        NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        [config.HTTPCookieStorage setCookie:login];
+        config.timeoutIntervalForRequest = 5;
+        NSURLSession *session = [NSURLSession sessionWithConfiguration:config];
+        [[session dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            NSInteger status = [(NSHTTPURLResponse *)response statusCode];
+            NSDictionary *body = status == 200 && [response.URL isEqual:url] && data ?
+                [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (check != self.accountCheck || !self.onHome) return;
+                if ([body isKindOfClass:NSDictionary.class] && [body[@"subject"] isKindOfClass:NSString.class]) {
+                    [self.directory useAccount:body[@"subject"]]; self.needsSignIn = NO;
+                } else if (status == 401) {
+                    [self.directory signOut]; self.needsSignIn = YES;
+                }
+                [self drawDirectory];
+            });
+            [session finishTasksAndInvalidate];
+        }] resume];
+    }];
 }
 - (void)goBack:(id)sender {
     if (self.web.canGoBack)
@@ -111,38 +267,45 @@ static BOOL match(NSString *text, NSString *pattern) {
     else
         [self showHome:nil];
 }
-- (NSURL *)workspace:(NSString *)input {
-    if (!input.length)
-        return nil;
-    NSURLComponents *c = [NSURLComponents componentsWithString:input];
-    if ([c.scheme.lowercaseString isEqual:@"belltower"])
-        c.scheme = @"https";
-    NSURLComponents *router = [NSURLComponents componentsWithString:self.origin];
-    if (![c.scheme.lowercaseString isEqual:@"https"] ||
-        ![c.host.lowercaseString isEqual:router.host.lowercaseString] || c.user || c.password || c.port ||
-        !match(c.percentEncodedPath, @"^/connect/[0-9a-f]{64}/workspace$"))
-        return nil;
-    return c.URL;
-}
-- (NSURL *)cleanLink:(NSURL *)url {
-    NSURLComponents *c = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
-    c.fragment = nil;
-    NSMutableArray *keep = [NSMutableArray array];
-    for (NSURLQueryItem *item in c.queryItems)
-        if ([@[ @"space", @"task" ] containsObject:item.name] && match(item.value, @"^[0-9a-f-]{36}$"))
-            [keep addObject:item];
-    c.queryItems = keep.count ? keep : nil;
-    return c.URL;
+- (void)showHosting:(id)sender {
+    [self showHome:nil];
+    [self.home evaluateJavaScript:@"window.showPage('host')" completionHandler:nil];
 }
 - (void)openWeb:(NSURL *)url {
     if (!url)
         return;
-    self.settingsAfterSignIn = [url.fragment isEqual:@"settings/models"] ? url : nil;
+    [self markOpening:nil];
+    if (self.web.workspaceKey || self.web.device != [self.directory isDeviceURL:url])
+        [self useWorkspaceView:[self viewForURL:url]];
     [self display:self.web];
-    [self.web loadRequest:[NSURLRequest requestWithURL:url]];
+    [self loadRoute:url];
+}
+- (void)loadRoute:(NSURL *)url {
+    if (self.web.device != [self.directory isDeviceURL:url])
+        [self useWorkspaceView:[self viewForURL:url]];
+    self.web.workspaceKey = self.web.subject = nil;
+    self.web.shellReady = NO;
+    self.documentReady = NO;
+    self.documentRevision++;
+    self.currentNavigation = nil;
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    if (self.web.device) {
+        NSData *data = [NSData dataWithContentsOfURL:[self.state URLByAppendingPathComponent:@"desktop-device.json"]];
+        NSString *token = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL][@"token"] : nil;
+        if (![token isKindOfClass:NSString.class] || token.length != 43) {
+            [self showHome:nil]; [self showError:@"Reopen the local host to connect to this workspace."]; return;
+        }
+        [request setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
+    }
+    self.requestedNavigation = [self.web loadRequest:request];
+}
+- (void)loadWorkspaceTarget:(NSURL *)url {
+    if (self.web.workspaceKey || self.content.subviews.lastObject == self.web)
+        [self useWorkspaceView:[self viewForURL:url]];
+    [self loadRoute:url];
 }
 - (void)join:(NSString *)text {
-    NSURL *url = [self workspace:text];
+    NSURL *url = [self.directory workspaceURL:text];
     if (!url) {
         [self showHome:nil];
         [self.home
@@ -151,6 +314,11 @@ static BOOL match(NSString *text, NSString *pattern) {
         return;
     }
     self.waitingForHost = NO;
+    self.returnHomeAfterSignIn = NO;
+    self.createName = nil;
+    self.restoreTask = nil;
+    self.restorePeer = nil;
+    self.localDestination = nil;
     [self openWeb:url];
 }
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
@@ -169,24 +337,326 @@ static BOOL match(NSString *text, NSString *pattern) {
     return YES;
 }
 - (void)inBrowser:(id)sender {
-    NSURL *u = [self workspace:self.web.URL.absoluteString];
+    NSURL *u = [self.directory workspaceURL:self.web.URL.absoluteString];
     if (u)
         [NSWorkspace.sharedWorkspace openURL:u];
 }
 - (void)publish:(NSDictionary *)state {
     self.host = state;
+    NSURL *device = state[@"local"] ? [NSURL URLWithString:state[@"local"]] : nil;
+    NSURL *publicRoute = [self.directory workspaceURL:state[@"workspace"]];
+    [self.directory setDeviceURL:device route:publicRoute];
     NSMutableDictionary *info = [state mutableCopy];
-    info[@"recent"] = @([NSUserDefaults.standardUserDefaults stringForKey:@"lastWorkspace"] != nil);
+    info[@"canResume"] =
+        @([self previousWorkspace] != nil || [self.directory workspaceURL:state[@"workspace"]] != nil);
     [self.home callAsyncJavaScript:@"window.showHost(info)"
                          arguments:@{@"info" : info}
                            inFrame:nil
                     inContentWorld:WKContentWorld.pageWorld
                  completionHandler:nil];
     NSString *stage = state[@"stage"];
-    if (self.waitingForHost && [@[ @"online", @"external" ] containsObject:stage]) {
+    if (self.waitingForHost && device) {
         self.waitingForHost = NO;
-        [self openWeb:[self workspace:state[@"workspace"]]];
+        NSURL *destination = [self.directory deviceDestination:self.localDestination];
+        self.localDestination = nil;
+        if (self.openingKey)
+            [self loadWorkspaceTarget:destination];
+        else
+            [self openWeb:destination];
+    } else if (self.waitingForHost && ([@[ @"error", @"stopped" ] containsObject:stage])) {
+        self.waitingForHost = NO;
+        [self markOpening:nil];
+        [self display:self.home];
+        [self.home evaluateJavaScript:@"window.showPage('host')" completionHandler:nil];
+    } else if (!self.discovered && self.onHome && !self.web.URL && !self.web.isLoading &&
+               !self.waitingForHost) {
+        NSURL *route = device ?: [self.directory route:[self previousWorkspace] ?: publicRoute];
+        if (route) {
+            self.discovered = YES;
+            [self loadRoute:route];
+        }
     }
+}
+- (NSURL *)previousWorkspace {
+    return self.directory.previousWorkspace;
+}
+- (void)drawDirectory {
+    NSArray *entries = self.directory.entries;
+    [self.home callAsyncJavaScript:@"window.showDirectory?.(entries, signedOut)"
+                         arguments:@{@"entries" : entries, @"signedOut" : @(self.needsSignIn)}
+                           inFrame:nil
+                    inContentWorld:WKContentWorld.pageWorld
+                 completionHandler:nil];
+    if (self.documentReady && self.activeKey && [self.directory route:self.web.URL]) {
+        [self.web callAsyncJavaScript:@"window.renderWorkspaceRail?.(entries, active, false, styles)"
+                            arguments:@{
+                                @"entries" : entries,
+                                @"active" : self.activeKey,
+                                @"styles" : self.railStyle
+                            }
+                              inFrame:nil
+                       inContentWorld:self.navigationWorld
+                    completionHandler:nil];
+    }
+}
+- (void)recordChat {
+    NSURL *url = self.web.URL;
+    if (self.content.subviews.lastObject != self.web || self.openingKey || !self.activeKey || !self.documentReady || self.restoreTask ||
+        (url.fragment.length && ![url.fragment hasPrefix:@"dm/"]))
+        return;
+    NSString *space = parameter(url, @"space");
+    if (space && ![[self.directory keyAt:url space:space] isEqual:self.activeKey])
+        return;
+    if (![[self.directory route:url] isEqual:[self.directory route:[NSURL URLWithString:self.activeKey]]])
+        return;
+    NSString *peer = [url.fragment hasPrefix:@"dm/"] ? [url.fragment substringFromIndex:3] : nil;
+    [self.directory visit:self.activeKey
+                     task:parameter(url, @"task")
+                     peer:peer && [self.members containsObject:peer] ? peer : nil];
+}
+- (void)observeValueForKeyPath:(NSString *)path
+                      ofObject:(id)object
+                        change:(NSDictionary *)change
+                       context:(void *)context {
+    if (object == self.web && [path isEqual:@"URL"])
+        [self recordChat];
+    else
+        [super observeValueForKeyPath:path ofObject:object change:change context:context];
+}
+- (void)createWorkspace {
+    NSString *name = self.createName;
+    self.createName = nil; // An interrupted response must never replay the user's POST.
+    NSUInteger revision = self.documentRevision;
+    NSURL *route = [self.directory route:self.web.URL];
+    if (!self.web.device || ![route isEqual:[self.directory route:[self.directory workspaceURL:self.host[@"workspace"]]]])
+        return;
+    [self.web
+        callAsyncJavaScript:self.workspaceScript
+                  arguments:@{
+                      @"createName" : name,
+                      @"restoreTask" : @"",
+                      @"expectedSubject" : self.web.subject ?: @"",
+                      @"checkAccount" : @YES
+                  }
+                    inFrame:nil
+             inContentWorld:WKContentWorld.pageWorld
+          completionHandler:^(id result, NSError *error) {
+              if (revision != self.documentRevision)
+                  return;
+              NSString *key = [result isKindOfClass:NSDictionary.class]
+                                  ? [self.directory keyAt:route space:result[@"created"]]
+                                  : nil;
+              if (key) {
+                  NSURL *target = [NSURL URLWithString:key];
+                  [self openWeb:self.web.device ? [self.directory deviceDestination:target] : target];
+                  return;
+              }
+              [self showHome:nil];
+              [self
+                  showError:error.userInfo[@"WKJavaScriptExceptionMessage"]
+                                ?: @"Could not confirm creation. Check your workspaces before trying again."];
+          }];
+}
+- (void)showError:(NSString *)message {
+    [self.home callAsyncJavaScript:@"window.showError(message)"
+                         arguments:@{@"message" : message}
+                           inFrame:nil
+                    inContentWorld:WKContentWorld.pageWorld
+                 completionHandler:nil];
+}
+- (void)readDirectory {
+    NSURL *route = [self.directory route:self.web.URL];
+    if (!route || !self.documentReady || self.readingDirectory || self.synced)
+        return;
+    self.readingDirectory = YES;
+    NSUInteger revision = self.documentRevision;
+    BOOL readyAtStart = self.web.shellReady;
+    NSString *restore = self.restoreTask;
+    [self.web
+        callAsyncJavaScript:self.workspaceScript
+                  arguments:@{
+                      @"createName" : @"",
+                      @"restoreTask" : restore ?: @"",
+                      @"expectedSubject" : self.web.subject ?: @"",
+                      @"checkAccount" : @(!self.checkedAccount)
+                  }
+                    inFrame:nil
+             inContentWorld:WKContentWorld.pageWorld
+          completionHandler:^(id result, NSError *error) {
+              if (revision != self.documentRevision)
+                  return;
+              self.readingDirectory = NO;
+              if (![result isKindOfClass:NSDictionary.class]) {
+                  self.synced = YES;
+                  if (self.openingKey && self.web.workspaceKey) {
+                      // A suspended page may have lost its host session. Reconnect once.
+                      NSURL *target = [self.directory entryURL:self.openingKey];
+                      self.web.workspaceKey = self.web.subject = nil;
+                      if (target)
+                          [self loadWorkspaceTarget:target];
+                  } else if (self.createName || self.openingKey) {
+                      [self showHome:nil];
+                      [self
+                          showError:
+                              error.userInfo[@"WKJavaScriptExceptionMessage"]
+                                  ?: @"Could not connect to this Mac’s workspace. Reconnect and try again."];
+                  }
+                  return;
+              }
+              if ([result[@"signedOut"] boolValue] || result[@"changedAccount"]) {
+                  self.synced = YES;
+                  self.needsSignIn = [result[@"signedOut"] boolValue];
+                  self.activeKey = nil;
+                  self.web.workspaceKey = self.web.subject = nil;
+                  [self.recentViews removeAllObjects];
+                  [self.directory signOut];
+                  if (result[@"changedAccount"])
+                      [self.directory useAccount:result[@"changedAccount"]];
+                  if (self.openingKey || result[@"changedAccount"]) {
+                      [self showHome:nil];
+                      if (result[@"changedAccount"])
+                          [self loadRoute:route];
+                  }
+                  [self drawDirectory];
+                  return;
+              }
+              if ([result[@"waiting"] boolValue]) {
+                  self.checkedAccount = YES;
+                  if (result[@"subject"]) {
+                      self.needsSignIn = NO;
+                      [self.directory useAccount:result[@"subject"]];
+                      [self drawDirectory];
+                  }
+                  if (!readyAtStart && self.web.shellReady)
+                      [self readDirectory];
+                  return;
+              }
+              if (![self.directory reconcile:result at:self.web.URL])
+                  return;
+              if (!self.web.device) self.needsSignIn = NO;
+              self.synced = YES;
+              self.activeKey = [self.directory keyAt:route space:result[@"space"]];
+              self.web.workspaceKey = [result[@"missing"] boolValue] ? nil : self.activeKey;
+              self.web.subject = result[@"subject"];
+              self.web.shellReady = self.web.shellReady || [result[@"ready"] boolValue];
+              for (WorkspaceWebView *view in self.recentViews.copy)
+                  if ((!view.device && !self.web.device && ![view.subject isEqual:self.web.subject]) ||
+                      ![self.directory entryURL:view.workspaceKey])
+                      [self.recentViews removeObject:view];
+              self.members = result[@"members"];
+              NSURL *legacy = [self previousWorkspace];
+              if (parameter(legacy, @"space") && [[self.directory route:legacy] isEqual:route]) {
+                  NSString *key = [self.directory keyAt:legacy space:parameter(legacy, @"space")];
+                  if (key && [self.directory entryURL:key])
+                      [self.directory visit:key task:parameter(legacy, @"task") peer:nil];
+              }
+              // Keep only the host route for the next launch. Per-workspace chat IDs live in the directory.
+              if (!self.web.device && (!self.onHome || self.openingKey || !legacy || [[self.directory route:legacy] isEqual:route]))
+                  [self.directory rememberHost:route];
+              if (self.returnHomeAfterSignIn) {
+                  self.activeKey = nil; // Signing in on Home did not open a chat.
+                  [self showHome:nil];
+                  return;
+              }
+              self.restoreTask = nil;
+              NSString *peer = self.restorePeer;
+              self.restorePeer = nil;
+              if (self.openingKey && ([result[@"missing"] boolValue] || ![self.openingKey isEqual:self.activeKey])) {
+                  self.web.workspaceKey = nil;
+                  [self showHome:nil];
+                  [self showError:@"You no longer have access to this workspace."];
+                  return;
+              }
+              if (self.createName && !self.onHome) {
+                  [self createWorkspace];
+                  return;
+              }
+              if (!self.onHome && [result[@"missing"] boolValue]) {
+                  if (self.activeKey)
+                      [self openWeb:[self.directory entryURL:self.activeKey]];
+                  else {
+                      [self showHome:nil];
+                      [self showError:@"This workspace is no longer available to your account."];
+                  }
+                  return;
+              }
+              if ((!self.onHome || self.openingKey) && self.activeKey && result[@"fallback"]) {
+                  [self.directory visit:self.activeKey
+                                   task:result[@"fallback"]
+                                   peer:peer && [self.members containsObject:peer] ? peer : nil];
+                  NSURL *url = [self.directory entryURL:self.activeKey];
+                  if (self.openingKey) {
+                      self.web.workspaceKey = nil;
+                      [self loadWorkspaceTarget:url];
+                  } else
+                      [self openWeb:url];
+                  return;
+              }
+              if ((!self.onHome || self.openingKey) && peer && [self.members containsObject:peer] && !self.web.URL.fragment.length)
+                  [self.web callAsyncJavaScript:@"location.hash = 'dm/' + encodeURIComponent(peer)"
+                                      arguments:@{@"peer" : peer}
+                                        inFrame:nil
+                                 inContentWorld:WKContentWorld.pageWorld
+                              completionHandler:nil];
+              [self drawDirectory];
+              if (self.openingKey)
+                  [self revealWorkspace];
+              else if (!self.onHome && self.activeKey) {
+                  [self recordChat];
+                  self.bar.hidden = YES;
+              }
+          }];
+}
+- (void)switchWorkspace:(NSString *)key {
+    [self recordChat];
+    NSURL *url = [self.directory entryURL:key];
+    if (!url)
+        return;
+    self.createName = nil;
+    if (!self.openingKey && !self.onHome && [self.activeKey isEqual:key] && ![self.web.URL.fragment hasPrefix:@"settings"])
+        return;
+    self.waitingForHost = NO;
+    self.localDestination = nil;
+    self.restoreTask = parameter(url, @"task");
+    self.restorePeer = [url.fragment hasPrefix:@"dm/"] ? [url.fragment substringFromIndex:3] : nil;
+    [self markOpening:key];
+    NSArray *pages = [(self.recentViews ?: @[]) arrayByAddingObject:self.web];
+    BOOL connectedHost = NO;
+    for (WorkspaceWebView *view in pages.reverseObjectEnumerator) {
+        if (view.device != [self.directory isDeviceURL:url] || !view.workspaceKey || !view.shellReady || view.loading ||
+            ![[self.directory route:view.URL] isEqual:[self.directory route:url]])
+            continue;
+        connectedHost = YES;
+        NSString *space = parameter(view.URL, @"space");
+        if ([view.workspaceKey isEqual:key] && (!space || [[self.directory keyAt:view.URL space:space] isEqual:key]) &&
+            (!self.restoreTask || [self.restoreTask isEqual:parameter(view.URL, @"task")]) &&
+            [(view.URL.fragment ?: @"") isEqual:(url.fragment ?: @"")]) {
+            [self useWorkspaceView:view];
+            if (!self.restoreTask)
+                self.restoreTask = parameter(view.URL, @"task");
+            [self readDirectory];
+            return;
+        }
+    }
+    if (([self.directory isDeviceKey:key] && ![self.directory isDeviceURL:url]) ||
+        ([[self.directory route:url] isEqual:[self.directory route:[self.directory workspaceURL:self.host[@"workspace"]]]] &&
+        ([self.host[@"stage"] isEqual:@"stopped"] || (!connectedHost && [self.host[@"stage"] isEqual:@"existing"])))) {
+        self.localDestination = url;
+        [self prepareLocalHost];
+    } else
+        [self loadWorkspaceTarget:url];
+}
+- (void)prepareLocalHost {
+    if (!self.openingKey) {
+        [self display:self.home];
+        [self.home evaluateJavaScript:@"window.showPage('host')" completionHandler:nil];
+    }
+    if (self.host[@"local"]) {
+        NSURL *url = [self.directory deviceDestination:self.localDestination];
+        self.localDestination = nil;
+        [self openWeb:url];
+    } else
+        [self command:@"start"];
 }
 - (void)command:(NSString *)action {
     BOOL poll = [action isEqual:@"status"];
@@ -243,6 +713,27 @@ static BOOL match(NSString *text, NSString *pattern) {
 }
 - (void)userContentController:(WKUserContentController *)controller
       didReceiveScriptMessage:(WKScriptMessage *)m {
+    if ([m.webView isKindOfClass:WorkspaceWebView.class] && [m.name isEqual:@"workspaceNavigation"] &&
+        [m.world isEqual:self.navigationWorld] && m.frameInfo.mainFrame &&
+        [[self.directory route:m.frameInfo.request.URL] isEqual:[self.directory route:m.webView.URL]] &&
+        [m.body isKindOfClass:NSDictionary.class]) {
+        NSString *action = m.body[@"action"];
+        if ([action isEqual:@"ready"] && m.webView == self.web) {
+            self.web.shellReady = YES;
+            [self readDirectory];
+            [self revealWorkspace];
+        } else if ([action isEqual:@"attention"] && m.webView == self.web && self.openingKey && !self.web.workspaceKey) {
+            // The routed page needs input (sign-in, invitation, or a reconnect).
+            [self markOpening:nil];
+            [self display:self.web];
+        } else if (m.webView != self.content.subviews.lastObject)
+            return;
+        else if ([action isEqual:@"home"])
+            [self showHome:nil];
+        else if ([action isEqual:@"switch"])
+            [self switchWorkspace:m.body[@"value"]];
+        return;
+    }
     if (m.webView != self.home || !m.frameInfo.mainFrame ||
         ![m.frameInfo.request.URL.path isEqual:self.homeFile.path] ||
         ![m.body isKindOfClass:NSDictionary.class])
@@ -251,6 +742,7 @@ static BOOL match(NSString *text, NSString *pattern) {
     if (![action isKindOfClass:NSString.class] || ![value isKindOfClass:NSString.class])
         return;
     if ([action isEqual:@"ready"]) {
+        [self drawDirectory];
         [self refresh];
         return;
     }
@@ -258,8 +750,35 @@ static BOOL match(NSString *text, NSString *pattern) {
         [self join:value];
         return;
     }
-    if ([action isEqual:@"recent"]) {
-        [self join:[NSUserDefaults.standardUserDefaults stringForKey:@"lastWorkspace"]];
+    if ([action isEqual:@"home"]) {
+        [self showHome:nil];
+        return;
+    }
+    if ([action isEqual:@"switch"]) {
+        [self switchWorkspace:value];
+        return;
+    }
+    if ([action isEqual:@"resume"]) {
+        NSURL *url = [self previousWorkspace] ?: [self.directory workspaceURL:self.host[@"workspace"]];
+        NSURL *route = [self.directory route:url];
+        if (route && self.needsSignIn) {
+            NSString *pin = route.URLByDeletingLastPathComponent.lastPathComponent;
+            self.returnHomeAfterSignIn = YES;
+            [self openWeb:[NSURL URLWithString:[self.origin stringByAppendingFormat:@"/connect/login/%@", pin]]];
+        } else if (url)
+            [self join:url.absoluteString];
+        return;
+    }
+    if ([action isEqual:@"create"]) {
+        NSString *name =
+            [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!name.length || name.length > 80 || self.createName)
+            return;
+        self.createName = name;
+        self.restoreTask = nil;
+        self.restorePeer = nil;
+        self.localDestination = nil;
+        [self prepareLocalHost];
         return;
     }
     if ([action isEqual:@"start"]) {
@@ -303,15 +822,37 @@ static BOOL match(NSString *text, NSString *pattern) {
         }
         return;
     }
-    if ([action isEqual:@"open"] || [action isEqual:@"keys"]) {
-        NSURL *url = [self workspace:self.host[@"workspace"] ?: @""];
-        if (url && [action isEqual:@"keys"]) {
-            NSURLComponents *c = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
-            c.fragment = @"settings/models";
-            url = c.URL;
-        }
-        [self openWeb:url];
+    if ([action isEqual:@"open"])
+        [self openWeb:[self.directory deviceDestination:nil] ?: [self.directory workspaceURL:self.host[@"workspace"]]];
+}
+- (void)webView:(WKWebView *)view didReceiveAuthenticationChallenge:(NSURLAuthenticationChallenge *)challenge
+      completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential *))finish {
+    NSURLProtectionSpace *peer = challenge.protectionSpace;
+    NSURL *device = self.host[@"local"] ? [NSURL URLWithString:self.host[@"local"]] : nil;
+    if (![view isKindOfClass:WorkspaceWebView.class] || !((WorkspaceWebView *)view).device ||
+        ![peer.authenticationMethod isEqual:NSURLAuthenticationMethodServerTrust] ||
+        ![peer.host isEqual:device.host] || peer.port != device.port.integerValue) {
+        finish(NSURLSessionAuthChallengePerformDefaultHandling, nil); return;
     }
+    NSString *pem = [NSString stringWithContentsOfURL:[self.state URLByAppendingPathComponent:@"identity/host.pem"]
+                                             encoding:NSASCIIStringEncoding error:NULL];
+    pem = [[pem stringByReplacingOccurrencesOfString:@"-----BEGIN CERTIFICATE-----" withString:@""]
+                stringByReplacingOccurrencesOfString:@"-----END CERTIFICATE-----" withString:@""];
+    NSData *expected = pem ? [[NSData alloc] initWithBase64EncodedString:pem options:NSDataBase64DecodingIgnoreUnknownCharacters] : nil;
+    SecTrustRef trust = peer.serverTrust;
+    NSArray *chain = trust ? CFBridgingRelease(SecTrustCopyCertificateChain(trust)) : nil;
+    SecCertificateRef leaf = (__bridge SecCertificateRef)chain.firstObject;
+    NSData *actual = leaf ? CFBridgingRelease(SecCertificateCopyData(leaf)) : nil;
+    BOOL valid = [expected isEqual:actual];
+    if (valid) {
+        SecPolicyRef policy = SecPolicyCreateSSL(true, CFSTR("workspace.invalid"));
+        valid = SecTrustSetPolicies(trust, policy) == errSecSuccess &&
+                SecTrustSetAnchorCertificates(trust, (__bridge CFArrayRef)@[chain.firstObject]) == errSecSuccess &&
+                SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess && SecTrustEvaluateWithError(trust, NULL);
+        CFRelease(policy);
+    }
+    finish(valid ? NSURLSessionAuthChallengeUseCredential : NSURLSessionAuthChallengeCancelAuthenticationChallenge,
+           valid ? [NSURLCredential credentialForTrust:trust] : nil);
 }
 - (void)webView:(WKWebView *)v
     decidePolicyForNavigationAction:(WKNavigationAction *)action
@@ -322,15 +863,6 @@ static BOOL match(NSString *text, NSString *pattern) {
                                                                   : WKNavigationActionPolicyCancel);
         return;
     }
-    if (self.settingsAfterSignIn && action.targetFrame.mainFrame && !u.fragment.length &&
-        [u.path isEqual:self.settingsAfterSignIn.path] && [u.host isEqual:self.settingsAfterSignIn.host] &&
-        [u.scheme isEqual:@"https"] && !u.user && !u.password && !u.port) {
-        NSURL *settings = self.settingsAfterSignIn;
-        self.settingsAfterSignIn = nil;
-        answer(WKNavigationActionPolicyCancel);
-        [v loadRequest:[NSURLRequest requestWithURL:settings]];
-        return;
-    }
     if ([u.scheme isEqual:@"blob"]) {
         answer(action.shouldPerformDownload ? WKNavigationActionPolicyDownload
                                             : WKNavigationActionPolicyAllow);
@@ -338,6 +870,19 @@ static BOOL match(NSString *text, NSString *pattern) {
     }
     NSString *host = u.host.lowercaseString;
     BOOL ours = [host isEqual:[NSURL URLWithString:self.origin].host];
+    if ([v isKindOfClass:WorkspaceWebView.class] && ((WorkspaceWebView *)v).device) {
+        NSURL *local = self.host[@"local"] ? [NSURL URLWithString:self.host[@"local"]] : nil;
+        if ([u.scheme isEqual:@"https"] && [host isEqual:local.host] && [u.port isEqual:local.port] && !u.user && !u.password) {
+            answer(action.shouldPerformDownload ? WKNavigationActionPolicyDownload : WKNavigationActionPolicyAllow);
+            return;
+        }
+        answer(WKNavigationActionPolicyCancel);
+        if (v == self.web && ours && [self.directory workspaceURL:u.absoluteString])
+            [self openWeb:u];
+        else if (action.navigationType == WKNavigationTypeLinkActivated && [u.scheme isEqual:@"https"])
+            [NSWorkspace.sharedWorkspace openURL:u];
+        return;
+    }
     BOOL orcid = [host isEqual:@"orcid.org"] || [host hasSuffix:@".orcid.org"];
     if ([u.scheme isEqual:@"https"] && !u.user && !u.password && !u.port && (ours || orcid)) {
         if (!action.targetFrame) {
@@ -352,25 +897,61 @@ static BOOL match(NSString *text, NSString *pattern) {
     if (action.navigationType == WKNavigationTypeLinkActivated && [u.scheme isEqual:@"https"])
         [NSWorkspace.sharedWorkspace openURL:u];
 }
-- (void)webView:(WKWebView *)v didFinishNavigation:(WKNavigation *)nav {
+- (void)webView:(WKWebView *)v didStartProvisionalNavigation:(WKNavigation *)nav {
+    if (v != self.web && [v isKindOfClass:WorkspaceWebView.class]) {
+        [self.recentViews removeObject:(WorkspaceWebView *)v];
+        ((WorkspaceWebView *)v).workspaceKey = nil;
+    }
     if (v != self.web)
         return;
-    NSURL *u = [self workspace:v.URL.absoluteString];
+    if (self.requestedNavigation && nav != self.requestedNavigation)
+        return;
+    self.requestedNavigation = nil;
+    self.currentNavigation = nav;
+    self.documentRevision++;
+    self.documentReady = NO;
+    self.web.workspaceKey = self.web.subject = nil;
+    self.web.shellReady = NO;
+    self.synced = self.readingDirectory = self.checkedAccount = NO;
+    self.activeKey = nil;
+    if (self.content.subviews.lastObject == v)
+        self.bar.hidden = NO;
+}
+- (void)webView:(WKWebView *)v didFinishNavigation:(WKNavigation *)nav {
+    if (v != self.web || nav != self.currentNavigation)
+        return;
+    NSURL *u = [self.directory workspaceURL:v.URL.absoluteString];
     self.browser.enabled = (u != nil);
     self.back.enabled = YES;
-    if (u && !u.fragment.length)
-        [NSUserDefaults.standardUserDefaults setObject:[self cleanLink:u].absoluteString
-                                                forKey:@"lastWorkspace"];
-}
-- (void)webView:(WKWebView *)v didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e {
-    if (v != self.web || e.code == NSURLErrorCancelled)
+    if ([v.URL.host isEqual:[NSURL URLWithString:self.origin].host] &&
+        [v.URL.path isEqual:@"/connect/logout"]) {
+        self.needsSignIn = YES;
+        [self.recentViews removeAllObjects];
+        [self.directory signOut];
+        [self showHome:nil];
         return;
-    [self showHome:nil];
-    [self.home callAsyncJavaScript:@"window.joinError(message)"
-                         arguments:@{@"message" : e.localizedDescription}
-                           inFrame:nil
-                    inContentWorld:WKContentWorld.pageWorld
-                 completionHandler:nil];
+    }
+    self.documentReady = u != nil || [self.directory isDeviceURL:v.URL];
+    [self readDirectory];
+}
+- (void)webView:(WKWebView *)v didFailProvisionalNavigation:(WKNavigation *)nav withError:(NSError *)e {
+    if (v != self.web || (nav != self.currentNavigation && nav != self.requestedNavigation) ||
+        e.code == NSURLErrorCancelled)
+        return;
+    if (!self.onHome || self.openingKey) {
+        [self showHome:nil];
+        [self showError:e.localizedDescription];
+    }
+}
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)view {
+    if (![view isKindOfClass:WorkspaceWebView.class])
+        return;
+    ((WorkspaceWebView *)view).workspaceKey = nil;
+    [self.recentViews removeObject:(WorkspaceWebView *)view];
+    if (view == self.web && (!self.onHome || self.openingKey)) {
+        [self showHome:nil];
+        [self showError:@"The workspace disconnected. Select it to reconnect."];
+    }
 }
 - (void)webView:(WKWebView *)v
      navigationAction:(WKNavigationAction *)action
@@ -438,6 +1019,11 @@ int main(int argc, const char **argv) {
         NSMenu *appMenu = [NSMenu new];
         item.submenu = appMenu;
         [appMenu addItemWithTitle:@"Workspaces" action:@selector(showHome:) keyEquivalent:@"1"].target =
+            delegate;
+        [appMenu addItemWithTitle:@"Hosting…" action:@selector(showHosting:) keyEquivalent:@""].target =
+            delegate;
+        [appMenu addItemWithTitle:@"Back" action:@selector(goBack:) keyEquivalent:@"["].target = delegate;
+        [appMenu addItemWithTitle:@"Open in Browser" action:@selector(inBrowser:) keyEquivalent:@""].target =
             delegate;
         [appMenu addItemWithTitle:@"Quit Belltower" action:@selector(terminate:) keyEquivalent:@"q"];
         NSMenuItem *edit = [menu addItemWithTitle:@"Edit" action:nil keyEquivalent:@""];

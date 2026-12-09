@@ -45,19 +45,20 @@ def main(helper, resources):
         assert action("status")["stage"] == "new"
         assert action("start")["managed"]
         try:
-            approved = wait_for(helper, resources, state, "approval")
-            assert approved["code"] in approved["approval"].upper()
+            local = wait_for(helper, resources, state, "local")
+            assert local["local"].startswith("https://127.0.0.1:")
+            assert not (state / "desktop-binding.json").exists()
             public = (state / "identity/host.pem").read_bytes()
-            assert "https://opensci.chat/connect/" in approved["workspace"]
+            assert "https://opensci.chat/connect/" in local["workspace"]
             assert action("stop")["stage"] == "stopped"
             assert action("start")["managed"]
-            resumed = wait_for(helper, resources, state, "approval")
-            assert resumed["workspace"] == approved["workspace"]
+            resumed = wait_for(helper, resources, state, "local")
+            assert resumed["workspace"] == local["workspace"]
             assert public == (state / "identity/host.pem").read_bytes()
         finally:
             action("stop")
     print(
-        "Checked archive installation, isolated worker, ORCID approval, stop and restart."
+        "Checked archive installation, isolated worker, account-free local opening, stop and restart."
     )
 
 

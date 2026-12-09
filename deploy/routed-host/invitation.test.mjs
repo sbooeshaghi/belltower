@@ -1,10 +1,77 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {openInvitation} from './invitation.mjs';
+import {openInvitation, prepareWorkspaceLink} from './invitation.mjs';
 import {workspaceLink} from './home.mjs';
 
 const space = '2c666e68-d388-4439-b315-bf2065db040f';
 const invite = ['a'.repeat(43), space];
+const route = 'https://router.example.org/connect/' + 'b'.repeat(64) + '/workspace';
+const keys = {inviteKey:'invitation', returnKey:'return'};
+
+function tab(suffix, desktop = false) {
+  const values = new Map();
+  const location = new URL(route + suffix);
+  return {
+    location,
+    history:{replaceState:(_state, _title, path) => { location.href = new URL(path, location); }},
+    navigator:{userAgent:desktop ? 'Mozilla/5.0 BelltowerDesktop/1' : 'Mozilla/5.0'},
+    sessionStorage:{
+      getItem:key => values.get(key) ?? null,
+      setItem:(key, value) => values.set(key, value),
+      removeItem:key => values.delete(key)
+    }
+  };
+}
+
+test('the browser offers both clients before sign-in and the desktop handles the same invitation directly', async () => {
+  const fragment = '#invite=' + invite[0] + '&space=' + space;
+  const source = tab('?task=previous-chat' + fragment);
+  source.sessionStorage.setItem(keys.returnKey, '?task=previous-chat');
+  let continueInBrowser;
+  const pending = prepareWorkspaceLink(source, keys, desktopURL => {
+    assert.equal(desktopURL, route.replace(/^https:/, 'belltower:') + fragment);
+    return new Promise(resolve => { continueInBrowser = resolve; });
+  });
+  assert.equal(source.location.hash, fragment);
+  assert.equal(source.sessionStorage.getItem(keys.inviteKey), null);
+  assert.equal(source.sessionStorage.getItem(keys.returnKey), null);
+
+  const app = tab(fragment, true);
+  assert.equal(await prepareWorkspaceLink(app, keys, assert.fail), 'invitation');
+  continueInBrowser();
+  assert.equal(await pending, 'invitation');
+  for (const client of [source, app]) {
+    assert.equal(client.location.href, route);
+    assert.deepEqual(JSON.parse(client.sessionStorage.getItem(keys.inviteKey)), invite);
+    // ORCID redirects to the bare route in the client that chose to continue.
+    assert.equal(await prepareWorkspaceLink(client, keys, assert.fail), 'workspace');
+    assert.deepEqual(JSON.parse(client.sessionStorage.getItem(keys.inviteKey)), invite);
+  }
+});
+
+test('a subsequent chat link or invalid invitation supersedes the pending destination', async () => {
+  for (const [suffix, expected] of [['?space=' + space, 'workspace'], ['#invite=bad', 'invalid']]) {
+    const client = tab(suffix);
+    client.sessionStorage.setItem(keys.inviteKey, JSON.stringify(invite));
+    client.sessionStorage.setItem(keys.returnKey, '?task=previous-chat');
+    assert.equal(await prepareWorkspaceLink(client, keys, assert.fail), expected);
+    assert.equal(client.sessionStorage.getItem(keys.inviteKey), null);
+    assert.equal(client.sessionStorage.getItem(keys.returnKey), null);
+    assert.equal(client.location.href, expected === 'invalid' ? route : route + suffix);
+  }
+});
+
+test('a host share survives ORCID in its tab and a later invite supersedes it', async () => {
+  const state = {...keys, shareKey:'share'};
+  const page = tab('#share='+invite[0]+'&space='+space, true);
+  assert.equal(await prepareWorkspaceLink(page, state, assert.fail), 'share');
+  assert.equal(page.location.href, route);
+  assert.equal(await prepareWorkspaceLink(page, state, assert.fail), 'workspace');
+  assert.deepEqual(JSON.parse(page.sessionStorage.getItem('share')), invite);
+  page.location.hash = '#invite='+invite[0]+'&space='+space;
+  assert.equal(await prepareWorkspaceLink(page, state, assert.fail), 'invitation');
+  assert.equal(page.sessionStorage.getItem('share'), null);
+});
 
 test('the router home opens same-site chat and invitation links with their fragments intact', () => {
   const origin = 'https://router.example.org';

@@ -16,6 +16,12 @@ The first acceptance test uses two ORCID accounts, a Mac host, and Lean in an is
 
 ## Desktop hosting and joining
 
+New desktop workspaces open directly on the host computer. The local window authenticates with a device credential held by the operating-system user and pins the gateway certificate. Its assets, membership checks, worker, journal and files all come from that gateway. Creating, reopening and editing a local workspace must work with the router unreachable.
+
+Sharing is a property of an individual workspace. The device owner requests sharing, approves enrollment if needed, signs in with OpenSci and explicitly creates an invitation. The gateway grants remote access only to shared workspaces and their members. Stopping sharing closes their remote streams and invalidates outstanding invitations. Existing members can reconnect if the owner shares again. Signing out of OpenSci leaves device access available. Workspaces shared before this feature retain their membership and reachability.
+
+The host retains a stable participant identity for local work. Verified ORCID enrollment binds the device owner to that participant for remote work. Opening either way uses the same chat audience, event IDs and files. The desktop directory keeps device-owned entries available across sign-out and scopes joined entries to the verified OpenSci account.
+
 The desktop app owns machine setup and the window that displays the routed workspace. Joining an invitation needs only the window. Hosting starts the existing gateway and workspace image in a local container engine. Browser and desktop participants use the same ORCID identity, invitations, Settings, permissions, journal and export. The app can open an already running host without taking ownership of its process.
 
 A new host generates its certificate and enrollment secret locally. The owner approves a short-lived pairing in an ORCID-authenticated browser. The host completes it over HTTPS with the private pairing verifier and a signature made with its certificate key. The router persists only the certificate fingerprint, enrollment-secret hash and verified owner. Approval expires, registration is retryable, and a registered fingerprint cannot be reassigned. Existing operator-enrolled hosts continue to connect.

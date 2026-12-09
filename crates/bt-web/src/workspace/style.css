@@ -909,6 +909,10 @@ dialog pre {
 .hosting-entry { max-width: 28rem; margin: 18vh auto; padding: 1.5rem; }
 .hosting-entry h1 { margin: 1.5rem 0; font-size: 1.6rem; }
 .hosting-entry a.control { display: inline-block; text-decoration: none; }
+.invitation-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.invitation-actions .control { min-height: 42px; padding: 9px 15px; font-size: 14px; }
+.invitation-actions a.control { color: var(--paper); background: var(--ink); border-color: var(--ink); }
+.invitation-actions a.control:hover { background: var(--accent); }
 
 .compose-box { position: relative; }
 #mention-options { position: absolute; z-index: 4; bottom: calc(100% + 4px); left: 0; max-width: 100%; min-width: min(15rem, 100%); max-height: 12rem; overflow: auto; padding: 4px; background: var(--paper); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 3px 14px #0001; }

@@ -1,58 +1,59 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta
-      http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'"
-    />
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
     <title>Belltower · Workspaces</title>
-    <link rel="stylesheet" href="home.css" />
+    <link rel="stylesheet" href="home.css">
+    <link rel="stylesheet" href="rail.css">
   </head>
   <body>
+    <aside id="desktop-rail"></aside>
     <main>
-      <header>
-        <span class="mark" aria-hidden="true">B</span><span>Belltower</span>
-      </header>
-      <h1>Workspaces</h1>
-      <section aria-labelledby="host-title">
-        <div class="heading">
-          <h2 id="host-title">Host on this Mac</h2>
-          <span id="indicator" hidden></span>
+      <section id="home-page" aria-labelledby="workspaces-title">
+        <header><h1 id="workspaces-title">Workspaces</h1><div class="actions">
+          <button id="new-workspace"><span aria-hidden="true">＋</span> New workspace</button>
+          <button id="join-workspace" class="secondary">Join</button>
+        </div></header>
+        <div id="directory" hidden>
+          <nav id="workspace-list" aria-label="Workspace directory"></nav>
         </div>
-        <p id="status" role="status">Checking this computer…</p>
-        <output id="code" hidden></output>
-        <div class="actions">
-          <button id="host" disabled>Start hosting</button
-          ><button class="quiet" id="resume" hidden>Start host</button
-          ><button class="secondary" id="keys" hidden>Provider keys</button
-          ><button class="secondary" id="engine" hidden>Set up Docker</button
-          ><button class="quiet" id="log" hidden>Setup log</button
-          ><button class="quiet" id="stop" hidden>Stop hosting</button>
-        </div>
+        <p id="opening-status" role="status"></p>
+        <p id="empty">Start on this Mac. No account needed.</p>
+        <button id="previous" class="secondary" hidden>Open existing workspace</button>
       </section>
-      <section class="join" aria-labelledby="join-title">
-        <h2 id="join-title">Join a workspace</h2>
-        <form id="join">
-          <label for="link">Invitation or chat link</label>
-          <div class="entry">
-            <input
-              type="url"
-              id="link"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="https://opensci.chat/connect/…"
-              required
-            /><button class="secondary">Join</button>
-          </div>
+      <section id="new-page" aria-labelledby="new-title" hidden>
+        <button class="back">← Workspaces</button>
+        <h1 id="new-title">New workspace</h1><p>On this Mac. You can share it later.</p>
+        <form id="create-form">
+          <label for="name">Workspace name</label>
+          <input id="name" maxlength="80" required autocomplete="off" placeholder="e.g. Proof workshop">
+          <button id="create" disabled>Create workspace</button>
         </form>
-        <p id="error" role="alert" hidden></p>
-        <button class="quiet recent" id="recent" hidden>
-          Reopen last workspace
-        </button>
       </section>
+      <section id="join-page" aria-labelledby="join-title" hidden>
+        <button class="back">← Workspaces</button>
+        <h1 id="join-title">Join a workspace</h1>
+        <p>Open a host’s invitation and sign in with ORCID.</p>
+        <form id="join-form">
+          <label for="link">Invitation or chat link</label>
+          <input type="url" id="link" required autocomplete="off" spellcheck="false" placeholder="Paste an OpenSci link">
+          <button>Join workspace</button>
+        </form>
+      </section>
+      <section id="host-page" aria-labelledby="host-title" hidden>
+        <button class="back">← Workspaces</button>
+        <h1 id="host-title">Hosting on this Mac</h1>
+        <p id="status" role="status">Checking this Mac…</p><output id="code" hidden></output>
+        <div class="actions"><button id="host" disabled>Start hosting</button>
+          <button id="engine" class="secondary" hidden>Set up Docker</button>
+          <button id="log" class="secondary" hidden>Setup log</button>
+          <button id="stop" class="secondary" hidden>Stop hosting</button>
+        </div>
+      </section>
+      <p id="error" role="alert" hidden></p>
     </main>
-    <script src="home.js"></script>
+    <script src="rail.js"></script><script src="home.js"></script>
   </body>
 </html>

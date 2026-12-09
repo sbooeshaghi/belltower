@@ -1,9 +1,43 @@
 const spaceId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
+function validInvitation([token, space]) {
+  return /^[a-zA-Z0-9_-]{43}$/.test(token) && spaceId.test(space);
+}
+
+// A bare route is also the ORCID return address. Its tab already holds the destination.
+export async function prepareWorkspaceLink(tab, {inviteKey, returnKey, shareKey}, chooseClient) {
+  const {location, sessionStorage, history} = tab;
+  if (!location.search && !location.hash) return 'workspace';
+  sessionStorage.removeItem(returnKey);
+  sessionStorage.removeItem(inviteKey);
+  if (shareKey) sessionStorage.removeItem(shareKey);
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  if (shareKey && fragment.has('share')) {
+    const intent = [fragment.get('share'), fragment.get('space')];
+    history.replaceState(null, '', location.pathname);
+    if (!validInvitation(intent)) return 'invalid';
+    sessionStorage.setItem(shareKey, JSON.stringify(intent));
+    return 'share';
+  }
+  if (!fragment.has('invite')) return 'workspace';
+  const invite = fragment.get('invite'), space = fragment.get('space');
+  if (!validInvitation([invite, space])) {
+    history.replaceState(null, '', location.pathname);
+    return 'invalid';
+  }
+  if (!/\bBelltowerDesktop\/\d/.test(tab.navigator.userAgent)) {
+    const handoff = new URLSearchParams({invite, space});
+    await chooseClient('belltower://' + location.host + location.pathname + '#' + handoff);
+  }
+  sessionStorage.setItem(inviteKey, JSON.stringify([invite, space]));
+  history.replaceState(null, '', location.pathname);
+  return 'invitation';
+}
+
 // The host decides membership. Keep the invitation until it confirms the result,
 // including when a disconnect lost the response to a successful redemption.
 export async function openInvitation(request, [token, space], {enter, offer, invalid}) {
-  if (!/^[a-zA-Z0-9_-]{43}$/.test(token) || !spaceId.test(space)) return invalid();
+  if (!validInvitation([token, space])) return invalid();
   const membership = await request('/api/workspace?space=' + space);
   await membership.body?.cancel();
   if (membership.ok) return enter(space);
