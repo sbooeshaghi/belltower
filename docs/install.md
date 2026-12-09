@@ -5,6 +5,8 @@
 
 ## Host on a Linux server
 
+For a fresh Ubuntu host that you or an agent will set up over SSH, follow the [agent installation guide](agent-install.md). It covers the server commands, owner approval on a Mac, and a collaborator's invitation.
+
 Use a Linux server with a local Docker Engine that your account can access. Check with `docker info` in the same shell. An existing rootless Docker context also works.
 
 Install the Linux release archive with its `belltower-host` directory beside the binaries. To install from a checkout instead, run `./deploy/routed-host/install` once. The source installer needs Rust, Go and Python 3.11+ and installs the launcher in Cargo’s bin directory. The archive includes the matching runtime images. A source installation builds them on first start.

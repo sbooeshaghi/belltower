@@ -52,7 +52,7 @@ The trace records the provider request for every tool round. [Model connections]
 
 ## Host it for a team
 
-On a Linux server with Docker, install Belltower and run `belltower host`. Approve the server with ORCID on your computer, then open the workspace in Belltower or a browser. The server keeps running when you close SSH. Use Settings for provider keys and the workspace menu to invite a collaborator. [Linux host installation](docs/install.md#host-on-a-linux-server)
+On a Linux server with Docker, install Belltower and run `belltower host`. Approve the server with ORCID on your computer, then open the workspace in Belltower or a browser. The server keeps running when you close SSH. Use Settings for provider keys and the workspace menu to invite a collaborator. [Fresh Ubuntu install for you or your agent](docs/agent-install.md) · [Linux host installation](docs/install.md#host-on-a-linux-server)
 
 For a team site with its own domain and ORCID client, use the reference host installer. [Own-domain installation](deploy/reference-host/README.md)
 
