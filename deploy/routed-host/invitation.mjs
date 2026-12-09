@@ -4,8 +4,16 @@ function validInvitation([token, space]) {
   return /^[a-zA-Z0-9_-]{43}$/.test(token) && spaceId.test(space);
 }
 
+function reloadForWorkspaceLink(event) {
+  const {location} = event.currentTarget;
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  if (fragment.has('invite') || fragment.has('share')) location.reload();
+}
+
 // A bare route is also the ORCID return address. Its tab already holds the destination.
 export async function prepareWorkspaceLink(tab, {inviteKey, returnKey, shareKey}, chooseClient) {
+  // WebKit can deliver a second link to this document by changing only its fragment.
+  tab.addEventListener('hashchange', reloadForWorkspaceLink);
   const {location, sessionStorage, history} = tab;
   if (!location.search && !location.hash) return 'workspace';
   sessionStorage.removeItem(returnKey);

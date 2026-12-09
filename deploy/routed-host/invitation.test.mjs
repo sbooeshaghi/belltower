@@ -11,7 +11,7 @@ const keys = {inviteKey:'invitation', returnKey:'return'};
 function tab(suffix, desktop = false) {
   const values = new Map();
   const location = new URL(route + suffix);
-  return {
+  return Object.assign(new EventTarget(), {
     location,
     history:{replaceState:(_state, _title, path) => { location.href = new URL(path, location); }},
     navigator:{userAgent:desktop ? 'Mozilla/5.0 BelltowerDesktop/1' : 'Mozilla/5.0'},
@@ -20,7 +20,7 @@ function tab(suffix, desktop = false) {
       setItem:(key, value) => values.set(key, value),
       removeItem:key => values.delete(key)
     }
-  };
+  });
 }
 
 test('the browser offers both clients before sign-in and the desktop handles the same invitation directly', async () => {
@@ -71,6 +71,31 @@ test('a host share survives ORCID in its tab and a later invite supersedes it', 
   page.location.hash = '#invite='+invite[0]+'&space='+space;
   assert.equal(await prepareWorkspaceLink(page, state, assert.fail), 'invitation');
   assert.equal(page.sessionStorage.getItem('share'), null);
+});
+
+test('an invitation delivered to an open sharing screen replaces it and keeps the destination', async () => {
+  const state = {...keys, shareKey:'share'};
+  const page = tab('#share='+invite[0]+'&space='+space, true);
+  const reloads = [];
+  page.location.reload = () => reloads.push(page.location.href);
+  assert.equal(await prepareWorkspaceLink(page, state, assert.fail), 'share');
+  for (const hash of ['#dm/teammate', '#settings/models', '']) {
+    page.location.hash = hash;
+    page.dispatchEvent(new Event('hashchange'));
+  }
+  assert.deepEqual(reloads, []);
+
+  for (const action of ['invite', 'share']) {
+    const link = route + '#' + action + '=' + invite[0] + '&space=' + space;
+    page.location.href = link;
+    page.dispatchEvent(new Event('hashchange'));
+    assert.equal(reloads.shift(), link);
+    assert.equal(await prepareWorkspaceLink(page, state, assert.fail), action === 'invite' ? 'invitation' : 'share');
+    const key = action === 'invite' ? state.inviteKey : state.shareKey;
+    assert.deepEqual(JSON.parse(page.sessionStorage.getItem(key)), invite);
+    assert.equal(page.location.href, route);
+    assert.deepEqual(reloads, []);
+  }
 });
 
 test('the router home opens same-site chat and invitation links with their fragments intact', () => {
