@@ -2,6 +2,11 @@ name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing version tag to build and publish (leave empty for a test build)
+        type: string
+        required: false
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
@@ -9,16 +14,22 @@ on:
 permissions:
   contents: read
 
+env:
+  RELEASE_TAG: ${{ inputs.release_tag || (github.event_name == 'push' && github.ref_name) || '' }}
+
 jobs:
   verify:
     name: Verify release candidate
     runs-on: ubuntu-latest
     outputs:
       release_version: ${{ steps.release_version.outputs.value }}
+      source_sha: ${{ steps.release_version.outputs.sha }}
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -34,8 +45,9 @@ jobs:
           workspace_version="$(cargo pkgid -p belltower | sed -E 's/.*[@#]//')"
           release_version="v${workspace_version}"
           echo "value=${release_version}" >> "${GITHUB_OUTPUT}"
-          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
-            test "${GITHUB_REF_NAME}" = "${release_version}"
+          echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
+          if [[ -n "$RELEASE_TAG" ]]; then
+            test "$RELEASE_TAG" = "$release_version"
           fi
 
       - name: Cache cargo registry and build outputs
@@ -97,7 +109,7 @@ jobs:
             target: x86_64-apple-darwin
             archive: tar.gz
             exe_suffix: ""
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             archive: tar.gz
             exe_suffix: ""
@@ -109,6 +121,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.source_sha }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -213,18 +227,20 @@ jobs:
 
   release:
     name: Publish complete release
-    needs: build
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: [verify, build]
+    if: github.event_name == 'push' || inputs.release_tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.source_sha }}
       - name: Download every platform artifact
         uses: actions/download-artifact@v4
         with:
-          pattern: belltower-${{ github.ref_name }}-*
+          pattern: belltower-${{ needs.verify.outputs.release_version }}-*
           path: dist
           merge-multiple: true
 
@@ -238,19 +254,18 @@ jobs:
           sha256sum ./*.tar.gz ./*.zip install.sh > SHA256SUMS
 
       - name: Upload complete GitHub release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            dist/*.tar.gz
-            dist/*.zip
-            dist/install.sh
-            dist/SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Belltower $RELEASE_TAG" --generate-notes \
+            dist/*.tar.gz dist/*.zip dist/install.sh dist/SHA256SUMS
 
       - name: Install from the published release on a clean Linux runner
         shell: bash
         run: |
           set -euo pipefail
           export BELLTOWER_INSTALL_PREFIX="$RUNNER_TEMP/public-install"
-          curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/install.sh" | sh -s -- --no-prompt
+          curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/install.sh" | sh -s -- --no-prompt
           "$BELLTOWER_INSTALL_PREFIX/bin/belltower" --version
           "$BELLTOWER_INSTALL_PREFIX/bin/belltower" host status --state "$RUNNER_TEMP/public-host-status"
