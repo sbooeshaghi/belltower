@@ -18,20 +18,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: actions/setup-go@v5
+      - uses: dtolnay/rust-toolchain@master
         with:
-          go-version: stable
-          cache: false
+          toolchain: 1.93.0
       - name: Test enrollment and the desktop lifecycle
         run: |
           python -m pip install -r deploy/reference-host/requirements.txt
           python -m unittest discover -s deploy/routed-host -q
-          (cd deploy/desktop/hostctl && go test ./...)
+          cargo test --locked -p bt-hostctl
       - name: Build and check the bundled workspace runtime
         run: |
           deploy/desktop/build-runtime "$RUNNER_TEMP/runtime"
-          (cd deploy/desktop/hostctl && go build -o "$RUNNER_TEMP/desktop-host" .)
-          python3 deploy/desktop/check-runtime.py "$RUNNER_TEMP/desktop-host" "$RUNNER_TEMP/runtime"
+          cargo build --locked -p bt-hostctl
+          python3 deploy/desktop/check-runtime.py target/debug/bt-hostctl "$RUNNER_TEMP/runtime"
       - uses: actions/upload-artifact@v4
         with:
           name: runtime-${{ matrix.arch }}
@@ -55,10 +54,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: actions/setup-go@v5
+      - uses: dtolnay/rust-toolchain@master
         with:
-          go-version: stable
-          cache: false
+          toolchain: 1.93.0
       - uses: actions/download-artifact@v4
         with:
           name: runtime-${{ matrix.arch }}

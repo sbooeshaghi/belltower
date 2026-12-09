@@ -16,7 +16,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--root", type=Path, default=os.getenv("CARGO_INSTALL_ROOT")
                     or os.getenv("CARGO_HOME") or Path.home() / ".cargo")
 root = parser.parse_args().root.expanduser().resolve()
-missing = [tool for tool in ("cargo", "git", "go") if not shutil.which(tool)]
+missing = [tool for tool in ("cargo", "git") if not shutil.which(tool)]
 if missing:
     sys.exit("Source installation requires " + ", ".join(missing) + ". The Linux release includes a prebuilt host.")
 destination = root / "bin/belltower-host"

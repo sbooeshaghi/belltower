@@ -7,9 +7,19 @@
 
 For a fresh Ubuntu host that you or an agent will set up over SSH, follow the [agent installation guide](agent-install.md). It covers the server commands, owner approval on a Mac, and a collaborator's invitation.
 
-Use a Linux server with a local Docker Engine that your account can access. Check with `docker info` in the same shell. An existing rootless Docker context also works.
+On Ubuntu 24.04 (x86-64 or arm64), run this in your SSH session as the user who will run Belltower.
 
-Install the Linux release archive with its `belltower-host` directory beside the binaries. To install from a checkout instead, run `./deploy/routed-host/install` once. The source installer needs Rust, Go and Python 3.11+ and installs the launcher in Cargo’s bin directory. The archive includes the matching runtime images. A source installation builds them on first start.
+```sh
+curl -fsSL https://opensci.chat/install.sh | sh
+```
+
+The installer verifies the GitHub release checksum, places the binaries in `~/.local/bin`, and offers **Local chat** or **Host**. Local chat runs on this machine without Docker or OpenSci sign-in. Model providers have their own configuration. Hosting requires a local Docker Engine that answers `docker info` under this account. A local rootless engine works too.
+
+Press Enter to finish installation without starting either mode. For scripts, pipe to `sh -s -- --no-prompt`. Run the printed executable path if your shell cannot find `belltower`. Rerun the installer to upgrade. It preserves the host state and Docker volumes. If an older gateway is running, stop it when ready and start it again to use the new runtime.
+
+From a source checkout, `./deploy/routed-host/install` builds the Linux host launcher and controller with Rust, Git and Python 3.11+. The source installation builds the Docker images on first start. The binary release includes prebuilt images.
+
+You can start hosting later from the terminal.
 
 ```sh
 belltower host

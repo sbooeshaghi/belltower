@@ -52,7 +52,13 @@ The trace records the provider request for every tool round. [Model connections]
 
 ## Host it for a team
 
-On a Linux server with Docker, install Belltower and run `belltower host`. Approve the server with ORCID on your computer, then open the workspace in Belltower or a browser. The server keeps running when you close SSH. Use Settings for provider keys and the workspace menu to invite a collaborator. [Fresh Ubuntu install for you or your agent](docs/agent-install.md) · [Linux host installation](docs/install.md#host-on-a-linux-server)
+On Ubuntu 24.04 (Intel/AMD or Arm), install the prebuilt CLI under your own account.
+
+```sh
+curl -fsSL https://opensci.chat/install.sh | sh
+```
+
+Choose **Local chat** to use Belltower without an OpenSci account. Choose **Host** to share from this server using its local Docker Engine. Open the printed link on your Mac, match the code and approve with ORCID. You can close SSH after the host comes online. [Ubuntu setup and invitations](docs/agent-install.md) · [Linux installation](docs/install.md#host-on-a-linux-server)
 
 For a team site with its own domain and ORCID client, use the reference host installer. [Own-domain installation](deploy/reference-host/README.md)
 

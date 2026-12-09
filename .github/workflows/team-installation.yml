@@ -38,21 +38,21 @@ jobs:
         env:
           BT_TEST_DOCKER: "1"
         run: python -m unittest discover -v -s deploy/reference-host
-      - uses: actions/setup-go@v5
-        with:
-          go-version: stable
-          cache: false
       - name: Install the headless launcher and open it outside the checkout
         run: |
           deploy/routed-host/install --root "$RUNNER_TEMP/belltower-install"
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/belltower-install/bin/belltower" host status --state "$RUNNER_TEMP/unused-host"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
       - name: Test two desktop identities, encrypted invitations, stored keys and a DM across restart
         env:
           BT_TEST_DOCKER: "1"
         run: |
           python -m unittest discover -v -s deploy/routed-host
           (cd deploy/routed-host/browser && go test -mod=readonly ./...)
-          (cd deploy/desktop/hostctl && go test -mod=readonly ./...)
+          cargo test -p bt-hostctl --locked
       - name: Test browser clients
         run: node --test crates/bt-web/tests/*.mjs crates/bt-recorder/tests/*.mjs deploy/routed-host/*.test.mjs

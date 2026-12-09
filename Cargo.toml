@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/belltower",
+    "crates/bt-hostctl",
     "crates/bt-core",
     "crates/bt-protocol",
     "crates/bt-client",

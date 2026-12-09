@@ -93,8 +93,21 @@ def bundle_runtime(resources, arch, runtime):
 
 
 def build_helper(dest, os_name, arch):
-    run("go", "build", "-mod=readonly", "-trimpath", "-ldflags=-s -w", "-o", str(dest), ".",
-        cwd=HERE / "hostctl", env=dict(os.environ, CGO_ENABLED="0", GOOS=os_name, GOARCH=arch))
+    machine = {"amd64": "x86_64", "arm64": "aarch64"}[arch]
+    platform_target = {"darwin": "apple-darwin", "linux": "unknown-linux-gnu"}[os_name]
+    target = f"{machine}-{platform_target}"
+    # Cargo reports the executable path even with a custom target directory.
+    result = subprocess.run(
+        ["cargo", "build", "--locked", "--release", "-p", "bt-hostctl",
+         "--target", target, "--message-format=json-render-diagnostics"],
+        cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True,
+    )
+    for line in result.stdout.splitlines():
+        artifact = json.loads(line)
+        if artifact.get("executable") and artifact["target"]["name"] == "bt-hostctl":
+            shutil.copy2(artifact["executable"], dest)
+            return
+    raise RuntimeError(f"Cargo did not produce bt-hostctl for {target}")
 
 
 def linux(out, arch, runtime=None):

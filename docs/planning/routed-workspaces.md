@@ -30,6 +30,8 @@ The desktop package contains the host setup and an isolated workspace runtime or
 
 ## Headless hosting
 
+The Linux installer downloads a checksum-verified release for the machine's architecture into the user's account. Installation and upgrades preserve host identity and Docker volumes. Local CLI use needs no OpenSci account. Choosing to host starts the existing browser approval flow and requires a local Docker engine. The Mac and Linux launchers use one Rust controller and the same gateway protocol. A release check installs from outside the checkout and exercises both choices without a compiler in the user's path.
+
 On a Linux server, `belltower host` starts a persistent gateway on the owner's local Docker engine. The first start checks that the gateway can run the workspace image, then pairs the server using the same ORCID approval as desktop sharing. An existing registration reuses its verified owner. The command presents the owner’s workspace link after the router acknowledges the gateway. The browser and Mac app use the existing workspace route and invitation flow.
 
 Repeated starts use the same identity, access database, journals and Docker volumes. Closing SSH only disconnects the operator. Stopping the host is explicit. A Docker permission error must be visible before enrollment or a ready message. Test fresh approval, an already enrolled server, restart, and owner and guest access through the routed gateway.

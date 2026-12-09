@@ -48,6 +48,10 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get("/connect/home.mjs")).status, 200)
         health = await self.client.get("/health")
         self.assertEqual(await health.json(), {"status": "ok", "service": "belltower-router"})
+        install = await self.client.get("/install.sh", allow_redirects=False)
+        self.assertEqual(install.status, 302)
+        self.assertEqual(install.headers["Location"],
+                         "https://github.com/sbooeshaghi/belltower/releases/latest/download/install.sh")
         for path in ("/workspace", "/api/workspaces"):
             self.assertEqual((await self.client.get(path)).status, 404)
 

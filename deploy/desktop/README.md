@@ -29,15 +29,16 @@ The Mac stores its host identity, provider credentials, and workspace journals u
 
 The desktop launcher starts the team gateway and opens its `bt-web` UI on loopback with a device credential and pinned certificate. The gateway serves a separate TLS listener for OpenSci collaboration. Its access store records which workspaces the owner has shared. Both listeners use one worker manager, one set of files and one journal per workspace. A guest machine can open an invitation without setting up a runtime.
 
-The home page and Go lifecycle helper are separate from the macOS window. A new platform shell can reuse the gateway, host-registration protocol, and workspace UI. The app build is separate from the Linux team-host installation.
+The Mac shell and Linux CLI share the Rust host controller in `crates/bt-hostctl`. Both use the same Docker images, gateway and host-registration protocol.
 
 The desktop directory keeps local workspaces under the OS user and joined workspaces under the signed-in OpenSci account. Each host supplies its own membership list. The app identifies a workspace by the host fingerprint and workspace ID and remembers its last chat locally. The routed page has an isolated navigation control. Only the bundled home can start or stop a host.
 
 ## Build from source
 
-On a Mac with Xcode command-line tools, Go, and Python 3, run the following in the repository. This developer build includes the native Docker build context. Docker builds the images on the first **Start hosting**.
+On a Mac with Xcode command-line tools, Rust via rustup, and Python 3.11+, run the following in the repository. The default universal build needs both Rust targets. Docker builds the images on the first **Start hosting**.
 
 ```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
 python3 deploy/desktop/package.py mac --out target/desktop
 ```
 

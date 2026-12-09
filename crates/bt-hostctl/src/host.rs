@@ -1,0 +1,382 @@
+use crate::engine::{Container, Engine};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, Error, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
+use url::Url;
+
+pub struct Host {
+    pub dir: PathBuf,
+    pub resources: PathBuf,
+    pub config: Settings,
+    pub name: String,
+    pub label: String,
+    pub engine: Engine,
+    pub headless: bool,
+}
+
+#[derive(Deserialize)]
+pub struct Settings {
+    pub origin: String,
+    pub version: String,
+    pub archive_sha256: Option<String>,
+}
+
+#[derive(Default, Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Status {
+    pub stage: String,
+    pub managed: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub workspace: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub local: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub approval: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub code: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub message: String,
+}
+
+impl Status {
+    pub fn new(stage: &str, managed: bool) -> Self {
+        Self {
+            stage: stage.into(),
+            managed,
+            ..Self::default()
+        }
+    }
+    pub fn error(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            ..Self::new("error", false)
+        }
+    }
+}
+
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
+    Ok(serde_json::from_reader(File::open(path)?)?)
+}
+
+fn private_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+}
+
+impl Host {
+    pub fn load(resources: &Path, dir: &Path, headless: bool) -> io::Result<Self> {
+        let config: Settings = read_json(&resources.join("runtime.json"))?;
+        let valid_origin = Url::parse(&config.origin).is_ok_and(|u| {
+            u.scheme() == "https" && u.origin().ascii_serialization() == config.origin
+        });
+        let pin = |s: &str| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        if !valid_origin
+            || !pin(&config.version)
+            || config.archive_sha256.as_deref().is_some_and(|s| !pin(s))
+        {
+            return Err(Error::other("Invalid bundled runtime configuration."));
+        }
+        let dir = if headless {
+            let mut clean = PathBuf::new();
+            for c in std::path::absolute(dir)?.components() {
+                if c == Component::ParentDir {
+                    clean.pop();
+                } else {
+                    clean.push(c);
+                }
+            }
+            clean
+        } else {
+            dir.to_owned()
+        };
+        let label = format!("{:x}", Sha256::digest(dir.as_os_str().as_encoded_bytes()));
+        let mode = if headless { "host" } else { "desktop" };
+        let name = format!("belltower-{mode}-{}", &label[..12]);
+        let engine = Engine::load(&dir);
+        Ok(Self {
+            dir,
+            resources: resources.into(),
+            config,
+            label,
+            name,
+            engine,
+            headless,
+        })
+    }
+
+    pub fn workspace(&self) -> Option<String> {
+        let pem = fs::read_to_string(self.dir.join("identity/host.pem")).ok()?;
+        let (_, body) = pem.split_once("-----BEGIN CERTIFICATE-----")?;
+        let (body, _) = body.split_once("-----END CERTIFICATE-----")?;
+        let der = STANDARD
+            .decode(body.split_whitespace().collect::<String>())
+            .ok()?;
+        if der.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "{}/connect/{:x}/workspace",
+            self.config.origin,
+            Sha256::digest(der)
+        ))
+    }
+
+    pub fn status(&self) -> Status {
+        let container = self.engine.inspect(&self.name);
+        if !container.owner.is_empty() && container.owner != self.label {
+            return Status::error("A different container already uses this host name.");
+        }
+        if self.headless {
+            self.headless_status(&container)
+        } else {
+            self.desktop_status(&container)
+        }
+    }
+
+    pub fn log_path(&self) -> PathBuf {
+        self.dir.join(if self.headless {
+            "host-setup.log"
+        } else {
+            "desktop-setup.log"
+        })
+    }
+
+    pub fn start(&self) -> io::Result<Status> {
+        if !self.headless {
+            let st = self.status();
+            if !st.local.is_empty() {
+                return Ok(st);
+            }
+            if !st.managed && self.dir.join("access.sqlite").is_file() && self.external_online() {
+                return Err(Error::other(
+                    "The original gateway is running outside the app. Enable its desktop listener or stop it before starting this host.",
+                ));
+            }
+        }
+        let socket = self.engine.socket()?;
+        let engine_id = self.engine.id()?;
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.dir)?;
+        let info = fs::symlink_metadata(&self.dir)?;
+        if !info.is_dir() || info.permissions().mode() & 0o077 != 0 {
+            return Err(Error::other(
+                "The local host data directory must be private to your account.",
+            ));
+        }
+        // Serialize creation and updates, including two simultaneous CLI invocations.
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(self.dir.join("host-setup.lock"))?;
+        lock.lock()?;
+        let container = self.engine.inspect(&self.name);
+        if !container.owner.is_empty() && container.owner != self.label {
+            return Err(Error::other(
+                "Existing container belongs to another installation.",
+            ));
+        }
+        let st = self.status();
+        if !st.local.is_empty() {
+            return Ok(st);
+        }
+        let running = matches!(container.phase.as_str(), "running" | "restarting");
+        if running && container.version != self.config.version {
+            let msg = if self.headless {
+                "The previous host runtime is running. Run belltower host stop and then belltower host to update it."
+            } else {
+                "Stop hosting in Belltower → Hosting, then reopen the workspace to use the updated runtime."
+            };
+            return Err(Error::other(msg));
+        }
+        if self.headless && !running {
+            self.check_gateway_lock()?;
+        }
+        let id_path = self.dir.join("desktop-engine");
+        match fs::read_to_string(&id_path) {
+            Ok(old) if old != engine_id => {
+                return Err(Error::other(
+                    "Select this host’s original Docker engine to reopen its workspace files.",
+                ));
+            }
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        if running {
+            return Ok(st);
+        }
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if entry.file_type()?.is_dir()
+                && uuid::Uuid::try_parse(&name).is_ok()
+                && entry.path().join("journal.sqlite").is_file()
+            {
+                self.engine
+                    .output(&["volume", "inspect", &format!("bt-space-{name}-files")])
+                    .map_err(|_| {
+                        Error::other(
+                            "The original workspace volume is missing from this Docker engine.",
+                        )
+                    })?;
+            }
+        }
+        let log = private_file(&self.log_path())?;
+        self.images(&log)?;
+        let replace = !container.phase.is_empty() && container.version != self.config.version;
+        if replace {
+            self.engine.output(&["rm", &self.name])?;
+        }
+        if replace || container.phase.is_empty() {
+            self.create(&socket, &log)?;
+        }
+        private_file(&id_path)?.write_all(engine_id.as_bytes())?;
+        if let Some(context) = self.engine.current_context() {
+            private_file(&self.dir.join("desktop-context"))?.write_all(context.as_bytes())?;
+        }
+        if !self.headless {
+            match fs::remove_file(self.dir.join("desktop-status.json")) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        self.engine.output(&["start", &self.name])?;
+        Ok(Status {
+            workspace: self.workspace().unwrap_or_default(),
+            ..Status::new("connecting", true)
+        })
+    }
+
+    fn create(&self, socket: &Path, log: &File) -> io::Result<()> {
+        let mount = format!(
+            "type=bind,src={},dst=/run/desktop-engine.sock",
+            socket.display()
+        );
+        let host = self.tag("host");
+        let gid = self.engine.output(&[
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--mount",
+            &format!("{mount},readonly"),
+            "--entrypoint",
+            "stat",
+            &host,
+            "-c",
+            "%g",
+            "/run/desktop-engine.sock",
+        ])?;
+        gid.parse::<u32>().map_err(|_| {
+            Error::other("Docker cannot expose its local engine to the host gateway.")
+        })?;
+        let security = self
+            .engine
+            .output(&["info", "--format", "{{json .SecurityOptions}}"])?;
+        let uid = if security.contains("name=rootless") {
+            "0:0".into()
+        } else {
+            format!(
+                "{}:{}",
+                rustix::process::getuid().as_raw(),
+                rustix::process::getgid().as_raw()
+            )
+        };
+        let owner = format!("org.belltower.desktop={}", self.label);
+        let runtime = format!("org.belltower.runtime={}", self.config.version);
+        let state = format!("type=bind,src={},dst=/state", self.dir.display());
+        let worker = self.tag("workspace");
+        let mut args = vec![
+            "create",
+            "--name",
+            &self.name,
+            "--label",
+            &owner,
+            "--label",
+            &runtime,
+            "--init",
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--user",
+            &uid,
+            "--group-add",
+            &gid,
+            "--tmpfs",
+            "/tmp:rw,nosuid,nodev",
+            "--mount",
+            &mount,
+            "--mount",
+            &state,
+            "-e",
+            "DOCKER_HOST=unix:///run/desktop-engine.sock",
+            "-e",
+            "HOME=/state",
+            "-e",
+            "BT_WORKSPACE_NETWORK=offline",
+        ];
+        if self.headless {
+            args.extend(["--restart", "unless-stopped"]);
+        } else {
+            args.extend(["--publish", "127.0.0.1::7427"]);
+        }
+        args.extend([
+            host.as_str(),
+            "python3",
+            "/opt/belltower/deploy/routed-host/host.py",
+        ]);
+        if self.headless {
+            args.push("headless");
+        } else {
+            args.extend(["desktop", "--device-port", "7427", "--device-container"]);
+        }
+        args.extend([
+            "--state",
+            "/state",
+            "--origin",
+            &self.config.origin,
+            "--server",
+            "/usr/local/bin/bt-server",
+            "--connection",
+            "openrouter",
+            "--image",
+            &worker,
+        ]);
+        self.engine
+            .logged(log, None, &args)
+            .map_err(|_| Error::other("Could not create the gateway. See the setup log."))
+    }
+
+    pub fn stop(&self) -> io::Result<()> {
+        let Container { owner, phase, .. } = self.engine.inspect(&self.name);
+        if owner != self.label {
+            return Err(Error::other("This installation does not manage that host."));
+        }
+        if matches!(phase.as_str(), "running" | "restarting") {
+            self.engine.output(&["stop", "--time", "8", &self.name])?;
+        }
+        Ok(())
+    }
+}

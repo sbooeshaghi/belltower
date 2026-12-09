@@ -8,12 +8,7 @@ The Ubuntu server runs the workspace and keeps its files, provider keys, and ses
 
 ## 1. Prepare Ubuntu
 
-Use a regular SSH login on Ubuntu 24.04 LTS (amd64 or arm64). On a bare server, install the source build tools. If the account already has Git, a C toolchain, Rust via rustup, Go 1.22+, and Python 3.11+, continue to the Docker check.
-
-```bash
-sudo apt-get update
-sudo apt-get install -y build-essential ca-certificates git golang-go python3 rustup
-```
+Use a regular SSH login on Ubuntu 24.04 LTS (amd64 or arm64). The binary installer uses curl, CA certificates and standard Ubuntu utilities. It downloads the CLI and the matching workspace runtime.
 
 Check Docker **as the account that will run Belltower**. If this prints a server version, go straight to step 2. An existing local rootless engine works too.
 
@@ -24,7 +19,8 @@ docker info --format 'Docker server {{.ServerVersion}}'
 On a bare server without Docker, install and start the system engine.
 
 ```bash
-sudo apt-get install -y docker.io docker-buildx
+sudo apt-get update
+sudo apt-get install -y docker.io
 sudo systemctl enable --now docker
 ```
 
@@ -36,19 +32,16 @@ sudo usermod -aG docker "$(id -un)"
 
 ## 2. Install and start the host
 
-Run these commands on Ubuntu. Inside the checkout, rustup selects the repository’s pinned toolchain. If installation stops after cloning, resume at the `cd` line.
+Run this command on Ubuntu. Select **Host** to connect from your Mac or **Local chat** to work in the terminal without OpenSci.
 
-```bash
-mkdir -p "$HOME/src" &&
-git clone --depth 1 https://github.com/sbooeshaghi/belltower.git "$HOME/src/belltower" &&
-cd "$HOME/src/belltower" &&
-./deploy/routed-host/install --root "$HOME/.cargo"
+```sh
+curl -fsSL https://opensci.chat/install.sh | sh
 ```
 
-The example uses `~/.local/share/belltower/proofs` for the new host identity. Choose an unused directory on first start and use that same path for status checks, restarts, and retries. The first start builds the Docker images and prints the build log location.
+An agent can pipe the installer to `sh -s -- --no-prompt`, then start hosting explicitly. The default identity and journals live in `~/.belltower-host`. An existing host with a custom directory needs the same `--state` on each host command.
 
 ```bash
-"$HOME/.cargo/bin/belltower" host --state "$HOME/.local/share/belltower/proofs"
+"$HOME/.local/bin/belltower" host
 ```
 
 ## 3. Approve on the Mac
@@ -58,7 +51,7 @@ The example uses `~/.local/share/belltower/proofs` for the new host identity. Ch
 3. The **installing agent** runs the command below. Confirm the output says **Host is online.** and gives the same workspace link. The owner can now close SSH. Docker keeps the gateway running.
 
 ```bash
-"$HOME/.cargo/bin/belltower" host status --state "$HOME/.local/share/belltower/proofs"
+"$HOME/.local/bin/belltower" host status
 ```
 
 If the setup terminal disconnects, use this status command to recover the current approval or workspace link. If approval expired, rerun the start command with the same state directory.

@@ -174,6 +174,9 @@ def application(config, assets, build, *, signin=None):
     async def health(request):
         return web.json_response({"status": "ok", "service": "belltower-router"})
 
+    async def installer(request):
+        raise web.HTTPFound("https://github.com/sbooeshaghi/belltower/releases/latest/download/install.sh")
+
     async def asset(request):
         name = request.match_info["name"]
         if not re.fullmatch(r"[A-Za-z0-9-]+\.(?:mjs|css|woff2)", name):
@@ -210,7 +213,7 @@ def application(config, assets, build, *, signin=None):
     app.cleanup_ctx.append(resources)
     app.on_response_prepare.append(headers)
     app.add_routes(relay.routes() + enroll_routes(origin, registry, relay, account, same_origin, Expiring(2048)) + [
-        web.get("/", home), web.get("/health", health),
+        web.get("/", home), web.get("/health", health), web.get("/install.sh", installer),
         web.get("/connect/{pin:" + PIN + "}/workspace", workspace),
         web.get("/connect/assets/{name}", asset),
         web.get(r"/connect/{name:bootstrap\.mjs|invitation\.mjs|home\.mjs|wasm_exec\.js|client\.wasm}", client_asset),

@@ -71,6 +71,9 @@ jobs:
       - name: Check source/archive distribution contract
         run: bash scripts/distribution.sh --preflight
 
+      - name: Check the Linux shell installer
+        run: python3 deploy/routed-host/test_installer.py
+
       - name: Check local install path
         run: bash scripts/distribution.sh --install-check
 
@@ -158,6 +161,7 @@ jobs:
           if [[ "$RUNNER_OS" == "Linux" ]]; then
             python3 deploy/desktop/package.py linux --out "dist/${name}/belltower-host" --runtime "$RUNNER_TEMP/runtime"
             "dist/${name}/belltower" host status --state "$RUNNER_TEMP/unused-host"
+            python3 deploy/desktop/check-runtime.py "dist/${name}/belltower-host/hostctl" "dist/${name}/belltower-host"
           fi
           cp LICENSE "dist/${name}/LICENSE"
           cat > "dist/${name}/README.txt" <<EOF
@@ -170,6 +174,10 @@ jobs:
           Install guide: https://github.com/sbooeshaghi/belltower/blob/main/docs/install.md
           EOF
           tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            sha256sum "dist/${name}.tar.gz" | sed 's|  dist/|  ./|' > dist/SHA256SUMS
+            python3 deploy/routed-host/test_installer.py "dist/${name}.tar.gz"
+          fi
 
       - name: Package Windows artifact
         if: runner.os == 'Windows'
@@ -212,6 +220,7 @@ jobs:
       contents: write
 
     steps:
+      - uses: actions/checkout@v4
       - name: Download every platform artifact
         uses: actions/download-artifact@v4
         with:
@@ -225,7 +234,8 @@ jobs:
           set -euo pipefail
           test "$(find dist -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | wc -l | tr -d ' ')" = "5"
           cd dist
-          sha256sum ./*.tar.gz ./*.zip > SHA256SUMS
+          cp ../deploy/routed-host/install.sh install.sh
+          sha256sum ./*.tar.gz ./*.zip install.sh > SHA256SUMS
 
       - name: Upload complete GitHub release
         uses: softprops/action-gh-release@v2
@@ -233,4 +243,14 @@ jobs:
           files: |
             dist/*.tar.gz
             dist/*.zip
+            dist/install.sh
             dist/SHA256SUMS
+
+      - name: Install from the published release on a clean Linux runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BELLTOWER_INSTALL_PREFIX="$RUNNER_TEMP/public-install"
+          curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/install.sh" | sh -s -- --no-prompt
+          "$BELLTOWER_INSTALL_PREFIX/bin/belltower" --version
+          "$BELLTOWER_INSTALL_PREFIX/bin/belltower" host status --state "$RUNNER_TEMP/public-host-status"
