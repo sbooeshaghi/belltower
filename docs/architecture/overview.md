@@ -14,9 +14,10 @@ The [workspace image](../../containers/workspace/Dockerfile) supplies common she
 
 Collaborators attach to one server and branch. The server commits each turn to
 its SQLite journal. Local execution uses the session's project directory. A
-container-backed server runs project tools and project discovery inside one
-attached container at `/workspace`. The server pins its container ID before
-recovery. Every chat and child on that server shares that workspace. Model
+container-backed server mounts the workspace at `/workspace`. Each chat records
+its chosen project directory there. Its tools, Files pane, and terminal start in
+that directory, and its subagents inherit it. Workers from before folder selection
+use the workspace root. The server pins its container ID before recovery. Model
 credentials, approvals and trace export stay in the native server. Container
 provisioning, data volumes and hosting are operator concerns. A submitted message can
 carry a participant display name. This label survives queueing, replay and

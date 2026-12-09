@@ -228,6 +228,21 @@ pub struct SessionTreeResponse {
     pub inspection: SessionTreeInspection,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateReasoningRequest {
+    pub branch_id: BranchId,
+    pub settings_revision_id: u64,
+    pub effort: Option<bt_core::ThinkingEffort>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ChatReasoningResponse {
+    pub effort: Option<bt_core::ThinkingEffort>,
+    pub revision: u64,
+    pub pinned: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UpdateSessionRequest {
     /// The retention disclosure the picker displayed for this route selection.

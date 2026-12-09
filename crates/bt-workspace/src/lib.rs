@@ -6,7 +6,7 @@ use bt_core::{
     Result, ToolContext, ToolExecutor, ToolSpec,
 };
 use bt_tools::BuiltInToolRegistry;
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{process::Stdio, sync::Arc, time::Duration};
@@ -27,6 +27,19 @@ pub const CONTAINER_ROOT: &str = "/workspace";
 const WORKER: &str = "/usr/local/bin/bt-workspace";
 const MAX_REPLY: u64 = 8 * 1024 * 1024;
 pub const PROJECT_TOOLS: [&str; 6] = ["read", "write", "edit", "list", "search", "shell"];
+
+/// Container-backed sessions may select an existing directory below the mounted volume.
+pub fn container_project(root: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
+    // Older native callers supplied their host cwd even when using a container.
+    let Some(relative) = root.as_str().strip_prefix("/workspace/") else {
+        return Ok(CONTAINER_ROOT.into());
+    };
+    if relative.is_empty() {
+        return Ok(CONTAINER_ROOT.into());
+    }
+    files::validate(relative, false)?;
+    Ok(root.to_owned())
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
@@ -56,6 +69,7 @@ pub enum Workspace {
 #[derive(Clone)]
 pub struct Container {
     id: String,
+    project_folders: bool,
     mutations: Arc<Mutex<()>>,
 }
 
@@ -88,11 +102,24 @@ impl Workspace {
                 String::from_utf8_lossy(&result.stderr).trim()
             )));
         }
-        let container = Container {
+        let mut container = Container {
             id,
+            project_folders: false,
             mutations: Arc::default(),
         };
-        let _: Vec<String> = container.request(&WorkspaceRequest::Validate, None).await?;
+        let root = Utf8Path::new(CONTAINER_ROOT);
+        let mut scoped = container.command(root, WORKER)?;
+        scoped.args(["--project", "."]);
+        // The journal can pin a worker from an earlier release. Its original root remains usable.
+        container.project_folders =
+            Container::exchange::<Vec<String>>(scoped, &WorkspaceRequest::Validate, None)
+                .await
+                .is_ok();
+        if !container.project_folders {
+            container
+                .request::<Vec<String>>(root, &WorkspaceRequest::Validate, None)
+                .await?;
+        }
         Ok(Self::Container(container))
     }
 
@@ -106,14 +133,14 @@ impl Workspace {
     pub async fn validation(&self, root: &Utf8Path) -> Result<Vec<String>> {
         match self {
             Self::Local => Ok(bt_context::validation_surfaces_for_project(root)),
-            Self::Container(c) => c.request(&WorkspaceRequest::Validate, None).await,
+            Self::Container(c) => c.request(root, &WorkspaceRequest::Validate, None).await,
         }
     }
 
     pub async fn project_instructions(&self, root: &Utf8Path) -> Result<Vec<InstructionDocument>> {
         match self {
             Self::Local => bt_context::load_markdown_dir(&root.join(".belltower/skills")),
-            Self::Container(c) => c.request(&WorkspaceRequest::Instructions, None).await,
+            Self::Container(c) => c.request(root, &WorkspaceRequest::Instructions, None).await,
         }
     }
 
@@ -129,6 +156,7 @@ impl Workspace {
             }
             Self::Container(c) => {
                 c.request(
+                    root,
                     &WorkspaceRequest::Execute {
                         name: "list".into(),
                         arguments,
@@ -182,8 +210,43 @@ impl Workspace {
 }
 
 impl Container {
+    /// All container operations start from a directory opened inside the workspace volume.
+    fn command(&self, root: &Utf8Path, program: &str) -> std::io::Result<Command> {
+        let root = container_project(root)?;
+        let mut command = Command::new("docker");
+        command.args(["exec", "-i", "--workdir", CONTAINER_ROOT, &self.id]);
+        if root != CONTAINER_ROOT {
+            command.args([
+                "python3",
+                "-I",
+                "-c",
+                include_str!("project_dir.py"),
+                root.strip_prefix(CONTAINER_ROOT)
+                    .expect("validated project")
+                    .as_str(),
+                program,
+            ]);
+            if program == WORKER {
+                // Older workers reject this mode instead of running the tool at the volume root.
+                command.args(["--project", "."]);
+            }
+        } else {
+            command.arg(program);
+        }
+        Ok(command)
+    }
+
     async fn request<T: DeserializeOwned>(
         &self,
+        root: &Utf8Path,
+        request: &WorkspaceRequest,
+        cancellation: Option<CancellationSignal>,
+    ) -> Result<T> {
+        Self::exchange(self.command(root, WORKER)?, request, cancellation).await
+    }
+
+    async fn exchange<T: DeserializeOwned>(
+        mut command: Command,
         request: &WorkspaceRequest,
         cancellation: Option<CancellationSignal>,
     ) -> Result<T> {
@@ -196,8 +259,7 @@ impl Container {
             } => *timeout_seconds,
             _ => 10,
         };
-        let mut child = Command::new("docker")
-            .args(["exec", "-i", "--workdir", CONTAINER_ROOT, &self.id, WORKER])
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -291,7 +353,9 @@ impl ToolExecutor for ContainerTool {
                     timeout_seconds: self.timeout_seconds,
                 }
             };
-            self.container.request(&request, context.cancellation).await
+            self.container
+                .request(&context.project_root, &request, context.cancellation)
+                .await
         })
     }
 }

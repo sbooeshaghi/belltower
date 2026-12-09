@@ -2,6 +2,8 @@ import {budgetScopes, budgetValues, durationText, formatUsd, imageInput, taskUsa
 import {renderProse, renderStreamingProse} from './prose.mjs';
 import {addressesPerson, bindMentions, mentionOptions, mentionParts} from './mentions.mjs';
 import {previewSpaces, bindSpaces, chooseAudience} from './preview.mjs';
+import {browserChatDirectory, newChatComposer} from './chat-start.mjs';
+import './chat-directory.mjs';
 import {directMessages} from './direct-messages.mjs';
 import {markUnread, messageNotices} from './notifications.mjs';
 import {fileBrowser} from './file-browser.mjs';
@@ -485,10 +487,17 @@ async function start() {
   let noticeStorage;
   try { noticeStorage = window.localStorage; } catch {}
   const baseTitle = document.title;
-  let noticeKey;
+  let noticeKey, unreadItems = new Set();
   const notices = live && messageNotices(noticePrefix, noticeStorage, (unread, latest) => {
     for (const row of $('chats').children) markUnread(row.querySelector('.chat-item'), unread.has('chat/'+row.dataset.id));
     for (const row of $('contacts').children) markUnread(row, unread.has('dm/'+row.dataset.peer));
+    unreadItems = unread; drawNotifications();
+    const unreadDMs = [...unread].filter(key => key.startsWith('dm/')).length;
+    const contactsToggle = $('direct-list').querySelector('.contacts-toggle');
+    if (contactsToggle) {
+      contactsToggle.toggleAttribute('data-unread',unreadDMs > 0);
+      contactsToggle.setAttribute('aria-label','Direct messages'+(unreadDMs ? ' · '+unreadDMs+' unread' : ''));
+    }
     document.title = unread.size ? '('+unread.size+') '+baseTitle : baseTitle;
     noticeKey = latest;
     $('message-notice').hidden = !latest;
@@ -498,7 +507,7 @@ async function start() {
     $('notice-announcement').textContent = label;
   });
   function visiblePosition() {
-    if (!notices || document.hidden || !document.hasFocus() || location.hash.startsWith('#settings') || !$('settings-page').hidden) return null;
+    if (!notices || document.hidden || !document.hasFocus() || location.hash === '#new-chat' || location.hash.startsWith('#settings') || !$('settings-page').hidden) return null;
     if (location.hash.startsWith('#dm/') || directContact) return inbox?.position();
     if (root && selected === root) return {key:'chat/'+activeChat, through:root.cursor};
     return null;
@@ -507,16 +516,35 @@ async function start() {
     const view = visiblePosition();
     if (view) notices.read(view.key, view.through);
   }
-  $('notice-open').onclick = () => {
-    if (!noticeKey) return;
-    const key = noticeKey;
+  function openNotice(key) {
+    if (!key) return;
+    showNotifications(false);
     if (key.startsWith('dm/')) enterDirect(key.slice(3));
     else {
       history.replaceState(null, '', location.pathname+location.search);
       pageRoute();
       void openLiveTask(key.slice(5));
     }
-  };
+  }
+  $('notice-open').onclick = () => openNotice(noticeKey);
+  function drawNotifications() {
+    const rows = [...unreadItems].map(key => button(key.startsWith('dm/') ? 'Message from '+memberLabel(key.slice(3)) :
+      'New message in '+chatTitle(key.slice(5)),() => openNotice(key),'sidebar-item'));
+    const pending = window.workspaceInvitation;
+    if (pending) rows.unshift(button('Workspace invitation',pending.review,'sidebar-item'));
+    if (!rows.length) rows.push(element('p','You’re all caught up.'));
+    $('notification-items').replaceChildren(...rows);
+    $('notifications').toggleAttribute('data-unread',Boolean(pending || unreadItems.size));
+  }
+  function showNotifications(open) {
+    $('sidebar').classList.toggle('showing-notices',open);
+    $('notification-list').hidden = !open;
+    $('notifications').setAttribute('aria-expanded',String(open));
+    if (open) { drawNotifications(); toggleSidebar(true); $('back-chats').focus(); }
+  }
+  $('notifications').onclick = () => { if (!$('settings-page').hidden) $('leave-settings').click(); showNotifications($('notification-list').hidden); };
+  $('back-chats').onclick = () => { showNotifications(false); $('new-chat').focus(); };
+  drawNotifications();
   $('notice-dismiss').onclick = () => notices?.dismiss();
   if (notices) {
     window.addEventListener('focus', markVisible);
@@ -533,9 +561,37 @@ async function start() {
   let listingKey, listingSession, lastDirectoryRoot, folder = '', cursors = [''], fileNotice = '';
   const expandedFolders = new Set();
   const terminals = workspaceTerminals(live, () => root, () => state.name);
+  let browsingContext = 'chat', folderRequest = 0, returnBrowser;
+  async function showWorkspaceFolders(side, path, after = '') {
+    const request = ++folderRequest;
+    if (!after) {
+      side.replaceChildren(element('h3','Workspace folders'));
+      if (path) side.append(button('↑ Parent folder',() => browser.open(path.split('/').slice(0,-1).join('/')+'/'),'file-link'));
+    }
+    const status = element('p','Loading…'); status.setAttribute('role','status'); side.append(status);
+    try {
+      const data = await live.json('/projects?'+new URLSearchParams({path,after}));
+      if (request !== folderRequest || !status.isConnected) return;
+      status.remove();
+      for (const name of data.folders) side.append(button(name+'/',() => browser.open([path,name].filter(Boolean).join('/')+'/'),'file-link'));
+      if (!after && !data.folders.length) side.append(element('p','No subfolders'));
+      if (data.after) side.append(button('More folders',event => {
+        event.currentTarget.remove(); void showWorkspaceFolders(side,path,data.after);
+      },'text-button'));
+      if (browsingContext === 'draft') side.append(button('Use this folder',() => draft.useFolder(path),'control'));
+    } catch (error) { if (request === folderRequest) status.textContent = error.message; }
+  }
   const browser = fileBrowser(page => {
     terminals.hide();
     const side = $('browser-panel');
+    ++folderRequest;
+    if (hosted && browsingContext !== 'chat') {
+      closeFile(); $('details-body').hidden = $('graph-panel').hidden = true;
+      side.replaceChildren(); side.hidden = page.kind === 'home';
+      if (page.kind === 'files') void showWorkspaceFolders(side,page.path.replace(/^\/+|\/+$/g,''));
+      else if (!side.hidden) side.append(element('p','Open a chat to use this tool.'));
+      return;
+    }
     if (page.kind !== 'files' || !page.path || page.path.endsWith('/')) closeFile();
     $('graph-panel').hidden = page.kind !== 'graph' || !selected || Boolean(directContact);
     side.hidden = ['home','files','graph'].includes(page.kind);
@@ -589,13 +645,13 @@ async function start() {
     saveBlob(data,path.split('/').pop() + (folder ? '.zip' : ''));
   }
   async function loadFiles(force = false) {
-    if (!live || !root?.workspaceReady || !(mode.project_root || root.session.project_root)) return;
+    if (browsingContext !== 'chat' || !live || !root?.workspaceReady || !(mode.project_root || root.session.project_root)) return;
     const id = root.session.session_id;
     if (!force && listingSession === id) return;
     listingSession = id;
     const version = ++fileVersion;
     const list = $('project-files'), status = $('file-status');
-    const directory = mode.project_root || root.session.project_root;
+    const directory = root.session.project_root || mode.project_root;
     if (lastDirectoryRoot !== undefined && lastDirectoryRoot !== directory) {
       lastDirectoryRoot = directory;
       listingKey = null; fileNotice = ''; cursors = [''];
@@ -703,11 +759,12 @@ async function start() {
   const checks = workspace.checks;
   const dates = new Intl.DateTimeFormat(undefined, {month:'short', day:'numeric', year:'numeric'});
 
+  let workspaceActions;
   if (hosted) {
     const current = hosted.spaces.find(space => space.id === hosted.space);
     const accountClient = liveClient(null, () => location.reload(), '', hosted?.account.subject);
     const owner = current.owner === hosted.account.subject;
-    bindSpaces(current, () => hosted.spaces, name => accountClient.json('/api/spaces', {name}), {
+    workspaceActions = bindSpaces(current, () => hosted.spaces, name => accountClient.json('/api/spaces', {name}), {
       invite:owner && !hosted.device && !localDesign && (() => accountClient.json('/api/spaces/'+current.id+'/invite', {})),
       deviceShare:owner && hosted.device && ((action, body) =>
         accountClient.json('/device/spaces/'+current.id+'/'+action, body)),
@@ -725,7 +782,8 @@ async function start() {
       } catch (error) { $('chat-menu-status').textContent = error.message; }
     };
     for (const item of $('space-form').querySelectorAll('[for=space-members], #space-members, small')) item.hidden = true;
-    $('audience-form').querySelector('p').textContent = 'Files are shared across all chats in this workspace.';
+    $('audience-title').textContent = 'Chat members';
+    $('audience-form').querySelector('p').hidden = true;
   }
 
   function chatMembers() {
@@ -749,22 +807,99 @@ async function start() {
     return directoryRequest;
   }
 
-  async function selectHostedAudience() {
-    try {
-      await refreshDirectory();
-      const others = hosted.members.map(row => row.subject).filter(id => id !== state.name);
-      chooseAudience(others, createHostedChat, memberLabel);
-    } catch (error) { setStatus(error.message); }
+  function draftConnection() {
+    const id = hosted?.connection_id || root?.session.connection_id;
+    return live.connections?.find(connection => connection.id === id) || live.connections?.[0];
   }
-
-  async function createHostedChat(audience) {
-    try {
-      const {session} = await live.json('/sessions', {display_name:'New chat', audience});
+  // Model routes advertise reasoning independently. Leave older hosts at their provider default.
+  function reasoningOptions(label, connection, model, endpoint, effort, choose, disabled) {
+    if (!live || !connection || !model) { label.hidden = true; return; }
+    label.hidden = false;
+    const select = label.querySelector('select');
+    const key = JSON.stringify([connection,model,endpoint || null]);
+    function paint() {
+      const levels = label.reasoningLevels || [];
+      const choices = [...new Set(['', ...levels, ...(effort ? [effort] : [])])];
+      const signature = JSON.stringify(choices);
+      if (select.dataset.options !== signature) {
+        select.replaceChildren(...choices.map(value => new Option(value ? value[0].toUpperCase()+value.slice(1) : 'Auto',value)));
+        select.dataset.options = signature;
+      }
+      select.value = effort || '';
+      select.disabled = disabled || !levels.length;
+      label.title = select.disabled ? (effort ? 'Reasoning · '+effort : 'Automatic reasoning for this model') : 'Reasoning level';
+    }
+    label.paintEffort = paint;
+    if (label.dataset.route !== key) {
+      label.dataset.route = key; label.reasoningLevels = [];
+      if (hosted?.reasoning_levels && connection && model) {
+        live.endpoints(connection,model).then(routes => {
+          if (label.dataset.route !== key) return;
+          const candidates = endpoint ? routes.filter(route => route.tag === endpoint) : routes;
+          if (candidates.some(route => route.supported_parameters?.some(p => ['reasoning','reasoning_effort'].includes(p))))
+            label.reasoningLevels = ['low','medium','high'];
+          label.paintEffort();
+        }).catch(() => {});
+      }
+    }
+    paint();
+    select.onchange = async () => {
+      const next = select.value || null; select.disabled = true;
+      try { await choose(next); } catch (error) { setStatus(error.message); }
+      finally { if (label.dataset.route === key) label.paintEffort(); }
+    };
+  }
+  async function setEffort(view, effort) {
+    if (view.appliedEffort === effort) return;
+    const url = '/sessions/'+view.session.session_id+'/reasoning';
+    let session;
+    try { ({session} = await live.json(url,{branch_id:view.branch,settings_revision_id:view.session.settings_revision_id,effort})); }
+    catch (error) {
+      // The host may have committed our setting just before the connection dropped.
+      const current = await live.json(url).catch(() => null);
+      if (!current || current.effort !== effort || current.revision !== view.session.settings_revision_id+1) throw error;
+      session = {...view.session,settings_revision_id:current.revision};
+    }
+    view.session = session; view.appliedEffort = effort;
+    view.reasoning = {revision:session.settings_revision_id,effort,pinned:false};
+    if (!session.parent_session_id) tasks.set(session.session_id,session);
+    if (selected === view) drawModel();
+  }
+  const draft = hosted && newChatComposer({
+    hosted, workspaceActions, storageKey, name:memberLabel, refresh:refreshDirectory, enterToSend:() => state.enterToSend,
+    connection:draftConnection, reasoningOptions, setEffort,
+    editLimits:(budget,save) => budgetEditor('Task limits','Applies to this chat and its subagents.',budget,[],save),
+    listProjects:(path,after) => live.json('/projects?'+new URLSearchParams({path,after:after || ''})),
+    async pickModel(target) {
+      const connections = await loadConnections();
+      if (!target.active()) return;
+      if (!connections.length) throw new Error('Set up a model connection in Settings to choose a model.');
+      return chooseDraftModel({...target,session:{...target.session,connection_id:draftConnection().id}});
+    },
+    async configure(view, settings) {
+      // Apply the same route and retention selection as the in-chat picker before dispatch.
+      if (view.draftModelApplied) return;
+      const {session} = await live.json('/sessions/'+view.session.session_id,{...settings,branch_id:view.branch});
+      view.session = session; view.draftModelApplied = true; tasks.set(session.session_id,session);
+    },
+    async create(display_name, audience, request_id, project, model, budget) {
+      if (project && !hosted.project_folders) throw new Error('Update Belltower on this host to start a chat in this folder.');
+      const {session, branch} = await live.json('/sessions', {display_name, audience, request_id, ...(Object.keys(budget).length ? {budget} : {}),
+        ...(project ? {project} : {}), ...(model ? {model_id:model.model_id} : {})});
+      if (project && session.project_root !== '/workspace/'+project)
+        throw new Error('This host could not open the selected project folder. Update the workspace host and try again.');
       tasks.set(session.session_id, session);
-      await openLiveTask(session.session_id);
+      renderChats();
+      return chatView(session, branch.branch_id);
+    },
+    resume:(id,branch) => tasks.has(id) ? chatView(tasks.get(id),branch) : null,
+    post:postLiveMessage,
+    async opened(id) {
+      leaveConversationOverlay();
+      await openLiveTask(id);
       input.focus();
-    } catch (error) { setStatus(error.message); }
-  }
+    },
+  });
   if (preview) {
     try {
       for (const [id, text] of JSON.parse(sessionStorage.getItem(storageKey + '.drafts') || '[]')) drafts.set(id, text);
@@ -890,40 +1025,61 @@ async function start() {
     const id = view.session.session_id;
     const row = task.usage.sessions.find(row => row.session_id === id);
     if (!row) return;
+    const outer = budgetScopes(task.usage, id).filter(scope => scope !== row).map(scopeLimit);
+    budgetEditor(view === task ? 'Task limits' : 'Limits for '+view.name,
+      view === task ? 'Applies to this chat and its subagents.' : 'Applies to this subagent and its descendants.',
+      row.budget,outer,async budget => {
+        if (task !== root || view !== selected) throw new Error('Reopen Limits in the chat you want to edit.');
+        await live.json('/sessions/'+id+'/budget', {branch_id:view.branch,budget});
+        refreshUsage(task);
+      });
+  };
+  function budgetEditor(title, description, initial, outer, apply) {
     const form = $('budget-form'), dialog = $('budget-dialog'), saveBudget = $('save-budget');
-    $('budget-title').textContent = view === task ? 'Task limits' : `Limits for ${view.name}`;
-    $('budget-scope').textContent = view === task ? 'Applies to this chat and all subagents.' : 'Applies to this subagent and its descendants.';
+    $('budget-title').textContent = title;
+    $('budget-scope').textContent = description;
     const inherited = $('inherited-limits');
-    const outer = budgetScopes(task.usage, id).filter(scope => scope !== row);
-    inherited.replaceChildren(...outer.map(scope => element('li', `Inherited · ${scopeLimit(scope)}`)));
+    inherited.replaceChildren(...outer.map(scope => element('li','Inherited · '+scope)));
     inherited.hidden = !outer.length;
-    $('budget-cost').value = row.budget?.max_cost_usd ?? '';
-    $('budget-time').value = row.budget?.max_wall_clock_seconds ?? '';
+    $('budget-cost').value = initial?.max_cost_usd ?? '';
+    $('budget-time').value = initial?.max_wall_clock_seconds ?? '';
     $('budget-error').textContent = '';
     form.onsubmit = async event => {
       event.preventDefault();
       saveBudget.disabled = true;
       $('budget-error').textContent = '';
       try {
-        if (task !== root || view !== selected) throw new Error('Reopen Limits from the chat you want to edit.');
-        const current = task.usage.sessions.find(row => row.session_id === id);
-        const budget = budgetValues($('budget-cost').value, $('budget-time').value, current?.budget);
-        await live.json(`/sessions/${id}/budget`, {branch_id:view.branch, budget});
-        refreshUsage(task);
+        await apply(budgetValues($('budget-cost').value, $('budget-time').value, initial));
         dialog.close();
       } catch (error) { $('budget-error').textContent = error.message; }
       finally { saveBudget.disabled = false; }
     };
     dialog.showModal();
-  };
+  }
   $('close-budget').onclick = () => $('budget-dialog').close();
   function drawModel() {
     const session = selected?.session;
     const button = $('change-model');
     button.hidden = !session || (!live && !session.model_id);
+    $('chat-reasoning').hidden = !session || !live;
     if (button.hidden) return;
     const fallback = live?.connections.find(c => c.id === session.connection_id)?.default_model;
     const id = session.model_id || fallback || 'Model';
+    if (live) {
+      const view = selected, revision = session.settings_revision_id;
+      if (hosted?.reasoning_levels && view.requestedReasoning !== revision) {
+        view.requestedReasoning = revision;
+        live.json('/sessions/'+session.session_id+'/reasoning').then(value => {
+          if (view.session.settings_revision_id === revision) {
+            view.reasoning = value; delete view.appliedEffort;
+            if (selected === view) drawModel();
+          }
+        }).catch(() => {});
+      }
+      const setting = view.reasoning?.revision === revision ? view.reasoning : null;
+      reasoningOptions($('chat-reasoning'),session.connection_id,session.model_id || fallback,session.provider_endpoint,
+        setting?.effort, value => setEffort(view,value), !setting || setting.pinned);
+    }
     const label = [id, session.provider_endpoint].filter(Boolean).join(' · ');
     button.textContent = [id.split('/').pop(), session.provider_endpoint].filter(Boolean).join(' · ') + ' ▾';
     const action = live ? 'Change model' : 'Browse recorded models';
@@ -960,6 +1116,11 @@ async function start() {
     const version = ++switchingTask;
     locations?.abort();
     if (root?.session.session_id === id) {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('task') !== id) {
+        url.searchParams.set('task',id);
+        history.replaceState(null,'',url);
+      }
       if (selected !== root) select(id);
       if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
       return;
@@ -1015,7 +1176,10 @@ async function start() {
       else renderTrays();
       await watchTask();
     } catch (error) {
-      if (version === switchingTask) setStatus(error.message);
+      if (version === switchingTask) {
+        if (draft && [403,404].includes(error.status)) unavailableConversation();
+        else setStatus(error.message);
+      }
     } finally {
       if (locations === controller) locations = null;
     }
@@ -1521,6 +1685,15 @@ async function start() {
   }
 
   function renderPeople() {
+    const current = hosted?.spaces.find(space => space.id === hosted.space);
+    const label = current?.name || preview?.current.name || 'This computer';
+    $('chat-workspace-label').textContent = $('dm-workspace-label').textContent = label;
+    const path = selected?.session.project_root || root?.session.project_root || mode.project_root;
+    $('chat-folder').hidden = !path;
+    $('chat-folder').querySelector('span').textContent = path || '';
+    $('chat-folder').title = 'Folder · '+(path || '');
+    $('folder-menu').querySelector('strong').textContent = path || '';
+    $('invite-members').hidden = !workspaceActions?.invite;
     const chat = !live && localChat();
     const names = hosted ? (selected ? chatMembers().map(member => member.subject) : []) :
       chat ? (chat.audience == null ? roster() : [...new Set([state.name,...chat.audience])]) :
@@ -1532,19 +1705,17 @@ async function start() {
     if (key !== agentsKey) {
       agentsKey = key;
       people = names;
-      $('humans').replaceChildren(...names.map(name => profileButton(name, live && name === state.name)));
-      const visible = names.slice(0,2);
-      const more = names.length - visible.length;
+      $('humans').replaceChildren(...names.map(name => {
+        const profile = profileButton(name, live && name === state.name);
+        if (!inbox || name === state.name) return profile;
+        const row = element('div',null,'member-row');
+        const message = button('Message',() => { $('task-people').open = false; enterDirect(name); },'text-button');
+        message.setAttribute('aria-label','Direct message '+display(name)); row.append(profile,message); return row;
+      }));
       const summary = $('participants');
-      const labels = element('span', null, 'participant-names');
-      visible.forEach((name, index) => {
-        if (index) labels.append(', ');
-        labels.append(tint(element('span', display(name), 'speaker-name'), 'person:' + name));
-      });
-      summary.replaceChildren(visible.length ? labels : 'Participants');
-      if (more) summary.append(element('span', '+' + more, 'participant-count'));
+      summary.textContent = 'Members ('+names.length+')';
       summary.title = names.map(display).join(', ');
-      summary.setAttribute('aria-label', 'Chat participants (' + names.length + ')');
+      summary.setAttribute('aria-label',summary.textContent);
       $('agents').replaceChildren(...members.map(view => {
         const name = view === root ? 'Task agent' : view.name;
         const id = view.session.session_id;
@@ -1560,6 +1731,15 @@ async function start() {
       else item.removeAttribute('aria-current');
     }
   }
+  const folderMenu = dropdown($('folder-menu')), dmPeople = dropdown($('dm-people-menu'));
+  $('chat-folder').onclick = event => folderMenu.open(event.currentTarget);
+  $('browse-chat-folder').onclick = () => { folderMenu.close(); browser.open(''); toggleDetails(true); $('file-address').focus({preventScroll:true}); };
+  $('invite-members').onclick = () => { $('task-people').open = false; workspaceActions?.invite?.(); };
+  $('dm-members').onclick = event => {
+    const ids = [...new Set([state.name,directContact].filter(Boolean))];
+    $('dm-people-menu').replaceChildren(...ids.map(id => profileButton(id,id === state.name)));
+    dmPeople.open(event.currentTarget);
+  };
   function avatar(name, identity = 'person:' + name) {
     const initials = display(name).trim().split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]).join('').toUpperCase();
     const node = element('span', initials, 'avatar');
@@ -1623,17 +1803,45 @@ async function start() {
   function setApprovalMode(view, automatic) {
     return live.json(modePath(view), {branch_id:view.branch, participant:state.name, automatic});
   }
+  function unavailableConversation() {
+    const url = new URL(location.href);
+    url.searchParams.delete('task'); url.hash = 'new-chat';
+    history.replaceState(null,'',url); showWorkspacePage();
+    $('draft-status').textContent = 'This conversation is no longer available in this workspace.';
+  }
   function showWorkspacePage() {
     if (!inbox) return;
     let id;
     if (location.hash.startsWith('#dm/')) { try { id = decodeURIComponent(location.hash.slice(4)); } catch {} }
+    if (draft && location.hash.startsWith('#dm/') && !roster().includes(id)) return unavailableConversation();
     directContact = roster().includes(id) ? id : null;
+    $('task-people').open = false; folderMenu.close(); dmPeople.close();
+    $('dm-members').querySelector('span').textContent = 'Members ('+new Set([state.name,directContact].filter(Boolean)).size+')';
     inbox.show(directContact);
-    if (directContact) { terminals.reset(); if (['terminal','graph'].includes(browser.page()?.kind)) browser.navigate({kind:'home'}); }
-    $('browser-home').querySelector('[data-page=terminal]').hidden = !(live && root && !directContact);
-    $('browser-home').querySelector('[data-page=graph]').hidden = !selected || Boolean(directContact);
+    const composing = Boolean(draft && location.hash === '#new-chat');
+    draft?.show(composing);
+    if (composing) $('workspace').hidden = true;
+    const nextContext = directContact ? 'dm/'+directContact : composing ? 'draft' : 'chat';
+    if (browsingContext !== nextContext) {
+      const previousContext = browsingContext;
+      browsingContext = nextContext;
+      ++fileVersion; ++folderRequest; terminals.hide(); closeFile();
+      if (previousContext === 'chat') { chatDetailsOpen = detailsOpen; returnBrowser = {task:activeChat,state:browser.detach()}; }
+      if (nextContext === 'chat') {
+        detailsOpen = chatDetailsOpen;
+        if (returnBrowser?.task === activeChat) browser.restore(returnBrowser.state);
+        else browser.reset();
+        returnBrowser = null;
+      } else { detailsOpen = false; browser.reset(); }
+    }
+    $('browser-home').querySelector('[data-page=terminal]').hidden = !(live && root && browsingContext === 'chat');
+    $('browser-home').querySelector('[data-page=graph]').hidden = !selected || browsingContext !== 'chat';
     renderChats(); renderTrays();
     markVisible();
+    if (live && root && !location.hash) {
+      const requested = new URL(location.href).searchParams.get('task');
+      if (requested && requested !== activeChat) void openLiveTask(requested);
+    }
   }
   function enterDirect(id) {
     if (!inbox) return;
@@ -1642,10 +1850,10 @@ async function start() {
     showWorkspacePage();
     if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
   }
-  function leaveDirect() {
-    if (!directContact) return;
+  function leaveConversationOverlay() {
+    if (!directContact && location.hash !== '#new-chat') return;
     history.replaceState(null,'',location.pathname+location.search);
-    directContact = null; pageRoute();
+    pageRoute();
   }
   function roster() {
     const ids = hosted ? hosted.members.map(person => person.subject) : (preview?.current.members ||
@@ -1685,9 +1893,12 @@ async function start() {
     save();
   };
 
-  const compactTrays = matchMedia('(max-width: 960px)');
+  const compactTrays = matchMedia('(max-width: 600px)');
+  const sidebarBySize = {wide: true, compact: false};
+  const sidebarSize = () => compactTrays.matches ? 'compact' : 'wide';
   let sidebarOpen = !compactTrays.matches;
-  let detailsOpen = !compactTrays.matches;
+  let detailsOpen = !matchMedia('(max-width: 960px)').matches;
+  let chatDetailsOpen = detailsOpen;
 
   const app = $('app');
   const chatTray = bindTray('sidebar', 'chat-divider', '--chat-width', 'chatWidth', 1, toggleSidebar);
@@ -1706,16 +1917,17 @@ async function start() {
     }
 
     function size(requested = sizes.get(key()), keepOther = false) {
-      if (pane.hidden || !app.clientWidth) return;
-      const left = direction === 1, compact = compactTrays.matches;
-      const available = app.clientWidth - $('show-sidebar').parentElement.offsetWidth;
-      const other = left ? $('details') : $('sidebar');
-      let reserved = 0;
-      if (!compact && !other.hidden) reserved = left && !keepOther ? 260 : other.offsetWidth;
-      const max = Math.max(1, available - reserved - (compact ? 0 : 380));
-      const min = Math.min(max, left ? 150 : compact ? 210 : 260);
-      const initial = left ? (compact ? 240 : Math.min(246, Math.max(192, app.clientWidth * .18)))
-        : (compact ? 320 : Math.min(580, Math.max(278, app.clientWidth * .30)));
+      if (pane.hidden || !divider.getClientRects().length || !app.clientWidth) return;
+      const left = direction === 1, css = getComputedStyle(app);
+      const available = app.clientWidth - parseFloat(css.getPropertyValue('--rail-track'));
+      const filesMin = parseFloat(css.getPropertyValue('--files-min'));
+      const filesBesideChat = !$('details').hidden && $('file-divider').getClientRects().length > 0;
+      const reserved = left ? (filesBesideChat ? (keepOther ? $('details').offsetWidth : filesMin) : 0)
+        : ($('sidebar').hidden ? 0 : $('sidebar').offsetWidth);
+      const max = Math.max(1, available - reserved - parseFloat(css.getPropertyValue('--workspace-min')));
+      const min = Math.min(max, left ? 150 : filesMin);
+      const initial = left ? Math.min(246, Math.max(192, app.clientWidth * .18))
+        : Math.min(580, Math.max(filesMin, app.clientWidth * .30));
       const width = Math.round(Math.max(min, Math.min(max, requested ?? initial)));
       app.style.setProperty(property, width + 'px');
       divider.setAttribute('aria-valuemin', min);
@@ -1779,10 +1991,7 @@ async function start() {
   new ResizeObserver(sizeTrays).observe(app);
 
   function renderTrays() {
-    const showDetails = true;
-    const rightVisible = showDetails && detailsOpen;
-    const overlay = sidebarOpen && compactTrays.matches ? 'sidebar'
-      : rightVisible && compactTrays.matches ? 'details' : '';
+    const rightVisible = detailsOpen && !(compactTrays.matches && sidebarOpen);
     $('app').classList.toggle('sidebar-open', sidebarOpen);
     $('app').classList.toggle('details-open', rightVisible);
     $('sidebar').hidden = !sidebarOpen;
@@ -1792,51 +2001,46 @@ async function start() {
     $('show-sidebar').title = sidebarOpen ? 'Close chat list' : 'Open chat list';
     $('show-sidebar').setAttribute('aria-label',$('show-sidebar').title);
     $('show-sidebar').setAttribute('aria-expanded', String(sidebarOpen));
-    $('show-details').hidden = rightVisible || (sidebarOpen && compactTrays.matches);
+    $('show-details').hidden = false;
+    $('show-details').title = rightVisible ? 'Close workspace browser' : 'Open workspace browser';
+    $('show-details').setAttribute('aria-label', $('show-details').title);
     $('show-details').setAttribute('aria-expanded', String(rightVisible));
-    $('tray-scrim').hidden = !overlay;
-    $('workspace').inert = Boolean(overlay);
-    $('direct-view').inert = Boolean(overlay);
-    $('sidebar').inert = overlay === 'details';
-    $('details').inert = overlay === 'sidebar';
   }
 
   function toggleSidebar(open) {
-    sidebarOpen = open;
-    if (open && compactTrays.matches) detailsOpen = false;
+    sidebarBySize[sidebarSize()] = sidebarOpen = open;
     renderTrays();
     $('show-sidebar').focus();
   }
 
   function toggleDetails(open) {
     detailsOpen = open;
-    if (open && compactTrays.matches) sidebarOpen = false;
+    if (open && compactTrays.matches) sidebarBySize.compact = sidebarOpen = false;
     if (open && activePreview?.live) void refreshPreview(activePreview);
     else if (open && live && browser.page()?.kind !== 'graph') void loadFiles();
     renderTrays();
-    $(open ? 'hide-details' : 'show-details').focus();
+    $('show-details').focus({preventScroll:true});
   }
 
   $('show-sidebar').onclick = () => {
     if (!$('settings-page').hidden) $('leave-settings').click();
     else toggleSidebar(!sidebarOpen);
   };
-  $('show-details').onclick = () => toggleDetails(!detailsOpen);
-  $('hide-details').onclick = () => toggleDetails(false);
+  $('show-details').onclick = () => toggleDetails($('details').hidden);
   compactTrays.onchange = () => {
-    sidebarOpen = !compactTrays.matches;
-    detailsOpen = !compactTrays.matches;
+    const focused = document.activeElement;
+    sidebarOpen = sidebarBySize[sidebarSize()];
     renderTrays();
-  };
-  $('tray-scrim').onclick = () => {
-    if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
-    else toggleDetails(false);
+    if (app.contains(focused) && !focused.getClientRects().length) {
+      ($('details').contains(focused) ? $('show-details') : $('show-sidebar')).focus({preventScroll:true});
+    }
   };
   $('app').addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
     if ($('task-people').open) { $('task-people').open = false; $('participants').focus(); }
     else if (activePreview && $('details').contains(event.target)) { browser.open(folder ? folder+'/' : ''); $('file-address').focus(); }
-    else if (!$('tray-scrim').hidden) $('tray-scrim').click();
+    else if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
+    else if ($('details').contains(event.target)) toggleDetails(false);
   });
 
   function localChat() {
@@ -1853,10 +2057,11 @@ async function start() {
     const focusId = $('chats').contains(focused) && focused.closest('.chat-row')?.dataset.id;
     $('chats').replaceChildren(...list.map(id => {
       const name = chatTitle(id), row = element('div',null,'chat-row'); row.dataset.id = id;
-      const item = button(name, () => { leaveDirect(); if (live) void openLiveTask(id); else openChat(id); renderChats(); }, 'sidebar-item chat-item');
+      row.slot = 'chat-'+id;
+      const item = button(name, () => { leaveConversationOverlay(); if (live) void openLiveTask(id); else openChat(id); renderChats(); }, 'sidebar-item chat-item');
       item.title = name;
       markUnread(item, notices?.isUnread('chat/'+id));
-      if (id === activeChat && !directContact) item.setAttribute('aria-current','page');
+      if (id === activeChat && !directContact && location.hash !== '#new-chat') item.setAttribute('aria-current','page');
       const more = button(null,event => showChatMenu(id,event.currentTarget),'icon-control chat-more');
       const icon = document.createElementNS('http://www.w3.org/2000/svg','svg');
       icon.setAttribute('class','glyph'); icon.setAttribute('aria-hidden','true');
@@ -1873,6 +2078,9 @@ async function start() {
 
   function renderHeader() {
     const chat = live ? null : localChat();
+    const dotKey = hosted ? workspacePath+'?space='+encodeURIComponent(hosted.space) : '';
+    document.querySelector('.chat-origin-dot').style.backgroundColor =
+      ['#65937e','#7292b8','#af8a41','#b77f68'][[...dotKey].reduce((n,c) => (n*31+c.charCodeAt(0))>>>0,0)%4];
     $('title').textContent = activeChat ? chatTitle(activeChat) : 'Chats';
     $('recording').hidden = Boolean(live || chat);
     if (preview) {
@@ -1881,7 +2089,7 @@ async function start() {
       $('archive').hidden = !selected || !workspace.hasArchive;
     }
     $('add-agent').hidden = !(live && root?.branch);
-    $('browser-home').querySelector('[data-page=terminal]').hidden = !(live && root && !directContact);
+    $('browser-home').querySelector('[data-page=terminal]').hidden = !(live && root && browsingContext === 'chat');
 
   }
 
@@ -1909,7 +2117,7 @@ async function start() {
     loadingConnections ??= live.json('/connections').then(({connections}) => {
       live.connections = connections;
       $('browse-models').hidden = !connections.length;
-      drawModel();
+      draft?.update(); drawModel();
       return connections;
     }).catch(error => {
       loadingConnections = null;
@@ -1919,8 +2127,18 @@ async function start() {
   }
 
   $('new-chat').onclick = async () => {
-    leaveDirect();
-    if (hosted) return selectHostedAudience();
+    if (draft) {
+      if (location.hash !== '#new-chat') {
+        const url = new URL(location.href);
+        url.searchParams.set('space',hosted.space);
+        url.searchParams.delete('task'); url.hash = 'new-chat';
+        history.pushState(null,'',url);
+      }
+      if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
+      showWorkspacePage();
+      return;
+    }
+    leaveConversationOverlay();
     if (live) {
       try { await loadConnections(); }
       catch (error) { setStatus(error.message); return; }
@@ -2081,6 +2299,26 @@ async function start() {
       $('composer').requestSubmit();
     }
   });
+  async function postLiveMessage(view, text, attachment, people) {
+    const parts = mentionParts(text, people);
+    const outgoing = parts.map(part => part.target?.token ?? part.text).join('');
+    const chat = !mentionsAgent(outgoing) && addressesPerson(parts);
+    const participant = state.name, branch = view.branch;
+    const pending = view.pendingPost;
+    if (!pending || pending.text !== text || pending.attachment !== attachment ||
+        pending.participant !== participant || pending.branch !== branch)
+      view.pendingPost = {text, attachment, participant, branch, id:messageId(), at:wireTime()};
+    const {id, at} = view.pendingPost;
+    const path = '/sessions/'+view.session.session_id;
+    const result = chat
+      ? await live.json(path+'/chat', {branch_id:branch, message_id:id, participant, text:outgoing, ...(attachment ? {images:[attachment.image]} : {})})
+      : await live.json(path+'/message', {branch_id:branch, message:{role:'User', message_id:id, created_at:at, participant,
+        parts:[...(outgoing ? [{Text:{text:outgoing}}] : []), ...(attachment ? [{Image:{image:attachment.image}}] : [])]}});
+    view.pendingPost = null;
+    const queued = result.outcome === 'queued' && !view.events.some(event => event.payload.MessageAppended?.message.message_id === id);
+    if (queued) view.queuedMessage = id;
+    return queued;
+  }
   $('composer').onsubmit = async event => {
     event.preventDefault();
     const text = input.value.trim();
@@ -2089,31 +2327,13 @@ async function start() {
     if (live) {
       const view = selected;
       if (!view?.branch || sending) return;
-      const parts = mentionParts(text,chatMentions());
-      const outgoing = parts.map(part => part.target?.token ?? part.text).join('');
-      const chat = !mentionsAgent(outgoing) && addressesPerson(parts);
-      const participant = state.name;
-      const branch = view.branch;
-      // A lost acknowledgement must not duplicate a retried team message.
-      const pending = view.pendingPost;
-      const id = chat && pending?.text === text && pending.attachment === attachment && pending.participant === participant
-        && pending.branch === branch ? pending.id : messageId();
-      if (chat) view.pendingPost = {text, attachment, participant, branch, id};
       sending = true;
       updateComposer();
       try {
-        const session = `/sessions/${view.session.session_id}`;
-        const result = chat
-          ? await live.json(session + '/chat', {branch_id:branch, message_id:id, participant, text:outgoing, ...(attachment ? {images:[attachment.image]} : {})})
-          : await live.json(session + '/message', {branch_id:branch,
-            message:{role:'User', message_id:id, created_at:wireTime(), participant, parts:[...(outgoing ? [{Text:{text:outgoing}}] : []), ...(attachment ? [{Image:{image:attachment.image}}] : [])]}});
-        if (chat) view.pendingPost = null;
+        const queued = await postLiveMessage(view, text, attachment, chatMentions());
         if (imageDrafts.get(view.session.session_id) === attachment) imageDrafts.delete(view.session.session_id);
         drafts.delete(view.session.session_id);
         if (selected === view && input.value.trim() === text) input.value = '';
-        const queued = result.outcome === 'queued' &&
-          !view.events.some(event => event.payload.MessageAppended?.message.message_id === id);
-        if (queued) view.queuedMessage = id;
         if (selected === view) setStatus(queued ? 'Queued for the next model call' : '');
       } catch (error) {
         setStatus(error.message);
@@ -2526,7 +2746,7 @@ async function start() {
   }
 
   function renderSessionButtons() {
-    const available = Boolean(selected && !directContact);
+    const available = Boolean(selected && browsingContext === 'chat');
     $('show-agent-graph').hidden = !available;
     $('browser-home').querySelector('[data-page=graph]').hidden = !available;
     $('graph-panel').hidden = !available || browser.page()?.kind !== 'graph';
@@ -2542,7 +2762,8 @@ async function start() {
     toggleDetails(true);
     $('agent-tree').querySelector('[aria-current="true"]')?.focus({preventScroll:true});
   };
-  bindModelPicker({live, sessions, currentView:() => selected, mainSession:() => root, select, drawModel});
+  $('usage-subagents').onclick = $('show-agent-graph').onclick;
+  const chooseDraftModel = bindModelPicker({live, sessions, currentView:() => selected, mainSession:() => root, select, drawModel});
   document.addEventListener('pointerdown',event => {
     if (!$('task-people').contains(event.target)) $('task-people').open = false;
   });
@@ -2651,7 +2872,7 @@ async function start() {
     $('shared-files-title').textContent = mode.project_root ? 'Files shared across chats' : 'Project files';
     scope.querySelector('code').textContent = mode.project_root || '';
     scope.title = mode.project_root ? 'Every chat can access everything in this directory. Open a folder to browse its files.' : 'Everyone here can access these chats.';
-    $('chats-title').textContent = 'Shared chats';
+    $('chats-title').textContent = hosted ? 'Chats' : 'Shared chats';
     input.placeholder = 'Ask the agent, or @mention a teammate…';
     const warmCatalog = () => {
       const connection = selected?.session.connection_id || live.connections[0]?.id;
@@ -2722,9 +2943,10 @@ async function start() {
       }
     };
     const requested = new URL(location.href).searchParams.get('task');
-    const first = requested || tasks.keys().next().value;
+    const first = requested || (location.hash !== '#new-chat' && tasks.keys().next().value);
+    if (draft && !first && !location.hash) history.replaceState(null,'',location.pathname+location.search+'#new-chat');
     notices.update(live.listing, visiblePosition());
-    const opened = first ? openLiveTask(first) : Promise.resolve();
+    if (first) void openLiveTask(first);
     // The sidebar and unread indicators share one poll for the whole workspace.
     let refreshing = false;
     syncChatNames = async function discoverChats() {
@@ -2758,15 +2980,14 @@ async function start() {
         refreshing = false;
       }
     }
-    void opened.then(() => {
-      void loadConnections().then(warmCatalog).catch(error => setStatus(error.message));
-    });
+    void loadConnections().then(warmCatalog).catch(error => setStatus(error.message));
     setInterval(syncChatNames, 5000);
     document.addEventListener('visibilitychange', syncChatNames);
   }
   $('app').hidden = false;
   $('loading').hidden = true;
   pageRoute();
+  if (hosted && !navigator.userAgent.includes('BelltowerDesktop/2')) browserChatDirectory(hosted);
 }
 
 $('close').addEventListener('click', () => $('inspector').close());

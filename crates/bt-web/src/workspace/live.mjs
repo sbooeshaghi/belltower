@@ -3,9 +3,11 @@ import {isContextMaintenance} from './thread.mjs';
 // A routed host supplies an authenticated Fetch-compatible transport before startup.
 export let workspaceFetch = (...args) => fetch(...args);
 export let workspacePath = '/workspace';
-export function configureWorkspaceTransport(request, path) {
+export let routerSubject;
+export function configureWorkspaceTransport(request, path, subject) {
   workspaceFetch = request;
   workspacePath = path;
+  routerSubject = subject;
 }
 
 // Direct hosts already have their own origin. Routed hosts share the router's origin.

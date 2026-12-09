@@ -2447,6 +2447,48 @@ fn exhausted_budget_blocks_direct_and_continuation_claims_without_consuming_work
 }
 
 #[test]
+fn reasoning_choices_follow_the_admitted_settings_revision() {
+    use bt_core::ThinkingEffort::{High, Low};
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+    let id = session.session_id;
+    let branch = branch.branch_id;
+    let first = store
+        .commit_reasoning_effort(id, branch, 1, Some(High))
+        .unwrap();
+    assert_eq!(first.session.settings_revision_id, 2);
+    assert!(
+        store
+            .commit_reasoning_effort(id, branch, 1, Some(Low))
+            .is_err()
+    );
+    store.commit_reasoning_effort(id, branch, 2, None).unwrap();
+    store
+        .commit_reasoning_effort(id, branch, 3, Some(Low))
+        .unwrap();
+    store
+        .commit_session_settings_update(
+            id,
+            branch,
+            None,
+            Some(Some("another-model".into())),
+            None,
+            None,
+        )
+        .unwrap();
+    for (rev, expected) in [
+        (1, None),
+        (2, Some(High)),
+        (3, None),
+        (4, Some(Low)),
+        (5, None),
+    ] {
+        assert_eq!(store.reasoning_at_revision(id, rev).unwrap(), expected);
+    }
+}
+
+#[test]
 fn committed_settings_updates_allocate_immutable_revisions() {
     let mut store = SqliteSessionStore::open_in_memory().expect("store");
     let (session, branch) = sample_session();

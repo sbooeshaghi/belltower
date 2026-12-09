@@ -68,7 +68,7 @@ impl BelltowerRuntime {
         budget: Option<BudgetConfig>,
     ) -> Result<(SessionRecord, BranchRecord)> {
         let project_root = if self.workspace.container_id().is_some() {
-            bt_workspace::CONTAINER_ROOT.into()
+            bt_workspace::container_project(&project_root)?
         } else {
             project_root
         };
@@ -1058,6 +1058,53 @@ fn apply_cancel_precedence(
 }
 
 impl BelltowerRuntime {
+    pub fn execution_for_settings(
+        &self,
+        session: &SessionRecord,
+    ) -> Result<bt_core::SessionExecutionConfig> {
+        let mut execution = self.session_execution_config(session.session_id)?;
+        if execution.reasoning_effort.is_none() {
+            execution.reasoning_effort = self
+                .store
+                .lock()
+                .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+                .reasoning_at_revision(session.session_id, session.settings_revision_id)?;
+        }
+        Ok(execution)
+    }
+
+    pub fn set_reasoning_effort(
+        &self,
+        session: &SessionRecord,
+        branch: bt_core::BranchId,
+        revision: u64,
+        effort: Option<bt_core::ThinkingEffort>,
+    ) -> Result<SessionRecord> {
+        let mut execution = self.session_execution_config(session.session_id)?;
+        if execution.reasoning_effort.is_some() {
+            return Err(bt_core::BelltowerError::InvalidState(
+                "The launch configuration pins this chat’s reasoning level.".into(),
+            ));
+        }
+        let (connection, model) =
+            self.resolve_model(&session.connection_id, session.model_id.as_deref())?;
+        execution.reasoning_effort = effort;
+        execution.validate_model(&connection, &model)?;
+        if revision != session.settings_revision_id {
+            return Err(bt_core::BelltowerError::InvalidState(
+                "Chat settings changed. Choose the reasoning level again.".into(),
+            ));
+        }
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
+        let committed =
+            store.commit_reasoning_effort(session.session_id, branch, revision, effort)?;
+        self.publish_committed_event(&store, committed.event, committed.seq_id);
+        Ok(committed.session)
+    }
+
     pub fn session_execution_config(
         &self,
         session_id: SessionId,

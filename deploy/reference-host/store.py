@@ -42,6 +42,11 @@ CREATE TABLE IF NOT EXISTS readers (
     root TEXT NOT NULL REFERENCES chats, subject TEXT NOT NULL REFERENCES accounts,
     PRIMARY KEY(root, subject)
 );
+CREATE TABLE IF NOT EXISTS chat_creation_receipts (
+    workspace TEXT NOT NULL, creator TEXT NOT NULL, request_id TEXT NOT NULL,
+    root TEXT NOT NULL REFERENCES chats ON DELETE CASCADE, fingerprint TEXT NOT NULL, response TEXT NOT NULL,
+    PRIMARY KEY(workspace,creator,request_id)
+);
 CREATE TABLE IF NOT EXISTS direct_chats (
     workspace TEXT NOT NULL, first TEXT NOT NULL, second TEXT NOT NULL,
     root TEXT NOT NULL UNIQUE,
@@ -280,7 +285,14 @@ class Store:
             db.execute("INSERT OR IGNORE INTO members VALUES (?,?)", (row[0], subject))
             return row[0]
 
-    def register_chat(self, workspace, root, subject, audience):
+    def creation_receipt(self, workspace, subject, request_id):
+        with self.connect() as db:
+            return db.execute(
+                "SELECT fingerprint,response FROM chat_creation_receipts WHERE workspace=? AND creator=? AND request_id=?",
+                (workspace, subject, request_id),
+            ).fetchone()
+
+    def register_chat(self, workspace, root, subject, audience, *, receipt=None):
         # None is workspace-wide; an empty list is creator-only.
         if audience is not None and (
             not isinstance(audience, list)
@@ -305,6 +317,10 @@ class Store:
                 db.executemany(
                     "INSERT INTO readers VALUES (?,?)", ((root, s) for s in readers)
                 )
+            if receipt is not None:
+                request_id, fingerprint, response = receipt
+                db.execute("INSERT INTO chat_creation_receipts VALUES (?,?,?,?,?,?)",
+                           (workspace, subject, request_id, root, fingerprint, response))
 
     def direct_root(self, workspace, subject, peer, *, register=None):
         if not isinstance(peer, str):

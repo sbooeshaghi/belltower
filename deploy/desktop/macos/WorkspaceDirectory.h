@@ -19,4 +19,7 @@
 - (BOOL)reconcile:(NSDictionary *)snapshot at:(NSURL *)url;
 - (NSString *)keyAt:(NSURL *)url space:(NSString *)space;
 - (void)visit:(NSString *)key task:(NSString *)task peer:(NSString *)peer;
+- (void)visitDraft:(NSString *)key;
+- (void)rememberRecent:(NSArray *)items workspace:(NSString *)key;
+- (NSURL *)destination:(NSString *)key kind:(NSString *)kind identifier:(NSString *)identifier;
 @end

@@ -67,7 +67,7 @@ export function bindMentions(input, trigger, list, choices, onInput) {
     list.replaceChildren(...items.map((item,index) => {
       const node = document.createElement('button');
       node.type = 'button'; node.tabIndex = -1;
-      node.id = 'mention-option-'+index;
+      node.id = list.id+'-option-'+index;
       node.setAttribute('role','option');
       node.textContent = item.name;
       if (item.subject && items.some(other => other !== item && other.name.toLowerCase() === item.name.toLowerCase())) {

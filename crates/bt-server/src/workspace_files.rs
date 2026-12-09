@@ -151,6 +151,33 @@ pub(super) struct DirectoryQuery {
     after: String,
 }
 
+/// Browse a mounted workspace before the first chat exists. Never expose the controller filesystem.
+pub(super) async fn projects(
+    State(state): State<AppState>,
+    Query(query): Query<DirectoryQuery>,
+) -> Response {
+    match state
+        .runtime
+        .workspace()
+        .project_folders(&query.path, &query.after)
+        .await
+    {
+        Ok((entries, more)) => {
+            let after = more.then(|| entries.last().cloned()).flatten();
+            let folders: Vec<_> = entries
+                .into_iter()
+                .filter_map(|name| name.strip_suffix('/').map(str::to_owned))
+                .collect();
+            Json(serde_json::json!({"folders":folders,"after":after})).into_response()
+        }
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"message":"This workspace worker supports the workspace root only."})),
+        ).into_response(),
+        Err(e) => file_error(e),
+    }
+}
+
 pub(super) async fn directory(
     State(state): State<AppState>,
     Path(id): Path<SessionId>,

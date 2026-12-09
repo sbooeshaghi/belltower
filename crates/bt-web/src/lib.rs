@@ -107,6 +107,8 @@ pub fn router() -> Router {
                     "katex.mjs" => KATEX_JS,
                     "live.mjs" => include_str!("workspace/live.mjs"),
                     "chat-window.mjs" => include_str!("workspace/chat-window.mjs"),
+                    "chat-start.mjs" => include_str!("workspace/chat-start.mjs"),
+                    "chat-directory.mjs" => include_str!("workspace/chat-directory.mjs"),
                     "file-browser.mjs" => include_str!("workspace/file-browser.mjs"),
                     "files.mjs" => include_str!("workspace/files.mjs"),
                     "thread.mjs" => include_str!("workspace/thread.mjs"),

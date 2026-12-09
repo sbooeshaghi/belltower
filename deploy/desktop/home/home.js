@@ -1,13 +1,37 @@
 const el = id => document.getElementById(id);
-const send = (action, value = "") => window.webkit.messageHandlers.desktop.postMessage({action, value});
+const send = (action, value = "", extra = {}) => window.webkit.messageHandlers.desktop.postMessage({action, value, ...extra});
 let entries = [], info = {}, needsSignIn = false, opening = "";
+let autoOpen = true, preferred = "", joinedReady = false;
+let requestingDefault = false;
 
-window.showPage = next => {
-  for (const name of ["home", "new", "join", "host"]) el(name + "-page").hidden = name !== next;
+function stayOnHome() {
+  autoOpen = false;
+  if (requestingDefault || opening) send("stay");
+  requestingDefault = false;
+}
+
+function openDefault() {
+  if (!autoOpen || opening || !info.stage || el("home-page").hidden) return;
+  const entry = entries.find(row => row.key === preferred) || entries[0];
+  if (!entry || (entry.device ? !info.local : !joinedReady)) return;
+  autoOpen = false;
+  requestingDefault = true;
+  send("compose",entry.key);
+}
+window.showPage = (next, automatic = false, key = "") => {
+  autoOpen = next === "home" && automatic && !el("home-note").value;
+  requestingDefault = false;
+  preferred = key;
+  for (const name of ["home", "directory", "new", "join", "host"]) el(name + "-page").hidden = name !== next;
   el("error").hidden = true;
-  if (next === "new") { el("create-form").reset(); el("name").focus(); }
+  if (next === "new") {
+    el("create-form").reset(); el("name").focus();
+    el("create").textContent = el("home-note").value ? "Create and review draft" : "Create workspace";
+  }
   if (next === "join") { el("join-form").reset(); el("link").focus(); }
+  if (next === "home") { el("home-note").focus({preventScroll:true}); openDefault(); }
 };
+window.completeLocalDraft = text => { if (el("home-note").value === text) el("home-note").value = ""; };
 window.showError = message => { el("error").textContent = message; el("error").hidden = false; };
 window.joinError = message => { window.showPage("join"); window.showError(message); };
 function emptyState() {
@@ -18,11 +42,15 @@ function emptyState() {
   el("empty").hidden = entries.length > 0;
   el("empty").textContent = "Start on this Mac. No account needed.";
 }
-window.showDirectory = (next, signedOut = false) => {
-  entries = next;
+window.showDirectory = (next, signedOut = false, verifiedJoined = false) => {
+  entries = next.slice().sort((a, b) => (b.opened || 0) - (a.opened || 0));
   needsSignIn = signedOut;
-  window.renderWorkspaceRail(entries, "", true);
-  const rows = entries.slice().sort((a, b) => (b.opened || 0) - (a.opened || 0));
+  joinedReady = verifiedJoined;
+  window.renderWorkspaceRail(next, "", true);
+  const selector = el("home-destination");
+  selector.replaceChildren(new Option("New on this Mac",""),
+    ...entries.map(row => new Option(row.name+" · "+row.ownerName,row.key)),
+    new Option("Join via link…","join"),new Option("New workspace…","new"),new Option("All workspaces…","directory"));
   const rowFor = entry => {
     const row = document.createElement("button");
     row.type = "button"; row.className = "workspace-row";
@@ -43,7 +71,7 @@ window.showDirectory = (next, signedOut = false) => {
   };
   const list = el("workspace-list"); list.replaceChildren();
   for (const [device, label] of [[true,"On this Mac"], [false,"Joined"]]) {
-    const group = rows.filter(entry => Boolean(entry.device) === device);
+    const group = entries.filter(entry => Boolean(entry.device) === device);
     if (!group.length) continue;
     const head = document.createElement("div"); head.className = "column-heads";
     for (const title of [label, "Owner"]) {
@@ -53,6 +81,7 @@ window.showDirectory = (next, signedOut = false) => {
   }
   window.setOpening(opening);
   emptyState();
+  openDefault();
 };
 window.setOpening = key => {
   opening = key;
@@ -64,14 +93,27 @@ window.setOpening = key => {
   const entry = key && entries.find(item => item.key === key);
   el("opening-status").textContent = entry ? "Opening " + entry.name + "…" : "";
 };
-el("new-workspace").onclick = () => window.showPage("new");
-el("join-workspace").onclick = () => window.showPage("join");
+el("all-workspaces").onclick = () => window.showPage("directory");
+el("home-create").onclick = el("new-workspace").onclick = () => window.showPage("new");
+el("join-workspace").onclick = el("directory-join").onclick = () => window.showPage("join");
+el("home-note").oninput = el("home-note").oncompositionstart = stayOnHome;
+el("home-page").addEventListener("pointerdown", stayOnHome);
+el("home-page").addEventListener("keydown", stayOnHome);
+el("home-destination").onchange = event => {
+  const key = event.target.value; event.target.value = ""; autoOpen = false;
+  if (["join","new","directory"].includes(key)) window.showPage(key);
+  else if (key) send("compose",key);
+};
+el("local-draft").onsubmit = event => {
+  event.preventDefault(); window.showPage("new");
+  el("name").value = "My workspace"; el("name").select();
+};
 for (const button of document.querySelectorAll(".back")) button.onclick = () => send("home");
 el("previous").onclick = () => send("resume");
 el("create-form").onsubmit = event => {
   event.preventDefault();
   const name = el("name").value.trim();
-  if (name) send("create", name);
+  if (name) send("create", name, {draft:el("home-note").value});
   else { el("name").value = ""; el("name").reportValidity(); }
 };
 el("join-form").onsubmit = event => {
@@ -104,6 +146,7 @@ window.showHost = state => {
   el("log").hidden = !["error","preparing"].includes(stage);
   el("stop").hidden = !info.managed || !["approval","online","connecting","local","error"].includes(stage);
   emptyState();
+  openDefault();
 };
 for (const id of ["stop","engine","log"]) el(id).onclick = () => send(id);
 el("host").onclick = () => send(info.stage === "approval" ? "approve" : ["local","online","external"].includes(info.stage) ? "open" : "start");

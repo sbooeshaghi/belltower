@@ -3,14 +3,23 @@
 use bt_core::{BelltowerConfig, CancellationSignal, PortableHash, SessionToolMode, ToolContext};
 use bt_tools::BuiltInToolRegistry;
 use bt_workspace::{CONTAINER_ROOT, PROJECT_TOOLS, WorkspaceRequest};
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use std::io::{self, BufRead, Read};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let root = Utf8Path::new(CONTAINER_ROOT);
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if let [op, path] = args.as_slice() {
+    let (root, args) = if args.starts_with(&["--project".into(), ".".into()]) {
+        let path = Utf8PathBuf::try_from(std::env::current_dir()?)?;
+        if !path.starts_with(CONTAINER_ROOT) {
+            return Err("project is outside the workspace".into());
+        }
+        (path, &args[2..])
+    } else {
+        (Utf8PathBuf::from(CONTAINER_ROOT), args.as_slice())
+    };
+    let root = root.as_path();
+    if let [op, path] = args {
         let folder = match op.as_str() {
             "download-file" => false,
             "download-folder" => true,
@@ -27,6 +36,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
+    if !args.is_empty() {
+        return Err("unknown workspace operation".into());
+    }
     let mut line = String::new();
     io::stdin().lock().read_line(&mut line)?;
     let request = serde_json::from_str(&line)?;
@@ -41,18 +53,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             name,
             arguments,
             timeout_seconds,
-        } => execute(&name, arguments, timeout_seconds, None).await?,
+        } => execute(root, &name, arguments, timeout_seconds, None).await?,
         WorkspaceRequest::Write {
             arguments,
             expected_hash,
             timeout_seconds,
-        } => execute("write", arguments, timeout_seconds, expected_hash).await?,
+        } => execute(root, "write", arguments, timeout_seconds, expected_hash).await?,
     };
     serde_json::to_writer(io::stdout().lock(), &value)?;
     Ok(())
 }
 
 async fn execute(
+    root: &Utf8Path,
     name: &str,
     arguments: serde_json::Value,
     timeout_seconds: u64,
@@ -72,7 +85,7 @@ async fn execute(
         let _ = io::stdin().read(&mut [0]);
         closed.cancel();
     });
-    let mut context = ToolContext::new(CONTAINER_ROOT.into()).with_cancellation(signal);
+    let mut context = ToolContext::new(root.to_owned()).with_cancellation(signal);
     context.expected_file_hash = expected_file_hash;
     Ok(serde_json::to_value(
         tool.execute(arguments, context).await?,

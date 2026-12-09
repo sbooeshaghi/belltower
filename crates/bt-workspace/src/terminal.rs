@@ -1,5 +1,5 @@
 //! Start the PTY in the same execution boundary as the session's project tools.
-use super::{CONTAINER_ROOT, Workspace};
+use super::Workspace;
 use bt_core::Result;
 use camino::Utf8Path;
 use std::process::Stdio;
@@ -8,18 +8,7 @@ use tokio::process::{Child, Command};
 impl Workspace {
     pub fn open_terminal(&self, root: &Utf8Path, cols: u16, rows: u16) -> Result<Child> {
         let mut command = match self {
-            Self::Container(container) => {
-                let mut docker = Command::new("docker");
-                docker.args([
-                    "exec",
-                    "-i",
-                    "--workdir",
-                    CONTAINER_ROOT,
-                    &container.id,
-                    "python3",
-                ]);
-                docker
-            }
+            Self::Container(container) => container.command(root, "python3")?,
             Self::Local => {
                 if !cfg!(unix) {
                     return Err(bt_core::BelltowerError::Unsupported(

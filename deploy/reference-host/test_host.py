@@ -1,6 +1,8 @@
 """Black-box checks for the hosted sign-in, workspace, and chat contract."""
 
 import asyncio
+import base64
+import io
 import hashlib
 import json
 import os
@@ -8,6 +10,7 @@ import tempfile
 import time
 import unittest
 import uuid
+import zipfile
 from functools import partial
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -81,6 +84,45 @@ class HostedCase(unittest.IsolatedAsyncioTestCase):
 
 
 class HostedTests(HostedCase):
+    async def test_first_message_creation_retry_keeps_one_private_root(self):
+        cookie = self.store.login("owner", "Owner")
+        space = self.store.create("owner", "Drafts")
+        headers = {"Cookie": COOKIE + "=" + cookie, "Origin": ORIGIN, "X-Belltower-Workspace": "1"}
+        request_id = str(uuid.uuid4())
+        payload = {"request_id": request_id, "display_name": "Check the result", "audience": [], "project": "Paper/Proofs", "model_id": "lab/model"}
+        path = f"/w/{space}/sessions"
+        creations = []
+
+        async def create(request):
+            body = await request.json()
+            self.assertNotIn("request_id", body)
+            self.assertEqual(body["project_root"], "/workspace/Paper/Proofs")
+            self.assertEqual(body["model_id"], "lab/model")
+            root, branch = (str(uuid.uuid4()) for _ in range(2))
+            creations.append(root)
+            return web.json_response({"session": {"session_id": root}, "branch": {"branch_id": branch}})
+
+        async def folders(request):
+            self.assertEqual(request.query["path"], "Paper/Proofs")
+            return web.json_response({"folders": [], "after": None})
+
+        self.provider_routes["GET", "/projects"] = folders
+        self.provider_routes["POST", "/sessions"] = create
+        with patch.object(self.app["workers"], "get", return_value=(self.issuer, "test")):
+            for bad in ("/etc", "../other", "valid/../other", "links//unsafe", 12):
+                rejected = await self.client.post(path, headers=headers, json={**payload, "project": bad})
+                self.assertEqual(rejected.status, 400)
+            first, retry = await asyncio.gather(*(self.client.post(path, headers=headers, json=payload) for _ in range(2)))
+            self.assertEqual(first.status, 200)
+            self.assertEqual(await first.json(), await retry.json())
+            self.assertEqual(len(creations), 1)
+            self.assertEqual(self.store.visible(space, "owner"), set(creations))
+            changed = await self.client.post(path, headers=headers, json={**payload, "audience": None})
+            self.assertEqual(changed.status, 409)
+            self.assertIsNone(self.store.creation_receipt(space, "another-person", request_id))
+            self.store.delete_chat(space, creations[0], "owner")
+            self.assertIsNone(self.store.creation_receipt(space, "owner", request_id))
+
     async def test_installation_credentials_require_site_owner_and_same_origin(self):
         def headers(subject):
             return {
@@ -733,6 +775,45 @@ class HostedTests(HostedCase):
         self.assertEqual([(e["title"], e["text"]) for e in entries if e["kind"] == "user"], expected)
         self.assertFalse(any(e["kind"] in ("assistant", "tool", "turn") for e in entries))
 
+    async def check_chat_project(self, request, owner, space, workspace_chat):
+        worker = "bt-space-" + space
+        self.assertEqual(await self.app["workers"].docker("exec", worker, "mkdir", "-p", "/workspace/Proofs/Lab"), 0)
+        self.assertIn("Proofs", (await request(owner, "projects"))["folders"])
+        self.assertIn("Lab", (await request(owner, "projects?path=Proofs"))["folders"])
+        result = await request(owner, "sessions", "POST", json={"project": "Proofs/Lab", "audience": []})
+        session, branch = result["session"], result["branch"]["branch_id"]
+        self.assertEqual(session["project_root"], "/workspace/Proofs/Lab")
+        chat = "sessions/" + session["session_id"]
+        await request(owner, chat + "/file?path=answer.txt", "POST", status=201, data=b"42\n")
+        self.assertEqual(await request(owner, workspace_chat + "/file?path=Proofs/Lab/answer.txt"), b"42\n")
+        self.assertEqual((await request(owner, chat + "/directory"))["entries"], ["answer.txt"])
+
+        headers = {"Cookie": COOKIE + "=" + owner, "Origin": ORIGIN, "X-Belltower-Workspace": "1"}
+        terminal = chat + "/terminal"
+        async with self.client.post("/w/" + space + "/" + terminal, headers=headers,
+                                    json={"branch_id": branch, "cols": 80, "rows": 24}) as response:
+            self.assertEqual(response.status, 200)
+            handle = json.loads(await response.content.readline())["id"]
+            await request(owner, terminal + "/" + handle, "POST", status=202, json={
+                "branch_id": branch, "action": "input", "text": "pwd; cat answer.txt; exit\n",
+            })
+            output = bytearray()
+            async with asyncio.timeout(15):
+                async for line in response.content:
+                    frame = json.loads(line) if line.strip() else {}
+                    if "output" in frame:
+                        output.extend(base64.b64decode(frame["output"]))
+            self.assertIn(b"/workspace/Proofs/Lab", output)
+            self.assertIn(b"\n42\r\n", output)
+
+        archive = await request(owner, chat + "/task.bttrace")
+        with zipfile.ZipFile(io.BytesIO(archive)) as trace:
+            records = [json.loads(line) for file in trace.namelist() if file.endswith("/events.jsonl")
+                       for line in trace.read(file).splitlines()]
+        starts = [row["event"]["payload"]["SessionStarted"] for row in records
+                  if "SessionStarted" in row["event"]["payload"]]
+        self.assertEqual([entry["project_root"] for entry in starts], ["/workspace/Proofs/Lab"])
+
     @unittest.skipUnless(
         os.environ.get("BT_TEST_DOCKER") == "1",
         "set BT_TEST_DOCKER=1 for native Docker workspaces",
@@ -884,6 +965,7 @@ class HostedTests(HostedCase):
                 [(subject, message) for _, subject, message in messages],
             )
             self.assertFalse(any(entry["kind"] == "assistant" for entry in entries))
+            await self.check_chat_project(request, a, space, route)
             delete_headers = {"Cookie": COOKIE + "=" + a, "Origin": ORIGIN}
             base = "/api/spaces/" + space
             self.assertEqual((await self.client.post(base + "/chats/" + group["session"]["session_id"] + "/delete", headers=delete_headers)).status, 200)

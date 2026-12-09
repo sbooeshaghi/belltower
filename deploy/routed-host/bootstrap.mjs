@@ -1,5 +1,5 @@
 import {configureWorkspaceTransport} from './assets/live.mjs';
-import {openInvitation, prepareWorkspaceLink} from './invitation.mjs';
+import {chatReturnPath, openInvitation, prepareWorkspaceLink} from './invitation.mjs';
 
 const pin = location.pathname.split('/')[2];
 const page = document.getElementById('loading');
@@ -26,7 +26,7 @@ function failed(error) {
 
 function invalidInvitation() {
   sessionStorage.removeItem(inviteKey);
-  page.textContent = 'This invitation is invalid, expired, or already used. Ask the workspace owner for a new link.';
+  page.textContent = 'This invitation has expired or was used. Ask for a new link.';
 }
 
 function chooseClient(desktopURL) {
@@ -78,7 +78,7 @@ async function start() {
   const peer = await fetch('/connect/hosts/' + pin, {cache:'no-store'});
   if (peer.status === 401) {
     const signIn = async () => {
-      sessionStorage.setItem(returnKey, location.search);
+      sessionStorage.setItem(returnKey, chatReturnPath(location.search,location.hash));
       location.assign('/connect/login/' + pin);
     };
     if (entry === 'invitation' || entry === 'share' || sessionStorage.getItem(shareKey)) return signIn();
@@ -86,15 +86,16 @@ async function start() {
     return;
   }
   if (!peer.ok) throw new Error('The workspace host is offline.');
+  // Only the router can identify whose cross-host navigation history to open.
+  const directoryAccount = /BelltowerDesktop\/2\b/.test(navigator.userAgent) ? null :
+    fetch('/connect/desktop/account',{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(3000)})
+      .then(response => response.ok ? response.json() : null).catch(() => null);
   const saved = sessionStorage.getItem(returnKey);
   sessionStorage.removeItem(returnKey);
   if (saved && !location.search) {
-    const params = new URLSearchParams(saved), url = new URL(location.href);
-    for (const name of ['task','space']) {
-      const id = params.get(name);
-      if (/^[a-f0-9-]{36}$/.test(id || '')) url.searchParams.set(name, id);
-    }
-    history.replaceState(null, '', url);
+    const split = saved.indexOf('#');
+    const dest = chatReturnPath(split < 0 ? saved : saved.slice(0,split),split < 0 ? '' : saved.slice(split));
+    history.replaceState(null,'',location.pathname+dest);
   }
   page.textContent = 'Connecting securely to the workspace…';
   await import('./wasm_exec.js');
@@ -141,16 +142,45 @@ async function start() {
     return;
   }
   async function open() {
-    configureWorkspaceTransport(request, location.pathname);
+    configureWorkspaceTransport(request, location.pathname, (await directoryAccount)?.subject);
     await import('./assets/app.mjs');
   }
+  // Only this signed-in account can resume a deferred invitation on this host in this tab.
+  const pendingKey = 'opensci.pending.'+pin+'.'+encodeURIComponent(account.subject);
+  const pending = () => JSON.parse(sessionStorage.getItem(pendingKey) || '[]');
+  function reviewPending() {
+    const item = pending()[0];
+    if (!item) return;
+    sessionStorage.setItem(inviteKey,JSON.stringify(item));
+    location.assign(location.pathname);
+  }
+  if (pending().length) window.workspaceInvitation = {review:reviewPending};
   const invite = JSON.parse(sessionStorage.getItem(inviteKey) || 'null');
   if (!invite) { await open(); return; }
   await openInvitation(request, invite, {
-    offer:accept => offer('Join this workspace as ' + account.name + '.', 'Accept invitation', accept),
-    invalid:invalidInvitation,
+    offer:accept => {
+      offer('Workspace invitation', 'Join workspace', accept);
+      const later = document.createElement('button'); later.type = 'button'; later.className = 'text-button'; later.textContent = 'Later';
+      later.onclick = async () => {
+        later.disabled = true;
+        try {
+          const items = pending().filter(([token]) => token !== invite[0]);
+          sessionStorage.setItem(pendingKey,JSON.stringify([invite,...items].slice(0,20)));
+          sessionStorage.removeItem(inviteKey);
+          window.workspaceInvitation = {review:reviewPending};
+          const response = await request('/api/workspace'); await response.body?.cancel();
+          if (response.ok) { page.textContent = 'Opening chats…'; await open(); }
+          else offer('Invitation saved in this tab.', 'Review invitation', async () => reviewPending());
+        } catch (error) { failed(error); }
+      };
+      page.append(' ',later);
+    },
+    invalid() { sessionStorage.setItem(pendingKey,JSON.stringify(pending().filter(([token]) => token !== invite[0]))); invalidInvitation(); },
     async enter(space) {
       sessionStorage.removeItem(inviteKey);
+      const others = pending().filter(([token]) => token !== invite[0]);
+      sessionStorage.setItem(pendingKey,JSON.stringify(others));
+      if (!others.length) delete window.workspaceInvitation;
       const url = new URL(location.pathname, location.origin);
       url.searchParams.set('space', space);
       history.replaceState(null, '', url);

@@ -818,7 +818,7 @@ impl TurnOrchestrator<'_> {
                     let turn_session = self
                         .runtime
                         .session_for_settings_revision(&request.session, settings_revision_id)?;
-                    let execution = self.runtime.session_execution_config(turn_session.session_id)?;
+                    let execution = self.runtime.execution_for_settings(&turn_session)?;
                     let tools = if !execution.tools_enabled { BuiltInToolRegistry::default() } else { tokio::select! {
                         tools = adapters.build_tool_registry(&turn_session, current_branch.branch_id) => tools?,
                         () = wait_for_cancellation(&cancellation) => return Ok(None),

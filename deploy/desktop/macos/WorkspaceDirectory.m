@@ -117,13 +117,55 @@ static BOOL isText(id value) { return [value isKindOfClass:NSString.class] && [v
     for (NSDictionary *row in self.entries) {
         if (![row[@"key"] isEqual:key])
             continue;
-        NSString *url = isID(row[@"task"]) ? [key stringByAppendingFormat:@"&task=%@", row[@"task"]] : key;
-        if (row[@"peer"])
-            url = [url stringByAppendingFormat:@"#dm/%@", row[@"peer"]];
-        NSURL *dest = [self workspaceURL:url];
+        NSURLComponents *url = [NSURLComponents componentsWithString:key];
+        if (isText(row[@"peer"]))
+            url.fragment = [@"dm/" stringByAppendingString:row[@"peer"]];
+        else if (isID(row[@"task"]))
+            url.queryItems = [url.queryItems arrayByAddingObject:[NSURLQueryItem queryItemWithName:@"task" value:row[@"task"]]];
+        NSURL *dest = [self workspaceURL:url.string];
         return [row[@"device"] boolValue] && _deviceURL ? [self deviceDestination:dest] : dest;
     }
     return nil;
+}
+- (NSURL *)destination:(NSString *)key kind:(NSString *)kind identifier:(NSString *)identifier {
+    NSURL *known = [self entryURL:key];
+    if (!known) return nil;
+    NSURLComponents *url = [NSURLComponents componentsWithString:key];
+    if ([kind isEqual:@"new"]) url.fragment = @"new-chat";
+    else {
+        BOOL found = NO;
+        for (NSDictionary *entry in self.entries) if ([entry[@"key"] isEqual:key])
+            for (NSDictionary *item in entry[@"recent"])
+                if ([item[@"kind"] isEqual:kind] && [item[@"id"] isEqual:identifier]) found = YES;
+        if (!found) return nil;
+        if ([kind isEqual:@"dm"]) url.fragment = [@"dm/" stringByAppendingString:identifier];
+        else if ([kind isEqual:@"chat"] && isID(identifier))
+            url.queryItems = [url.queryItems arrayByAddingObject:[NSURLQueryItem queryItemWithName:@"task" value:identifier]];
+        else return nil;
+    }
+    return [self isDeviceURL:known] ? [self deviceDestination:url.URL] : url.URL;
+}
+- (void)rememberRecent:(NSArray *)items workspace:(NSString *)key {
+    if (![items isKindOfClass:NSArray.class] || items.count > 40) return;
+    NSMutableArray *clean = [NSMutableArray new];
+    for (NSDictionary *item in items) {
+        if (![item isKindOfClass:NSDictionary.class]) return;
+        NSString *kind = item[@"kind"], *identifier = item[@"id"], *title = item[@"title"];
+        if ((!([kind isEqual:@"chat"] && isID(identifier)) &&
+             !([kind isEqual:@"dm"] && isText(identifier) && identifier.length <= 256)) ||
+            !isText(title) || ![item[@"opened"] isKindOfClass:NSNumber.class]) return;
+        [clean addObject:@{@"kind":kind, @"id":identifier, @"title":[title substringToIndex:MIN(title.length, 256)],
+                           @"opened":item[@"opened"]}];
+    }
+    BOOL device = [self isDeviceKey:key];
+    NSMutableArray *rows = [(device ? self.deviceEntries : self.accountEntries) mutableCopy];
+    for (NSUInteger i = 0; i < rows.count; ++i) {
+        if (![rows[i][@"key"] isEqual:key]) continue;
+        NSMutableDictionary *row = [rows[i] mutableCopy]; row[@"recent"] = clean;
+        rows[i] = row;
+        [self store:rows device:device];
+        return;
+    }
 }
 - (BOOL)reconcile:(NSDictionary *)snapshot at:(NSURL *)url {
     NSURL *route = [self route:url];
@@ -184,6 +226,14 @@ static BOOL isText(id value) { return [value isKindOfClass:NSString.class] && [v
     }
     return YES;
 }
+- (void)visitDraft:(NSString *)key {
+    for (NSDictionary *entry in self.entries) {
+        if ([entry[@"key"] isEqual:key]) {
+            [self visit:key task:entry[@"task"] peer:entry[@"peer"]];
+            return;
+        }
+    }
+}
 - (void)visit:(NSString *)key task:(NSString *)task peer:(NSString *)peer {
     BOOL device = [self isDeviceKey:key];
     NSMutableArray *next = [(device ? self.deviceEntries : self.accountEntries) mutableCopy];
@@ -195,9 +245,7 @@ static BOOL isText(id value) { return [value isKindOfClass:NSString.class] && [v
             row[@"task"] = task.lowercaseString;
         else
             [row removeObjectForKey:@"task"];
-        if (isText(peer) && [peer rangeOfString:@"^[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]$"
-                                        options:NSRegularExpressionSearch]
-                                    .location != NSNotFound)
+        if (isText(peer) && peer.length <= 256)
             row[@"peer"] = peer;
         else
             [row removeObjectForKey:@"peer"];

@@ -2,6 +2,7 @@
 use crate::{ConnectionDescriptor, Result, ThinkingConfig, ThinkingEffort, model_capability};
 use serde::{Deserialize, Serialize};
 
+pub const REASONING_EFFORT_ATTRIBUTE: &str = "belltower.reasoning_effort";
 pub const SESSION_EXECUTION_ATTRIBUTE: &str = "belltower.execution";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

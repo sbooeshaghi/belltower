@@ -115,6 +115,8 @@ export function fileBrowser(show, dispose = () => {}) {
     navigate(kind === 'files' ? {kind,path:''} : {kind});
   };
   return {open, openGraph, page:() => current && page(), navigate,
+    detach() { const state = {tabs,current}; tabs = []; current = null; return state; },
+    restore(state) { for (const tab of tabs) for (const entry of tab.history) dispose(entry); ({tabs,current} = state); redraw(); },
     reset() { for (const tab of tabs) for (const entry of tab.history) dispose(entry); tabs = []; newTab({kind:'home'}, false); },
     refresh() { if (current) show(page()); }};
 }

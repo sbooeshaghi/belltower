@@ -1,5 +1,23 @@
 const spaceId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
+// Store only the destination. The one-use invitation has its own handoff.
+export function chatReturnPath(search, hash) {
+  const query = new URLSearchParams(search), allowed = new URLSearchParams();
+  for (const key of ['space','task']) {
+    const value = query.get(key);
+    if (spaceId.test(value || '')) allowed.set(key,value);
+  }
+  let fragment = '';
+  if (hash === '#new-chat') fragment = hash;
+  else if (hash.startsWith('#dm/')) {
+    try {
+      const peer = decodeURIComponent(hash.slice(4));
+      if (peer && peer.length <= 256) fragment = '#dm/'+encodeURIComponent(peer);
+    } catch {}
+  }
+  return (allowed.size ? '?'+allowed : '')+fragment;
+}
+
 function validInvitation([token, space]) {
   return /^[a-zA-Z0-9_-]{43}$/.test(token) && spaceId.test(space);
 }

@@ -39,5 +39,7 @@ export function bindSettings({mode, showWorkspace, hideWorkspace, loadApproval})
     $('settings').focus();
   };
   window.addEventListener('hashchange',route);
+  // A history entry that changes both the query and the fragment may only emit popstate.
+  window.addEventListener('popstate',route);
   return route;
 }

@@ -1,7 +1,7 @@
 // Browser-local navigation for a recorded workspace and its prototype chats.
 import {messageId, workspacePath} from './live.mjs';
 
-import {$, button, dropdown, element} from './dom.mjs';
+import {$, button, dropdown, element, showPicker} from './dom.mjs';
 
 export function previewSpaces(recording) {
   const root = recording.sessions.find(v => v.session.session_id === recording.root);
@@ -118,8 +118,18 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
       link.select();
     } catch (error) { list.replaceChildren(element('p',error.message)); }
   };
+  function reviewInvite() {
+    const sharing = deviceShare && !current.sharing;
+    const detail = sharing ? 'Turn on OpenSci sharing to invite someone to this workspace.' :
+      'An invitation gives one person access to this workspace and its shared files.';
+    showList('Invite to '+current.name, [
+      element('p',detail),
+      button(sharing ? 'Share via OpenSci' : deviceShare ? 'Continue to OpenSci' : 'Create invite link',
+        deviceShare ? shareFromDevice : invitePeople, 'control'),
+    ]);
+  }
   trigger.onclick = manage; trigger.hidden = false;
-  $('workspace-name').hidden = false; $('brand-name').hidden = true; label();
+  $('workspace-name').hidden = true; $('brand-name').hidden = false; label();
   input.oninput = () => input.setCustomValidity('');
   form.onsubmit = async event => {
     event.preventDefault();
@@ -132,21 +142,27 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
     } catch (error) { input.setCustomValidity(error.message); input.reportValidity(); }
     finally { submit.disabled = false; }
   };
+  return {create:() => edit(false), invite:deviceShare || invite ? reviewInvite : null};
 }
 
 // null means everyone, [] means just me, and names are additional readers.
-export function chooseAudience(names, onApply, display = name => name) {
+export function chooseAudience(names, onApply, display = name => name, {readers = null, apply = 'Start new chat', anchor, invite} = {}) {
   const form = $('audience-form'), dialog = $('audience-dialog');
   const list = $('audience-people'), save = $('apply-audience');
   const mode = form.elements.audience;
   list.replaceChildren(...names.map(name => {
     const label = document.createElement('label'), input = document.createElement('input');
-    input.type = 'checkbox'; input.value = name;
+    input.type = 'checkbox'; input.value = name; input.checked = readers?.includes(name) ?? false;
     label.append(input, document.createTextNode(display(name)));
     return label;
   }));
   form.querySelector('[value="people"]').disabled = !names.length;
-  mode.value = 'everyone';
+  mode.value = readers === null ? 'everyone' : readers.length && names.length ? 'people' : 'solo';
+  save.textContent = apply;
+  let inviteButton = form.querySelector('.audience-invite');
+  if (!inviteButton) { inviteButton = button('Invite to workspace…',() => {},'text-button audience-invite'); form.append(inviteButton); }
+  inviteButton.hidden = !invite;
+  inviteButton.onclick = () => { dialog.close(); invite?.(); };
   function update() {
     list.hidden = mode.value !== 'people';
     save.disabled = !list.hidden && !list.querySelector(':checked');
@@ -161,7 +177,7 @@ export function chooseAudience(names, onApply, display = name => name) {
     onApply(readers);
   };
   update();
-  dialog.showModal();
+  showPicker(dialog,anchor);
 }
 
 for (const id of ['spaces-dialog', 'audience-dialog']) {

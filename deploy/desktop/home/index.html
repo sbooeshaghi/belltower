@@ -4,27 +4,38 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
-    <title>Belltower · Workspaces</title>
+    <title>Belltower</title>
     <link rel="stylesheet" href="home.css">
     <link rel="stylesheet" href="rail.css">
   </head>
   <body>
     <aside id="desktop-rail"></aside>
     <main>
-      <section id="home-page" aria-labelledby="workspaces-title">
+      <section id="home-page" aria-labelledby="home-title">
+        <div hidden><button id="all-workspaces">Workspaces</button><button id="home-create">New workspace</button><button id="join-workspace">Join a workspace</button></div>
+        <div class="home-welcome"><h1 id="home-title">Start a chat</h1><p>On this Mac. No account needed.</p></div>
+        <form id="local-draft">
+          <div class="home-compose"><textarea id="home-note" rows="3" aria-label="First message" autofocus placeholder="Write a message…"></textarea>
+            <div><button type="submit">Continue</button></div>
+          </div>
+          <div class="home-context"><label for="home-destination">Workspace <select id="home-destination"><option value="">This Mac</option><option value="join">Join via link…</option><option value="new">New workspace…</option><option value="directory">All workspaces…</option></select></label>
+            <span title="Default workspace folder">Folder</span><span title="Only you">Members (1)</span></div>
+        </form>
+      </section>
+      <section id="directory-page" aria-labelledby="workspaces-title" hidden>
+        <button class="back">← Home</button>
         <header><h1 id="workspaces-title">Workspaces</h1><div class="actions">
-          <button id="new-workspace"><span aria-hidden="true">＋</span> New workspace</button>
-          <button id="join-workspace" class="secondary">Join</button>
+          <button id="new-workspace" class="secondary"><span aria-hidden="true">＋</span> New workspace</button>
+          <button id="directory-join" class="secondary">Join</button>
         </div></header>
         <div id="directory" hidden>
           <nav id="workspace-list" aria-label="Workspace directory"></nav>
         </div>
-        <p id="opening-status" role="status"></p>
         <p id="empty">Start on this Mac. No account needed.</p>
         <button id="previous" class="secondary" hidden>Open existing workspace</button>
       </section>
       <section id="new-page" aria-labelledby="new-title" hidden>
-        <button class="back">← Workspaces</button>
+        <button class="back">← Home</button>
         <h1 id="new-title">New workspace</h1><p>On this Mac. You can share it later.</p>
         <form id="create-form">
           <label for="name">Workspace name</label>
@@ -33,7 +44,7 @@
         </form>
       </section>
       <section id="join-page" aria-labelledby="join-title" hidden>
-        <button class="back">← Workspaces</button>
+        <button class="back">← Home</button>
         <h1 id="join-title">Join a workspace</h1>
         <p>Open a host’s invitation and sign in with ORCID.</p>
         <form id="join-form">
@@ -43,7 +54,7 @@
         </form>
       </section>
       <section id="host-page" aria-labelledby="host-title" hidden>
-        <button class="back">← Workspaces</button>
+        <button class="back">← Home</button>
         <h1 id="host-title">Hosting on this Mac</h1>
         <p id="status" role="status">Checking this Mac…</p><output id="code" hidden></output>
         <div class="actions"><button id="host" disabled>Start hosting</button>
@@ -52,7 +63,7 @@
           <button id="stop" class="secondary" hidden>Stop hosting</button>
         </div>
       </section>
-      <p id="error" role="alert" hidden></p>
+      <p id="opening-status" role="status"></p><p id="error" role="alert" hidden></p>
     </main>
     <script src="rail.js"></script><script src="home.js"></script>
   </body>

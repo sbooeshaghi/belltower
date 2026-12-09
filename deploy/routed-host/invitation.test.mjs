@@ -1,12 +1,21 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {openInvitation, prepareWorkspaceLink} from './invitation.mjs';
+import {chatReturnPath, openInvitation, prepareWorkspaceLink} from './invitation.mjs';
 import {workspaceLink} from './home.mjs';
 
 const space = '2c666e68-d388-4439-b315-bf2065db040f';
 const invite = ['a'.repeat(43), space];
 const route = 'https://router.example.org/connect/' + 'b'.repeat(64) + '/workspace';
 const keys = {inviteKey:'invitation', returnKey:'return'};
+
+test('ORCID returns to the selected draft, chat or DM on the same host', () => {
+  const search = '?space='+space;
+  assert.equal(chatReturnPath(search,'#new-chat'), search+'#new-chat');
+  assert.equal(chatReturnPath(search+'&task='+space,''), search+'&task='+space);
+  assert.equal(chatReturnPath(search,'#dm/lab%2Fpeer'),search+'#dm/lab%2Fpeer');
+  assert.equal(chatReturnPath(search+'&redirect=elsewhere','#invite=private'),search);
+  assert.equal(chatReturnPath('?space=elsewhere','#dm/%'), '');
+});
 
 function tab(suffix, desktop = false) {
   const values = new Map();

@@ -118,6 +118,7 @@ def app(out, arch, runtime, identity):
         resources.mkdir()
         bundle_runtime(resources, arch, runtime)
         shutil.copytree(HERE / "home", resources / "home")
+        shutil.copy2(ROOT / "crates/bt-web/src/workspace/chat-directory.mjs", resources / "chat-directory.mjs")
         shutil.copy2(HERE / "macos/workspace.js", resources / "workspace.js")
         shutil.copy2(ROOT / "LICENSE", resources / "LICENSE")
         sdk = subprocess.check_output(

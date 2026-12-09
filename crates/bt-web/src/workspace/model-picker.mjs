@@ -272,10 +272,10 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
   browse.hidden = !live?.connections?.length;
   browse.onclick = () => open(true);
   $('change-model').onclick = () => open(false);
-  async function open(readOnly) {
+  async function open(readOnly, draft = null) {
     const request = ++modelRequest;
     const view = currentView();
-    if (!view && !readOnly) return;
+    if (!draft && !view && !readOnly) return;
     const dialog = $('model-dialog');
     const search = $('model-search');
     const list = $('model-list');
@@ -288,8 +288,9 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
     const table = $('endpoint-table');
     const error = $('model-error');
     const branch = view?.branch;
-    const connection = view?.session.connection_id ?? live?.connections?.[0]?.id;
-    const active = () => request === modelRequest && dialog.open && (readOnly || (currentView() === view && view.branch === branch));
+    const choiceSession = draft ? draft.session : view?.session;
+    const connection = choiceSession?.connection_id ?? live?.connections?.[0]?.id;
+    const active = () => request === modelRequest && dialog.open && (readOnly || (draft ? draft.active() : currentView() === view && view.branch === branch));
     let current, hasProviders, saving = false, lookup;
     let models, fromRow;
     function showModelList() {
@@ -312,11 +313,13 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
       error.textContent = '';
       try {
         const pickerRetention = route ? retentionPresentation(route.retention_policy).selection : {kind:'depends_on_route'};
-        const {session} = await live.json('/sessions/' + view.session.session_id, {
-          branch_id:branch, connection_id:connection, model_id:route ? option.routeModel : option.value,
+        const settings = {
+          connection_id:connection, model_id:route ? option.routeModel : option.value,
           provider_endpoint:route?.tag ?? null, reset_model_to_default:false,
           ...(hasProviders ? {picker_retention:pickerRetention} : {})
-        });
+        };
+        if (draft) { draft.choose(settings); dialog.close(); return; }
+        const {session} = await live.json('/sessions/' + view.session.session_id, {...settings,branch_id:branch});
         if (session.settings_revision_id >= view.session.settings_revision_id) view.session = session;
         if (active()) { drawModel(); dialog.close(); }
       } catch (e) {
@@ -342,7 +345,7 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
       error.textContent = '';
       table.replaceChildren();
       const sameModel = option.value === current || option.routeModel === current;
-      const currentTag = sameModel ? view?.session.provider_endpoint : null;
+      const currentTag = sameModel ? choiceSession?.provider_endpoint : null;
       const selected = $('current-route');
       selected.hidden = !currentTag;
       selected.textContent = currentTag ? current + ' · ' + currentTag : '';
@@ -385,7 +388,7 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
         if (!active()) return;
         const {models, default_model, provider} = inventory.connections[0];
         hasProviders = provider === 'openrouter';
-        current = readOnly ? null : view.session.model_id || default_model;
+        current = readOnly ? null : choiceSession?.model_id || default_model;
         const byId = new Map(models.map(model => [model.model_id, model.details]));
         options = [...new Set([current, ...byId.keys()].filter(Boolean))].map(id => ({
           value:id, label:id, routeModel:byId.get(id)?.alias_target || id,
@@ -401,4 +404,5 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
         choose:hasProviders ? providerPage : readOnly ? null : option => apply(option)});
     } catch (e) { if (active()) error.textContent = e.message; }
   }
+  return draft => open(false,draft);
 }

@@ -107,8 +107,15 @@ int main(int argc, const char **argv) {
         app.home.navigationDelegate = app;
         WKWebViewConfiguration *remote = [WKWebViewConfiguration new];
         remote.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+        // Inspect the picker inside its own isolated world without opening it to the page.
+        NSString *observePicker = @"const attach=Element.prototype.attachShadow;"
+            @"Element.prototype.attachShadow=function(init){const root=attach.call(this,init);"
+            @"if(this.id==='draft-destination')window.fixturePicker=root;return root}";
+        [remote.userContentController addUserScript:[[WKUserScript alloc] initWithSource:observePicker
+            injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES inContentWorld:app.navigationWorld]];
         [remote.userContentController
-            addUserScript:[[WKUserScript alloc] initWithSource:[app resourceText:@"home/rail.js"]
+            addUserScript:[[WKUserScript alloc] initWithSource:[[app resourceText:@"../../crates/bt-web/src/workspace/chat-directory.mjs"]
+                                                                stringByAppendingString:[app resourceText:@"home/rail.js"]]
                                                  injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
                                               forMainFrameOnly:YES
                                                 inContentWorld:app.navigationWorld]];
@@ -126,10 +133,15 @@ int main(int argc, const char **argv) {
             },
             @"home load");
         WKContentWorld *page = WKContentWorld.pageWorld;
-        check([js(app.home, @"document.getElementById('new-workspace').textContent.includes('New workspace')",
+        check([js(app.home, @"document.getElementById('home-destination').querySelector('option[value=new]') !== null",
                   page) boolValue],
-              @"New workspace on home");
-        js(app.home, @"document.getElementById('join-workspace').click()", page);
+              @"New workspace is available in the home workspace picker");
+        js(app.home, @"const note=document.getElementById('home-note');note.value='First local note';"
+            "note.dispatchEvent(new Event('input'));document.getElementById('local-draft').requestSubmit()", page);
+        check([js(app.home, @"document.getElementById('name').value", page) isEqual:@"My workspace"],
+              @"first use can type before naming a local workspace");
+        [app showHome:nil];
+        js(app.home, @"document.getElementById('home-destination').value='join';document.getElementById('home-destination').dispatchEvent(new Event('change'))", page);
         NSString *pin = [@"" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
         NSString *route = [NSString stringWithFormat:@"%@/connect/%@/workspace", app.origin, pin];
         NSString *keyA = [route stringByAppendingFormat:@"?space=%@", A],
@@ -147,6 +159,8 @@ int main(int argc, const char **argv) {
         check([app.directory.entries[0][@"ownerName"] isEqual:@"You"] &&
                   [app.directory.entries[1][@"ownerName"] isEqual:@"Lior"],
               @"owners");
+        check([js(app.web, @"document.getElementById('draft-input').value", page) isEqual:@""],
+              @"joining another host cannot receive the Mac setup draft");
         [app showHome:nil];
         NSURLComponents *ownerLink = [NSURLComponents componentsWithString:route];
         ownerLink.scheme = @"belltower";
@@ -187,6 +201,9 @@ int main(int argc, const char **argv) {
         check(app.content.subviews.lastObject == pageA && app.bar.hidden, @"original workspace stays visible during a cold connection");
         js(app.web, @"localStorage.removeItem('holdSpace');document.getElementById('app').hidden=false", page);
         until(^BOOL { return app.content.subviews.lastObject == app.web; }, @"connected workspace appears");
+        until(^BOOL {
+            return [js(app.web, @"window.fixturePicker?.querySelector('select')?.value", app.navigationWorld) isEqual:keyB];
+        }, @"a directory received before the workspace opens still populates the picker");
         check(documentLoads == beforeSwitch+1, @"first visit loads one document");
         js(app.web, [NSString stringWithFormat:@"openChat('%@')", U1], page);
         until(
@@ -204,11 +221,15 @@ int main(int argc, const char **argv) {
               @"returning reuses the authenticated document and preserves the unsent draft");
         js(app.web, @"void webkit.messageHandlers.workspaceNavigation.postMessage({action:'home',value:''})",
            app.navigationWorld);
-        until(
-            ^BOOL {
-                return app.onHome;
-            },
-            @"B opened home");
+        until(^BOOL { return !app.onHome && !app.openingKey && [app.web.URL.fragment isEqual:@"new-chat"]
+                            && [app.activeKey isEqual:keyA]; }, @"B opened a new chat in the current workspace");
+        until(^BOOL { return [js(app.web, @"document.activeElement.id",page) isEqual:@"draft-input"]; },
+              @"the visible draft takes keyboard focus");
+        NSUInteger homeLoads = documentLoads;
+        js(app.web, @"void webkit.messageHandlers.workspaceNavigation.postMessage({action:'directory'})",
+           app.navigationWorld);
+        until(^BOOL { return app.onHome && [js(app.home, @"!document.getElementById('directory-page').hidden",page) boolValue]; },
+              @"All workspaces opens the owner directory");
         check([js(app.home, @"document.querySelector('.workspace-row strong').textContent", page)
                   isEqual:@"Proof workshop"],
               @"home sorted by recency");
@@ -218,13 +239,17 @@ int main(int argc, const char **argv) {
               @"both chat choices survive relaunch");
         check([again.entries[0][@"key"] isEqual:keyA] && [again.entries[1][@"key"] isEqual:keyB],
               @"rail positions remain stable");
+        check([parameter([again destination:keyA kind:@"chat" identifier:T2], @"task") isEqual:T2] &&
+              ![again destination:keyB kind:@"chat" identifier:T2], @"recent chat is scoped to its workspace");
+        check(![js(pageA, @"Boolean(document.getElementById('draft-destination').shadowRoot)", page) boolValue],
+              @"other workspace choices remain in the isolated world");
         [app switchWorkspace:keyA];
         until(^BOOL { return !app.onHome && app.content.subviews.lastObject == pageA; }, @"Home resumes the live workspace");
-        check(documentLoads == beforeSwitch+1, @"Home to the same chat does not reload");
+        check(documentLoads == homeLoads, @"Home to the same chat does not reload");
         [app switchWorkspace:keyB];
         [app switchWorkspace:keyA];
         until(^BOOL { return !app.openingKey && [app.activeKey isEqual:keyA]; }, @"last rail click wins");
-        check(documentLoads == beforeSwitch+1, @"warm rail switches do not reload");
+        check(documentLoads == homeLoads, @"warm rail switches do not reload");
         check(![js(pageA, @"document.getElementById('workspace').inert", page) boolValue],
               @"resumed chat accepts input");
         js(pageA, [NSString stringWithFormat:@"localStorage.revokedSpace='%@'", B], page);
@@ -251,7 +276,7 @@ int main(int argc, const char **argv) {
         app.host = @{@"stage" : @"local", @"workspace" : hostRoute, @"local":@"https://127.0.0.1:17427/workspace"};
         [app publish:app.host];
         js(app.home,
-           @"document.getElementById('new-workspace').click();document.getElementById('name').value='New "
+           @"document.getElementById('local-draft').requestSubmit();document.getElementById('name').value='New "
            @"proof';document.getElementById('create-form').requestSubmit()",
            page);
         until(
@@ -261,12 +286,17 @@ int main(int argc, const char **argv) {
             },
             @"New workspace created and opened the named workspace");
         check([js(app.web, @"localStorage.createCalls", page) isEqual:@"1"], @"one create request");
+        until(^BOOL { return [js(app.web, @"document.getElementById('draft-input').value",page) isEqual:@"First local note"] &&
+             [js(app.home, @"document.getElementById('home-note').value",page) isEqual:@""]; },
+             @"first-run note arrives unsent in exactly the newly created local workspace");
+        [app startChatHome:nil];
+        check([app.web.URL.fragment isEqual:@"new-chat"], @"Home keeps the current draft open");
         check([app.web.URL.host isEqual:@"127.0.0.1"] && [app.directory.entries.firstObject[@"device"] boolValue],
               @"New workspace used the local host and device directory");
         [app switchWorkspace:keyA];
         until(^BOOL { return [app.activeKey isEqual:keyA] && !app.openingKey; }, @"returned to joined workspace");
         js(app.web, @"window.fetch=async()=>new Response(null,{status:401});void 0", page);
-        [app showHome:nil];
+        [app showWorkspaces:nil];
         until(^BOOL { return app.needsSignIn && app.directory.entries.count == 1; }, @"expired sign-in retains local workspace");
         check([js(app.home, @"document.getElementById('previous').textContent", page)
                   isEqual:@"Sign in with ORCID"], @"Home offers sign-in when the desktop session expires");
@@ -281,6 +311,23 @@ int main(int argc, const char **argv) {
         [app.directory reconcile:@{@"subject" : @"person-b", @"spaces" : @[]} at:[NSURL URLWithString:route]];
         check(app.directory.entries.count == 1, @"another account still has device access");
         [app.directory useAccount:@"person-a"];
+        [app.directory rememberRecent:@[@{@"kind":@"dm", @"id":@"lab/peer", @"title":@"Lior", @"opened":@1}]
+                               workspace:keyA];
+        NSURL *direct = [app.directory destination:keyA kind:@"dm" identifier:@"lab/peer"];
+        check([parameter(direct,@"space") isEqual:A] && [direct.fragment isEqual:@"dm/lab/peer"] &&
+              !parameter(direct,@"task"), @"DM shortcut identifies only its workspace and peer");
+        [app.directory visit:keyA task:T2 peer:@"device-local/Lab #1%"];
+        NSURL *lastDM = [app.directory entryURL:keyA];
+        check([directPeer(lastDM) isEqual:@"device-local/Lab #1%"] && !parameter(lastDM,@"task"),
+              @"returning to a DM restores the member's full identity independently of the last agent chat");
+        js(app.web, @"localStorage.account='person-a';localStorage.removeItem('revokedSpace')", page);
+        [app switchWorkspace:keyA destination:[app.directory destination:keyA kind:@"new" identifier:nil]];
+        until(^BOOL { return !app.onHome && !app.openingKey && [app.web.URL.fragment isEqual:@"new-chat"]; },
+              @"new chat opens directly in the chosen workspace");
+        check(!parameter(app.web.URL,@"task"), @"a new draft has no previous chat in its URL");
+        until(^BOOL {
+            return [js(app.web, @"window.fixturePicker?.querySelector('select')?.value", app.navigationWorld) isEqual:keyA];
+        }, @"new chat picker selects its actual host and workspace");
         [again signOut];
         check(again.entries.count == 1 && [again.entries[0][@"device"] boolValue], @"sign-out keeps local navigation");
         [NSFileManager.defaultManager removeItemAtURL:app.state error:NULL];

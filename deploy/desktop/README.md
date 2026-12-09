@@ -6,11 +6,13 @@ Belltower uses the same workspace UI in the desktop app and the browser. A Mac c
 
 Unzip the Mac ZIP and move **Belltower.app** to Applications. A universal ZIP works on both Apple silicon and Intel. The architecture-specific ZIPs from a successful [Belltower desktop build](https://github.com/sbooeshaghi/belltower/actions/workflows/desktop.yml) also include a prebuilt workspace runtime. The preview supports macOS 13 or later. These builds have an ad-hoc signature. Apple notarization is pending.
 
-**To join**, follow an invitation and choose **Open in Belltower** or **Continue in browser**. Sign in with ORCID if prompted, then accept the invitation to open its workspace. The **Join** button on the home screen also accepts invitation and chat links. Guests can join without installing Docker or setting up provider keys.
+**To join**, follow an invitation and choose **Open in Belltower** or **Continue in browser**. Sign in with ORCID if prompted, then accept the invitation to open its workspace. You can also paste an invitation or chat link under **Workspace → Join via link…**. Guests can join without installing Docker or setting up provider keys.
 
-**To work locally**, start Docker Desktop, choose **New workspace**, and enter a name. Belltower loads the bundled runtime on first use. The lightweight developer ZIP builds it locally. Home lists the workspace under **On this Mac** with **Sharing off**. You can create chats, open files and export traces without an OpenSci account. Cloud model and search calls need their own provider credentials and network connection.
+**To work locally**, type your first message on Home and choose **Continue**, or choose **New workspace**. Name the workspace and start Docker Desktop if prompted. Your message opens as a draft in that workspace for you to review and send. Belltower loads the bundled runtime on first use. The lightweight developer ZIP builds it locally. New local workspaces start with sharing off. You can create chats, open files and export traces without an OpenSci account. Cloud model and search calls need their own provider credentials and network connection.
 
-**To return**, click a workspace on Home or its initials below **B**. Home shows the owner and sorts workspaces by when you opened them. The rail keeps its order and reopens the last chat you viewed in each workspace. **B** returns to Home. After an upgrade, **Open existing workspace** lets you sign in to your previous host if needed.
+**To return**, open a conversation from **Recent chats**. A workspace’s initials filter the list. **B** shows all chats. In a narrower window, the same filter appears above the list. **All workspaces…** in the workspace picker or **Belltower → Workspaces** opens the directory with each workspace and its owner.
+
+**New chat** starts a private draft in the selected workspace. Use **Folder** to choose where the agent works and **Members** to include specific people or everyone in that workspace. To bring in someone new, the workspace owner can choose **Members → Invite to workspace…**. Choose the model and reasoning level in the composer, then send the first message to create the chat. The usage bar above the composer opens limits and the subagent graph. The graph and files open in the workspace browser. In a DM, the browser opens on request and shows the workspace’s shared files.
 
 The Mac app keeps the two most recently visited workspace pages in memory alongside the current page. Switching back restores the open chat and its unsent draft after the host confirms access. On a first visit, the current screen stays visible while the workspace connects.
 
@@ -38,5 +40,7 @@ On a Mac with Xcode command-line tools, Go, and Python 3, run the following in t
 ```sh
 python3 deploy/desktop/package.py mac --out target/desktop
 ```
+
+Run `deploy/desktop/test-navigation` on a Mac to exercise Home, workspace switching, sign-in, and invitation handling in WebKit. With Playwright and Chromium installed, `node deploy/desktop/test-chat-navigation.mjs` exercises first messages, DMs, and file navigation across two simulated hosts. Both tests use isolated browser storage.
 
 The [build workflow](../../.github/workflows/desktop.yml) builds and checks the actual workspace and gateway images on Linux for each CPU, then packages the matching Mac app. To package a prebuilt runtime, give `package.py mac` the matching `--arch arm64|amd64` and `--runtime DIRECTORY`. The source revision and archive SHA-256 are checked before inclusion. Release maintainers can pass `--sign` with an installed Developer ID Application identity before submitting the app for notarization.

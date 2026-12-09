@@ -117,7 +117,7 @@ def check_figure(data):
     assert {"6", "11", "Control", "Treatment"} <= {t.text for t in root.findall(".//s:text", ns)}
 
 
-def verify_archive(package, db, restored, session, backend, figure, responses):
+def verify_archive(package, db, restored, session, backend, figure, responses, project_root):
     prefix = f"evidence/{session}/"
     with zipfile.ZipFile(package) as archive, sqlite3.connect(db) as journal:
 
@@ -144,6 +144,7 @@ def verify_archive(package, db, restored, session, backend, figure, responses):
         assert tool_records(events) == tool_records(live)
         (started,) = [e for e in events if "SessionStarted" in e["payload"]]
         assert started["attributes"]["belltower.workspace"]["backend"] == backend
+        assert started["payload"]["SessionStarted"]["project_root"] == project_root
         results = [
             e["payload"]["ToolExecutionFinished"]["result"]
             for e in events
@@ -192,27 +193,21 @@ def assert_local_server_rejected(bins, db, env, reason):
     assert attempt.returncode and reason in attempt.stderr, attempt.stderr.decode()
 
 
-def analyze(root, bins, container=None):
+def analyze(root, bins, container=None, nested_project=False):
     config = root / "config"
     config.mkdir(parents=True)
     project = root / "project"
     project.mkdir()
     csv = EXAMPLE / "plate.csv"
     skill = "Report signal in instrument units."
+    expected_root = str(project)
     if container:
-        run(
-            "docker", "exec", "-i", container, "sh", "-c", "cat > plate.csv", input=csv.read_bytes()
-        )
-        run(
-            "docker",
-            "exec",
-            "-i",
-            container,
-            "sh",
-            "-c",
-            "mkdir -p .belltower/skills && cat > .belltower/skills/assay.md",
-            input=skill.encode(),
-        )
+        expected_root = "/workspace/Projects/Assay" if nested_project else "/workspace"
+        run("docker", "exec", container, "mkdir", "-p", expected_root)
+        guest = ["docker", "exec", "-i", "--workdir", expected_root, container]
+        run(*guest, "sh", "-c", "cat > plate.csv", input=csv.read_bytes())
+        run(*guest, "sh", "-c", "mkdir -p .belltower/skills && cat > .belltower/skills/assay.md",
+            input=skill.encode())
     else:
         shutil.copy(csv, project)
         skills = project / ".belltower/skills"
@@ -271,7 +266,7 @@ def analyze(root, bins, container=None):
             api(
                 "/sessions",
                 {
-                    "project_root": str(project),
+                    "project_root": expected_root if nested_project else str(project),
                     "connection_id": status["default_connection"],
                     "model_id": "workspace-assay",
                     "display_name": "Plate-reader assay",
@@ -281,7 +276,7 @@ def analyze(root, bins, container=None):
             )
         )
         session = created["session"]["session_id"]
-        assert created["session"]["project_root"] == ("/workspace" if container else str(project))
+        assert created["session"]["project_root"] == expected_root
         branch = created["branch"]["branch_id"]
         now = datetime.now(timezone.utc)
         api(
@@ -318,7 +313,9 @@ def analyze(root, bins, container=None):
             assert not list(project.iterdir()), (
                 "container execution touched the client-supplied host path"
             )
-            figure = run("docker", "exec", container, "cat", "figure.svg")
+            figure = run(*guest, "cat", "figure.svg")
+            if nested_project:
+                run("docker", "exec", container, "test", "!", "-e", "/workspace/figure.svg")
         else:
             figure = (project / "figure.svg").read_bytes()
         check_figure(figure)
@@ -333,7 +330,7 @@ def analyze(root, bins, container=None):
         for _ in range(2):
             run(bins / "bt-record", "--db", restored, "import", package)
         report = verify_archive(
-            package, db, restored, session, "docker" if container else "local", figure, provider.responses
+            package, db, restored, session, "docker" if container else "local", figure, provider.responses, expected_root
         )
         # A collaborator has only a join token. Defaults and provider keys belong to the server.
         client = root / "client"
@@ -377,6 +374,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=Path, required=True)
     parser.add_argument("--image", default="belltower-workspace")
+    parser.add_argument("--nested-project", action="store_true", help="Run the container assay in a subfolder of its workspace.")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     out = args.out.resolve()
@@ -407,7 +405,7 @@ def main():
     try:
         check = EXAMPLE.parents[1] / "containers/workspace/check-tools.sh"
         run("docker", "exec", container, "/bin/sh", "-lc", check.read_text())
-        remote = analyze(out / "container", bins, container)
+        remote = analyze(out / "container", bins, container, args.nested_project)
     finally:
         run("docker", "rm", "--force", "--volumes", container)
     assert (out / "local/figure.svg").read_bytes() == (out / "container/figure.svg").read_bytes()

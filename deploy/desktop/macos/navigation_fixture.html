@@ -1,6 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>Workspace fixture</title>
 <p id="loading" hidden>Connecting</p>
 <div id="app"><nav class="rail"><button id="show-sidebar" class="brand-mark">B</button></nav><main id="workspace"><textarea id="draft"></textarea></main></div>
+<nav id="chats"></nav><nav id="contacts"></nav><div id="draft-destination"></div><textarea id="draft-input"></textarea>
 <script>
 const first = '11111111-1111-4111-8111-111111111111', second = '22222222-2222-4222-8222-222222222222';
 const a1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', a2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', b1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
@@ -37,8 +38,18 @@ const map = document.createElement('script'); map.type = 'importmap';
 map.textContent = JSON.stringify({imports:{[location.origin+(device?'/workspace/live.mjs':'/connect/assets/live.mjs')]:'data:text/javascript,'+encodeURIComponent(module)}});
 document.head.append(map);
 function openChat(task) {
-  const url=new URL(location.href); url.searchParams.set('space',space); url.searchParams.set('task',task);
-  history.replaceState(null,'',url);
+  if (task) {
+    const url=new URL(location.href); url.searchParams.set('space',space); url.searchParams.set('task',task);
+    history.replaceState(null,'',url);
+  }
+  const rows = (space === first ? [a1,a2] : [b1]).map(id => {
+    const row = document.createElement('div'), button = document.createElement('button');
+    row.dataset.id = id; row.slot = 'chat-'+id;
+    button.className = 'chat-item'; button.textContent = button.title = 'Lab notes';
+    if (id === task) button.setAttribute('aria-current','page');
+    row.append(button); return row;
+  });
+  document.getElementById('chats').replaceChildren(...rows);
 }
-if (space!==created) openChat(new URL(location.href).searchParams.get('task') || (space===first ? a1 : b1));
+if (space!==created) openChat(location.hash==='#new-chat' ? null : new URL(location.href).searchParams.get('task') || (space===first ? a1 : b1));
 </script>

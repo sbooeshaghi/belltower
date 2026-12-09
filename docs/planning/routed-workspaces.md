@@ -36,7 +36,24 @@ Repeated starts use the same identity, access database, journals and Docker volu
 
 ## Checks for the desktop and shared gateway
 
+Home opens a new chat in the current or most recently used available workspace. Keep the composer at the bottom, with its workspace, folder, members and model visible before sending. A new draft starts with the author as its only member. The workspace picker offers joining by link and opening the directory. Workspace owners can create an invitation from Members after reviewing its destination.
+
+On a fresh Mac, allow typing before setup. Carry that first draft only into the new local workspace the user creates, then let them review its settings and send. An incoming invitation takes precedence over Home. Opening Home alone must never start Docker, share a workspace or create a chat.
+
+Start a chat by choosing its workspace, project folder and members beside the first message. Show the selected model on the composer and apply it before the first turn. The workspace identifies the host, filesystem and execution environment for the lifetime of that chat. A project is an existing directory in that filesystem, initially the workspace root. Record the directory on the session and use it for tools, files and terminals. Selecting a folder leaves workspace permissions intact. Keep unsent drafts on the client, scoped to their participant and destination. Sending creates the root session on the selected host.
+
+The chat sidebar shows recent conversations and can group them by workspace. Selecting one resolves its host, workspace and chat or DM peer together. A DM belongs to two people in one workspace. The file pane starts closed in a DM and opens onto that workspace’s shared files. The host checks membership and chat access on every open. A client may remember names and destinations for navigation. Keep other hosts’ shortcuts in the desktop’s isolated navigation view. The router serves the shared browser UI.
+
+Exercise a blank workspace, a first message to selected readers, a failed first send and retry, and switching between two workspaces that have identically named chats. Verify which people, files and chat appear after each switch, including entry via a direct link.
+
 - Scope drafts, unread markers and closed subagent tabs to the host, workspace and participant. Two Macs can hold copies of the same workspace and serve them through the same OpenSci origin.
 - Confirm that an invitation survives a temporary host failure and that a returning member can reopen their workspace. Keep invitation redemption and workspace access decisions on the host.
 - Exercise owner-managed provider keys, guest membership and host restart through the routed gateway. Run these checks alongside the standalone installation and offline trace tests.
 - Keep the original author.link handoff available to installations that selected it. Direct ORCID and routed hosts take member names from their own verified sign-in.
+
+
+### Chat navigation and reasoning
+
+The chat list can span workspaces. Filtering the list preserves the open conversation, its draft, and its file browser. Creating a chat from a filtered list targets that workspace. Each chat resolves its folder, human membership and provider settings on the host that owns it. The desktop directory remains in WebKit’s isolated content world. A deferred invitation belongs to the verified account and host in the tab where it was opened.
+
+A host can advertise interactive reasoning with `reasoning_levels`. Changing the level records an attribute on a settings revision. Queued turns use their admitted revision, and changing model routes restores the provider default. An immutable launch pin takes precedence. Legacy hosts continue using the existing provider default. The cost and time limits in a draft apply at session creation.

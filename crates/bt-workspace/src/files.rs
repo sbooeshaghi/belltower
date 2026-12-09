@@ -1,5 +1,5 @@
 //! Bounded browser transfers operate on the same files as project tools.
-use super::{CONTAINER_ROOT, Container, Workspace};
+use super::{Container, Workspace};
 use camino::Utf8Path;
 use cap_std::{ambient_authority, fs::Dir};
 use std::{
@@ -8,7 +8,7 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-use tokio::{io::AsyncWriteExt, process::Command};
+use tokio::io::AsyncWriteExt;
 
 pub const FILE_LIMIT: usize = 8 * 1024 * 1024;
 
@@ -75,6 +75,32 @@ impl Workspace {
         path: &str,
         after: &str,
     ) -> io::Result<(Vec<String>, bool)> {
+        self.directory_page(root, path, after, false).await
+    }
+
+    pub async fn project_folders(
+        &self,
+        path: &str,
+        after: &str,
+    ) -> io::Result<(Vec<String>, bool)> {
+        match self {
+            Self::Local => return Err(io::ErrorKind::NotFound.into()),
+            Self::Container(c) if !c.project_folders => {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            Self::Container(_) => {}
+        }
+        self.directory_page(Utf8Path::new(super::CONTAINER_ROOT), path, after, true)
+            .await
+    }
+
+    async fn directory_page(
+        &self,
+        root: &Utf8Path,
+        path: &str,
+        after: &str,
+        folders_only: bool,
+    ) -> io::Result<(Vec<String>, bool)> {
         const PAGE: usize = 100;
         if !path.is_empty() {
             validate(path, false)?;
@@ -101,7 +127,7 @@ impl Workspace {
                         let ty = entry.file_type()?;
                         if ty.is_dir() {
                             name.push('/');
-                        } else if !ty.is_file() {
+                        } else if folders_only || !ty.is_file() {
                             continue;
                         }
                         if name > after {
@@ -116,7 +142,15 @@ impl Workspace {
                 .await??
             }
             Self::Container(c) => serde_json::from_slice(
-                &c.file_transfer("list", path, None, PAGE + 1, after).await?,
+                &c.file_transfer(
+                    root,
+                    if folders_only { "folders" } else { "list" },
+                    path,
+                    None,
+                    PAGE + 1,
+                    after,
+                )
+                .await?,
             )?,
         };
         let more = names.len() > PAGE;
@@ -157,7 +191,7 @@ impl Workspace {
             }
             Self::Container(c) => {
                 let data = c
-                    .file_transfer("read", path, None, FILE_LIMIT, known_etag)
+                    .file_transfer(root, "read", path, None, FILE_LIMIT, known_etag)
                     .await?;
                 let (header, bytes) = data
                     .split_at_checked(8)
@@ -201,7 +235,7 @@ impl Workspace {
             }
             Self::Container(c) => {
                 let expected = bytes.len();
-                c.file_transfer("create", name, Some(bytes), expected, "")
+                c.file_transfer(root, "create", name, Some(bytes), expected, "")
                     .await?;
                 Ok(())
             }
@@ -212,20 +246,16 @@ impl Workspace {
 impl Container {
     async fn file_transfer(
         &self,
+        root: &Utf8Path,
         operation: &str,
         path: &str,
         bytes: Option<Vec<u8>>,
         limit: usize,
         after: &str,
     ) -> io::Result<Vec<u8>> {
-        let mut child = Command::new("docker")
+        let mut child = self
+            .command(root, "python3")?
             .args([
-                "exec",
-                "-i",
-                "--workdir",
-                CONTAINER_ROOT,
-                &self.id,
-                "python3",
                 "-I",
                 "-c",
                 include_str!("workspace_files.py"),

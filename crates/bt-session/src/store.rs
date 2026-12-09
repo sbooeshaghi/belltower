@@ -1351,10 +1351,75 @@ impl SqliteSessionStore {
         tool_mode: Option<SessionToolMode>,
         route: impl Into<bt_core::SessionRouteSelection>,
     ) -> Result<CommittedSessionSettingsUpdate> {
+        self.commit_settings(
+            session_id,
+            branch_id,
+            connection_id,
+            model_id,
+            tool_mode,
+            route.into(),
+            None,
+        )
+    }
+
+    /// A turn keeps the reasoning choice from the settings revision at admission.
+    pub fn reasoning_at_revision(
+        &self,
+        id: SessionId,
+        revision: u64,
+    ) -> Result<Option<bt_core::ThinkingEffort>> {
+        let mut query = self.connection.prepare_cached(
+            r#"SELECT json_extract(event_json, '$.attributes."belltower.reasoning_effort"')
+               FROM events WHERE session_id = ?1 AND event_kind = 'session.settings.updated'
+               AND json_extract(event_json, '$.payload.SessionSettingsUpdated.settings_revision_id') <= ?2
+               AND json_type(event_json, '$.attributes."belltower.reasoning_effort"') IS NOT NULL
+               ORDER BY seq_id DESC LIMIT 1"#,
+        ).map_err(storage_error)?;
+        let value = query
+            .query_row(params![id.to_string(), revision], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .optional()
+            .map_err(storage_error)?
+            .flatten();
+        value
+            .map(|name| serde_json::from_value(serde_json::Value::String(name)).map_err(Into::into))
+            .transpose()
+    }
+
+    pub fn commit_reasoning_effort(
+        &mut self,
+        session_id: SessionId,
+        branch_id: BranchId,
+        revision: u64,
+        effort: Option<bt_core::ThinkingEffort>,
+    ) -> Result<CommittedSessionSettingsUpdate> {
+        self.commit_settings(
+            session_id,
+            branch_id,
+            None,
+            None,
+            None,
+            None.into(),
+            Some((revision, effort)),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_settings(
+        &mut self,
+        session_id: SessionId,
+        branch_id: BranchId,
+        connection_id: Option<ConnectionId>,
+        model_id: Option<Option<String>>,
+        tool_mode: Option<SessionToolMode>,
+        route: bt_core::SessionRouteSelection,
+        reasoning: Option<(u64, Option<bt_core::ThinkingEffort>)>,
+    ) -> Result<CommittedSessionSettingsUpdate> {
         let bt_core::SessionRouteSelection {
             provider_endpoint,
             picker_retention,
-        } = route.into();
+        } = route;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1388,8 +1453,16 @@ impl SqliteSessionStore {
         let provider_endpoint = if model_id.is_some() || connection_id.is_some() {
             provider_endpoint
         } else {
-            current.4
+            current.4.clone()
         };
+        if reasoning.is_some_and(|(revision, _)| revision != current.3) {
+            return Err(BelltowerError::InvalidState(
+                "Chat settings changed. Choose the reasoning level again.".into(),
+            ));
+        }
+        let route_changed = connection_id.as_ref().is_some_and(|id| *id != current.0)
+            || model_id.as_ref().is_some_and(|id| *id != current.1)
+            || provider_endpoint != current.4;
         let connection_id = connection_id.unwrap_or(current.0);
         let model_id = model_id.unwrap_or(current.1);
         let tool_mode = tool_mode.unwrap_or(current.2);
@@ -1405,6 +1478,17 @@ impl SqliteSessionStore {
                 tool_mode: session_tool_mode_to_str(tool_mode).to_owned(),
             },
         );
+        if let Some((_, effort)) = reasoning {
+            event.attributes.insert(
+                bt_core::REASONING_EFFORT_ATTRIBUTE.into(),
+                serde_json::to_value(effort)?,
+            );
+        } else if route_changed {
+            event.attributes.insert(
+                bt_core::REASONING_EFFORT_ATTRIBUTE.into(),
+                serde_json::Value::Null,
+            );
+        }
         if let Some(disclosure) = picker_retention {
             event.attributes.insert(
                 bt_core::PICKER_RETENTION_ATTRIBUTE.into(),

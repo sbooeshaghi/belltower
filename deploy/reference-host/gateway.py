@@ -25,7 +25,7 @@ FLOW = "__Host-bt-login"
 ID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 CHAT_READ = r"chat/(?:history|window|search|events/" + ID + ")"
 GET = re.compile(
-    r"(?:approval-mode|approvals|location|workflow|usage|task-usage|" + CHAT_READ
+    r"(?:approval-mode|reasoning|approvals|location|workflow|usage|task-usage|" + CHAT_READ
     + r"|events/stream|images/sha256:[0-9a-f]{64}|directory|file|task\.bttrace|branches/"
     + ID
     + "/turns/"
@@ -33,7 +33,7 @@ GET = re.compile(
     + "/raw_chunks/page)"
 )
 POST = re.compile(
-    r"(?:|name|chat|message|spawn|cancel|approve|approval-mode|budget|answer|file|terminal(?:/" + ID + ")?|queue/"
+    r"(?:|name|chat|message|spawn|cancel|approve|approval-mode|reasoning|budget|answer|file|terminal(?:/" + ID + ")?|queue/"
     + ID
     + "/dispatch)"
 )
@@ -226,6 +226,9 @@ async def workspace(request):
             "live": True,
             "project_root": "/workspace",
             "hosted": {
+                "connection_id": request.app["connection"],
+                "project_folders": True,
+                "reasoning_levels": True,
                 **({"device": True, "public_route": device.route} if local else {}),
                 "account": {
                     **account,
@@ -435,6 +438,8 @@ async def asset(request):
         "agent-graph.mjs",
         "agent-graph.css",
         "chat-window.mjs",
+        "chat-start.mjs",
+        "chat-directory.mjs",
         "dom.mjs",
         "direct-messages.mjs",
         "notifications.mjs",
@@ -513,6 +518,13 @@ async def proxy_workspace(request):
                 raise web.HTTPNotFound()
             return await res.json()
 
+    if (method, path) == ("GET", "projects"):
+        query = urlencode({k: request.query.get(k, "") for k in ("path", "after")})
+        async with http.get(backend + "/projects?" + query, headers=auth, allow_redirects=False) as response:
+            data = await response.read()
+            identity(request)
+            store.members(space, subject)
+            return web.Response(body=data, status=response.status, content_type="application/json")
     if (method, path) == ("GET", "chats"):
         with_activity = "activity_for" in request.query
         endpoint = "chats?" + urlencode({"activity_for": subject}) if with_activity else "chats"
@@ -555,6 +567,9 @@ async def proxy_workspace(request):
         data = await request.json()
         if not isinstance(data, dict):
             raise web.HTTPBadRequest()
+        request_id = data.pop("request_id", None)
+        if request_id is not None and (not isinstance(request_id, str) or not re.fullmatch(ID, request_id)):
+            raise web.HTTPBadRequest(text="Invalid chat request ID.")
         readers = data.pop("audience", None)
         members = {r["subject"] for r in store.members(space, subject)}
         if readers is not None and (
@@ -564,21 +579,36 @@ async def proxy_workspace(request):
         body = {
             k: data[k] for k in ("display_name", "objective", "model_id", "budget") if k in data
         }
+        project = data.get("project", "")
+        if not isinstance(project, str) or len(project) > 4096 or (project and any(
+            part in ("", ".", "..") or len(part) > 255 or not part.isprintable()
+            or "\\" in part or ":" in part for part in project.split("/")
+        )):
+            raise web.HTTPBadRequest(text="Choose a directory inside this workspace.")
         body.update(
-            project_root="/workspace",
+            project_root="/workspace" + ("/" + project if project else ""),
             connection_id=connection,
             approval_mode="prompt",
         )
-        async with http.post(backend + "/sessions", headers=auth, json=body) as res:
-            if res.status >= 300:
-                return web.Response(
-                    status=res.status,
-                    body=await res.read(),
-                    content_type="application/json",
-                )
-            new = await res.json()
-        # Unregistered roots are always invisible, even if a create fails partway through.
-        store.register_chat(space, new["session"]["session_id"], subject, readers)
+        fingerprint = digest(json.dumps([body, readers], sort_keys=True))
+        async with request.app["chat_creation"].setdefault((space, subject), asyncio.Lock()):
+            identity(request)
+            saved = request_id and store.creation_receipt(space, subject, request_id)
+            if saved:
+                if saved["fingerprint"] != fingerprint:
+                    raise web.HTTPConflict(text="This chat request has already been used.")
+                return web.Response(text=saved["response"], content_type="application/json")
+            if project:
+                # A mixed-version installation must acknowledge folder support before creating a chat.
+                await native_json("projects?" + urlencode({"path": project}))
+            async with http.post(backend + "/sessions", headers=auth, json=body) as res:
+                if res.status >= 300:
+                    return web.Response(status=res.status, body=await res.read(), content_type="application/json")
+                new = await res.json()
+            # Register access and the creation acknowledgement in the same transaction.
+            identity(request)
+            receipt = (request_id, fingerprint, json.dumps(new)) if request_id else None
+            store.register_chat(space, new["session"]["session_id"], subject, readers, receipt=receipt)
         return web.json_response(new)
     catalog = f"models/connections/{connection}"
     if not (method == "GET" and path in ("connections", catalog, catalog + "/endpoints")):
@@ -815,6 +845,7 @@ def application(store, resources, *, origin, signin, initial_owner, connection, 
         direct_creation=weakref.WeakValueDictionary(),
         workspace_requests={},
         deleting_chats=set(),
+        chat_creation={},
     )
     if desktop:
         app["desktop"] = desktop

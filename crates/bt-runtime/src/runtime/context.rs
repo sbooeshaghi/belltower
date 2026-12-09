@@ -292,7 +292,7 @@ impl BelltowerRuntime {
         let session = self.session_for_settings_revision(session, settings_revision_id)?;
         let (connection, model_id) =
             self.resolve_model(&session.connection_id, session.model_id.as_deref())?;
-        let execution = self.session_execution_config(session.session_id)?;
+        let execution = self.execution_for_settings(&session)?;
         execution.validate_model(&connection, &model_id)?;
         let route = session.provider_endpoint.as_deref().and_then(|tag| {
             self.endpoint_cache()

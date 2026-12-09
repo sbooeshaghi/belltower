@@ -293,6 +293,7 @@ fn build_app(state: AppState) -> Router {
     );
     let protected = Router::new()
         .route("/chats", get(list_chats))
+        .route("/projects", get(workspace_files::projects))
         .route("/sessions", post(create_session).get(list_sessions))
         .route(
             "/sessions/{session_id}",
@@ -388,6 +389,10 @@ fn build_app(state: AppState) -> Router {
         )
         .route("/sessions/{session_id}/events", get(session_events))
         .route("/sessions/{session_id}/turns", get(session_turns))
+        .route(
+            "/sessions/{session_id}/reasoning",
+            get(chat_reasoning).post(set_chat_reasoning),
+        )
         .route("/sessions/{session_id}/execution", get(session_execution))
         .route("/sessions/{session_id}/queue", get(session_queue))
         .route(
@@ -524,6 +529,15 @@ async fn create_session(
     ApiJson(request): ApiJson<CreateSessionRequest>,
 ) -> Result<Json<CreateSessionResponse>, ApiError> {
     let approval_mode = parse_approval_mode(request.approval_mode.as_deref())?;
+    let workspace = state.runtime.workspace();
+    if workspace.container_id().is_some() {
+        let project = bt_workspace::container_project(camino::Utf8Path::new(&request.project_root))
+            .map_err(|e| bt_core::BelltowerError::Protocol(e.to_string()))?;
+        if project != bt_workspace::CONTAINER_ROOT {
+            workspace.validation(&project).await.map_err(|_| bt_core::BelltowerError::Protocol(
+                "The project folder is unavailable. Check the directory and workspace worker version.".into()))?;
+        }
+    }
     let (session, branch) = state.runtime.create_session_configured(
         request.project_root.into(),
         request.connection_id,
@@ -680,6 +694,39 @@ async fn session_files(
         .project_files(&session.project_root)
         .await?;
     Ok(Json(bt_protocol::ProjectFilesResponse { files, limited }))
+}
+
+async fn chat_reasoning(
+    State(state): State<AppState>,
+    Path(id): Path<SessionId>,
+) -> Result<Json<bt_protocol::ChatReasoningResponse>, ApiError> {
+    let session = require_session(&state, id)?;
+    let pin = state.runtime.session_execution_config(id)?.reasoning_effort;
+    let effort = state
+        .runtime
+        .execution_for_settings(&session)?
+        .reasoning_effort;
+    Ok(Json(bt_protocol::ChatReasoningResponse {
+        effort,
+        pinned: pin.is_some(),
+        revision: session.settings_revision_id,
+    }))
+}
+
+async fn set_chat_reasoning(
+    State(state): State<AppState>,
+    Path(id): Path<SessionId>,
+    ApiJson(change): ApiJson<bt_protocol::UpdateReasoningRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let session = require_session(&state, id)?;
+    require_branch(&state, id, change.branch_id, "branch")?;
+    let session = state.runtime.set_reasoning_effort(
+        &session,
+        change.branch_id,
+        change.settings_revision_id,
+        change.effort,
+    )?;
+    Ok(Json(serde_json::json!({"session":session})))
 }
 
 async fn update_session_budget(

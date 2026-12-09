@@ -19,6 +19,19 @@ export function directMessages({live, storageKey, roster, own, name, avatar, ent
   const input = $('direct-input'), thread = $('direct-thread'), status = $('direct-status');
   let view;
 
+  const heading = $('direct-list').querySelector('h2');
+  const toggle = button('Direct messages', () => {
+    const open = $('contacts').hidden;
+    $('contacts').hidden = !open;
+    toggle.setAttribute('aria-expanded',String(open));
+    try { localStorage.setItem(storageKey+'.contacts-open',String(open)); } catch {}
+  }, 'contacts-toggle');
+  let expanded = false;
+  try { expanded = localStorage.getItem(storageKey+'.contacts-open') === 'true'; } catch {}
+  $('contacts').hidden = !expanded;
+  toggle.setAttribute('aria-expanded',String(expanded));
+  toggle.setAttribute('aria-controls','contacts'); heading.replaceChildren(toggle);
+
   function directory() {
     $('direct-list').hidden = false;
     if (view) $('direct-title').textContent = name(view.peer) + (view.peer === own() ? ' (you)' : '');

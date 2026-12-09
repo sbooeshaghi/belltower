@@ -14,6 +14,14 @@
 .desktop-workspace .rail #show-sidebar { margin-top:auto; }
 .desktop-workspace .rail #show-sidebar svg { transform:scaleX(-1); }
 .desktop-workspace .rail .rail-settings { margin-top:0; }
+.desktop-workspace-picker { display:none; }
+@media (max-width:960px) {
+  .desktop-workspace .sidebar-header:has(> .desktop-nav-slot) { padding-inline:0; gap:0; }
+  .desktop-workspace .sidebar-header:has(> .desktop-nav-slot) > :is(#brand-name,#workspace-name) { display:none; }
+  .desktop-workspace .sidebar-header > .desktop-nav-slot { flex:1; min-width:0; }
+  :host(.foldable) .desktop-nav { display:none; }
+  :host(.foldable) .desktop-workspace-picker { display:block; width:calc(100% - 12px); min-width:0; margin:5px 6px; padding:5px 3px; border:0; border-radius:5px; color:inherit; background:transparent; font:600 13px/1.4 -apple-system,system-ui,sans-serif; }
+}
 @media (prefers-color-scheme:dark) {
   .desktop-badge { color:#c2e1cb; background:#344a3d; }
   .desktop-badge[data-color="1"] { color:#cdddf0; background:#374657; }

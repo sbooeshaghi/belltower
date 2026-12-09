@@ -14,6 +14,32 @@ export function button(text, onClick, className) {
   return node;
 }
 
+// Keep contextual choices beside the composer, including when its controls wrap.
+export function showPicker(dialog, anchor) {
+  if (!anchor) { dialog.showModal(); return; }
+  const place = () => {
+    const box = anchor.getBoundingClientRect(), gap = 6, margin = 8;
+    const above = box.top - gap - margin, below = innerHeight - box.bottom - gap - margin;
+    dialog.style.maxHeight = Math.max(80, Math.max(above, below)) + 'px';
+    dialog.style.left = Math.max(margin, Math.min(box.left, innerWidth - dialog.offsetWidth - margin)) + 'px';
+    dialog.style.top = (above >= dialog.offsetHeight || above > below ? Math.max(margin, box.top-gap-dialog.offsetHeight) : box.bottom+gap) + 'px';
+  };
+  dialog.classList.add('context-picker');
+  dialog.showModal();
+  anchor.setAttribute('aria-expanded','true');
+  place();
+  const observer = new ResizeObserver(place);
+  observer.observe(dialog); observer.observe(anchor);
+  window.addEventListener('resize',place);
+  dialog.addEventListener('close', () => {
+    observer.disconnect(); window.removeEventListener('resize',place);
+    dialog.classList.remove('context-picker');
+    for (const key of ['left','top','max-height']) dialog.style.removeProperty(key);
+    anchor.setAttribute('aria-expanded','false');
+    if (anchor.isConnected && anchor.getClientRects().length) anchor.focus({preventScroll:true});
+  },{once:true});
+}
+
 // Native popovers dismiss on Escape and outside clicks. Anchor them to their row.
 export function dropdown(panel) {
   let trigger;

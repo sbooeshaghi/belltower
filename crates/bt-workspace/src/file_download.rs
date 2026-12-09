@@ -1,5 +1,5 @@
 //! Open a complete file or build a bounded ZIP using the workspace directory capability.
-use crate::{CONTAINER_ROOT, WORKER, Workspace, files::validate};
+use crate::{WORKER, Workspace, files::validate};
 use camino::Utf8Path;
 use cap_std::{ambient_authority, fs::Dir};
 use std::{
@@ -118,13 +118,9 @@ impl Workspace {
             }
             Self::Container(container) => {
                 let mut file = tempfile::tempfile()?;
-                let status = tokio::process::Command::new("docker")
+                let status = container
+                    .command(root, WORKER)?
                     .args([
-                        "exec",
-                        "--workdir",
-                        CONTAINER_ROOT,
-                        &container.id,
-                        WORKER,
                         if folder {
                             "download-folder"
                         } else {
