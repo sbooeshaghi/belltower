@@ -36,7 +36,6 @@ class Device:
             owner = known["owner"]
         if owner and not re.fullmatch(ORCID_ID, owner):
             raise ValueError("Invalid host owner.")
-        self.owner = owner
         principal = state / "desktop-principal.json"
         if principal.exists():
             identity = json.loads(principal.read_text())
@@ -48,6 +47,15 @@ class Device:
                 raise ValueError("Reconnect the existing host with its original owner.")
             self.subject = owner or "device-" + pin[:20]
             desktop_host.save(principal, {"pin": pin, "subject": self.subject})
+        # On manually enrolled hosts the original operator is also the trace actor.
+        # Preserve that binding when the app later starts the same data directory.
+        if self.subject != "device-" + pin[:20]:
+            if not re.fullmatch(ORCID_ID, self.subject) or (owner and owner != self.subject):
+                raise ValueError("Reconnect this host with its original owner.")
+            owner = self.subject
+        if owner and not binding.exists():
+            desktop_host.save(binding, {"origin": origin, "pin": pin, "owner": owner})
+        self.owner = owner
 
     def status(self, stage, **details):
         self.progress = {"stage": stage, **details}

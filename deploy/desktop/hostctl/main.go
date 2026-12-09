@@ -46,6 +46,7 @@ type host struct {
 
 var hexPin = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f-]{27}$`)
+var contextName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 
 func readJSON(path string, dest any) error {
 	data, err := os.ReadFile(path)
@@ -67,6 +68,15 @@ func load(resources, dir string) (host, error) {
 	sum := sha256.Sum256([]byte(dir))
 	h.label = hex.EncodeToString(sum[:])
 	h.name = "belltower-desktop-" + h.label[:12]
+	// Launching from Finder has no terminal environment. Reuse this host's
+	// saved local engine context unless the caller explicitly selects one.
+	if os.Getenv("DOCKER_HOST") == "" && os.Getenv("DOCKER_CONTEXT") == "" {
+		if saved, err := os.ReadFile(filepath.Join(dir, "desktop-context")); err == nil && contextName.Match(saved) {
+			if err = os.Setenv("DOCKER_CONTEXT", string(saved)); err != nil {
+				return h, err
+			}
+		}
+	}
 	return h, nil
 }
 func output(args ...string) (string, error) {
@@ -372,6 +382,13 @@ func (h host) start() (status, error) {
 	}
 	if err = os.WriteFile(idPath, []byte(engine), 0600); err != nil {
 		return st, err
+	}
+	if os.Getenv("DOCKER_HOST") == "" || os.Getenv("DOCKER_CONTEXT") != "" {
+		if name, e := output("context", "show"); e == nil && contextName.MatchString(name) {
+			if err = os.WriteFile(filepath.Join(h.dir, "desktop-context"), []byte(name), 0600); err != nil {
+				return st, err
+			}
+		}
 	}
 	if err = os.Remove(filepath.Join(h.dir, "desktop-status.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return st, err

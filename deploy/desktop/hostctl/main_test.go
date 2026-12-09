@@ -84,6 +84,25 @@ func TestRequiresOriginalLocalEngineAndPrivateState(t *testing.T) {
 	}
 }
 
+func TestSavedContextForFinderLaunch(t *testing.T) {
+	h := fixture(t)
+	if err := os.Mkdir(h.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.dir, "desktop-context"), []byte("local-lean"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ context, endpoint, want string }{
+		{"", "", "local-lean"}, {"explicit", "", "explicit"}, {"", "unix:///override.sock", ""},
+	} {
+		t.Setenv("DOCKER_CONTEXT", c.context)
+		t.Setenv("DOCKER_HOST", c.endpoint)
+		if _, err := load(h.resources, h.dir); err != nil || os.Getenv("DOCKER_CONTEXT") != c.want {
+			t.Fatalf("expected context %q after launch, got %q, error %v", c.want, os.Getenv("DOCKER_CONTEXT"), err)
+		}
+	}
+}
+
 func TestRejectsChangedBundledArchiveBeforeDockerLoad(t *testing.T) {
 	h := fixture(t)
 	t.Setenv("PATH", t.TempDir())

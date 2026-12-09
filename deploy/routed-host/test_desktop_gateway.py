@@ -59,6 +59,25 @@ async def guest_tunnel(http, origin, pin, browser):
 
 
 class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
+    def test_manually_enrolled_owner_survives_app_start(self):
+        from device import Device
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            pin, der, secret = host.initialize(state)
+            origin = "https://router.example"
+            owner = PEOPLE["first"][0]
+            store = host.Store(state / "access.sqlite")
+            store.login(owner, "Original owner", initial_owner=owner)
+            with self.assertRaisesRegex(ValueError, "original owner"):
+                Device(state, origin, pin, der, secret)
+            original = Device(state, origin, pin, der, secret, owner=owner)
+            resumed = Device(state, origin, pin, der, secret)
+            self.assertEqual((resumed.subject, resumed.owner), (original.subject, owner))
+            self.assertEqual(store.workspaces(resumed.subject)[0]["owner"], owner)
+            with self.assertRaises(ValueError):
+                Device(state, origin, pin, der, secret, owner=PEOPLE["second"][0])
+
     def cleanup_worker(self, space):
         # Only this test's freshly allocated workspace creates Docker resources.
         container = "bt-space-" + str(uuid.UUID(space))
