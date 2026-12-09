@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -181,7 +182,7 @@ def app(out, arch, runtime, identity):
             "CFBundleDisplayName": "Belltower",
             "CFBundleExecutable": "Belltower",
             "CFBundlePackageType": "APPL",
-            "CFBundleShortVersionString": "0.1.0",
+            "CFBundleShortVersionString": tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"],
             "CFBundleVersion": "1",
             "LSMinimumSystemVersion": "13.0",
             "LSApplicationCategoryType": "public.app-category.productivity",

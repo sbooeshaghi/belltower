@@ -53,6 +53,9 @@ impl Host {
             .ok()?;
         let response = client
             .get(format!("https://workspace.invalid:{port}/api/workspace"))
+            // TLS verifies the certificate's DNS name. The device listener checks
+            // that the HTTP authority is the loopback origin opened by the app.
+            .header(reqwest::header::HOST, format!("127.0.0.1:{port}"))
             .bearer_auth(device.token)
             .send()
             .ok()?;

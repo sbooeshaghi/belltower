@@ -178,6 +178,13 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                         process = start()
                         try:
                             await wait_stage("local", process)
+                            if helper := os.environ.get("BT_TEST_HOSTCTL"):
+                                (root / "runtime.json").write_text(json.dumps({"origin": origin, "version": "a" * 64}))
+                                receipt = await asyncio.to_thread(subprocess.check_output,
+                                    [helper, "status", root, state], env=dict(os.environ, PATH=str(root)))
+                                port = json.loads((state / "desktop-device.json").read_text())["port"]
+                                self.assertEqual(json.loads(receipt).get("local"), f"https://127.0.0.1:{port}/workspace")
+
                             async def local(method, path, **kwargs):
                                 desc = json.loads((state / "desktop-device.json").read_text())
                                 base = "https://127.0.0.1:" + str(desc["port"])

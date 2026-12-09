@@ -50,6 +50,7 @@ jobs:
       - name: Test two desktop identities, encrypted invitations, stored keys and a DM across restart
         env:
           BT_TEST_DOCKER: "1"
+          BT_TEST_HOSTCTL: ${{ runner.temp }}/belltower-install/bin/belltower-host/hostctl
         run: |
           python -m unittest discover -v -s deploy/routed-host
           (cd deploy/routed-host/browser && go test -mod=readonly ./...)
