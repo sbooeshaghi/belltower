@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func fixture(t *testing.T) host {
@@ -27,6 +30,54 @@ func fixture(t *testing.T) host {
 		t.Fatal(err)
 	}
 	return h
+}
+
+func TestHeadlessPermissionFailureBeforeEnrollment(t *testing.T) {
+	h := fixture(t)
+	h.headless = true
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("DOCKER_CONTEXT", "")
+	t.Setenv("DOCKER_HOST", "unix:///local.sock")
+	mock := "#!/bin/sh\necho 'permission denied while trying to connect to the docker API' >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(mock), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := h.runHeadless("start", &out); err == nil || !strings.Contains(err.Error(), "docker info as this user") {
+		t.Fatalf("expected an actionable Docker permission error, got %v", err)
+	}
+	if _, err := os.Stat(h.dir); !os.IsNotExist(err) || out.Len() > 0 {
+		t.Fatal("A failed Docker check created host state or advertised a workspace.")
+	}
+}
+
+func TestHeadlessStatusUsesCurrentProcessAndNeverPublishesDevicePort(t *testing.T) {
+	h := fixture(t)
+	h.headless = true
+	args := " " + strings.Join(h.createArgs("1000:1000", "998", "engine"), " ") + " "
+	if !strings.Contains(args, "/host.py headless ") || !strings.Contains(args, " --restart unless-stopped ") {
+		t.Fatal(args)
+	}
+	if strings.Contains(args, "--publish") || strings.Contains(args, "--device") {
+		t.Fatal("Headless host exposed a device endpoint.")
+	}
+	if err := os.Mkdir(h.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.statusPath(), []byte(`{"stage":"approval","code":"A001DE10"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	if st := h.headlessStatus("running", started.Add(-time.Minute)); st.Stage != "approval" || st.Code != "A001DE10" {
+		t.Fatal(st)
+	}
+	if st := h.headlessStatus("running", started.Add(time.Minute)); st.Stage != "starting" || st.Code != "" {
+		t.Fatal("Stale approval after a Docker restart:", st)
+	}
+	if st := h.headlessStatus("exited", started.Add(-time.Minute)); st.Stage != "stopped" {
+		t.Fatal(st)
+	}
 }
 
 func TestWorkspaceLinkAndGuestWithoutDocker(t *testing.T) {
@@ -111,6 +162,46 @@ func TestRejectsChangedBundledArchiveBeforeDockerLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := h.images(os.Stderr); err == nil || !strings.Contains(err.Error(), "checksum") {
+		t.Fatal(err)
+	}
+}
+
+func TestSourceInstallUsesTheManifestRevision(t *testing.T) {
+	h := fixture(t)
+	t.Setenv("PATH", t.TempDir())
+	var packed bytes.Buffer
+	w := gzip.NewWriter(&packed)
+	if _, err := w.Write([]byte("different build inputs")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.resources, "source.tar.gz"), packed.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.images(os.Stderr); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatal("Started a build from mismatched source:", err)
+	}
+}
+
+func TestHeadlessRespectsAnAlreadyRunningGateway(t *testing.T) {
+	dir := t.TempDir()
+	lock, err := lockHostSetup(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lock.Close() })
+	if err := os.Link(lock.Name(), filepath.Join(dir, "gateway.lock")); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkGatewayLock(dir); err == nil || !strings.Contains(err.Error(), "original gateway") {
+		t.Fatal("Did not detect the existing server:", err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkGatewayLock(dir); err != nil {
 		t.Fatal(err)
 	}
 }

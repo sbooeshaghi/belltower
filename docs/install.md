@@ -3,7 +3,23 @@
 `belltower` starts the harness. `bt-server` serves the API and browser chat,
 `bt-tui` is the terminal client, and `bt-record` opens exported traces offline.
 
-For a team site on your own domain, run `./deploy/reference-host/bt-host setup` from the checkout. Each installation has its own ORCID client, provider keys and workspaces. A single-user installation runs directly in a local project directory. [Team installation guide](../deploy/reference-host/README.md)
+## Host on a Linux server
+
+Use a Linux server with a local Docker Engine that your account can access. Check with `docker info` in the same shell. An existing rootless Docker context also works.
+
+Install the Linux release archive with its `belltower-host` directory beside the binaries. To install from a checkout instead, run `./deploy/routed-host/install` once. The source installer needs Rust, Go and Python 3.11+ and installs the launcher in Cargo’s bin directory. The archive includes the matching runtime images. A source installation builds them on first start.
+
+```sh
+belltower host
+```
+
+Open the approval link on your own computer, match the code, and sign in with ORCID. Once connected, the terminal gives you an **Open in Belltower** link and a **Continue in browser** link. You can also use the HTTPS link in the Mac app under **Join**. Sign in as the owner to manage provider keys in Settings or use **Invite to workspace** to invite someone else.
+
+The gateway runs in the background after setup and restarts with Docker. Use `belltower host status` to see the current connection or approval, `belltower host stop` to stop serving, and `belltower host` to start again. The default data directory is `~/.belltower-host`. If you use `--state /path/to/data`, supply it for each command. Keep that directory and its Docker volumes together when moving a server.
+
+For a previously enrolled Ubuntu host, stop its old `host.py serve` process when you are ready to switch, then run `belltower host` under the same account, with the original state directory and Docker engine. Existing verified registration, workspace links, memberships and files carry over.
+
+For a team site on your own domain with its own ORCID client, use the reference host installer. [Team installation guide](../deploy/reference-host/README.md)
 
 ## Option 1: Cargo From A Source Checkout
 
@@ -24,6 +40,7 @@ binaries and launcher into Cargo's bin directory. Ensure that directory is on
 
 Build from a checkout for the current development version. The repository's
 release workflow packages the four binaries together when a release is published.
+For an OpenSci-connected server, use the Linux host installer above to install the gateway controller and runtime alongside the launcher.
 
 ## Option 2: Release Archive
 
@@ -32,7 +49,7 @@ For a version with a published release archive, use the following steps.
 1. Download the archive for your platform from GitHub Releases.
 2. Unpack it into a directory such as `~/bin/belltower`.
 3. Add that directory to `PATH`.
-4. Keep the four binaries together in that directory.
+4. Keep the binaries together and retain the accompanying `belltower-host` directory on Linux.
 
 The server includes the default agent prompts. To supply your own, set
 `BELLTOWER_DATA_DIR` to a directory containing `prompts/00-core.md`.

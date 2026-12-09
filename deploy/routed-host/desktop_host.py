@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import subprocess
 import tempfile
@@ -14,6 +15,7 @@ from urllib.parse import urlencode
 from aiohttp import ClientError, ClientTimeout
 
 from enrollment import signed_request
+from site_config import ORCID_ID
 
 
 def save(path, value):
@@ -58,14 +60,28 @@ async def identity(http, origin, pin, secret):
         return await response.json()
 
 
-async def pair(http, origin, state, pin, cert, secret, update):
+async def registered_owner(http, origin, state, pin, cert, secret, update, *, headless=False):
+    known = await identity(http, origin, pin, secret)
+    if known is None:
+        if headless and (state / "access.sqlite").exists():
+            raise ValueError("Restore this host's original router registration to reopen its workspaces.")
+        owner = await pair(http, origin, state, pin, cert, secret, update, headless=headless)
+    else:
+        owner = known.get("owner")
+    if not isinstance(owner, str) or not re.fullmatch(ORCID_ID, owner):
+        raise ValueError("The router needs a verified owner ORCID for this registered host.")
+    save(state / "desktop-binding.json", {"origin": origin, "pin": pin, "owner": owner})
+    return owner
+
+
+async def pair(http, origin, state, pin, cert, secret, update, *, headless=False):
     async with http.get(origin + "/connect/desktop", allow_redirects=False, timeout=ClientTimeout(total=12)) as response:
         if response.status != 200:
             raise ValueError("This router has not enabled desktop host registration.")
     url, fields = pairing(origin, state, pin, cert, secret)
     update(
         "approval",
-        approval=url,
+        approval=url + ("&client=headless" if headless else ""),
         code=hashlib.sha256(fields["verifier"].encode()).hexdigest()[:8].upper(),
     )
     deadline = time.monotonic() + 600

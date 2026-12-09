@@ -52,6 +52,8 @@ The trace records the provider request for every tool round. [Model connections]
 
 ## Host it for a team
 
-On a Linux Docker host, run `./deploy/reference-host/bt-host setup` from the clone. It prints the callback to register with ORCID and builds the native binaries and workspace image. Run `bt-host serve` behind your HTTPS proxy. Sign in as the installation owner to add your model and search keys in Settings and invite collaborators. [Installation commands and prerequisites](deploy/reference-host/README.md)
+On a Linux server with Docker, install Belltower and run `belltower host`. Approve the server with ORCID on your computer, then open the workspace in Belltower or a browser. The server keeps running when you close SSH. Use Settings for provider keys and the workspace menu to invite a collaborator. [Linux host installation](docs/install.md#host-on-a-linux-server)
+
+For a team site with its own domain and ORCID client, use the reference host installer. [Own-domain installation](deploy/reference-host/README.md)
 
 [Install and terminal usage](docs/install.md) · [Documentation](docs/README.md) · [MIT license](LICENSE)

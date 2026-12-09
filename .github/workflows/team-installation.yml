@@ -42,6 +42,11 @@ jobs:
         with:
           go-version: stable
           cache: false
+      - name: Install the headless launcher and open it outside the checkout
+        run: |
+          deploy/routed-host/install --root "$RUNNER_TEMP/belltower-install"
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/belltower-install/bin/belltower" host status --state "$RUNNER_TEMP/unused-host"
       - name: Test two desktop identities, encrypted invitations, stored keys and a DM across restart
         env:
           BT_TEST_DOCKER: "1"

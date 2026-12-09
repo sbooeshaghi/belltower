@@ -86,27 +86,22 @@ jobs:
             target: x86_64-unknown-linux-gnu
             archive: tar.gz
             exe_suffix: ""
-            use_cross: false
-          - os: ubuntu-latest
+          - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             archive: tar.gz
             exe_suffix: ""
-            use_cross: true
           - os: macos-15-intel
             target: x86_64-apple-darwin
             archive: tar.gz
             exe_suffix: ""
-            use_cross: false
           - os: macos-14
             target: aarch64-apple-darwin
             archive: tar.gz
             exe_suffix: ""
-            use_cross: false
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             archive: zip
             exe_suffix: ".exe"
-            use_cross: false
 
     steps:
       - name: Check out repository
@@ -128,27 +123,24 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${{ matrix.use_cross }}" == "true" ]]; then
-            cargo install cross --locked
-            cross build --release --locked --target "${{ matrix.target }}" -p belltower -p bt-server -p bt-tui -p bt-recorder --bins
-          else
-            rustup target add "${{ matrix.target }}"
-            cargo build --release --locked --target "${{ matrix.target }}" -p belltower -p bt-server -p bt-tui -p bt-recorder --bins
-          fi
+          rustup target add "${{ matrix.target }}"
+          cargo build --release --locked --target "${{ matrix.target }}" -p belltower -p bt-server -p bt-tui -p bt-recorder --bins
 
       - name: Verify binary starts
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${{ matrix.use_cross }}" != "true" ]]; then
-            "target/${{ matrix.target }}/release/belltower${{ matrix.exe_suffix }}" --version
-            doctor_output="$("target/${{ matrix.target }}/release/belltower${{ matrix.exe_suffix }}" doctor)"
-            grep -Fq "[ok] server binary:" <<<"${doctor_output}"
-            grep -Fq "[ok] tui binary:" <<<"${doctor_output}"
-          fi
+          "target/${{ matrix.target }}/release/belltower${{ matrix.exe_suffix }}" --version
+          doctor_output="$("target/${{ matrix.target }}/release/belltower${{ matrix.exe_suffix }}" doctor)"
+          grep -Fq "[ok] server binary:" <<<"${doctor_output}"
+          grep -Fq "[ok] tui binary:" <<<"${doctor_output}"
           test -f "target/${{ matrix.target }}/release/bt-server${{ matrix.exe_suffix }}"
           test -f "target/${{ matrix.target }}/release/bt-tui${{ matrix.exe_suffix }}"
           test -f "target/${{ matrix.target }}/release/bt-record${{ matrix.exe_suffix }}"
+
+      - name: Build the Linux host runtime
+        if: runner.os == 'Linux'
+        run: deploy/desktop/build-runtime "$RUNNER_TEMP/runtime"
 
       - name: Package Unix artifact
         if: runner.os != 'Windows'
@@ -163,6 +155,10 @@ jobs:
           cp "target/${target}/release/bt-server" "dist/${name}/bt-server"
           cp "target/${target}/release/bt-tui" "dist/${name}/bt-tui"
           cp "target/${target}/release/bt-record" "dist/${name}/bt-record"
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            python3 deploy/desktop/package.py linux --out "dist/${name}/belltower-host" --runtime "$RUNNER_TEMP/runtime"
+            "dist/${name}/belltower" host status --state "$RUNNER_TEMP/unused-host"
+          fi
           cp LICENSE "dist/${name}/LICENSE"
           cat > "dist/${name}/README.txt" <<EOF
           Belltower ${version} (${target})

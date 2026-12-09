@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Install the Linux host from this checkout into the user's Cargo installation."""
+
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+repo = Path(__file__).resolve().parents[2]
+if sys.platform != "linux":
+    sys.exit("Use the Belltower desktop app to host on macOS. This installer is for Linux.")
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--root", type=Path, default=os.getenv("CARGO_INSTALL_ROOT")
+                    or os.getenv("CARGO_HOME") or Path.home() / ".cargo")
+root = parser.parse_args().root.expanduser().resolve()
+missing = [tool for tool in ("cargo", "git", "go") if not shutil.which(tool)]
+if missing:
+    sys.exit("Source installation requires " + ", ".join(missing) + ". The Linux release includes a prebuilt host.")
+destination = root / "bin/belltower-host"
+destination.mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory(dir=destination) as temp:
+    stage = Path(temp)
+    subprocess.run([sys.executable, repo / "deploy/desktop/package.py", "linux", "--out", stage], check=True)
+    subprocess.run(["cargo", "install", "--locked", "--force", "--path", repo / "crates/belltower", "--root", root], check=True)
+    for name in ("source.tar.gz", "hostctl", "runtime.json"):
+        os.replace(stage / name, destination / name)
+print(f"Installed. Run {root / 'bin/belltower'} host")

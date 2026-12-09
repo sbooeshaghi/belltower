@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the portable Docker context or a self-contained Mac application bundle."""
+"""Package the shared workspace runtime with the Mac app or Linux host launcher."""
 
 import argparse
 import gzip
@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import platform
 import plistlib
 import shutil
 import subprocess
@@ -36,7 +37,7 @@ def inputs():
         cwd=ROOT,
     )
     paths = {os.fsdecode(n) for n in tracked.split(b"\0") if n}
-    for name in ("host.py", "relay.py", "enrollment.py", "desktop_host.py", "device.py"):
+    for name in ("host.py", "relay.py", "enrollment.py", "desktop_host.py", "device.py", "headless.py"):
         paths.add("deploy/routed-host/" + name)
     return sorted(paths)
 
@@ -77,6 +78,33 @@ def run(*args, **opts):
     subprocess.run(args, check=True, **opts)
 
 
+def bundle_runtime(resources, arch, runtime):
+    version = context(resources)
+    if runtime is None:
+        return
+    manifest = json.loads((runtime / "runtime.json").read_text())
+    archive = runtime / "runtime.tar.gz"
+    if (manifest["version"] != version or manifest["arch"] != arch
+            or manifest["archive_sha256"] != digest(archive)):
+        raise ValueError("Runtime architecture, revision or checksum differs from the selected source.")
+    shutil.copyfile(archive, resources / archive.name)
+    (resources / "source.tar.gz").unlink()
+    (resources / "runtime.json").write_text(json.dumps(dict(manifest, origin=ORIGIN)) + "\n")
+
+
+def build_helper(dest, os_name, arch):
+    run("go", "build", "-mod=readonly", "-trimpath", "-ldflags=-s -w", "-o", str(dest), ".",
+        cwd=HERE / "hostctl", env=dict(os.environ, CGO_ENABLED="0", GOOS=os_name, GOARCH=arch))
+
+
+def linux(out, arch, runtime=None):
+    if arch not in ("arm64", "amd64"):
+        raise ValueError("Choose arm64 or amd64 for a Linux host.")
+    bundle_runtime(out, arch, runtime)
+    build_helper(out / "hostctl", "linux", arch)
+    return out
+
+
 def app(out, arch, runtime, identity):
     # A fresh staging directory prevents old images or signatures entering a new app.
     out.mkdir(parents=True, exist_ok=True)
@@ -88,23 +116,7 @@ def app(out, arch, runtime, identity):
         macos = contents / "MacOS"
         macos.mkdir(parents=True)
         resources.mkdir()
-        version = context(resources)
-        if runtime:
-            manifest = json.loads((runtime / "runtime.json").read_text())
-            archive = runtime / "runtime.tar.gz"
-            if (
-                manifest["version"] != version
-                or manifest["arch"] != arch
-                or manifest["archive_sha256"] != digest(archive)
-            ):
-                raise ValueError(
-                    "Runtime architecture, revision or checksum differs from the selected source."
-                )
-            shutil.copyfile(archive, resources / archive.name)
-            (resources / "source.tar.gz").unlink()
-            (resources / "runtime.json").write_text(
-                json.dumps(dict(manifest, origin=ORIGIN)) + "\n"
-            )
+        bundle_runtime(resources, arch, runtime)
         shutil.copytree(HERE / "home", resources / "home")
         shutil.copy2(HERE / "macos/workspace.js", resources / "workspace.js")
         shutil.copy2(ROOT / "LICENSE", resources / "LICENSE")
@@ -118,18 +130,7 @@ def app(out, arch, runtime, identity):
             clang += ["-arch", "x86_64" if a == "amd64" else "arm64"]
             helper = stage / ("desktop-host-" + a)
             helpers.append(helper)
-            run(
-                "go",
-                "build",
-                "-mod=readonly",
-                "-trimpath",
-                "-ldflags=-s -w",
-                "-o",
-                str(helper),
-                ".",
-                cwd=HERE / "hostctl",
-                env=dict(os.environ, CGO_ENABLED="0", GOOS="darwin", GOARCH=a),
-            )
+            build_helper(helper, "darwin", a)
         run(
             "xcrun",
             "clang",
@@ -194,15 +195,19 @@ def app(out, arch, runtime, identity):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("action", choices=["context", "mac"])
+    p.add_argument("action", choices=["context", "mac", "linux"])
     p.add_argument("--out", type=Path, required=True)
     p.add_argument(
-        "--arch", choices=["arm64", "amd64", "universal"], default="universal"
+        "--arch", choices=["arm64", "amd64", "universal"]
     )
     p.add_argument("--runtime", type=Path)
     p.add_argument("--sign", default="-")
     a = p.parse_args()
     out = a.out.resolve()
-    print(
-        context(out) if a.action == "context" else app(out, a.arch, a.runtime, a.sign)
-    )
+    if a.action == "context":
+        print(context(out))
+    elif a.action == "linux":
+        arch = {"aarch64": "arm64", "x86_64": "amd64"}.get(platform.machine(), platform.machine())
+        print(linux(out, a.arch or arch, a.runtime))
+    else:
+        print(app(out, a.arch or "universal", a.runtime, a.sign))

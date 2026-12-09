@@ -147,6 +147,14 @@ int main(int argc, const char **argv) {
         check([app.directory.entries[0][@"ownerName"] isEqual:@"You"] &&
                   [app.directory.entries[1][@"ownerName"] isEqual:@"Lior"],
               @"owners");
+        [app showHome:nil];
+        NSURLComponents *ownerLink = [NSURLComponents componentsWithString:route];
+        ownerLink.scheme = @"belltower";
+        [app application:NSApp openURLs:@[ownerLink.URL]];
+        until(^BOOL {
+            return !app.onHome && !app.web.loading && [app.activeKey isEqual:keyA] &&
+                app.content.subviews.lastObject == app.web && [app.web.URL.host isEqual:ownerLink.host];
+        }, @"headless owner's app link opens the routed workspace directly");
         WorkspaceWebView *pageA = app.web;
         js(app.web, [NSString stringWithFormat:@"openChat('%@');document.getElementById('draft').value='unsent note';localStorage.holdSpace='%@'", T2, B], page);
         until(

@@ -1,7 +1,8 @@
-// The desktop window manages one trusted gateway. All workspace operations use bt-web.
+// The desktop app and headless launcher manage the same gateway and workspace images.
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -42,6 +43,7 @@ type status struct {
 type host struct {
 	dir, resources, name, label string
 	config                      settings
+	headless                    bool
 }
 
 var hexPin = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -97,16 +99,17 @@ func (h host) workspace() string {
 	hash := sha256.Sum256(block.Bytes)
 	return fmt.Sprintf("%s/connect/%x/workspace", h.config.Origin, hash)
 }
-func (h host) inspect() (label, state, version string) {
+func (h host) inspect() (label, state, version string, started time.Time) {
 	if _, err := localEngine(); err != nil {
-		return "", "", ""
+		return
 	}
-	s, err := output("container", "inspect", "--format", `{{index .Config.Labels "org.belltower.desktop"}} {{.State.Status}} {{index .Config.Labels "org.belltower.runtime"}}`, h.name)
+	s, err := output("container", "inspect", "--format", `{{index .Config.Labels "org.belltower.desktop"}} {{.State.Status}} {{index .Config.Labels "org.belltower.runtime"}} {{.State.StartedAt}}`, h.name)
 	parts := strings.Fields(s)
-	if err == nil && len(parts) == 3 {
-		return parts[0], parts[1], parts[2]
+	if err == nil && len(parts) == 4 {
+		started, _ = time.Parse(time.RFC3339Nano, parts[3])
+		return parts[0], parts[1], parts[2], started
 	}
-	return "", "", ""
+	return
 }
 
 // The descriptor is private to the OS account. Confirm the running peer with
@@ -155,11 +158,14 @@ func (h host) deviceEndpoint() string {
 }
 
 func (h host) status() status {
-	workspace := h.workspace()
-	label, phase, _ := h.inspect()
+	label, phase, _, started := h.inspect()
 	if label != "" && label != h.label {
 		return status{Stage: "error", Message: "A different container already uses this host name."}
 	}
+	if h.headless {
+		return h.headlessStatus(phase, started)
+	}
+	workspace := h.workspace()
 	if local := h.deviceEndpoint(); local != "" {
 		return status{Stage: "local", Local: local, Workspace: workspace, Managed: label == h.label && phase == "running"}
 	}
@@ -246,6 +252,9 @@ func (h host) images(log io.Writer) error {
 	if h.imageReady(hostTag) && h.imageReady(workerTag) {
 		return nil
 	}
+	if h.headless {
+		fmt.Fprintln(os.Stderr, "Preparing the workspace runtime. Build and load progress:", h.setupLog())
+	}
 	if h.config.ArchiveSHA != "" {
 		file, err := os.Open(filepath.Join(h.resources, "runtime.tar.gz"))
 		if err != nil {
@@ -257,7 +266,7 @@ func (h host) images(log io.Writer) error {
 			return err
 		}
 		if hex.EncodeToString(hash.Sum(nil)) != h.config.ArchiveSHA {
-			return errors.New("The bundled runtime failed its checksum. Download the app again.")
+			return errors.New("The bundled runtime failed its checksum. Reinstall Belltower and try again.")
 		}
 		if _, err = file.Seek(0, 0); err != nil {
 			return err
@@ -266,23 +275,36 @@ func (h host) images(log io.Writer) error {
 			return errors.New("Docker could not load the bundled runtime. Check Docker disk space and the setup log.")
 		}
 	} else {
+		file, err := os.Open(filepath.Join(h.resources, "source.tar.gz"))
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		archive, err := gzip.NewReader(file)
+		if err != nil {
+			return err
+		}
+		hash := sha256.New()
+		_, err = io.Copy(hash, archive)
+		archive.Close()
+		if err != nil || hex.EncodeToString(hash.Sum(nil)) != h.config.Version {
+			return errors.New("The runtime source does not match the installed version. Reinstall Belltower and try again.")
+		}
 		for _, item := range []struct{ tag, path string }{{hostTag, "deploy/reference-host/Dockerfile"}, {workerTag, "containers/workspace/Dockerfile"}} {
 			if h.imageReady(item.tag) {
 				continue
 			}
-			f, err := os.Open(filepath.Join(h.resources, "source.tar.gz"))
-			if err != nil {
+			if _, err := file.Seek(0, io.SeekStart); err != nil {
 				return err
 			}
-			err = logged(log, f, "build", "--label", "org.belltower.runtime="+h.config.Version, "-t", item.tag, "-f", item.path, "-")
-			f.Close()
+			err = logged(log, file, "build", "--label", "org.belltower.runtime="+h.config.Version, "-t", item.tag, "-f", item.path, "-")
 			if err != nil {
 				return errors.New("Docker could not prepare the workspace runtime. Check free disk space and the setup log.")
 			}
 		}
 	}
 	if !h.imageReady(hostTag) || !h.imageReady(workerTag) {
-		return errors.New("The installed images do not match this app.")
+		return errors.New("The installed images do not match this Belltower runtime.")
 	}
 	return nil
 }
@@ -291,13 +313,16 @@ func (h host) start() (status, error) {
 	if st.Local != "" {
 		return st, nil
 	}
-	if label, phase, version := h.inspect(); label == h.label && phase == "running" && version != h.config.Version {
+	if label, phase, version, _ := h.inspect(); label == h.label && phase == "running" && version != h.config.Version {
+		if h.headless {
+			return st, errors.New("The previous host runtime is running. Run belltower host stop and then belltower host to update it.")
+		}
 		return st, errors.New("Stop hosting in Belltower → Hosting, then reopen the workspace to use the updated runtime.")
 	}
 	if st.Managed && (st.Stage == "online" || st.Stage == "approval" || st.Stage == "connecting") {
 		return st, nil
 	}
-	if !st.Managed {
+	if !h.headless && !st.Managed {
 		if _, err := os.Stat(filepath.Join(h.dir, "access.sqlite")); err == nil && h.isExternalOnline() {
 			return st, errors.New("The original gateway is running outside the app. Enable its desktop listener or stop it before starting this host.")
 		}
@@ -306,9 +331,9 @@ func (h host) start() (status, error) {
 	if err != nil {
 		return st, err
 	}
-	engine, err := output("info", "--format", "{{.ID}}")
-	if err != nil || engine == "" {
-		return st, errors.New("Open Docker Desktop or start your local Docker engine, then try again.")
+	engine, err := engineID()
+	if err != nil {
+		return st, err
 	}
 	if err = os.MkdirAll(h.dir, 0700); err != nil {
 		return st, err
@@ -316,6 +341,19 @@ func (h host) start() (status, error) {
 	info, err := os.Lstat(h.dir)
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return st, errors.New("The local host data directory must be private to your account.")
+	}
+	if h.headless {
+		setup, err := lockHostSetup(h.dir)
+		if err != nil {
+			return st, err
+		}
+		defer setup.Close()
+		_, phase, _, _ := h.inspect()
+		if phase != "running" && phase != "restarting" {
+			if err := checkGatewayLock(h.dir); err != nil {
+				return st, err
+			}
+		}
 	}
 	idPath := filepath.Join(h.dir, "desktop-engine")
 	if old, e := os.ReadFile(idPath); e == nil && string(old) != engine {
@@ -336,14 +374,14 @@ func (h host) start() (status, error) {
 			}
 		}
 	}
-	label, phase, version := h.inspect()
+	label, phase, version, _ := h.inspect()
 	if label != "" && label != h.label {
 		return st, errors.New("Existing container belongs to another installation.")
 	}
 	if phase == "running" || phase == "restarting" {
 		return h.status(), nil
 	}
-	log, err := os.OpenFile(filepath.Join(h.dir, "desktop-setup.log"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	log, err := os.OpenFile(h.setupLog(), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 	if err != nil {
 		return st, err
 	}
@@ -375,7 +413,7 @@ func (h host) start() (status, error) {
 		if strings.Contains(security, "name=rootless") {
 			uid = "0:0"
 		}
-		args := []string{"create", "--name", h.name, "--label", "org.belltower.desktop=" + h.label, "--label", "org.belltower.runtime=" + h.config.Version, "--publish", "127.0.0.1::7427", "--init", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", uid, "--group-add", gid, "--tmpfs", "/tmp:rw,nosuid,nodev", "--mount", mount, "--mount", "type=bind,src=" + h.dir + ",dst=/state", "-e", "DOCKER_HOST=unix:///run/desktop-engine.sock", "-e", "HOME=/state", "-e", "BT_WORKSPACE_NETWORK=offline", h.tagged("host"), "python3", "/opt/belltower/deploy/routed-host/host.py", "desktop", "--device-port", "7427", "--device-container", "--state", "/state", "--origin", h.config.Origin, "--server", "/usr/local/bin/bt-server", "--connection", "openrouter", "--image", h.tagged("workspace")}
+		args := h.createArgs(uid, gid, mount)
 		if err = logged(log, nil, args...); err != nil {
 			return st, errors.New("Could not create the gateway. See the setup log.")
 		}
@@ -390,20 +428,85 @@ func (h host) start() (status, error) {
 			}
 		}
 	}
-	if err = os.Remove(filepath.Join(h.dir, "desktop-status.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return st, err
+	if !h.headless {
+		if err = os.Remove(h.statusPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return st, err
+		}
 	}
 	if _, err = output("start", h.name); err != nil {
 		return st, errors.New("Could not start the gateway. Check Docker and try again.")
 	}
 	return status{Stage: "connecting", Workspace: h.workspace(), Managed: true}, nil
 }
+
+func (h host) setupLog() string {
+	if h.headless {
+		return filepath.Join(h.dir, "host-setup.log")
+	}
+	return filepath.Join(h.dir, "desktop-setup.log")
+}
+
+func (h host) statusPath() string {
+	if h.headless {
+		return filepath.Join(h.dir, "headless-status.json")
+	}
+	return filepath.Join(h.dir, "desktop-status.json")
+}
+
+func (h host) createArgs(uid, gid, socketMount string) []string {
+	args := []string{"create", "--name", h.name, "--label", "org.belltower.desktop=" + h.label,
+		"--label", "org.belltower.runtime=" + h.config.Version, "--init", "--read-only", "--cap-drop", "ALL",
+		"--security-opt", "no-new-privileges", "--user", uid, "--group-add", gid, "--tmpfs", "/tmp:rw,nosuid,nodev",
+		"--mount", socketMount, "--mount", "type=bind,src=" + h.dir + ",dst=/state",
+		"-e", "DOCKER_HOST=unix:///run/desktop-engine.sock", "-e", "HOME=/state", "-e", "BT_WORKSPACE_NETWORK=offline"}
+	command := []string{"headless"}
+	if h.headless {
+		args = append(args, "--restart", "unless-stopped")
+	} else {
+		args = append(args, "--publish", "127.0.0.1::7427")
+		command = []string{"desktop", "--device-port", "7427", "--device-container"}
+	}
+	args = append(args, h.tagged("host"), "python3", "/opt/belltower/deploy/routed-host/host.py")
+	args = append(args, command...)
+	return append(args, "--state", "/state", "--origin", h.config.Origin, "--server", "/usr/local/bin/bt-server",
+		"--connection", "openrouter", "--image", h.tagged("workspace"))
+}
+
+func (h host) stop() error {
+	label, phase, _, _ := h.inspect()
+	if label != h.label {
+		return errors.New("This installation does not manage that host.")
+	}
+	if phase == "running" || phase == "restarting" {
+		_, err := output("stop", "--time", "8", h.name)
+		return err
+	}
+	return nil
+}
+
 func main() {
 	if len(os.Args) != 4 {
 		fmt.Fprintln(os.Stderr, "Usage: desktop-host status|start|stop RESOURCE_DIR STATE_DIR")
 		os.Exit(2)
 	}
-	h, err := load(os.Args[2], os.Args[3])
+	action, headless := strings.CutPrefix(os.Args[1], "headless-")
+	dir := os.Args[3]
+	if headless {
+		dir = filepath.Clean(dir)
+	}
+	h, err := load(os.Args[2], dir)
+	if headless {
+		h.headless = true
+		if err == nil {
+			h.name = "belltower-host-" + h.label[:12]
+			err = h.runHeadless(action, os.Stdout)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	st := status{}
 	if err == nil {
 		switch os.Args[1] {
@@ -412,12 +515,7 @@ func main() {
 		case "start":
 			st, err = h.start()
 		case "stop":
-			label, phase, _ := h.inspect()
-			if label != h.label {
-				err = errors.New("This app does not manage that host.")
-			} else if phase == "running" || phase == "restarting" {
-				_, err = output("stop", "--time", "8", h.name)
-			}
+			err = h.stop()
 			st = h.status()
 		default:
 			err = errors.New("Unknown host action.")

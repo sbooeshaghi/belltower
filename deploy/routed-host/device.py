@@ -90,14 +90,8 @@ class Device:
         try:
             http = app["http"]
             if not self.owner:
-                known = await desktop_host.identity(http, self.origin, self.pin, self.enrollment)
-                owner = (known["owner"] if known else await desktop_host.pair(
-                    http, self.origin, self.state, self.pin, self.cert, self.enrollment, self.status))
-                if not isinstance(owner, str) or not re.fullmatch(ORCID_ID, owner):
-                    raise ValueError("OpenSci could not verify the owner of this computer.")
-                desktop_host.save(self.state / "desktop-binding.json",
-                                  {"origin": self.origin, "pin": self.pin, "owner": owner})
-                self.owner = owner
+                self.owner = await desktop_host.registered_owner(
+                    http, self.origin, self.state, self.pin, self.cert, self.enrollment, self.status)
             await connect(http, self.origin, self.pin, self.enrollment, self.cert, self.relay_port, self.status)
         except (ClientError, TimeoutError, OSError, ValueError) as exc:
             self.status("error", message=str(exc) if isinstance(exc, ValueError)

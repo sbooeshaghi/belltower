@@ -4,7 +4,13 @@ A guest signs in at the router's HTTPS address. The workspace owner's computer c
 
 ## Connect a host
 
-For a Mac, open the [Belltower desktop app](../desktop/README.md) and choose **New workspace** to work locally. **Share via OpenSci** registers the computer through ORCID and connects it outbound. The following commands support a manually enrolled host.
+On a Linux server, run `belltower host` after installation. Approve the matching code with ORCID and open the workspace from your Mac or browser. The server checks its workspace runtime and connects outbound to OpenSci. See the [Linux installation and existing-host instructions](../../docs/install.md#host-on-a-linux-server).
+
+On a Mac, open the desktop app and choose **New workspace** to work locally. **Share via OpenSci** registers the computer through ORCID and connects it outbound. [Desktop app](../desktop/README.md)
+
+### Manual operator enrollment
+
+Installations with a statically configured router can still use the following commands.
 
 Install the [team host prerequisites](../reference-host/README.md), build the Belltower binaries and workspace image, and choose a private state directory. Run from the repository root with Python 3.11 or later and the reference host's Python dependencies.
 

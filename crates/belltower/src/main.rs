@@ -62,6 +62,14 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum CommandSet {
     Chat(ChatArgs),
+    /// Host a workspace on this Linux server and connect from Belltower or a browser.
+    Host {
+        #[arg(default_value = "start", value_parser = ["start", "status", "stop"])]
+        action: String,
+        /// Private host data directory (defaults to ~/.belltower-host).
+        #[arg(long)]
+        state: Option<PathBuf>,
+    },
     /// Serve the shared browser workspace from the native harness.
     Workspace {
         /// Run project tools inside an existing workspace container.
@@ -364,6 +372,7 @@ struct StatusArgs {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command.unwrap_or(CommandSet::Chat(ChatArgs::default())) {
+        CommandSet::Host { action, state } => launcher::run_host(&action, state),
         CommandSet::Chat(args) => run_chat(args).await,
         CommandSet::Workspace {
             host,

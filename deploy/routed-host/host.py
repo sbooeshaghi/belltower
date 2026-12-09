@@ -154,10 +154,23 @@ async def serve(args, state, pin, cert, secret):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise ValueError("Another gateway already runs this host.") from exc
-        await run_gateway(args, state, pin, cert, secret)
+        report = None
+        if getattr(args, "action", None) == "headless":
+            from headless import prepare, reporter
+            report = reporter(state)
+            report("starting")
+        try:
+            if report:
+                args.owner = await prepare(state, https_origin(args.origin), pin, cert, secret, args.image, report)
+            await run_gateway(args, state, pin, cert, secret, report)
+        except (ClientError, TimeoutError, OSError, ValueError) as exc:
+            if report:
+                report("error", message=str(exc) if isinstance(exc, (ValueError, OSError))
+                       else "Could not reach OpenSci to register the host. Run belltower host again.")
+            raise
 
 
-async def run_gateway(args, state, pin, cert, secret):
+async def run_gateway(args, state, pin, cert, secret, report=None):
     origin = https_origin(args.origin)
     device = None
     if getattr(args, "device_port", None) is not None:
@@ -183,7 +196,8 @@ async def run_gateway(args, state, pin, cert, secret):
     site = web.TCPSite(runner, "127.0.0.1", 0, ssl_context=context)
     try:
         await site.start()
-        print(path, flush=True)
+        if not report:
+            print(path, flush=True)
         relay_port = runner.addresses[0][1]
         if device:
             container = getattr(args, "device_container", False)
@@ -194,7 +208,9 @@ async def run_gateway(args, state, pin, cert, secret):
             await device.start(app, local_port, relay_port, container=container)
             await asyncio.Future()
         else:
-            await connect(app["http"], origin, pin, secret, cert, relay_port)
+            if report:
+                report("connecting")
+            await connect(app["http"], origin, pin, secret, cert, relay_port, report)
     finally:
         if device:
             await device.close()
@@ -204,7 +220,7 @@ async def run_gateway(args, state, pin, cert, secret):
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["enroll", "serve", "desktop"])
+    parser.add_argument("action", choices=["enroll", "serve", "desktop", "headless"])
     parser.add_argument("--state", required=True, type=Path)
     parser.add_argument("--origin", default="https://opensci.chat")
     parser.add_argument("--owner")

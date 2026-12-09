@@ -28,6 +28,12 @@ A new host generates its certificate and enrollment secret locally. The owner ap
 
 The desktop package contains the host setup and an isolated workspace runtime or its build inputs. Only the gateway can manage the local engine. Worker containers receive their workspace volume. Closing a workspace window disconnects its client; stopping the host is a separate action. A second computer must be able to host with its own keys and join the first computer from the same app.
 
+## Headless hosting
+
+On a Linux server, `belltower host` starts a persistent gateway on the owner's local Docker engine. The first start checks that the gateway can run the workspace image, then pairs the server using the same ORCID approval as desktop sharing. An existing registration reuses its verified owner. The command presents the owner’s workspace link after the router acknowledges the gateway. The browser and Mac app use the existing workspace route and invitation flow.
+
+Repeated starts use the same identity, access database, journals and Docker volumes. Closing SSH only disconnects the operator. Stopping the host is explicit. A Docker permission error must be visible before enrollment or a ready message. Test fresh approval, an already enrolled server, restart, and owner and guest access through the routed gateway.
+
 ## Checks for the desktop and shared gateway
 
 - Scope drafts, unread markers and closed subagent tabs to the host, workspace and participant. Two Macs can hold copies of the same workspace and serve them through the same OpenSci origin.

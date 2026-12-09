@@ -22,6 +22,30 @@ pub(crate) enum TuiLaunchMode {
     ResumePicker,
 }
 
+pub(crate) fn run_host(action: &str, state: Option<PathBuf>) -> Result<()> {
+    let resources = std::env::current_exe()?.with_file_name("belltower-host");
+    let helper = resources.join("hostctl");
+    if !helper.is_file() {
+        return Err(BelltowerError::Config(
+            "Install the Linux host bundle or run deploy/routed-host/install from a Belltower checkout. On a Mac, use New workspace in Belltower.".into()
+        ));
+    }
+    let state = state
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".belltower-host"))
+        })
+        .ok_or_else(|| BelltowerError::Config("Set --state to a private host directory.".into()))?;
+    let status = Command::new(helper)
+        .arg(format!("headless-{action}"))
+        .arg(resources)
+        .arg(std::path::absolute(state)?)
+        .status()?;
+    if !status.success() {
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    Ok(())
+}
+
 pub(crate) fn run_workspace(
     host: Option<String>,
     port: Option<u16>,
