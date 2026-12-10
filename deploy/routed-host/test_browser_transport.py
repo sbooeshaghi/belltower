@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import errno
 import hashlib
 import os
 import secrets
@@ -39,11 +40,23 @@ def browser_command(root, url):
             "--user-data-dir=" + str(root / "chrome"), "--ignore-certificate-errors-spki-list=" + outer_key, url]
 
 
+async def remove_browser_directory(directory):
+    # A Chromium helper can finish flushing the profile just after the main process exits.
+    for attempt in range(6):
+        try:
+            directory.cleanup()
+            return
+        except OSError as error:
+            if error.errno != errno.ENOTEMPTY or attempt == 5:
+                raise
+            await asyncio.sleep(0.1 * 2**attempt)
+
+
 @unittest.skipUnless(os.environ.get("BT_TEST_BROWSER"), "set BT_TEST_BROWSER to Chromium or webkit")
 class BrowserTransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_pinned_stream_and_private_workspace_cookie(self):
         directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
+        self.addAsyncCleanup(remove_browser_directory, directory)
         root = Path(directory.name)
         pin, der, credential = host.initialize(root / "workspace")
         other, other_der, other_credential = host.initialize(root / "other")
