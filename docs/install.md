@@ -11,7 +11,7 @@ For an invitation, open the original link and choose **Open in Belltower**. To h
 
 ## Install the Mac CLI
 
-Choose the [Apple silicon or Intel CLI archive](https://opensci.chat/download/#cli). The CLI also ships on [GitHub Releases](https://github.com/sbooeshaghi/belltower/releases). To verify a v0.1.3 archive, run `shasum -a 256` on the downloaded file and compare it with its entry in the release’s **SHA256SUMS**.
+Download the v0.1.3 CLI archive for [Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.3/belltower-v0.1.3-aarch64-apple-darwin.tar.gz) or [Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.3/belltower-v0.1.3-x86_64-apple-darwin.tar.gz). Run `shasum -a 256` on the downloaded file and compare it with its entry in the release’s [SHA256SUMS](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.3/SHA256SUMS).
 
 Expand the archive and keep all four executables together. In Terminal, type `cd` followed by a space, drag the extracted folder into the window, and press Return. Run `./belltower --version` to verify the install and `./belltower` to open a terminal chat. A local CLI chat runs without Docker or OpenSci sign-in.
 

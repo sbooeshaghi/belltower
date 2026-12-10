@@ -8,13 +8,20 @@ Belltower is an open-source Rust harness built around a **session trace**. It re
 
 ## Install Belltower
 
-**[Download Belltower for Mac](https://opensci.chat/download/)** (macOS 13+, Apple silicon and Intel). Open the ZIP, drag **Belltower.app** into **Applications**, and open it. The v0.1.3 desktop preview is ad-hoc signed and Apple notarization is pending. [First-open guidance](https://support.apple.com/en-us/102445) · [GitHub release files](https://github.com/sbooeshaghi/belltower/releases/tag/v0.1.3)
+**Mac app preview v0.1.3** · macOS 13 or later · [Download for Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.3/Belltower-Apple-silicon.zip) · [Download for Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.3/Belltower-Intel.zip)
+
+Find your chip in **Apple menu → About This Mac**. Open the matching ZIP, drag **Belltower.app** into **Applications**, and open it. This preview is ad-hoc signed and awaiting Apple notarization. [First-open guidance](https://support.apple.com/en-us/102445) · [OpenSci downloads and checksums](https://opensci.chat/download/)
 
 Open an invitation to join someone’s workspace. To start your own, run Docker and choose **New workspace**. Local work needs no OpenSci account. Choose **Share via OpenSci** when you want to invite someone.
 
-- **Mac CLI** — [Download the terminal tools](https://opensci.chat/download/#cli). Expand the archive, keep the executables together, and run `./belltower` from that folder. [CLI installation and PATH](docs/install.md#install-the-mac-cli)
+- **Mac CLI** — Expand the archive, keep the executables together, and run `./belltower` from that folder. [CLI downloads and PATH setup](docs/install.md#install-the-mac-cli)
 - **Ubuntu 24.04** — Run `curl -fsSL https://opensci.chat/install.sh | sh`. Choose **Local chat** for terminal use or **Host** to connect from your Mac. [Ubuntu host guide](docs/agent-install.md)
-- **Working with an agent?** Copy an [installation prompt for the app, CLI, or server](https://opensci.chat/download/#agent).
+
+**Ask your agent to install the Mac app**
+
+> Install the Belltower Mac preview from the sbooeshaghi/belltower GitHub release. Choose the ZIP for my Mac, verify its published SHA-256, and put Belltower.app in Applications. Leave the first-open approval to me.
+
+[Copy a prompt for the Mac app, Mac CLI, or Ubuntu host](https://opensci.chat/download/#agent)
 
 ## How it fits together
 
