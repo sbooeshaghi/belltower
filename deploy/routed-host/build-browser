@@ -1,8 +1,15 @@
 #!/bin/sh
 set -eu
-cd "$(dirname "$0")/browser"
-out=${1:?pass an absolute output directory}
+out=${1:?pass an output directory}
 mkdir -p "$out"
-GOOS=js GOARCH=wasm go build -mod=readonly -trimpath -ldflags="-s -w" -o "$out/client.wasm" .
-gzip -n -9 -c "$out/client.wasm" >"$out/client.wasm.gz"
-cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$out/wasm_exec.js"
+out=$(cd "$out" && pwd)
+cd "$(dirname "$0")/../.."
+version=$(sed -n '/^name = "wasm-bindgen"$/ { n; s/^version = "\(.*\)"/\1/p; }' Cargo.lock)
+if [ "$(wasm-bindgen --version 2>/dev/null || true)" != "wasm-bindgen $version" ]; then
+  echo "Install the matching build tool: cargo install --locked --version $version wasm-bindgen-cli" >&2
+  exit 1
+fi
+cargo build --locked --release --target wasm32-unknown-unknown -p bt-routed-client
+wasm-bindgen --target web --no-typescript --out-name workspace-tls --out-dir "$out" \
+  "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/bt_routed_client.wasm"
+gzip -n -9 -c "$out/workspace-tls_bg.wasm" > "$out/workspace-tls_bg.wasm.gz"

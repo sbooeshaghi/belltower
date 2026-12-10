@@ -34,6 +34,8 @@ committed messages. The hosting database contains only the pair and root ID.
 
 A desktop host runs the gateway, worker and journal on the owner's machine. The Mac opens its own workspaces on a private, authenticated loopback connection and loads the workspace UI from that gateway. Sharing a workspace enables OpenSci to verify ORCID identities and relay encrypted connections to it. Guests load the same workspace client from OpenSci and pin the certificate from the invitation. Membership, provider credentials, files and execution history belong to the host. [Desktop setup](../../deploy/desktop/README.md) · [Routed workspace design](../planning/routed-workspaces.md)
 
+The Mac app and Linux CLI use `bt-hostctl` to manage the host runtime. The routed web client uses `bt-routed-client` (Rust compiled to WebAssembly) to carry the same workspace HTTP requests and event stream over a host-pinned TLS connection. The browser keeps the host session cookie inside that connection.
+
 Reasoning is optional evidence. A completed answer or tool request can carry
 provider-disclosed text, a summary, opaque replay data, or no reasoning.
 Record what arrived and keep summaries identifiable. Model and endpoint

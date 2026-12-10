@@ -32,9 +32,10 @@ An existing manually enrolled Mac host can add `--device-port 0` to its usual `s
 
 ## Run a router
 
-Build the browser client using Go and the pinned module dependency. Put the output beside the router code.
+Router maintainers build the browser transport with Rust, a WebAssembly-capable Clang and the matching wasm-bindgen CLI. The build command prints the required CLI version if it is missing. On macOS, point `CC_wasm32_unknown_unknown` at a WebAssembly-capable LLVM clang. The Linux installer and the Mac app use the published router assets.
 
 ```sh
+rustup target add wasm32-unknown-unknown
 deploy/routed-host/build-browser "$PWD/deploy/routed-host/build"
 ```
 

@@ -216,7 +216,10 @@ def application(config, assets, build, *, signin=None):
         web.get("/", home), web.get("/health", health), web.get("/install.sh", installer),
         web.get("/connect/{pin:" + PIN + "}/workspace", workspace),
         web.get("/connect/assets/{name}", asset),
-        web.get(r"/connect/{name:bootstrap\.mjs|invitation\.mjs|home\.mjs|wasm_exec\.js|client\.wasm}", client_asset),
+        web.get(r"/connect/{name:bootstrap\.mjs|invitation\.mjs|home\.mjs|transport\.mjs}", client_asset),
+        web.get(r"/connect/{name:workspace-tls\.js|workspace-tls_bg\.wasm}", client_asset),
+        # Installed assets can finish loading in tabs opened before a router upgrade.
+        web.get(r"/connect/{name:wasm_exec\.js|client\.wasm}", client_asset),
         web.get("/connect/login/{pin:" + PIN + "}", login),
         web.get("/connect/login/desktop", login),
         web.get("/auth/callback", callback), web.post("/connect/logout", logout),

@@ -18,7 +18,7 @@ from relay import until_either
 from test_router import TestOrcid
 
 
-async def router_fixture(root):
+async def router_fixture(root, *, hosts=None, build=None, routes=()):
     cert, key = root / "router.pem", root / "router.key"
     subprocess.run(
         [
@@ -60,13 +60,14 @@ async def router_fixture(root):
     app = router.application(
         {
             "origin": origin,
-            "hosts": {},
+            "hosts": hosts or {},
             "host_registry": str(root / "registry.sqlite"),
         },
         assets,
-        root,
+        build or root,
         signin=TestOrcid(),
     )
+    app.add_routes(routes)
     runner = web.AppRunner(app)
     await runner.setup()
     router_site = web.SockSite(runner, sock, ssl_context=tls)

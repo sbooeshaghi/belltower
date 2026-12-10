@@ -48,30 +48,6 @@ function chooseClient(desktopURL) {
   }, {once:true}));
 }
 
-function browserFetch(send) {
-  return async (path, options = {}) => {
-    const body = options.body instanceof Blob ? new Uint8Array(await options.body.arrayBuffer())
-      : new TextEncoder().encode(options.body ?? '');
-    const signal = options.signal ?? new AbortController().signal;
-    const result = await send(options.method || 'GET', path,
-      JSON.stringify(Object.fromEntries(new Headers(options.headers))), body, signal);
-    const init = {status:result.status, headers:result.headers};
-    if ([204, 205, 304].includes(result.status)) { result.close(); return new Response(null, init); }
-    let closed = false;
-    function finish() { if (!closed) { closed = true; result.close(); } }
-    const stream = new ReadableStream({
-      async pull(controller) {
-        const data = await result.read();
-        if (closed) return;
-        if (data === null) { closed = true; controller.close(); }
-        else controller.enqueue(data);
-      },
-      cancel:finish
-    });
-    return new Response(stream, init);
-  };
-}
-
 async function start() {
   const entry = await prepareWorkspaceLink(window, {inviteKey, returnKey, shareKey}, chooseClient);
   if (entry === 'invalid') return invalidInvitation();
@@ -98,15 +74,8 @@ async function start() {
     history.replaceState(null,'',location.pathname+dest);
   }
   page.textContent = 'Connecting securely to the workspace…';
-  await import('./wasm_exec.js');
-  const go = new Go();
-  const {instance} = await WebAssembly.instantiateStreaming(fetch('/connect/client.wasm'), go.importObject);
-  void go.run(instance).catch(failed);
-  const wire = new URL('/connect/wire/' + pin, location.origin);
-  wire.protocol = 'wss:';
-  const send = openWorkspaceTLS(wire.href, pin, (await peer.json()).certificate);
-  if (typeof send !== 'function') throw new Error(send);
-  const request = browserFetch(send);
+  const {workspaceFetch} = await import('./transport.mjs');
+  const request = await workspaceFetch(pin, (await peer.json()).certificate);
   const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const challenge = base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
   const grant = await fetch('/connect/grant/' + pin, {method:'POST', body:new URLSearchParams({challenge}), redirect:'error'});
