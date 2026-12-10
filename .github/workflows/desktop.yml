@@ -1,10 +1,18 @@
 name: Belltower desktop
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing published tag to package with its verified Linux runtimes (leave empty for a development build)
+        type: string
 permissions:
   contents: read
+env:
+  RUSTUP_TOOLCHAIN: 1.93.0
 
 jobs:
   runtime:
+    if: inputs.release_tag == ''
     strategy:
       fail-fast: false
       matrix:
@@ -42,6 +50,7 @@ jobs:
 
   app:
     needs: runtime
+    if: ${{ !cancelled() && (inputs.release_tag != '' || needs.runtime.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
@@ -51,6 +60,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -58,9 +69,27 @@ jobs:
         with:
           toolchain: 1.93.0
       - uses: actions/download-artifact@v4
+        if: inputs.release_tag == ''
         with:
           name: runtime-${{ matrix.arch }}
           path: ${{ runner.temp }}/runtime
+      - name: Get the matching runtime from the published release
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          test "$TAG" = "v$version"
+          case "$ARCH" in arm64) cpu=aarch64 ;; amd64) cpu=x86_64 ;; *) exit 1 ;; esac
+          bundle="belltower-$TAG-$cpu-unknown-linux-gnu"
+          cd "$RUNNER_TEMP"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$bundle.tar.gz" --pattern SHA256SUMS
+          awk -v file="./$bundle.tar.gz" '$2 == file {print; found++} END {if (found != 1) exit 1}' SHA256SUMS | shasum -a 256 --check
+          tar -xzf "$bundle.tar.gz" "$bundle/belltower-host/runtime.json" "$bundle/belltower-host/runtime.tar.gz"
+          mv "$bundle/belltower-host" runtime
       - name: Test workspace navigation in WebKit
         run: sh deploy/desktop/test-navigation
       - name: Package, sign and check the app
