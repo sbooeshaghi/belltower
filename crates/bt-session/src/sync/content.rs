@@ -183,8 +183,12 @@ impl RemoteContent {
         Ok(report)
     }
 
-    pub(super) fn has_session(&self, id: SessionId, hash: &PortableHash) -> Result<bool> {
-        Ok(manifest_ref(&self.db, &id.to_string(), hash)?.is_some())
+    pub(super) fn session_manifest_hash(
+        &self,
+        id: SessionId,
+        hash: &PortableHash,
+    ) -> Result<Option<PortableHash>> {
+        manifest_ref(&self.db, &id.to_string(), hash)
     }
 
     pub fn manifest(&self, kind: RemoteSnapshotScope, snapshot: &PortableHash) -> Result<Vec<u8>> {

@@ -6,7 +6,7 @@ use crate::{
     SESSION_BT_CHECKSUMS, SESSION_BT_MANIFEST, SessionBundleChecksums, export::hash_bytes,
     validate_session_bundle_directory,
 };
-use bt_core::{PortableHash, Result, SessionId};
+use bt_core::{PortableHash, Result, SessionBundleManifest, SessionId};
 use std::{fs, io::ErrorKind, path::Path};
 
 impl RemoteContent {
@@ -26,7 +26,9 @@ impl RemoteContent {
             let Ok(hash) = PortableHash::new(format!("sha256:{name}")) else {
                 continue;
             };
-            if !entry.file_type()?.is_dir() || self.has_session(session_id, &hash)? {
+            if !entry.file_type()?.is_dir()
+                || self.session_manifest_hash(session_id, &hash)?.is_some()
+            {
                 continue;
             }
             let path = entry.path();
@@ -59,6 +61,18 @@ impl RemoteContent {
         if hash_bytes(&sums) != *hash {
             return Err(invalid_sync("bundle checksums changed during push"));
         }
+        if let Some(stored_hash) = self.session_manifest_hash(session_id, hash)? {
+            if stored_hash != hash_bytes(manifest) {
+                let mut stored = Vec::new();
+                self.copy_file(&stored_hash, &mut stored)?;
+                if !only_writer_version_changed(&stored, manifest)? {
+                    return Err(invalid_sync(format!(
+                        "snapshot {hash} already has different manifest bytes"
+                    )));
+                }
+            }
+            return Ok(RemoteStorageReport::default());
+        }
         let sums: SessionBundleChecksums = serde_json::from_slice(&sums)?;
         let files = sums
             .files
@@ -74,4 +88,19 @@ impl RemoteContent {
             legacy,
         )
     }
+}
+
+// The session address hashes the inventory; the stored manifest also records
+// the exporter. Permit only that version to differ, preserving all other bytes.
+fn only_writer_version_changed(stored: &[u8], incoming: &[u8]) -> Result<bool> {
+    let original: SessionBundleManifest = serde_json::from_slice(stored)?;
+    let mut candidate: SessionBundleManifest = serde_json::from_slice(incoming)?;
+    if candidate.producer.name != "belltower"
+        || candidate.producer.version == original.producer.version
+        || serde_json::to_vec_pretty(&candidate)? != incoming
+    {
+        return Ok(false);
+    }
+    candidate.producer.version = original.producer.version;
+    Ok(serde_json::to_vec_pretty(&candidate)? == stored)
 }

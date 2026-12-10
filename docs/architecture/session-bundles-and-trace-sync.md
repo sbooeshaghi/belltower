@@ -549,6 +549,10 @@ only new records. Each distinct file has one ordered list of content references.
 The snapshot receipt points to the original manifest, whose inventory supplies
 the paths and file hashes for reconstruction. SQLite commits the new content
 and its snapshot together. Input validation still reads the full export.
+When a newer Belltower release pushes the same session evidence, the remote
+retains its first manifest byte for byte. A change limited to the writer
+version in a canonically encoded session manifest is an idempotent push.
+Other conflicting manifests at that address fail validation.
 The existing journal and portable formats supply all evidence for this operation.
 
 Conceptual remote objects:

@@ -1,4 +1,4 @@
-"""Run the shipped Rust/Wasm module through the real, account-bound router in Chrome."""
+"""Run the shipped Rust/Wasm module through the account-bound router in Chromium or macOS WebKit."""
 
 import asyncio
 import base64
@@ -21,7 +21,25 @@ import router
 from routed_test_client import login, router_fixture
 
 
-@unittest.skipUnless(os.environ.get("BT_TEST_BROWSER"), "set BT_TEST_BROWSER to the Chromium executable")
+def browser_command(root, url):
+    browser = os.environ["BT_TEST_BROWSER"]
+    cert = root / "router.pem"
+    # Both browser fixtures trust only the temporary outer router. The production
+    # transport independently verifies the certificate of the invited workspace.
+    if browser == "webkit":
+        runner, der = root / "webkit-test", root / "router.der"
+        der.write_bytes(ssl.PEM_cert_to_DER_cert(cert.read_text()))
+        subprocess.run(["xcrun", "clang", "-fobjc-arc", "-framework", "Cocoa", "-framework", "WebKit",
+                        "-framework", "Security", router.HERE / "tests/webkit-transport.m", "-o", runner], check=True)
+        return [runner, url, der]
+    spki = subprocess.check_output(["openssl", "x509", "-in", cert, "-noout", "-pubkey"])
+    spki = subprocess.check_output(["openssl", "pkey", "-pubin", "-outform", "DER"], input=spki)
+    outer_key = base64.b64encode(hashlib.sha256(spki).digest()).decode()
+    return [browser, "--headless=new", "--disable-gpu", "--no-first-run", "--disable-background-networking",
+            "--user-data-dir=" + str(root / "chrome"), "--ignore-certificate-errors-spki-list=" + outer_key, url]
+
+
+@unittest.skipUnless(os.environ.get("BT_TEST_BROWSER"), "set BT_TEST_BROWSER to Chromium or webkit")
 class BrowserTransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_pinned_stream_and_private_workspace_cookie(self):
         directory = tempfile.TemporaryDirectory()
@@ -34,6 +52,7 @@ class BrowserTransportTests(unittest.IsolatedAsyncioTestCase):
         finished = asyncio.Event()
         result = asyncio.get_running_loop().create_future()
         requests, wire = [], bytearray()
+        attempts = {"GET": 0, "POST": 0}
         cookie = "private=" + secrets.token_hex(16)
         http_cookie = None
 
@@ -72,6 +91,36 @@ class BrowserTransportTests(unittest.IsolatedAsyncioTestCase):
             await finished.wait()
             return response
 
+        async def preview(request):
+            if request.headers.get("If-None-Match") == '"preview"':
+                return web.Response(status=304)
+            return web.Response(text=str(request.transport.get_extra_info("peername")), headers={"ETag": '"preview"'})
+
+        async def disconnect(request):
+            method = request.method
+            attempts[method] += 1
+            if attempts[method] == 1:
+                # The workspace accepted the request. Lose the reply on this connection.
+                request.transport.abort()
+            return web.Response(text=method)
+
+        async def upload(request):
+            return web.Response(text=str(len(await request.read())))
+
+        async def download(request):
+            response = web.StreamResponse()
+            await response.prepare(request)
+            chunk = b"f" * (64 * 1024)
+            for _ in range(36):
+                for _ in range(16):
+                    await response.write(chunk)
+                await asyncio.sleep(0.001)
+            return response
+
+        async def stalled_headers(request):
+            await finished.wait()
+            return web.Response()
+
         workspace = web.Application()
         workspace.add_routes(
             [
@@ -80,6 +129,11 @@ class BrowserTransportTests(unittest.IsolatedAsyncioTestCase):
                 web.get("/identity", identity),
                 web.get("/redirect", redirect),
                 web.get("/wait", wait),
+                web.get("/preview", preview),
+                web.route("*", "/disconnect", disconnect),
+                web.post("/upload", upload),
+                web.get("/download", download),
+                web.get("/stalled", stalled_headers),
             ]
         )
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -138,11 +192,7 @@ class BrowserTransportTests(unittest.IsolatedAsyncioTestCase):
 
             await forward(source, SimpleNamespace(send_bytes=send))
 
-        # Trust only the temporary outer router key in this browser profile. The inner
-        # certificate is still verified by the production Rust transport.
-        spki = subprocess.check_output(["openssl", "x509", "-in", root / "router.pem", "-noout", "-pubkey"])
-        spki = subprocess.check_output(["openssl", "pkey", "-pubin", "-outform", "DER"], input=spki)
-        outer_key = base64.b64encode(hashlib.sha256(spki).digest()).decode()
+        command = browser_command(root, origin + "/test")
         async with client(cookie_jar=DummyCookieJar()) as http:
             auth = await login(http, origin, "first")
             http_cookie = auth["Cookie"].partition("=")[2]
@@ -169,14 +219,7 @@ class BrowserTransportTests(unittest.IsolatedAsyncioTestCase):
                     await asyncio.wait_for(ready.wait(), 10)
                 with patch.object(relay, "forward", observe):
                     browser = await asyncio.create_subprocess_exec(
-                        os.environ["BT_TEST_BROWSER"],
-                        "--headless=new",
-                        "--disable-gpu",
-                        "--no-first-run",
-                        "--disable-background-networking",
-                        "--user-data-dir=" + str(root / "chrome"),
-                        "--ignore-certificate-errors-spki-list=" + outer_key,
-                        origin + "/test",
+                        *command,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                     )
@@ -192,6 +235,7 @@ class BrowserTransportTests(unittest.IsolatedAsyncioTestCase):
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
         self.assertEqual(requests, [("/stream", marker, origin, None, None)])
+        self.assertEqual(attempts, {"GET": 2, "POST": 1})
         self.assertGreater(len(wire), 100)
         self.assertNotIn(marker.encode(), wire)
         self.assertNotIn(cookie.encode(), wire)

@@ -26,9 +26,9 @@ fn main() -> std::process::ExitCode {
         host.and_then(|h| h.run_headless(action, &mut io::stdout().lock()))
     } else {
         let status = host.and_then(|h| match action.as_ref() {
-            "status" => Ok(h.status()),
+            "status" => h.status(),
             "start" => h.start(),
-            "stop" => h.stop().map(|_| h.status()),
+            "stop" => h.stop().and_then(|_| h.status()),
             _ => Err(io::Error::other("Unknown host action.")),
         });
         let response = status

@@ -250,7 +250,8 @@ jobs:
           set -euo pipefail
           test "$(find dist -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | wc -l | tr -d ' ')" = "5"
           cd dist
-          cp ../deploy/routed-host/install.sh install.sh
+          sed "s/^release_tag=''$/release_tag='$RELEASE_TAG'/" ../deploy/routed-host/install.sh > install.sh
+          grep -Fxq "release_tag='$RELEASE_TAG'" install.sh
           sha256sum ./*.tar.gz ./*.zip install.sh > SHA256SUMS
 
       - name: Upload complete GitHub release
@@ -267,5 +268,5 @@ jobs:
           set -euo pipefail
           export BELLTOWER_INSTALL_PREFIX="$RUNNER_TEMP/public-install"
           curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/install.sh" | sh -s -- --no-prompt
-          "$BELLTOWER_INSTALL_PREFIX/bin/belltower" --version
+          test "$("$BELLTOWER_INSTALL_PREFIX/bin/belltower" --version)" = "belltower ${RELEASE_TAG#v}"
           "$BELLTOWER_INSTALL_PREFIX/bin/belltower" host status --state "$RUNNER_TEMP/public-host-status"

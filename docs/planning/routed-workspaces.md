@@ -12,7 +12,13 @@ The invitation URL identifies the host by its certificate fingerprint. Its fragm
 
 The router can see who connected to which host, connection timing, and traffic volume. Its relay handles ciphertext. The browser and the current Mac app both load the workspace client from the OpenSci origin and trust that program to verify the host certificate. Losing a connection ends that client's streams. Reopening a chat reads the host's journal and does not submit an earlier command again.
 
-The routed browser transport is a Rust WebAssembly client. It pins the invited certificate, uses TLS 1.3, and carries the existing workspace HTTP requests and event streams over the router's binary WebSocket. Each connection to a host has its own in-memory HTTP cookie jar. Cancellation closes the affected request. Test the compiled client against a real TLS gateway, including streaming, a different certificate, and the privacy of the bytes the relay handles.
+The routed browser transport is a Rust WebAssembly client. It pins the invited certificate, uses TLS 1.3, and carries the existing workspace HTTP requests and event streams over the router's binary WebSocket. Each workspace client has a private in-memory HTTP cookie jar that it reuses when reconnecting to that host. Cancellation closes the affected request. Test the compiled client against a real TLS gateway, including streaming, a different certificate, and the privacy of the bytes the relay handles.
+
+If a pooled connection drops before returning headers, the client may retry a
+GET once on a fresh connection. It sends each POST only once. Uploads can
+continue while bytes make progress. An idle connection or request awaiting
+headers times out. The receive buffer holds up to 32 MiB of unread ciphertext
+per connection. Larger files stream as the reader consumes them.
 
 The first acceptance test uses two ORCID accounts, a Mac host, and Lean in an isolated workspace. Disconnect the guest after the proof has entered the compiler. Reopen the same chat, export it, and check the journal for one invocation, one successful finish and the expected proof output. The router must work without a per-host DNS or certificate-authority registration.
 

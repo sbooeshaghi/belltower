@@ -39,6 +39,8 @@ rustup target add wasm32-unknown-unknown
 deploy/routed-host/build-browser "$PWD/deploy/routed-host/build"
 ```
 
+Deploy the generated JavaScript and Wasm together with `transport.mjs` and `bootstrap.mjs` from the same release. After replacing the client, reload any open workspace tabs to use the new build.
+
 Set `BT_ROUTE_CONFIG` to the path of a private JSON file with `origin`, `environment` (`production` or `sandbox`), the ORCID application's `client_id` and `client_secret`, and a `hosts` object containing the enrolled hash pairs. Register `<origin>/auth/callback` with ORCID. Start `python3 deploy/routed-host/router.py` behind HTTPS. The default listener is `127.0.0.1:7426`. The router needs its own code, the built browser client, and the workspace UI assets.
 
 To allow self-service desktop hosting, set `host_registry` to a persistent, private SQLite file writable by the router and install OpenSSL. `hosts` can be empty. To let an existing manually enrolled host move into the app, map its fingerprint to its verified owner ORCID in an optional `host_owners` object. Keep the same router origin and registry volume across upgrades.

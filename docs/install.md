@@ -15,7 +15,7 @@ curl -fsSL https://opensci.chat/install.sh | sh
 
 The installer verifies the GitHub release checksum, places the binaries in `~/.local/bin`, and offers **Local chat** or **Host**. Local chat runs on this machine without Docker or OpenSci sign-in. Model providers have their own configuration. Hosting requires a local Docker Engine that answers `docker info` under this account. A local rootless engine works too.
 
-Press Enter to finish installation without starting either mode. For scripts, pipe to `sh -s -- --no-prompt`. Run the printed executable path if your shell cannot find `belltower`. Rerun the installer to upgrade. It preserves the host state and Docker volumes. If an older gateway is running, stop it when ready and start it again to use the new runtime.
+Press Enter to finish installation without starting either mode. For scripts, pipe to `sh -s -- --no-prompt`. Run the printed executable path if your shell cannot find `belltower`. Rerun the OpenSci installer to upgrade or repair missing and damaged files. A v0.1.3 or newer tagged installer downloads its own release. The installer verifies a replacement before switching the CLI and keeps the host state and Docker volumes. If an older gateway is running, stop it when ready and start it again to use the new runtime.
 
 From a source checkout, `./deploy/routed-host/install` builds the Linux host launcher and controller with Rust, Git and Python 3.11+. The source installation builds the Docker images on first start. The binary release includes prebuilt images.
 

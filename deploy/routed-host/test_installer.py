@@ -36,13 +36,15 @@ class Installation:
         tools.mkdir()
         # Restrict PATH to Ubuntu base utilities. No compiler, Docker, or Python.
         for tool in ("uname", "tar", "gzip", "sha256sum", "awk", "mktemp", "flock",
-                     "mkdir", "rm", "mv", "ln", "readlink", "cp"):
+                     "mkdir", "rm", "mv", "ln", "readlink", "cp", "cmp"):
             (tools / tool).symlink_to(shutil.which(tool))
         executable(tools / "curl", """#!/bin/sh
 set -eu
 while [ "$1" != --output ]; do shift; done
 case "$3" in
     https://github.com/sbooeshaghi/belltower/releases/latest/download/SHA256SUMS) name=SHA256SUMS ;;
+    https://github.com/sbooeshaghi/belltower/releases/download/v*/SHA256SUMS)
+        tag=${3%/*}; name=${tag##*/}/SHA256SUMS ;;
     https://github.com/sbooeshaghi/belltower/releases/download/v*/belltower-v*.tar.gz)
         name=${3##*/}; tag=${3%/*}; tag=${tag##*/}
         case "$name" in belltower-"$tag"-*) ;; *) exit 1 ;; esac ;;
@@ -59,16 +61,21 @@ cp "$BT_TEST_ASSETS/$name" "$2"
         with tarfile.open(archive, "w:gz") as tar:
             for name in ("belltower", "bt-server", "bt-tui", "bt-record",
                          "belltower-host/hostctl", "belltower-host/runtime.json", "belltower-host/runtime.tar.gz"):
-                data = b'#!/bin/sh\nprintf "[%s]\\n" "$*" >> "$BT_TEST_LOG"\n'
+                data = (b'#!/bin/sh\nprintf "[%s]\\n" "$*" >> "$BT_TEST_LOG"\n'
+                        b'umask > "$BT_TEST_LOG.umask"\n'
+                        + f'if [ "$1" = --version ]; then echo "belltower {version[1:]}"; fi\n'.encode())
                 item = tarfile.TarInfo(f"{folder}/{name}")
                 item.size = len(data)
                 item.mode = 0o755
                 tar.addfile(item, io.BytesIO(data))
-        (self.assets / "SHA256SUMS").write_text(f"{checksum(archive)}  ./{archive.name}\n")
+        sums = f"{checksum(archive)}  ./{archive.name}\n"
+        (self.assets / version).mkdir(exist_ok=True)
+        (self.assets / version / "SHA256SUMS").write_text(sums)
+        (self.assets / "SHA256SUMS").write_text(sums)
         return archive
 
-    def install(self):
-        with SCRIPT.open("rb") as stream:
+    def install(self, script=SCRIPT):
+        with script.open("rb") as stream:
             return subprocess.run(["/bin/sh", "-s", "--", "--no-prompt"], stdin=stream, cwd=self.root,
                                   env=self.env, capture_output=True, text=True, timeout=120)
 
@@ -76,6 +83,7 @@ cp "$BT_TEST_ASSETS/$name" "$2"
         import pty
         pid, fd = pty.fork()
         if pid == 0:
+            os.umask(0o027)
             os.execve("/bin/sh", ["sh", str(SCRIPT)], self.env)
         try:
             os.write(fd, key + b"\n")
@@ -108,6 +116,44 @@ class InstallerTests(unittest.TestCase):
         for key, command in [(b"l", "[]"), (b"h", "[host]")]:
             self.assertIn(b"Local chat", self.fixture.choose(key))
             self.assertEqual((self.fixture.root / "launches").read_text().splitlines()[-1], command)
+            self.assertEqual(int((self.fixture.root / "launches.umask").read_text(), 8), 0o027)
+
+    def test_same_version_repairs_missing_and_corrupt_files(self):
+        install = self.fixture
+        self.assertEqual(install.install().returncode, 0)
+        binary = install.prefix / "bin/belltower"
+        first = binary.resolve().parent
+        (first / "bt-server").unlink()
+        archive, = install.assets.glob("*.tar.gz")
+        verified = archive.read_bytes()
+        archive.write_bytes(b"partial download")
+        self.assertNotEqual(install.install().returncode, 0)
+        self.assertEqual(binary.resolve().parent, first)
+        archive.write_bytes(verified)
+        self.assertEqual(install.install().returncode, 0)
+        second = binary.resolve().parent
+        self.assertNotEqual(first, second)
+        self.assertTrue((second / "bt-server").is_file())
+        runtime = Path("belltower-host/runtime.tar.gz")
+        expected = (second / runtime).read_bytes()
+        (second / runtime).write_bytes(b"different runtime bytes")
+        self.assertEqual(install.install().returncode, 0)
+        repaired = binary.resolve().parent
+        self.assertEqual((repaired / runtime).read_bytes(), expected)
+        archive.unlink()
+        self.assertEqual(install.install().returncode, 0)
+        self.assertEqual(binary.resolve().parent, repaired)
+
+    def test_tagged_installer_uses_its_release_when_latest_changes(self):
+        install = self.fixture
+        pinned = install.root / "pinned.sh"
+        pinned.write_text(SCRIPT.read_text().replace("release_tag=''", "release_tag='v0.1.0'"))
+        install.fixture("v0.1.1")
+        result = install.install(pinned)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("belltower-v0.1.0-", str((install.prefix / "bin/belltower").resolve()))
+        (install.assets / "v0.1.0/SHA256SUMS").write_bytes((install.assets / "SHA256SUMS").read_bytes())
+        self.assertIn("does not match v0.1.0", install.install(pinned).stderr)
 
     def test_noninteractive_rerun_upgrade_and_bad_checksum(self):
         first = self.fixture.install()

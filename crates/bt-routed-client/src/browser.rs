@@ -6,9 +6,12 @@ use bytes::Bytes;
 use cookie_store::CookieStore;
 use futures_util::future::{self, AbortHandle, Abortable, Either};
 use gloo_timers::{callback::Timeout, future::TimeoutFuture};
-use http::{Request, header};
+use http::{Method, Request, Response, header};
 use http_body_util::{BodyExt, Full};
-use hyper::{body::Incoming, client::conn::http1};
+use hyper::{
+    body::{Body, Incoming},
+    client::conn::http1,
+};
 use hyper_util::rt::TokioIo;
 use js_sys::Uint8Array;
 use rustls::{
@@ -22,12 +25,14 @@ use std::{
     rc::Rc,
     sync::Arc,
 };
+use tokio::sync::watch;
 use tokio_rustls::TlsConnector;
 use url::Url;
 use wasm_bindgen::{closure::Closure, prelude::*};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{AbortSignal, Headers};
 
+const TIMEOUT_MS: u32 = 120_000;
 const HOST: &str = "workspace.invalid";
 const REQUEST_HEADERS: &[&str] = &[
     "content-type",
@@ -76,7 +81,44 @@ impl Drop for Listener {
 struct Channel {
     sender: http1::SendRequest<Full<Bytes>>,
     driver: AbortHandle,
+    writes: watch::Receiver<()>,
 }
+
+impl Channel {
+    async fn send(
+        &mut self,
+        request: Request<Full<Bytes>>,
+    ) -> Result<hyper::Result<Response<Incoming>>, JsValue> {
+        self.writes.borrow_and_update();
+        // Bound a stalled upload and the subsequent wait for headers. A busy
+        // browser WebSocket can keep draining a large upload past two minutes.
+        let stalled = async {
+            loop {
+                match future::select(
+                    Box::pin(self.writes.changed()),
+                    TimeoutFuture::new(TIMEOUT_MS),
+                )
+                .await
+                {
+                    Either::Left((Ok(()), _)) => continue,
+                    // Driver shutdown delivers the HTTP error through send_request.
+                    Either::Left((Err(_), _)) => return future::pending().await,
+                    Either::Right(_) => return,
+                }
+            }
+        };
+        match future::select(
+            Box::pin(self.sender.send_request(request)),
+            Box::pin(stalled),
+        )
+        .await
+        {
+            Either::Left((response, _)) => Ok(response),
+            Either::Right(_) => Err(error("Timed out waiting for the workspace.")),
+        }
+    }
+}
+
 impl Drop for Channel {
     fn drop(&mut self) {
         self.driver.abort();
@@ -97,15 +139,30 @@ struct Client {
     next_id: Cell<u64>,
 }
 impl Client {
-    async fn channel(&self) -> Result<Channel, JsValue> {
-        loop {
-            let next = self.idle.borrow_mut().pop();
-            let Some(mut idle) = next else { break };
-            if idle.channel.sender.ready().await.is_ok() {
-                return Ok(idle.channel);
+    async fn channel(&self, reuse: bool) -> Result<(Channel, bool), JsValue> {
+        let acquire = async {
+            if reuse {
+                loop {
+                    let next = self.idle.borrow_mut().pop();
+                    let Some(mut idle) = next else { break };
+                    if idle.channel.sender.ready().await.is_ok() {
+                        return Ok((idle.channel, true));
+                    }
+                }
             }
+            Ok((self.connect().await?, false))
+        };
+        match future::select(Box::pin(acquire), TimeoutFuture::new(TIMEOUT_MS)).await {
+            Either::Left((channel, _)) => channel,
+            Either::Right(_) => Err(error("Timed out connecting to the workspace.")),
         }
-        let socket = Socket::connect(self.wire.as_str()).await.map_err(error)?;
+    }
+
+    async fn connect(&self) -> Result<Channel, JsValue> {
+        let (write_progress, writes) = watch::channel(());
+        let socket = Socket::connect(self.wire.as_str(), write_progress)
+            .await
+            .map_err(error)?;
         let name = ServerName::try_from(HOST).map_err(error)?;
         let tls = self.tls.connect(name, socket).await.map_err(error)?;
         if tls
@@ -124,7 +181,11 @@ impl Client {
         spawn_local(async move {
             let _ = Abortable::new(connection, registration).await;
         });
-        Ok(Channel { sender, driver })
+        Ok(Channel {
+            sender,
+            driver,
+            writes,
+        })
     }
 
     fn recycle(self: &Rc<Self>, channel: Channel) {
@@ -227,22 +288,24 @@ impl WorkspaceTransport {
         let (cancel, registration) = AbortHandle::new_pair();
         let listener = Listener::new(&signal, move || cancel.abort())?;
         let exchange = async {
-            let mut channel = self.client.channel().await?;
-            // A failed write can have reached the workspace. Never resubmit a request here.
-            let response = channel.sender.send_request(request).await.map_err(error)?;
+            let (mut channel, reused) = self.client.channel(true).await?;
+            // A peer can close an idle connection after Hyper reports it ready.
+            // A POST could already have reached the workspace when its reply is lost.
+            let retry = (reused && request.method() == Method::GET).then(|| request.clone());
+            let response = match channel.send(request).await? {
+                Ok(response) => response,
+                Err(e) => {
+                    let request = retry.ok_or_else(|| error(e))?;
+                    drop(channel);
+                    channel = self.client.channel(false).await?.0;
+                    channel.send(request).await?.map_err(error)?
+                }
+            };
             Ok::<_, JsValue>((channel, response))
         };
-        let (channel, response) = match future::select(
-            Box::pin(Abortable::new(exchange, registration)),
-            TimeoutFuture::new(120_000),
-        )
-        .await
-        {
-            Either::Left((result, _)) => {
-                result.map_err(|_| error("Workspace request cancelled."))??
-            }
-            Either::Right(_) => return Err(error("Timed out waiting for the workspace.")),
-        };
+        let (channel, response) = Abortable::new(exchange, registration)
+            .await
+            .map_err(|_| error("Workspace request cancelled."))??;
         drop(listener);
         for value in response.headers().get_all(header::SET_COOKIE) {
             if let Ok(value) = value.to_str() {
@@ -335,6 +398,10 @@ impl WorkspaceResponse {
 
     pub fn close(&self) {
         self.abort.borrow_mut().take();
-        self.transfer.borrow_mut().take();
+        if let Some(transfer) = self.transfer.borrow_mut().take()
+            && transfer.body.as_ref().is_some_and(Body::is_end_stream)
+        {
+            self.client.recycle(transfer.channel);
+        }
     }
 }

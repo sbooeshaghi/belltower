@@ -1,0 +1,39 @@
+# Linux host and OpenSci release review · December 9, 2026
+
+**Release decision.** Use `v0.1.3` for the Linux installer, native helpers and OpenSci router. The `v0.1.2` artifacts and the earlier OpenSci stage from `bcc2333` predate these fixes.
+
+Three independent reviewers examined the changes from `489991f` to `d120459`. They followed a fresh Linux install, host start and stop, a routed browser session and a journal exported by two Belltower versions. An independent reviewer then inspected the integrated fixes. Their final source review found the original release findings addressed. The checks below ran on the integrated working tree.
+
+## Findings and affected users
+
+| Surface | Finding and consequence | Correction and evidence |
+| --- | --- | --- |
+| Ubuntu installation and repair | Rerunning the installer could report success with a damaged helper or runtime. A tagged installer could test a different release if `latest` moved. The installer's private umask also carried over into an interactive chat. | The installer checks the installed payload against a receipt derived from the verified archive, prepares a complete replacement, then switches one link. A failed repair preserves the active installation. Published scripts pin their release, the smoke test asserts the exact version, and the launcher restores the caller's umask. [Installer tests](../../deploy/routed-host/test_installer.py) |
+| Headless Linux host and Mac hosting | Docker could block on a full output pipe during inspection. A permissions or daemon failure could look like a stopped host or a missing volume. Concurrent start and stop could report a result the other operation immediately invalidated. | Capture both output streams while Docker runs, request only the volume name, and preserve the daemon's error. Start and stop share a lock, check the original engine and container owner, and save engine markers atomically. Eight lifecycle tests exercise these cases, including Mac guest access without a Docker executable. [Lifecycle tests](../../crates/bt-hostctl/tests/lifecycle.rs) |
+| OpenSci in a browser or the Mac app | An unchanged file preview discarded its healthy encrypted connection at each poll. A closed pooled connection could fail a read. A hard deadline could interrupt a progressing upload, and cancellation could deliver buffered bytes. | Reuse the connection after a bodyless response. Retry a failed read on a reused connection once, before headers. Submit a POST once, including when its reply is lost. Track upload progress and discard queued output when a caller cancels. Real Chrome and WKWebView tests check each case. [Browser tests](../../deploy/routed-host/tests/browser-transport.mjs) |
+| Trace sync across Belltower upgrades | Exporting an unchanged native journal with a newer writer could produce a manifest conflict. Replacing the remote bytes would silently change the evidence already published. | `bt-session` accepts only a canonical Belltower writer-version difference at the same inventory address. A repeat push adds zero objects. Pull returns the original bytes. A changed project root still fails. [Session regression](../../crates/bt-session/src/sync.rs) |
+
+## Adherence to Belltower's principles
+
+- **Local use and operator control.** The CLI offers local chat before sign-in. A user chooses to enroll a host with ORCID. A guest can join somebody else's host without running a local Docker engine. Installing a new CLI preserves existing host state and volumes. Repair takes extra disk space because a running process can still need the previous set of binaries.
+- **One authority for each decision.** The router authenticates the account and relays encrypted traffic. The invited host checks membership and owns the workspace files and credentials. The native controller owns execution. A lost HTTP reply gives the transport no authority to repeat a mutation. The reviewers found no need for a new protocol field, provider path, or session event.
+- **Recoverable, inspectable evidence.** An export records which writer produced it. The first published manifest remains retrievable byte for byte. Installer and Docker errors identify a condition the operator can correct. A workspace's tools, chat and file browser must operate on the same selected files, whatever tools the user chooses.
+- **Complexity must pay rent.** Rust now covers the host controller and the pinned TLS browser client. The bootstrap remains a shell script so a new host can install without a compiler. JavaScript adapts browser streams, and the existing Python gateway and Docker worker continue to own their current responsibilities. A broader language rewrite would widen the rollout without addressing the observed failures. [Operating principles](../../AGENTS.md#operating-principles)
+
+## Verification
+
+| Environment | Checks that passed |
+| --- | --- |
+| Disposable, offline Linux x86-64 container | Five installer tests using fixture release archives and a restricted command path. Both interactive choices worked. A damaged same-version payload was repaired. A bad checksum, an unrelated executable and a mismatched release manifest were handled without replacing a working installation. |
+| Chrome and macOS WKWebView | Both ran the same freshly built Rust/Wasm client against a loopback router and TLS workspace. Checked certificate pinning, cookie isolation, stream cancellation, connection reuse after 304, exactly one received POST on reply loss, upload progress, stalled headers and a complete 36 MiB streamed response. The Mac app's navigation harness also passed its sign-in, invitation, workspace-switching and relaunch checks. |
+| Local Docker workspace and two test identities | Created a chat and file before sharing, accepted an invite to the selected workspace, reopened after restarting the gateway, retried a DM with the original receipt and verified the exported trace offline. |
+| Rust and JavaScript | All 143 tests across `bt-hostctl`, `bt-routed-client` and `bt-session`, all 49 recorder tests, and all 93 browser, recorder UI and invitation JavaScript tests passed. The rebuilt `bt-record` verified the checked-in multiplayer trace with 1,613 events and 455 raw content records. Native and Wasm linting, Rust formatting, crate boundaries and source-file size checks passed. |
+
+## Release and compatibility boundaries
+
+1. Publish the reviewed Linux installer and native binaries under a new tag. Run the release workflow on the actual x86-64 and arm64 archives. The local installer tests used fixture archives. Mac owners who run a host pick up the controller fix when they rebuild or update the app.
+2. Deploy the OpenSci Wasm, its matching JavaScript bindings and the stream adapter from the same commit. An open tab using the previous Go transport picks up the Rust client when reloaded. [Operator instructions](../../deploy/routed-host/README.md)
+3. Preserve existing workers across a gateway upgrade. The worker manager reopens an existing workspace container with its original image. A future release that requires a different worker image needs an explicit migration that retains the workspace volume and accounts for running work. A fresh host uses the bundled image. [Worker lifecycle](../../deploy/reference-host/workers.py)
+4. The routed client bounds unread ciphertext at 32 MiB per connection. A reader can stream files larger than that. A stalled reader that fills the buffer must reopen the stream. Changing this behavior for paused downloads would require flow control across browser, relay and gateway.
+
+The live ORCID service, Lior's machine and the production router were outside this test run. The production acceptance check is to open the same real invitation in the Mac app and Chrome, then confirm the workspace identity and files after sign-in. The existing activation predates these corrections.

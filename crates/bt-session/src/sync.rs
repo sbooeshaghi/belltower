@@ -330,7 +330,7 @@ fn ensure_pushed_bundle_extends_remote_head(
         fs::read(legacy.join(SESSION_BT_CHECKSUMS))?
     } else {
         let store = RemoteContent::read_only(remote_dir)?;
-        if !store.has_session(session_id, hash)? {
+        if store.session_manifest_hash(session_id, hash)?.is_none() {
             return Err(invalid_sync("remote head snapshot is missing"));
         }
         let mut bytes = Vec::new();
@@ -527,6 +527,47 @@ mod tests {
         assert_eq!(pulled.branch_id, branch_id);
         assert_eq!(pulled.head_event_hash, head);
         validate_session_bundle_directory(pulled_dir.path()).expect("pulled bundle validates");
+    }
+
+    #[test]
+    fn repushing_evidence_after_an_upgrade_preserves_the_first_manifest() {
+        let (journal, legacy, id, _, _) = export_bundle_fixture();
+        let path = legacy.path().join(SESSION_BT_MANIFEST);
+        let mut manifest = read_manifest(legacy.path()).unwrap();
+        manifest.producer.version = "0.0.42".into();
+        let first_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+        fs::write(&path, &first_bytes).unwrap();
+        let remote = tempdir().unwrap();
+        let first =
+            push_session_bundle_directory(legacy.path(), remote.path(), None, None).unwrap();
+
+        let store = SqliteSessionStore::open(journal.path()).unwrap();
+        let current = tempdir().unwrap();
+        let mut new_manifest = store
+            .export_session_bundle_directory(id, current.path())
+            .unwrap();
+        assert_ne!(new_manifest.producer.version, manifest.producer.version);
+        let again =
+            push_session_bundle_directory(current.path(), remote.path(), None, None).unwrap();
+        assert_eq!(again.bundle_hash, first.bundle_hash);
+        assert!(!again.copied_bundle && !again.changed_remote_head);
+        assert_eq!((again.new_bytes, again.new_objects), (0, 0));
+
+        new_manifest.session.project_root = "/different-project".into();
+        fs::write(
+            current.path().join(SESSION_BT_MANIFEST),
+            serde_json::to_vec_pretty(&new_manifest).unwrap(),
+        )
+        .unwrap();
+        let error =
+            push_session_bundle_directory(current.path(), remote.path(), None, None).unwrap_err();
+        assert!(error.to_string().contains("different manifest bytes"));
+        let pulled = tempdir().unwrap();
+        pull_session_bundle_directory(remote.path(), id, pulled.path(), None).unwrap();
+        assert_eq!(
+            fs::read(pulled.path().join(SESSION_BT_MANIFEST)).unwrap(),
+            first_bytes
+        );
     }
 
     #[test]

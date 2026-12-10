@@ -55,6 +55,13 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         for path in ("/workspace", "/api/workspaces"):
             self.assertEqual((await self.client.get(path)).status, 404)
 
+    async def test_router_serves_the_built_rust_client(self):
+        for name in ("workspace-tls.js", "workspace-tls_bg.wasm"):
+            (self.state / name).write_bytes(name.encode())
+            response = await self.client.get("/connect/" + name)
+            self.assertEqual(response.status, 200)
+            self.assertEqual(await response.read(), name.encode())
+
     async def login(self, person, destination=None):
         first = await self.client.get("/connect/login/" + (destination or self.pin), allow_redirects=False)
         state = parse_qs(urlparse(first.headers["Location"]).query)["state"][0]

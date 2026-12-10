@@ -6,6 +6,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Error, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use tempfile::NamedTempFile;
 use url::Url;
 
 pub struct Host {
@@ -104,7 +105,7 @@ impl Host {
         let label = format!("{:x}", Sha256::digest(dir.as_os_str().as_encoded_bytes()));
         let mode = if headless { "host" } else { "desktop" };
         let name = format!("belltower-{mode}-{}", &label[..12]);
-        let engine = Engine::load(&dir);
+        let engine = Engine::load(&dir, headless);
         Ok(Self {
             dir,
             resources: resources.into(),
@@ -133,15 +134,27 @@ impl Host {
         ))
     }
 
-    pub fn status(&self) -> Status {
-        let container = self.engine.inspect(&self.name);
-        if !container.owner.is_empty() && container.owner != self.label {
+    pub fn status(&self) -> io::Result<Status> {
+        let container = if self.headless {
+            self.engine.inspect(&self.name)?
+        } else {
+            // The Mac can still open an existing workspace without a local Docker engine.
+            self.engine
+                .socket()
+                .and_then(|_| self.engine.inspect(&self.name))
+                .unwrap_or_default()
+        };
+        Ok(self.container_status(&container))
+    }
+
+    fn container_status(&self, container: &Container) -> Status {
+        if !container.phase.is_empty() && container.owner != self.label {
             return Status::error("A different container already uses this host name.");
         }
         if self.headless {
-            self.headless_status(&container)
+            self.headless_status(container)
         } else {
-            self.desktop_status(&container)
+            self.desktop_status(container)
         }
     }
 
@@ -153,9 +166,45 @@ impl Host {
         })
     }
 
+    fn setup_lock(&self) -> io::Result<File> {
+        let info = fs::symlink_metadata(&self.dir)?;
+        if !info.is_dir() || info.permissions().mode() & 0o077 != 0 {
+            return Err(Error::other(
+                "The local host data directory must be private to your account.",
+            ));
+        }
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(self.dir.join("host-setup.lock"))?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
+    pub fn verify_engine(&self, id: &str) -> io::Result<()> {
+        match fs::read_to_string(self.dir.join("desktop-engine")) {
+            Ok(old) if old != id => Err(Error::other(
+                "Select this host’s original Docker engine to reopen its workspace files.",
+            )),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    fn save_engine_setting(&self, name: &str, value: &str) -> io::Result<()> {
+        let mut file = NamedTempFile::new_in(&self.dir)?;
+        file.write_all(value.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(self.dir.join(name)).map_err(|e| e.error)?;
+        Ok(())
+    }
+
     pub fn start(&self) -> io::Result<Status> {
         if !self.headless {
-            let st = self.status();
+            let st = self.status()?;
             if !st.local.is_empty() {
                 return Ok(st);
             }
@@ -171,28 +220,14 @@ impl Host {
             .recursive(true)
             .mode(0o700)
             .create(&self.dir)?;
-        let info = fs::symlink_metadata(&self.dir)?;
-        if !info.is_dir() || info.permissions().mode() & 0o077 != 0 {
-            return Err(Error::other(
-                "The local host data directory must be private to your account.",
-            ));
-        }
-        // Serialize creation and updates, including two simultaneous CLI invocations.
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(self.dir.join("host-setup.lock"))?;
-        lock.lock()?;
-        let container = self.engine.inspect(&self.name);
-        if !container.owner.is_empty() && container.owner != self.label {
+        let _lock = self.setup_lock()?;
+        let container = self.engine.inspect(&self.name)?;
+        if !container.phase.is_empty() && container.owner != self.label {
             return Err(Error::other(
                 "Existing container belongs to another installation.",
             ));
         }
-        let st = self.status();
+        let st = self.container_status(&container);
         if !st.local.is_empty() {
             return Ok(st);
         }
@@ -208,16 +243,7 @@ impl Host {
         if self.headless && !running {
             self.check_gateway_lock()?;
         }
-        let id_path = self.dir.join("desktop-engine");
-        match fs::read_to_string(&id_path) {
-            Ok(old) if old != engine_id => {
-                return Err(Error::other(
-                    "Select this host’s original Docker engine to reopen its workspace files.",
-                ));
-            }
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
+        self.verify_engine(&engine_id)?;
         if running {
             return Ok(st);
         }
@@ -229,12 +255,13 @@ impl Host {
                 && uuid::Uuid::try_parse(&name).is_ok()
                 && entry.path().join("journal.sqlite").is_file()
             {
+                let volume = format!("bt-space-{name}-files");
                 self.engine
-                    .output(&["volume", "inspect", &format!("bt-space-{name}-files")])
-                    .map_err(|_| {
-                        Error::other(
-                            "The original workspace volume is missing from this Docker engine.",
-                        )
+                    .output(&["volume", "inspect", "--format", "{{.Name}}", &volume])
+                    .map_err(|e| {
+                        Error::other(format!(
+                            "Cannot verify workspace volume {volume} on this Docker engine: {e}"
+                        ))
                     })?;
             }
         }
@@ -247,9 +274,9 @@ impl Host {
         if replace || container.phase.is_empty() {
             self.create(&socket, &log)?;
         }
-        private_file(&id_path)?.write_all(engine_id.as_bytes())?;
+        self.save_engine_setting("desktop-engine", &engine_id)?;
         if let Some(context) = self.engine.current_context() {
-            private_file(&self.dir.join("desktop-context"))?.write_all(context.as_bytes())?;
+            self.save_engine_setting("desktop-context", &context)?;
         }
         if !self.headless {
             match fs::remove_file(self.dir.join("desktop-status.json")) {
@@ -370,7 +397,17 @@ impl Host {
     }
 
     pub fn stop(&self) -> io::Result<()> {
-        let Container { owner, phase, .. } = self.engine.inspect(&self.name);
+        self.engine.socket()?;
+        let engine_id = self.engine.id()?;
+        let _lock = self.setup_lock().map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                Error::other("This installation does not manage that host.")
+            } else {
+                e
+            }
+        })?;
+        self.verify_engine(&engine_id)?;
+        let Container { owner, phase, .. } = self.engine.inspect(&self.name)?;
         if owner != self.label {
             return Err(Error::other("This installation does not manage that host."));
         }

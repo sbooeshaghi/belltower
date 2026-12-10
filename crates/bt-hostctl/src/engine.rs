@@ -18,6 +18,7 @@ pub struct Container {
 
 pub struct Engine {
     saved: Option<String>,
+    headless: bool,
 }
 
 pub fn valid_context(name: &str) -> bool {
@@ -39,7 +40,7 @@ pub fn digest(mut reader: impl Read) -> io::Result<String> {
 }
 
 impl Engine {
-    pub fn load(state: &Path) -> Self {
+    pub fn load(state: &Path, headless: bool) -> Self {
         let saved = if env("DOCKER_HOST").is_none() && env("DOCKER_CONTEXT").is_none() {
             fs::read_to_string(state.join("desktop-context"))
                 .ok()
@@ -47,7 +48,7 @@ impl Engine {
         } else {
             None
         };
-        Self { saved }
+        Self { saved, headless }
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -60,22 +61,31 @@ impl Engine {
     }
 
     pub fn output(&self, args: &[&str]) -> io::Result<String> {
+        // Capture both streams while waiting without blocking Docker on a full pipe.
+        let mut stdout = tempfile::tempfile()?;
+        let mut stderr = tempfile::tempfile()?;
         let mut child = self
             .command(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stdout(stdout.try_clone()?)
+            .stderr(stderr.try_clone()?)
             .spawn()
             .map_err(|e| {
                 if e.kind() == io::ErrorKind::NotFound {
-                    Error::other(
-                        "Install Docker Engine and its CLI on the server, then run belltower host.",
-                    )
+                    let message = if self.headless {
+                        "Install Docker Engine and its CLI on the server, then run belltower host."
+                    } else {
+                        "Open Docker Desktop or start your local Docker engine, then try again."
+                    };
+                    Error::new(e.kind(), message)
                 } else {
                     e
                 }
             })?;
         let deadline = Instant::now() + Duration::from_secs(15);
-        while child.try_wait()?.is_none() {
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
             if Instant::now() >= deadline {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -85,14 +95,26 @@ impl Engine {
                 ));
             }
             std::thread::sleep(Duration::from_millis(20));
+        };
+        let stream = if status.success() {
+            &mut stdout
+        } else {
+            &mut stderr
+        };
+        stream.rewind()?;
+        let mut output = Vec::new();
+        stream.read_to_end(&mut output)?;
+        let output = String::from_utf8_lossy(&output).trim().to_owned();
+        if status.success() {
+            Ok(output)
+        } else if output.is_empty() {
+            Err(Error::other(format!(
+                "docker {} exited with {status}",
+                args[0]
+            )))
+        } else {
+            Err(Error::other(output))
         }
-        let out = child.wait_with_output()?;
-        if !out.status.success() {
-            return Err(Error::other(
-                String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-            ));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
     }
 
     pub fn socket(&self) -> io::Result<PathBuf> {
@@ -124,6 +146,7 @@ impl Engine {
                     "Docker denied access to this account. Check your local Docker context and socket permissions, then run docker info as this user. Sign in again if your group membership changed.",
                 ))
             }
+            Err(e) => Err(e),
             _ => Err(Error::other(
                 "Cannot reach the local Docker engine. Start Docker and check that docker info works as this user.",
             )),
@@ -139,23 +162,31 @@ impl Engine {
             .filter(|s| valid_context(s))
     }
 
-    pub fn inspect(&self, name: &str) -> Container {
-        if self.socket().is_err() {
-            return Container::default();
-        }
-        let Ok(info) = self.output(&["container", "inspect", "--format",
-            r#"{{index .Config.Labels "org.belltower.desktop"}} {{.State.Status}} {{index .Config.Labels "org.belltower.runtime"}} {{.State.StartedAt}}"#, name]) else { return Container::default(); };
-        let fields: Vec<_> = info.split_whitespace().collect();
+    pub fn inspect(&self, name: &str) -> io::Result<Container> {
+        let info = match self.output(&[
+            "container",
+            "inspect",
+            "--format",
+            r#"{{index .Config.Labels "org.belltower.desktop"}}|{{.State.Status}}|{{index .Config.Labels "org.belltower.runtime"}}|{{.State.StartedAt}}"#,
+            name,
+        ]) {
+            Err(e) if e.to_string().lines().any(|line| {
+                line.ends_with(&format!("No such container: {name}"))
+                    || line.ends_with(&format!("No such object: {name}"))
+            }) => return Ok(Container::default()),
+            result => result?,
+        };
+        let fields: Vec<_> = info.split('|').collect();
         match fields.as_slice() {
-            [owner, phase, version, started] => Container {
+            [owner, phase, version, started] if !phase.is_empty() => Ok(Container {
                 owner: (*owner).into(),
                 phase: (*phase).into(),
                 version: (*version).into(),
                 started: OffsetDateTime::parse(started, &Rfc3339)
                     .ok()
                     .map(Into::into),
-            },
-            _ => Container::default(),
+            }),
+            _ => Err(Error::other("Cannot read the gateway container's status.")),
         }
     }
 

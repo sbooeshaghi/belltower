@@ -12,7 +12,10 @@ use std::{
     rc::Rc,
     task::{Context, Poll, Waker, ready},
 };
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    sync::watch,
+};
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{BinaryType, MessageEvent, WebSocket};
 
@@ -40,6 +43,8 @@ pub struct Socket {
     ws: WebSocket,
     inbox: Rc<RefCell<Inbox>>,
     drain: Option<TimeoutFuture>,
+    buffered: u32,
+    write_progress: watch::Sender<()>,
     _opened: Closure<dyn FnMut()>,
     _ended: Closure<dyn FnMut()>,
     _failed: Closure<dyn FnMut()>,
@@ -47,7 +52,7 @@ pub struct Socket {
 }
 
 impl Socket {
-    pub async fn connect(url: &str) -> io::Result<Self> {
+    pub async fn connect(url: &str, write_progress: watch::Sender<()>) -> io::Result<Self> {
         let ws = WebSocket::new(url)
             .map_err(|_| io::Error::other("Cannot open the workspace relay."))?;
         ws.set_binary_type(BinaryType::Arraybuffer);
@@ -63,24 +68,33 @@ impl Socket {
         let state = inbox.clone();
         let failed = Closure::wrap(Box::new(move || {
             let mut input = state.borrow_mut();
-            input.error = Some("The workspace relay disconnected.");
+            input
+                .error
+                .get_or_insert("The workspace relay disconnected.");
             input.wake();
         }) as Box<dyn FnMut()>);
         let state = inbox.clone();
         let wire = ws.clone();
         let received = Closure::wrap(Box::new(move |event: MessageEvent| {
             let mut input = state.borrow_mut();
+            if input.error.is_some() {
+                return;
+            }
             let frame = event.data().dyn_into::<ArrayBuffer>().ok();
             match frame {
                 Some(frame)
-                    if input.error.is_none()
-                        && frame.byte_length() > 0
-                        && frame.byte_length() as usize <= MAX_FRAME
-                        && input.queued + frame.byte_length() as usize <= MAX_QUEUED =>
+                    if frame.byte_length() > 0 && frame.byte_length() as usize <= MAX_FRAME =>
                 {
-                    let bytes = Bytes::from(Uint8Array::new(&frame).to_vec());
-                    input.queued += bytes.len();
-                    input.frames.push_back(bytes);
+                    if input.queued + frame.byte_length() as usize > MAX_QUEUED {
+                        input.error = Some(
+                            "The workspace stream filled its 32 MiB receive buffer. Reopen the stream to continue.",
+                        );
+                        let _ = wire.close();
+                    } else {
+                        let bytes = Bytes::from(Uint8Array::new(&frame).to_vec());
+                        input.queued += bytes.len();
+                        input.frames.push_back(bytes);
+                    }
                 }
                 Some(frame) if frame.byte_length() == 0 => {}
                 _ => {
@@ -98,6 +112,8 @@ impl Socket {
             ws,
             inbox,
             drain: None,
+            buffered: 0,
+            write_progress,
             _opened: opened,
             _ended: ended,
             _failed: failed,
@@ -122,7 +138,15 @@ impl Socket {
         if self.ws.ready_state() != WebSocket::OPEN {
             return Poll::Ready(Err(io::Error::other("The workspace relay closed.")));
         }
-        while self.ws.buffered_amount() > limit {
+        loop {
+            let buffered = self.ws.buffered_amount();
+            if buffered < self.buffered {
+                self.write_progress.send_replace(());
+            }
+            self.buffered = buffered;
+            if buffered <= limit {
+                break;
+            }
             let timer = self.drain.get_or_insert_with(|| TimeoutFuture::new(8));
             ready!(Pin::new(timer).poll(cx));
             self.drain = None;
@@ -169,6 +193,10 @@ impl AsyncWrite for Socket {
         self.ws
             .send_with_u8_array(&buf[..n])
             .map_err(|_| io::Error::other("Sending to the workspace relay failed."))?;
+        self.buffered = self.ws.buffered_amount();
+        if n > 0 {
+            self.write_progress.send_replace(());
+        }
         Poll::Ready(Ok(n))
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

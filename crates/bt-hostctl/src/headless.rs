@@ -47,16 +47,15 @@ impl Host {
     }
 
     pub fn run_headless(&self, action: &str, writer: &mut impl Write) -> io::Result<()> {
-        self.engine.socket()?;
         match action {
             "stop" => {
-                self.engine.id()?;
                 self.stop()?;
                 return writeln!(writer, "Host is stopped.");
             }
             "status" => {
-                self.engine.id()?;
-                return show(writer, &self.status());
+                self.engine.socket()?;
+                self.verify_engine(&self.engine.id()?)?;
+                return show(writer, &self.status()?);
             }
             "start" => {
                 self.start()?;
@@ -66,7 +65,7 @@ impl Host {
         let mut previous = Status::default();
         let mut deadline = Instant::now();
         loop {
-            let st = self.status();
+            let st = self.status()?;
             if st != previous {
                 if st.stage == "stopped" {
                     return Err(Error::other(format!(

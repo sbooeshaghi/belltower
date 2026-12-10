@@ -25,18 +25,36 @@ export async function workspaceFetch(pin, certificate) {
       result.close();
       return new Response(null, init);
     }
+    let abort;
+    let closed = false;
+    function finish() {
+      if (closed) return;
+      closed = true;
+      signal.removeEventListener('abort', abort);
+      result.close();
+    }
     return new Response(new ReadableStream({
+      start(controller) {
+        abort = () => {
+          controller.error(signal.reason);
+          finish();
+        };
+        if (signal.aborted) abort();
+        else signal.addEventListener('abort', abort);
+      },
       async pull(controller) {
         try {
           const data = await result.read();
-          if (data === null) controller.close();
+          if (closed) return;
+          if (data === null) { finish(); controller.close(); }
           else controller.enqueue(data);
         } catch (error) {
-          result.close();
-          controller.error(signal.aborted ? signal.reason : error);
+          if (closed) return;
+          finish();
+          controller.error(error);
         }
       },
-      cancel() { result.close(); }
+      cancel: finish
     }), init);
   };
 }

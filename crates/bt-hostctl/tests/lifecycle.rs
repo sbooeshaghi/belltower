@@ -5,7 +5,8 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 use tempfile::{TempDir, tempdir};
 
 struct Fixture {
@@ -28,16 +29,48 @@ impl Fixture {
         let docker = f.tmp.path().join("docker");
         fs::write(&docker, r#"#!/bin/sh
 case "$1" in
-  info) case "$*" in *SecurityOptions*) echo '[]';; *) echo engine;; esac ;;
+  info)
+    [ -z "$STOP_READY" ] || : > "$STATE/stop-ready"
+    case "$*" in *SecurityOptions*) echo '[]';; *) echo "${ENGINE_ID:-engine}";; esac ;;
   image) [ -z "$MISSING_IMAGES" ] && echo "$VERSION" ;;
-  container) [ -f "$STATE/phase" ] || exit 1
+  container)
+    if [ -n "$INSPECT_ERROR" ]; then echo "$INSPECT_ERROR" >&2; exit 1; fi
+    if [ ! -f "$STATE/phase" ]; then
+      echo "Error response from daemon: No such container: $5" >&2
+      exit 1
+    fi
     read -r phase < "$STATE/phase"
-    echo "$LABEL $phase $VERSION ${STARTED:-2000-01-01T00:00:00Z}" ;;
+    echo "$LABEL|$phase|$VERSION|${STARTED:-2000-01-01T00:00:00Z}" ;;
   context) case "$2" in inspect) [ "$DOCKER_CONTEXT" = keep ] && echo unix:///saved.sock || exit 1 ;; show) echo keep ;; esac ;;
   run) echo 998 ;;
-  create) printf '%s\n' "$@" > "$STATE/create-args" ;;
-  start) echo running > "$STATE/phase"
+  create)
+    printf '%s\n' "$@" > "$STATE/create-args"
+    if [ -n "$PAUSE_CREATE" ]; then
+      echo created > "$STATE/phase"
+      count=0
+      while [ ! -f "$STATE/continue" ] && [ $count -lt 100 ]; do
+        /bin/sleep 0.1
+        count=$((count + 1))
+      done
+      [ -f "$STATE/continue" ] || exit 1
+    fi ;;
+  start)
+    if [ -n "$LOUD_START" ]; then
+      line=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+      i=0
+      while [ $i -lt 4096 ]; do
+        printf '%s\n' "$line" >&2
+        i=$((i + 1))
+      done
+      echo 'Docker rejected gateway start.' >&2
+      exit 1
+    fi
+    echo running > "$STATE/phase"
     printf '{"stage":"online"}' > "$STATE/headless-status.json" ;;
+  volume)
+    [ "$2" = inspect ] && [ "$3" = --format ] && [ "$4" = '{{.Name}}' ] || exit 1
+    [ -f "$STATE/volume" ] || exit 1
+    echo "$5" ;;
   stop) echo exited > "$STATE/phase" ;;
   *) exit 1 ;;
 esac
@@ -209,5 +242,109 @@ fn verify_bundled_and_source_runtime_before_loading() {
             .output()
             .unwrap(),
         "does not match",
+    );
+}
+
+#[test]
+fn headless_status_reports_docker_errors_and_engine_mismatch() {
+    let f = Fixture::new();
+    failure(
+        f.cmd("headless-status")
+            .env("INSPECT_ERROR", "Docker could not read the container")
+            .output()
+            .unwrap(),
+        "Docker could not read the container",
+    );
+    f.identity();
+    fs::write(f.state.join("desktop-engine"), "engine").unwrap();
+    failure(
+        f.cmd("headless-status")
+            .env("ENGINE_ID", "other")
+            .output()
+            .unwrap(),
+        "original Docker engine",
+    );
+    failure(
+        f.cmd("headless-stop")
+            .env("ENGINE_ID", "other")
+            .output()
+            .unwrap(),
+        "original Docker engine",
+    );
+    let out = f
+        .cmd("status")
+        .env("PATH", f.state.join("no-docker"))
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(status["stage"], "existing");
+}
+
+#[test]
+fn large_docker_errors_reach_the_caller_and_failed_start_can_retry() {
+    let f = Fixture::new();
+    f.identity();
+    let folder = f.state.join("a3ed15df-55e0-47af-94c2-5485cfda8531");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("journal.sqlite"), "").unwrap();
+    fs::write(f.state.join("volume"), "").unwrap();
+    failure(
+        f.cmd("headless-start")
+            .env("LOUD_START", "1")
+            .output()
+            .unwrap(),
+        "Docker rejected gateway start.",
+    );
+    let engine = f.state.join("desktop-engine");
+    assert_eq!(fs::read_to_string(&engine).unwrap(), "engine");
+    assert_eq!(engine.metadata().unwrap().permissions().mode() & 0o077, 0);
+    assert!(f.run("headless-start").contains("Host is online."));
+}
+
+fn wait_for(path: &std::path::Path) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "did not see {}", path.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn stop_waits_for_an_in_progress_start() {
+    let f = Fixture::new();
+    f.identity();
+    let mut start = f
+        .cmd("headless-start")
+        .env("PAUSE_CREATE", "1")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for(&f.state.join("phase"));
+    let mut stop = f
+        .cmd("headless-stop")
+        .env("STOP_READY", "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for(&f.state.join("stop-ready"));
+    std::thread::sleep(Duration::from_millis(200));
+    let early_stop = stop.try_wait().unwrap();
+    fs::write(f.state.join("continue"), "").unwrap();
+    let stopped = stop.wait_with_output().unwrap();
+    start.wait().unwrap();
+    assert!(
+        early_stop.is_none(),
+        "stop returned before creation finished"
+    );
+    assert!(stopped.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&stopped.stdout).trim(),
+        "Host is stopped."
+    );
+    assert_eq!(
+        fs::read_to_string(f.state.join("phase")).unwrap().trim(),
+        "exited"
     );
 }

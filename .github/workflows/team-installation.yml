@@ -81,3 +81,29 @@ jobs:
           python -m pip install -r deploy/reference-host/requirements.txt
           browser=$(command -v google-chrome)
           BT_TEST_BROWSER="$browser" python -m unittest discover -v -s deploy/routed-host -p test_browser_transport.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: routed-browser-test-assets
+          path: deploy/routed-host/build/workspace-tls*
+          retention-days: 1
+
+  webkit:
+    name: Routed workspace in Mac WebKit
+    needs: browser
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: routed-browser-test-assets
+          path: deploy/routed-host/build
+      - name: Test the same browser build in WKWebView
+        env:
+          BT_TEST_BROWSER: webkit
+        run: |
+          python -m pip install -r deploy/reference-host/requirements.txt
+          python -m unittest discover -v -s deploy/routed-host -p test_browser_transport.py
