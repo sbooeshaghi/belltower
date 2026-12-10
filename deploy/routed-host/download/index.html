@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Download Belltower · OpenSci</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="download.mjs"></script>
+</head>
+<body>
+  <header><a class="brand" href="/">OpenSci</a>
+    <nav aria-label="OpenSci"><a href="/">Join a workspace</a><a href="https://github.com/sbooeshaghi/belltower">GitHub</a></nav>
+  </header>
+  <main>
+    <section class="app" aria-labelledby="app-title">
+      <h1 id="app-title">Belltower for Mac</h1>
+      <p class="intro">Start a local workspace or open an invitation from a teammate.</p>
+      <p class="release">Developer preview v0.1.3 · macOS 13 or later · Awaiting Apple notarization</p>
+      <div class="actions">
+        <a class="button primary" href="v0.1.3/Belltower-Apple-silicon.zip" download>Download for Apple silicon</a>
+        <a class="button" href="v0.1.3/Belltower-Intel.zip" download>Download for Intel</a>
+      </div>
+      <p class="hint">Check Apple menu → About This Mac. An Apple M-series chip uses the Apple silicon download.</p>
+      <ol>
+        <li>Open the ZIP and drag <strong>Belltower.app</strong> into <strong>Applications</strong>.</li>
+        <li>Open Belltower. If macOS blocks the first launch and you trust the download, go to <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>. <a href="https://support.apple.com/en-us/102445">Apple’s first-open guidance</a></li>
+      </ol>
+      <p>Joining someone? Reopen their invitation and choose <strong>Open in Belltower</strong>. To start your own workspace, run Docker on your Mac and choose <strong>New workspace</strong>. Local work needs no OpenSci account.</p>
+      <details><summary>Verify your download</summary>
+        <p>Compare <code>shasum -a 256</code> of your ZIP with its published checksum.</p>
+        <p><a href="v0.1.3/Belltower-Apple-silicon.zip.sha256">Apple silicon SHA-256</a> · <a href="v0.1.3/Belltower-Intel.zip.sha256">Intel SHA-256</a></p>
+      </details>
+    </section>
+
+    <section id="cli" aria-labelledby="cli-title">
+      <h2 id="cli-title">Use the CLI</h2>
+      <p>For a local terminal chat on your Mac, download the <a href="https://github.com/sbooeshaghi/belltower/releases/download/v0.1.3/belltower-v0.1.3-aarch64-apple-darwin.tar.gz">Apple silicon CLI</a> or <a href="https://github.com/sbooeshaghi/belltower/releases/download/v0.1.3/belltower-v0.1.3-x86_64-apple-darwin.tar.gz">Intel CLI</a>. The CLI runs without Docker or an OpenSci account.</p>
+      <p>Expand the archive and keep its executables together. In Terminal, type <code>cd</code> and a space, drag the extracted folder into the window, and press Return. Then run</p>
+      <pre><code>./belltower --version
+./belltower</code></pre>
+      <p class="hint"><a href="https://github.com/sbooeshaghi/belltower/releases/download/v0.1.3/SHA256SUMS">CLI checksums</a> · <a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/install.md#install-the-mac-cli">Add the CLI to your PATH</a></p>
+      <details><summary>Install on an Ubuntu server</summary>
+        <p>On Ubuntu 24.04, run this as your own user. Choose <strong>Local chat</strong> for terminal use or <strong>Host</strong> to connect from another device. Hosting needs Docker access and ORCID approval.</p>
+        <pre><code>curl -fsSL https://opensci.chat/install.sh | sh</code></pre>
+        <p><a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/agent-install.md">Ubuntu host setup</a></p>
+      </details>
+    </section>
+
+    <section id="agent" aria-labelledby="agent-title">
+      <h2 id="agent-title">Ask your agent to install it</h2>
+      <details name="prompts" open><summary>Mac app</summary>
+        <p id="app-prompt" class="prompt">Install the Belltower Mac preview from https://opensci.chat/download/. Choose the ZIP for my Mac, verify its SHA-256, and put Belltower.app in Applications. Leave any macOS approval to me.</p>
+        <button hidden data-copy="app-prompt">Copy Mac app prompt</button>
+      </details>
+      <details name="prompts"><summary>Mac CLI</summary>
+        <p id="cli-prompt" class="prompt">Install the Belltower Mac CLI from https://opensci.chat/download/#cli under my user account. Match my Mac’s chip, verify the release checksum, and keep the four executables together on my PATH. Run belltower --version and belltower doctor.</p>
+        <button hidden data-copy="cli-prompt">Copy Mac CLI prompt</button>
+      </details>
+      <details name="prompts"><summary>Ubuntu host</summary>
+        <p id="host-prompt" class="prompt">Set up Belltower on my Ubuntu server using https://github.com/sbooeshaghi/belltower/blob/main/docs/agent-install.md. Check Docker access under my account. Give me the approval link and matching code privately so I can approve with ORCID, then confirm the host is online.</p>
+        <button hidden data-copy="host-prompt">Copy Ubuntu host prompt</button>
+      </details>
+      <span id="copy-status" role="status"></span>
+    </section>
+  </main>
+</body>
+</html>

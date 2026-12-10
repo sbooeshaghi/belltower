@@ -3,6 +3,26 @@
 `belltower` starts the harness. `bt-server` serves the API and browser chat,
 `bt-tui` is the terminal client, and `bt-record` opens exported traces offline.
 
+## Install the Mac app
+
+Visit [Download Belltower](https://opensci.chat/download/) and choose **Apple silicon** or **Intel**. Apple menu → **About This Mac** identifies your chip. Open the ZIP, move **Belltower.app** to **Applications**, and open it. This preview is ad-hoc signed. Apple notarization is pending. [Apple’s first-open guidance](https://support.apple.com/en-us/102445)
+
+For an invitation, open the original link and choose **Open in Belltower**. To host a workspace on your Mac, start Docker and choose **New workspace**. Local use needs no OpenSci account. [Desktop guide](../deploy/desktop/README.md) · [Copy an installation prompt for your agent](https://opensci.chat/download/#agent)
+
+## Install the Mac CLI
+
+Choose the [Apple silicon or Intel CLI archive](https://opensci.chat/download/#cli). The CLI also ships on [GitHub Releases](https://github.com/sbooeshaghi/belltower/releases). To verify a v0.1.3 archive, run `shasum -a 256` on the downloaded file and compare it with its entry in the release’s **SHA256SUMS**.
+
+Expand the archive and keep all four executables together. In Terminal, type `cd` followed by a space, drag the extracted folder into the window, and press Return. Run `./belltower --version` to verify the install and `./belltower` to open a terminal chat. A local CLI chat runs without Docker or OpenSci sign-in.
+
+To make `belltower` available in any terminal, move the extracted folder to a permanent location. For example, create an **Applications** folder inside your home folder if needed, move the extracted folder there and name it **BelltowerCLI**. Add this line to `~/.zshrc` and open a new terminal.
+
+```sh
+export PATH="$HOME/Applications/BelltowerCLI:$PATH"
+```
+
+Then run `belltower doctor` to check the launcher, helpers and model configuration.
+
 ## Host on a Linux server
 
 For a fresh Ubuntu host that you or an agent will set up over SSH, follow the [agent installation guide](agent-install.md). It covers the server commands, owner approval on a Mac, and a collaborator's invitation.
@@ -67,12 +87,7 @@ The server includes the default agent prompts. To supply your own, set
 `BELLTOWER_DATA_DIR` to a directory containing `prompts/00-core.md`.
 [Prompt files and selection](subsystems/tools-context-and-approvals.md#instructions-and-skills)
 
-On macOS, if Gatekeeper marks the downloaded binaries as quarantined,
-remove the quarantine attribute after you have verified the download:
-
-```bash
-xattr -dr com.apple.quarantine ~/bin/belltower
-```
+If macOS prompts on first open, verify the archive’s checksum and review [Apple’s instructions for opening downloaded software](https://support.apple.com/en-us/102445).
 
 ## Development From A Source Checkout
 

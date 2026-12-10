@@ -1,0 +1,49 @@
+:root {
+  color-scheme: light;
+  font: 16px/1.55 system-ui, -apple-system, sans-serif;
+  color: #232923;
+  background: #fafaf7;
+  --ink-green: #254e43;
+  --muted: #555f59;
+  --line: #d9ddd5;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+header, main { width: min(100% - 2.5rem, 47rem); margin-inline: auto; }
+header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1.25rem 0; border-bottom: 1px solid var(--line); }
+nav, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem 1rem; }
+a { color: var(--ink-green); text-underline-offset: .2em; }
+header a { text-decoration: none; }
+header a:hover { text-decoration: underline; }
+.brand { font-size: 1.1rem; font-weight: 720; letter-spacing: -.045em; }
+nav { font-size: .9rem; }
+main { padding: 2.9rem 0 4.5rem; }
+section + section { margin-top: 2.2rem; padding-top: 1.7rem; border-top: 1px solid var(--line); }
+h1, h2 { line-height: 1.1; letter-spacing: -.045em; margin: 0 0 .75rem; }
+h1 { font-size: clamp(2.4rem, 7vw, 3.8rem); }
+h2 { font-size: 1.7rem; }
+p { margin: .55rem 0 .85rem; }
+.intro { font-size: 1.17rem; }
+.release, .hint { color: var(--muted); font-size: .91rem; }
+.release { margin-top: 1.6rem; font-weight: 550; }
+.button, button { display: inline-block; padding: .62rem .95rem; border: 1px solid #a3b2a9; border-radius: .55rem; background: white; color: var(--ink-green); font: inherit; font-weight: 630; text-decoration: none; cursor: pointer; }
+.primary { background: var(--ink-green); color: white; border-color: var(--ink-green); }
+.button:hover, button:hover { box-shadow: 0 0 0 1px var(--ink-green); }
+:focus-visible { outline: 3px solid #417d9c; outline-offset: 3px; }
+ol { padding-left: 1.45rem; margin: 1.45rem 0 .75rem; }
+li { padding-left: .15rem; margin-bottom: .4rem; }
+details { margin-top: .65rem; }
+summary { color: var(--ink-green); cursor: pointer; font-weight: 620; padding: .22rem 0; }
+details > p { margin-left: 1.05rem; }
+pre, .prompt { background: #eff2eb; border-left: 3px solid #bbc9ba; border-radius: .2rem; padding: .75rem 1rem; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: .65rem 0; }
+code { font: .91em/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.prompt { margin: .4rem 0 .55rem; overflow-wrap: anywhere; }
+button { font-size: .9rem; padding: .4rem .75rem; }
+[hidden] { display: none; }
+#copy-status { color: var(--muted); font-size: .9rem; }
+@media (max-width: 34rem) {
+  main { padding-top: 1.9rem; }
+  .actions { align-items: stretch; flex-direction: column; }
+  .button { text-align: center; }
+}

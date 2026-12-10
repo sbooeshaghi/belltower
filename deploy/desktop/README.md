@@ -4,7 +4,9 @@ Belltower uses the same workspace UI in the desktop app and the browser. A Mac c
 
 ## Open the app
 
-Unzip the Mac ZIP and move **Belltower.app** to Applications. A universal ZIP works on both Apple silicon and Intel. The architecture-specific ZIPs from a successful [Belltower desktop build](https://github.com/sbooeshaghi/belltower/actions/workflows/desktop.yml) also include a prebuilt workspace runtime. The preview supports macOS 13 or later. These builds have an ad-hoc signature. Apple notarization is pending.
+Choose **Apple silicon** or **Intel** on the [OpenSci download page](https://opensci.chat/download/). Both ZIPs include the workspace runtime. Open the ZIP, move **Belltower.app** to **Applications**, and open it. The preview supports macOS 13 or later. It has an ad-hoc signature and is awaiting Apple notarization. [Apple’s first-open guidance](https://support.apple.com/en-us/102445) · [Mac CLI](https://opensci.chat/download/#cli) · [Agent installation prompts](https://opensci.chat/download/#agent)
+
+The same v0.1.3 app ZIPs are available directly from GitHub Releases. [Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.3/Belltower-Apple-silicon.zip) · [Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.3/Belltower-Intel.zip)
 
 **To join**, follow an invitation and choose **Open in Belltower** or **Continue in browser**. Sign in with ORCID if prompted, then accept the invitation to open its workspace. You can also paste an invitation or chat link under **Workspace → Join via link…**. Guests can join without installing Docker or setting up provider keys.
 
@@ -44,4 +46,4 @@ python3 deploy/desktop/package.py mac --out target/desktop
 
 Run `deploy/desktop/test-navigation` on a Mac to exercise Home, workspace switching, sign-in, and invitation handling in WebKit. With Playwright and Chromium installed, `node deploy/desktop/test-chat-navigation.mjs` exercises first messages, DMs, and file navigation across two simulated hosts. Both tests use isolated browser storage.
 
-The [build workflow](../../.github/workflows/desktop.yml) builds and checks the actual workspace and gateway images on Linux for each CPU, then packages the matching Mac app. To package a prebuilt runtime, give `package.py mac` the matching `--arch arm64|amd64` and `--runtime DIRECTORY`. The source revision and archive SHA-256 are checked before inclusion. Release maintainers can pass `--sign` with an installed Developer ID Application identity before submitting the app for notarization.
+For a tagged release, run `gh workflow run desktop.yml --ref main -f release_tag=v0.1.3` with the intended published tag. The [build workflow](../../.github/workflows/desktop.yml) checks out that tag, verifies each Linux release archive against its published checksum and bundles the matching runtime on each Mac architecture. A development build without the tag builds and tests its own runtimes. To package a prebuilt runtime locally, give `package.py mac` the matching `--arch arm64|amd64` and `--runtime DIRECTORY`. The packager checks the source revision, architecture and runtime SHA-256. Release maintainers can pass `--sign` with a Developer ID Application identity before submitting the app for notarization.

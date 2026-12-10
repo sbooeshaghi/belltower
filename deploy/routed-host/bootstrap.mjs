@@ -34,10 +34,11 @@ function chooseClient(desktopURL) {
   entry.className = 'hosting-entry';
   entry.innerHTML = `<strong>Belltower</strong><h1>Workspace invitation</h1>
     <div class="invitation-actions">
-      <a class="control" rel="noreferrer">Open in Belltower</a>
+      <a class="control" data-open-app rel="noreferrer">Open in Belltower</a>
       <button type="button" class="control">Continue in browser</button>
-    </div>`;
-  entry.querySelector('a').href = desktopURL;
+    </div>
+    <p><a href="https://opensci.chat/download/" target="_blank" rel="noopener noreferrer">Download Belltower for Mac</a></p>`;
+  entry.querySelector('[data-open-app]').href = desktopURL;
   page.hidden = true;
   page.before(entry);
   // The app opens its own copy. Keep this choice available if the app isn't installed.

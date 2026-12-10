@@ -6,6 +6,16 @@ Belltower is an open-source Rust harness built around a **session trace**. It re
 
 **[Session trace specification](docs/session-trace.md)** · [Follow a multiplayer assay](docs/session-trace.md#a-multiplayer-assay) · [Download its trace](examples/recording/multiplayer-plate-reader.bttrace)
 
+## Install Belltower
+
+**[Download Belltower for Mac](https://opensci.chat/download/)** (macOS 13+, Apple silicon and Intel). Open the ZIP, drag **Belltower.app** into **Applications**, and open it. The v0.1.3 desktop preview is ad-hoc signed and Apple notarization is pending. [First-open guidance](https://support.apple.com/en-us/102445) · [GitHub release files](https://github.com/sbooeshaghi/belltower/releases/tag/v0.1.3)
+
+Open an invitation to join someone’s workspace. To start your own, run Docker and choose **New workspace**. Local work needs no OpenSci account. Choose **Share via OpenSci** when you want to invite someone.
+
+- **Mac CLI** — [Download the terminal tools](https://opensci.chat/download/#cli). Expand the archive, keep the executables together, and run `./belltower` from that folder. [CLI installation and PATH](docs/install.md#install-the-mac-cli)
+- **Ubuntu 24.04** — Run `curl -fsSL https://opensci.chat/install.sh | sh`. Choose **Local chat** for terminal use or **Host** to connect from your Mac. [Ubuntu host guide](docs/agent-install.md)
+- **Working with an agent?** Copy an [installation prompt for the app, CLI, or server](https://opensci.chat/download/#agent).
+
 ## How it fits together
 
 ```mermaid
@@ -26,20 +36,6 @@ flowchart TD
 ```
 
 The arrows follow requests and recorded evidence. Project commands run in a local directory or a Docker worker dedicated to one workspace. The journal saves raw model output and commits events before clients see them. Evaluations run trials through the API and freeze the resulting sessions for grading. The standalone recorder, `bt-record`, can also capture existing Codex and Claude Code sessions. [Module and hosting index](docs/architecture/overview.md#workspace-structure) · [Recorder guide](docs/subsystems/standalone-recorder.md)
-
-## Install the CLI on Ubuntu
-
-On Ubuntu 24.04 (Intel/AMD or Arm), run this as your own user.
-
-```sh
-curl -fsSL https://opensci.chat/install.sh | sh
-```
-
-Choose **Local chat** to work in the terminal without an OpenSci account. Choose **Host** to connect from another device using ORCID. The installer downloads prebuilt binaries. [Linux installation](docs/install.md#host-on-a-linux-server)
-
-## Use the Mac app
-
-Open **Belltower** and type your first message. Choose **Continue** to create a local workspace and review your draft. You can chat, work with files and export traces without an OpenSci account. To invite a collaborator, choose **Share via OpenSci** and approve with ORCID. They can open the invitation in Belltower or their browser. Your Mac holds the files and session trace. [Desktop setup and downloads](deploy/desktop/README.md)
 
 ## Try it locally
 

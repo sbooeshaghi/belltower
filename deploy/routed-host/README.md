@@ -56,6 +56,12 @@ CustomLog ${APACHE_LOG_DIR}/opensci-router-access.log "%t %m %>s"
 
 The root page opens a host-issued invitation or chat link. `GET /health` identifies the service as `belltower-router`. ORCID callbacks, host connections and browser connections use that same origin. Only the host computer runs the workspace gateway and worker. Its files, keys and traces stay there.
 
+### OpenSci downloads
+
+OpenSci serves [its public download page](https://opensci.chat/download/) and versioned Mac ZIPs as static files. To host it, include [download-apache.conf](download-apache.conf) in the OpenSci TLS virtual host before the catch-all proxy. Put the contents of [download](download/) in `/srv/opensci/downloads/`. Keep this public directory separate from host state and journals.
+
+For each [tagged Mac build](../desktop/README.md#build-from-source), take the two ZIPs and their `.sha256` files from the same successful workflow run. Check both checksums and attach those four files to the corresponding GitHub release. Place the same files under `/srv/opensci/downloads/<tag>/` before updating the version and links in `index.html`. Use a new version directory when replacing a preview with a notarized build. The landing-page address stays the same and the router can stay online.
+
 Installations that share a domain with a separate gateway can use the [path-specific Apache rules](apache.conf). In either configuration, keep OAuth query strings and invitation links out of access logs. The router keeps sign-in sessions in memory. Restarting it requires a fresh browser sign-in and hosts reconnect automatically.
 
 The invite URL pins the host's certificate. Standard TLS 1.3 protects the workspace traffic between the guest's browser and the host, inside the relay connection. The router authenticates the ORCID identity and supplies the browser client. It sees connection metadata. Files, session journals and workspace credentials belong to the host. See the [trust boundaries and reconnect test](../../docs/planning/routed-workspaces.md).
