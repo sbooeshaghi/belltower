@@ -27,9 +27,19 @@ flowchart TD
 
 The arrows follow requests and recorded evidence. Project commands run in a local directory or a Docker worker dedicated to one workspace. The journal saves raw model output and commits events before clients see them. Evaluations run trials through the API and freeze the resulting sessions for grading. The standalone recorder, `bt-record`, can also capture existing Codex and Claude Code sessions. [Module and hosting index](docs/architecture/overview.md#workspace-structure) · [Recorder guide](docs/subsystems/standalone-recorder.md)
 
+## Install the CLI on Ubuntu
+
+On Ubuntu 24.04 (Intel/AMD or Arm), run this as your own user.
+
+```sh
+curl -fsSL https://opensci.chat/install.sh | sh
+```
+
+Choose **Local chat** to work in the terminal without an OpenSci account. Choose **Host** to connect from another device using ORCID. The installer downloads prebuilt binaries. [Linux installation](docs/install.md#host-on-a-linux-server)
+
 ## Use the Mac app
 
-Open **Belltower** and choose **Start hosting** to run a workspace on your Mac. Sign in with ORCID, add provider keys in Settings, and invite a collaborator from the workspace menu. They can open your invitation in their browser or paste it into **Join a workspace** in their own app. OpenSci signs people in and relays the encrypted connection. Your Mac holds the files and session trace. [Desktop setup and downloads](deploy/desktop/README.md)
+Open **Belltower** and type your first message. Choose **Continue** to create a local workspace and review your draft. You can chat, work with files and export traces without an OpenSci account. To invite a collaborator, choose **Share via OpenSci** and approve with ORCID. They can open the invitation in Belltower or their browser. Your Mac holds the files and session trace. [Desktop setup and downloads](deploy/desktop/README.md)
 
 ## Try it locally
 
@@ -52,13 +62,7 @@ The trace records the provider request for every tool round. [Model connections]
 
 ## Host it for a team
 
-On Ubuntu 24.04 (Intel/AMD or Arm), install the prebuilt CLI under your own account.
-
-```sh
-curl -fsSL https://opensci.chat/install.sh | sh
-```
-
-Choose **Local chat** to use Belltower without an OpenSci account. Choose **Host** to share from this server using its local Docker Engine. Open the printed link on your Mac, match the code and approve with ORCID. You can close SSH after the host comes online. [Ubuntu setup and invitations](docs/agent-install.md) · [Linux installation](docs/install.md#host-on-a-linux-server)
+From an SSH session with access to the server’s Docker Engine, choose **Host** during installation or run `belltower host` later. Open the printed link on your Mac, match the code and approve with ORCID. You can close SSH after the host comes online. [Ubuntu setup and invitations](docs/agent-install.md)
 
 For a team site with its own domain and ORCID client, use the reference host installer. [Own-domain installation](deploy/reference-host/README.md)
 
