@@ -109,6 +109,7 @@ static BOOL isText(id value) { return [value isKindOfClass:NSString.class] && [v
 - (void)signOut {
     [_defaults removeObjectForKey:@"workspaceAccount"];
 }
+- (NSString *)accountSubject { return [_defaults stringForKey:@"workspaceAccount"]; }
 - (void)useAccount:(NSString *)subject {
     if (isText(subject))
         [_defaults setObject:subject forKey:@"workspaceAccount"];

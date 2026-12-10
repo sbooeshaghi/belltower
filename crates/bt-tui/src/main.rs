@@ -19,6 +19,7 @@ mod pending_views;
 mod runtime_loop;
 mod session_loader;
 mod session_state;
+mod setup;
 mod stream_state;
 mod streaming;
 mod text_utils;
@@ -228,6 +229,8 @@ enum Command {
 
 #[derive(Args, Debug, Clone, Default)]
 struct ChatArgs {
+    #[arg(long, hide = true)]
+    local_setup: bool,
     #[arg(long)]
     session_id: Option<SessionId>,
     #[arg(long)]
@@ -567,6 +570,7 @@ struct TaskStatusState {
 }
 
 struct ChatApp {
+    setup: setup::ChatSetup,
     client: BelltowerClient,
     session_id: SessionId,
     branch_id: BranchId,

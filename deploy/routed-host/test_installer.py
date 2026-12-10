@@ -41,7 +41,7 @@ class Installation:
         self.tools = tools
         # Restrict PATH to base Linux utilities. No compiler, Docker, or Python.
         for tool in ("uname", "tar", "gzip", "sha256sum", "awk", "mktemp", "flock",
-                     "mkdir", "rm", "mv", "ln", "readlink", "cp", "cmp"):
+                     "mkdir", "rm", "mv", "ln", "readlink", "cp", "cmp", "find", "xargs", "sort", "dirname", "sed"):
             (tools / tool).symlink_to(shutil.which(tool))
         executable(tools / "curl", """#!/bin/sh
 set -eu
@@ -57,7 +57,8 @@ case "$3" in
 esac
 cp "$BT_TEST_ASSETS/$name" "$2"
 """)
-        self.env = dict(os.environ, PATH=str(tools), BELLTOWER_INSTALL_PREFIX=str(self.prefix),
+        self.env = dict(os.environ, PATH=str(tools), BELLTOWER_INSTALL_PREFIX=str(self.prefix), HOME=str(self.root),
+                        BELLTOWER_CONFIG_DIR=str(self.root / "config"), BT_HOST_STATE=str(self.root / "host"),
                         XDG_RUNTIME_DIR=str(self.root), BT_TEST_ASSETS=str(self.assets),
                         BT_TEST_LOG=str(self.root / "launches"))
         for key in ("DOCKER_CONTEXT", "DOCKER_HOST"):
@@ -110,7 +111,7 @@ echo 29.0
         archive = self.assets / f"{folder}.tar.gz"
         with tarfile.open(archive, "w:gz") as tar:
             for name in ("belltower", "bt-server", "bt-tui", "bt-record",
-                         "belltower-host/hostctl", "belltower-host/runtime.json", "belltower-host/runtime.tar.gz"):
+                         "belltower-host/hostctl", "belltower-host/gateway", "belltower-host/gateway-lib/bin/python", "belltower-host/gateway-lib/app/deploy/routed-host/linux_service.py", "belltower-host/runtime.json", "belltower-host/runtime.tar.gz"):
                 data = (b'#!/bin/sh\nprintf "[%s]\\n" "$*" >> "$BT_TEST_LOG"\n'
                         b'umask > "$BT_TEST_LOG.umask"\n'
                         + f'if [ "$1" = --version ]; then echo "belltower {version[1:]}"; fi\n'.encode())
@@ -165,24 +166,31 @@ class InstallerTests(unittest.TestCase):
         self.fixture = Installation(tmp.name)
         self.fixture.fixture()
 
-    def test_local_and_host_choices(self):
+    def test_private_service_and_optional_containers(self):
         executable(self.fixture.tools / "docker", "#!/bin/sh\nexit 0\n")
-        for key, command in [(b"l", "[]"), (b"h", "[host]")]:
-            self.assertIn(b"Local chat", self.fixture.choose(key))
+        for key, command in [(b"n", "[service start]"), (b"y", "[service containers]")]:
+            output = self.fixture.choose(key)
+            self.assertIn(b"Enable containerized workspaces with Docker?", output)
+            self.assertNotIn(b"Start now?", output)
             self.assertEqual((self.fixture.root / "launches").read_text().splitlines()[-1], command)
             self.assertEqual(int((self.fixture.root / "launches.umask").read_text(), 8), 0o027)
 
-    def test_local_finish_and_no_prompt_skip_docker(self):
+    def test_unattended_install_starts_private_service(self):
         self.fixture.docker_packages()
-        for key, args in [(b"l", []), (b"", []), (b"h\ny", ["--no-prompt"])]:
-            self.assertNotIn(b"for containerized workspaces", self.fixture.choose(key, *args))
+        prefix = self.fixture.root / "operator's install"
+        self.fixture.env["BELLTOWER_INSTALL_PREFIX"] = str(prefix)
+        output = self.fixture.choose(b"", "--no-prompt")
+        export = next(line.strip() for line in output.decode().splitlines() if "export PATH=" in line)
+        resolved = subprocess.check_output(["sh", "-c", export + "\ncommand -v belltower"], text=True)
+        self.assertEqual(resolved.strip(), str(prefix / "bin/belltower"))
+        self.assertNotIn(b"Enable containerized", output)
         self.assertFalse((self.fixture.root / "launches.admin").exists())
-        self.assertNotIn("[host]", (self.fixture.root / "launches").read_text())
+        self.assertIn("[service start]", (self.fixture.root / "launches").read_text())
 
     def test_configured_engine_without_cli_is_preserved(self):
         self.fixture.docker_packages()
         self.fixture.env["DOCKER_HOST"] = "unix:///run/user/1000/docker.sock"
-        self.assertIn(b"matching Docker CLI", self.fixture.choose(b"h", status=1))
+        self.assertIn(b"matching Docker CLI", self.fixture.choose(b"y"))
         self.assertFalse((self.fixture.root / "launches.admin").exists())
 
     def require_distro(self, distro):
@@ -194,40 +202,40 @@ class InstallerTests(unittest.TestCase):
     def test_decline_then_install_docker_and_start_host(self):
         self.require_distro("ubuntu")
         self.fixture.docker_packages()
-        self.assertIn(b"Skipped Docker", self.fixture.choose(b"h\n"))
+        self.assertIn(b"to open a chat.", self.fixture.choose(b"n"))
         self.assertFalse((self.fixture.root / "launches.admin").exists())
-        self.assertNotIn("[host]", (self.fixture.root / "launches").read_text())
-        self.fixture.choose(b"h\ny")
+        self.assertNotIn("[service containers]", (self.fixture.root / "launches").read_text())
+        self.fixture.choose(b"y")
         self.assertEqual((self.fixture.root / "launches.admin").read_text().splitlines(),
                          ["apt-get update", "apt-get install -y --no-remove docker.io",
                           "systemctl enable --now docker.service"])
-        self.assertEqual((self.fixture.root / "launches").read_text().splitlines()[-1], "[host]")
-        self.assertNotIn(b"Install Ubuntu's Docker", self.fixture.choose(b"h"))
+        self.assertEqual((self.fixture.root / "launches").read_text().splitlines()[-1], "[service containers]")
+        self.assertNotIn(b"Install Ubuntu's Docker", self.fixture.choose(b"y"))
 
     def test_oracle_repo_and_packages_require_consent(self):
         self.require_distro("ol:9")
         self.fixture.docker_packages()
-        self.assertIn(b"Skipped Docker", self.fixture.choose(b"h\n"))
+        self.assertIn(b"to open a chat.", self.fixture.choose(b"n"))
         admin = self.fixture.root / "launches.admin"
         self.assertFalse(admin.exists())
-        self.assertIn(b"060A 61C5", self.fixture.choose(b"h\ny"))
+        self.assertIn(b"060A 61C5", self.fixture.choose(b"y"))
         self.assertEqual(admin.read_text().splitlines(), [
             "dnf -y install dnf-plugins-core",
             "dnf config-manager --add-repo https://download.docker.com/linux/oracle/docker-ce.repo",
             "dnf install docker-ce docker-ce-cli containerd.io docker-buildx-plugin",
             "systemctl enable --now docker.service",
         ])
-        self.assertEqual((self.fixture.root / "launches").read_text().splitlines()[-1], "[host]")
+        self.assertEqual((self.fixture.root / "launches").read_text().splitlines()[-1], "[service containers]")
 
     def test_oracle_existing_repo_and_failed_transaction_preserve_cli(self):
         self.require_distro("ol:9")
         self.fixture.docker_packages()
         self.fixture.env.update(BT_TEST_REPO="docker-ce-stable   Docker CE Stable", BT_DNF_FAIL="1")
-        self.assertIn(b"Docker setup did not finish", self.fixture.choose(b"h\ny", status=1))
+        self.assertIn(b"Docker setup did not finish", self.fixture.choose(b"y"))
         self.assertEqual((self.fixture.root / "launches.admin").read_text().splitlines(),
                          ["dnf install docker-ce docker-ce-cli containerd.io docker-buildx-plugin"])
         self.assertTrue((self.fixture.prefix / "bin/belltower").is_file())
-        self.assertNotIn("[host]", (self.fixture.root / "launches").read_text())
+        self.assertNotIn("[service containers]", (self.fixture.root / "launches").read_text())
 
     def test_only_portable_linux_archive_is_selected(self):
         manifest = self.fixture.assets / "SHA256SUMS"
@@ -241,10 +249,10 @@ class InstallerTests(unittest.TestCase):
         self.require_distro("ubuntu")
         self.fixture.docker_packages("permission denied connecting to unix:///var/run/docker.sock")
         for answer in (b"n", b"y"):
-            output = self.fixture.choose(b"h\ny\n" + answer)
+            output = self.fixture.choose(b"y\n" + answer)
             self.assertIn(b"root-level control", output)
             self.assertEqual("usermod" in (self.fixture.root / "launches.admin").read_text(), answer == b"y")
-            self.assertNotIn("[host]", (self.fixture.root / "launches").read_text())
+            self.assertNotIn("[service containers]", (self.fixture.root / "launches").read_text())
             if answer == b"y":
                 self.assertIn(b"Reconnect over SSH as researcher", output)
             (self.fixture.tools / "docker").unlink()
@@ -256,15 +264,15 @@ class InstallerTests(unittest.TestCase):
 [ "$1 $2" = "docker -c" ] || exit 2
 BT_DOCKER_ERROR= exec /bin/sh -c "$3"
 """)
-        output = self.fixture.choose(b"h\ny\ny")
+        output = self.fixture.choose(b"y\ny")
         self.assertNotIn(b"Reconnect over SSH", output)
-        self.assertEqual((self.fixture.root / "launches").read_text().splitlines()[-1], "[host]")
+        self.assertEqual((self.fixture.root / "launches").read_text().splitlines()[-1], "[service containers]")
 
     def test_other_docker_failures_do_not_grant_system_access(self):
         self.require_distro("ubuntu")
         for message in ("daemon unavailable", "permission denied at unix:///home/me/run/docker.sock"):
             self.fixture.docker_packages(message)
-            output = self.fixture.choose(b"h\ny", status=1)
+            output = self.fixture.choose(b"y")
             self.assertIn(message.encode(), output)
             self.assertNotIn(b"root-level control", output)
             self.assertNotIn("usermod", (self.fixture.root / "launches.admin").read_text())
@@ -274,18 +282,18 @@ BT_DOCKER_ERROR= exec /bin/sh -c "$3"
         self.require_distro("ubuntu")
         self.fixture.docker_packages()
         self.fixture.env["BT_APT_FAIL"] = "1"
-        self.assertIn(b"Docker setup did not finish", self.fixture.choose(b"h\ny", status=1))
+        self.assertIn(b"Docker setup did not finish", self.fixture.choose(b"y"))
         self.assertTrue((self.fixture.prefix / "bin/belltower").is_file())
         self.assertNotIn("systemctl enable", (self.fixture.root / "launches.admin").read_text())
-        self.assertNotIn("[host]", (self.fixture.root / "launches").read_text())
+        self.assertNotIn("[service containers]", (self.fixture.root / "launches").read_text())
 
     def test_inactive_service_never_asks_for_group_access(self):
         self.require_distro("ubuntu")
         self.fixture.docker_packages("permission denied connecting to unix:///var/run/docker.sock")
         self.fixture.env["BT_DOCKER_INACTIVE"] = "1"
-        self.assertIn(b"Docker setup did not finish", self.fixture.choose(b"h\ny", status=1))
+        self.assertIn(b"Docker setup did not finish", self.fixture.choose(b"y"))
         self.assertNotIn("usermod", (self.fixture.root / "launches.admin").read_text())
-        self.assertNotIn("[host]", (self.fixture.root / "launches").read_text())
+        self.assertNotIn("[service containers]", (self.fixture.root / "launches").read_text())
 
     def test_same_version_repairs_missing_and_corrupt_files(self):
         install = self.fixture
@@ -364,6 +372,7 @@ if __name__ == "__main__":
             if outcome.returncode:
                 sys.exit(outcome.stderr)
             print(outcome.stdout)
+            subprocess.run([install.prefix / "bin/belltower", "service", "stop"], env=install.env, check=True)
             cli = install.prefix / "bin/belltower"
             subprocess.run([cli, "--version"], cwd=tmp, check=True)
             subprocess.run([cli, "host", "status", "--state", Path(tmp) / "unused"], cwd=tmp, check=True)

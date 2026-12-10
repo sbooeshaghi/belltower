@@ -8,14 +8,14 @@ Belltower is an open-source Rust harness built around a **session trace**. It re
 
 ## Install Belltower
 
-**Mac app preview v0.1.3** · macOS 13 or later · [Download for Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.3/Belltower-Apple-silicon.zip) · [Download for Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.3/Belltower-Intel.zip)
+**Mac app preview v0.1.7** · macOS 13 or later · [Download for Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.7/Belltower-Apple-silicon.zip) · [Download for Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.7/Belltower-Intel.zip)
 
 Find your chip in **Apple menu → About This Mac**. Open the matching ZIP, drag **Belltower.app** into **Applications**, and open it. This preview is ad-hoc signed and awaiting Apple notarization. [First-open guidance](https://support.apple.com/en-us/102445) · [OpenSci downloads and checksums](https://opensci.chat/download/)
 
 Open an invitation to join someone’s workspace. To start your own, run Docker and choose **New workspace**. Local work needs no OpenSci account. Choose **Share via OpenSci** when you want to invite someone.
 
 - **Mac CLI** — Expand the archive, keep the executables together, and run `./belltower` from that folder. [CLI downloads and PATH setup](docs/install.md#install-the-mac-cli)
-- **Linux CLI or host** — Run `curl -fsSL https://opensci.chat/install.sh | sh` on x86-64 or arm64. Choose **Local chat** for terminal use or **Host** to connect from your Mac. On Ubuntu and Oracle Linux 9, **Host** offers to install Docker. [Linux host guide](docs/agent-install.md)
+- **Linux CLI or host** — Run `curl -fsSL https://opensci.chat/install.sh | sh` on x86-64 or arm64. The installer starts your private server and offers Docker for isolated workspaces. Run `belltower` to set up providers and optional remote access. [Linux host guide](docs/agent-install.md)
 
 **Ask your agent to install the Mac app**
 
@@ -65,7 +65,7 @@ The trace records the provider request for every tool round. [Model connections]
 
 ## Host it for a team
 
-From an SSH session with access to the server’s Docker Engine, choose **Host** during installation or run `belltower host` later. Open the printed link on your Mac, match the code and approve with ORCID. You can close SSH after the host comes online. [Ubuntu setup and invitations](docs/agent-install.md)
+Install Belltower on Linux and run `belltower`. The installer starts a private server and offers Docker for isolated workspaces. To open that server from your Mac, choose OpenSci during setup, approve the matching code with ORCID, then sign in to the app with the same account and choose the server under **Workspace**. [Linux setup and invitations](docs/agent-install.md)
 
 For a team site with its own domain and ORCID client, use the reference host installer. [Own-domain installation](deploy/reference-host/README.md)
 

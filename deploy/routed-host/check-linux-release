@@ -10,6 +10,9 @@ for bin in belltower bt-server bt-tui bt-record belltower-host/hostctl; do
     fi
 done
 
+repo=$(cd "$(dirname "$0")/../.." && pwd)
 docker run --rm --network none --read-only --tmpfs /tmp --user "$(id -u):$(id -g)" \
     -e HOME=/tmp --mount "type=bind,src=$bundle,dst=/opt/belltower,readonly" \
-    -w /opt/belltower -i oraclelinux:9 sh -s < "$(dirname "$0")/check-oracle-runtime"
+    --mount "type=bind,src=$repo/deploy,dst=/source/deploy,readonly" \
+    --mount "type=bind,src=$repo/crates/bt-web/src/workspace,dst=/source/crates/bt-web/src/workspace,readonly" \
+    -w /opt/belltower -i oraclelinux:9 sh -s < "$repo/deploy/routed-host/check-oracle-runtime"

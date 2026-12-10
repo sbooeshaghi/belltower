@@ -11,13 +11,15 @@ from site_config import ORCID_ID
 from store import Store
 
 
-def reporter(state):
+def reporter(state, *, request_id=None):
     path = state / "headless-status.json"
     previous = None
 
     def update(stage, **details):
         nonlocal previous
         status = {"stage": stage, **details}
+        if request_id:
+            status["request_id"] = request_id
         if status != previous:
             save(path, status)
             previous = status
@@ -54,7 +56,8 @@ async def prepare(state, origin, pin, cert, secret, image, update):
         raise ValueError("This data directory belongs to a local desktop host. Use its Sharing settings.")
     if (state / "access.sqlite").exists():
         Store(state / "access.sqlite").bind_issuer(origin)
-    await check_worker(image)
+    if image is not None:
+        await check_worker(image)
     binding = state / "desktop-binding.json"
     if binding.exists():
         known = json.loads(binding.read_text())

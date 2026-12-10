@@ -21,6 +21,10 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, owner TEXT NOT NULL REFERENCES accounts
 );
+CREATE TABLE IF NOT EXISTS personal_workspace (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), workspace TEXT NOT NULL REFERENCES workspaces
+);
+CREATE TABLE IF NOT EXISTS hidden_native_chats (root TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS local_workspaces (
     workspace TEXT PRIMARY KEY REFERENCES workspaces ON DELETE CASCADE
 );
@@ -115,6 +119,33 @@ class Store:
             )
         return cookie
 
+    def personal_workspace(self, owner):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute("SELECT workspace,owner FROM personal_workspace JOIN workspaces ON workspace=id").fetchone()
+            if existing:
+                if existing["owner"] != owner:
+                    raise PermissionError()
+                return existing["workspace"]
+            db.execute("INSERT OR IGNORE INTO accounts VALUES (?,?)", (owner, owner))
+            workspace = self._create(db, owner, "Personal")
+            db.execute("INSERT INTO personal_workspace VALUES (1,?)", (workspace,))
+            return workspace
+
+    def import_personal_chats(self, space, owner, sessions):
+        with self.connect() as db:
+            if not db.execute("SELECT 1 FROM personal_workspace JOIN workspaces ON workspace=id WHERE id=? AND owner=?",
+                              (space, owner)).fetchone():
+                raise PermissionError()
+            for session in sessions:
+                root = session["session_id"]
+                added = db.execute("""INSERT OR IGNORE INTO chats SELECT ?,?,?,0
+                    WHERE NOT EXISTS (SELECT 1 FROM direct_chats WHERE root=?)
+                      AND NOT EXISTS (SELECT 1 FROM hidden_native_chats WHERE root=?)""",
+                    (root, space, owner, root, root))
+                if added.rowcount:
+                    db.execute("INSERT INTO readers VALUES (?,?)", (root, owner))
+
     def update_name(self, subject, name):
         with self.connect() as db:
             db.execute(
@@ -191,6 +222,7 @@ class Store:
         if not self.can_delete_chat(workspace, root, subject):
             raise PermissionError()
         with self.connect() as db:
+            db.execute("INSERT OR IGNORE INTO hidden_native_chats SELECT ? FROM personal_workspace WHERE workspace=?", (root, workspace))
             db.execute("DELETE FROM readers WHERE root=?", (root,))
             db.execute("DELETE FROM chats WHERE workspace=? AND root=?", (workspace, root))
 

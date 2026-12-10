@@ -37,11 +37,13 @@ pub(super) async fn run_chat(
         selection.project_root,
         selection.connection_id,
     );
+    app.setup.active = true;
+    app.setup.local = args.local_setup;
     app.assistant_commit_batch_size = Some(1);
     trace.mark("app.construct.done");
 
     trace.mark("terminal.enter.start");
-    let _guard = TerminalGuard::enter()?;
+    let mut guard = TerminalGuard::enter()?;
     let (initial_width, initial_height) = crossterm::terminal::size()?;
     app.set_transcript_output_width(initial_width);
     app.set_input_view_width(composer_wrap_width(initial_width));
@@ -71,6 +73,15 @@ pub(super) async fn run_chat(
     loop {
         if let Err(error) = app.poll_background().await {
             app.show_error(format!("background update failed: {error}"));
+        }
+        if let Some(section) = app.setup.requested.take() {
+            drop(guard);
+            println!();
+            let selection = setup::run(section).map_err(|e| e.to_string());
+            guard = TerminalGuard::enter()?;
+            terminal.clear()?;
+            app.pending_scrollback_reset_lines = Some(app.compose_scrollback_reset_lines());
+            app.finish_setup(selection).await;
         }
         app.run_stream_commit_tick();
         app.flush_pending_escape_prefix_if_expired(Instant::now());

@@ -11,7 +11,7 @@ For an invitation, open the original link and choose **Open in Belltower**. To h
 
 ## Install the Mac CLI
 
-Download the v0.1.3 CLI archive for [Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.3/belltower-v0.1.3-aarch64-apple-darwin.tar.gz) or [Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.3/belltower-v0.1.3-x86_64-apple-darwin.tar.gz). Run `shasum -a 256` on the downloaded file and compare it with its entry in the release’s [SHA256SUMS](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.3/SHA256SUMS).
+Download the v0.1.7 CLI archive for [Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.7/belltower-v0.1.7-aarch64-apple-darwin.tar.gz) or [Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.7/belltower-v0.1.7-x86_64-apple-darwin.tar.gz). Run `shasum -a 256` on the downloaded file and compare it with its entry in the release’s [SHA256SUMS](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.7/SHA256SUMS).
 
 Expand the archive and keep all four executables together. In Terminal, type `cd` followed by a space, drag the extracted folder into the window, and press Return. Run `./belltower --version` to verify the install and `./belltower` to open a terminal chat. A local CLI chat runs without Docker or OpenSci sign-in.
 
@@ -25,33 +25,24 @@ Then run `belltower doctor` to check the launcher, helpers and model configurati
 
 ## Host on a Linux server
 
-For a fresh host that you or an agent will set up over SSH, follow the [agent installation guide](agent-install.md). It covers the server commands, owner approval on a Mac, and a collaborator's invitation.
-
-On x86-64 or arm64 Linux, run this in your SSH session as the user who will run Belltower. The CLI and its helpers include their C runtime. Release checks cover Ubuntu 24.04 and Oracle Linux 9 with glibc 2.34.
+Run these commands in an SSH session as the account that will own Belltower. The release includes the server, terminal UI and OpenSci connector for x86-64 and arm64 Linux.
 
 ```sh
 curl -fsSL https://opensci.chat/install.sh | sh
+"$HOME/.local/bin/belltower"
 ```
 
-The installer verifies the GitHub release checksum, places the binaries in `~/.local/bin`, and offers **Local chat** or **Host**. Local chat runs on this machine without Docker or OpenSci sign-in. Model providers have their own configuration. **Host** uses the local Docker Engine accessible to your account, including a rootless engine. On Ubuntu and Oracle Linux 9, the installer can set up Docker and start it at boot. It asks separately before granting the account root-level access through the Docker group. After your approval, it starts the host as your user or tells you to reconnect over SSH and run `"$HOME/.local/bin/belltower" host`. [Docker access and unattended setup](agent-install.md#unattended-installs-and-docker-access)
+The installer verifies the release, starts a private server on loopback and offers **Enable containerized workspaces with Docker?** Press Return for native workspaces. Choose Docker for collaborators who need to run tools or edit files. An existing rootless engine also works. Installing system packages or granting Docker group access requires administrator authorization. For an unattended private installation use `sh -s -- --no-prompt` in place of `sh`.
 
-Press Enter to finish installation without starting either mode. For scripts, pipe to `sh -s -- --no-prompt`. Run the printed executable path if your shell cannot find `belltower`. Rerun the OpenSci installer to upgrade or repair missing and damaged files. A v0.1.3 or newer tagged installer downloads its own release. The installer verifies a replacement before switching the CLI and keeps the host state and Docker volumes. If an older gateway is running, stop it when ready and start it again to use the new runtime.
+On the first CLI launch, choose whether to connect this host to OpenSci, configure a model provider and configure a web search provider. Press Return to skip any step. Chat opens with the selected defaults. Use `/setup` to return to these choices. Model setup keeps an unsent draft in the composer.
 
-From a source checkout, `./deploy/routed-host/install` builds the Linux host launcher and controller with Rust, Git and Python 3.11+. The source installation builds the Docker images on first start. The binary release includes prebuilt images.
+To connect remotely, approve the server’s code with ORCID in a browser on any device. Sign in with the same account in the Mac app and select the host under **Workspace**, or open the printed workspace link in your browser. Other people join through a workspace invitation. Native guests can exchange messages. Containerized workspaces also give collaborators access to that workspace’s tools and files.
 
-You can start hosting later from the terminal.
+Use `belltower host` to enable remote access later, `belltower host status` to check the connection and `belltower host stop` to disconnect. Use `belltower service containers` to enable an accessible Docker engine. `belltower service stop` and `belltower service start` control the whole server. Host identity and workspace access live in `~/.belltower-host`. The personal chat journal and provider settings live in the owner's Belltower config directory.
 
-```sh
-belltower host
-```
+The installer uses a systemd user service when available and otherwise starts a detached process. To keep a systemd user service running after the last logout or start it at boot, the account may need lingering enabled by its administrator. Rerunning the installer verifies and repairs the release. To switch an already-running service to the newly installed binaries, stop and start it when its users are ready.
 
-Open the approval link on your own computer, match the code, and sign in with ORCID. Once connected, the terminal gives you an **Open in Belltower** link and a **Continue in browser** link. You can also use the HTTPS link in the Mac app under **Join**. Sign in as the owner to manage provider keys in Settings or use **Invite to workspace** to invite someone else.
-
-The gateway runs in the background after setup and restarts with Docker. Use `belltower host status` to see the current connection or approval, `belltower host stop` to stop serving, and `belltower host` to start again. The default data directory is `~/.belltower-host`. If you use `--state /path/to/data`, supply it for each command. Keep that directory and its Docker volumes together when moving a server.
-
-For a previously enrolled Ubuntu host, stop its old `host.py serve` process when you are ready to switch, then run `belltower host` under the same account, with the original state directory and Docker engine. Existing verified registration, workspace links, memberships and files carry over.
-
-For a team site on your own domain with its own ORCID client, use the reference host installer. [Team installation guide](../deploy/reference-host/README.md)
+[Agent installation guide](agent-install.md) · [Team site on your own domain](../deploy/reference-host/README.md)
 
 ## Option 1: Cargo From A Source Checkout
 

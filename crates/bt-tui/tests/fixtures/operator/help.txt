@@ -4,6 +4,8 @@
   Render provider auth and readiness for configured connections
 /models [connection]
   Render model availability, optionally for one connection
+/setup [model|search|access]
+  Configure model providers, web search or OpenSci remote access
 /mcp [reload]
   Render MCP server and tool status, or reload MCP server registrations
 /session

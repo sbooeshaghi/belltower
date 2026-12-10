@@ -328,12 +328,34 @@ int main(int argc, const char **argv) {
         until(^BOOL {
             return [js(app.web, @"window.fixturePicker?.querySelector('select')?.value", app.navigationWorld) isEqual:keyA];
         }, @"new chat picker selects its actual host and workspace");
+        [app showWorkspaces:nil];
+        NSString *freshPin = [@"" stringByPaddingToLength:64 withString:@"e" startingAtIndex:0];
+        NSString *freshRoute = [NSString stringWithFormat:@"%@/connect/%@/workspace", app.origin, freshPin];
+        [app updateHostDirectory:@{@"subject":@"person-a", @"hosts":@[
+            @{@"pin":freshPin, @"name":@"Lab Linux", @"online":@YES},
+            @{@"pin":pin, @"name":@"Field laptop", @"online":@NO}]} status:200];
+        [app drawDirectory];
+        until(^BOOL { return [js(app.home, @"document.getElementById('owned-hosts').textContent",page)
+                                 containsString:@"Field laptop · Offline"]; }, @"the router supplies offline status");
+        check([js(app.home, @"document.querySelector('#home-destination optgroup[label=\"Lab Linux\"]')!==null", page) boolValue],
+              @"a new host appears directly in the workspace picker");
+        [app updateHostDirectory:@{@"subject":@"person-b", @"hosts":@[]} status:200];
+        [app openOwnedHost:freshRoute];
+        check(app.onHome && !app.ownedHosts.count, @"a different account cannot open a previous host choice");
+        [app updateHostDirectory:@{@"subject":@"person-a", @"hosts":@[@{@"pin":freshPin,@"name":@"Lab Linux",@"online":@YES}]} status:200];
+        [app drawDirectory];
+        until(^BOOL { return [js(app.home, [NSString stringWithFormat:@"[...document.querySelectorAll('#home-destination option')].some(o=>o.value==='%@')",freshRoute],page) boolValue]; }, @"new host is a selectable destination");
+        js(app.home, [NSString stringWithFormat:@"const dest=document.getElementById('home-destination');"
+            "dest.value='%@';dest.dispatchEvent(new Event('change'))",freshRoute],page);
+        until(^BOOL { return !app.onHome; }, @"selecting an account-owned host leaves Home");
+        until(^BOOL { return [app.web.URL.path containsString:freshPin]; },
+              @"the host opens at its pinned workspace URL");
         [again signOut];
         check(again.entries.count == 1 && [again.entries[0][@"device"] boolValue], @"sign-out keeps local navigation");
         [NSFileManager.defaultManager removeItemAtURL:app.state error:NULL];
         [prefs removePersistentDomainForName:suite];
         puts("PASS: A → B → A used one first-visit document load. Warm rail and Home returns used zero. "
-             "Chat, draft, revoked access, sign-in, first-host creation, invitations and relaunch passed.");
+             "Chat, draft, revoked access, sign-in, first-host discovery, account switching, invitations and relaunch passed.");
     }
     return 0;
 }

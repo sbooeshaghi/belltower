@@ -71,10 +71,16 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get(path, params=params,
             headers={"Cookie": router.FLOW + "=" + first.cookies[router.FLOW].value}, allow_redirects=False)
         self.assertEqual(response.status, 303)
-        if destination == "desktop":
-            self.assertEqual(response.headers["Location"], "/connect/desktop")
+        if destination in ("desktop", "account"):
+            self.assertEqual(response.headers["Location"], "/connect/" + destination)
         self.assertEqual((await self.client.get(path, params=params)).status, 401)
         return {"Origin": ORIGIN, "Cookie": router.SESSION + "=" + response.cookies[router.SESSION].value}
+
+    async def test_account_directory_signin_without_known_host(self):
+        browser = await self.login("first", "account")
+        response = await self.client.get("/connect/desktop/account", headers=browser)
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())["subject"], PEOPLE["first"][0])
 
     async def test_identity_is_bound_to_its_host_verifier_and_one_exchange(self):
         for person in PEOPLE:
@@ -122,10 +128,16 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             with closing(sqlite3.connect(self.state/"hosts.sqlite")) as db:
                 self.assertEqual(db.execute("SELECT owner,credential FROM hosts WHERE pin=?", (pin,)).fetchone(),
                                  (owner, router.digest(secret)))
-            ws = await self.client.ws_connect("/connect/control/"+pin, headers=auth | {"X-Belltower-Control":"ack-v1"})
+            directory = "/connect/desktop/account"
+            self.assertNotIn(pin, [row["pin"] for row in (await (await self.client.get(directory, headers=other)).json())["hosts"]])
+            offline = (await (await self.client.get(directory, headers=browser)).json())["hosts"]
+            self.assertFalse(next(row for row in offline if row["pin"] == pin)["online"])
+            ws = await self.client.ws_connect("/connect/control/"+pin, headers=auth | {"X-Belltower-Control":"ack-v1", "X-Belltower-Host-Name":"evolution"})
             await ws.send_str(base64.b64encode(cert).decode())
             self.assertTrue((await ws.receive_json(timeout=2))["ready"])
             self.assertTrue((await (await self.client.get(path, headers=auth)).json())["online"])
+            online = (await (await self.client.get(directory, headers=browser)).json())["hosts"]
+            self.assertIn({"pin":pin, "name":"evolution", "online":True}, online)
             await ws.close()
 
     async def test_relay_reconnects_without_replaying_frames(self):

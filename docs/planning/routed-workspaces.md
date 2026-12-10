@@ -1,5 +1,13 @@
 # Routed workspaces
 
+## Linux installation and first chat
+
+Installation starts an authenticated loopback server under the installing account. Docker is an optional installation choice. An explicit OpenSci approval connects the host to the owner's account. The router lists only that account's enrolled machines and their connection status. The host continues to authorize every workspace request. Workspace names, membership, journals and provider keys stay on the host.
+
+The CLI opens a chat after a skippable setup for OpenSci, model access and web search. The terminal and desktop use the selected host's provider settings. In a native workspace, the owner can run tools. Collaborators can send human messages. Collaborator tool use requires a container workspace. A failed container stays assigned to its original execution environment.
+
+Acceptance covers an unattended install, a declined Docker install, skipping all setup, recovering an unsent first message, owner discovery on a second device, an offline host and a guest sending a human message without access to the native shell.
+
 A workspace owner connects a machine to an OpenSci router. Guests open an invitation on the router's existing HTTPS origin and sign in using ORCID. Every host uses the same public endpoint. The host opens outbound connections and can run behind NAT.
 
 | Owner | Responsibility |
@@ -40,11 +48,7 @@ The desktop package contains the host setup and an isolated workspace runtime or
 
 The Linux installer downloads a checksum-verified release for the machine's architecture into the user's account. The CLI, its helpers and the host controller are statically linked so a release can run on servers with older glibc. Release checks run the packaged programs on Oracle Linux 9 as well as Ubuntu. Installation and upgrades preserve host identity and Docker volumes.
 
-Local CLI use needs no Docker or OpenSci account. Choosing Host uses the existing local Docker engine. On a fresh Ubuntu or Oracle Linux 9 server, the interactive installer can install and start Docker with the user's consent. Granting the hosting account access to the system Docker socket requires a separate choice. Unattended installation only installs Belltower. The Mac and Linux launchers use one Rust controller to check the engine and start the browser approval flow.
-
-On a Linux server, `belltower host` starts a persistent gateway on the owner's local Docker engine. The first start checks that the gateway can run the workspace image, then pairs the server using the same ORCID approval as desktop sharing. An existing registration reuses its verified owner. The command presents the owner’s workspace link after the router acknowledges the gateway. The browser and Mac app use the existing workspace route and invitation flow.
-
-Repeated starts use the same identity, access database, journals and Docker volumes. Closing SSH only disconnects the operator. Stopping the host is explicit. A Docker permission error must be visible before enrollment or a ready message. Test fresh approval, an already enrolled server, restart, and owner and guest access through the routed gateway.
+Linux installation and unattended updates start a private loopback server. The interactive installer offers Docker for isolated workspaces and asks separately before granting access to the system Docker socket. The CLI’s first run offers OpenSci enrollment and provider setup. After owner approval the installed service connects outbound independently of Docker. The owner can find the host from another signed-in device. A workspace invitation grants the recipient only the access authorized on that host. Repeated starts use the same identity and journal. Service status distinguishes the local server, remote connection and configured container support. A Docker access error must be visible before reporting container readiness. Test fresh approval, an already enrolled server, restart, and owner and guest access through the routed gateway.
 
 ## Checks for the desktop and shared gateway
 

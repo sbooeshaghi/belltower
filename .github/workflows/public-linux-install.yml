@@ -25,14 +25,25 @@ jobs:
           curl -fsSL --retry 3 "$INSTALLER_URL" | sh -s -- --no-prompt
           cli="$BELLTOWER_INSTALL_PREFIX/bin/belltower"
           if [[ -n "$RELEASE_TAG" ]]; then test "$("$cli" --version)" = "belltower ${RELEASE_TAG#v}"; fi
-          "$cli" host status --state "$RUNNER_TEMP/public-host-status"
+          "$cli" service status | grep -F 'Private server: running'
+          "$cli" host status | grep -F 'Remote access: off'
+          "$cli" service containers
+          "$cli" service status | grep -F 'Containerized workspaces: enabled'
+          "$cli" service stop
+          export BT_TEST_LINUX_BUNDLE="$BELLTOWER_INSTALL_PREFIX/share/belltower/cli/current"
+          base="$BT_TEST_LINUX_BUNDLE/belltower-host/gateway-lib"
+          export PYTHONHOME="$base" PYTHONPATH="$GITHUB_WORKSPACE/deploy/routed-host" PYTHONDONTWRITEBYTECODE=1
+          export PATH="$base/bin:$PATH" BT_TEST_CONTAINER_WORKSPACE=1
+          "$base"/lib/ld-musl-*.so.1 --library-path "$base/lib" "$base/bin/python" -sP "$PYTHONPATH/test_service_connection.py"
       - name: Start the installed server without Docker on Oracle Linux 9
         run: |
           docker run --rm --read-only --tmpfs /tmp:exec --user "$(id -u):$(id -g)" \
             -e HOME=/tmp -e BELLTOWER_INSTALL_PREFIX=/tmp/install -e INSTALLER_URL \
-            --mount "type=bind,src=$PWD/deploy/routed-host/check-oracle-runtime,dst=/check,readonly" \
+            -e BT_HOST_STATE=/tmp/host -e BELLTOWER_CONFIG_DIR=/tmp/config \
+            --mount "type=bind,src=$PWD/deploy,dst=/source/deploy,readonly" \
+            --mount "type=bind,src=$PWD/crates/bt-web/src/workspace,dst=/source/crates/bt-web/src/workspace,readonly" \
             oraclelinux:9 bash -euo pipefail -c '
               curl -fsSL --retry 3 "$INSTALLER_URL" | sh
               cd "$BELLTOWER_INSTALL_PREFIX/share/belltower/cli/current"
               sha256sum --check .payload.sha256
-              exec sh /check'
+              exec sh /source/deploy/routed-host/check-oracle-runtime'

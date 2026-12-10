@@ -38,12 +38,21 @@ pub(super) async fn open_chat_session(
         });
     }
 
+    let model_id = if args.local_setup {
+        BelltowerConfig::load(None)?
+            .connections
+            .into_iter()
+            .find(|c| c.id == connection_id)
+            .map(|c| c.default_model)
+    } else {
+        None
+    };
     let created = client
         .create_session(&CreateSessionRequest {
             execution: None,
             project_root: project_root.clone(),
             connection_id: connection_id.clone(),
-            model_id: None,
+            model_id,
             tool_mode: None,
             display_name: args.display_name.clone(),
             objective: args.objective.clone(),

@@ -29,7 +29,7 @@ def pairing(origin, state, pin, cert, secret):
     challenge = hashlib.sha256(verifier.encode()).hexdigest()
     credential = hashlib.sha256(secret.encode()).hexdigest()
     sig = subprocess.run(
-        ["openssl", "dgst", "-sha256", "-sign", str(state / "identity/key.pem")],
+        [os.environ.get("BELLTOWER_OPENSSL", "openssl"), "dgst", "-sha256", "-sign", str(state / "identity/key.pem")],
         input=signed_request(origin, pin, challenge, credential),
         stdout=subprocess.PIPE,
         check=True,

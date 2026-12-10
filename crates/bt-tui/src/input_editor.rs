@@ -1180,6 +1180,12 @@ impl ChatApp {
             return self.handle_command(&text).await;
         }
 
+        if self.pending_inputs.is_empty()
+            && !is_operator_shell_input(&text)
+            && !self.model_ready_to_send().await
+        {
+            return Ok(());
+        }
         self.composer.input.clear();
         self.composer.cursor = 0;
         self.clear_composer_preferred_column();

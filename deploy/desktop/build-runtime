@@ -33,51 +33,56 @@ def build_image(source, tag, dockerfile, version):
         )
 
 
-def build(output):
+def verify_desktop(host):
+    # Run the real gateway and credential CLI with two users on container loopback.
+    tests = HERE.parent / "routed-host"
+    subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--tmpfs",
+            "/tmp",
+            "-e",
+            "BT_SERVER_BIN=/usr/local/bin/bt-server",
+            "--mount",
+            f"type=bind,src={tests},dst=/opt/belltower/deploy/routed-host,readonly",
+            host,
+            "python3",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "deploy/routed-host",
+            "-p",
+            "test_desktop_gateway.py",
+            "-q",
+        ],
+        check=True,
+    )
+
+
+def build(output, workspace_only):
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         stage = Path(tmp)
         version = context(stage)
         host = f"belltower-desktop-host:{version[:16]}"
         worker = f"belltower-desktop-workspace:{version[:16]}"
-        build_image(
-            stage / "source.tar.gz", host, "deploy/reference-host/Dockerfile", version
-        )
+        images = [worker]
+        if not workspace_only:
+            build_image(stage / "source.tar.gz", host, "deploy/reference-host/Dockerfile", version)
+            images.append(host)
         build_image(
             stage / "source.tar.gz", worker, "containers/workspace/Dockerfile", version
         )
-
-        # Run the real gateway and credential CLI with two users on container loopback.
-        tests = HERE.parent / "routed-host"
-        subprocess.run(
-            [
-                "docker",
-                "run",
-                "--rm",
-                "--network",
-                "none",
-                "--read-only",
-                "--cap-drop",
-                "ALL",
-                "--tmpfs",
-                "/tmp",
-                "-e",
-                "BT_SERVER_BIN=/usr/local/bin/bt-server",
-                "--mount",
-                f"type=bind,src={tests},dst=/opt/belltower/deploy/routed-host,readonly",
-                host,
-                "python3",
-                "-m",
-                "unittest",
-                "discover",
-                "-s",
-                "deploy/routed-host",
-                "-p",
-                "test_desktop_gateway.py",
-                "-q",
-            ],
-            check=True,
-        )
+        if not workspace_only:
+            verify_desktop(host)
 
         archive = stage / "runtime.tar.gz"
         with (
@@ -86,7 +91,7 @@ def build(output):
                 filename="", fileobj=target, mode="wb", compresslevel=1, mtime=0
             ) as zipped,
             subprocess.Popen(
-                ["docker", "save", host, worker], stdout=subprocess.PIPE
+                ["docker", "save", *images], stdout=subprocess.PIPE
             ) as process,
         ):
             shutil.copyfileobj(process.stdout, zipped, length=1024 * 1024)
@@ -96,7 +101,7 @@ def build(output):
         metadata = stage / "runtime.json"
         manifest = json.loads(metadata.read_text())
         manifest["arch"] = subprocess.check_output(
-            ["docker", "image", "inspect", "--format", "{{.Architecture}}", host],
+            ["docker", "image", "inspect", "--format", "{{.Architecture}}", worker],
             text=True,
         ).strip()
         manifest["archive_sha256"] = digest(archive)
@@ -108,4 +113,6 @@ def build(output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    build(parser.parse_args().output.resolve())
+    parser.add_argument("--workspace-only", action="store_true", help="Package only the analysis container for native Linux hosts")
+    args = parser.parse_args()
+    build(args.output.resolve(), args.workspace_only)

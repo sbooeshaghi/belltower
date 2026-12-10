@@ -344,7 +344,7 @@
   <section id="settings-page" aria-label="Settings" hidden>
     <nav class="settings-nav" aria-label="Settings sections">
       <button id="leave-settings" type="button" class="text-button">← Back to chat</button><h1>Settings</h1>
-      <a href="#settings/general">General</a><a href="#settings/models">Model providers</a><a href="#settings/search">Web search</a>
+      <a href="#settings/general">General</a><a href="#settings/models">Model providers</a><a href="#settings/search">Web search</a><a href="#settings/connections">Connections</a>
     </nav>
     <div class="settings-content">
       <section id="settings-general"><h2 tabindex="-1">General</h2>
@@ -352,6 +352,7 @@
         <label><span>Show timestamps</span><input id="show-timestamps" type="checkbox"></label>
         <label id="chat-approval-setting" hidden><span>Automatically approve tools in this chat</span><input id="chat-auto-approve" type="checkbox"></label>
       </section>
+      <section id="settings-connections" hidden><h2 tabindex="-1">Connections</h2><div id="settings-hosts"></div><a id="connections-directory" href="https://opensci.chat/connect/account">Open host directory</a></section>
       <section id="settings-models" hidden><h2 tabindex="-1">Model providers</h2><p id="model-key-location"></p><div id="model-key-commands"></div><button type="button" class="control" id="browse-models" hidden>Browse models</button></section>
       <section id="settings-search" hidden><h2 tabindex="-1">Web search</h2><p id="search-key-location"></p><div id="search-key-commands"></div><p>Direct HTTP fetch works without an API key.</p></section>
     </div>

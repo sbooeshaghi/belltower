@@ -183,7 +183,7 @@ async def join(request):
     if request.method == "GET":
         return page(
             "Join workspace",
-            '<p>Members share workspace files and workspace-wide chats.</p><form method="post"><button class="control">Accept invitation</button></form>',
+            '<form method="post"><button class="control">Accept invitation</button></form>',
         )
     space = request.app["store"].redeem(
         request.match_info["token"], identity(request)["subject"]
@@ -221,13 +221,17 @@ async def workspace(request):
     members = request.app["store"].members(space, account["subject"]) if space else []
     if refresh := getattr(request.app["signin"], "refresh_names", None):
         refresh(request.app["http"], request.app["store"], members)
+    workers = request.app["workers"]
+    personal = space and space == getattr(workers, "personal", None)
+    text_only = bool(personal and account["subject"] != request.app["initial_owner"])
     return web.json_response(
         {
             "live": True,
-            "project_root": "/workspace",
+            "project_root": workers.project(space) if personal and not text_only else "/workspace",
             "hosted": {
-                "connection_id": request.app["connection"],
-                "project_folders": True,
+                "connection_id": workers.configured_connection() if hasattr(workers, "configured_connection") else request.app["connection"],
+                "project_folders": not text_only,
+                "text_only": text_only,
                 "reasoning_levels": True,
                 **({"device": True, "public_route": device.route} if local else {}),
                 "account": {
@@ -330,6 +334,9 @@ async def spaces(request):
         n = db.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
     if n >= int(os.environ.get("BT_WORKSPACE_LIMIT", "12")):
         raise web.HTTPConflict(text="Workspace limit reached.")
+    workers = request.app["workers"]
+    if hasattr(workers, "check_containers"):
+        await asyncio.to_thread(workers.check_containers)
     if request.content_type == "application/x-www-form-urlencoded":
         form = await request.post()
         raise web.HTTPSeeOther("/workspace?space=" + store.create(user, form["name"], local=local))
@@ -352,6 +359,8 @@ async def rename_space(request):
 async def remove_space(request):
     space, subject = request.match_info["space"], identity(request)["subject"]
     store = request.app["store"]
+    if space == getattr(request.app["workers"], "personal", None):
+        raise web.HTTPConflict(text="The personal workspace belongs to this server.")
     store.delete_space(space, subject)
     disconnect(request.app, space)
     if space in store.pending_removals():
@@ -438,6 +447,7 @@ async def asset(request):
         "agent-graph.mjs",
         "agent-graph.css",
         "chat-window.mjs",
+        "host-directory.mjs",
         "chat-start.mjs",
         "chat-directory.mjs",
         "dom.mjs",
@@ -485,6 +495,10 @@ async def proxy(request):
             key = digest(login_cookie)
             streams.setdefault(key, set()).add(close_stream)
             timer = asyncio.get_running_loop().call_later(expiry - time.time(), close_stream)
+        workers = request.app["workers"]
+        if request.match_info["space"] == getattr(workers, "personal", None) and path in ("sessions", "direct", "chats"):
+            async with workers.catalog_lock:
+                return await proxy_workspace(request)
         return await proxy_workspace(request)
     finally:
         registry.pop(task, None)
@@ -504,7 +518,18 @@ async def proxy_workspace(request):
     workspace_members = store.members(space, subject)
     path = request.match_info["tail"]
     method = request.method
-    connection = request.app["connection"]
+    workers = request.app["workers"]
+    personal = space == getattr(workers, "personal", None)
+    text_only = personal and subject != request.app["initial_owner"]
+    connection = workers.configured_connection() if hasattr(workers, "configured_connection") else request.app["connection"]
+    project_base = workers.project(space) if personal else "/workspace"
+    if text_only:
+        session = re.fullmatch(r"sessions/(" + ID + r")/(.+)", path)
+        readable = session and (session[2] in ("audience", "events/stream", "location", "usage", "task-usage", "workflow", "reasoning", "approval-mode")
+                                or re.fullmatch(CHAT_READ, session[2]))
+        if not ((method == "GET" and (path == "chats" or readable))
+                or (method == "POST" and (path in ("sessions", "direct") or session and session[2] == "chat"))):
+            raise web.HTTPForbidden(text="Guest tools require a containerized workspace on this host.")
     roots = store.visible(space, subject)
     backend, token = await request.app["workers"].get(space)
     http = request.app["http"]
@@ -530,6 +555,8 @@ async def proxy_workspace(request):
         endpoint = "chats?" + urlencode({"activity_for": subject}) if with_activity else "chats"
         listing = await native_json(endpoint)
         identity(request)
+        if personal and not text_only:
+            store.import_personal_chats(space, subject, listing["sessions"])
         roots = store.visible(space, subject)
         result = {"sessions": [s for s in listing["sessions"] if s["session_id"] in roots]}
         if with_activity and "incoming" in listing:
@@ -551,7 +578,7 @@ async def proxy_workspace(request):
                 root = store.direct_root(space, subject, peer)
                 if root is None:
                     async with http.post(backend + "/sessions", headers=auth, json={
-                        "display_name": "Direct messages", "project_root": "/workspace",
+                        "display_name": "Direct messages", "project_root": project_base,
                         "connection_id": connection, "approval_mode": "prompt",
                     }) as res:
                         res.raise_for_status()
@@ -580,13 +607,15 @@ async def proxy_workspace(request):
             k: data[k] for k in ("display_name", "objective", "model_id", "budget") if k in data
         }
         project = data.get("project", "")
+        if text_only and (project or set(body) - {"display_name"}):
+            raise web.HTTPForbidden(text="Guest tools require a containerized workspace.")
         if not isinstance(project, str) or len(project) > 4096 or (project and any(
             part in ("", ".", "..") or len(part) > 255 or not part.isprintable()
             or "\\" in part or ":" in part for part in project.split("/")
         )):
             raise web.HTTPBadRequest(text="Choose a directory inside this workspace.")
         body.update(
-            project_root="/workspace" + ("/" + project if project else ""),
+            project_root=project_base + ("/" + project if project else ""),
             connection_id=connection,
             approval_mode="prompt",
         )
@@ -776,6 +805,8 @@ async def viewer_upload(request):
     subject = identity(request)["subject"]
     space = request.query["space"]
     request.app["store"].members(space, subject)
+    if space == getattr(request.app["workers"], "personal", None) and subject != request.app["initial_owner"]:
+        raise web.HTTPForbidden(text="Guest tools require a containerized workspace.")
     if request.method == "HEAD":
         return web.Response(status=204)
     if (
@@ -814,11 +845,11 @@ async def health(request):
     return web.json_response({"status": "ok", "service": "belltower-hosted"})
 
 
-async def worker_resources(app, *, state, server, image, connection):
+async def worker_resources(app, *, state, server, image, connection, worker_factory=Workers):
     async with ClientSession(cookie_jar=DummyCookieJar(),
                              timeout=ClientTimeout(total=None, sock_connect=10)) as client:
         app["http"] = client
-        app["workers"] = Workers(state, client, server=server, image=image, connection=connection)
+        app["workers"] = worker_factory(state, client, server=server, image=image, connection=connection)
         try:
             yield
         finally:

@@ -8,6 +8,20 @@ export function workspaceLink(value, origin) {
 
 // Invitations stay in the URL fragment until the workspace host accepts them.
 if (typeof document !== 'undefined') {
+  fetch('/connect/desktop/account',{cache:'no-store',redirect:'error'}).then(async response => {
+    if (!response.ok) return;
+    const {hosts = []} = await response.json();
+    document.getElementById('account').hidden = true;
+    for (const host of hosts) {
+      if (!/^[a-f0-9]{64}$/.test(host.pin)) continue;
+      const row = document.createElement('p');
+      const item = document.createElement(host.online ? 'a' : 'span');
+      item.textContent = host.name + (host.online ? '' : ' · Offline');
+      if (host.online) item.href = '/connect/'+host.pin+'/workspace';
+      row.append(item); document.getElementById('hosts').append(row);
+    }
+    if (!hosts.length) document.getElementById('hosts').textContent = 'Your connected hosts will appear here.';
+  }).catch(() => {});
   const input = document.querySelector('#link');
   const error = document.querySelector('#error');
   document.querySelector('#join').addEventListener('submit', event => {

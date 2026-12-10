@@ -866,7 +866,7 @@ async function start() {
     if (selected === view) drawModel();
   }
   const draft = hosted && newChatComposer({
-    hosted, workspaceActions, storageKey, name:memberLabel, refresh:refreshDirectory, enterToSend:() => state.enterToSend,
+    hosted, projectBase:mode.project_root, workspaceActions, storageKey, name:memberLabel, refresh:refreshDirectory, enterToSend:() => state.enterToSend,
     connection:draftConnection, reasoningOptions, setEffort,
     editLimits:(budget,save) => budgetEditor('Task limits','Applies to this chat and its subagents.',budget,[],save),
     listProjects:(path,after) => live.json('/projects?'+new URLSearchParams({path,after:after || ''})),
@@ -886,7 +886,7 @@ async function start() {
       if (project && !hosted.project_folders) throw new Error('Update Belltower on this host to start a chat in this folder.');
       const {session, branch} = await live.json('/sessions', {display_name, audience, request_id, ...(Object.keys(budget).length ? {budget} : {}),
         ...(project ? {project} : {}), ...(model ? {model_id:model.model_id} : {})});
-      if (project && session.project_root !== '/workspace/'+project)
+      if (project && session.project_root !== (mode.project_root || '/workspace')+'/'+project)
         throw new Error('This host could not open the selected project folder. Update the workspace host and try again.');
       tasks.set(session.session_id, session);
       renderChats();
@@ -2114,6 +2114,7 @@ async function start() {
 
   let loadingConnections;
   function loadConnections() {
+    if (hosted?.text_only) return Promise.resolve([]);
     loadingConnections ??= live.json('/connections').then(({connections}) => {
       live.connections = connections;
       $('browse-models').hidden = !connections.length;
@@ -2302,7 +2303,8 @@ async function start() {
   async function postLiveMessage(view, text, attachment, people) {
     const parts = mentionParts(text, people);
     const outgoing = parts.map(part => part.target?.token ?? part.text).join('');
-    const chat = !mentionsAgent(outgoing) && addressesPerson(parts);
+    if (hosted?.text_only && mentionsAgent(outgoing)) throw new Error('Use a containerized workspace to ask the agent.');
+    const chat = hosted?.text_only || (!mentionsAgent(outgoing) && addressesPerson(parts));
     const participant = state.name, branch = view.branch;
     const pending = view.pendingPost;
     if (!pending || pending.text !== text || pending.attachment !== attachment ||

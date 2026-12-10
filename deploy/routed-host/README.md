@@ -4,7 +4,7 @@ A guest signs in at the router's HTTPS address. The workspace owner's computer c
 
 ## Connect a host
 
-On a Linux server, run `belltower host` after installation. Approve the matching code with ORCID and open the workspace from your Mac or browser. The server checks its workspace runtime and connects outbound to OpenSci. See the [Linux installation and existing-host instructions](../../docs/install.md#host-on-a-linux-server).
+On Linux, installation starts a private server. Run `belltower` and choose OpenSci during setup, or run `belltower host` later. Approve the matching code with ORCID and open the host from the same account on your Mac or in a browser. Docker enables isolated workspaces for shared tools and files. [Linux installation](../../docs/install.md#host-on-a-linux-server)
 
 On a Mac, open the desktop app and choose **New workspace** to work locally. **Share via OpenSci** registers the computer through ORCID and connects it outbound. [Desktop app](../desktop/README.md)
 

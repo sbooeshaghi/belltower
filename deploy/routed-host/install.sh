@@ -14,11 +14,14 @@ download() {
 
 payload_sums() (
     cd "$1" || exit 1
-    for exe in belltower bt-server bt-tui bt-record belltower-host/hostctl; do
+    for exe in belltower bt-server bt-tui bt-record belltower-host/hostctl belltower-host/gateway; do
         [ -f "$exe" ] && [ -x "$exe" ] || exit 1
     done
     [ -s belltower-host/runtime.json ] && [ -s belltower-host/runtime.tar.gz ] || exit 1
-    sha256sum belltower bt-server bt-tui bt-record belltower-host/hostctl \
+    [ -x belltower-host/gateway-lib/bin/python ] &&
+        [ -s belltower-host/gateway-lib/app/deploy/routed-host/linux_service.py ] || exit 1
+    find belltower-host/gateway-lib -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum || exit 1
+    sha256sum belltower bt-server bt-tui bt-record belltower-host/hostctl belltower-host/gateway \
         belltower-host/runtime.json belltower-host/runtime.tar.gz
 )
 
@@ -54,31 +57,31 @@ install_docker_packages() {
     as_admin dnf install docker-ce docker-ce-cli containerd.io docker-buildx-plugin
 }
 
-start_host() {
+enable_containers() (
     # The host controller checks the selected engine, its socket and its identity.
     # An existing CLI may use rootless Docker or a previously saved context.
     if command -v docker >/dev/null; then
-        "$bin/belltower" host
-        return
+        if docker info --format '{{.ServerVersion}}' >/dev/null; then
+            "$bin/belltower" service containers
+            return
+        fi
+        fail "Check access to the selected Docker engine, then run belltower service containers."
     fi
     if [ -n "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}" ] || command -v dockerd >/dev/null ||
         systemctl cat docker.service >/dev/null 2>&1 || [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock" ]; then
-        fail "A Docker engine or context is already configured. Install its matching Docker CLI, check docker info, then run the Host command above."
+        fail "A Docker engine or context is already configured. Install its matching Docker CLI, check docker info, then run belltower service containers."
     fi
     distro=$(if [ -r /etc/os-release ]; then . /etc/os-release; printf '%s:%s' "${ID:-}" "${VERSION_ID:-}"; fi)
     case "$distro" in
         ubuntu:*) manager=apt-get; source_name="Ubuntu's Docker Engine" ;;
         ol:9|ol:9.*) manager=dnf; source_name="Docker Engine from Docker's Oracle Linux repository" ;;
-        *) fail "Install a local Docker Engine to host on this distribution, then run the Host command above. Local chat is ready." ;;
+        *) fail "Install a local Docker Engine to host on this distribution, then run belltower service containers. Local chat is ready." ;;
     esac
     if ! command -v "$manager" >/dev/null || ! systemctl show --property=Version --value >/dev/null 2>&1; then
         fail "Automatic Docker setup needs $manager and a running systemd. Ask an administrator to set up Docker for this account. Local chat is ready."
     fi
 
-    if ! confirm "Install $source_name for containerized workspaces and start it at boot?"; then
-        printf 'Skipped Docker setup. Belltower is installed and local chat is ready.\n'
-        return 0
-    fi
+    printf 'Setting up %s…\n' "$source_name"
     if [ "$(id -u)" != 0 ] && ! command -v sudo >/dev/null; then
         fail "Ask an administrator to install Docker Engine. Belltower is installed for this account."
     fi
@@ -88,7 +91,7 @@ start_host() {
         fail "Docker setup did not finish. Check the error above. Belltower is installed for this account."
 
     if docker_result=$(LC_ALL=C docker info --format '{{.ServerVersion}}' 2>&1); then
-        "$bin/belltower" host
+        "$bin/belltower" service containers
         return
     fi
     # Only offer system group membership for a denial on the system Docker socket.
@@ -102,7 +105,7 @@ start_host() {
         *' docker '*) ;;
         *)
             if ! confirm "Grant $account Docker access? The docker group gives this account root-level control of this server."; then
-                printf 'Docker is installed. Ask an administrator for Docker access before starting the host. Local chat is ready.\n'
+                printf 'Docker is installed. Ask an administrator for Docker access to enable containerized workspaces. The private server is ready.\n'
                 return 0
             fi
             as_admin usermod -aG docker "$account" || fail "Could not grant Docker access to $account. Check the administrator's error above."
@@ -111,11 +114,11 @@ start_host() {
     # A new group takes effect on the next login. sg can start just the host
     # with that group now, under the same user and home directory.
     if command -v sg >/dev/null && sg docker -c 'docker info' </dev/null >/dev/null 2>&1; then
-        BELLTOWER_HOST_LAUNCHER="$bin/belltower" sg docker -c 'exec "$BELLTOWER_HOST_LAUNCHER" host'
+        BELLTOWER_HOST_LAUNCHER="$bin/belltower" sg docker -c 'exec "$BELLTOWER_HOST_LAUNCHER" service containers'
     else
-        printf 'Reconnect over SSH as %s, then run the Host command above to approve your workspace.\n' "$account"
+        printf 'Reconnect over SSH as %s, then run belltower service containers to enable containerized workspaces.\n' "$account"
     fi
-}
+)
 
 install() {
     [ "$(uname -s)" = Linux ] || fail "This installer is for Linux. On macOS, use the Belltower app."
@@ -124,7 +127,7 @@ install() {
         aarch64|arm64) cpu=aarch64 ;;
         *) fail "Supported Linux architectures are x86_64 and arm64." ;;
     esac
-    for tool in curl tar sha256sum awk mktemp flock cmp; do
+    for tool in curl tar sha256sum awk mktemp flock cmp find sort xargs dirname; do
         command -v "$tool" >/dev/null || fail "Install $tool and try again."
     done
     prefix=${BELLTOWER_INSTALL_PREFIX:-"$HOME/.local"}
@@ -200,22 +203,18 @@ install() {
     trap - EXIT HUP INT TERM
     umask "$caller_umask"
     "$bin/belltower" --version
-    cmd=belltower
-    if [ "$(command -v belltower || :)" != "$bin/belltower" ]; then
-        cmd="$bin/belltower"
-        printf 'To use the short command in this shell: export PATH="%s:$PATH"\n' "$bin"
-    fi
-    printf '\n  Local chat (no OpenSci sign-in): %s\n  Host for other devices (ORCID):  %s host\n' "$cmd" "$cmd"
+    BELLTOWER_SERVICE_LAUNCHER="$bin/belltower" "$bin/belltower" service start
     if [ "$prompt" = yes ] && [ -t 2 ] && ( : </dev/tty ) 2>/dev/null; then
-        printf '\nStart now? [l] Local chat, [h] Host, [Enter] Finish: ' >/dev/tty
-        IFS= read -r choice </dev/tty || return 0
-        case "$choice" in
-            l|L) "$bin/belltower" </dev/tty ;;
-            h|H) start_host </dev/tty ;;
-            '') ;;
-            *) printf 'Run either command above when ready.\n' ;;
-        esac
+        printf 'Docker is recommended for group or hosted workspaces.\n' >/dev/tty
+        if confirm "Enable containerized workspaces with Docker?"; then
+            enable_containers </dev/tty || printf 'Native workspaces are ready. Retry Docker setup with the installer.\n' >&2
+        fi
     fi
+    if [ "$(command -v belltower || :)" != "$bin/belltower" ]; then
+        quoted_bin=$(printf '%s' "$bin" | sed "s/'/'\\\\''/g")
+        printf "To use belltower in this shell, run\n  export PATH='%s':\"\$PATH\"\n" "$quoted_bin"
+    fi
+    printf 'Run belltower to open a chat.\n'
 }
 
 prompt=yes

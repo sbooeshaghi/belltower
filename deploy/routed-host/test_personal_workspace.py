@@ -1,0 +1,115 @@
+"""Exercise the native journal across an owner client and an invited text-only client."""
+import asyncio
+import os
+from functools import partial
+from pathlib import Path
+import socket
+import tempfile
+import unittest
+from unittest.mock import patch
+import uuid
+
+from aiohttp import ClientSession
+from aiohttp.test_utils import TestClient, TestServer
+from host import RouterIdentity
+import gateway
+from linux_service import healthy
+from linux_workers import LinuxWorkspaces
+from store import Store
+
+SERVER = Path(os.environ.get("BT_SERVER_BIN", gateway.REPO / "target/debug/bt-server"))
+OWNER = "0000-0000-0000-0001"
+GUEST = "0000-0000-0000-0002"
+ORIGIN = "https://router.example"
+
+
+@unittest.skipUnless(SERVER.is_file(), "Build bt-server or set BT_SERVER_BIN")
+class PersonalWorkspaceTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        config = self.root / "config"
+        self.project = self.root / "files"
+        self.project.mkdir()
+        (self.project / "Paper").mkdir()
+        self.enterContext(patch.dict(os.environ, BELLTOWER_CONFIG_DIR=str(config), BELLTOWER_PROJECT_BASE=str(self.project)))
+        self.token = self.root / "server.token"
+        self.token.write_text(str(uuid.uuid4()))
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        self.native = f"http://127.0.0.1:{port}"
+        self.server = await asyncio.create_subprocess_exec(str(SERVER), "--host", "127.0.0.1",
+            "--port", str(port), "--web", "--join-token-file", str(self.token),
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        self.addAsyncCleanup(self.stop_server)
+        for _ in range(100):
+            if await healthy(self.native, self.token):
+                break
+            await asyncio.sleep(.05)
+        else:
+            self.fail("The native server did not start")
+        self.store = Store(self.root / "access.sqlite")
+        factory = partial(LinuxWorkspaces, native_url=self.native, store=self.store, owner=OWNER)
+        resources = partial(gateway.worker_resources, state=self.root, server=SERVER, image="unused",
+                            connection="local", worker_factory=factory)
+        app = gateway.application(self.store, resources, origin=ORIGIN, signin=RouterIdentity(ORIGIN, "a"*64, ""),
+                                  initial_owner=OWNER, connection="local", credential_command=None)
+        self.client = TestClient(TestServer(app))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+        self.owner = self.headers(OWNER)
+        self.guest = self.headers(GUEST)
+        self.space = self.store.workspaces(OWNER)[0]["id"]
+        self.base = "/w/" + self.space
+
+    def headers(self, subject):
+        token = self.store.login(subject, subject, initial_owner=OWNER)
+        return {"Origin": ORIGIN, "Cookie": gateway.COOKIE + "=" + token, "X-Belltower-Workspace":"1"}
+
+    async def stop_server(self):
+        if self.server.returncode is None:
+            self.server.terminate()
+        await self.server.wait()
+
+    async def test_same_journal_and_guest_permissions(self):
+        auth = {"Authorization": "Bearer " + self.token.read_text()}
+        async with ClientSession() as cli:
+            response = await cli.post(self.native + "/sessions", headers=auth, json={
+                "connection_id":"local", "project_root":str(self.project), "display_name":"From the terminal"})
+            self.assertLess(response.status, 300, await response.text())
+            private = (await response.json())["session"]["session_id"]
+            before = await self.client.get("/api/workspace", headers=self.guest)
+            self.assertEqual(before.status, 404)
+            listing = await self.client.get(self.base + "/chats", headers=self.owner)
+            self.assertEqual([s["session_id"] for s in (await listing.json())["sessions"]], [private])
+            folders = await self.client.get(self.base + "/projects", headers=self.owner)
+            self.assertEqual((await folders.json())["folders"], ["Paper"])
+            shared = await self.client.post(self.base + "/sessions", headers=self.owner,
+                                             json={"display_name":"Together", "project":"Paper"})
+            self.assertEqual(shared.status, 200, await shared.text())
+            created = await shared.json()
+            self.assertEqual(created["session"]["project_root"], str(self.project / "Paper"))
+            root = created["session"]["session_id"]
+            invite = self.store.invite(self.space, OWNER)
+            self.store.redeem(invite, GUEST)
+            info = await self.client.get("/api/workspace", headers=self.guest)
+            self.assertTrue((await info.json())["hosted"]["text_only"])
+            listing = await self.client.get(self.base + "/chats", headers=self.guest)
+            self.assertEqual([s["session_id"] for s in (await listing.json())["sessions"]], [root])
+            forbidden = await self.client.get(self.base + "/sessions/" + private + "/chat/window", headers=self.guest)
+            self.assertIn(forbidden.status, (403,404))
+            path = self.base + "/sessions/" + root
+            message = {"branch_id": created["branch"]["branch_id"], "message_id":str(uuid.uuid4()), "text":"Hello from the other computer"}
+            posted = await self.client.post(path + "/chat", headers=self.guest, json=message)
+            self.assertEqual(posted.status, 200, await posted.text())
+            history = await cli.get(self.native + "/sessions/" + root + "/chat/window", headers=auth)
+            self.assertIn(message["text"], await history.text())
+            for method, target in [("get",path+"/file?path=notes"), ("post",path+"/terminal"),
+                                   ("post",path+"/message"), ("post",path+"/approve"), ("get",self.base+"/projects")]:
+                denied = await getattr(self.client, method)(target, headers=self.guest)
+                self.assertEqual(denied.status,403,target)
+            extra = await self.client.post("/api/spaces", headers=self.owner, json={"name":"Isolated"})
+            self.assertEqual(extra.status,409)
+            self.assertIn("belltower service containers",await extra.text())

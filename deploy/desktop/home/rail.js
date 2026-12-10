@@ -33,18 +33,28 @@
       }
     }
   };
-  window.renderWorkspaceRail = (entries, active, home, styles) => {
+  window.renderWorkspaceRail = (entries, active, home, styles, hosts = []) => {
     const rail = document.querySelector(home ? "#desktop-rail" : "#app > .rail");
     if (!rail) return;
+    const connections = document.getElementById('connections-directory');
+    if (!home && connections && !connections.dataset.desktopBound) {
+      connections.dataset.desktopBound = '1';
+      connections.addEventListener('click', event => {
+        if (!event.isTrusted) return;
+        event.preventDefault();
+        window.webkit.messageHandlers.workspaceNavigation.postMessage({action:'directory'});
+      });
+    }
     if (!home && !document.getElementById('app')?.hidden && document.getElementById('draft-destination') && window.mountChatDirectory) {
       const send = body => window.webkit.messageHandlers.workspaceNavigation.postMessage(body);
       chatDirectory ||= window.mountChatDirectory({isolated:true,
+        openHost:value => send({action:'ownedHost',value}),
         open:(value,kind,id) => kind === 'workspace' ? send({action:'switch',value}) :
           send({action:'conversation',value,kind,id:id || ''}),
         remember:(value,items) => send({action:'recent',value,items}),
         manage:() => send({action:'directory'}), join:() => send({action:'joinPage'}), create:() => send({action:'newPage'}),
       });
-      chatDirectory(entries,active);
+      chatDirectory(entries,active,hosts);
     }
     let nav = home ? rail.querySelector(".desktop-nav") : remoteNav;
     if (!nav) {

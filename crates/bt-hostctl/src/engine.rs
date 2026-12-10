@@ -227,10 +227,13 @@ impl Host {
             .is_ok_and(|v| v == self.config.version)
     }
 
-    pub fn images(&self, log: &File) -> io::Result<()> {
-        let host = self.tag("host");
-        let worker = self.tag("workspace");
-        if self.image_ready(&host) && self.image_ready(&worker) {
+    pub fn images(&self, log: &File, include_gateway: bool) -> io::Result<()> {
+        let mut images = vec![(self.tag("workspace"), "containers/workspace/Dockerfile")];
+        if include_gateway {
+            images.push((self.tag("host"), "deploy/reference-host/Dockerfile"));
+        }
+        let ready = || images.iter().all(|(tag, _)| self.image_ready(tag));
+        if ready() {
             return Ok(());
         }
         if self.headless {
@@ -256,10 +259,7 @@ impl Host {
                 ));
             }
             let label = format!("org.belltower.runtime={}", self.config.version);
-            for (tag, path) in [
-                (&host, "deploy/reference-host/Dockerfile"),
-                (&worker, "containers/workspace/Dockerfile"),
-            ] {
+            for (tag, path) in &images {
                 if self.image_ready(tag) {
                     continue;
                 }
@@ -268,7 +268,7 @@ impl Host {
                     .map_err(|_| Error::other("Docker could not prepare the workspace runtime. Check free disk space and the setup log."))?;
             }
         }
-        if !self.image_ready(&host) || !self.image_ready(&worker) {
+        if !ready() {
             return Err(Error::other(
                 "The installed images do not match this Belltower runtime.",
             ));

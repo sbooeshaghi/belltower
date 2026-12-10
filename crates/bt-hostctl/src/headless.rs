@@ -48,6 +48,10 @@ impl Host {
 
     pub fn run_headless(&self, action: &str, writer: &mut impl Write) -> io::Result<()> {
         match action {
+            "containers" => {
+                self.enable_containers()?;
+                return writeln!(writer, "Containerized workspaces are ready.");
+            }
             "stop" => {
                 self.stop()?;
                 return writeln!(writer, "Host is stopped.");

@@ -93,7 +93,8 @@ def application(config, assets, build, *, signin=None):
         return pin
 
     async def login(request):
-        pin = "desktop" if request.path == "/connect/login/desktop" else host_id(request)
+        target = request.path.rsplit("/", 1)[1]
+        pin = target if target in ("desktop", "account") else host_id(request)
         binding = secrets.token_urlsafe(32)
         flow = flows.put({"binding": digest(binding), "pin": pin}, 600)
         redirect = web.HTTPFound(signin.authorize(origin, "route." + flow, ""))
@@ -121,7 +122,9 @@ def application(config, assets, build, *, signin=None):
             sessions.discard(old)
         token = sessions.put({"sub": subject, "name": name if isinstance(name, str) else subject,
                               "ended": asyncio.Event()}, 43200)
-        path = "/connect/desktop" if flow["pin"] == "desktop" else "/connect/" + flow["pin"] + "/workspace"
+        path = "/connect/" + flow["pin"]
+        if flow["pin"] not in ("account", "desktop"):
+            path += "/workspace"
         redirect = web.HTTPSeeOther(path)
         set_cookie(redirect, FLOW, "", 0)
         set_cookie(redirect, SESSION, token, 43200)
@@ -220,6 +223,8 @@ def application(config, assets, build, *, signin=None):
         web.get(r"/connect/{name:workspace-tls\.js|workspace-tls_bg\.wasm}", client_asset),
         web.get("/connect/login/{pin:" + PIN + "}", login),
         web.get("/connect/login/desktop", login),
+        web.get("/connect/login/account", login),
+        web.get("/connect/account", home),
         web.get("/auth/callback", callback), web.post("/connect/logout", logout),
         web.post("/connect/grant/{pin:" + PIN + "}", grant),
         web.post("/connect/redeem/{pin:" + PIN + "}", redeem),

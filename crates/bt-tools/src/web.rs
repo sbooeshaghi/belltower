@@ -409,7 +409,10 @@ fn select_search_backend(
         }
     }
     Err(first_error.unwrap_or_else(|| {
-        BelltowerError::Tool("no enabled web_search backend is configured".to_owned())
+        BelltowerError::Tool(
+            "No web search provider is enabled. Open /setup search or Settings → Search."
+                .to_owned(),
+        )
     }))
 }
 
@@ -484,8 +487,8 @@ fn web_api_key<'a>(
         .map(|c| c.api_key.as_str())
         .ok_or_else(|| {
             BelltowerError::Tool(format!(
-                "web backend `{}` needs a credential; run `belltower web login {}`",
-                config.id, config.id
+                "Web search needs a credential for `{}`. Open /setup search in the CLI or Settings → Search in the workspace.",
+                config.id
             ))
         })
 }

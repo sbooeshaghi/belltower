@@ -44,6 +44,7 @@ use url::Url;
 mod credentials;
 mod eval;
 mod launcher;
+mod onboarding;
 
 const DEFAULT_SERVER_START_TIMEOUT: Duration = Duration::from_secs(10);
 const WORKSPACE_SERVER_START_TIMEOUT: Duration = Duration::from_secs(90);
@@ -67,6 +68,13 @@ enum CommandSet {
         #[arg(default_value = "start", value_parser = ["start", "status", "stop"])]
         action: String,
         /// Private host data directory (defaults to ~/.belltower-host).
+        #[arg(long)]
+        state: Option<PathBuf>,
+    },
+    /// Manage the installed private server and optional Docker workspaces.
+    Service {
+        #[arg(default_value = "status", value_parser = ["start", "run", "stop", "status", "containers"])]
+        action: String,
         #[arg(long)]
         state: Option<PathBuf>,
     },
@@ -263,6 +271,9 @@ struct SessionPullArgs {
 
 #[derive(Args, Debug, Clone, Default)]
 struct SetupArgs {
+    /// Revisit one step, or omit to open first-run setup.
+    #[arg(value_parser = ["model", "search", "access"])]
+    section: Option<String>,
     #[arg(long)]
     connection: Option<ConnectionId>,
     #[arg(long)]
@@ -373,6 +384,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command.unwrap_or(CommandSet::Chat(ChatArgs::default())) {
         CommandSet::Host { action, state } => launcher::run_host(&action, state),
+        CommandSet::Service { action, state } => launcher::run_service(&action, state),
         CommandSet::Chat(args) => run_chat(args).await,
         CommandSet::Workspace {
             host,
@@ -384,7 +396,7 @@ async fn main() -> Result<()> {
         CommandSet::Run(args) => run_headless(args).await,
         CommandSet::Session(args) => run_session(args).await,
         CommandSet::Eval(args) => eval::execute(args).await,
-        CommandSet::Setup(args) => run_setup(args).await,
+        CommandSet::Setup(args) => onboarding::setup(args).await,
         CommandSet::Login(args) => run_login(args).await,
         CommandSet::Logout(args) => run_logout(args).await,
         CommandSet::Credentials(args) => credentials::run(args).await,
@@ -683,6 +695,12 @@ async fn run_chat_mode(args: ChatArgs, launch_mode: TuiLaunchMode) -> Result<()>
         let status = spawn_tui(server, &args, launch_mode)?;
         return check_tui_exit(status);
     }
+    if !args.no_setup {
+        onboarding::first_run().await?;
+    }
+    if launcher::service_available() {
+        launcher::run_service("ensure", None)?;
+    }
     let mut launch =
         prepare_runtime(args.clone(), None, "belltower", LaunchNoticeTarget::Stdout).await?;
     let args = ChatArgs {
@@ -758,93 +776,41 @@ async fn prepare_runtime(
         .unwrap_or_else(|| config.defaults.default_connection.clone());
     trace.mark(format!("connection.selected.{connection_id}"));
 
-    let mut connection = find_connection(&config, &connection_id)?;
-    if !connection_supported(connection) {
-        if explicit_connection || args.no_setup {
-            return Err(unsupported_connection_belltower_error(connection));
-        }
-        notice_target.emit(format!(
-            "Default connection `{}` is not runnable yet. Launching setup so you can choose a supported provider.",
-            connection_id
-        ));
-        run_setup(SetupArgs {
-            connection: None,
-            model: None,
-            api_key: None,
-            api_key_env: None,
-            api_key_command: None,
-            non_interactive: false,
-        })
-        .await?;
-        trace.mark("setup.default_connection.done");
-        trace.mark("config.reload_after_setup.start");
-        config = BelltowerConfig::load(None)?;
-        trace.mark("config.reload_after_setup.done");
-        connection_id = config.defaults.default_connection.clone();
-        connection = find_connection(&config, &connection_id)?;
-    }
-    ensure_connection_supported(connection)?;
-
-    trace.mark("readiness.selected.start");
-    let mut readiness =
-        launch_connection_readiness(&config, &connection_id, explicit_connection, model).await?;
-    trace.mark(format!(
-        "readiness.selected.done.{}",
-        readiness.readiness_label()
-    ));
-
-    apply_local_fallback(
-        &config,
-        explicit_connection,
-        model,
-        &mut connection_id,
-        &mut readiness,
-        &mut trace,
-        notice_target,
-    )
-    .await?;
-
-    if !args.no_setup && connection_needs_launch_setup(&connection_id, &readiness) {
-        notice_target.emit(format!(
-            "Belltower needs setup for `{}` before starting chat.",
-            connection_id
-        ));
-        run_setup(SetupArgs {
-            connection: explicit_connection.then_some(connection_id.clone()),
-            model: None,
-            api_key: None,
-            api_key_env: None,
-            api_key_command: None,
-            non_interactive: false,
-        })
-        .await?;
-        trace.mark("setup.readiness.done");
-        trace.mark("config.reload_after_readiness_setup.start");
-        config = BelltowerConfig::load(None)?;
-        trace.mark("config.reload_after_readiness_setup.done");
-        trace.mark("readiness.selected_after_setup.start");
-        readiness = inspect_connection_model_status(&config, &connection_id, model, None).await?;
-        trace.mark(format!(
-            "readiness.selected_after_setup.done.{}",
-            readiness.readiness_label()
-        ));
-        apply_local_fallback(
-            &config,
+    if matches!(notice_target, LaunchNoticeTarget::Stderr) {
+        (config, connection_id) = prepare_run_connection(
+            config,
+            connection_id,
             explicit_connection,
+            args.no_setup,
             model,
-            &mut connection_id,
-            &mut readiness,
             &mut trace,
             notice_target,
         )
         .await?;
     }
-
-    if !readiness.is_ready() {
-        return Err(connection_not_ready_error(&connection_id, &readiness));
+    let managed_chat =
+        matches!(notice_target, LaunchNoticeTarget::Stdout) && launcher::service_available();
+    let host = if managed_chat {
+        "127.0.0.1"
+    } else {
+        &config.server.host
+    };
+    let default_server_url = format!("http://{host}:{}/", config.server.port);
+    if managed_chat {
+        if !server_auth_compatible(&default_server_url).await {
+            return Err(BelltowerError::InvalidState(
+                "The installed private server is unavailable. Check belltower service status."
+                    .into(),
+            ));
+        }
+        return Ok(PreparedLaunch {
+            trace,
+            connection_id,
+            server_url: default_server_url,
+            project_root,
+            launched_server: None,
+        });
     }
-
-    let default_server_url = format!("http://{}:{}/", config.server.host, config.server.port);
     let mut server_url = default_server_url.clone();
     trace.mark("server.helper_mode.start");
     let workspace_helper_mode = workspace_helper_mode(BinaryTarget::Server, args.fresh_helpers);
@@ -909,6 +875,106 @@ async fn prepare_runtime(
         project_root,
         launched_server,
     })
+}
+
+async fn prepare_run_connection(
+    mut config: BelltowerConfig,
+    mut connection_id: ConnectionId,
+    explicit_connection: bool,
+    no_setup: bool,
+    model: Option<&str>,
+    trace: &mut StartupTrace,
+    notice_target: LaunchNoticeTarget,
+) -> Result<(BelltowerConfig, ConnectionId)> {
+    let mut connection = find_connection(&config, &connection_id)?;
+    if !connection_supported(connection) {
+        if explicit_connection || no_setup {
+            return Err(unsupported_connection_belltower_error(connection));
+        }
+        notice_target.emit(format!(
+            "Default connection `{}` is not runnable yet. Launching setup so you can choose a supported provider.",
+            connection_id
+        ));
+        run_setup(SetupArgs {
+            section: None,
+            connection: None,
+            model: None,
+            api_key: None,
+            api_key_env: None,
+            api_key_command: None,
+            non_interactive: false,
+        })
+        .await?;
+        trace.mark("setup.default_connection.done");
+        trace.mark("config.reload_after_setup.start");
+        config = BelltowerConfig::load(None)?;
+        trace.mark("config.reload_after_setup.done");
+        connection_id = config.defaults.default_connection.clone();
+        connection = find_connection(&config, &connection_id)?;
+    }
+    ensure_connection_supported(connection)?;
+
+    trace.mark("readiness.selected.start");
+    let mut readiness =
+        launch_connection_readiness(&config, &connection_id, explicit_connection, model).await?;
+    trace.mark(format!(
+        "readiness.selected.done.{}",
+        readiness.readiness_label()
+    ));
+
+    apply_local_fallback(
+        &config,
+        explicit_connection,
+        model,
+        &mut connection_id,
+        &mut readiness,
+        trace,
+        notice_target,
+    )
+    .await?;
+
+    if !no_setup && connection_needs_launch_setup(&connection_id, &readiness) {
+        notice_target.emit(format!(
+            "Belltower needs setup for `{}` before starting chat.",
+            connection_id
+        ));
+        run_setup(SetupArgs {
+            section: None,
+            connection: explicit_connection.then_some(connection_id.clone()),
+            model: None,
+            api_key: None,
+            api_key_env: None,
+            api_key_command: None,
+            non_interactive: false,
+        })
+        .await?;
+        trace.mark("setup.readiness.done");
+        trace.mark("config.reload_after_readiness_setup.start");
+        config = BelltowerConfig::load(None)?;
+        trace.mark("config.reload_after_readiness_setup.done");
+        trace.mark("readiness.selected_after_setup.start");
+        readiness = inspect_connection_model_status(&config, &connection_id, model, None).await?;
+        trace.mark(format!(
+            "readiness.selected_after_setup.done.{}",
+            readiness.readiness_label()
+        ));
+        apply_local_fallback(
+            &config,
+            explicit_connection,
+            model,
+            &mut connection_id,
+            &mut readiness,
+            trace,
+            notice_target,
+        )
+        .await?;
+    }
+
+    if !readiness.is_ready() {
+        return Err(connection_not_ready_error(&connection_id, &readiness));
+    }
+
+    Ok((config, connection_id))
 }
 
 fn shutdown_launched_server(launched_server: Option<Child>, detached: bool) {
@@ -1232,9 +1298,10 @@ async fn run_setup(args: SetupArgs) -> Result<()> {
                 );
             }
         } else {
-            println!(
-                "Credentials for `{selected}` are already configured. Leaving them unchanged."
-            );
+            println!("Credentials for `{selected}` are configured.");
+            if !args.non_interactive {
+                onboarding::offer_shell_key(selected_connection)?;
+            }
         }
     }
     let model = resolve_model_selection(
@@ -1261,7 +1328,12 @@ async fn run_setup(args: SetupArgs) -> Result<()> {
             selected_connection.probe_status
         ),
     );
-    println!("Start chatting with `belltower`.");
+    if let Some(path) = std::env::var_os("BELLTOWER_CHAT_SETUP_RESULT") {
+        let result = fs::OpenOptions::new().write(true).open(path)?;
+        serde_json::to_writer(result, &(&selected, &model))?;
+    } else {
+        println!("Start chatting with `belltower`.");
+    }
     Ok(())
 }
 
@@ -2286,6 +2358,9 @@ fn prompt_for_credential_input(connection_id: &ConnectionId) -> Result<Credentia
                 println!(
                     "Warning: `{env_var}` is not set in the current shell. Belltower will store the reference anyway."
                 );
+            }
+            if launcher::service_available() {
+                println!("The background service also needs {env_var} in its own environment.");
             }
             Ok(CredentialInput::EnvReference(env_var))
         }

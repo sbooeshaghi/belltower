@@ -82,6 +82,14 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         allow_during_request: true,
     },
     CommandDef {
+        canonical: "setup",
+        aliases: &[],
+        args_hint: "[model|search|access]",
+        description: "Configure model providers, web search or OpenSci remote access",
+        surface: CommandSurface::SlashPrimary,
+        allow_during_request: false,
+    },
+    CommandDef {
         canonical: "doctor",
         aliases: &[],
         args_hint: "",

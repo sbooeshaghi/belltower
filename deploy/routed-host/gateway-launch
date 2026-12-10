@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+base=$(dirname "$0")/gateway-lib
+export PYTHONHOME="$base" PYTHONDONTWRITEBYTECODE=1
+if [ -z "${SSL_CERT_FILE:-}" ] && [ -z "${SSL_CERT_DIR:-}" ]; then
+    for cert in /etc/ssl/cert.pem /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt "$base/etc/ca-certificates.crt"; do
+        if [ -r "$cert" ]; then export SSL_CERT_FILE="$cert"; break; fi
+    done
+fi
+export BELLTOWER_OPENSSL="$base/bin/openssl"
+exec "$base"/lib/ld-musl-*.so.1 --library-path "$base/lib" "$base/bin/python" -sP "$base/app/deploy/routed-host/linux_service.py" "$@"

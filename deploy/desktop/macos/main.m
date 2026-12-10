@@ -37,6 +37,8 @@
 @property(nonatomic, strong) WKNavigation *requestedNavigation, *currentNavigation;
 @property(nonatomic) NSUInteger documentRevision;
 @property(nonatomic) NSUInteger accountCheck;
+@property(nonatomic, copy) NSArray<NSDictionary *> *ownedHosts;
+@property(nonatomic, copy) NSString *ownedHostSubject;
 @property(nonatomic) BOOL discovered, documentReady, readingDirectory, synced, checkedAccount;
 @property(nonatomic) BOOL needsSignIn, returnHomeAfterSignIn, verifiedJoinedAccount;
 @property(nonatomic) BOOL busy, waitingForHost, onHome, checking;
@@ -264,7 +266,7 @@ static NSString *directPeer(NSURL *url) {
 - (void)showHome:(id)sender { [self showHomePage:@"home" automatic:NO]; }
 - (void)showWorkspaces:(id)sender { [self showHomePage:@"directory" automatic:NO]; }
 - (void)checkJoinedAccount {
-    if (!self.directory.hasJoinedHistory || !self.remoteConfiguration) return;
+    if (!self.remoteConfiguration) return;
     self.verifiedJoinedAccount = NO;
     NSUInteger check = ++self.accountCheck;
     NSURL *url = [NSURL URLWithString:[self.origin stringByAppendingString:@"/connect/desktop/account"]];
@@ -275,6 +277,7 @@ static NSString *directPeer(NSURL *url) {
             if ([cookie.name isEqual:@"__Host-opensci-route"] && [cookie.domain isEqual:url.host] &&
                 cookie.secure && (!cookie.expiresDate || cookie.expiresDate.timeIntervalSinceNow > 0)) login = cookie;
         if (!login) {
+            self.ownedHosts = @[];
             [self.directory signOut]; self.needsSignIn = YES; [self drawDirectory]; return;
         }
         NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
@@ -287,17 +290,34 @@ static NSString *directPeer(NSURL *url) {
                 [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (check != self.accountCheck || !self.onHome) return;
-                if ([body isKindOfClass:NSDictionary.class] && [body[@"subject"] isKindOfClass:NSString.class]) {
-                    [self.directory useAccount:body[@"subject"]]; self.needsSignIn = NO;
-                    self.verifiedJoinedAccount = YES;
-                } else if (status == 401) {
-                    [self.directory signOut]; self.needsSignIn = YES;
-                }
+                [self updateHostDirectory:body status:status];
                 [self drawDirectory];
             });
             [session finishTasksAndInvalidate];
         }] resume];
     }];
+}
+- (void)updateHostDirectory:(NSDictionary *)body status:(NSInteger)status {
+    self.verifiedJoinedAccount = NO;
+    if ([body isKindOfClass:NSDictionary.class] && [body[@"subject"] isKindOfClass:NSString.class]) {
+        [self.directory useAccount:body[@"subject"]]; self.needsSignIn = NO;
+        NSMutableArray *owned = [NSMutableArray new];
+        for (id host in [body[@"hosts"] isKindOfClass:NSArray.class] ? body[@"hosts"] : @[]) {
+            if (![host isKindOfClass:NSDictionary.class] || ![host[@"pin"] isKindOfClass:NSString.class] ||
+                ![host[@"name"] isKindOfClass:NSString.class]) continue;
+            NSURL *route = [self.directory workspaceURL:[NSString stringWithFormat:@"%@/connect/%@/workspace", self.origin, host[@"pin"]]];
+            if (route) [owned addObject:@{@"route":route.absoluteString, @"name":host[@"name"], @"online":@([host[@"online"] isEqual:@YES])}];
+        }
+        self.ownedHosts = owned;
+        self.ownedHostSubject = body[@"subject"];
+        self.verifiedJoinedAccount = YES;
+    } else if (status == 401) {
+        self.ownedHosts = @[];
+        [self.directory signOut]; self.needsSignIn = YES;
+    }
+}
+- (void)applicationDidBecomeActive:(NSNotification *)notification {
+    if (self.onHome) [self checkJoinedAccount];
 }
 - (void)goBack:(id)sender {
     if (self.web.canGoBack)
@@ -307,6 +327,15 @@ static NSString *directPeer(NSURL *url) {
 }
 - (void)showHosting:(id)sender {
     [self showHomePage:@"host" automatic:NO];
+}
+- (void)openOwnedHost:(NSString *)route {
+    if (!self.verifiedJoinedAccount || ![self.ownedHostSubject isEqual:self.directory.accountSubject] || ![route isKindOfClass:NSString.class]) return;
+    for (NSDictionary *host in self.ownedHosts) {
+        if (![host[@"route"] isEqual:route]) continue;
+        if ([host[@"online"] boolValue]) [self openWeb:[self.directory workspaceURL:route]];
+        else { [self showWorkspaces:nil]; [self showError:[host[@"name"] stringByAppendingString:@" is offline."]]; }
+        return;
+    }
 }
 - (void)openWeb:(NSURL *)url {
     if (!url)
@@ -421,18 +450,19 @@ static NSString *directPeer(NSURL *url) {
 }
 - (void)drawDirectory {
     NSArray *entries = self.directory.entries;
-    [self.home callAsyncJavaScript:@"window.showDirectory?.(entries, signedOut, verified)"
+    NSArray *hosts = self.verifiedJoinedAccount && [self.ownedHostSubject isEqual:self.directory.accountSubject] ? self.ownedHosts ?: @[] : @[];
+    [self.home callAsyncJavaScript:@"window.showDirectory?.(entries, signedOut, verified, hosts)"
                          arguments:@{@"entries" : entries, @"signedOut" : @(self.needsSignIn),
-                                     @"verified":@(self.verifiedJoinedAccount)}
+                                     @"verified":@(self.verifiedJoinedAccount), @"hosts":hosts}
                            inFrame:nil
                     inContentWorld:WKContentWorld.pageWorld
                  completionHandler:nil];
     if (self.documentReady && self.activeKey && [self.directory route:self.web.URL]) {
-        [self.web callAsyncJavaScript:@"window.renderWorkspaceRail?.(entries, active, false, styles)"
+        [self.web callAsyncJavaScript:@"window.renderWorkspaceRail?.(entries, active, false, styles, hosts)"
                             arguments:@{
                                 @"entries" : entries,
                                 @"active" : self.activeKey,
-                                @"styles" : self.railStyle
+                                @"styles" : self.railStyle, @"hosts":hosts
                             }
                               inFrame:nil
                        inContentWorld:self.navigationWorld
@@ -820,6 +850,8 @@ static NSString *directPeer(NSURL *url) {
             [self startChatHome:nil];
         else if ([action isEqual:@"directory"])
             [self showWorkspaces:nil];
+        else if ([action isEqual:@"ownedHost"])
+            [self openOwnedHost:m.body[@"value"]];
         else if ([action isEqual:@"newPage"] || [action isEqual:@"joinPage"])
             [self showHomePage:[action isEqual:@"newPage"] ? @"new" : @"join" automatic:NO];
         else if ([action isEqual:@"switch"])
@@ -880,6 +912,12 @@ static NSString *directPeer(NSURL *url) {
             [self join:url.absoluteString];
         return;
     }
+    if ([action isEqual:@"signin"]) {
+        self.returnHomeAfterSignIn = YES;
+        [self openWeb:[NSURL URLWithString:[self.origin stringByAppendingString:@"/connect/login/account"]]];
+        return;
+    }
+    if ([action isEqual:@"ownedHost"]) { [self openOwnedHost:value]; return; }
     if ([action isEqual:@"create"]) {
         NSString *name =
             [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -1036,6 +1074,10 @@ static NSString *directPeer(NSURL *url) {
     NSURL *u = [self.directory workspaceURL:v.URL.absoluteString];
     self.browser.enabled = (u != nil);
     self.back.enabled = YES;
+    if (self.returnHomeAfterSignIn && [v.URL.absoluteString isEqual:[self.origin stringByAppendingString:@"/connect/account"]]) {
+        [self showWorkspaces:nil];
+        return;
+    }
     if ([v.URL.host isEqual:[NSURL URLWithString:self.origin].host] &&
         [v.URL.path isEqual:@"/connect/logout"]) {
         self.needsSignIn = YES;

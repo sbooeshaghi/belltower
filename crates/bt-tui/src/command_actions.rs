@@ -145,6 +145,13 @@ impl ChatApp {
             "models" => {
                 self.render_models_command(trimmed);
             }
+            "setup" => match (parts.next(), parts.next()) {
+                (None, None) => self.request_setup(""),
+                (Some("model"), None) => self.request_setup("model"),
+                (Some("search"), None) => self.request_setup("search"),
+                (Some("access"), None) => self.request_setup("access"),
+                _ => self.show_notice("Use /setup, /setup model, /setup search or /setup access."),
+            },
             "doctor" => {
                 self.render_doctor_command(trimmed);
             }

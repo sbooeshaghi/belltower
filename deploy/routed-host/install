@@ -16,7 +16,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--root", type=Path, default=os.getenv("CARGO_INSTALL_ROOT")
                     or os.getenv("CARGO_HOME") or Path.home() / ".cargo")
 root = parser.parse_args().root.expanduser().resolve()
-missing = [tool for tool in ("cargo", "git") if not shutil.which(tool)]
+missing = [tool for tool in ("cargo", "git", "docker") if not shutil.which(tool)]
 if missing:
     sys.exit("Source installation requires " + ", ".join(missing) + ". The Linux release includes a prebuilt host.")
 destination = root / "bin/belltower-host"
@@ -25,6 +25,10 @@ with tempfile.TemporaryDirectory(dir=destination) as temp:
     stage = Path(temp)
     subprocess.run([sys.executable, repo / "deploy/desktop/package.py", "linux", "--out", stage], check=True)
     subprocess.run(["cargo", "install", "--locked", "--force", "--path", repo / "crates/belltower", "--root", root], check=True)
-    for name in ("source.tar.gz", "hostctl", "runtime.json"):
+    for crate in ("bt-server", "bt-tui", "bt-recorder"):
+        subprocess.run(["cargo", "install", "--locked", "--path", repo / "crates" / crate, "--root", root], check=True)
+    shutil.copytree(stage / "gateway-lib", destination / "gateway-lib", dirs_exist_ok=True)
+    for name in ("source.tar.gz", "hostctl", "gateway", "runtime.json"):
         os.replace(stage / name, destination / name)
-print(f"Installed. Run {root / 'bin/belltower'} host")
+subprocess.run([root / "bin/belltower", "service", "start"], check=True)
+print(f"Installed. Run {root / 'bin/belltower'} to chat.")

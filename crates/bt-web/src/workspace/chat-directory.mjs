@@ -43,7 +43,7 @@
     root.append(content);
     return content;
   }
-  window.mountChatDirectory = ({isolated = false, open, remember, manage, join, create}) => {
+  window.mountChatDirectory = ({isolated = false, open, openHost, remember, manage, join, create}) => {
     const chats = document.getElementById('chats'), contacts = document.getElementById('contacts');
     const destination = document.getElementById('draft-destination');
     if (!chats || !destination) return;
@@ -51,7 +51,7 @@
     const oldHeading = document.getElementById('chats-title');
     if (oldHeading) oldHeading.hidden = true;
     const expanded = new Map();
-    let entries = [], active, scope = '', lastVisit, signature, choices, grouped = false;
+    let entries = [], owned = [], active, scope = '', lastVisit, signature, choices, grouped = false;
     try { grouped = localStorage.getItem('belltower.chats.grouped') === 'true'; } catch {}
     const press = (label, action, cls) => {
       const button = node('button',label,cls);
@@ -60,19 +60,24 @@
       return button;
     };
     function picker(current) {
-      const key = JSON.stringify([active,entries.map(e => [e.key,e.name,e.ownerName,e.device])]);
+      const key = JSON.stringify([active,owned,entries.map(e => [e.key,e.name,e.ownerName,e.device])]);
       if (choices === key) return;
       choices = key;
       const select = node('select');
       select.setAttribute('aria-label','Work in workspace');
-      const hosts = [...new Set(entries.map(e => e.device ? 'local' : e.route))];
+      const hosts = [...new Set([...entries.map(e => e.device ? 'local' : e.route),...owned.filter(h => !entries.some(e => e.device && e.route === h.route)).map(h => h.route)])];
       const remotes = hosts.filter(key => key !== 'local');
       for (const host of hosts) {
-        const group = node('optgroup'); group.label = host === 'local' ? 'This computer' : 'Connected host'+
+        const machine = owned.find(h => h.route === host);
+        const group = node('optgroup'); group.label = machine ? machine.name : host === 'local' ? 'This computer' : 'Connected host'+
           (remotes.length > 1 ? ' · '+host.match(/\/connect\/([a-f0-9]{8})/)?.[1] : '');
         for (const e of entries.filter(e => (e.device ? 'local' : e.route) === host)) {
           const option = node('option',e.name + (e.ownerName ? ' · '+e.ownerName : ''));
-          option.value = e.key; group.append(option);
+          option.value = e.key; option.disabled = machine?.online === false; group.append(option);
+        }
+        if (machine && (!group.children.length || !machine.online)) {
+          const option = new Option(machine.online ? 'Open workspace' : 'Offline',host);
+          option.disabled = !machine.online; group.append(option);
         }
         if (group.children.length) select.append(group);
       }
@@ -89,6 +94,7 @@
         if (next === 'join' && join) join();
         else if (next === 'create' && create) create();
         else if (manage && next === 'directory') manage();
+        else if (owned.some(h => h.route === next)) openHost?.(next);
         else if (next !== current.key) open(next,'new');
       };
       const label = node('label'); label.title = [current.name,current.ownerName].filter(Boolean).join(' · ');
@@ -198,8 +204,8 @@
       if (!scope || scope === active || (isolated && !event.isTrusted)) return;
       event.preventDefault(); event.stopImmediatePropagation(); open(scope,'new');
     },true);
-    const update = (next,key) => {
-      entries = next; active = key;
+    const update = (next,key,hosts = []) => {
+      entries = next; active = key; owned = hosts;
       if (scope && !entries.some(e => e.key === scope)) scope = '';
       render();
     };

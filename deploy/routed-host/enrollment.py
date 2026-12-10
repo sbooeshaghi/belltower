@@ -30,6 +30,23 @@ class Registry:
                 self.db.execute(
                     "CREATE TABLE IF NOT EXISTS hosts (pin TEXT PRIMARY KEY, credential TEXT NOT NULL, owner TEXT NOT NULL)"
                 )
+                self.db.execute("CREATE INDEX IF NOT EXISTS hosts_by_owner ON hosts(owner)")
+                self.db.execute("CREATE TABLE IF NOT EXISTS host_names (pin TEXT PRIMARY KEY, name TEXT NOT NULL)")
+
+    def remember_name(self, pin, name):
+        if self.db is not None and isinstance(name, str) and re.fullmatch(r"[\w. -]{1,80}", name):
+            with self.db:
+                self.db.execute("INSERT INTO host_names VALUES (?,?) ON CONFLICT(pin) DO UPDATE SET name=excluded.name WHERE name<>excluded.name", (pin, name.strip()))
+
+    def owned(self, subject, online):
+        pins = {pin for pin, owner in self.owners.items() if owner == subject}
+        if self.db is not None:
+            pins.update(pin for pin, in self.db.execute("SELECT pin FROM hosts WHERE owner=?", (subject,)) if pin not in self.static)
+        rows = []
+        for pin in sorted(pins):
+            row = self.db.execute("SELECT name FROM host_names WHERE pin=?", (pin,)).fetchone() if self.db is not None else None
+            rows.append({"pin": pin, "name": row[0] if row and row[0] else "Host " + pin[:8], "online": pin in online})
+        return rows
 
     def identity(self, pin):
         if pin in self.static:
@@ -96,9 +113,10 @@ def enroll_routes(origin, registry, relay, account, same_origin, approvals):
         return web.FileResponse(here / "enroll.mjs")
 
     async def who(request):
-        enabled()
         user = account(request)
-        return web.json_response({"subject": user["sub"], "name": user["name"]})
+        return web.json_response({"subject": user["sub"], "name": user["name"],
+                                  "hosts": registry.owned(user["sub"], relay.hosts)},
+                                 headers={"Cache-Control": "no-store"})
 
     async def approve(request):
         enabled()

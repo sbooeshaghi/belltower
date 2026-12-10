@@ -433,14 +433,19 @@ pub(super) async fn build_tool_registry(
 ) -> Result<BuiltInToolRegistry, ApiError> {
     const CATALOGUE_THRESHOLD: usize = 10;
 
+    let config = if session.tool_mode.is_extended() {
+        state.provider_settings()?
+    } else {
+        std::borrow::Cow::Borrowed(state.runtime.config())
+    };
     let web_credentials = if session.tool_mode.is_extended() {
-        web_search_credentials(state.runtime.config())
+        web_search_credentials(&config)
     } else {
         Vec::new()
     };
     let mut tools = BuiltInToolRegistry::new_with_config_and_web_credentials(
         session.tool_mode,
-        state.runtime.config(),
+        &config,
         web_credentials,
     );
     state.runtime.workspace().route_tools(

@@ -35,7 +35,7 @@ def initialize(state):
         with tempfile.TemporaryDirectory(dir=state) as tmp:
             directory = Path(tmp) / "identity"
             directory.mkdir(mode=0o700)
-            subprocess.run(["openssl", "req", "-x509", "-newkey", "ec",
+            subprocess.run([os.environ.get("BELLTOWER_OPENSSL", "openssl"), "req", "-x509", "-newkey", "ec",
                 "-pkeyopt", "ec_paramgen_curve:prime256v1", "-sha256", "-nodes",
                 "-days", "730", "-subj", "/CN=workspace.invalid",
                 "-addext", "subjectAltName=DNS:workspace.invalid",
@@ -115,6 +115,9 @@ async def connect(http, origin, pin, enrollment, cert, port, on_status=None):
     base = origin.replace("https://", "wss://") + "/connect/"
     auth = {"Authorization": "Bearer " + enrollment}
     control_auth = auth | ({"X-Belltower-Control": "ack-v1"} if on_status else {})
+    name = os.environ.get("BELLTOWER_HOST_NAME", "")
+    if re.fullmatch(r"[a-zA-Z0-9_. -]{1,80}", name):
+        control_auth["X-Belltower-Host-Name"] = name
     delay = 1
     while True:
         streams = set()
@@ -157,11 +160,12 @@ async def serve(args, state, pin, cert, secret):
         report = None
         if getattr(args, "action", None) == "headless":
             from headless import prepare, reporter
-            report = reporter(state)
+            report = getattr(args, "report", None) or reporter(state)
             report("starting")
         try:
             if report:
-                args.owner = await prepare(state, https_origin(args.origin), pin, cert, secret, args.image, report)
+                args.owner = await prepare(state, https_origin(args.origin), pin, cert, secret,
+                                           None if getattr(args, "native_url", None) else args.image, report)
             await run_gateway(args, state, pin, cert, secret, report)
         except (ClientError, TimeoutError, OSError, ValueError) as exc:
             if report:
@@ -181,8 +185,14 @@ async def run_gateway(args, state, pin, cert, secret, report=None):
     server = Path(args.server).resolve(strict=True)
     signin = RouterIdentity(origin, pin, secret)
     path = origin + "/connect/" + pin + "/workspace"
-    app = gateway.application(Store(state / "access.sqlite"),
-        partial(gateway.worker_resources, state=state, server=server, image=args.image, connection=args.connection),
+    store = Store(state / "access.sqlite")
+    worker_factory = gateway.Workers
+    if getattr(args, "native_url", None):
+        from linux_workers import LinuxWorkspaces
+        worker_factory = partial(LinuxWorkspaces, native_url=args.native_url, store=store, owner=args.owner)
+    app = gateway.application(store,
+        partial(gateway.worker_resources, state=state, server=server, image=args.image,
+                connection=args.connection, worker_factory=worker_factory),
         origin=origin, signin=signin, initial_owner=device.subject if device else args.owner,
         connection=args.connection, desktop=device,
         credential_command=partial(gateway.run_credential_command, server.with_name("belltower"), state),

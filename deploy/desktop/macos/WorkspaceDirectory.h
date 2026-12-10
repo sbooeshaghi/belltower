@@ -14,6 +14,7 @@
 - (BOOL)hasJoinedHistory;
 - (void)rememberHost:(NSURL *)route;
 - (NSArray<NSDictionary *> *)entries;
+- (NSString *)accountSubject;
 - (void)useAccount:(NSString *)subject;
 - (void)signOut;
 - (BOOL)reconcile:(NSDictionary *)snapshot at:(NSURL *)url;

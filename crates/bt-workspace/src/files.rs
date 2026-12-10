@@ -84,7 +84,13 @@ impl Workspace {
         after: &str,
     ) -> io::Result<(Vec<String>, bool)> {
         match self {
-            Self::Local => return Err(io::ErrorKind::NotFound.into()),
+            Self::Local => {
+                let base =
+                    std::env::var("BELLTOWER_PROJECT_BASE").map_err(|_| io::ErrorKind::NotFound)?;
+                return self
+                    .directory_page(Utf8Path::new(&base), path, after, true)
+                    .await;
+            }
             Self::Container(c) if !c.project_folders => {
                 return Err(io::ErrorKind::Unsupported.into());
             }

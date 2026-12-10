@@ -1,0 +1,299 @@
+"""User service for a private bt-server and its optional OpenSci connector."""
+import argparse
+import asyncio
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import uuid
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "reference-host")]
+from aiohttp import ClientError, ClientSession, ClientTimeout, web
+from desktop_host import save
+from headless import reporter
+from host import initialize, serve
+from linux_workers import check_containers
+
+
+def read(path, default=None):
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return default
+
+
+def locked(path, *, block=False):
+    handle = path.open("a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | (0 if block else fcntl.LOCK_NB))
+        return handle
+    except BaseException:
+        handle.close()
+        raise
+
+
+def running(state):
+    try:
+        locked(state / "service.lock").close()
+        return False
+    except BlockingIOError:
+        return True
+
+
+async def healthy(url, token):
+    if not token.is_file():
+        return False
+    async with ClientSession(timeout=ClientTimeout(total=2), trust_env=False) as http:
+        try:
+            async with http.get(url + "/connections", allow_redirects=False,
+                                headers={"Authorization": "Bearer " + token.read_text().strip()}) as response:
+                return response.status == 200
+        except (ClientError, OSError, TimeoutError):
+            return False
+
+
+async def routed(args, request_id):
+    report = reporter(args.state, request_id=request_id)
+    try:
+        report("starting")
+        pin, cert, secret = initialize(args.state)
+        args.action = "headless"
+        args.report = report
+        args.native_url = args.url
+        os.environ["BELLTOWER_SERVICE_CONFIG"] = str(args.config)
+        args.origin = args.manifest["origin"]
+        args.image = "belltower-desktop-workspace:" + args.manifest["version"][:16]
+        args.server = args.resources.parent / "bt-server"
+        os.environ.setdefault("BELLTOWER_HOST_NAME", socket.gethostname())
+        await serve(args, args.state, pin, cert, secret)
+    except Exception as exc:
+        report("error", message=str(exc))
+
+
+async def supervise(args):
+    with locked(args.state / "service.lock"):
+        (args.state / "headless-status.json").unlink(missing_ok=True)
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", args.port)) == 0:
+                raise ValueError(f"Port {args.port} is already in use. Stop the other server first.")
+        if not args.token.exists():
+            args.token.write_text(str(uuid.uuid4()))
+        folder = args.state / "files"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        env = dict(os.environ, BELLTOWER_SERVICE_CONFIG=str(args.config), BELLTOWER_PROJECT_BASE=str(folder), BELLTOWER_DATA_DIR=str(HERE.parents[1] / "data"),
+                   BELLTOWER_PARTICIPANT_DIR=str(args.config / "chat-participants"))
+        server = await asyncio.create_subprocess_exec(str(args.resources.parent / "bt-server"),
+            "--host", "127.0.0.1", "--port", str(args.port), "--web", "--manage-keys",
+            "--join-token-file", str(args.token), env=env)
+        stop = asyncio.Event()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            asyncio.get_running_loop().add_signal_handler(sig, stop.set)
+        task, active = None, None
+        probe = args.state / "container-check.json"
+        try:
+            while not stop.is_set() and server.returncode is None and not (args.state / "stop").exists():
+                desired = read(args.state / "remote.json")
+                if active != desired:
+                    if task:
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+                    task = asyncio.create_task(routed(args, desired)) if desired else None
+                    active = desired
+                    if not desired:
+                        (args.state / "headless-status.json").unlink(missing_ok=True)
+                check = read(probe)
+                if check:
+                    try:
+                        await asyncio.to_thread(check_containers, args.state)
+                        result = ""
+                    except (web.HTTPException, OSError) as exc:
+                        result = exc.text if isinstance(exc, web.HTTPException) else str(exc)
+                    save(args.state / "container-result.json", [check, result])
+                    probe.unlink(missing_ok=True)
+                try:
+                    await asyncio.wait_for(stop.wait(), 0.35)
+                except TimeoutError:
+                    pass
+            if server.returncode is not None and not stop.is_set():
+                raise ValueError("bt-server exited. Check the service log.")
+        finally:
+            if task:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            if server.returncode is None:
+                server.terminate()
+                await server.wait()
+
+
+def systemd_quote(value):
+    return '"' + str(value).replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%').replace('$', '$$') + '"'
+
+
+def unit_name(state):
+    return "belltower-" + hashlib.sha256(os.fsencode(state)).hexdigest()[:12] + ".service"
+
+
+def start(args):
+    with locked(args.state / "start.lock", block=True):
+        if running(args.state) and asyncio.run(healthy(args.url, args.token)):
+            return
+        launcher = Path(os.environ.get("BELLTOWER_SERVICE_LAUNCHER", args.resources.parent / "belltower"))
+        if not running(args.state):
+            (args.state / "stop").unlink(missing_ok=True)
+            # User units survive the terminal. A detached process also works on servers without systemd.
+            ctl = ["systemctl", "--user"]
+            managed = shutil.which("systemctl") and subprocess.run(
+                [*ctl, "show-environment"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+            if managed:
+                name = unit_name(args.state)
+                units = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user"
+                units.mkdir(parents=True, exist_ok=True)
+                command = " ".join(systemd_quote(v) for v in (launcher, "service", "run", "--state", args.state))
+                unit = ("[Unit]\nDescription=Belltower user server\n[Service]\nUMask=0077\n"
+                        + "Environment=" + systemd_quote("BELLTOWER_CONFIG_DIR=" + str(args.config)) + "\n"
+                        + "ExecStart=" + command + "\nRestart=on-failure\nRestartSec=3\n"
+                        + "[Install]\nWantedBy=default.target\n")
+                path = units / name
+                if not path.exists() or path.read_text() != unit:
+                    path.write_text(unit)
+                    subprocess.run([*ctl, "daemon-reload"], check=True)
+                subprocess.run([*ctl, "enable", "--now", name], check=True)
+            else:
+                with (args.state / "service.log").open("ab") as log:
+                    subprocess.Popen([launcher, "service", "run", "--state", args.state],
+                                     stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        for _ in range(100):
+            if running(args.state) and asyncio.run(healthy(args.url, args.token)):
+                return
+            time.sleep(.1)
+        raise ValueError(f"The private server did not start on {args.url}. Check the user service log or {args.state}/service.log.")
+
+
+def remote(args):
+    start(args)
+    path = args.state / "remote.json"
+    with locked(args.state / "start.lock", block=True):
+        key = read(path)
+        status = read(args.state / "headless-status.json", {})
+        if not key or status.get("stage") == "error":
+            key = str(uuid.uuid4())
+            save(path, key)
+    last = None
+    deadline = time.monotonic() + 670
+    while time.monotonic() < deadline and running(args.state) and read(path) == key:
+        status = read(args.state / "headless-status.json", {})
+        if status.get("request_id") == key and status != last:
+            stage = status["stage"]
+            if stage == "approval":
+                print(f"Open {status['approval']} on any device.\nMatch code {status['code']} and approve this host.", flush=True)
+            elif stage == "online":
+                print("Host online. Sign in to Belltower on your Mac and select this host under Workspace.")
+                binding = read(args.state / "desktop-binding.json")
+                if binding:
+                    print(binding["origin"] + "/connect/" + binding["pin"] + "/workspace")
+                if shutil.which("loginctl"):
+                    linger = subprocess.run(["loginctl", "show-user", str(os.getuid()), "-p", "Linger", "--value"],
+                                            capture_output=True, text=True)
+                    if linger.returncode == 0 and linger.stdout.strip() == "no":
+                        print("For access after your last logout, ask an administrator to enable lingering for your account.")
+                return
+            elif stage == "error":
+                raise ValueError(status["message"])
+            last = status
+        time.sleep(.3)
+    raise ValueError("Remote access has not connected. Run belltower host to try again.")
+
+
+def container_status(args):
+    with locked(args.state / "start.lock", block=True):
+        key = str(uuid.uuid4())
+        save(args.state / "container-check.json", key)
+        for _ in range(120):
+            result = read(args.state / "container-result.json", [])
+            if result and result[0] == key:
+                return result[1]
+            time.sleep(.1)
+    return "The service did not confirm Docker access."
+
+
+def main():
+    os.umask(0o077)
+    # The interpreter has initialized. User tools must use their own Python installation.
+    os.environ.pop("PYTHONHOME", None)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=("start", "ensure", "run", "stop", "status", "connect", "disconnect", "containers"))
+    parser.add_argument("resources", type=Path)
+    parser.add_argument("state", type=Path)
+    parser.add_argument("config", type=Path)
+    parser.add_argument("port", type=int)
+    parser.add_argument("connection")
+    args = parser.parse_args()
+    args.state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.environ["BELLTOWER_CONFIG_DIR"] = str(args.config)
+    args.token = args.state / "server.token"
+    args.url = f"http://127.0.0.1:{args.port}"
+    args.manifest = read(args.resources / "runtime.json")
+    if args.action == "run":
+        asyncio.run(supervise(args))
+    elif args.action in ("start", "ensure"):
+        start(args)
+        if args.action == "start":
+            print("Private Belltower server ready on " + args.url)
+    elif args.action == "stop":
+        with locked(args.state / "start.lock", block=True):
+            (args.state / "stop").touch()
+            if shutil.which("systemctl"):
+                subprocess.run(["systemctl", "--user", "disable", "--now", unit_name(args.state)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for _ in range(100):
+                if not running(args.state):
+                    break
+                time.sleep(.1)
+            else:
+                raise ValueError("The private server is still stopping.")
+        print("Private server stopped.")
+    elif args.action == "connect":
+        remote(args)
+    elif args.action == "disconnect":
+        with locked(args.state / "start.lock", block=True):
+            (args.state / "remote.json").unlink(missing_ok=True)
+            for _ in range(100):
+                if not running(args.state) or not (args.state / "headless-status.json").exists():
+                    break
+                time.sleep(.1)
+            else:
+                raise ValueError("The service is still disconnecting from OpenSci.")
+        print("Remote access turned off.")
+    elif args.action == "containers":
+        start(args)
+        subprocess.run([args.resources / "hostctl", "headless-containers", args.resources, args.state], check=True)
+        failure = container_status(args)
+        if failure:
+            raise ValueError(failure + " If Docker group membership just changed, start a fresh user session and restart the Belltower service.")
+        print("Containerized workspaces are ready.")
+    else:
+        ready = running(args.state) and asyncio.run(healthy(args.url, args.token))
+        key = read(args.state / "remote.json")
+        status = read(args.state / "headless-status.json", {})
+        stage = status.get("stage") if key and status.get("request_id") == key else None
+        print("Private server:", "running" if ready else "stopped")
+        print("Remote access:", (stage or "connecting") if ready and key else "off")
+        containers = "off"
+        if (args.state / "container-socket").is_file():
+            containers = (container_status(args) or "enabled") if ready else "configured (server stopped)"
+        print("Containerized workspaces:", containers)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit("Belltower: " + str(error))

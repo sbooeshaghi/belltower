@@ -18,11 +18,18 @@ class Workers:
     def __init__(self, root, client, *, server, image, connection):
         self.root, self.client = Path(root), client
         self.server, self.image, self.connection = server, image, connection
+        self.provider_dir = self.root / "provider"
         self.active = {}
         self.lock = asyncio.Lock()
 
+    def controller_connection_args(self):
+        return ["--connection", self.connection]
+
+    def participant_folder(self, space):
+        return self.root / space / "config" / "chat-participants"
+
     def set_participants(self, space, chat, members):
-        folder = self.root / space / "config" / "chat-participants"
+        folder = self.participant_folder(space)
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         path = folder / (str(uuid.UUID(chat)) + ".json")
         names = {member["subject"]: member["name"] for member in members}
@@ -54,7 +61,7 @@ class Workers:
             target = config / name
             # The operator can configure the installation after its first workspace starts.
             if not os.path.lexists(target):
-                target.symlink_to(os.path.relpath(self.root / "provider" / name, config))
+                target.symlink_to(os.path.relpath(self.provider_dir / name, config))
         return config
 
     async def get(self, space):
@@ -128,8 +135,7 @@ class Workers:
                     "--port",
                     str(port),
                     "--web",
-                    "--connection",
-                    self.connection,
+                    *self.controller_connection_args(),
                     "--database",
                     str(database),
                     "--workspace-container",

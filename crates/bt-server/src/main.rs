@@ -117,6 +117,32 @@ struct AppState {
     token: Arc<String>,
 }
 
+impl AppState {
+    /// An installed host stays up while its owner changes provider preferences in setup.
+    fn provider_settings(&self) -> Result<std::borrow::Cow<'_, BelltowerConfig>, ApiError> {
+        let original = self.runtime.config();
+        if std::env::var_os("BELLTOWER_SERVICE_CONFIG").is_none() {
+            return Ok(std::borrow::Cow::Borrowed(original));
+        }
+        let latest = BelltowerConfig::load(None)?;
+        let mut config = original.clone();
+        config.web = latest.web;
+        for connection in &mut config.connections {
+            if let Some(current) = latest.connections.iter().find(|c| c.id == connection.id) {
+                connection.default_model.clone_from(&current.default_model);
+            }
+        }
+        if config
+            .connections
+            .iter()
+            .any(|c| c.id == latest.defaults.default_connection)
+        {
+            config.defaults.default_connection = latest.defaults.default_connection;
+        }
+        Ok(std::borrow::Cow::Owned(config))
+    }
+}
+
 struct ApiJson<T>(T);
 
 impl<S, T> FromRequest<S> for ApiJson<T>
@@ -538,10 +564,21 @@ async fn create_session(
                 "The project folder is unavailable. Check the directory and workspace worker version.".into()))?;
         }
     }
+    let model =
+        if request.model_id.is_none() && std::env::var_os("BELLTOWER_SERVICE_CONFIG").is_some() {
+            state
+                .provider_settings()?
+                .connections
+                .iter()
+                .find(|c| c.id == request.connection_id)
+                .map(|c| c.default_model.clone())
+        } else {
+            request.model_id
+        };
     let (session, branch) = state.runtime.create_session_configured(
         request.project_root.into(),
         request.connection_id,
-        request.model_id,
+        model,
         request.tool_mode.unwrap_or_default(),
         request.display_name,
         request.objective,
@@ -1934,14 +1971,14 @@ fn compaction_dto(report: bt_runtime::ContextCompactionReport) -> ContextCompact
 
 async fn connections(State(state): State<AppState>) -> Result<Json<ConnectionsResponse>, ApiError> {
     Ok(Json(ConnectionsResponse {
-        connections: state.runtime.connections(),
+        connections: state.provider_settings()?.connections.clone(),
     }))
 }
 
 async fn status_inspection(
     State(state): State<AppState>,
 ) -> Result<Json<StatusInspectionResponse>, ApiError> {
-    let inspection = inspect_status(state.runtime.config()).await?;
+    let inspection = inspect_status(state.provider_settings()?.as_ref()).await?;
     Ok(Json(StatusInspectionResponse { inspection }))
 }
 
@@ -1984,7 +2021,7 @@ async fn connection_models(
     State(state): State<AppState>,
 ) -> Result<Json<ConnectionModelsResponse>, ApiError> {
     Ok(Json(ConnectionModelsResponse {
-        connections: inspect_connection_models(state.runtime.config()).await?,
+        connections: inspect_connection_models(state.provider_settings()?.as_ref()).await?,
     }))
 }
 
@@ -1996,13 +2033,24 @@ async fn connection_model_inventory(
     let slot = catalogs.get(&connection_id).ok_or_else(|| {
         bt_core::BelltowerError::Config(format!("connection `{connection_id}` not found"))
     })?;
+    let config = state.provider_settings()?;
+    let configured_model = config
+        .connections
+        .iter()
+        .find(|c| c.id == connection_id)
+        .map(|c| &c.default_model);
     let mut cache = slot.lock().await;
+    if cache
+        .as_ref()
+        .is_some_and(|(_, item)| Some(&item.default_model) != configured_model)
+    {
+        *cache = None;
+    }
     let fresh = cache
         .as_ref()
         .is_some_and(|(stamp, _)| stamp.elapsed() < std::time::Duration::from_secs(300));
     if !fresh {
-        let result =
-            inspect_connection_model_inventory(state.runtime.config(), &connection_id).await;
+        let result = inspect_connection_model_inventory(config.as_ref(), &connection_id).await;
         match result {
             Ok(value) if value.probe_ready => {
                 state

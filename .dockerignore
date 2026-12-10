@@ -10,3 +10,7 @@
 !deploy/reference-host/*.py
 !deploy/reference-host/requirements.txt
 !deploy/reference-host/container-entrypoint
+!deploy/routed-host/
+!deploy/routed-host/*.py
+!deploy/routed-host/gateway-launch
+!deploy/routed-host/gateway-openssl

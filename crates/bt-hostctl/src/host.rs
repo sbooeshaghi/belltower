@@ -202,6 +202,25 @@ impl Host {
         Ok(())
     }
 
+    pub fn enable_containers(&self) -> io::Result<()> {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.dir)?;
+        let _lock = self.setup_lock()?;
+        let socket = self.engine.socket()?;
+        let engine = self.engine.id()?;
+        self.verify_engine(&engine)?;
+        self.images(&private_file(&self.log_path())?, false)?;
+        self.save_engine_setting("desktop-engine", &engine)?;
+        self.save_engine_setting(
+            "container-socket",
+            socket
+                .to_str()
+                .ok_or_else(|| Error::other("Invalid Docker socket path."))?,
+        )
+    }
+
     pub fn start(&self) -> io::Result<Status> {
         if !self.headless {
             let st = self.status()?;
@@ -266,7 +285,7 @@ impl Host {
             }
         }
         let log = private_file(&self.log_path())?;
-        self.images(&log)?;
+        self.images(&log, true)?;
         let replace = !container.phase.is_empty() && container.version != self.config.version;
         if replace {
             self.engine.output(&["rm", &self.name])?;

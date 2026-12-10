@@ -38,6 +38,10 @@ def inputs():
         cwd=ROOT,
     )
     paths = {os.fsdecode(n) for n in tracked.split(b"\0") if n}
+    # Include new workspace sources when packaging an uncommitted development checkout.
+    extra = subprocess.check_output(["git", "ls-files", "-z", "--others", "--exclude-standard", "--",
+                                     ":(glob)crates/*/src/**/*.rs", "crates/bt-web/src/workspace/*.mjs"], cwd=ROOT)
+    paths.update(os.fsdecode(n) for n in extra.split(b"\0") if n)
     for name in ("host.py", "relay.py", "enrollment.py", "desktop_host.py", "device.py", "headless.py"):
         paths.add("deploy/routed-host/" + name)
     return sorted(paths)
@@ -115,6 +119,16 @@ def linux(out, arch, runtime=None, libc="gnu"):
         raise ValueError("Choose arm64 or amd64 for a Linux host.")
     bundle_runtime(out, arch, runtime)
     build_helper(out / "hostctl", arch, f"unknown-linux-{libc}")
+    with tempfile.TemporaryDirectory() as temp:
+        image_id = Path(temp) / "image"
+        run("docker", "build", "--platform", f"linux/{arch}", "--iidfile", str(image_id),
+            "-f", str(ROOT / "deploy/routed-host/Gateway.Dockerfile"), str(ROOT))
+        container = subprocess.check_output(["docker", "create", image_id.read_text().strip(), "/gateway"], text=True).strip()
+        try:
+            for name in ("gateway", "gateway-lib"):
+                run("docker", "cp", f"{container}:/{name}", str(out / name))
+        finally:
+            run("docker", "rm", container)
     return out
 
 

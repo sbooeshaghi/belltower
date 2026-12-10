@@ -1,0 +1,183 @@
+"""Exercise first launch and a retained draft in the real terminal UI of a Linux release."""
+import errno
+import fcntl
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import threading
+import time
+import tomllib
+from urllib.request import Request, urlopen
+
+
+class Provider(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, content_type, body):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.reply("application/json", b'{"data":[{"id":"gpt-5.4","object":"model"}]}')
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.requests.append(request)
+        if self.path != "/v1/chat/completions":
+            self.send_error(404)
+            return
+        response = {"id": "fixture", "object": "chat.completion.chunk", "created": 1, "model": "gpt-5.4",
+                    "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Fixture reply"},
+                                 "finish_reason": "stop"}]}
+        self.reply("text/event-stream", ("data: " + json.dumps(response) + "\n\ndata: [DONE]\n\n").encode())
+
+
+class Terminal:
+    def __init__(self, executable, env, cwd):
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            os.chdir(cwd)
+            fcntl.ioctl(1, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 120, 0, 0))
+            os.execve(executable, [str(executable)], env)
+        self.pending = b""
+
+    def send(self, data):
+        os.write(self.fd, data)
+
+    def expect(self, text, timeout=30):
+        until = time.monotonic() + timeout
+        while text not in self.pending:
+            remaining = until - time.monotonic()
+            if remaining <= 0 or not select.select([self.fd], [], [], remaining)[0]:
+                raise AssertionError(f"Terminal did not show {text!r}: {self.pending[:1800]!r}")
+            try:
+                chunk = os.read(self.fd, 65536)
+            except OSError as exc:
+                if exc.errno != errno.EIO:
+                    raise
+                chunk = b""
+            if not chunk:
+                raise AssertionError(f"Terminal exited before {text!r}: {self.pending[-1500:]!r}")
+            if b"\x1b[6n" in chunk:
+                self.send(b"\x1b[1;1R")
+            self.pending += chunk
+        before, self.pending = self.pending.split(text, 1)
+        return before
+
+    def close(self):
+        try:
+            os.killpg(self.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        os.close(self.fd)
+        os.waitpid(self.pid, 0)
+
+
+def check(executable):
+    executable = Path(executable).resolve()
+    with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
+        provider.requests = []
+        threading.Thread(target=provider.serve_forever, daemon=True).start()
+        root = Path(tmp)
+        config = root / "config"
+        config.mkdir()
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+            (config / "config.toml").write_text(
+                f"[server]\nport = {port}\n[connections.openai]\n"
+                f'base_url = "http://127.0.0.1:{provider.server_port}/v1"\ndefault_model = "gpt-5.4"\n')
+        env = dict(os.environ, HOME=tmp, BELLTOWER_CONFIG_DIR=str(config),
+                   BT_HOST_STATE=str(root / "host"), TERM="xterm-256color",
+                   BELLTOWER_AUTH_STORE="file")
+        env.pop("EXA_API_KEY", None)
+        env.pop("OPENAI_API_KEY", None)
+        for name in ("PYTHONHOME", "BELLTOWER_SERVICE_LAUNCHER"):
+            env.pop(name, None)
+        def service(command):
+            return subprocess.check_output([executable, "service", command], env=env, text=True, cwd=tmp)
+        try:
+            service("start")
+            term = Terminal(executable, env, tmp)
+            try:
+                for prompt in (b"Connect this host to OpenSci", b"Set up a model provider?", b"Set up a web search provider?"):
+                    term.expect(prompt)
+                    term.send(b"\r")
+                term.expect(b"\x1b[?2004h")
+                draft = b"review the observations"
+                term.send(b"\x1b[200~" + draft + b"\x1b[201~")
+                term.expect(draft)
+                term.send(b"\r")
+                term.expect(b"Configure a model provider now?")
+                term.send(b"\r")
+                term.expect(b"\x1b[?2004h")
+                term.expect(draft)
+                term.send(b"\r")
+                term.expect(b"Configure a model provider now?")
+                term.send(b"y\r")
+                term.expect(b"Selection [")
+                term.send(b"openai\r")
+                term.expect(b"How should Belltower authenticate")
+                term.expect(b"Selection [1]:")
+                term.send(b"\r")
+                term.expect(b"Enter API key for")
+                term.send(b"fixture-model-key\r")
+                term.expect(b"Choose a default model for")
+                term.expect(b"Selection [")
+                term.send(b"\r")
+                term.expect(b"\x1b[?2004h")
+                term.expect(draft)
+                term.send(b"\r")
+                token = (root / "host/server.token").read_text().strip()
+                def get(path):
+                    request = Request(f"http://127.0.0.1:{port}" + path, headers={"Authorization": "Bearer " + token})
+                    with urlopen(request, timeout=2) as response:
+                        return json.load(response)
+                session = get("/chats")["sessions"][0]["session_id"]
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    window = get(f"/sessions/{session}/chat/window")
+                    if "Fixture reply" in json.dumps(window):
+                        break
+                    time.sleep(.1)
+                else:
+                    raise AssertionError(f"Missing reply ({len(provider.requests)} provider requests): {str(window)[-2500:]}")
+                assert any(request.get("model") == "gpt-5.4" for request in provider.requests)
+            finally:
+                term.close()
+            search = subprocess.run([executable, "setup", "search"], input="exa\ny\n", capture_output=True,
+                                    text=True, env=dict(env, EXA_API_KEY="fixture-search-key"), cwd=tmp, timeout=15)
+            assert search.returncode == 0, search.stderr
+            assert "Stored credentials for `web:exa`" in search.stdout, search.stdout
+            assert "fixture-search-key" not in search.stdout
+            assert tomllib.loads((config / "config.toml").read_text())["web"]["search_backend"] == "exa"
+            assert (config / "onboarding-complete").is_file()
+            assert "Private server: running" in service("status")
+            term = Terminal(executable, env, tmp)
+            try:
+                first_frame = term.expect(b"\x1b[?2004h")
+                assert b"Connect this host" not in first_frame
+            finally:
+                term.close()
+        finally:
+            service("stop")
+            provider.shutdown()
+    print("First launch, skipped setup, retained draft, model reply, web setup and persistent service passed.")
+
+
+if __name__ == "__main__":
+    check(sys.argv[1])

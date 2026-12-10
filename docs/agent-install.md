@@ -1,57 +1,45 @@
-# Install a fresh Belltower host on Linux
+# Install a Belltower host on Linux
 
-The Linux server runs the workspace and keeps its files, provider keys, and session traces. It connects outbound to OpenSci. The owner and collaborators can use Belltower on their Macs or join from a browser.
+**Prompt for an agent with shell access**
 
-**Give this to an agent with shell access to your Linux server**
+> Install Belltower under my Linux account. Start the private server and verify it. Ask whether I want Docker for isolated workspaces. Let me enter provider credentials and approve OpenSci with my ORCID. Confirm that my Mac can find this host and open the same chat.
 
-> Install a new Belltower host under my Linux account using this guide. Check Docker as my user. Ask before installing system packages or granting Docker group access. When Belltower prints an OpenSci approval link and code, give them to me privately and leave the command running. I’ll approve it with my ORCID. Then verify the host is online and give me the workspace link for my Mac.
-
-## 1. Install Belltower and choose Host
-
-Use a regular SSH login on an x86-64 or arm64 Linux server. The installer uses curl, CA certificates and standard GNU/Linux utilities. It downloads the portable CLI and matching workspace runtime. Ubuntu 24.04 and Oracle Linux 9 are tested release targets.
-
-Run the installer as the account that will host the workspace.
+## 1. Install on the server
 
 ```sh
 curl -fsSL https://opensci.chat/install.sh | sh
+"$HOME/.local/bin/belltower" service status
 ```
 
-Choose **Host**. If Docker is missing, press **y** to install it and enable its service at boot, or **Enter** to leave only Belltower installed. On Ubuntu the installer uses the distribution's `docker.io` package. On Oracle Linux 9 it uses Docker's official RPM repository. Review DNF's transaction and match any new Docker signing key to the fingerprint printed in the terminal. On a managed server an administrator can provide Docker access for your hosting account. **Local chat** and **Finish** skip Docker setup. [Docker's Oracle Linux instructions](https://docs.docker.com/engine/install/oraclelinux/)
+Use a regular SSH login. The installer checks the release checksum and starts a loopback server. At the Docker prompt, press Return for native workspaces. Choose Docker if collaborators should be able to edit files and use tools. A working rootless engine is sufficient. Installing a system engine or adding someone to the Docker group requires administrator access. The Docker group grants root-level control of the server. [Docker permissions](https://docs.docker.com/engine/install/linux-postinstall/)
 
-If the newly installed Docker socket denies access, the installer offers to add your account to the `docker` group. This grants root-level control of the server. With your approval, the installer starts Belltower as your user in the same SSH session. If your system requires a fresh login for the new group, it tells you to reconnect and run the command below. An existing working Docker engine, including rootless Docker, goes directly to host approval.
+For an unattended private install, use `sh -s -- --no-prompt`. To enable containers later with an existing engine, run `belltower service containers`. The service checks that it can access the engine that owns the workspace volumes.
+
+## 2. Set up and open a chat
 
 ```sh
-"$HOME/.local/bin/belltower" host
+"$HOME/.local/bin/belltower"
 ```
 
-### Unattended installs and Docker access
+1. For remote access, choose OpenSci. Give the operator the approval link and code privately. They can open the link on their Mac, match the code and approve with ORCID. Wait for **Host online**.
+2. Choose a model provider for agent replies. Enter credentials at the provider prompt. If a key is already in your SSH shell, setup offers to save it for the background service.
+3. Choose a web search provider for assisted search. Press Return at any of the three steps to skip it.
 
-For an unattended CLI install, pipe the installer to `sh -s -- --no-prompt`. Before running `belltower host`, check Docker from the same account. A server version means it is ready.
+The CLI opens a chat. To revisit a step, use `/setup access`, `/setup model` or `/setup search`. Ask for a model reply without a provider to open setup with the draft intact.
 
-```sh
-docker info --format 'Docker server {{.ServerVersion}}'
-```
+## 3. Connect from a Mac or browser
 
-If an existing engine reports `permission denied`, check the selected Docker context. For a system engine, an administrator can approve `sudo usermod -aG docker "$(id -un)"` from the hosting account. Reconnect over SSH and repeat the check. For a missing engine, rerun the installer interactively and choose **Host**. [Docker permissions](https://docs.docker.com/engine/install/linux-postinstall/)
+Sign in to the Belltower Mac app with the approving ORCID. Open **Workspace**, select the online host by name and open its personal workspace. A chat created from the CLI is private to its owner and appears in that workspace. The browser also supports the workspace link printed by `belltower host`. Another account needs an invitation to a specific workspace.
 
-An administrator who manages packages separately can install the same Ubuntu engine with `sudo apt-get update`, `sudo apt-get install -y --no-remove docker.io`, and `sudo systemctl enable --now docker.service`.
+To test together, create a workspace-visible chat and invite the collaborator from **Members**. Open the invitation with their own ORCID and exchange a message. For shared tool or file access, choose a containerized workspace. Provider credentials are managed on the host.
 
-The default host directory is `~/.belltower-host`. An existing host with a custom directory needs the same `--state` on each host command.
+## Service controls
 
-## 2. Approve on the Mac
+| To | Run on the server |
+| --- | --- |
+| Inspect the private server, remote connection and containers | `belltower service status` |
+| Connect to OpenSci or repeat an expired approval | `belltower host` |
+| Turn off remote access and keep working locally | `belltower host stop` |
+| Stop or start the private server | `belltower service stop` or `belltower service start` |
 
-1. The **owner** opens the approval URL from the Linux terminal, checks that the displayed code matches, signs in with their ORCID, and chooses **Approve server**.
-2. Once the page says **Your workspace is ready**, choose **Open in Belltower** or **Continue in browser**. If the Mac app asks for ORCID, use the account that approved the server. The terminal also prints an HTTPS workspace link you can paste into **Join** in the app.
-3. The **installing agent** runs the command below. Confirm the output says **Host is online.** and gives the same workspace link. The owner can now close SSH. Docker keeps the gateway running.
-
-```bash
-"$HOME/.local/bin/belltower" host status
-```
-
-If the setup terminal disconnects, use this status command to recover the current approval or workspace link. If approval expired, rerun the start command with the same state directory.
-
-## 3. Invite the other Mac
-
-In the workspace, the owner opens **⋯ → Invite to workspace → Copy invitation** and sends the single-use link privately. The collaborator opens it, chooses **Open in Belltower** or **Continue in browser**, signs in with their own ORCID, and chooses **Accept invitation**.
-
-To check both Macs before adding a model key, choose **New chat → Everyone in this workspace**. Start a message with `@`, select the other person, and send “Can you see this?” Have them reply the same way. When you want a model to answer, the owner can add their OpenRouter key in **Settings → Model providers**.
+On systemd hosts, check `loginctl show-user "$(id -un)" -p Linger` if the host disappears after logout. An administrator can enable lingering for an always-on host. [Installation guide](install.md#host-on-a-linux-server)

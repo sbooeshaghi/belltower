@@ -21,7 +21,7 @@ def provider_environment(state):
     """Run every credential CLI against the same standalone installation."""
     return dict(
         os.environ, BT_HOST_STATE=str(state),
-        BELLTOWER_CONFIG_DIR=str(state / "provider"), BELLTOWER_AUTH_STORE="file",
+        BELLTOWER_CONFIG_DIR=os.environ.get("BELLTOWER_SERVICE_CONFIG", str(state / "provider")), BELLTOWER_AUTH_STORE="file",
     )
 
 

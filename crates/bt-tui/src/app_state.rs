@@ -18,6 +18,7 @@ impl ChatApp {
         connection_id: ConnectionId,
     ) -> Self {
         Self {
+            setup: Default::default(),
             client,
             session_id,
             branch_id,

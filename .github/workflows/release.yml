@@ -172,7 +172,7 @@ jobs:
           test -f "target/${{ matrix.target }}/release/bt-tui${{ matrix.exe_suffix }}"
           test -f "target/${{ matrix.target }}/release/bt-record${{ matrix.exe_suffix }}"
 
-      - name: Build the Linux host runtime
+      - name: Build the shared Linux and Mac workspace runtime
         if: runner.os == 'Linux'
         run: deploy/desktop/build-runtime "$RUNNER_TEMP/runtime"
 

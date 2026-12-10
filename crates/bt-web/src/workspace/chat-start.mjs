@@ -1,3 +1,4 @@
+import {ownedHosts} from './host-directory.mjs';
 import {chooseAudience} from './preview.mjs';
 import {bindMentions, mentionOptions} from './mentions.mjs';
 import {element, showPicker} from './dom.mjs';
@@ -34,7 +35,11 @@ export function browserChatDirectory(hosted) {
     } catch {}
     entry.recent = recent;
   }
+  let hosts = [];
   const show = window.mountChatDirectory({
+    openHost(route) {
+      if (hosts.some(host => host.route === route && host.online)) location.assign(route);
+    },
     open(key, kind, id) {
       const entry = directory.find(e => e.key === key);
       if (!entry) return;
@@ -52,7 +57,9 @@ export function browserChatDirectory(hosted) {
       try { localStorage.setItem(prefix+key,JSON.stringify(recent)); } catch {}
     },
   });
-  show(directory,here.find(e => e.id === hosted.space)?.key);
+  const active = here.find(e => e.id === hosted.space)?.key;
+  show(directory,active);
+  if (account) ownedHosts().then(list => { hosts = list; show(directory,active,hosts); }).catch(() => {});
   const nav = element('nav',null,'web-workspaces'), picker = element('select',null,'web-scope');
   nav.setAttribute('aria-label','Filter chats by workspace');
   picker.setAttribute('aria-label','Filter chats by workspace');
@@ -80,7 +87,7 @@ export function browserChatDirectory(hosted) {
 }
 
 // Browse the selected workspace without creating a chat or accessing another chat's history.
-function projectPicker(dialog, listProjects, choose) {
+function projectPicker(dialog, projectBase, listProjects, choose) {
   const title = dialog.querySelector('h2'), path = dialog.querySelector('output');
   const list = dialog.querySelector('ul'), status = dialog.querySelector('[role=status]');
   const [back, close, more, use] = dialog.querySelectorAll('button');
@@ -90,7 +97,7 @@ function projectPicker(dialog, listProjects, choose) {
     if (!append) { folder = next; cursor = null; list.replaceChildren(); list.scrollTop = 0; }
     use.textContent = 'Use this folder';
     path.textContent = folder ? '/'+folder : '/';
-    path.title = '/workspace'+(folder ? '/'+folder : '');
+    path.title = projectBase+(folder ? '/'+folder : '');
     status.textContent = 'Loading folders…';
     use.disabled = more.disabled = true; more.hidden = true; back.disabled = !folder;
     try {
@@ -125,7 +132,7 @@ function projectPicker(dialog, listProjects, choose) {
 }
 
 // A draft belongs to one authenticated workspace. No user text goes in the route.
-export function newChatComposer({hosted, workspaceActions, storageKey, name, refresh, create, resume, post, opened, enterToSend, listProjects, connection, pickModel, configure, editLimits, reasoningOptions, setEffort}) {
+export function newChatComposer({hosted, projectBase = '/workspace', workspaceActions, storageKey, name, refresh, create, resume, post, opened, enterToSend, listProjects, connection, pickModel, configure, editLimits, reasoningOptions, setEffort}) {
   const panel = element('main', null, 'workspace new-conversation');
   panel.id = 'chat-draft'; panel.hidden = true;
   panel.setAttribute('aria-labelledby', 'draft-title');
@@ -231,8 +238,9 @@ export function newChatComposer({hosted, workspaceActions, storageKey, name, ref
     audience.querySelector('strong').textContent += readers?.length === 0 ? ' · Only you' : '';
     audience.disabled = busy || Boolean(created);
     const folder = find('draft-project');
-    folder.querySelector('strong').textContent = project ? '/workspace/'+project : 'Folder';
-    folder.title = project ? '/workspace/'+project : '/workspace';
+    folder.querySelector('strong').textContent = project ? projectBase+'/'+project : 'Folder';
+    folder.title = project ? projectBase+'/'+project : projectBase;
+    folder.hidden = Boolean(hosted.text_only);
     folder.disabled = busy || Boolean(created);
     const picker = find('draft-model'), conn = connection();
     const id = model?.model_id || conn?.default_model;
@@ -244,6 +252,8 @@ export function newChatComposer({hosted, workspaceActions, storageKey, name, ref
     find('draft-limits').disabled = busy || Boolean(created);
     reasoningOptions(find('draft-reasoning'),conn?.id,id,model?.provider_endpoint,effort,
       value => { effort = value; save(); update(); },busy || Boolean(created));
+    for (const name of ['draft-model','draft-limits']) find(name).hidden = Boolean(hosted.text_only);
+    if (hosted.text_only) find('draft-reasoning').hidden = true;
     field.readOnly = busy;
     send.disabled = busy || (!field.value.trim() && !attachment);
     find('draft-attach').disabled = busy;
@@ -256,7 +266,7 @@ export function newChatComposer({hosted, workspaceActions, storageKey, name, ref
   const people = () => mentionOptions(hosted.members.filter(person => readers === null ||
     person.subject === hosted.account.subject || readers.includes(person.subject)));
   bindMentions(field, find('draft-mention'), find('draft-mentions'), people, () => { save(); update(); });
-  const openProject = projectPicker(find('draft-project-dialog'), listProjects, folder => { project = folder; save(); update(); });
+  const openProject = projectPicker(find('draft-project-dialog'), projectBase, listProjects, folder => { project = folder; save(); update(); });
   find('draft-project').onclick = () => openProject(project,find('draft-project'));
   find('draft-limits').onclick = () => editLimits(budget,value => { budget=value; save(); update(); });
   find('draft-model').onclick = async () => {
@@ -302,10 +312,11 @@ export function newChatComposer({hosted, workspaceActions, storageKey, name, ref
         if (creation?.signature !== signature) creation = {id:messageId(),signature,modelId:model?.model_id || connection()?.default_model};
         const firstModel = model || (creation.modelId ? {model_id:creation.modelId} : null);
         save();
-        created = await create(title,readers,creation.id,project,firstModel,budget);
+        created = hosted.text_only ? await create(title,readers,creation.id,'',null,{})
+          : await create(title,readers,creation.id,project,firstModel,budget);
       }
-      if (model) await configure(created,model);
-      if (effort) await setEffort(created,effort);
+      if (model && !hosted.text_only) await configure(created,model);
+      if (effort && !hosted.text_only) await setEffort(created,effort);
       const receipt = post(created,text,attachment,people());
       save();
       await receipt;

@@ -3,6 +3,7 @@ const send = (action, value = "", extra = {}) => window.webkit.messageHandlers.d
 let entries = [], info = {}, needsSignIn = false, opening = "";
 let autoOpen = true, preferred = "", joinedReady = false;
 let requestingDefault = false;
+let hosts = [];
 
 function stayOnHome() {
   autoOpen = false;
@@ -39,18 +40,37 @@ function emptyState() {
   el("directory").hidden = !entries.length;
   el("previous").hidden = !info.canResume || (!signIn && (entries.length > 0 || info.local));
   el("previous").textContent = signIn ? "Sign in with ORCID" : "Open existing workspace";
-  el("empty").hidden = entries.length > 0;
+  el("empty").hidden = entries.length > 0 || hosts.length > 0;
   el("empty").textContent = "Start on this Mac. No account needed.";
 }
-window.showDirectory = (next, signedOut = false, verifiedJoined = false) => {
+window.showDirectory = (next, signedOut = false, verifiedJoined = false, owned = []) => {
+  hosts = owned;
   entries = next.slice().sort((a, b) => (b.opened || 0) - (a.opened || 0));
   needsSignIn = signedOut;
   joinedReady = verifiedJoined;
   window.renderWorkspaceRail(next, "", true);
   const selector = el("home-destination");
-  selector.replaceChildren(new Option("New on this Mac",""),
-    ...entries.map(row => new Option(row.name+" · "+row.ownerName,row.key)),
-    new Option("Join via link…","join"),new Option("New workspace…","new"),new Option("All workspaces…","directory"));
+  selector.replaceChildren(new Option("This Mac",""));
+  for (const row of entries.filter(row => row.device || !hosts.some(host => host.route === row.route)))
+    selector.append(new Option(row.name+" · "+row.ownerName,row.key));
+  for (const host of hosts.filter(h => !entries.some(e => e.device && e.route === h.route))) {
+    const group = document.createElement('optgroup'); group.label = host.name;
+    const known = entries.filter(row => row.route === host.route);
+    if (known.length && host.online) {
+      for (const row of known) group.append(new Option(row.name,row.key));
+    } else group.append(new Option(host.online ? 'Open workspace' : 'Offline',host.route));
+    selector.append(group);
+  }
+  if (signedOut) selector.append(new Option('Sign in to find your hosts…','signin'));
+  selector.append(new Option("Join via link…","join"),new Option("New workspace…","new"),new Option("All workspaces…","directory"));
+  el('account-signin').hidden = !signedOut;
+  const machines = el('owned-hosts');
+  machines.replaceChildren();
+  for (const host of hosts) {
+    const button = document.createElement('button'); button.className = 'workspace-row'; button.type = 'button';
+    button.textContent = host.name + (host.online ? ' · Online' : ' · Offline');
+    button.onclick = () => send('ownedHost',host.route); machines.append(button);
+  }
   const rowFor = entry => {
     const row = document.createElement("button");
     row.type = "button"; row.className = "workspace-row";
@@ -102,6 +122,8 @@ el("home-page").addEventListener("keydown", stayOnHome);
 el("home-destination").onchange = event => {
   const key = event.target.value; event.target.value = ""; autoOpen = false;
   if (["join","new","directory"].includes(key)) window.showPage(key);
+  else if (key === 'signin') send('signin');
+  else if (hosts.some(host => host.route === key)) send('ownedHost',key);
   else if (key) send("compose",key);
 };
 el("local-draft").onsubmit = event => {
@@ -110,6 +132,7 @@ el("local-draft").onsubmit = event => {
 };
 for (const button of document.querySelectorAll(".back")) button.onclick = () => send("home");
 el("previous").onclick = () => send("resume");
+el("account-signin").onclick = () => send("signin");
 el("create-form").onsubmit = event => {
   event.preventDefault();
   const name = el("name").value.trim();
