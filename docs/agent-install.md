@@ -16,7 +16,7 @@ Run the installer as the account that will host the workspace.
 curl -fsSL https://opensci.chat/install.sh | sh
 ```
 
-Choose **Host**. If Docker is missing, v0.1.4 and later offer to install Ubuntu's `docker.io` package and enable its service at boot. Press **y** to accept or **Enter** to leave only Belltower installed. **Local chat** and **Finish** skip Docker setup.
+Choose **Host**. If Docker is missing, the installer offers to install Ubuntu's `docker.io` package and enable its service at boot. Press **y** to accept or **Enter** to leave only Belltower installed. **Local chat** and **Finish** skip Docker setup.
 
 If the newly installed Docker socket denies access, the installer offers to add your account to the `docker` group. This grants root-level control of the server. With your approval, the installer starts Belltower as your user in the same SSH session. If your system requires a fresh login for the new group, it tells you to reconnect and run the command below. An existing working Docker engine, including rootless Docker, goes directly to host approval.
 
