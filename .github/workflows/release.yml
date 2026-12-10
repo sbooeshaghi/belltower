@@ -280,11 +280,8 @@ jobs:
             --title "Belltower $RELEASE_TAG" --generate-notes \
             dist/*.tar.gz dist/*.zip dist/install.sh dist/SHA256SUMS
 
-      - name: Install from the published release on a clean Linux runner
-        shell: bash
-        run: |
-          set -euo pipefail
-          export BELLTOWER_INSTALL_PREFIX="$RUNNER_TEMP/public-install"
-          curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/install.sh" | sh -s -- --no-prompt
-          test "$("$BELLTOWER_INSTALL_PREFIX/bin/belltower" --version)" = "belltower ${RELEASE_TAG#v}"
-          "$BELLTOWER_INSTALL_PREFIX/bin/belltower" host status --state "$RUNNER_TEMP/public-host-status"
+  public-install:
+    needs: [verify, release]
+    uses: ./.github/workflows/public-linux-install.yml
+    with:
+      release_tag: ${{ needs.verify.outputs.release_version }}

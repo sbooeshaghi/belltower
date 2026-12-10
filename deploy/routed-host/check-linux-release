@@ -12,13 +12,4 @@ done
 
 docker run --rm --network none --read-only --tmpfs /tmp --user "$(id -u):$(id -g)" \
     -e HOME=/tmp --mount "type=bind,src=$bundle,dst=/opt/belltower,readonly" \
-    -w /opt/belltower oraclelinux:9 sh -ec '
-        test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.34"
-        ./belltower --version
-        ./bt-server --help >/dev/null
-        ./bt-tui --help >/dev/null
-        ./bt-record --help >/dev/null
-        # The real controller should reach its Docker check on this clean system.
-        if status=$(./belltower host status --state /tmp/bt-host 2>&1); then exit 1; fi
-        printf "%s\n" "$status" | grep -F "Install Docker Engine and its CLI"
-    '
+    -w /opt/belltower -i oraclelinux:9 sh -s < "$(dirname "$0")/check-oracle-runtime"

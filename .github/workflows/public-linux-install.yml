@@ -1,0 +1,38 @@
+name: Verify published Linux installer
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      INSTALLER_URL: ${{ inputs.release_tag && format('https://github.com/{0}/releases/download/{1}/install.sh', github.repository, inputs.release_tag) || 'https://opensci.chat/install.sh' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install with Docker available on Ubuntu
+        shell: bash
+        run: |
+          set -euo pipefail
+          export BELLTOWER_INSTALL_PREFIX="$RUNNER_TEMP/public-install"
+          curl -fsSL --retry 3 "$INSTALLER_URL" | sh -s -- --no-prompt
+          cli="$BELLTOWER_INSTALL_PREFIX/bin/belltower"
+          if [[ -n "$RELEASE_TAG" ]]; then test "$("$cli" --version)" = "belltower ${RELEASE_TAG#v}"; fi
+          "$cli" host status --state "$RUNNER_TEMP/public-host-status"
+      - name: Start the installed server without Docker on Oracle Linux 9
+        run: |
+          docker run --rm --read-only --tmpfs /tmp:exec --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp -e BELLTOWER_INSTALL_PREFIX=/tmp/install -e INSTALLER_URL \
+            --mount "type=bind,src=$PWD/deploy/routed-host/check-oracle-runtime,dst=/check,readonly" \
+            oraclelinux:9 bash -euo pipefail -c '
+              curl -fsSL --retry 3 "$INSTALLER_URL" | sh
+              cd "$BELLTOWER_INSTALL_PREFIX/share/belltower/cli/current"
+              sha256sum --check .payload.sha256
+              exec sh /check'

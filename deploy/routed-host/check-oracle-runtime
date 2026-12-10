@@ -1,0 +1,22 @@
+#!/bin/sh
+# Run from the packaged bundle in a clean Oracle Linux 9 container.
+set -eu
+test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.34'
+state=$(mktemp -d)
+./belltower --version
+./bt-tui --help >/dev/null
+./bt-record --help >/dev/null
+if status=$(./belltower host status --state "$state/host" 2>&1); then exit 1; fi
+printf '%s\n' "$status" | grep -F 'Install Docker Engine and its CLI'
+
+BELLTOWER_STARTUP_TRACE="$state/startup" ./bt-server --host 127.0.0.1 --port 19873 \
+    --database "$state/test.sqlite" >"$state/server.log" 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || :' EXIT
+if ! curl -fs --retry 12 --retry-connrefused --retry-delay 1 --max-time 3 \
+    http://127.0.0.1:19873/health -o "$state/health"; then
+    cat "$state/startup" >&2
+    exit 1
+fi
+python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["status"] == "ok"' "$state/health"
+echo 'Local server is healthy without Docker or OpenSci sign-in.'
