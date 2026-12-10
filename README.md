@@ -15,11 +15,11 @@ Find your chip in **Apple menu → About This Mac**. Open the matching ZIP, drag
 Open an invitation to join someone’s workspace. To start your own, run Docker and choose **New workspace**. Local work needs no OpenSci account. Choose **Share via OpenSci** when you want to invite someone.
 
 - **Mac CLI** — Expand the archive, keep the executables together, and run `./belltower` from that folder. [CLI downloads and PATH setup](docs/install.md#install-the-mac-cli)
-- **Ubuntu 24.04** — Run `curl -fsSL https://opensci.chat/install.sh | sh`. Choose **Local chat** for terminal use or **Host** to connect from your Mac. [Ubuntu host guide](docs/agent-install.md)
+- **Ubuntu 24.04** — Run `curl -fsSL https://opensci.chat/install.sh | sh`. Choose **Local chat** for terminal use or **Host** to connect from your Mac. On a fresh server, **Host** offers to install Docker. [Ubuntu host guide](docs/agent-install.md)
 
 **Ask your agent to install the Mac app**
 
-> Install the Belltower Mac preview from the sbooeshaghi/belltower GitHub release. Choose the ZIP for my Mac, verify its published SHA-256, and put Belltower.app in Applications. Leave the first-open approval to me.
+> Install the Belltower Mac preview linked in the sbooeshaghi/belltower README. Choose the ZIP for my Mac, verify its published SHA-256, and put Belltower.app in Applications. Leave the first-open approval to me.
 
 [Copy a prompt for the Mac app, Mac CLI, or Ubuntu host](https://opensci.chat/download/#agent)
 

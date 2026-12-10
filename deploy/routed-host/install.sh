@@ -28,6 +28,75 @@ intact() {
         cmp -s "$stage/check" "$1/.payload.sha256"
 }
 
+confirm() {
+    printf '%s [y/N] ' "$1" >/dev/tty
+    IFS= read -r answer </dev/tty || return 1
+    case "$answer" in y|Y|[Yy][Ee][Ss]) return 0 ;; *) return 1 ;; esac
+}
+
+as_admin() {
+    if [ "$(id -u)" = 0 ]; then "$@"; else sudo -- "$@"; fi
+}
+
+start_host() {
+    # The host controller checks the selected engine, its socket and its identity.
+    # An existing CLI may use rootless Docker or a previously saved context.
+    if command -v docker >/dev/null; then
+        "$bin/belltower" host
+        return
+    fi
+    if [ -n "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}" ] || command -v dockerd >/dev/null ||
+        systemctl cat docker.service >/dev/null 2>&1 || [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock" ]; then
+        fail "A Docker engine or context is already configured. Install its matching Docker CLI, check docker info, then run the Host command above."
+    fi
+    if ! ( [ -r /etc/os-release ] && . /etc/os-release && [ "${ID:-}" = ubuntu ] ) ||
+        ! command -v apt-get >/dev/null || ! systemctl show --property=Version --value >/dev/null 2>&1; then
+        fail "Automatic Docker setup needs Ubuntu with APT and systemd. Install a local Docker Engine to host, then run the Host command above. Local chat is ready."
+    fi
+
+    if ! confirm "Install Ubuntu's Docker Engine for containerized workspaces and start it at boot?"; then
+        printf 'Skipped Docker setup. Belltower is installed and local chat is ready.\n'
+        return 0
+    fi
+    if [ "$(id -u)" != 0 ] && ! command -v sudo >/dev/null; then
+        fail "Ask an administrator to install Docker Engine. Belltower is installed for this account."
+    fi
+    as_admin apt-get update &&
+        as_admin apt-get install -y --no-remove docker.io &&
+        as_admin systemctl enable --now docker.service &&
+        systemctl is-active --quiet docker.service ||
+        fail "Docker setup did not finish. Check the error above. Belltower is installed for this account."
+
+    if docker_result=$(LC_ALL=C docker info --format '{{.ServerVersion}}' 2>&1); then
+        "$bin/belltower" host
+        return
+    fi
+    # Only offer system group membership for a denial on the system Docker socket.
+    case "$docker_result" in *'permission denied'*) ;; *) fail "Docker is installed but not ready: $docker_result" ;; esac
+    case "$docker_result" in
+        *unix:///var/run/docker.sock*|*unix:///run/docker.sock*) ;;
+        *) fail "Check access to your configured Docker engine: $docker_result" ;;
+    esac
+    account=$(id -un)
+    case " $(id -Gn "$account") " in
+        *' docker '*) ;;
+        *)
+            if ! confirm "Grant $account Docker access? The docker group gives this account root-level control of this server."; then
+                printf 'Docker is installed. Ask an administrator for Docker access before starting the host. Local chat is ready.\n'
+                return 0
+            fi
+            as_admin usermod -aG docker "$account" || fail "Could not grant Docker access to $account. Check the administrator's error above."
+            ;;
+    esac
+    # A new group takes effect on the next login. sg can start just the host
+    # with that group now, under the same user and home directory.
+    if command -v sg >/dev/null && sg docker -c 'docker info' </dev/null >/dev/null 2>&1; then
+        BELLTOWER_HOST_LAUNCHER="$bin/belltower" sg docker -c 'exec "$BELLTOWER_HOST_LAUNCHER" host'
+    else
+        printf 'Reconnect over SSH as %s, then run the Host command above to approve your workspace.\n' "$account"
+    fi
+}
+
 install() {
     [ "$(uname -s)" = Linux ] || fail "This installer is for Linux. On macOS, use the Belltower app."
     case "$(uname -m)" in
@@ -122,7 +191,7 @@ install() {
         IFS= read -r choice </dev/tty || return 0
         case "$choice" in
             l|L) "$bin/belltower" </dev/tty ;;
-            h|H) "$bin/belltower" host </dev/tty ;;
+            h|H) start_host </dev/tty ;;
             '') ;;
             *) printf 'Run either command above when ready.\n' ;;
         esac
