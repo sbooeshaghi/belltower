@@ -38,6 +38,22 @@ as_admin() {
     if [ "$(id -u)" = 0 ]; then "$@"; else sudo -- "$@"; fi
 }
 
+install_docker_packages() {
+    if [ "$1" = apt-get ]; then
+        as_admin apt-get update && as_admin apt-get install -y --no-remove docker.io
+        return
+    fi
+    # Preserve an existing repository, including a site-managed mirror.
+    if [ ! -e /etc/yum.repos.d/docker-ce.repo ] &&
+        ! dnf -q repolist --all | awk '$1 == "docker-ce-stable" {found=1} END {exit !found}'; then
+        as_admin dnf -y install dnf-plugins-core &&
+            as_admin dnf config-manager --add-repo https://download.docker.com/linux/oracle/docker-ce.repo || return 1
+    fi
+    # DNF shows the transaction and asks before trusting a new signing key.
+    printf 'Docker signing key fingerprint: 060A 61C5 1B55 8A7F 742B 77AA C52F EB6B 621E 9F35\n' >/dev/tty
+    as_admin dnf install docker-ce docker-ce-cli containerd.io docker-buildx-plugin
+}
+
 start_host() {
     # The host controller checks the selected engine, its socket and its identity.
     # An existing CLI may use rootless Docker or a previously saved context.
@@ -49,20 +65,24 @@ start_host() {
         systemctl cat docker.service >/dev/null 2>&1 || [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock" ]; then
         fail "A Docker engine or context is already configured. Install its matching Docker CLI, check docker info, then run the Host command above."
     fi
-    if ! ( [ -r /etc/os-release ] && . /etc/os-release && [ "${ID:-}" = ubuntu ] ) ||
-        ! command -v apt-get >/dev/null || ! systemctl show --property=Version --value >/dev/null 2>&1; then
-        fail "Automatic Docker setup needs Ubuntu with APT and systemd. Install a local Docker Engine to host, then run the Host command above. Local chat is ready."
+    distro=$(if [ -r /etc/os-release ]; then . /etc/os-release; printf '%s:%s' "${ID:-}" "${VERSION_ID:-}"; fi)
+    case "$distro" in
+        ubuntu:*) manager=apt-get; source_name="Ubuntu's Docker Engine" ;;
+        ol:9|ol:9.*) manager=dnf; source_name="Docker Engine from Docker's Oracle Linux repository" ;;
+        *) fail "Install a local Docker Engine to host on this distribution, then run the Host command above. Local chat is ready." ;;
+    esac
+    if ! command -v "$manager" >/dev/null || ! systemctl show --property=Version --value >/dev/null 2>&1; then
+        fail "Automatic Docker setup needs $manager and a running systemd. Ask an administrator to set up Docker for this account. Local chat is ready."
     fi
 
-    if ! confirm "Install Ubuntu's Docker Engine for containerized workspaces and start it at boot?"; then
+    if ! confirm "Install $source_name for containerized workspaces and start it at boot?"; then
         printf 'Skipped Docker setup. Belltower is installed and local chat is ready.\n'
         return 0
     fi
     if [ "$(id -u)" != 0 ] && ! command -v sudo >/dev/null; then
         fail "Ask an administrator to install Docker Engine. Belltower is installed for this account."
     fi
-    as_admin apt-get update &&
-        as_admin apt-get install -y --no-remove docker.io &&
+    install_docker_packages "$manager" &&
         as_admin systemctl enable --now docker.service &&
         systemctl is-active --quiet docker.service ||
         fail "Docker setup did not finish. Check the error above. Belltower is installed for this account."
@@ -119,7 +139,7 @@ install() {
     trap 'exit 1' HUP INT TERM
 
     releases=https://github.com/sbooeshaghi/belltower/releases
-    target="$cpu-unknown-linux-gnu"
+    target="$cpu-unknown-linux-musl"
     printf 'Looking up the Belltower release for %s…\n' "$target"
     release_url="$releases/latest/download"
     if [ -n "$release_tag" ]; then release_url="$releases/download/$release_tag"; fi
@@ -161,7 +181,7 @@ install() {
             (cd "$stage" && printf '%s  %s\n' "$sum" "$name" | sha256sum -c --status -) || fail "The downloaded archive failed its checksum."
             tar --no-same-owner -xzf "$stage/$name" -C "$stage"
             payload_sums "$stage/$folder" >"$stage/$folder/.payload.sha256" || fail "The release payload is incomplete."
-            version=$("$stage/$folder/belltower" --version) || fail "This release could not run on this system. Use Ubuntu 24.04 or a compatible GNU/Linux system."
+            version=$("$stage/$folder/belltower" --version) || fail "The downloaded $target launcher could not start. Check the error above and that $prefix allows executables."
             [ "$version" = "belltower ${tag#v}" ] || fail "The installed binary version does not match $tag."
             # A running client can still need its siblings. Switch to a fresh
             # directory on repair, keeping the previous installation available.

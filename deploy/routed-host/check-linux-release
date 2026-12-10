@@ -1,0 +1,24 @@
+#!/bin/sh
+# Exercise the exact host-side executables shipped in this architecture's archive.
+set -eu
+bundle=$(cd "$1" && pwd)
+for bin in belltower bt-server bt-tui bt-record belltower-host/hostctl; do
+    elf=$(LC_ALL=C readelf --wide --program-headers --dynamic "$bundle/$bin")
+    if printf '%s\n' "$elf" | grep -E '^[[:space:]]*INTERP[[:space:]]|\(NEEDED\)'; then
+        echo "$bin requires a system ELF interpreter or shared library" >&2
+        exit 1
+    fi
+done
+
+docker run --rm --network none --read-only --tmpfs /tmp --user "$(id -u):$(id -g)" \
+    -e HOME=/tmp --mount "type=bind,src=$bundle,dst=/opt/belltower,readonly" \
+    -w /opt/belltower oraclelinux:9 sh -ec '
+        test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.34"
+        ./belltower --version
+        ./bt-server --help >/dev/null
+        ./bt-tui --help >/dev/null
+        ./bt-record --help >/dev/null
+        # The real controller should reach its Docker check on this clean system.
+        if status=$(./belltower host status --state /tmp/bt-host 2>&1); then exit 1; fi
+        printf "%s\n" "$status" | grep -F "Install Docker Engine and its CLI"
+    '

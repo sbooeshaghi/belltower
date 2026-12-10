@@ -19,7 +19,10 @@ ARCH = {"arm64": "aarch64", "amd64": "x86_64"}.get(platform.machine(), platform.
 
 def checksum(path):
     with path.open("rb") as file:
-        return hashlib.file_digest(file, "sha256").hexdigest()
+        digest = hashlib.sha256()
+        for block in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(block)
+        return digest.hexdigest()
 
 
 def executable(path, content):
@@ -36,7 +39,7 @@ class Installation:
         tools = self.root / "tools"
         tools.mkdir()
         self.tools = tools
-        # Restrict PATH to Ubuntu base utilities. No compiler, Docker, or Python.
+        # Restrict PATH to base Linux utilities. No compiler, Docker, or Python.
         for tool in ("uname", "tar", "gzip", "sha256sum", "awk", "mktemp", "flock",
                      "mkdir", "rm", "mv", "ln", "readlink", "cp", "cmp"):
             (tools / tool).symlink_to(shutil.which(tool))
@@ -60,8 +63,8 @@ cp "$BT_TEST_ASSETS/$name" "$2"
         for key in ("DOCKER_CONTEXT", "DOCKER_HOST"):
             self.env.pop(key, None)
 
-    def ubuntu_packages(self, docker_error=""):
-        """Model Ubuntu package and access changes without touching the runner."""
+    def docker_packages(self, docker_error=""):
+        """Model package and access changes without touching the runner."""
         self.env["BT_DOCKER_ERROR"] = docker_error
         executable(self.tools / "id", """#!/bin/sh
 case "$1" in -u) echo 1000 ;; -un) echo researcher ;; -Gn) echo users ;; *) exit 2 ;; esac
@@ -87,6 +90,14 @@ case "$1" in
     *) exit 2 ;;
 esac
 """)
+        executable(self.tools / "dnf", """#!/bin/sh
+case "$1" in
+    -q) echo "${BT_TEST_REPO:-}" ;;
+    -y|config-manager) exit 0 ;;
+    install) [ -t 0 ] && [ -z "${BT_DNF_FAIL:-}" ] && cp "$BT_TEST_ASSETS/docker" "$PATH/docker" ;;
+    *) exit 2 ;;
+esac
+""")
         executable(self.tools / "usermod", '#!/bin/sh\n[ "$*" = "-aG docker researcher" ]\n')
         executable(self.assets / "docker", """#!/bin/sh
 [ "$1" = info ] || exit 2
@@ -95,7 +106,7 @@ echo 29.0
 """)
 
     def fixture(self, version="v0.1.0"):
-        folder = f"belltower-{version}-{ARCH}-unknown-linux-gnu"
+        folder = f"belltower-{version}-{ARCH}-unknown-linux-musl"
         archive = self.assets / f"{folder}.tar.gz"
         with tarfile.open(archive, "w:gz") as tar:
             for name in ("belltower", "bt-server", "bt-tui", "bt-record",
@@ -162,25 +173,27 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(int((self.fixture.root / "launches.umask").read_text(), 8), 0o027)
 
     def test_local_finish_and_no_prompt_skip_docker(self):
-        self.fixture.ubuntu_packages()
+        self.fixture.docker_packages()
         for key, args in [(b"l", []), (b"", []), (b"h\ny", ["--no-prompt"])]:
-            self.assertNotIn(b"Install Ubuntu's Docker", self.fixture.choose(key, *args))
+            self.assertNotIn(b"for containerized workspaces", self.fixture.choose(key, *args))
         self.assertFalse((self.fixture.root / "launches.admin").exists())
         self.assertNotIn("[host]", (self.fixture.root / "launches").read_text())
 
     def test_configured_engine_without_cli_is_preserved(self):
-        self.fixture.ubuntu_packages()
+        self.fixture.docker_packages()
         self.fixture.env["DOCKER_HOST"] = "unix:///run/user/1000/docker.sock"
         self.assertIn(b"matching Docker CLI", self.fixture.choose(b"h", status=1))
         self.assertFalse((self.fixture.root / "launches.admin").exists())
 
-    def require_ubuntu(self):
-        if platform.freedesktop_os_release()["ID"] != "ubuntu":
-            self.skipTest("Ubuntu Docker package installation")
+    def require_distro(self, distro):
+        release = subprocess.check_output(
+            ["/bin/sh", "-c", '. /etc/os-release; printf "%s:%s" "$ID" "${VERSION_ID%%.*}"'], text=True)
+        if distro not in (release, release.split(":")[0]):
+            self.skipTest(f"Docker package installation on {distro}")
 
     def test_decline_then_install_docker_and_start_host(self):
-        self.require_ubuntu()
-        self.fixture.ubuntu_packages()
+        self.require_distro("ubuntu")
+        self.fixture.docker_packages()
         self.assertIn(b"Skipped Docker", self.fixture.choose(b"h\n"))
         self.assertFalse((self.fixture.root / "launches.admin").exists())
         self.assertNotIn("[host]", (self.fixture.root / "launches").read_text())
@@ -191,9 +204,42 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual((self.fixture.root / "launches").read_text().splitlines()[-1], "[host]")
         self.assertNotIn(b"Install Ubuntu's Docker", self.fixture.choose(b"h"))
 
+    def test_oracle_repo_and_packages_require_consent(self):
+        self.require_distro("ol:9")
+        self.fixture.docker_packages()
+        self.assertIn(b"Skipped Docker", self.fixture.choose(b"h\n"))
+        admin = self.fixture.root / "launches.admin"
+        self.assertFalse(admin.exists())
+        self.assertIn(b"060A 61C5", self.fixture.choose(b"h\ny"))
+        self.assertEqual(admin.read_text().splitlines(), [
+            "dnf -y install dnf-plugins-core",
+            "dnf config-manager --add-repo https://download.docker.com/linux/oracle/docker-ce.repo",
+            "dnf install docker-ce docker-ce-cli containerd.io docker-buildx-plugin",
+            "systemctl enable --now docker.service",
+        ])
+        self.assertEqual((self.fixture.root / "launches").read_text().splitlines()[-1], "[host]")
+
+    def test_oracle_existing_repo_and_failed_transaction_preserve_cli(self):
+        self.require_distro("ol:9")
+        self.fixture.docker_packages()
+        self.fixture.env.update(BT_TEST_REPO="docker-ce-stable   Docker CE Stable", BT_DNF_FAIL="1")
+        self.assertIn(b"Docker setup did not finish", self.fixture.choose(b"h\ny", status=1))
+        self.assertEqual((self.fixture.root / "launches.admin").read_text().splitlines(),
+                         ["dnf install docker-ce docker-ce-cli containerd.io docker-buildx-plugin"])
+        self.assertTrue((self.fixture.prefix / "bin/belltower").is_file())
+        self.assertNotIn("[host]", (self.fixture.root / "launches").read_text())
+
+    def test_only_portable_linux_archive_is_selected(self):
+        manifest = self.fixture.assets / "SHA256SUMS"
+        portable = manifest.read_text()
+        manifest.write_text(portable.replace("-musl", "-gnu") + portable)
+        result = self.fixture.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("-linux-musl-", str((self.fixture.prefix / "bin/belltower").resolve()))
+
     def test_system_docker_access_requires_its_own_consent(self):
-        self.require_ubuntu()
-        self.fixture.ubuntu_packages("permission denied connecting to unix:///var/run/docker.sock")
+        self.require_distro("ubuntu")
+        self.fixture.docker_packages("permission denied connecting to unix:///var/run/docker.sock")
         for answer in (b"n", b"y"):
             output = self.fixture.choose(b"h\ny\n" + answer)
             self.assertIn(b"root-level control", output)
@@ -204,8 +250,8 @@ class InstallerTests(unittest.TestCase):
             (self.fixture.tools / "docker").unlink()
 
     def test_new_group_can_start_host_in_same_terminal(self):
-        self.require_ubuntu()
-        self.fixture.ubuntu_packages("permission denied connecting to unix:///var/run/docker.sock")
+        self.require_distro("ubuntu")
+        self.fixture.docker_packages("permission denied connecting to unix:///var/run/docker.sock")
         executable(self.fixture.tools / "sg", """#!/bin/sh
 [ "$1 $2" = "docker -c" ] || exit 2
 BT_DOCKER_ERROR= exec /bin/sh -c "$3"
@@ -215,9 +261,9 @@ BT_DOCKER_ERROR= exec /bin/sh -c "$3"
         self.assertEqual((self.fixture.root / "launches").read_text().splitlines()[-1], "[host]")
 
     def test_other_docker_failures_do_not_grant_system_access(self):
-        self.require_ubuntu()
+        self.require_distro("ubuntu")
         for message in ("daemon unavailable", "permission denied at unix:///home/me/run/docker.sock"):
-            self.fixture.ubuntu_packages(message)
+            self.fixture.docker_packages(message)
             output = self.fixture.choose(b"h\ny", status=1)
             self.assertIn(message.encode(), output)
             self.assertNotIn(b"root-level control", output)
@@ -225,8 +271,8 @@ BT_DOCKER_ERROR= exec /bin/sh -c "$3"
             (self.fixture.tools / "docker").unlink()
 
     def test_package_failure_preserves_the_cli(self):
-        self.require_ubuntu()
-        self.fixture.ubuntu_packages()
+        self.require_distro("ubuntu")
+        self.fixture.docker_packages()
         self.fixture.env["BT_APT_FAIL"] = "1"
         self.assertIn(b"Docker setup did not finish", self.fixture.choose(b"h\ny", status=1))
         self.assertTrue((self.fixture.prefix / "bin/belltower").is_file())
@@ -234,8 +280,8 @@ BT_DOCKER_ERROR= exec /bin/sh -c "$3"
         self.assertNotIn("[host]", (self.fixture.root / "launches").read_text())
 
     def test_inactive_service_never_asks_for_group_access(self):
-        self.require_ubuntu()
-        self.fixture.ubuntu_packages("permission denied connecting to unix:///var/run/docker.sock")
+        self.require_distro("ubuntu")
+        self.fixture.docker_packages("permission denied connecting to unix:///var/run/docker.sock")
         self.fixture.env["BT_DOCKER_INACTIVE"] = "1"
         self.assertIn(b"Docker setup did not finish", self.fixture.choose(b"h\ny", status=1))
         self.assertNotIn("usermod", (self.fixture.root / "launches.admin").read_text())

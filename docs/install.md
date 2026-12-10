@@ -25,15 +25,15 @@ Then run `belltower doctor` to check the launcher, helpers and model configurati
 
 ## Host on a Linux server
 
-For a fresh Ubuntu host that you or an agent will set up over SSH, follow the [agent installation guide](agent-install.md). It covers the server commands, owner approval on a Mac, and a collaborator's invitation.
+For a fresh host that you or an agent will set up over SSH, follow the [agent installation guide](agent-install.md). It covers the server commands, owner approval on a Mac, and a collaborator's invitation.
 
-On Ubuntu 24.04 (x86-64 or arm64), run this in your SSH session as the user who will run Belltower.
+On x86-64 or arm64 Linux, run this in your SSH session as the user who will run Belltower. The CLI and its helpers include their C runtime. Release checks cover Ubuntu 24.04 and Oracle Linux 9 with glibc 2.34.
 
 ```sh
 curl -fsSL https://opensci.chat/install.sh | sh
 ```
 
-The installer verifies the GitHub release checksum, places the binaries in `~/.local/bin`, and offers **Local chat** or **Host**. Local chat runs on this machine without Docker or OpenSci sign-in. Model providers have their own configuration. **Host** uses the local Docker Engine accessible to your account, including a rootless engine. On a fresh Ubuntu server, the installer asks whether to install Ubuntu's Docker package and start it at boot. If the system socket requires group access, the installer explains the root-level privileges and asks separately. After your approval, it starts the host as your user or tells you to reconnect over SSH and run `"$HOME/.local/bin/belltower" host`. [Docker access and unattended setup](agent-install.md#unattended-installs-and-docker-access)
+The installer verifies the GitHub release checksum, places the binaries in `~/.local/bin`, and offers **Local chat** or **Host**. Local chat runs on this machine without Docker or OpenSci sign-in. Model providers have their own configuration. **Host** uses the local Docker Engine accessible to your account, including a rootless engine. On Ubuntu and Oracle Linux 9, the installer can set up Docker and start it at boot. It asks separately before granting the account root-level access through the Docker group. After your approval, it starts the host as your user or tells you to reconnect over SSH and run `"$HOME/.local/bin/belltower" host`. [Docker access and unattended setup](agent-install.md#unattended-installs-and-docker-access)
 
 Press Enter to finish installation without starting either mode. For scripts, pipe to `sh -s -- --no-prompt`. Run the printed executable path if your shell cannot find `belltower`. Rerun the OpenSci installer to upgrade or repair missing and damaged files. A v0.1.3 or newer tagged installer downloads its own release. The installer verifies a replacement before switching the CLI and keeps the host state and Docker volumes. If an older gateway is running, stop it when ready and start it again to use the new runtime.
 

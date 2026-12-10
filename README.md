@@ -15,7 +15,7 @@ Find your chip in **Apple menu → About This Mac**. Open the matching ZIP, drag
 Open an invitation to join someone’s workspace. To start your own, run Docker and choose **New workspace**. Local work needs no OpenSci account. Choose **Share via OpenSci** when you want to invite someone.
 
 - **Mac CLI** — Expand the archive, keep the executables together, and run `./belltower` from that folder. [CLI downloads and PATH setup](docs/install.md#install-the-mac-cli)
-- **Ubuntu 24.04** — Run `curl -fsSL https://opensci.chat/install.sh | sh`. Choose **Local chat** for terminal use or **Host** to connect from your Mac. On a fresh server, **Host** offers to install Docker. [Ubuntu host guide](docs/agent-install.md)
+- **Linux CLI or host** — Run `curl -fsSL https://opensci.chat/install.sh | sh` on x86-64 or arm64. Choose **Local chat** for terminal use or **Host** to connect from your Mac. On Ubuntu and Oracle Linux 9, **Host** offers to install Docker. [Linux host guide](docs/agent-install.md)
 
 **Ask your agent to install the Mac app**
 

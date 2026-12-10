@@ -1,14 +1,14 @@
-# Install a fresh Belltower host on Ubuntu
+# Install a fresh Belltower host on Linux
 
-The Ubuntu server runs the workspace and keeps its files, provider keys, and session traces. It connects outbound to OpenSci. The owner and collaborators can use Belltower on their Macs or join from a browser.
+The Linux server runs the workspace and keeps its files, provider keys, and session traces. It connects outbound to OpenSci. The owner and collaborators can use Belltower on their Macs or join from a browser.
 
-**Give this to an agent with shell access to your Ubuntu server**
+**Give this to an agent with shell access to your Linux server**
 
 > Install a new Belltower host under my Linux account using this guide. Check Docker as my user. Ask before installing system packages or granting Docker group access. When Belltower prints an OpenSci approval link and code, give them to me privately and leave the command running. I’ll approve it with my ORCID. Then verify the host is online and give me the workspace link for my Mac.
 
 ## 1. Install Belltower and choose Host
 
-Use a regular SSH login on Ubuntu 24.04 LTS (amd64 or arm64). The binary installer uses curl, CA certificates and standard Ubuntu utilities. It downloads the CLI and the matching workspace runtime.
+Use a regular SSH login on an x86-64 or arm64 Linux server. The installer uses curl, CA certificates and standard GNU/Linux utilities. It downloads the portable CLI and matching workspace runtime. Ubuntu 24.04 and Oracle Linux 9 are tested release targets.
 
 Run the installer as the account that will host the workspace.
 
@@ -16,7 +16,7 @@ Run the installer as the account that will host the workspace.
 curl -fsSL https://opensci.chat/install.sh | sh
 ```
 
-Choose **Host**. If Docker is missing, the installer offers to install Ubuntu's `docker.io` package and enable its service at boot. Press **y** to accept or **Enter** to leave only Belltower installed. **Local chat** and **Finish** skip Docker setup.
+Choose **Host**. If Docker is missing, press **y** to install it and enable its service at boot, or **Enter** to leave only Belltower installed. On Ubuntu the installer uses the distribution's `docker.io` package. On Oracle Linux 9 it uses Docker's official RPM repository. Review DNF's transaction and match any new Docker signing key to the fingerprint printed in the terminal. On a managed server an administrator can provide Docker access for your hosting account. **Local chat** and **Finish** skip Docker setup. [Docker's Oracle Linux instructions](https://docs.docker.com/engine/install/oraclelinux/)
 
 If the newly installed Docker socket denies access, the installer offers to add your account to the `docker` group. This grants root-level control of the server. With your approval, the installer starts Belltower as your user in the same SSH session. If your system requires a fresh login for the new group, it tells you to reconnect and run the command below. An existing working Docker engine, including rootless Docker, goes directly to host approval.
 
@@ -40,7 +40,7 @@ The default host directory is `~/.belltower-host`. An existing host with a custo
 
 ## 2. Approve on the Mac
 
-1. The **owner** opens the approval URL from the Ubuntu terminal, checks that the displayed code matches, signs in with their ORCID, and chooses **Approve server**.
+1. The **owner** opens the approval URL from the Linux terminal, checks that the displayed code matches, signs in with their ORCID, and chooses **Approve server**.
 2. Once the page says **Your workspace is ready**, choose **Open in Belltower** or **Continue in browser**. If the Mac app asks for ORCID, use the account that approved the server. The terminal also prints an HTTPS workspace link you can paste into **Join** in the app.
 3. The **installing agent** runs the command below. Confirm the output says **Host is online.** and gives the same workspace link. The owner can now close SSH. Docker keeps the gateway running.
 

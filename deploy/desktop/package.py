@@ -93,9 +93,8 @@ def bundle_runtime(resources, arch, runtime):
     (resources / "runtime.json").write_text(json.dumps(dict(manifest, origin=ORIGIN)) + "\n")
 
 
-def build_helper(dest, os_name, arch):
+def build_helper(dest, arch, platform_target):
     machine = {"amd64": "x86_64", "arm64": "aarch64"}[arch]
-    platform_target = {"darwin": "apple-darwin", "linux": "unknown-linux-gnu"}[os_name]
     target = f"{machine}-{platform_target}"
     # Cargo reports the executable path even with a custom target directory.
     result = subprocess.run(
@@ -111,11 +110,11 @@ def build_helper(dest, os_name, arch):
     raise RuntimeError(f"Cargo did not produce bt-hostctl for {target}")
 
 
-def linux(out, arch, runtime=None):
+def linux(out, arch, runtime=None, libc="gnu"):
     if arch not in ("arm64", "amd64"):
         raise ValueError("Choose arm64 or amd64 for a Linux host.")
     bundle_runtime(out, arch, runtime)
-    build_helper(out / "hostctl", "linux", arch)
+    build_helper(out / "hostctl", arch, f"unknown-linux-{libc}")
     return out
 
 
@@ -145,7 +144,7 @@ def app(out, arch, runtime, identity):
             clang += ["-arch", "x86_64" if a == "amd64" else "arm64"]
             helper = stage / ("desktop-host-" + a)
             helpers.append(helper)
-            build_helper(helper, "darwin", a)
+            build_helper(helper, a, "apple-darwin")
         run(
             "xcrun",
             "clang",
@@ -216,6 +215,7 @@ if __name__ == "__main__":
         "--arch", choices=["arm64", "amd64", "universal"]
     )
     p.add_argument("--runtime", type=Path)
+    p.add_argument("--linux-libc", choices=["gnu", "musl"], default="gnu")
     p.add_argument("--sign", default="-")
     a = p.parse_args()
     out = a.out.resolve()
@@ -223,6 +223,6 @@ if __name__ == "__main__":
         print(context(out))
     elif a.action == "linux":
         arch = {"aarch64": "arm64", "x86_64": "amd64"}.get(platform.machine(), platform.machine())
-        print(linux(out, a.arch or arch, a.runtime))
+        print(linux(out, a.arch or arch, a.runtime, a.linux_libc))
     else:
         print(app(out, a.arch or "universal", a.runtime, a.sign))

@@ -85,7 +85,11 @@ jobs:
         run: bash scripts/distribution.sh --preflight
 
       - name: Check the Linux shell installer
-        run: python3 deploy/routed-host/test_installer.py
+        run: |
+          python3 deploy/routed-host/test_installer.py
+          docker run --rm --network none --read-only --tmpfs /tmp:exec \
+            --mount "type=bind,src=$PWD/deploy/routed-host,dst=/checks,readonly" \
+            oraclelinux:9 python3 /checks/test_installer.py
 
       - name: Check local install path
         run: bash scripts/distribution.sh --install-check
@@ -99,11 +103,11 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+            target: x86_64-unknown-linux-musl
             archive: tar.gz
             exe_suffix: ""
           - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
+            target: aarch64-unknown-linux-musl
             archive: tar.gz
             exe_suffix: ""
           - os: macos-15-intel
@@ -136,6 +140,18 @@ jobs:
       - name: Test Windows shell execution and process-tree teardown
         if: runner.os == 'Windows'
         run: cargo test -p bt-tools shell::tests --locked
+
+      - name: Install the native musl compiler
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+          target_env=${TARGET//-/_}
+          echo "CC_${target_env}=musl-gcc" >> "$GITHUB_ENV"
+          echo "AR_${target_env}=ar" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_${target_env^^}_LINKER=musl-gcc" >> "$GITHUB_ENV"
 
       - name: Build binary
         shell: bash
@@ -174,7 +190,8 @@ jobs:
           cp "target/${target}/release/bt-tui" "dist/${name}/bt-tui"
           cp "target/${target}/release/bt-record" "dist/${name}/bt-record"
           if [[ "$RUNNER_OS" == "Linux" ]]; then
-            python3 deploy/desktop/package.py linux --out "dist/${name}/belltower-host" --runtime "$RUNNER_TEMP/runtime"
+            python3 deploy/desktop/package.py linux --out "dist/${name}/belltower-host" --runtime "$RUNNER_TEMP/runtime" --linux-libc "${target##*-}"
+            sh deploy/routed-host/check-linux-release "dist/${name}"
             "dist/${name}/belltower" host status --state "$RUNNER_TEMP/unused-host"
             python3 deploy/desktop/check-runtime.py "dist/${name}/belltower-host/hostctl" "dist/${name}/belltower-host"
           fi
