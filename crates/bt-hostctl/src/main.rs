@@ -1,4 +1,4 @@
-//! Native lifecycle controller shared by the desktop shell and Linux launcher.
+//! Desktop gateway lifecycle and Linux workspace image preparation.
 #![forbid(unsafe_code)]
 
 #[cfg(unix)]
@@ -6,29 +6,33 @@ mod desktop;
 #[cfg(unix)]
 mod engine;
 #[cfg(unix)]
-mod headless;
-#[cfg(unix)]
 mod host;
 
 #[cfg(unix)]
 fn main() -> std::process::ExitCode {
     use host::{Host, Status};
-    use std::{env, io, path::Path, process::ExitCode};
+    use std::{
+        env,
+        io::{self, Write},
+        path::Path,
+        process::ExitCode,
+    };
     let args: Vec<_> = env::args_os().skip(1).collect();
     let [action, resources, state] = &args[..] else {
-        eprintln!("Usage: hostctl [headless-]start|status|stop RESOURCE_DIR STATE_DIR");
+        eprintln!("Usage: hostctl start|status|stop|headless-containers RESOURCE_DIR STATE_DIR");
         return ExitCode::from(2);
     };
     let action = action.to_string_lossy();
-    let headless = action.strip_prefix("headless-");
-    let host = Host::load(Path::new(resources), Path::new(state), headless.is_some());
-    let result = if let Some(action) = headless {
-        host.and_then(|h| h.run_headless(action, &mut io::stdout().lock()))
+    let container_setup = action == "headless-containers";
+    let host = Host::load(Path::new(resources), Path::new(state), container_setup);
+    let result = if container_setup {
+        host.and_then(|h| h.enable_containers())
+            .and_then(|()| writeln!(io::stdout().lock(), "Containerized workspaces are ready."))
     } else {
         let status = host.and_then(|h| match action.as_ref() {
-            "status" => h.status(),
+            "status" => Ok(h.status()),
             "start" => h.start(),
-            "stop" => h.stop().and_then(|_| h.status()),
+            "stop" => h.stop().map(|()| h.status()),
             _ => Err(io::Error::other("Unknown host action.")),
         });
         let response = status
