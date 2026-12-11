@@ -19,7 +19,7 @@ The job times come from both release attempts and the main and tag runs. Release
 
 ## Development loop
 
-Run the smallest behavioral check that exercises the changed boundary. A branch push runs the full Rust and team workflows. A tag produces the distributable CLI, host runtime and desktop apps. OpenSci can stage a web-only update from its matching source revision. Changes to a packaged host or desktop client need a corresponding build. [OpenSci deployment](../../deploy/routed-host/README.md) · [Desktop packaging](../../deploy/desktop/README.md)
+Run the smallest behavioral check that exercises the changed boundary. Pull requests and pushes to main run the full Rust and team workflows. To check a branch before opening a pull request, run CI and Team installation manually from Actions. Release can reuse only the checks from a push to main at the exact source revision. A tag produces the distributable CLI, host runtime and desktop apps. OpenSci can stage a web-only update from its matching source revision. Changes to a packaged host or desktop client need a corresponding build. [OpenSci deployment](../../deploy/routed-host/README.md) · [Desktop packaging](../../deploy/desktop/README.md)
 
 | Change | First local check |
 | --- | --- |
