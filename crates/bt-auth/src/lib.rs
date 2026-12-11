@@ -42,9 +42,12 @@ pub struct ResolvedCredential {
 
 impl ResolvedCredential {
     fn matches_connection(&self, connection: &ConnectionDescriptor) -> bool {
-        self.metadata.api_key_target.as_deref().is_none_or(|target| {
-            bt_core::ApiKeyTarget::for_connection(connection).as_ref() == Some(target)
-        })
+        self.metadata
+            .api_key_target
+            .as_deref()
+            .is_none_or(|target| {
+                bt_core::ApiKeyTarget::for_connection(connection).as_ref() == Some(target)
+            })
     }
 
     #[must_use]

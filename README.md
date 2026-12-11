@@ -8,7 +8,7 @@ Belltower is an open-source Rust harness built around a **session trace**. It re
 
 ## Install Belltower
 
-**Mac app preview v0.1.10** · macOS 13 or later · [Download for Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.10/Belltower-Apple-silicon.zip) · [Download for Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.10/Belltower-Intel.zip)
+**Mac app preview v0.1.11** · macOS 13 or later · [Download for Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.11/Belltower-Apple-silicon.zip) · [Download for Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.11/Belltower-Intel.zip)
 
 Find your chip in **Apple menu → About This Mac**. Open the matching ZIP, drag **Belltower.app** into **Applications**, and open it. This preview is ad-hoc signed and awaiting Apple notarization. [First-open guidance](https://support.apple.com/en-us/102445) · [OpenSci downloads and checksums](https://opensci.chat/download/)
 

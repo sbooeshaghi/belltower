@@ -11,7 +11,7 @@ For an invitation, open the original link and choose **Open in Belltower**. For 
 
 ## Install the Mac CLI
 
-Download the v0.1.10 CLI archive for [Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.10/belltower-v0.1.10-aarch64-apple-darwin.tar.gz) or [Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.10/belltower-v0.1.10-x86_64-apple-darwin.tar.gz). Run `shasum -a 256` on the downloaded file and compare it with its entry in the release’s [SHA256SUMS](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.10/SHA256SUMS).
+Download the v0.1.11 CLI archive for [Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.11/belltower-v0.1.11-aarch64-apple-darwin.tar.gz) or [Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.11/belltower-v0.1.11-x86_64-apple-darwin.tar.gz). Run `shasum -a 256` on the downloaded file and compare it with its entry in the release’s [SHA256SUMS](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.11/SHA256SUMS).
 
 Expand the archive and keep all four executables together. In Terminal, type `cd` followed by a space, drag the extracted folder into the window, and press Return. Run `./belltower --version` to verify the install and `./belltower` to open a terminal chat. A local CLI chat runs without Docker or OpenSci sign-in.
 

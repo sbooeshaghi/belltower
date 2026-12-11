@@ -208,7 +208,7 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
 name = "belltower"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "axum",
  "base64",
@@ -262,7 +262,7 @@ dependencies = [
 
 [[package]]
 name = "bt-agent"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "bt-core",
  "bt-tools",
@@ -277,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "bt-auth"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "axum",
  "base64",
@@ -295,7 +295,7 @@ dependencies = [
 
 [[package]]
 name = "bt-client"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "async-stream",
  "axum",
@@ -314,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "bt-context"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "bt-core",
  "camino",
@@ -325,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "bt-core"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "base64",
  "camino",
@@ -346,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "bt-eval"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "axum",
  "bt-client",
@@ -365,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "bt-hostctl"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "base64",
  "flate2",
@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "bt-mcp"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "axum",
  "bt-core",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "bt-models"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "axum",
  "bt-core",
@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "bt-otel"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "bt-core",
  "bt-protocol",
@@ -422,7 +422,7 @@ dependencies = [
 
 [[package]]
 name = "bt-protocol"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "bt-core",
  "camino",
@@ -437,7 +437,7 @@ dependencies = [
 
 [[package]]
 name = "bt-providers"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "async-stream",
  "axum",
@@ -453,7 +453,7 @@ dependencies = [
 
 [[package]]
 name = "bt-readiness"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "axum",
  "bt-auth",
@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "bt-recorder"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "axum",
  "base64",
@@ -496,7 +496,7 @@ dependencies = [
 
 [[package]]
 name = "bt-routed-client"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "base64",
  "bytes",
@@ -523,7 +523,7 @@ dependencies = [
 
 [[package]]
 name = "bt-runtime"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "bt-agent",
  "bt-context",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "bt-server"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "async-stream",
  "axum",
@@ -586,7 +586,7 @@ dependencies = [
 
 [[package]]
 name = "bt-session"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "bt-core",
  "rusqlite",
@@ -601,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "bt-tools"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "axum",
  "bt-core",
@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "bt-tui"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "base64",
  "bt-client",
@@ -643,7 +643,7 @@ dependencies = [
 
 [[package]]
 name = "bt-web"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "axum",
  "tokio",
@@ -651,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "bt-workspace"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "bt-context",
  "bt-core",
