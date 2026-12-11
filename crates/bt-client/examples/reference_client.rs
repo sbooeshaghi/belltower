@@ -15,7 +15,8 @@ use time::OffsetDateTime;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let config = ExampleConfig::from_env()?;
-    let client = BelltowerClient::new_with_auth_token(config.base_url.parse()?, config.auth_token)?;
+    let base_url = config.base_url.parse::<url::Url>()?;
+    let client = BelltowerClient::new_with_auth_token(base_url.clone(), config.auth_token)?;
 
     let info = client.server_info().await?;
     println!(
@@ -31,7 +32,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .create_session(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: config.project_root,
+            project_root: match config.project_root {
+                Some(root) => root,
+                None => bt_client::default_project_root(&base_url, info.workspace_root)?,
+            },
             connection_id: ConnectionId::new(config.connection_id),
             model_id: config.model_id,
             tool_mode: None,
@@ -108,7 +112,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 struct ExampleConfig {
     base_url: String,
     auth_token: String,
-    project_root: String,
+    project_root: Option<String>,
     connection_id: String,
     model_id: Option<String>,
     prompt: String,
@@ -119,15 +123,11 @@ impl ExampleConfig {
         let auth_token = env::var("BELLTOWER_AUTH_TOKEN").map_err(
             |_| "set BELLTOWER_AUTH_TOKEN to an explicit bearer token for the target server",
         )?;
-        let project_root = match env::var("BELLTOWER_REFERENCE_PROJECT_ROOT") {
-            Ok(value) => value,
-            Err(_) => env::current_dir()?.display().to_string(),
-        };
         Ok(Self {
             base_url: env::var("BELLTOWER_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:7400".to_owned()),
             auth_token,
-            project_root,
+            project_root: env::var("BELLTOWER_REFERENCE_PROJECT_ROOT").ok(),
             connection_id: env::var("BELLTOWER_REFERENCE_CONNECTION")
                 .unwrap_or_else(|_| "local".to_owned()),
             model_id: env::var("BELLTOWER_REFERENCE_MODEL").ok(),

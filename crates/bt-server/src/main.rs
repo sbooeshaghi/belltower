@@ -249,11 +249,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     agent_tools::spawn_wake_pump(state.clone());
     billing::spawn_reconciliation(state.runtime.clone());
     trace.mark("server.ready");
-    let fixed_root = state
-        .runtime
-        .workspace()
-        .container_id()
-        .map(|_| bt_workspace::CONTAINER_ROOT);
+    let fixed_root = state.runtime.workspace().container_root();
     let mut app = build_app(state.clone());
     if args.web {
         eprintln!("Workspace: {}", server_url.join("workspace")?);
@@ -560,8 +556,11 @@ async fn create_session(
         let project = bt_workspace::container_project(camino::Utf8Path::new(&request.project_root))
             .map_err(|e| bt_core::BelltowerError::Protocol(e.to_string()))?;
         if project != bt_workspace::CONTAINER_ROOT {
-            workspace.validation(&project).await.map_err(|_| bt_core::BelltowerError::Protocol(
-                "The project folder is unavailable. Check the directory and workspace worker version.".into()))?;
+            workspace.validation(&project).await.map_err(|_| {
+                bt_core::BelltowerError::Protocol(
+                    "The selected directory is unavailable in this workspace.".into(),
+                )
+            })?;
         }
     }
     let model =

@@ -23,7 +23,9 @@ pub(super) async fn open_chat_session(
         });
     }
 
-    let project_root = resolved_project_root(args)?;
+    let project_root = client
+        .resolve_project_root(args.project_root.as_deref())
+        .await?;
     let connection_id = args.connection.clone().unwrap_or(default_connection()?);
 
     if mode == ChatOpenMode::ResumePicker {
@@ -246,13 +248,6 @@ pub(super) async fn load_transcript_page(
         has_more_before: messages.has_more_before || commands.has_more_before,
         last_event_id: messages.last_seq_id.or(commands.last_seq_id),
     })
-}
-
-pub(super) fn resolved_project_root(args: &ChatArgs) -> Result<String, Box<dyn Error>> {
-    if let Some(project_root) = &args.project_root {
-        return Ok(project_root.clone());
-    }
-    Ok(std::env::current_dir()?.display().to_string())
 }
 
 pub(super) fn matching_sessions<'a>(

@@ -148,6 +148,26 @@ enum ClientAuthSource {
     Static(String),
 }
 
+/// Resolve an omitted selection using the project base already obtained from server info.
+pub fn default_project_root(base_url: &Url, workspace_root: Option<String>) -> Result<String> {
+    if let Some(root) = workspace_root {
+        return Ok(root);
+    }
+    if !is_loopback(base_url) {
+        return Err(BelltowerError::Config(
+            "Specify --project-root with a directory on the remote Belltower host.".into(),
+        )
+        .into());
+    }
+    std::env::current_dir()?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| {
+            BelltowerError::Config("The current directory is not a UTF-8 project path.".into())
+                .into()
+        })
+}
+
 impl BelltowerClient {
     /// # Launcher / local TUI only
     #[deprecated(
@@ -210,6 +230,15 @@ impl BelltowerClient {
             .await?
             .json()
             .await?)
+    }
+
+    /// # Launcher / local TUI only
+    /// Use the selected folder verbatim. Only an omitted selection needs the server's project base.
+    pub async fn resolve_project_root(&self, selected: Option<&str>) -> Result<String> {
+        if let Some(root) = selected {
+            return Ok(root.to_owned());
+        }
+        default_project_root(&self.base_url, self.server_info().await?.workspace_root)
     }
 
     /// # Remote client-safe
@@ -1164,14 +1193,17 @@ impl BelltowerClient {
     }
 }
 
-fn discovered_auth_token_paths(base_url: &Url) -> Result<Vec<std::path::PathBuf>> {
-    let loopback = match base_url.host() {
+fn is_loopback(base_url: &Url) -> bool {
+    match base_url.host() {
         Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
-    };
-    if !loopback {
+    }
+}
+
+fn discovered_auth_token_paths(base_url: &Url) -> Result<Vec<std::path::PathBuf>> {
+    if !is_loopback(base_url) {
         return Err(BelltowerError::Auth(
             "remote servers require an explicit token or --token-file".into(),
         )

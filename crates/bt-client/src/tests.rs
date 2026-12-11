@@ -372,6 +372,23 @@ fn stream_headers_include_last_event_id() {
 }
 
 #[test]
+fn remote_native_servers_require_a_folder_on_that_host() {
+    let remote = Url::parse("https://lab.example/").unwrap();
+    let error = super::default_project_root(&remote, None).unwrap_err();
+    assert!(error.to_string().contains("--project-root"));
+    assert_eq!(
+        super::default_project_root(&remote, Some("/workspace".into())).unwrap(),
+        "/workspace"
+    );
+    for url in ["http://localhost", "http://127.0.0.1", "http://[::1]"] {
+        assert_eq!(
+            super::default_project_root(&Url::parse(url).unwrap(), None).unwrap(),
+            std::env::current_dir().unwrap().to_str().unwrap()
+        );
+    }
+}
+
+#[test]
 fn public_belltower_client_methods_have_consumer_mode_annotations() {
     const REMOTE: &str = "/// # Remote client-safe";
     const LAUNCHER: &str = "/// # Launcher / local TUI only";
@@ -385,6 +402,7 @@ fn public_belltower_client_methods_have_consumer_mode_annotations() {
         "with_auth_token",
         "health",
         "server_info",
+        "resolve_project_root",
         "create_session",
         "spawn_session",
         "list_chats",
@@ -835,7 +853,10 @@ async fn control_surface_methods_cover_current_release_candidate_routes() {
         .await
         .expect("clear queue");
     let _connections = client.connections().await.expect("connections");
-    let _server_info = client.server_info().await.expect("server info");
+    assert_eq!(
+        client.resolve_project_root(None).await.unwrap(),
+        "/workspace"
+    );
     let _status = client.status_inspection().await.expect("status");
     let _backends = client.model_backends().await.expect("model backends");
     let _connection_models = client.connection_models().await.expect("connection models");
@@ -852,6 +873,15 @@ async fn control_surface_methods_cover_current_release_candidate_routes() {
     let _mcp_tools = client.mcp_tools().await.expect("mcp tools");
 
     server.abort();
+    server.await.unwrap_err();
+    // A supplied folder is forwarded to the host without a metadata request.
+    assert_eq!(
+        client
+            .resolve_project_root(Some("/chosen/folder"))
+            .await
+            .unwrap(),
+        "/chosen/folder"
+    );
 }
 
 fn sample_create_session_response() -> CreateSessionResponse {
@@ -965,6 +995,7 @@ fn sample_status_response() -> StatusInspectionResponse {
 
 fn sample_server_info_response() -> ServerInfoResponse {
     ServerInfoResponse {
+        workspace_root: Some("/workspace".to_owned()),
         server_version: "0.1.0".to_owned(),
         protocol_version: PROTOCOL_VERSION.to_owned(),
         supported_protocol_versions: vec![PROTOCOL_VERSION.to_owned()],

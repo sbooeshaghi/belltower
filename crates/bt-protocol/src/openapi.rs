@@ -532,6 +532,7 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
                 ("protocol_version", string_schema()),
                 ("supported_protocol_versions", array_schema(string_schema())),
                 ("capabilities", ref_schema("ServerCapabilities")),
+                ("workspace_root", string_schema()),
             ],
             [
                 "server_version",

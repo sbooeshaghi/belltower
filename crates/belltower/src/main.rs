@@ -686,7 +686,6 @@ struct PreparedLaunch {
     trace: StartupTrace,
     connection_id: ConnectionId,
     server_url: String,
-    project_root: String,
     launched_server: Option<Child>,
 }
 
@@ -705,7 +704,6 @@ async fn run_chat_mode(args: ChatArgs, launch_mode: TuiLaunchMode) -> Result<()>
         prepare_runtime(args.clone(), None, "belltower", LaunchNoticeTarget::Stdout).await?;
     let args = ChatArgs {
         connection: Some(launch.connection_id.clone()),
-        project_root: Some(launch.project_root.clone()),
         ..args
     };
     launch.trace.mark("tui.spawn.start");
@@ -739,12 +737,6 @@ async fn prepare_runtime(
 ) -> Result<PreparedLaunch> {
     let mut trace = StartupTrace::from_env(trace_name);
     trace.mark("launcher.start");
-    let project_root = args.project_root.unwrap_or_else(|| {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .display()
-            .to_string()
-    });
     if let Some(server_url) = args.server {
         let connection_id = match args.connection {
             Some(connection_id) => connection_id,
@@ -761,7 +753,6 @@ async fn prepare_runtime(
             trace,
             connection_id,
             server_url,
-            project_root,
             launched_server: None,
         });
     }
@@ -807,7 +798,6 @@ async fn prepare_runtime(
             trace,
             connection_id,
             server_url: default_server_url,
-            project_root,
             launched_server: None,
         });
     }
@@ -872,7 +862,6 @@ async fn prepare_runtime(
         trace,
         connection_id,
         server_url,
-        project_root,
         launched_server,
     })
 }
@@ -992,7 +981,6 @@ async fn run_headless(args: RunArgs) -> Result<()> {
         server: args.server.clone(),
         token_file: args.token_file.clone(),
         connection: args.connection.clone(),
-        project_root: args.project_root.clone(),
         no_setup: args.no_setup,
         fresh_helpers: args.fresh_helpers,
         ..ChatArgs::default()
@@ -1030,7 +1018,10 @@ async fn run_headless_turn(args: &RunArgs, prompt: &str, launch: &PreparedLaunch
                     reasoning_effort: Some(effort),
                     ..Default::default()
                 }),
-            project_root: launch.project_root.clone(),
+            project_root: client
+                .resolve_project_root(args.project_root.as_deref())
+                .await
+                .map_err(client_error)?,
             connection_id: launch.connection_id.clone(),
             model_id: args.model.clone(),
             tool_mode: None,

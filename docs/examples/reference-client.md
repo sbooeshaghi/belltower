@@ -42,6 +42,8 @@ export BELLTOWER_REFERENCE_PROJECT_ROOT="$PWD"
 export BELLTOWER_REFERENCE_PROMPT="Say hello from the reference client."
 ```
 
+For a native server on another machine, set `BELLTOWER_REFERENCE_PROJECT_ROOT` to a directory on that machine. A container server advertises `/workspace` as its default.
+
 The example prints streamed assistant text as it arrives, approves any approval
 request once if one appears, waits for `turn.finished`, then exports the session
 as JSONL and prints the export size.

@@ -8,18 +8,17 @@ use std::io::{self, BufRead, Read};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    let (root, args) = if args.starts_with(&["--project".into(), ".".into()]) {
-        let path = Utf8PathBuf::try_from(std::env::current_dir()?)?;
-        if !path.starts_with(CONTAINER_ROOT) {
-            return Err("project is outside the workspace".into());
-        }
-        (path, &args[2..])
-    } else {
-        (Utf8PathBuf::from(CONTAINER_ROOT), args.as_slice())
-    };
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() != Some("--project") || args.next().as_deref() != Some(".") {
+        return Err("expected --project . in the selected workspace folder".into());
+    }
+    let root = Utf8PathBuf::try_from(std::env::current_dir()?)?;
+    if !root.starts_with(CONTAINER_ROOT) {
+        return Err("project is outside the workspace".into());
+    }
     let root = root.as_path();
-    if let [op, path] = args {
+    let args: Vec<_> = args.collect();
+    if let [op, path] = args.as_slice() {
         let folder = match op.as_str() {
             "download-file" => false,
             "download-folder" => true,

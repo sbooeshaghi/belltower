@@ -170,10 +170,6 @@ pub(super) async fn projects(
                 .collect();
             Json(serde_json::json!({"folders":folders,"after":after})).into_response()
         }
-        Err(e) if e.kind() == io::ErrorKind::Unsupported => (
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({"message":"This workspace worker supports the workspace root only."})),
-        ).into_response(),
         Err(e) => file_error(e),
     }
 }

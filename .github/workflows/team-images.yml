@@ -18,7 +18,7 @@ jobs:
           docker build -f containers/workspace/Dockerfile -t "belltower-workspace:$revision" .
           docker run --rm --network none "belltower-team:$revision" belltower --version
           docker run --rm --network none "belltower-team:$revision" bt-record --help > /dev/null
-          printf '%s\n' '{"operation":"validate"}' | docker run --rm -i --network none "belltower-workspace:$revision" bt-workspace | jq -e . >/dev/null
+          printf '%s\n' '{"operation":"validate"}' | docker run --rm -i --network none "belltower-workspace:$revision" bt-workspace --project . | jq -e . >/dev/null
           docker save "belltower-team:$revision" "belltower-workspace:$revision" | gzip -1 > team-images.tar.gz
           sha256sum team-images.tar.gz > team-images.sha256
       - uses: actions/upload-artifact@v4

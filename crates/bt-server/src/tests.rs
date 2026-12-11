@@ -390,6 +390,7 @@ async fn server_info_reports_versions_and_capabilities() {
         .json()
         .await
         .expect("server info body");
+    assert_eq!(info.workspace_root, None);
     assert_eq!(info.server_version, env!("CARGO_PKG_VERSION"));
     assert_eq!(info.protocol_version, PROTOCOL_VERSION);
     assert_eq!(

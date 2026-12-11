@@ -5666,6 +5666,9 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "workspace_root": {
+            "type": "string"
           }
         },
         "required": [
