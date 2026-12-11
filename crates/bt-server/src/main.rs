@@ -932,7 +932,7 @@ async fn send_message(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
     ApiJson(request): ApiJson<SendMessageRequest>,
-) -> Result<(StatusCode, Json<SendMessageResponse>), ApiError> {
+) -> Result<Response, ApiError> {
     if request.message.role != bt_core::Role::User {
         return Err(bt_core::BelltowerError::Protocol(
             "submitted messages must have user role".into(),
@@ -950,6 +950,19 @@ async fn send_message(
             SendMessageOutcome::Dispatched
         }
         UserMessageAdmission::AlreadyDispatched => SendMessageOutcome::Dispatched,
+        UserMessageAdmission::Dropped => {
+            return Ok((
+                StatusCode::GONE,
+                [(PROTOCOL_HEADER, HeaderValue::from_static(PROTOCOL_VERSION))],
+                Json(ErrorEnvelope::new(
+                    ErrorClass::Protocol,
+                    "message_dropped",
+                    "This queued message was dropped. Send it again as a new message.",
+                    false,
+                )),
+            )
+                .into_response());
+        }
         UserMessageAdmission::Queued { position } => SendMessageOutcome::Queued { position },
     };
     Ok((
@@ -959,7 +972,8 @@ async fn send_message(
             branch_id: branch.branch_id,
             outcome,
         }),
-    ))
+    )
+        .into_response())
 }
 
 async fn create_branch(

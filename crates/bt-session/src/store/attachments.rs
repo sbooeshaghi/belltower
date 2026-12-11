@@ -220,13 +220,13 @@ impl SqliteSessionStore {
                 [previous.event_id.to_string()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .map_err(storage_error)?;
+            .optional()
+            .map_err(storage_error)?
+            .ok_or_else(|| BelltowerError::Protocol("message ID belongs to an earlier workspace".into()))?;
         match status.as_str() {
             "pending" => Ok(Some(UserMessageReceipt::Queued { position })),
             "dispatched" => Ok(Some(UserMessageReceipt::Dispatched)),
-            "dropped" => Err(BelltowerError::Protocol(
-                "Message was dropped from the queue. Use a new message ID to send it again.".into(),
-            )),
+            "dropped" => Ok(Some(UserMessageReceipt::Dropped)),
             _ => Err(BelltowerError::Storage("invalid queue status".into())),
         }
     }

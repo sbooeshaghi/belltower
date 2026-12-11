@@ -9546,6 +9546,90 @@ fn durable_recorder_store_uses_full_sync() {
 }
 
 #[test]
+fn a_stale_queue_clear_cannot_overwrite_dispatch() {
+    let (session, branch) = sample_session();
+    let (sid, bid) = (session.session_id, branch.branch_id);
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    store.create_session(&session, &branch).unwrap();
+    let turn = TurnId::new();
+    store
+        .append_event(&turn_started_event(&session, &branch, turn))
+        .unwrap();
+    let mut queued = queued_message_event(&session, &branch, "follow up");
+    let EventPayload::SessionQueuedMessageEnqueued { message, .. } = &queued.payload else {
+        unreachable!()
+    };
+    queued.event_id = EventId(message.message_id.0);
+    store.append_event(&queued).unwrap();
+
+    // Force the former read / dispatch / stale drop interleaving without sleeps.
+    let stale = store.load_pending_queued_messages(sid).unwrap().remove(0);
+    store
+        .admit_active_followups(sid, bid, turn, session.settings_revision_id)
+        .unwrap();
+    let before = store.load_all_events(sid).unwrap();
+    let drop = EventEnvelope::new(
+        sid,
+        bid,
+        SpanKind::Agent,
+        EventPayload::SessionQueuedMessageResolved {
+            queue_event_id: stale.queue_event_id,
+            outcome: bt_core::QueuedMessageResolutionOutcome::Dropped,
+            reason: None,
+        },
+    );
+    let result = store.append_event(&drop);
+    assert_eq!(
+        store
+            .user_message_receipt(sid, bid, &stale.message)
+            .unwrap(),
+        Some(crate::UserMessageReceipt::Dispatched)
+    );
+    assert!(result.is_err());
+    assert_eq!(store.load_all_events(sid).unwrap(), before);
+}
+
+#[test]
+fn a_copied_workspace_cannot_retry_historical_queue_entries() {
+    let (session, branch) = sample_session();
+    let (sid, bid) = (session.session_id, branch.branch_id);
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    store.create_session(&session, &branch).unwrap();
+    let mut queued = queued_message_event(&session, &branch, "historical message");
+    let EventPayload::SessionQueuedMessageEnqueued { message, .. } = &queued.payload else {
+        unreachable!()
+    };
+    queued.event_id = EventId(message.message_id.0);
+    store.append_event(&queued).unwrap();
+    let fork = EventEnvelope::new(
+        sid,
+        bt_core::BranchId::new(),
+        SpanKind::Chain,
+        EventPayload::BranchCreated {
+            parent_branch_id: Some(bid),
+            parent_event_id: Some(queued.event_id),
+        },
+    )
+    .with_attribute(
+        crate::SESSION_BT_FORK_WORKSPACE_ATTR,
+        serde_json::json!({"project_root":"/tmp/copy","files":[]}),
+    );
+    let copied = BranchRecord {
+        branch_id: fork.branch_id,
+        parent_branch_id: Some(bid),
+        parent_event_id: Some(queued.event_id),
+        is_default: false,
+        ..branch
+    };
+    store
+        .create_branch_with_event_and_default(&copied, &fork)
+        .unwrap();
+    assert!(store.load_pending_queued_messages(sid).unwrap().is_empty());
+    let error = store.user_message_receipt(sid, bid, message).unwrap_err();
+    assert!(matches!(error, BelltowerError::Protocol(_)), "{error}");
+}
+
+#[test]
 fn a_busy_turn_claims_compatible_followups_once_and_preserves_the_author() {
     let (session, branch) = sample_session();
     let mut store = SqliteSessionStore::open_in_memory().unwrap();

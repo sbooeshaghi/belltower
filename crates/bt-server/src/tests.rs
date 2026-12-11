@@ -10903,13 +10903,13 @@ async fn message_retries_check_scope_content_images_and_queue_clears() {
             .len(),
         2
     );
-    assert!(
-        api.send_message(id, &queued)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("dropped")
-    );
+    assert!(matches!(
+        api.send_message(id, &queued).await,
+        Err(ClientError::Api {
+            status: StatusCode::GONE, class: ErrorClass::Protocol,
+            code: Some(code), retryable: false, ..
+        }) if code == "message_dropped"
+    ));
     gate.notify_one();
     settle(&api, id).await;
     assert_eq!(api.session_turns(id).await.unwrap().turns.len(), 1);

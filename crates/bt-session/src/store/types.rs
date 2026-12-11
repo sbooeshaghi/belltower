@@ -241,6 +241,7 @@ pub struct SessionInspectionMetrics {
 #[derive(Clone, Debug, PartialEq)]
 pub enum UserMessageReceipt {
     Dispatched,
+    Dropped,
     Queued { position: usize },
 }
 

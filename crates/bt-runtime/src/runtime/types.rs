@@ -128,6 +128,7 @@ impl AdmittedTurn {
 pub enum UserMessageAdmission {
     /// Acknowledges an earlier admission without issuing another turn capability.
     AlreadyDispatched,
+    Dropped,
     Started(AdmittedTurn),
     Queued {
         position: usize,
@@ -138,6 +139,7 @@ impl From<bt_session::UserMessageReceipt> for UserMessageAdmission {
     fn from(receipt: bt_session::UserMessageReceipt) -> Self {
         match receipt {
             bt_session::UserMessageReceipt::Dispatched => Self::AlreadyDispatched,
+            bt_session::UserMessageReceipt::Dropped => Self::Dropped,
             bt_session::UserMessageReceipt::Queued { position } => Self::Queued { position },
         }
     }

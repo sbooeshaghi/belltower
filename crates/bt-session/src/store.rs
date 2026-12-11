@@ -1604,6 +1604,73 @@ impl SqliteSessionStore {
         Ok(SessionTurnAdmission::Started { commit })
     }
 
+    /// Serialize explicit clears and post-turn cancellation with both dispatch
+    /// paths. Only the current pending rows can have a drop and its audit recorded.
+    pub fn drop_queued_messages(
+        &mut self,
+        session: SessionId,
+        cancelled_branch: Option<BranchId>,
+        reason: &str,
+        audit: impl Fn(&QueuedMessageProjection) -> EventEnvelope,
+    ) -> Result<(Vec<QueuedMessageProjection>, JournalCommit)> {
+        // Reuse the controller views on this connection inside the write transaction.
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        let mut commit = JournalCommit::default();
+        if let Some(branch) = cancelled_branch {
+            if !Self::cancel_requested_in_tx(&tx, session)? {
+                return Ok((Vec::new(), commit));
+            }
+            let steers = self.load_pending_steers(session)?;
+            commit.append(
+                &tx,
+                EventEnvelope::new(
+                    session,
+                    branch,
+                    SpanKind::Agent,
+                    EventPayload::SessionCancelCleared {
+                        reason: "cancel request consumed after turn completion".into(),
+                    },
+                ),
+            )?;
+            if !steers.is_empty() {
+                commit.append(
+                    &tx,
+                    EventEnvelope::new(
+                        session,
+                        branch,
+                        SpanKind::Agent,
+                        EventPayload::SessionSteersResolved {
+                            steer_event_ids: steers.into_iter().map(|s| s.steer_event_id).collect(),
+                            outcome: bt_core::SteerResolutionOutcome::Dropped,
+                            combined_message: None,
+                            reason: Some(reason.to_owned()),
+                        },
+                    ),
+                )?;
+            }
+        }
+        let pending = self.load_pending_queued_messages(session)?;
+        for queued in &pending {
+            commit.append(
+                &tx,
+                EventEnvelope::new(
+                    session,
+                    queued.branch_id,
+                    SpanKind::Agent,
+                    EventPayload::SessionQueuedMessageResolved {
+                        queue_event_id: queued.queue_event_id,
+                        outcome: bt_core::QueuedMessageResolutionOutcome::Dropped,
+                        reason: Some(reason.to_owned()),
+                    },
+                ),
+            )?;
+            commit.append(&tx, audit(queued))?;
+        }
+        tx.commit().map_err(storage_error)?;
+        Ok((pending, commit))
+    }
+
     /// Consume a compatible FIFO prefix between provider calls. Resolving the queue
     /// and appending the original participant messages is one journal transaction.
     pub fn admit_active_followups(

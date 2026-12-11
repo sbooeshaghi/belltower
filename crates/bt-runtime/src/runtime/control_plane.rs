@@ -733,47 +733,34 @@ impl BelltowerRuntime {
         audit_output: &str,
         audit_success: bool,
     ) -> Result<Vec<QueuedMessageInspection>> {
-        let pending = self.load_pending_queued_messages(session_id)?;
-        if pending.is_empty() {
-            return Ok(Vec::new());
-        }
-        let events = pending
-            .iter()
-            .flat_map(|queued| {
-                [
-                    EventEnvelope::new(
-                        session_id,
-                        queued.branch_id,
-                        SpanKind::Agent,
-                        EventPayload::SessionQueuedMessageResolved {
-                            queue_event_id: queued.queue_event_id,
-                            outcome: QueuedMessageResolutionOutcome::Dropped,
-                            reason: Some(reason.to_owned()),
-                        },
-                    ),
-                    EventEnvelope::new(
-                        session_id,
-                        queued.branch_id,
-                        SpanKind::Agent,
-                        EventPayload::OperatorCommandRecorded {
-                            command_type: "queue_drop".to_owned(),
-                            raw_input: render_queue_message_input(&queued.message),
-                            output: audit_output.to_owned(),
-                            success: audit_success,
-                        },
-                    )
-                    .with_attribute(
-                        bt_core::oi_attrs::INPUT_VALUE,
-                        serde_json::Value::String(render_queue_message_input(&queued.message)),
-                    )
-                    .with_attribute(
-                        bt_core::oi_attrs::OUTPUT_VALUE,
-                        serde_json::Value::String(audit_output.to_owned()),
-                    ),
-                ]
-            })
-            .collect::<Vec<_>>();
-        self.append_events(events)?;
+        self.drop_queued_messages(session_id, None, reason, audit_output, audit_success)
+    }
+
+    fn drop_queued_messages(
+        &self,
+        session_id: SessionId,
+        cancelled_branch: Option<BranchId>,
+        reason: &str,
+        audit_output: &str,
+        audit_success: bool,
+    ) -> Result<Vec<QueuedMessageInspection>> {
+        self.take_store_append_fault_for_test()?;
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
+        let (pending, commit) =
+            store.drop_queued_messages(session_id, cancelled_branch, reason, |queued| {
+                operator_command_event(
+                    session_id,
+                    queued.branch_id,
+                    "queue_drop".into(),
+                    render_queue_message_input(&queued.message),
+                    audit_output.to_owned(),
+                    audit_success,
+                )
+            })?;
+        self.publish_commit(&store, commit);
         Ok(pending
             .into_iter()
             .map(|queued| QueuedMessageInspection {
@@ -1003,69 +990,14 @@ impl BelltowerRuntime {
         branch: &BranchRecord,
     ) -> Result<PostTurnControlAction> {
         if self.is_cancelled(session.session_id)? {
-            let pending_steers = self.load_pending_steers(session.session_id)?;
-            let pending_queue = self.load_pending_queued_messages(session.session_id)?;
-            let mut events = vec![EventEnvelope::new(
+            let reason = "Dropped because the active turn was cancelled.";
+            self.drop_queued_messages(
                 session.session_id,
-                branch.branch_id,
-                SpanKind::Agent,
-                EventPayload::SessionCancelCleared {
-                    reason: "cancel request consumed after turn completion".to_owned(),
-                },
-            )];
-            if !pending_steers.is_empty() {
-                events.push(EventEnvelope::new(
-                    session.session_id,
-                    branch.branch_id,
-                    SpanKind::Agent,
-                    EventPayload::SessionSteersResolved {
-                        steer_event_ids: pending_steers
-                            .iter()
-                            .map(|steer| steer.steer_event_id)
-                            .collect(),
-                        outcome: SteerResolutionOutcome::Dropped,
-                        combined_message: None,
-                        reason: Some("Dropped because the active turn was cancelled.".to_owned()),
-                    },
-                ));
-            }
-            for queued in &pending_queue {
-                let raw_input = render_queue_message_input(&queued.message);
-                events.push(EventEnvelope::new(
-                    session.session_id,
-                    queued.branch_id,
-                    SpanKind::Agent,
-                    EventPayload::SessionQueuedMessageResolved {
-                        queue_event_id: queued.queue_event_id,
-                        outcome: QueuedMessageResolutionOutcome::Dropped,
-                        reason: Some("Dropped because the active turn was cancelled.".to_owned()),
-                    },
-                ));
-                events.push(
-                    EventEnvelope::new(
-                        session.session_id,
-                        queued.branch_id,
-                        SpanKind::Agent,
-                        EventPayload::OperatorCommandRecorded {
-                            command_type: "queue_drop".to_owned(),
-                            raw_input: raw_input.clone(),
-                            output: "Dropped because the active turn was cancelled.".to_owned(),
-                            success: false,
-                        },
-                    )
-                    .with_attribute(
-                        bt_core::oi_attrs::INPUT_VALUE,
-                        serde_json::Value::String(raw_input),
-                    )
-                    .with_attribute(
-                        bt_core::oi_attrs::OUTPUT_VALUE,
-                        serde_json::Value::String(
-                            "Dropped because the active turn was cancelled.".to_owned(),
-                        ),
-                    ),
-                );
-            }
-            self.append_events(events)?;
+                Some(branch.branch_id),
+                reason,
+                reason,
+                false,
+            )?;
             return Ok(PostTurnControlAction::Stop);
         }
         if let Some(dispatch) = self.apply_pending_steers(session, branch)? {
