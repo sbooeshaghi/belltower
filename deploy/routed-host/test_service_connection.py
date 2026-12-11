@@ -1,5 +1,6 @@
 """Run a packaged native service through enrollment, account discovery and a second client."""
 import asyncio
+import io
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import tempfile
 import unittest
 from urllib.parse import parse_qs, urlsplit
 import uuid
+import zipfile
 
 from aiohttp import DummyCookieJar, web
 from aiohttp.test_utils import TestServer
@@ -218,6 +220,17 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
             figure = await client("GET", path + "/file?path=figure.svg")
             self.assertEqual(figure.status, 200)
             self.assertEqual(await figure.read(), FIGURE)
+
+        # Verify the responding client can freeze the same pending request, decision and result.
+        trace = await approver("GET", path + "/task.bttrace")
+        self.assertEqual(trace.status, 200)
+        with zipfile.ZipFile(io.BytesIO(await trace.read())) as archive:
+            recorded = {json.loads(line)["event"]["event_id"]
+                        for name in archive.namelist() if name.endswith("/events.jsonl")
+                        for line in archive.read(name).splitlines()}
+        for row in events:
+            if any(key in row["payload"] for key in ("ToolApprovalRequested", "ToolApprovalResolved", "ToolExecutionFinished")):
+                self.assertIn(row["event_id"], recorded)
 
     async def check_isolated_workspace(self, mine, theirs):
         response = await mine("POST", "/api/spaces", json={"name": "Isolated lab"})
