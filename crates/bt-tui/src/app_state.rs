@@ -47,6 +47,7 @@ impl ChatApp {
                 view_width: composer_wrap_width(DEFAULT_TEXT_VIEW_WIDTH),
                 ..ComposerState::default()
             },
+            session_drafts: BTreeMap::new(),
             bottom_shell: BottomShellState::default(),
             status: "Connected".to_owned(),
             task_status: None,

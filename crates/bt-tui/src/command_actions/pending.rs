@@ -82,7 +82,7 @@ pub(crate) enum CommandOutcome {
     QueueCleared { dropped_submissions: usize },
     /// `/new` and the new-session keybinding: switch to the created session.
     SessionCreated {
-        session_id: SessionId,
+        session: SessionRecord,
         branch_id: BranchId,
     },
     /// `/branch` and the create-branch keybinding.
@@ -341,13 +341,10 @@ impl ChatApp {
                     ));
                 }
             }
-            CommandOutcome::SessionCreated {
-                session_id,
-                branch_id,
-            } => {
-                self.prepare_for_session_switch();
-                self.session_id = session_id;
+            CommandOutcome::SessionCreated { session, branch_id } => {
+                self.switch_session(session.session_id);
                 self.branch_id = branch_id;
+                self.apply_session_metadata(session);
                 self.refresh_metadata().await?;
                 self.refresh().await?;
                 self.ensure_event_stream().await?;

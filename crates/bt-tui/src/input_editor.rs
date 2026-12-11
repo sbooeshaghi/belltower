@@ -534,6 +534,34 @@ impl ChatApp {
         self.composer.history_browse_draft = None;
     }
 
+    fn restore_input_history_draft(&mut self) {
+        if let Some((input, cursor)) = self.composer.history_browse_draft.take() {
+            self.composer.input = input;
+            self.composer.cursor = cursor;
+            self.clear_composer_preferred_column();
+        }
+        self.composer.history_browse_index = None;
+    }
+
+    pub(super) fn switch_session_draft(&mut self, session_id: SessionId) {
+        // A history preview may contain a previously sent prompt. Save the
+        // scratch input from before browsing so it cannot be sent again by mistake.
+        self.restore_input_history_draft();
+        let previous = SessionDraft {
+            input: std::mem::take(&mut self.composer.input),
+            cursor: self.composer.cursor,
+            kill_buffer: std::mem::take(&mut self.composer.kill_buffer),
+        };
+        if !previous.input.is_empty() || !previous.kill_buffer.is_empty() {
+            self.session_drafts.insert(self.session_id, previous);
+        }
+        let next = self.session_drafts.remove(&session_id).unwrap_or_default();
+        self.composer.input = next.input;
+        self.composer.cursor = next.cursor;
+        self.composer.kill_buffer = next.kill_buffer;
+        self.clear_composer_preferred_column();
+    }
+
     pub(super) fn clear_composer_preferred_column(&mut self) {
         self.composer.preferred_column = None;
     }
@@ -562,7 +590,8 @@ impl ChatApp {
                 }
             }
             None if direction < 0 => {
-                self.composer.history_browse_draft = Some(self.composer.input.clone());
+                self.composer.history_browse_draft =
+                    Some((self.composer.input.clone(), self.composer.cursor));
                 Some(0)
             }
             None => None,
@@ -578,12 +607,7 @@ impl ChatApp {
                 self.clamp_command_menu_selection();
             }
             None => {
-                if let Some(draft) = self.composer.history_browse_draft.take() {
-                    self.composer.input = draft;
-                    self.composer.cursor = self.composer.input.len();
-                    self.clear_composer_preferred_column();
-                }
-                self.composer.history_browse_index = None;
+                self.restore_input_history_draft();
                 self.clamp_command_menu_selection();
             }
         }

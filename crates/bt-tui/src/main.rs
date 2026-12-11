@@ -517,8 +517,15 @@ struct ComposerState {
     preferred_column: Option<usize>,
     kill_buffer: String,
     history_browse_index: Option<usize>,
-    history_browse_draft: Option<String>,
+    history_browse_draft: Option<(String, usize)>,
     view_width: u16,
+}
+
+#[derive(Default)]
+struct SessionDraft {
+    input: String,
+    cursor: usize,
+    kill_buffer: String,
 }
 
 #[derive(Clone, Debug)]
@@ -596,6 +603,7 @@ struct ChatApp {
     queue_refresh_requested: bool,
     resolving_tools: BTreeSet<ToolCallId>,
     composer: ComposerState,
+    session_drafts: BTreeMap<SessionId, SessionDraft>,
     bottom_shell: BottomShellState,
     status: String,
     task_status: Option<TaskStatusState>,
@@ -769,6 +777,7 @@ struct LoadedSessionState {
     connection_model: Option<String>,
     connection_models: Vec<ConnectionModelInventory>,
     last_event_id: Option<i64>,
+    queue_inspection: SessionQueueInspection,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
