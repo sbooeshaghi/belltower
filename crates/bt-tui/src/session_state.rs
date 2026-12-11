@@ -114,8 +114,18 @@ impl ChatApp {
     }
 
     pub(super) fn apply_queue_inspection(&mut self, inspection: SessionQueueInspection) {
-        self.pending_approvals = inspection.pending_approvals.clone();
-        self.pending_inputs = inspection.pending_inputs.clone();
+        self.pending_approvals = inspection
+            .pending_approvals
+            .iter()
+            .filter(|item| item.branch_id == self.branch_id)
+            .cloned()
+            .collect();
+        self.pending_inputs = inspection
+            .pending_inputs
+            .iter()
+            .filter(|item| item.branch_id == self.branch_id)
+            .cloned()
+            .collect();
         self.queue_inspection = Some(inspection);
         self.clamp_approval_menu_selection();
         self.clamp_question_choice_selection();

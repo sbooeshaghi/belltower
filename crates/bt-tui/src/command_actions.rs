@@ -1237,7 +1237,11 @@ impl ChatApp {
             } else {
                 None
             };
-            Ok(CommandOutcome::TranscriptRefreshed { page, notice })
+            Ok(CommandOutcome::TranscriptRefreshed {
+                branch_id,
+                page,
+                notice,
+            })
         });
     }
 

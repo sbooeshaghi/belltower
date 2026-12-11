@@ -75,6 +75,7 @@ pub(crate) enum CommandOutcome {
     ChildSpawned,
     /// `/refresh` and the refresh keybinding: merge the reloaded transcript.
     TranscriptRefreshed {
+        branch_id: BranchId,
         page: LoadedTranscriptPage,
         notice: Option<String>,
     },
@@ -85,10 +86,12 @@ pub(crate) enum CommandOutcome {
         session: SessionRecord,
         branch_id: BranchId,
     },
-    /// `/branch` and the create-branch keybinding.
-    BranchCreated { branch_id: BranchId, notice: String },
-    /// Branch cycling keybindings.
-    BranchActivated { branch_id: BranchId },
+    /// A local branch selection replaces the transcript with its own lineage.
+    BranchSelected {
+        branch_id: BranchId,
+        transcript: LoadedTranscriptPage,
+        notice: String,
+    },
     /// Session cycling keybindings: hand off to the resume flow.
     SessionCycled { session: SessionRecord },
     /// `/cancel` and the cancel keybinding.
@@ -310,7 +313,14 @@ impl ChatApp {
             CommandOutcome::ChildSpawned => {
                 self.refresh_metadata().await?;
             }
-            CommandOutcome::TranscriptRefreshed { page, notice } => {
+            CommandOutcome::TranscriptRefreshed {
+                branch_id,
+                page,
+                notice,
+            } => {
+                if branch_id != self.branch_id {
+                    return Ok(());
+                }
                 self.merge_latest_transcript_page(page);
                 self.refresh_tool_views();
                 self.request_queue_refresh_now();
@@ -358,20 +368,17 @@ impl ChatApp {
                     .await?;
                 }
             }
-            CommandOutcome::BranchCreated { branch_id, notice } => {
+            CommandOutcome::BranchSelected {
+                branch_id,
+                transcript,
+                notice,
+            } => {
+                self.reset_transcript_view_state();
                 self.branch_id = branch_id;
-                self.refresh_metadata().await?;
-                self.refresh().await?;
+                self.apply_loaded_transcript(transcript);
+                self.request_queue_refresh_now();
+                self.last_metadata_refresh = Instant::now() - METADATA_REFRESH_INTERVAL;
                 self.show_notice(notice);
-            }
-            CommandOutcome::BranchActivated { branch_id } => {
-                self.branch_id = branch_id;
-                self.refresh_metadata().await?;
-                self.refresh().await?;
-                self.show_notice(format!(
-                    "Switched to branch {}",
-                    short_id_string(&self.branch_id.to_string())
-                ));
             }
             CommandOutcome::SessionCycled { session } => {
                 self.start_resume_session(session, None).await?;

@@ -604,24 +604,6 @@ impl ChatApp {
         }
     }
 
-    pub(super) fn reset_event_stream(&mut self) {
-        self.stop_event_stream();
-        self.last_event_id = None;
-        self.stream_retry_at = None;
-        self.stream_retry_attempt = 0;
-        self.active_turn.live = false;
-        self.clear_live_turn_items();
-        self.active_turn.pending_user_message_id = None;
-        self.pending_visible_clear = false;
-        self.pending_scrollback_reset_text = None;
-        self.pending_scrollback_reset_lines = None;
-        self.pending_history_entries.clear();
-        self.active_turn.completion_text.clear();
-        self.active_turn.deferred_streaming_assistant_text.clear();
-        self.active_turn.deferred_canonical_assistant_text = None;
-        self.active_turn.committed_tool_result_call_ids.clear();
-    }
-
     pub(super) fn schedule_stream_retry(&mut self) {
         let delay = next_stream_retry_delay(self.stream_retry_attempt);
         self.stream_retry_at = Some(Instant::now() + delay);
@@ -655,12 +637,20 @@ impl ChatApp {
                 });
                 self.last_metadata_refresh = Instant::now() - METADATA_REFRESH_INTERVAL;
             }
-            EventPayload::BranchActivated { branch_id } => {
-                self.branch_id = branch_id;
+            // Activation changes the server's resume point. Only an explicit
+            // local selection can replace the displayed transcript and send target.
+            EventPayload::BranchActivated { .. }
+            | EventPayload::BranchCreated { .. }
+            | EventPayload::BranchSummarized { .. } => {
                 self.last_metadata_refresh = Instant::now() - METADATA_REFRESH_INTERVAL;
             }
-            EventPayload::BranchCreated { .. } | EventPayload::BranchSummarized { .. } => {
-                self.last_metadata_refresh = Instant::now() - METADATA_REFRESH_INTERVAL;
+            _ if event.branch_id != self.branch_id => {
+                // The stream cursor and runtime occupancy are session-wide.
+                // Leave this branch's turn, transcript and prompts untouched.
+                if !matches!(event.payload, EventPayload::CompletionChunk { .. }) {
+                    self.request_queue_refresh();
+                }
+                return;
             }
             EventPayload::MessageAppended { message } => {
                 if message.role == Role::User

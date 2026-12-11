@@ -193,7 +193,9 @@ impl ChatApp {
                 continue;
             }
 
-            let PendingMessageSubmission { preview, handle } = pending;
+            let PendingMessageSubmission {
+                preview, handle, ..
+            } = pending;
             match handle.await {
                 Ok(Ok(response)) => {
                     self.apply_message_submission_outcome(response, Some(&preview), false)
@@ -222,6 +224,9 @@ impl ChatApp {
         optimistic: bool,
     ) -> Result<(), Box<dyn Error>> {
         self.request_queue_refresh();
+        if response.session_id != self.session_id || response.branch_id != self.branch_id {
+            return Ok(());
+        }
         self.status = format!("Ready. {} messages loaded.", self.messages.len());
         if self.last_metadata_refresh.elapsed() >= METADATA_REFRESH_INTERVAL {
             self.refresh_metadata().await?;

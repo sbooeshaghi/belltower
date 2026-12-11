@@ -158,16 +158,12 @@ pub(super) async fn load_session_state(
     Ok(LoadedSessionState {
         session: current_session,
         branch_id,
-        messages: transcript.messages,
-        message_seq_ids: transcript.message_seq_ids,
-        operator_commands: transcript.operator_commands,
-        has_more_history_before: transcript.has_more_before,
+        transcript,
         sessions: listed_sessions,
         branches: inspection.branches,
         connections: connections.connections,
         connection_model,
         connection_models: Vec::new(),
-        last_event_id: transcript.last_event_id.or(inspection.last_seq_id),
         queue_inspection,
     })
 }

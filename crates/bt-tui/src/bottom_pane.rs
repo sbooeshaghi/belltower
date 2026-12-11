@@ -515,7 +515,8 @@ pub(super) fn queued_follow_up_preview_lines(app: &ChatApp, width: u16) -> Vec<L
     let mut previews = Vec::new();
     if let Some(queue) = app.queue_inspection.as_ref() {
         for queued in &queue.queued_messages {
-            if let Some(text) = message_text_content(&queued.message, Role::User)
+            if queued.branch_id == app.branch_id
+                && let Some(text) = message_text_content(&queued.message, Role::User)
                 && !text.is_empty()
             {
                 previews.push(text);
@@ -523,7 +524,9 @@ pub(super) fn queued_follow_up_preview_lines(app: &ChatApp, width: u16) -> Vec<L
         }
     }
     for pending in &app.pending_message_submissions {
-        if !previews.iter().any(|preview| preview == &pending.preview) {
+        if pending.branch_id == app.branch_id
+            && !previews.iter().any(|preview| preview == &pending.preview)
+        {
             previews.push(pending.preview.clone());
         }
     }
@@ -783,6 +786,12 @@ pub(super) fn pending_chat_placeholder(app: &ChatApp) -> Option<String> {
             .as_ref()
             .map(|inspection| inspection.runtime_state)
         {
+            Some(SessionRuntimeState::WaitingOnInput) if app.pending_inputs.is_empty() => {
+                "Waiting on input on another branch".to_owned()
+            }
+            Some(SessionRuntimeState::WaitingOnApproval) if app.pending_approvals.is_empty() => {
+                "Waiting on approval on another branch".to_owned()
+            }
             Some(SessionRuntimeState::WaitingOnInput) => "Waiting on input".to_owned(),
             Some(SessionRuntimeState::WaitingOnApproval) => "Waiting on approval".to_owned(),
             Some(SessionRuntimeState::CancelRequested) => "Cancellation requested".to_owned(),

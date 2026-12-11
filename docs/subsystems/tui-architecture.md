@@ -254,6 +254,16 @@ Important invariants:
 - reconnect should be visible through the agent-status line
 - replay/catch-up must preserve append-only history semantics
 
+### Branch selection
+
+An open terminal stays on its selected branch when another client activates
+a different one. The session-wide cursor advances across all branches. Model
+settings and runtime occupancy remain session-wide. Only the selected branch
+contributes live transcript text, queued previews, approval choices and
+questions. A local branch switch loads that branch's lineage in the background,
+replaces the transcript and resumes from the loaded cursor. A late refresh of
+the previous branch cannot merge its messages into the new view.
+
 ### Inspection Flow
 
 Inspection is intentionally not a transcript verbosity toggle.

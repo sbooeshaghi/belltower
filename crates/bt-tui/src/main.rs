@@ -779,16 +779,12 @@ struct PendingApprovalAction {
 struct LoadedSessionState {
     session: SessionRecord,
     branch_id: BranchId,
-    messages: Vec<Message>,
-    message_seq_ids: Vec<Option<i64>>,
-    operator_commands: Vec<RecordedOperatorCommand>,
-    has_more_history_before: bool,
+    transcript: LoadedTranscriptPage,
     sessions: Vec<SessionRecord>,
     branches: Vec<BranchRecord>,
     connections: Vec<ConnectionDescriptor>,
     connection_model: Option<String>,
     connection_models: Vec<ConnectionModelInventory>,
-    last_event_id: Option<i64>,
     queue_inspection: SessionQueueInspection,
 }
 
@@ -840,6 +836,7 @@ impl ApprovalMenuChoice {
 
 #[derive(Debug)]
 struct PendingMessageSubmission {
+    branch_id: BranchId,
     preview: String,
     handle: JoinHandle<std::result::Result<SendMessageResponse, String>>,
 }
