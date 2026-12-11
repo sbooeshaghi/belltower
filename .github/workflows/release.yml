@@ -222,6 +222,13 @@ jobs:
             python3 deploy/routed-host/test_installer.py "dist/${name}.tar.gz"
           fi
 
+      - name: Resume a CLI chat and approve a collaborator's figure on Linux
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        env:
+          BUNDLE: dist/belltower-${{ needs.candidate.outputs.release_version }}-${{ matrix.target }}
+          BT_TEST_CONTAINER_WORKSPACE: '1'
+        run: sh deploy/routed-host/run-bundle-check "$BUNDLE" test_service_connection.py
+
       - name: Package Windows artifact
         if: runner.os == 'Windows'
         shell: pwsh
