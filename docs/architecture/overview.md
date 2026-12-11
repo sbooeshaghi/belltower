@@ -319,7 +319,7 @@ If `bt-runtime` starts accumulating provider-specific branches beyond trait disp
 
 ## Auth And Local Security
 
-The native server generates a startup token and writes the preferred endpoint-scoped record under `~/.config/belltower/server-auth/`. The native client supplies a bearer token on protected requests, including SSE. A static token stays fixed. A token file is read per request. Loopback discovery consults the endpoint-specific record before the shared path. Other hosts require explicit credentials.
+The native server loads the configured join token or generates one at startup and writes the preferred endpoint-scoped record under `~/.config/belltower/server-auth/`. The native client supplies a bearer token on protected requests, including SSE. A static token stays fixed. A token file is read per request. Loopback discovery consults the endpoint-specific record before the shared path. Other hosts require explicit credentials.
 
 Health and enabled browser assets are public. Native web join exchanges the bearer for a bounded, signed HTTP-only cookie. Authenticated browser requests include the workspace header. A native participant label is self-asserted. In a hosted workspace the gateway verifies membership and stamps the speaker before forwarding to the private server. Installation-key operations require separate administrative authority. See [the system map](system-map.md), [client authentication](../../crates/bt-client/src/lib.rs) and [browser session](../../crates/bt-server/src/browser_session.rs).
 

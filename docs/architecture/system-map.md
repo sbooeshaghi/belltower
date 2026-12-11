@@ -109,7 +109,7 @@ CI exercises the Rust workspace, boundary and schema gates, source distribution 
 
 | Target | Shipped surface | Capabilities and verification boundary |
 | --- | --- | --- |
-| Linux x86-64 | musl CLI, server, TUI, recorder and host runtime | Start a private service, enroll a host and optionally run Docker workspaces. The candidate runs SQLite and TLS on QEMU’s baseline x86-64 CPU and exercises the packaged CLI-to-browser handoff and two-person figure. |
+| Linux x86-64 | musl CLI, server, TUI, recorder and host runtime | Start a private service, enroll a host and optionally run Docker workspaces. The candidate runs SQLite and TLS on QEMU’s baseline x86-64 CPU and exercises the packaged CLI-to-gateway handoff through fixture HTTP clients and two-person figure. |
 | Linux Arm64 | Same commands and matching native host runtime | Release checks the built bundle on native Arm64 and in Oracle Linux 9. The public installer workflow runs on x86-64. |
 | macOS Apple silicon | Native CLI archive and WebKit preview app with matching Arm64 Linux runtime | CLI, offline capture, routed host access and local Docker workspaces. The desktop job exercises navigation, verifies the app signature and invokes the packaged host helper. |
 | macOS Intel | Native CLI archive and WebKit preview app with matching x86-64 Linux runtime | The same desktop packaging and navigation run on an Intel runner. The native CLI and recorder ship in a separate archive. Both Mac architectures exercise a first chat. Navigation fixtures and ad-hoc signing leave Gatekeeper and live login to separate verification. |

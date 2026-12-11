@@ -4,7 +4,7 @@ Read a row with its setup below. Each row gives the user action, visible success
 
 ## Environments and evidence
 
-Baseline `42fc992` (v0.1.12). [CI](https://github.com/sbooeshaghi/belltower/actions/runs/48892410694) ran the Rust workspace and focused Windows tests. [Team installation](https://github.com/sbooeshaghi/belltower/actions/runs/48892410696) exercised the gateway, browser transport, Docker and scientific assays. [Release](https://github.com/sbooeshaghi/belltower/actions/runs/48892433646) built five CLI archives, verified two preview apps and ran the tagged installer. A passed build alone is insufficient evidence for an interaction. The paths below identify the owning code and concrete checks. Use disposable projects, accounts and keys throughout.
+Baseline `42fc992` (v0.1.12). [CI](https://github.com/sbooeshaghi/belltower/actions/runs/48892410694) ran the Rust workspace and focused Windows tests. [Team installation](https://github.com/sbooeshaghi/belltower/actions/runs/48892410696) exercised the gateway, browser transport, Docker and scientific assays. [Release](https://github.com/sbooeshaghi/belltower/actions/runs/48892433646) built five CLI archives, verified two preview apps and ran the tagged installer. A separate [public installer run](https://github.com/sbooeshaghi/belltower/actions/runs/48898292242) used the advertised OpenSci URL on Ubuntu and Oracle Linux 9. A passed build alone is insufficient evidence for an interaction. The paths below identify the owning code and concrete checks. Use disposable projects, accounts and keys throughout.
 
 | Setup | Interface, role and preconditions | Implementation and verification |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ Baseline `42fc992` (v0.1.12). [CI](https://github.com/sbooeshaghi/belltower/acti
 | --- | --- | --- | --- | --- | --- |
 | 01 | Install | Open README on a Mac and find matching CLI or app | Architecture and destination are clear | Pass | Mac reader found both. Windows entry was missing. |
 | 02 | Install | Open OpenSci Downloads and follow the CLI or app link | Correct platform and version are offered | Blocked | CLI links were checked. Static Mac publication is separate from the GitHub previews. |
-| 03 | Install | Pipe the public installer to sh on clean Ubuntu | CLI version and private server are ready | Pass | Tagged installer started a private service with remote access off. |
+| 03 | Install | Pipe the public installer to sh on clean Ubuntu | CLI version and private server are ready | Pass | The OpenSci one-liner and tagged installer both started a private service with remote access off. |
 | 04 | Mac | Download, unpack and open the app on both chip families | First window survives system launch checks | Blocked | Both preview bundles and navigation fixtures passed after a retry. Downloaded first launch and Gatekeeper remain unverified. |
 | 05 | Win | Extract the Windows ZIP, start belltower and open a chat | Packaged helpers are found | Blocked | Release checked version and doctor before archiving. Extracted ZIP use remains open. |
 | 06 | Install | Install in Oracle Linux 9 without Docker, launch privately | No container dependency for a local chat | Pass | Packaged runtime and isolated first chat ran without a Docker socket. |
@@ -51,7 +51,7 @@ Baseline `42fc992` (v0.1.12). [CI](https://github.com/sbooeshaghi/belltower/acti
 | 16 | First | Start offline from OpenSci, choose a loopback model, ask a question | Reply without an account | Pass | Installed CLI returned the fixture reply without a login. |
 | 17 | Mac | Sign in through the desktop account control | ORCID returns to the intended destination | Blocked | WebKit exercised sign-in transitions. Live provider login remains unverified. |
 | 18 | Route | Choose browser sign-in, authorize ORCID and return | Intended account session is established | Blocked | Controlled callback and two-person login passed. Live ORCID was excluded. |
-| 19 | Host | Run host start, open the displayed link elsewhere, compare code and approve | Only the matching machine appears online | Pass | Fixture owner approved the printed challenge and discovered the matching host. |
+| 19 | Host | Start headless enrollment, compare the printed code and approve via the second client | Only the matching machine appears online | Pass | Packaged gateway connect printed a challenge. The other fixture HTTP client approved it and discovered the matching host. |
 | 20 | Key | Cancel setup during login and reopen it over the same draft | Original text stays intact | Pass | Account CLI cancellation followed by approval preserved the draft. |
 | 21 | Route | Submit mismatched, expired and consumed enrollment challenges | Invalid requests never bind a host | Blocked | Challenge verification and one-use checks ran. All expiry and mismatch paths need explicit coverage. |
 | 22 | Mac | Reopen after joining and wait for account verification | Only current workspaces return | Blocked | Relaunch passed in the fixture. Persistent live ORCID cookies remain unverified. |
@@ -82,7 +82,7 @@ Baseline `42fc992` (v0.1.12). [CI](https://github.com/sbooeshaghi/belltower/acti
 | 42 | Model | Inject rate limit, malformed stream, interruption and network failure | Show distinct failures and preserve partial evidence | Blocked | Malformed and interrupted evidence checked. Interactive rate-limit recovery remains. |
 | 43 | First | Send with no model, cancel, reopen setup, configure and send | Draft survives until deliberate send | Pass | Installed PTY exercised both cancellation and completion. |
 | 44 | Team | Join a configured container chat and approve a task | No guest credential prompt | Pass | Packaged guest approved the owner's task using host configuration. |
-| 45 | Key | Inspect guest responses, installation output and shared export | No provider key appears | Blocked | Host returns public status and CLI avoids echo. Broader exported evidence needs a canary check. |
+| 45 | Key | Inspect guest responses, installation output and shared export | No provider key appears | Blocked | Public status, CLI output and every assay archive member excluded the model canary. Broader provider logging remains. |
 
 ## D. Workspaces, hosting and connections
 
@@ -134,7 +134,7 @@ Baseline `42fc992` (v0.1.12). [CI](https://github.com/sbooeshaghi/belltower/acti
 | # | Setup | Action | Expected | Result | Observation or gap |
 | --- | --- | --- | --- | --- | --- |
 | 81 | First | Run belltower in a project terminal and inspect guidance | Ready composer shows folder and model | Pass | Mac tester saw folder and model. The local label and model availability were ambiguous. |
-| 82 | First | Choose provider and model with only keys, configure search | Return to the draft and submit | Pass | PTY used arrows, Enter, Escape and a fixture key. |
+| 82 | First | Choose provider, key and model using the keyboard | Return to the draft and submit | Pass | PTY completed model setup. Search configuration ran separately through the CLI. |
 | 83 | Term | Type, edit, copy, paste and submit plain text | Only intended text is sent | Blocked | Typing, paste and sending passed. System clipboard copying remains manual. |
 | 84 | Term | Use Shift+Enter and bracketed multiline paste | Insert newlines without accidental submit | Blocked | Input tests passed. Large paste on a real terminal remains open. |
 | 85 | Term | Move across wrapped lines, browse history, delete words and undo | Cursor and recalled drafts remain coherent | Pass | Editor input tests and Ctrl+Y restoration passed. |
@@ -256,7 +256,7 @@ Baseline `42fc992` (v0.1.12). [CI](https://github.com/sbooeshaghi/belltower/acti
 | 176 | Install | Run packaged Linux on both architectures and baseline x86 CPU | Archive supports ordinary runtime dependencies | Pass | Native musl packages ran in Oracle 9. QEMU x86 exercised SQLite and TLS. |
 | 177 | Install | Start and stop with systemd user service and fallback | State and restart behavior agree | Blocked | Detached path covered. Real systemd user login lifecycle still needed. |
 | 178 | Mac | Open packaged CLI and app on both architectures | Shipped products start and navigate | Blocked | CLI PTYs and packaged helper ran. Downloaded app launch still unverified. |
-| 179 | Win | Start CLI, select folder, execute shell and cancel descendants | Correct paths and cleanup | Pass | Windows CI ran folder, shell, timeout and cancellation. Extracted ZIP tracked in 05. |
+| 179 | Win | Start CLI, select folder, execute shell and cancel descendants | Correct paths and cleanup | Blocked | Launcher and focused folder, shell and cancellation checks passed separately. Combined executable task remains. |
 | 180 | Key | Use OS credential storage and fallback without a keychain | Private retrievable credential with documented behavior | Blocked | Fallback and file store passed. Unlocked OS stores excluded from disposable tests. |
 | 181 | Wire | Sign in, reload and reconnect pinned workspace | Retain authorized session and event cursor | Blocked | Both browser transports and fixture redirects ran. Real provider refresh remains open. |
 | 182 | First | Run a noninteractive task with structured output, then provoke failure | Machine-readable result and distinct exit status | Blocked | Packaged task produced JSON. Error-path exit needs a direct check. |
