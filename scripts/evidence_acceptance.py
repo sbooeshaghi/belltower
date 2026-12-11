@@ -187,10 +187,11 @@ def check(mode, root, server_bin, cli_bin):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--bin-dir", type=Path, default=Path(__file__).resolve().parents[1] / "target" / "debug")
     args = parser.parse_args()
     root = args.out.resolve()
     root.mkdir(parents=True, exist_ok=False)
-    target = Path(__file__).resolve().parents[1] / "target" / "debug"
+    target = args.bin_dir.resolve()
     results = []
     for mode in ("disconnect", "malformed", "crash", "reasoning_only"):
         result = check(mode, root, target / "bt-server", target / "belltower")

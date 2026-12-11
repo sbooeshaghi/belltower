@@ -17,6 +17,8 @@ jobs:
       INSTALLER_URL: ${{ inputs.release_tag && format('https://github.com/{0}/releases/download/{1}/install.sh', github.repository, inputs.release_tag) || 'https://opensci.chat/install.sh' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
       - name: Install with Docker available on Ubuntu
         shell: bash
         run: |

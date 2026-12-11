@@ -40,6 +40,10 @@ wait_for_url() {
     if curl -fsS "$url" >/dev/null 2>&1; then
       return 0
     fi
+    if ! kill -0 "$server_pid" 2>/dev/null; then
+      printf '%s exited before it was ready.\n' "$label" >&2
+      return 1
+    fi
     sleep 0.25
   done
   printf 'Timed out waiting for %s at %s\n' "$label" "$url" >&2
@@ -62,25 +66,8 @@ print(value)
 
 start_server() {
   local port="$1"
-  local -a env_prefix=()
-  if [[ -n "${BELLTOWER_LIVE_CONFIG_DIR:-}" ]]; then
-    env_prefix+=(BELLTOWER_CONFIG_DIR="$BELLTOWER_LIVE_CONFIG_DIR")
-  fi
-  if [[ -n "${BELLTOWER_LIVE_DATA_DIR:-}" ]]; then
-    env_prefix+=(BELLTOWER_DATA_DIR="$BELLTOWER_LIVE_DATA_DIR")
-  fi
-
-  if (( ${#env_prefix[@]} > 0 )); then
-    env "${env_prefix[@]}" cargo run -p bt-server -- \
-      --host 127.0.0.1 \
-      --port "$port" \
-      --database "$temp_dir/belltower-live.sqlite" >"$server_log" 2>&1 &
-  else
-    cargo run -p bt-server -- \
-      --host 127.0.0.1 \
-      --port "$port" \
-      --database "$temp_dir/belltower-live.sqlite" >"$server_log" 2>&1 &
-  fi
+  "$temp_dir/bt-server" --host 127.0.0.1 --port "$port" \
+    --database "$temp_dir/belltower-live.sqlite" >"$server_log" 2>&1 &
   server_pid="$!"
   if ! wait_for_url "http://127.0.0.1:${port}/health" "bt-server"; then
     printf '\n==> bt-server log\n' >&2
@@ -92,18 +79,7 @@ start_server() {
 bt_tui() {
   local server_url="$1"
   shift
-  local -a env_prefix=()
-  if [[ -n "${BELLTOWER_LIVE_CONFIG_DIR:-}" ]]; then
-    env_prefix+=(BELLTOWER_CONFIG_DIR="$BELLTOWER_LIVE_CONFIG_DIR")
-  fi
-  if [[ -n "${BELLTOWER_LIVE_DATA_DIR:-}" ]]; then
-    env_prefix+=(BELLTOWER_DATA_DIR="$BELLTOWER_LIVE_DATA_DIR")
-  fi
-  if (( ${#env_prefix[@]} > 0 )); then
-    env "${env_prefix[@]}" cargo run -p bt-tui -- --server "$server_url" "$@"
-  else
-    cargo run -p bt-tui -- --server "$server_url" "$@"
-  fi
+  "$temp_dir/bt-tui" --server "$server_url" "$@"
 }
 
 run_turn() {
@@ -124,11 +100,12 @@ run_turn() {
     "Reply with exactly this token and no extra text: ${expected}" >/dev/null
 
   for _ in $(seq 1 "${BELLTOWER_LIVE_ACCEPTANCE_POLL_ATTEMPTS:-80}"); do
-    local messages
-    messages="$(bt_tui "$server_url" messages "$session_id" || true)"
-    if printf '%s' "$messages" | grep -Fq "$expected"; then
-      printf '==> %s: observed expected token %s\n' "$label" "$expected"
+    bt_tui "$server_url" export "$session_id" --format jsonl > "$temp_dir/turn.jsonl"
+    if python3 scripts/check_live_reply.py "$temp_dir/turn.jsonl" "$branch_id" "$expected"; then
+      printf '==> %s: verified completed assistant reply %s\n' "$label" "$expected"
       return 0
+    elif [[ $? != 75 ]]; then
+      return 1
     fi
     sleep "${BELLTOWER_LIVE_ACCEPTANCE_POLL_SECONDS:-1}"
   done
@@ -138,6 +115,9 @@ run_turn() {
   return 1
 }
 
+if [[ -n ${BELLTOWER_LIVE_CONFIG_DIR:-} ]]; then export BELLTOWER_CONFIG_DIR="$BELLTOWER_LIVE_CONFIG_DIR"; fi
+if [[ -n ${BELLTOWER_LIVE_DATA_DIR:-} ]]; then export BELLTOWER_DATA_DIR="$BELLTOWER_LIVE_DATA_DIR"; fi
+python3 scripts/build_acceptance_binaries.py "$temp_dir"
 server_port="$(free_port)"
 server_url="http://127.0.0.1:${server_port}/"
 start_server "$server_port"

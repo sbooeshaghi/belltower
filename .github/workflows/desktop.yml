@@ -5,6 +5,14 @@ on:
       release_tag:
         description: Existing published tag to package with its verified Linux runtimes (leave empty for a development build)
         type: string
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        required: true
+      publish:
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
@@ -86,8 +94,7 @@ jobs:
           case "$ARCH" in arm64) cpu=aarch64 ;; amd64) cpu=x86_64 ;; *) exit 1 ;; esac
           cd "$RUNNER_TEMP"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS
-          prefix="./belltower-$TAG-$cpu-unknown-linux-"
-          archive=$(awk -v p="$prefix" '$2 == p "musl.tar.gz" || $2 == p "gnu.tar.gz" {name=$2; n++} END {if (n != 1) exit 1; print substr(name, 3)}' SHA256SUMS)
+          archive="belltower-$TAG-$cpu-unknown-linux-musl.tar.gz"
           bundle=${archive%.tar.gz}
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$archive"
           awk -v file="./$bundle.tar.gz" '$2 == file {print; found++} END {if (found != 1) exit 1}' SHA256SUMS | shasum -a 256 --check
@@ -114,3 +121,26 @@ jobs:
             ${{ runner.temp }}/dist/*.sha256
           compression-level: 0
           retention-days: 14
+
+  publish:
+    name: Attach both verified Mac previews
+    needs: app
+    if: ${{ !cancelled() && inputs.publish && inputs.release_tag != '' && needs.app.result == 'success' }}
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ format('refs/tags/{0}', inputs.release_tag) }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Belltower-Mac-*
+          path: dist
+          merge-multiple: true
+      - name: Verify and upload Mac previews
+        working-directory: dist
+        env:
+          TAG: ${{ inputs.release_tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash ../.github/scripts/publish-mac-previews.sh

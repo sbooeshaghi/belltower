@@ -143,6 +143,7 @@ run_tmux_smoke() {
   }
   trap cleanup EXIT
 
+  python3 scripts/build_acceptance_binaries.py "$temp_dir"
   mkdir -p "$config_dir"
   python3 scripts/tui_mock_provider.py --port-file "$mock_port_file" >"$mock_log" 2>&1 &
   mock_pid="$!"
@@ -179,7 +180,7 @@ discoverable_model_selectors = [{ kind = "exact", value = "bt-tui-mock" }]
 EOF
 
   BELLTOWER_CONFIG_DIR="$config_dir" \
-    cargo run -p bt-server -- \
+    "$temp_dir/bt-server" \
       --host 127.0.0.1 \
       --port "$server_port" \
       --database "$temp_dir/belltower.sqlite" >"$server_log" 2>&1 &
@@ -193,7 +194,7 @@ EOF
 
   tmux new-session -d -s "$tmux_session" -x 100 -y 30
   tmux send-keys -t "$tmux_session" \
-    "cd \"$root\" && BELLTOWER_CONFIG_DIR=\"$config_dir\" cargo run -p bt-tui -- --server \"http://127.0.0.1:${server_port}/\" chat --project-root \"$root\" --connection local" \
+    "cd \"$root\" && BELLTOWER_CONFIG_DIR=\"$config_dir\" \"$temp_dir/bt-tui\" --server \"http://127.0.0.1:${server_port}/\" chat --project-root \"$root\" --connection local" \
     Enter
 
   wait_for_pane_text "$tmux_session" "Welcome to Belltower"
@@ -284,7 +285,7 @@ assert not any(
     event.get("turn_id") == turn_id
     and event["seq_id"] > cancel_seq
     and "MessageAppended" in event["payload"]
-    and event["payload"]["MessageAppended"]["message"]["role"] == "assistant"
+    and event["payload"]["MessageAppended"]["message"]["role"] == "Assistant"
     for event in events
 )
 PY

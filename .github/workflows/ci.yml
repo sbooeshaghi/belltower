@@ -2,7 +2,16 @@ name: CI
 
 on:
   push:
+    branches: ['**']
   pull_request:
+  workflow_call:
+    inputs:
+      source_sha:
+        type: string
+        required: true
+
+permissions:
+  contents: read
 
 jobs:
   rust:
@@ -12,6 +21,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -25,17 +36,14 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Check workspace
-        run: cargo check --workspace --all-targets --locked
-
-      - name: Run clippy
+      - name: Type-check and lint all targets
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Test workspace
-        run: cargo test --workspace --locked
-
-      - name: Check bt-agent purity
-        run: cargo test -p bt-agent --test purity --locked
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --workspace --locked --color never -- --format pretty 2>&1 | tee "$RUNNER_TEMP/workspace-tests.log"
 
       - name: Check crate boundaries
         run: bash scripts/check_crate_boundaries.sh
@@ -46,11 +54,15 @@ jobs:
       - name: Check OpenAPI contract
         run: make openapi-check
 
-      - name: Run foundation acceptance
-        run: make acceptance
+      - name: Verify the required acceptance cases passed
+        run: |
+          bash scripts/acceptance.sh --check-results "$RUNNER_TEMP/workspace-tests.log"
+          python3 -m unittest discover -s scripts -p test_live_reply.py
 
       - name: Check source/archive distribution contract
-        run: bash scripts/distribution.sh --preflight
+        run: |
+          bash scripts/distribution.sh --preflight
+          bash .github/scripts/test-release-checks.sh
 
   windows-shell:
     name: Windows shell containment
@@ -59,6 +71,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master

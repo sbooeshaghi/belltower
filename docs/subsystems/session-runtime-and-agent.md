@@ -35,6 +35,8 @@ Owns:
 - projection-backed reads
 - replay helpers
 
+Opening a current database preserves the recorded event bytes. Databases from the prototype that stored a top-level `trace_id` in those events are outside the supported upgrade path.
+
 ### `bt-runtime`
 
 Owns:

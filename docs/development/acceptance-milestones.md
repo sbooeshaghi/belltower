@@ -2,6 +2,8 @@
 
 `make acceptance` runs `scripts/acceptance.sh`.
 
+CI runs the full Rust workspace once. The same milestone runner checks its Cargo test output for each required case under the owning binary. A renamed, skipped or ignored case fails that check. The live provider gate reads the completed turn from the session export and verifies the assistant's final text on the selected branch.
+
 The runner is the foundation-plan Direction 4.4 gate. It is intentionally
 honest about scope: it executes deterministic milestone proxies that do
 not need real provider credentials or network access, and it prints
@@ -17,6 +19,7 @@ acceptance lane configures them.
 - `M2` cloud provider happy path: skipped unless real provider
   credentials and network access are configured in a follow-on lane;
   curated pricing/readiness model coverage runs now.
+- Modular research tools have a deterministic gate. Two clients use a separately configured model, search backend and fetch backend, resume approvals across a restart, and export the evidence from both tools.
 - `M2.1` control-plane and protocol health: typed error envelopes,
   cross-process SSE replay, and cancel/steer persistence.
 - `M3` tool use and approvals: built-in tool approval round-trip,

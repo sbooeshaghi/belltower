@@ -53,6 +53,7 @@ Development docs that support implementation work:
 - [`api/README.md`](./api/README.md)
 - [`development/source-of-truth-matrix.md`](./development/source-of-truth-matrix.md)
 - [`development/release-readiness-20260729.md`](./development/release-readiness-20260729.md)
+- [Development and release timings, test audit and focused checks](./development/development-cycle-20261210.md)
 - [`development/developer-guidelines.md`](./development/developer-guidelines.md)
 - [`development/coherence-audit-20260331.md`](./development/coherence-audit-20260331.md)
 - [`development/pre-friend-testing-audit-20260401.md`](./development/pre-friend-testing-audit-20260401.md)

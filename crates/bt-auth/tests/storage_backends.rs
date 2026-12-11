@@ -277,11 +277,8 @@ fn auto_store_updates_existing_file_credential_before_keychain_default_write() {
 
 #[cfg(feature = "keychain-backend")]
 #[test]
+#[ignore = "requires an unlocked OS keychain; run explicitly with --ignored --exact"]
 fn keychain_store_round_trips_credentials_when_enabled() {
-    if std::env::var("BELLTOWER_RUN_KEYCHAIN_TESTS").as_deref() != Ok("1") {
-        return;
-    }
-
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system clock")

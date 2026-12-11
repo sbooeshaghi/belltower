@@ -1,6 +1,5 @@
 use bt_core::{ApprovalDecision, EventEnvelope, EventPayload};
 use rusqlite::{Connection, params};
-use serde_json::Value;
 use std::collections::HashMap;
 
 const ACTIVE_TURN_REBUILD_MARKER: &str = "active_turn_projection_v1_rebuilt";
@@ -574,9 +573,6 @@ pub fn apply_migrations(connection: &Connection) -> rusqlite::Result<()> {
            AND elapsed_seconds = 0",
         [],
     )?;
-    drop_column_if_exists(connection, "sessions", "trace_id")?;
-    drop_column_if_exists(connection, "events", "trace_id")?;
-    rewrite_legacy_event_json_without_trace_id(connection)?;
     cut_over_tool_and_approval_projection_identity(connection)?;
     connection.execute_batch("CREATE INDEX IF NOT EXISTS idx_chat_pending_approval
         ON approval_projection(session_id,requested_seq_id) WHERE status='pending';
@@ -998,109 +994,4 @@ fn ensure_column(
         [],
     )?;
     Ok(())
-}
-
-fn drop_column_if_exists(
-    connection: &Connection,
-    table: &str,
-    column: &str,
-) -> rusqlite::Result<()> {
-    if table_has_column(connection, table, column)? {
-        connection.execute(&format!("ALTER TABLE {table} DROP COLUMN {column}"), [])?;
-    }
-    Ok(())
-}
-
-fn rewrite_legacy_event_json_without_trace_id(connection: &Connection) -> rusqlite::Result<()> {
-    let mut statement = connection.prepare(
-        "SELECT event_id, event_json
-         FROM events
-         WHERE instr(event_json, '\"trace_id\"') > 0",
-    )?;
-    let rows = statement.query_map([], |row| {
-        let event_id: String = row.get(0)?;
-        let event_json: String = row.get(1)?;
-        Ok((event_id, event_json))
-    })?;
-
-    let mut updates = Vec::new();
-    for row in rows {
-        let (event_id, event_json) = row?;
-        let mut value: Value = serde_json::from_str(&event_json)
-            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-        let Some(object) = value.as_object_mut() else {
-            continue;
-        };
-        if object.remove("trace_id").is_some() {
-            let rewritten = serde_json::to_string(&value)
-                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-            updates.push((event_id, rewritten));
-        }
-    }
-
-    for (event_id, event_json) in updates {
-        connection.execute(
-            "UPDATE events SET event_json = ?1 WHERE event_id = ?2",
-            params![event_json, event_id],
-        )?;
-    }
-
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn legacy_event_trace_rewrite_skips_events_without_trace_id_marker() {
-        let connection = Connection::open_in_memory().expect("connection");
-        connection
-            .execute_batch(
-                "CREATE TABLE events (
-                    event_id TEXT PRIMARY KEY,
-                    event_json TEXT NOT NULL
-                );",
-            )
-            .expect("schema");
-        connection
-            .execute(
-                "INSERT INTO events (event_id, event_json) VALUES (?1, ?2)",
-                params![
-                    "event-1",
-                    r#"{"event_id":"event-1","payload":{"MessageAppended":{"message":"trace_id in content"}}}"#
-                ],
-            )
-            .expect("insert content marker");
-        connection
-            .execute(
-                "INSERT INTO events (event_id, event_json) VALUES (?1, ?2)",
-                params![
-                    "event-2",
-                    r#"{"event_id":"event-2","trace_id":"legacy","payload":{"SessionStarted":{"project_root":"/tmp","connection_id":"local"}}}"#
-                ],
-            )
-            .expect("insert legacy marker");
-
-        rewrite_legacy_event_json_without_trace_id(&connection).expect("rewrite");
-
-        let rewritten: String = connection
-            .query_row(
-                "SELECT event_json FROM events WHERE event_id = 'event-2'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("rewritten event");
-        let value: Value = serde_json::from_str(&rewritten).expect("json");
-        assert!(value.get("trace_id").is_none());
-
-        let untouched: String = connection
-            .query_row(
-                "SELECT event_json FROM events WHERE event_id = 'event-1'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("untouched event");
-        assert!(untouched.contains("trace_id in content"));
-    }
 }

@@ -19,12 +19,17 @@ env:
   RELEASE_TAG: ${{ inputs.release_tag || (github.event_name == 'push' && github.ref_name) || '' }}
 
 jobs:
-  verify:
-    name: Verify release candidate
+  candidate:
+    name: Resolve release candidate
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       release_version: ${{ steps.release_version.outputs.value }}
       source_sha: ${{ steps.release_version.outputs.sha }}
+      ci_run: ${{ steps.quality.outputs.ci }}
+      team_run: ${{ steps.quality.outputs.team_installation }}
 
     steps:
       - name: Check out repository
@@ -32,18 +37,12 @@ jobs:
         with:
           ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.93.0
-          components: rustfmt, clippy
-
       - name: Resolve version and verify release tag
         id: release_version
         shell: bash
         run: |
           set -euo pipefail
-          workspace_version="$(cargo pkgid -p belltower | sed -E 's/.*[@#]//')"
+          workspace_version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           release_version="v${workspace_version}"
           echo "value=${release_version}" >> "${GITHUB_OUTPUT}"
           echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
@@ -51,38 +50,39 @@ jobs:
             test "$RELEASE_TAG" = "$release_version"
           fi
 
-      - name: Cache cargo registry and build outputs
-        uses: Swatinem/rust-cache@v2
+      - name: Find checks for this commit on main
+        id: quality
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ steps.release_version.outputs.sha }}
+        run: bash .github/scripts/release-checks.sh find "$SOURCE_SHA"
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+  ci:
+    needs: candidate
+    if: needs.candidate.outputs.ci_run == ''
+    uses: ./.github/workflows/ci.yml
+    with:
+      source_sha: ${{ needs.candidate.outputs.source_sha }}
 
-      - name: Check workspace
-        run: cargo check --workspace --all-targets --locked
+  team:
+    needs: candidate
+    if: needs.candidate.outputs.team_run == ''
+    uses: ./.github/workflows/team-installation.yml
+    with:
+      source_sha: ${{ needs.candidate.outputs.source_sha }}
 
-      - name: Run clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Test workspace
-        run: cargo test --workspace --locked
-
-      - name: Check bt-agent purity
-        run: cargo test -p bt-agent --test purity --locked
-
-      - name: Check crate boundaries
-        run: bash scripts/check_crate_boundaries.sh
-
-      - name: Check file-size limits
-        run: make file-size
-
-      - name: Check OpenAPI drift
-        run: make openapi-check
-
-      - name: Run foundation acceptance
-        run: make acceptance
-
-      - name: Check source/archive distribution contract
-        run: bash scripts/distribution.sh --preflight
+  verify:
+    name: Verify release installation
+    needs: candidate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.candidate.outputs.source_sha }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.93.0
+      - uses: Swatinem/rust-cache@v2
 
       - name: Check the Linux shell installer
         run: |
@@ -92,11 +92,15 @@ jobs:
             oraclelinux:9 python3 /checks/test_installer.py
 
       - name: Check local install path
-        run: bash scripts/distribution.sh --install-check
+        env:
+          BT_INSTALL_CHECK_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+          bash scripts/distribution.sh --install-check
 
   build:
     name: Build ${{ matrix.target }}
-    needs: verify
+    needs: candidate
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -127,7 +131,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.verify.outputs.source_sha }}
+          ref: ${{ needs.candidate.outputs.source_sha }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -136,10 +140,6 @@ jobs:
 
       - name: Cache cargo registry and build outputs
         uses: Swatinem/rust-cache@v2
-
-      - name: Test Windows shell execution and process-tree teardown
-        if: runner.os == 'Windows'
-        run: cargo test -p bt-tools shell::tests --locked
 
       - name: Install the native musl compiler
         if: runner.os == 'Linux'
@@ -192,7 +192,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="${{ needs.verify.outputs.release_version }}"
+          version="${{ needs.candidate.outputs.release_version }}"
           target="${{ matrix.target }}"
           name="belltower-${version}-${target}"
           mkdir -p "dist/${name}"
@@ -226,7 +226,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $version = "${{ needs.verify.outputs.release_version }}"
+          $version = "${{ needs.candidate.outputs.release_version }}"
           $target = "${{ matrix.target }}"
           $name = "belltower-$version-$target"
           $dir = "dist/$name"
@@ -250,14 +250,40 @@ jobs:
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: belltower-${{ needs.verify.outputs.release_version }}-${{ matrix.target }}
+          name: belltower-${{ needs.candidate.outputs.release_version }}-${{ matrix.target }}
           path: dist/belltower-*-${{ matrix.target }}.${{ matrix.archive }}
           if-no-files-found: error
+          compression-level: 0
+
+  confirm:
+    name: Confirm required checks
+    timeout-minutes: 50
+    needs: [candidate, ci, team, verify, build]
+    if: >-
+      ${{ !cancelled() && needs.candidate.result == 'success' &&
+          needs.verify.result == 'success' && needs.build.result == 'success' &&
+          (needs.ci.result == 'success' || (needs.ci.result == 'skipped' && needs.candidate.outputs.ci_run != '')) &&
+          (needs.team.result == 'success' || (needs.team.result == 'skipped' && needs.candidate.outputs.team_run != '')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.candidate.outputs.source_sha }}
+      - name: Confirm reused checks passed on the release commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.candidate.outputs.source_sha }}
+          CI_RUN: ${{ needs.candidate.outputs.ci_run }}
+          TEAM_RUN: ${{ needs.candidate.outputs.team_run }}
+        run: bash .github/scripts/release-checks.sh verify "$SOURCE_SHA" "$CI_RUN" "$TEAM_RUN"
 
   release:
     name: Publish complete release
-    needs: [verify, build]
-    if: github.event_name == 'push' || inputs.release_tag != ''
+    needs: [candidate, confirm]
+    if: ${{ !cancelled() && needs.confirm.result == 'success' && (github.event_name == 'push' || inputs.release_tag != '') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -265,18 +291,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.verify.outputs.source_sha }}
+          ref: ${{ format('refs/tags/{0}', needs.candidate.outputs.release_version) }}
       - name: Download every platform artifact
         uses: actions/download-artifact@v4
         with:
-          pattern: belltower-${{ needs.verify.outputs.release_version }}-*
+          pattern: belltower-${{ needs.candidate.outputs.release_version }}-*
           path: dist
           merge-multiple: true
 
       - name: Verify complete artifact set and write checksums
         shell: bash
+        env:
+          SOURCE_SHA: ${{ needs.candidate.outputs.source_sha }}
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(find dist -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | wc -l | tr -d ' ')" = "5"
           cd dist
           sed "s/^release_tag=''$/release_tag='$RELEASE_TAG'/" ../deploy/routed-host/install.sh > install.sh
@@ -292,7 +321,18 @@ jobs:
             dist/*.tar.gz dist/*.zip dist/install.sh dist/SHA256SUMS
 
   public-install:
-    needs: [verify, release]
+    needs: [candidate, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     uses: ./.github/workflows/public-linux-install.yml
     with:
-      release_tag: ${{ needs.verify.outputs.release_version }}
+      release_tag: ${{ needs.candidate.outputs.release_version }}
+
+  mac-previews:
+    needs: [candidate, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/desktop.yml
+    with:
+      release_tag: ${{ needs.candidate.outputs.release_version }}
+      publish: true
