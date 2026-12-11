@@ -531,6 +531,41 @@ fn mirrored_fields_capture_related_session_delivery_and_resolution() {
     assert!(settlement_summary.contains(&resulting_turn_id.to_string()));
 }
 
+fn request_manifest(
+    session: &SessionRecord,
+    turn: TurnId,
+    branch: BranchId,
+    ordinal: u32,
+    model: &str,
+    input: Message,
+) -> bt_core::ContextManifest {
+    let request = bt_core::CompletionRequest {
+        connection_id: session.connection_id.clone(),
+        model: model.into(),
+        messages: vec![input],
+        provider_endpoint: None,
+        system_prompt: None,
+        tools: vec![],
+        structured_output: None,
+        max_tokens: None,
+        seed: None,
+        temperature: None,
+        thinking: None,
+    };
+    bt_core::ContextManifest::from_completion_request(
+        turn,
+        branch,
+        ordinal,
+        "openai",
+        model,
+        1,
+        None,
+        &request,
+        ordinal == 2,
+        &[],
+    )
+}
+
 #[test]
 fn otlp_export_sets_openinference_span_kinds_and_llm_io() {
     let session = session();
@@ -557,9 +592,10 @@ fn otlp_export_sets_openinference_span_kinds_and_llm_io() {
             branch_id,
             SpanKind::Agent,
             EventPayload::MessageAppended {
-                message: user_message,
+                message: user_message.clone(),
             },
-        ),
+        )
+        .with_turn_id(turn_id),
         EventEnvelope::new(
             session.session_id,
             branch_id,
@@ -572,6 +608,22 @@ fn otlp_export_sets_openinference_span_kinds_and_llm_io() {
                 settings_revision_id: default_settings_revision_id(),
                 source: TurnStartSource::UserMessage,
                 resumed_from_call_id: None,
+            },
+        )
+        .with_turn_id(turn_id),
+        EventEnvelope::new(
+            session.session_id,
+            branch_id,
+            SpanKind::Llm,
+            EventPayload::TurnContextManifestRecorded {
+                manifest: request_manifest(
+                    &session,
+                    turn_id,
+                    branch_id,
+                    1,
+                    "o4-mini",
+                    user_message,
+                ),
             },
         )
         .with_turn_id(turn_id),
@@ -766,31 +818,7 @@ fn otlp_links_mail_and_compacted_context_to_their_own_calls() {
         )
     };
     let call = |ordinal, input: Message| {
-        let request = bt_core::CompletionRequest {
-            connection_id: session.connection_id.clone(),
-            model: "model".into(),
-            messages: vec![input],
-            provider_endpoint: None,
-            system_prompt: None,
-            tools: vec![],
-            structured_output: None,
-            max_tokens: None,
-            seed: None,
-            temperature: None,
-            thinking: None,
-        };
-        let manifest = bt_core::ContextManifest::from_completion_request(
-            turn,
-            branch,
-            ordinal,
-            "openai",
-            "model",
-            1,
-            None,
-            &request,
-            ordinal == 2,
-            &[],
-        );
+        let manifest = request_manifest(&session, turn, branch, ordinal, "model", input);
         [
             event(
                 SpanKind::Llm,
@@ -1016,6 +1044,10 @@ fn otlp_turn_root_input_stays_turn_local_when_history_exists() {
         .unwrap_or_default();
     assert!(turn_input.contains("List the workspace files."));
     assert!(!turn_input.contains("This repo contains Belltower."));
+    // The user message belongs to this turn, but a request snapshot is absent.
+    let call = span_by_name(&document, "llm_call");
+    assert!(span_attr(call, "input.value").is_none());
+    assert!(span_attr(call, "llm.input_messages.0.message.role").is_none());
 }
 
 #[test]

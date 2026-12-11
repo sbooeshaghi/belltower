@@ -188,8 +188,9 @@ The current `bt-otel` export now maps the canonical store into richer OpenInfere
 Each `llm_call` represents one admitted request. The exporter matches its
 context manifest by branch, turn and call ordinal. It reads the input messages
 from the recorded request, including mailbox deliveries and compacted excerpts
-in the order the agent used them. For older recordings without a request
-snapshot, a same-branch history window provides a best-effort view.
+in the order the agent used them. When the snapshot is unavailable, the span
+omits its input bundle. Conversation history alone cannot establish what the
+provider received.
 
 The runtime closes the provider stream before it appends the assistant's
 answer and proposed tool calls. Those messages belong to the corresponding

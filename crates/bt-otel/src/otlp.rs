@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::mirror::{mirrored_event_fields, turn_start_source_label};
-use crate::render::{preview_json, render_message_text, role_name, serialize_json};
+use crate::render::{render_message_text, role_name, serialize_json};
 
 mod cost;
 
@@ -78,7 +78,6 @@ struct OtlpToolSpan {
     start: time::OffsetDateTime,
     end: time::OffsetDateTime,
     arguments: Option<Value>,
-    arguments_preview: Option<String>,
     output: Option<Value>,
     approval_decision: Option<String>,
     approval_scope: Option<String>,
@@ -272,13 +271,8 @@ fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan>
     let mut active_llm_by_turn = BTreeMap::<TurnId, BTreeMap<u32, usize>>::new();
     let mut pending_tools = BTreeMap::<_, PendingTool>::new();
     let mut manifests = BTreeMap::new();
-    let mut history = BTreeMap::<_, Vec<&Message>>::new();
 
     for event in events {
-        if let EventPayload::MessageAppended { message } = &event.payload {
-            history.entry(event.branch_id).or_default().push(message);
-        }
-
         let Some(turn_id) = event.turn_id else {
             continue;
         };
@@ -359,24 +353,13 @@ fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan>
                 message_count,
             } => {
                 let key = (event.branch_id, turn_id, *llm_call_ordinal);
-                let request = manifests
+                // A transcript suffix cannot reconstruct compaction or mailbox deliveries.
+                let input_messages: Vec<Message> = manifests
                     .remove(&key)
-                    .and_then(|manifest| manifest.request.as_ref());
-                let input_messages = match request {
-                    Some(request) => request
-                        .get("messages")
-                        .and_then(|messages| serde::Deserialize::deserialize(messages).ok())
-                        .unwrap_or_default(),
-                    None => {
-                        // Older journals had no logical request snapshot.
-                        let branch = history.entry(event.branch_id).or_default();
-                        let start = branch.len().saturating_sub(*message_count as usize);
-                        branch[start..]
-                            .iter()
-                            .map(|m| (*m).clone())
-                            .collect::<Vec<Message>>()
-                    }
-                };
+                    .and_then(|manifest| manifest.request.as_ref())
+                    .and_then(|request| request.get("messages"))
+                    .and_then(|messages| serde::Deserialize::deserialize(messages).ok())
+                    .unwrap_or_default();
                 if turn.input_messages.is_empty()
                     && !bt_core::is_context_maintenance(*llm_call_ordinal)
                 {
@@ -493,7 +476,6 @@ fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan>
                             start: event.occurred_at,
                             end: event.occurred_at,
                             arguments: pending.arguments.cloned(),
-                            arguments_preview: pending.arguments.map(preview_json),
                             output: None,
                             approval_decision: None,
                             approval_scope: None,
@@ -1098,8 +1080,6 @@ fn tool_span_attributes(
             TOOL_CALL_FUNCTION_ARGUMENTS,
             serialize_json(arguments),
         ));
-    } else if let Some(arguments_preview) = &tool.arguments_preview {
-        attributes.push(string_attr(oi_attrs::TOOL_PARAMETERS, arguments_preview));
     }
     if let Some(output) = &tool.output {
         attributes.push(string_attr(oi_attrs::OUTPUT_VALUE, serialize_json(output)));
