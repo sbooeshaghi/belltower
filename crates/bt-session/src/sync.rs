@@ -19,7 +19,6 @@ use crate::{
 const REMOTE_HEADS_VERSION: u32 = 2;
 const SESSION_BT_REMOTE_HEADS: &str = "heads.json";
 const SESSION_BT_REMOTE_LOCK: &str = ".heads.lock";
-const SESSION_BT_REMOTE_BUNDLES_DIR: &str = "bundles";
 const SESSION_BT_REMOTE_SESSIONS_DIR: &str = "sessions";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +102,7 @@ fn push_session_bundle_directory_inner(
         .head
         .as_ref()
         .ok_or_else(|| invalid_sync("cannot push branch without a head event"))?;
+    let mut store = RemoteContent::open(remote_dir)?;
     let session_dir = remote_session_dir(remote_dir, manifest.session.session_id);
     let _lock = acquire_remote_state_lock(&session_dir)?;
 
@@ -125,19 +125,16 @@ fn push_session_bundle_directory_inner(
     if changed_remote_head && let Some(index) = existing_index {
         ensure_pushed_bundle_extends_remote_head(
             bundle_dir,
-            remote_dir,
+            &store,
             manifest.session.session_id,
             &state.branch_heads[index],
         )?;
     }
-    let mut store = RemoteContent::open(remote_dir)?;
-    store.index_legacy_session(manifest.session.session_id)?;
     let storage = store.publish_bundle(
         manifest.session.session_id,
         &validation.bundle_hash,
         bundle_dir,
         &manifest_bytes,
-        false,
     )?;
     if changed_remote_head {
         let remote_head = SessionBundleRemoteHead {
@@ -206,28 +203,21 @@ pub fn pull_session_bundle_snapshot(
     fs::create_dir_all(parent)?;
     let stage = tempfile::tempdir_in(parent)?;
     let dest = stage.path().join("bundle");
-    let legacy = session_dir
-        .join(SESSION_BT_REMOTE_BUNDLES_DIR)
-        .join(hash.sha256_hex());
-    if legacy.is_dir() {
-        copy_dir_contents(&legacy, &dest)?;
-    } else {
-        let store = RemoteContent::read_only(remote_dir)?;
-        let manifest = store.manifest(RemoteSnapshotScope::Session(session_id), hash)?;
-        fs::create_dir(&dest)?;
-        fs::write(dest.join(SESSION_BT_MANIFEST), manifest)?;
-        let mut sums = Vec::new();
-        store.copy_file(hash, &mut sums)?;
-        let checksums: SessionBundleChecksums = serde_json::from_slice(&sums)?;
-        fs::write(dest.join(SESSION_BT_CHECKSUMS), sums)?;
-        for file in checksums.files {
-            validate_bundle_relative_path(&file.path)?;
-            let path = dest.join(file.path);
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            store.copy_file(&file.hash, &mut fs::File::create_new(path)?)?;
+    let store = RemoteContent::read_only(remote_dir)?;
+    let manifest = store.manifest(RemoteSnapshotScope::Session(session_id), hash)?;
+    fs::create_dir(&dest)?;
+    fs::write(dest.join(SESSION_BT_MANIFEST), manifest)?;
+    let mut sums = Vec::new();
+    store.copy_file(hash, &mut sums)?;
+    let checksums: SessionBundleChecksums = serde_json::from_slice(&sums)?;
+    fs::write(dest.join(SESSION_BT_CHECKSUMS), sums)?;
+    for file in checksums.files {
+        validate_bundle_relative_path(&file.path)?;
+        let path = dest.join(file.path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
         }
+        store.copy_file(&file.hash, &mut fs::File::create_new(path)?)?;
     }
     let verified = validate_session_bundle_directory(&dest)?;
     if verified.session_id != session_id || &verified.bundle_hash != hash {
@@ -318,25 +308,16 @@ fn select_pull_head(
 /// it; divergent histories must fork, never rewrite.
 fn ensure_pushed_bundle_extends_remote_head(
     bundle_dir: &Path,
-    remote_dir: &Path,
+    store: &RemoteContent,
     session_id: SessionId,
     previous: &SessionBundleRemoteHead,
 ) -> Result<()> {
     let hash = &previous.bundle_hash;
-    let legacy = remote_session_dir(remote_dir, session_id)
-        .join(SESSION_BT_REMOTE_BUNDLES_DIR)
-        .join(hash.sha256_hex());
-    let sums = if legacy.is_dir() {
-        fs::read(legacy.join(SESSION_BT_CHECKSUMS))?
-    } else {
-        let store = RemoteContent::read_only(remote_dir)?;
-        if store.session_manifest_hash(session_id, hash)?.is_none() {
-            return Err(invalid_sync("remote head snapshot is missing"));
-        }
-        let mut bytes = Vec::new();
-        store.copy_file(hash, &mut bytes)?;
-        bytes
-    };
+    if store.session_manifest_hash(session_id, hash)?.is_none() {
+        return Err(invalid_sync("remote head snapshot is missing"));
+    }
+    let mut sums = Vec::new();
+    store.copy_file(hash, &mut sums)?;
     if hash_bytes(&sums) != *hash {
         return Err(invalid_sync("remote head checksum mismatch"));
     }
@@ -405,7 +386,7 @@ fn read_existing_remote_state(
     let state_path = session_dir.join(SESSION_BT_REMOTE_HEADS);
     let bytes = fs::read(&state_path)?;
     let state: SessionBundleRemoteState = serde_json::from_slice(&bytes)?;
-    if !(1..=REMOTE_HEADS_VERSION).contains(&state.schema_version) {
+    if state.schema_version != REMOTE_HEADS_VERSION {
         return Err(invalid_sync(format!(
             "unsupported remote schema version {}",
             state.schema_version
@@ -433,52 +414,25 @@ fn write_remote_state(session_dir: &Path, state: &SessionBundleRemoteState) -> R
     Ok(())
 }
 
-struct RemoteStateLock {
-    path: PathBuf,
-}
-
-impl Drop for RemoteStateLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
-fn acquire_remote_state_lock(session_dir: &Path) -> Result<RemoteStateLock> {
+fn acquire_remote_state_lock(session_dir: &Path) -> Result<fs::File> {
     fs::create_dir_all(session_dir)?;
     let path = session_dir.join(SESSION_BT_REMOTE_LOCK);
-    match OpenOptions::new().write(true).create_new(true).open(&path) {
-        Ok(_) => Ok(RemoteStateLock { path }),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            Err(invalid_sync(format!(
-                "remote state lock {} is already held; pull or retry after the active push completes",
-                path.display()
-            )))
-        }
-        Err(error) => Err(BelltowerError::InvalidState(format!(
-            "failed to acquire remote state lock {}: {error}",
+    // Retain the file so every process always locks the same object, even
+    // when a previous holder was killed before publishing its head.
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(fs::TryLockError::WouldBlock) => Err(invalid_sync(format!(
+            "remote state lock {} is already held; retry after the active push completes",
             path.display()
         ))),
+        Err(fs::TryLockError::Error(error)) => Err(error.into()),
     }
-}
-
-fn copy_dir_contents(src: &Path, dest: &Path) -> Result<()> {
-    fs::create_dir_all(dest)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let file_type = entry.file_type()?;
-        let target = dest.join(entry.file_name());
-        if file_type.is_dir() {
-            copy_dir_contents(&entry.path(), &target)?;
-        } else if file_type.is_file() {
-            fs::copy(entry.path(), target)?;
-        } else {
-            return Err(invalid_sync(format!(
-                "unsupported bundle path {}",
-                entry.path().display()
-            )));
-        }
-    }
-    Ok(())
 }
 
 fn read_manifest(bundle_dir: &Path) -> Result<SessionBundleManifest> {
@@ -606,78 +560,106 @@ mod tests {
     }
 
     #[test]
-    fn session_bundle_push_rejects_held_remote_state_lock() {
-        let (_store_file, bundle_dir, session_id, _, _) = export_bundle_fixture();
-        let remote_dir = tempdir().expect("remote");
-        let session_dir = remote_session_dir(remote_dir.path(), session_id);
-        fs::create_dir_all(&session_dir).expect("session dir");
-        fs::write(session_dir.join(SESSION_BT_REMOTE_LOCK), b"held").expect("lock");
+    fn push_can_advance_the_same_head_after_a_competing_writer_is_killed() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
 
-        let error = push_session_bundle_directory(bundle_dir.path(), remote_dir.path(), None, None)
-            .expect_err("held lock should fail");
-        assert!(error.to_string().contains("remote state lock"));
+        const SESSION_DIR: &str = "BELLTOWER_TEST_LOCKED_REMOTE_SESSION";
+        const READY: &str = "head lock acquired";
+        if let Some(session_dir) = std::env::var_os(SESSION_DIR) {
+            let _lock = acquire_remote_state_lock(Path::new(&session_dir)).unwrap();
+            println!("{READY}");
+            std::io::stdout().flush().unwrap();
+            // EOF also releases the helper if the parent test exits early.
+            std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()).unwrap();
+            return;
+        }
+
+        let (journal, first, id, branch, head) = export_bundle_fixture();
+        let dir = tempdir().unwrap();
+        let remote = dir.path().join("shared remote");
+        push_session_bundle_directory(first.path(), &remote, None, None).unwrap();
+        let (next, _, _, next_head) = export_bundle_with_extra_message(&journal, id, branch);
+        let mut writer = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "sync::tests::push_can_advance_the_same_head_after_a_competing_writer_is_killed",
+                "--nocapture",
+            ])
+            .env(SESSION_DIR, remote_session_dir(&remote, id))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let reader = BufReader::new(writer.stdout.take().unwrap());
+        assert!(
+            reader.lines().any(|line| line.unwrap().ends_with(READY)),
+            "child could not acquire lock"
+        );
+        let push =
+            || push_session_bundle_directory(next.path(), &remote, Some(branch), Some(&head));
+        let concurrent = push();
+        writer.kill().unwrap();
+        assert!(!writer.wait().unwrap().success());
+        assert!(
+            concurrent
+                .unwrap_err()
+                .to_string()
+                .contains("remote state lock")
+        );
+
+        let committed = push().unwrap();
+        assert_eq!(committed.previous_head, Some(head));
+        assert_eq!(committed.new_head, next_head);
+        let pulled = tempdir().unwrap();
+        let restored = pull_session_bundle_directory(&remote, id, pulled.path(), None).unwrap();
+        assert_eq!(restored.bundle_hash, committed.bundle_hash);
     }
 
     #[test]
-    fn advancing_a_directory_format_remote_reuses_its_original_bytes() {
-        let (db, original, id, branch, head) = export_bundle_fixture();
-        let hash = read_manifest(original.path()).unwrap().bundle_hash;
+    fn directory_only_remote_rejects_publication_and_keeps_the_original_head() {
+        let (_, bundle, id, _, _) = export_bundle_fixture();
         let remote = tempdir().unwrap();
+        let old = remote_session_dir(remote.path(), SessionId::new());
+        fs::create_dir_all(old.join("bundles")).unwrap();
+        let heads = old.join(SESSION_BT_REMOTE_HEADS);
+        fs::write(&heads, b"old heads").unwrap();
+        let err =
+            push_session_bundle_directory(bundle.path(), remote.path(), None, None).unwrap_err();
+        assert!(err.to_string().contains("without a content database"));
+        assert!(RemoteContent::open(remote.path()).is_err());
+        assert_eq!(fs::read(heads).unwrap(), b"old heads");
+        assert!(!remote_session_dir(remote.path(), id).exists());
+        assert!(!remote.path().join("content.sqlite").exists());
+    }
+
+    #[test]
+    fn obsolete_heads_are_rejected_without_changing_the_stored_snapshot() {
+        let (_, bundle, id, _, _) = export_bundle_fixture();
+        let remote = tempdir().unwrap();
+        let published =
+            push_session_bundle_directory(bundle.path(), remote.path(), None, None).unwrap();
         let session = remote_session_dir(remote.path(), id);
-        let legacy = session.join("bundles").join(hash.sha256_hex());
-        copy_dir_contents(original.path(), &legacy).unwrap();
-        write_remote_state(
-            &session,
-            &SessionBundleRemoteState {
-                schema_version: 1,
-                session_id: id,
-                default_branch_id: Some(branch),
-                branch_heads: vec![SessionBundleRemoteHead {
-                    branch_id: branch,
-                    head_event_hash: head.clone(),
-                    bundle_hash: hash.clone(),
-                }],
-            },
+        let mut heads = read_existing_remote_state(&session, id).unwrap();
+        heads.schema_version = 1;
+        write_remote_state(&session, &heads).unwrap();
+        let old = fs::read(session.join(SESSION_BT_REMOTE_HEADS)).unwrap();
+        let restored = tempdir().unwrap();
+        assert!(pull_session_bundle_directory(remote.path(), id, restored.path(), None).is_err());
+        assert!(push_session_bundle_directory(bundle.path(), remote.path(), None, None).is_err());
+        assert_eq!(
+            fs::read(session.join(SESSION_BT_REMOTE_HEADS)).unwrap(),
+            old
+        );
+        // Restoring by snapshot reads the independently addressed content.
+        pull_session_bundle_snapshot(
+            remote.path(),
+            id,
+            restored.path(),
+            None,
+            Some(&published.bundle_hash),
         )
         .unwrap();
-        let first = tempdir().unwrap();
-        pull_session_bundle_directory(remote.path(), id, first.path(), None).unwrap();
-        assert_eq!(
-            fs::read(first.path().join(SESSION_BT_EVENTS)).unwrap(),
-            fs::read(legacy.join(SESSION_BT_EVENTS)).unwrap()
-        );
-        assert!(!remote.path().join("content.sqlite").exists());
-
-        let (grown, _, _, _) = export_bundle_with_extra_message(&db, id, branch);
-        let delta =
-            push_session_bundle_directory(grown.path(), remote.path(), None, Some(&head)).unwrap();
-        let storage = rusqlite::Connection::open(remote.path().join("content.sqlite")).unwrap();
-        let original_events = fs::read(legacy.join(SESSION_BT_EVENTS)).unwrap();
-        let first_line = original_events
-            .split_inclusive(|b| *b == b'\n')
-            .next()
-            .unwrap();
-        let range_count: u64 = storage
-            .query_row(
-                "SELECT COUNT(*) FROM objects WHERE hash=? AND bytes IS NULL",
-                [&sha2::Sha256::digest(first_line)[..]],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(range_count, 1);
-        let bytes: u64 = storage
-            .query_row("SELECT SUM(length(bytes)) FROM objects", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(bytes, delta.new_bytes);
-        for (snapshot, expected) in [(&hash, original.path()), (&delta.bundle_hash, grown.path())] {
-            let restored = tempdir().unwrap();
-            pull_session_bundle_snapshot(remote.path(), id, restored.path(), None, Some(snapshot))
-                .unwrap();
-            assert_eq!(
-                fs::read(restored.path().join(SESSION_BT_EVENTS)).unwrap(),
-                fs::read(expected.join(SESSION_BT_EVENTS)).unwrap()
-            );
-        }
     }
 
     fn export_bundle_fixture() -> (

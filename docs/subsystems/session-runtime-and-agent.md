@@ -71,6 +71,11 @@ The agent loop may emit runtime-facing turn results, but it must not write direc
 
 ## Storage Model
 
+Tool and approval projections use the session ID and provider call ID as their
+composite key. Opening a journal with the obsolete single-key layout fails
+before the store changes it. A newly configured spend budget starts with zero
+settled spend. Reopening the journal preserves its recorded accounting.
+
 The canonical record is the Belltower-owned SQLite store.
 
 At minimum it includes:

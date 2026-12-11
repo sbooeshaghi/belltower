@@ -4,16 +4,11 @@ use bt_core::{BelltowerError, PortableHash, Result, SessionId};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::{
-    fs,
-    io::{Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{fs, io::Write, path::Path, time::Duration};
 
 const DATABASE: &str = "content.sqlite";
 const APPLICATION_ID: i32 = i32::from_be_bytes(*b"BTSY");
-const VERSION: i32 = 1;
+const VERSION: i32 = 2;
 
 pub enum RemoteSnapshotScope {
     Session(SessionId),
@@ -38,7 +33,6 @@ pub struct RemoteStorageReport {
 
 pub struct RemoteContent {
     db: Connection,
-    pub(super) root: PathBuf,
 }
 
 fn storage(e: rusqlite::Error) -> BelltowerError {
@@ -48,7 +42,14 @@ fn storage(e: rusqlite::Error) -> BelltowerError {
 impl RemoteContent {
     pub fn open(remote: &Path) -> Result<Self> {
         fs::create_dir_all(remote)?;
-        let mut db = Connection::open(remote.join(DATABASE)).map_err(storage)?;
+        let database = remote.join(DATABASE);
+        let sessions = remote.join(super::SESSION_BT_REMOTE_SESSIONS_DIR);
+        if sessions.try_exists()? && !database.try_exists()? {
+            return Err(BelltowerError::Storage(
+                "remote contains session directories without a content database; use a fresh remote".into(),
+            ));
+        }
+        let mut db = Connection::open(database).map_err(storage)?;
         db.busy_timeout(Duration::from_secs(10)).map_err(storage)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -59,13 +60,11 @@ impl RemoteContent {
                 .map_err(storage)?
                 .exists([])
                 .map_err(storage)?
+            && !sessions.try_exists()?
         {
             tx.execute_batch(
                 "CREATE TABLE objects (
-                id INTEGER PRIMARY KEY, hash BLOB NOT NULL UNIQUE, bytes BLOB,
-                legacy_path TEXT, start INTEGER, size INTEGER,
-                CHECK ((bytes IS NOT NULL AND legacy_path IS NULL)
-                    OR (bytes IS NULL AND legacy_path IS NOT NULL AND start >= 0 AND size >= 0))
+                id INTEGER PRIMARY KEY, hash BLOB NOT NULL UNIQUE, bytes BLOB NOT NULL
              );
              CREATE TABLE files (
                 hash TEXT PRIMARY KEY, parts BLOB NOT NULL
@@ -83,10 +82,7 @@ impl RemoteContent {
         }
         require_format(&tx)?;
         tx.commit().map_err(storage)?;
-        Ok(Self {
-            db,
-            root: remote.canonicalize()?,
-        })
+        Ok(Self { db })
     }
 
     pub fn read_only(remote: &Path) -> Result<Self> {
@@ -94,10 +90,7 @@ impl RemoteContent {
             Connection::open_with_flags(remote.join(DATABASE), OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .map_err(storage)?;
         require_format(&db)?;
-        Ok(Self {
-            db,
-            root: remote.canonicalize()?,
-        })
+        Ok(Self { db })
     }
 
     /// Publish the original manifest and its verified inventory in one transaction.
@@ -110,26 +103,6 @@ impl RemoteContent {
         manifest: &[u8],
         files: impl IntoIterator<Item = (&'a str, &'a PortableHash)>,
     ) -> Result<RemoteStorageReport> {
-        self.publish_files(kind, snapshot, dir, manifest, files, false)
-    }
-
-    pub(super) fn publish_files<'a>(
-        &mut self,
-        kind: RemoteSnapshotScope,
-        snapshot: &PortableHash,
-        dir: &Path,
-        manifest: &[u8],
-        files: impl IntoIterator<Item = (&'a str, &'a PortableHash)>,
-        legacy: bool,
-    ) -> Result<RemoteStorageReport> {
-        let backing =
-            if legacy {
-                Some(dir.strip_prefix(&self.root).map_err(|_| {
-                    BelltowerError::Storage("legacy snapshot outside remote".into())
-                })?)
-            } else {
-                None
-            };
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -150,14 +123,7 @@ impl RemoteContent {
             .prepare_cached("SELECT 1 FROM files WHERE hash=?")
             .map_err(storage)?;
         if !exists.exists([manifest_hash.as_str()]).map_err(storage)? {
-            store_file(
-                &tx,
-                "manifest.json",
-                &manifest_hash,
-                manifest,
-                backing,
-                &mut report,
-            )?;
+            store_file(&tx, "manifest.json", &manifest_hash, manifest, &mut report)?;
         }
         for (name, hash) in files {
             validate_bundle_relative_path(name)?;
@@ -170,7 +136,7 @@ impl RemoteContent {
                     "source changed during push: {name}"
                 )));
             }
-            store_file(&tx, name, hash, &bytes, backing, &mut report)?;
+            store_file(&tx, name, hash, &bytes, &mut report)?;
         }
         drop(exists);
         tx.execute(
@@ -216,36 +182,12 @@ impl RemoteContent {
         let ids: Vec<i64> = serde_json::from_slice(&parts)?;
         let mut get = self
             .db
-            .prepare_cached("SELECT bytes, legacy_path, start, size FROM objects WHERE id=?")
+            .prepare_cached("SELECT bytes FROM objects WHERE id=?")
             .map_err(storage)?;
         let mut digest = Sha256::new();
         let mut len = 0;
         for id in ids {
-            let mut rows = get.query([id]).map_err(storage)?;
-            let row = rows.next().map_err(storage)?.ok_or_else(|| {
-                BelltowerError::Storage(format!("remote content object {id} missing"))
-            })?;
-            let bytes = match row.get::<_, Option<Vec<u8>>>(0).map_err(storage)? {
-                Some(bytes) => bytes,
-                None => {
-                    let path: String = row.get(1).map_err(storage)?;
-                    let start: u64 = row.get(2).map_err(storage)?;
-                    let size: u64 = row.get(3).map_err(storage)?;
-                    let path = self.root.join(path).canonicalize()?;
-                    if !path.starts_with(self.root.join("sessions")) {
-                        return Err(BelltowerError::Storage(
-                            "legacy content outside remote sessions".into(),
-                        ));
-                    }
-                    let mut file = fs::File::open(path)?;
-                    file.seek(SeekFrom::Start(start))?;
-                    let mut bytes = Vec::new();
-                    if file.take(size).read_to_end(&mut bytes)? as u64 != size {
-                        return Err(BelltowerError::Storage("truncated legacy content".into()));
-                    }
-                    bytes
-                }
-            };
+            let bytes: Vec<u8> = get.query_row([id], |row| row.get(0)).map_err(storage)?;
             output.write_all(&bytes)?;
             digest.update(&bytes);
             len += bytes.len() as u64;
@@ -271,7 +213,7 @@ fn header(db: &Connection) -> Result<(i32, i32)> {
 fn require_format(db: &Connection) -> Result<()> {
     if header(db)? != (APPLICATION_ID, VERSION) {
         return Err(BelltowerError::Storage(
-            "unrecognized remote content database".into(),
+            "unsupported remote content database format; use a fresh remote".into(),
         ));
     }
     Ok(())
@@ -297,26 +239,14 @@ fn store_file(
     name: &str,
     hash: &PortableHash,
     bytes: &[u8],
-    backing: Option<&Path>,
     report: &mut RemoteStorageReport,
 ) -> Result<()> {
     let mut find = db
         .prepare_cached("SELECT id FROM objects WHERE hash=?")
         .map_err(storage)?;
     let mut insert = db
-        .prepare_cached("INSERT INTO objects(hash,bytes,legacy_path,start,size) VALUES (?,?,?,?,?)")
+        .prepare_cached("INSERT INTO objects(hash,bytes) VALUES (?,?)")
         .map_err(storage)?;
-    let backing_path = backing.map(|dir| dir.join(name));
-    let source = backing_path
-        .as_deref()
-        .map(|p| {
-            p.to_str()
-                .map(|path| path.replace(std::path::MAIN_SEPARATOR, "/"))
-                .ok_or_else(|| BelltowerError::Storage("non-UTF-8 legacy path".into()))
-        })
-        .transpose()?;
-    let source = source.as_deref();
-    let mut offset = 0_u64;
     let mut parts = Vec::new();
     let records = name.ends_with(".jsonl") || name.ends_with(".json");
     for part in bytes.split_inclusive(|b| records && *b == b'\n') {
@@ -328,24 +258,12 @@ fn store_file(
         parts.push(match id {
             Some(id) => id,
             None => {
-                let data = if source.is_some() { None } else { Some(part) };
-                insert
-                    .execute(params![
-                        &key[..],
-                        data,
-                        source,
-                        source.map(|_| offset),
-                        source.map(|_| part.len() as u64)
-                    ])
-                    .map_err(storage)?;
-                if data.is_some() {
-                    report.new_objects += 1;
-                    report.new_bytes += part.len() as u64;
-                }
+                insert.execute(params![&key[..], part]).map_err(storage)?;
+                report.new_objects += 1;
+                report.new_bytes += part.len() as u64;
                 db.last_insert_rowid()
             }
         });
-        offset += part.len() as u64;
     }
     db.execute(
         "INSERT INTO files VALUES (?,?)",
@@ -383,6 +301,29 @@ mod tests {
             assert_ne!(first.new_snapshot, second.new_snapshot);
             assert_eq!(first.new_objects + second.new_objects, 1);
         });
+    }
+
+    #[test]
+    fn previous_content_format_rejects_reads_and_writes_without_changing_evidence() {
+        let remote = tempfile::tempdir().unwrap();
+        let db = Connection::open(remote.path().join(DATABASE)).unwrap();
+        db.pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        db.pragma_update(None, "user_version", 1).unwrap();
+        db.execute_batch(
+            "CREATE TABLE objects(legacy_path TEXT);
+            INSERT INTO objects VALUES ('original');",
+        )
+        .unwrap();
+        assert!(RemoteContent::open(remote.path()).is_err());
+        assert!(RemoteContent::read_only(remote.path()).is_err());
+        assert_eq!(header(&db).unwrap(), (APPLICATION_ID, 1));
+        assert_eq!(
+            db.query_row("SELECT legacy_path FROM objects", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "original"
+        );
     }
 
     #[test]
