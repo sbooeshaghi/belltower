@@ -271,11 +271,8 @@ static NSString *directPeer(NSURL *url) {
                }];
 }
 - (void)signInFromDirectory {
-    NSURL *url = [self previousWorkspace] ?: [self.directory workspaceURL:self.host[@"workspace"]];
-    NSURL *route = [self.directory route:url];
-    NSString *destination = route && self.needsSignIn ? route.URLByDeletingLastPathComponent.lastPathComponent : @"account";
     self.returnHomeAfterSignIn = YES;
-    [self openWeb:[NSURL URLWithString:[self.origin stringByAppendingFormat:@"/connect/login/%@",destination]]];
+    [self openWeb:[NSURL URLWithString:[self.origin stringByAppendingString:@"/connect/login/account"]]];
 }
 - (void)checkJoinedAccount {
     // Both Home and the active device sidebar must drop stale shortcuts before a recheck.
@@ -435,11 +432,8 @@ static NSString *directPeer(NSURL *url) {
     NSURL *device = state[@"local"] ? [NSURL URLWithString:state[@"local"]] : nil;
     NSURL *publicRoute = [self.directory workspaceURL:state[@"workspace"]];
     [self.directory setDeviceURL:device route:publicRoute];
-    NSMutableDictionary *info = [state mutableCopy];
-    info[@"canResume"] =
-        @([self previousWorkspace] != nil || [self.directory workspaceURL:state[@"workspace"]] != nil);
     [self.home callAsyncJavaScript:@"window.showHost(info)"
-                         arguments:@{@"info" : info}
+                         arguments:@{@"info" : state}
                            inFrame:nil
                     inContentWorld:WKContentWorld.pageWorld
                  completionHandler:nil];
@@ -458,16 +452,11 @@ static NSString *directPeer(NSURL *url) {
         [self display:self.home];
         [self.home evaluateJavaScript:@"window.showPage('host')" completionHandler:nil];
     } else if (!self.discovered && self.onHome && !self.web.URL && !self.web.isLoading &&
-               !self.waitingForHost && !self.openingKey) {
-        NSURL *route = device ?: [self.directory route:[self previousWorkspace] ?: publicRoute];
-        if (route) {
-            self.discovered = YES;
-            [self loadRoute:route];
-        }
+               !self.waitingForHost && !self.openingKey && [self.directory isDeviceURL:device]) {
+        // Home chooses remote destinations from the verified directory.
+        self.discovered = YES;
+        [self loadRoute:device];
     }
-}
-- (NSURL *)previousWorkspace {
-    return self.directory.previousWorkspace;
 }
 - (void)drawDirectory {
     NSArray *entries = self.directory.entries;
@@ -644,11 +633,8 @@ static NSString *directPeer(NSURL *url) {
                   [self.directory signOut];
                   if (result[@"changedAccount"])
                       [self.directory useAccount:result[@"changedAccount"]];
-                  if (self.openingKey || result[@"changedAccount"]) {
+                  if (self.openingKey || result[@"changedAccount"])
                       [self showHome:nil];
-                      if (result[@"changedAccount"])
-                          [self loadRoute:route];
-                  }
                   [self drawDirectory];
                   return;
               }
@@ -673,20 +659,6 @@ static NSString *directPeer(NSURL *url) {
               self.web.shellReady = self.web.shellReady || [result[@"ready"] boolValue];
               [self pruneRecentViews];
               self.members = result[@"members"];
-              NSURL *legacy = [self previousWorkspace];
-              if (parameter(legacy, @"space") && [[self.directory route:legacy] isEqual:route]) {
-                  NSString *key = [self.directory keyAt:legacy space:parameter(legacy, @"space")];
-                  if (key && [self.directory entryURL:key])
-                      [self.directory visit:key task:parameter(legacy, @"task") peer:nil];
-              }
-              // Keep only the host route for the next launch. Per-workspace chat IDs live in the directory.
-              if (!self.web.device && (!self.onHome || self.openingKey || !legacy || [[self.directory route:legacy] isEqual:route]))
-                  [self.directory rememberHost:route];
-              if (self.returnHomeAfterSignIn) {
-                  self.activeKey = nil; // Signing in on Home did not open a chat.
-                  [self showWorkspaces:nil];
-                  return;
-              }
               self.restoreTask = nil;
               NSString *peer = self.restorePeer;
               self.restorePeer = nil;
@@ -947,12 +919,6 @@ static NSString *directPeer(NSURL *url) {
     if ([action isEqual:@"compose"]) {
         NSURL *url = [self.directory destination:value kind:@"new" identifier:nil];
         if (url) [self switchWorkspace:value destination:url];
-        return;
-    }
-    if ([action isEqual:@"resume"]) {
-        NSURL *url = [self previousWorkspace] ?: [self.directory workspaceURL:self.host[@"workspace"]];
-        if (self.needsSignIn) [self signInFromDirectory];
-        else if (url) [self join:url.absoluteString];
         return;
     }
     if ([action isEqual:@"signin"]) { [self signInFromDirectory]; return; }

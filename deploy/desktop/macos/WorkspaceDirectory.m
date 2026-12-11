@@ -65,14 +65,6 @@ static BOOL isChatItem(NSDictionary *item) {
     dest.percentEncodedFragment = source.percentEncodedFragment;
     return dest.URL;
 }
-- (NSURL *)previousWorkspace {
-    return [self workspaceURL:[_defaults stringForKey:@"lastWorkspace"]];
-}
-- (void)rememberHost:(NSURL *)url {
-    NSURL *route = [self route:url];
-    if (route)
-        [_defaults setObject:route.absoluteString forKey:@"lastWorkspace"];
-}
 - (NSString *)keyAt:(NSURL *)url space:(NSString *)space {
     NSURL *route = [self route:url];
     return route && isID(space)

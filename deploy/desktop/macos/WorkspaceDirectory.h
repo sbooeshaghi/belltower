@@ -10,8 +10,6 @@
 - (BOOL)isDeviceURL:(NSURL *)url;
 - (BOOL)isDeviceKey:(NSString *)key;
 - (NSURL *)deviceDestination:(NSURL *)url;
-- (NSURL *)previousWorkspace;
-- (void)rememberHost:(NSURL *)route;
 - (NSArray<NSDictionary *> *)entries;
 - (NSString *)accountSubject;
 - (void)useAccount:(NSString *)subject;
