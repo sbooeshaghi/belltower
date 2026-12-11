@@ -212,7 +212,11 @@ At minimum Belltower should detect:
 backend after ignoring the query, fragment, trailing slash, and a trailing
 `/v1`. Setup and readiness both use that backend's available models.
 A connection inventory uses one backend observation for its model list and
-readiness result.
+readiness result. The CLI's status and doctor commands share a fresh discovery
+pass across their readiness, connection inventory, and local backend sections.
+Model setup reuses the inventory shown during selection when checking the
+selected model. Provider validation still checks the configured inference
+endpoint, and model identity evidence is still observed at provider call time.
 
 After a successful provider probe, `bt-readiness` reports whether the
 matched backend exposes models and whether the configured default appears
