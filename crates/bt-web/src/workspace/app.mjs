@@ -1060,12 +1060,14 @@ async function start() {
   function drawModel() {
     const session = selected?.session;
     const button = $('change-model');
-    button.hidden = !session || (!live && !session.model_id);
-    $('chat-reasoning').hidden = !session || !live;
+    const textOnly = hosted?.text_only;
+    button.hidden = !session || ((!live || textOnly) && !session.model_id);
+    button.disabled = Boolean(textOnly);
+    $('chat-reasoning').hidden = !session || !live || textOnly;
     if (button.hidden) return;
     const fallback = live?.connections.find(c => c.id === session.connection_id)?.default_model;
     const id = session.model_id || fallback || 'Model';
-    if (live) {
+    if (live && !textOnly) {
       const view = selected, revision = session.settings_revision_id;
       if (hosted?.reasoning_levels && view.requestedReasoning !== revision) {
         view.requestedReasoning = revision;
@@ -1081,8 +1083,8 @@ async function start() {
         setting?.effort, value => setEffort(view,value), !setting || setting.pinned);
     }
     const label = [id, session.provider_endpoint].filter(Boolean).join(' · ');
-    button.textContent = [id.split('/').pop(), session.provider_endpoint].filter(Boolean).join(' · ') + ' ▾';
-    const action = live ? 'Change model' : 'Browse recorded models';
+    button.textContent = [id.split('/').pop(), session.provider_endpoint].filter(Boolean).join(' · ') + (textOnly ? '' : ' ▾');
+    const action = textOnly ? 'Model' : live ? 'Change model' : 'Browse recorded models';
     button.title = action + ' · ' + label;
     button.setAttribute('aria-label', action + ': ' + label);
   }
@@ -2883,7 +2885,7 @@ async function start() {
     input.placeholder = 'Ask the agent, or @mention a teammate…';
     const warmCatalog = () => {
       const connection = selected?.session.connection_id || live.connections[0]?.id;
-      if (connection && !document.hidden) Promise.resolve(live.catalog(connection)).catch(() => {});
+      if (!hosted?.text_only && connection && !document.hidden) Promise.resolve(live.catalog(connection)).catch(() => {});
     };
     warmCatalog();
     setInterval(warmCatalog, 300_000);

@@ -24,6 +24,7 @@ const sessions = {
 const file = (route, space) => route === clone ? 'clone.csv' : space === first ? 'plate.csv' : 'coefficients.txt';
 const audiences = new Map(), posts = [], roots = [], errors = [], invitations = [];
 let subject = owner, failFirstPost = true;
+const guestCatalogs = [];
 let textOnly = false, pending = [], readiness = 'ready', peerError, workspaceError;
 const index = await readFile(new URL('index.html', assets), 'utf8');
 const browser = await chromium.launch({
@@ -40,7 +41,7 @@ try {
     if (peerError) {
       if (path === host) return intercept.fulfill({contentType:'text/html',
         body:'<p id="loading"></p><script type="module" src="/connect/bootstrap.mjs"></script>'});
-      if (path === '/connect/hosts/'+host.split('/')[2]) return intercept.fulfill(peerError);
+      if (path === '/connect/hosts/'+host.split('/')[2]) return peerError === 'network' ? intercept.abort() : intercept.fulfill(peerError);
       const name = path.split('/').at(-1);
       const source = path.startsWith('/connect/assets/') ? new URL(name,assets) : new URL('../routed-host/'+name,import.meta.url);
       return intercept.fulfill({contentType:'text/javascript',body:await readFile(source)});
@@ -78,6 +79,10 @@ try {
     if (w !== 'w' || !chats) return intercept.fulfill({status:404});
     if (part === 'chats' && workspaceError) return intercept.fulfill({status:503,contentType:'text/plain',body:workspaceError});
     if (part === 'chats') return json({sessions:chats,incoming:{},direct_incoming:{}});
+    if (textOnly && (part === 'models' || part === 'connections')) {
+      guestCatalogs.push(path);
+      return intercept.fulfill({status:403});
+    }
     if (part === 'connections') return json({connections:[{id:'openrouter',default_model:'lab/default'}]});
     if (part === 'models') return path.endsWith('/endpoints') ? json({endpoints:[{provider:'Test provider',tag:'test-provider',supported_parameters:['reasoning']}]}) : json({
       connections:[{provider:'openrouter',default_model:'lab/default',probe_ready:readiness==='ready',readiness_state:readiness,
@@ -145,6 +150,7 @@ try {
     await page.locator('.file-link').getByText(name,{exact:true}).waitFor();
   }
   for (const [failure, message] of [
+    ['network', 'OpenSci could not look up the host.'],
     [{status:503,json:{code:'host_offline'}}, 'This host is offline.'],
     [{status:503,contentType:'text/plain',body:'OpenSci unavailable'}, 'OpenSci could not look up the host.'],
     [{status:404}, 'This host is not enrolled.'],
@@ -167,6 +173,7 @@ try {
   for (const guest of [true,false]) {
     textOnly = guest;
     subject = 'alice';
+    sessions[host][first][0].model_id = 'lab/default';
     pending = history(approve);
     await open(host,first,labChat);
     const actions = page.locator('#live-actions');
@@ -174,15 +181,20 @@ try {
     if (guest) {
       await actions.getByText('Waiting for the host owner to review the tool request.').waitFor();
       assert.equal(await actions.getByRole('button').count(),0);
+      const model = page.getByRole('button',{name:'Model: lab/default'});
+      assert.equal(await model.isDisabled(),true);
     } else {
       await actions.getByRole('button',{name:'Approve once'}).waitFor();
       await actions.getByRole('button',{name:'Deny',exact:true}).waitFor();
     }
+    delete sessions[host][first][0].model_id;
     pending = history(ask,{TurnFinished:{status:'awaiting_input'}});
     await open(host,first,labChat);
     if (guest) {
       await actions.getByText('Waiting for the host owner to answer the agent’s question.').waitFor();
       assert.equal(await actions.getByRole('textbox').count(),0);
+      assert.equal(await page.locator('#change-model').isVisible(),false);
+      assert.deepEqual(guestCatalogs,[]);
     } else {
       await actions.getByRole('textbox',{name:'Which sample?'}).waitFor();
     }
@@ -317,7 +329,7 @@ try {
   await page.locator('#chat-reasoning select').selectOption('high');
   await page.waitForFunction(() => document.querySelector('#chat-reasoning select').value === 'high');
   assert.equal(await page.locator('#chat-folder span').textContent(),'/workspace/Proofs');
-  assert.equal(await page.locator('#participants').textContent(),'Members (2)');
+  await page.waitForFunction(() => document.getElementById('participants').textContent === 'Members (2)');
   assert.equal(roots[0].data.model_id,'lab/alternate');
   assert.equal(roots[0].root.provider_endpoint,null);
   assert.equal(posts.length,2);
