@@ -1,0 +1,80 @@
+"""Run the released SQLite and TLS startup paths on a selectable CPU, using only loopback."""
+import argparse
+import json
+import os
+from pathlib import Path
+import socket
+import socketserver
+import subprocess
+import tempfile
+import threading
+import time
+from urllib.error import URLError
+from urllib.request import ProxyHandler, build_opener
+
+
+def check_server(bundle, runner, root, env):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    journal = root / "chat.sqlite"
+    http = build_opener(ProxyHandler({}))
+    server = subprocess.Popen([*runner, bundle / "bt-server", "--host", "127.0.0.1",
+                               "--port", str(port), "--database", journal], env=env)
+    try:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if server.poll() is not None:
+                raise RuntimeError(f"bt-server exited with {server.returncode} before opening its journal")
+            try:
+                with http.open(f"http://127.0.0.1:{port}/health", timeout=1) as response:
+                    if json.load(response)["status"] == "ok" and journal.is_file():
+                        return
+            except (URLError, ConnectionError, TimeoutError):
+                pass
+            time.sleep(.1)
+        raise TimeoutError("bt-server did not open its journal and serve /health")
+    finally:
+        if server.poll() is None:
+            server.terminate()
+        server.wait(timeout=10)
+
+
+class ClientHello(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.settimeout(3)
+        header = self.request.recv(6, socket.MSG_WAITALL)
+        if header.startswith(b"\x16\x03") and header[5:] == b"\x01":
+            self.server.received.set()
+        # End before certificate exchange. Model setup must survive loss of the provider.
+
+
+def check_provider(bundle, runner, root, env):
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), ClientHello) as tls:
+        tls.received = threading.Event()
+        (root / "config.toml").write_text(
+            f'[connections.openrouter]\nbase_url = "https://127.0.0.1:{tls.server_address[1]}/v1"\n'
+        )
+        threading.Thread(target=tls.serve_forever, daemon=True).start()
+        try:
+            result = subprocess.run([*runner, bundle / "belltower", "setup", "--non-interactive",
+                                     "--connection", "openrouter", "--api-key", "fixture-key"],
+                                    env=env, check=True, capture_output=True, text=True, timeout=45)
+            if not tls.received.is_set() or "Default connection set to `openrouter`" not in result.stdout:
+                raise AssertionError("Model setup did not complete after starting a real TLS handshake")
+        finally:
+            tls.shutdown()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bundle", type=Path)
+    parser.add_argument("runner", nargs=argparse.REMAINDER, help="e.g. qemu-x86_64 -cpu qemu64")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        env = {"HOME": tmp, "PATH": os.defpath, "BELLTOWER_CONFIG_DIR": tmp,
+               "BELLTOWER_AUTH_STORE": "file", "TOKIO_WORKER_THREADS": "2"}
+        check_server(args.bundle.resolve(), args.runner, root, env)
+        check_provider(args.bundle.resolve(), args.runner, root, env)
+    print("The server opened SQLite and model setup completed after sending a TLS ClientHello.")

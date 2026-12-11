@@ -11,7 +11,7 @@ For an invitation, open the original link and choose **Open in Belltower**. To h
 
 ## Install the Mac CLI
 
-Download the v0.1.7 CLI archive for [Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.7/belltower-v0.1.7-aarch64-apple-darwin.tar.gz) or [Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.7/belltower-v0.1.7-x86_64-apple-darwin.tar.gz). Run `shasum -a 256` on the downloaded file and compare it with its entry in the release’s [SHA256SUMS](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.7/SHA256SUMS).
+Download the v0.1.8 CLI archive for [Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.8/belltower-v0.1.8-aarch64-apple-darwin.tar.gz) or [Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.8/belltower-v0.1.8-x86_64-apple-darwin.tar.gz). Run `shasum -a 256` on the downloaded file and compare it with its entry in the release’s [SHA256SUMS](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.8/SHA256SUMS).
 
 Expand the archive and keep all four executables together. In Terminal, type `cd` followed by a space, drag the extracted folder into the window, and press Return. Run `./belltower --version` to verify the install and `./belltower` to open a terminal chat. A local CLI chat runs without Docker or OpenSci sign-in.
 
@@ -41,6 +41,8 @@ To connect remotely, approve the server’s code with ORCID in a browser on any 
 Use `belltower host` to enable remote access later, `belltower host status` to check the connection and `belltower host stop` to disconnect. Use `belltower service containers` to enable an accessible Docker engine. `belltower service stop` and `belltower service start` control the whole server. Host identity and workspace access live in `~/.belltower-host`. The personal chat journal and provider settings live in the owner's Belltower config directory.
 
 The installer uses a systemd user service when available and otherwise starts a detached process. To keep a systemd user service running after the last logout or start it at boot, the account may need lingering enabled by its administrator. Rerunning the installer verifies and repairs the release. To switch an already-running service to the newly installed binaries, stop and start it when its users are ready.
+
+If v0.1.7 stopped with `Illegal instruction` on x86-64 Linux, rerun the installer to get v0.1.8 or later, then run `belltower`. The new build supports processors without AVX2 and reuses saved provider credentials.
 
 [Agent installation guide](agent-install.md) · [Team site on your own domain](../deploy/reference-host/README.md)
 

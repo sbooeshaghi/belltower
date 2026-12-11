@@ -695,11 +695,11 @@ async fn run_chat_mode(args: ChatArgs, launch_mode: TuiLaunchMode) -> Result<()>
         let status = spawn_tui(server, &args, launch_mode)?;
         return check_tui_exit(status);
     }
-    if !args.no_setup {
-        onboarding::first_run().await?;
-    }
     if launcher::service_available() {
         launcher::run_service("ensure", None)?;
+    }
+    if !args.no_setup {
+        onboarding::first_run().await?;
     }
     let mut launch =
         prepare_runtime(args.clone(), None, "belltower", LaunchNoticeTarget::Stdout).await?;

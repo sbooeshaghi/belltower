@@ -95,6 +95,8 @@ def check(executable):
         root = Path(tmp)
         config = root / "config"
         config.mkdir()
+        runtime = root / "run"
+        runtime.mkdir(mode=0o700)
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -103,7 +105,9 @@ def check(executable):
                 f'base_url = "http://127.0.0.1:{provider.server_port}/v1"\ndefault_model = "gpt-5.4"\n')
         env = dict(os.environ, HOME=tmp, BELLTOWER_CONFIG_DIR=str(config),
                    BT_HOST_STATE=str(root / "host"), TERM="xterm-256color",
-                   BELLTOWER_AUTH_STORE="file")
+                   BELLTOWER_AUTH_STORE="file", XDG_CONFIG_HOME=str(root / "xdg-config"),
+                   XDG_RUNTIME_DIR=str(runtime),
+                   DBUS_SESSION_BUS_ADDRESS=f"unix:path={root}/no-test-bus")
         env.pop("EXA_API_KEY", None)
         env.pop("OPENAI_API_KEY", None)
         for name in ("PYTHONHOME", "BELLTOWER_SERVICE_LAUNCHER"):
@@ -111,6 +115,16 @@ def check(executable):
         def service(command):
             return subprocess.check_output([executable, "service", command], env=env, text=True, cwd=tmp)
         try:
+            with socket.socket() as occupied:
+                occupied.bind(("127.0.0.1", port))
+                occupied.listen()
+                term = Terminal(executable, env, tmp)
+                try:
+                    before = term.expect(f"Port {port} is already in use".encode())
+                    assert b"Welcome to Belltower" not in before
+                    assert not (config / "onboarding-complete").exists()
+                finally:
+                    term.close()
             service("start")
             term = Terminal(executable, env, tmp)
             try:

@@ -52,6 +52,9 @@ The current operator contract is:
 - a normal launch reuses a running server after an authenticated compatibility
   check. A fresh helper needs a free journal. If it exits during startup,
   the launcher reports the exit immediately.
+- on an installed Linux host, verify the private server before offering first-run
+  account or provider setup. Report a port conflict or worker exit in the terminal
+  so the user can correct it and reopen the same workspace.
 - fresh chat startup probes readiness for only the selected connection, plus
   `local` when implicit fallback is needed; full multi-connection inspection
   remains available through `doctor`, `/status`, and readiness/model inventory

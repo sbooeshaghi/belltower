@@ -102,7 +102,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-musl
             archive: tar.gz
             exe_suffix: ""
@@ -152,6 +152,13 @@ jobs:
           echo "CC_${target_env}=musl-gcc" >> "$GITHUB_ENV"
           echo "AR_${target_env}=ar" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_${target_env^^}_LINKER=musl-gcc" >> "$GITHUB_ENV"
+          if [[ "$TARGET" == x86_64-unknown-linux-musl ]]; then
+            # SQLite and TLS compile C as well as Rust. Target the released CPU, including on newer runners.
+            echo "CFLAGS_$target_env=-march=x86-64 -mtune=generic" >> "$GITHUB_ENV"
+            echo "CXXFLAGS_$target_env=-march=x86-64 -mtune=generic" >> "$GITHUB_ENV"
+            echo "CARGO_TARGET_${target_env^^}_RUSTFLAGS=-C target-cpu=x86-64" >> "$GITHUB_ENV"
+            sudo apt-get install -y --no-install-recommends qemu-user
+          fi
 
       - name: Build binary
         shell: bash
@@ -171,6 +178,10 @@ jobs:
           test -f "target/${{ matrix.target }}/release/bt-server${{ matrix.exe_suffix }}"
           test -f "target/${{ matrix.target }}/release/bt-tui${{ matrix.exe_suffix }}"
           test -f "target/${{ matrix.target }}/release/bt-record${{ matrix.exe_suffix }}"
+
+      - name: Open a journal and start provider TLS on baseline x86-64
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: python3 deploy/routed-host/check-linux-cpu target/x86_64-unknown-linux-musl/release qemu-x86_64 -cpu qemu64
 
       - name: Build the shared Linux and Mac workspace runtime
         if: runner.os == 'Linux'

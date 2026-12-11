@@ -1,6 +1,7 @@
 """User service for a private bt-server and its optional OpenSci connector."""
 import argparse
 import asyncio
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -48,6 +49,17 @@ def running(state):
         return True
 
 
+@contextmanager
+def report_service_failure(state):
+    error = state / "service-error.json"
+    error.unlink(missing_ok=True)
+    try:
+        yield
+    except (OSError, ValueError) as exc:
+        save(error, str(exc))
+        raise
+
+
 async def healthy(url, token):
     if not token.is_file():
         return False
@@ -79,11 +91,11 @@ async def routed(args, request_id):
 
 
 async def supervise(args):
-    with locked(args.state / "service.lock"):
+    with locked(args.state / "service.lock"), report_service_failure(args.state):
         (args.state / "headless-status.json").unlink(missing_ok=True)
         with socket.socket() as probe:
             if probe.connect_ex(("127.0.0.1", args.port)) == 0:
-                raise ValueError(f"Port {args.port} is already in use. Stop the other server first.")
+                raise ValueError(f"Port {args.port} is already in use. Choose another Belltower server port or stop the process using it.")
         if not args.token.exists():
             args.token.write_text(str(uuid.uuid4()))
         folder = args.state / "files"
@@ -123,7 +135,11 @@ async def supervise(args):
                 except TimeoutError:
                     pass
             if server.returncode is not None and not stop.is_set():
-                raise ValueError("bt-server exited. Check the service log.")
+                code = server.returncode
+                if code == -signal.SIGILL:
+                    raise ValueError("bt-server stopped on SIGILL (illegal instruction). This build may require a newer CPU.")
+                reason = signal.Signals(-code).name if code < 0 else f"status {code}"
+                raise ValueError(f"bt-server exited with {reason}.")
         finally:
             if task:
                 task.cancel()
@@ -146,8 +162,10 @@ def start(args):
         if running(args.state) and asyncio.run(healthy(args.url, args.token)):
             return
         launcher = Path(os.environ.get("BELLTOWER_SERVICE_LAUNCHER", args.resources.parent / "belltower"))
+        failure = args.state / "service-error.json"
         if not running(args.state):
             (args.state / "stop").unlink(missing_ok=True)
+            failure.unlink(missing_ok=True)
             # User units survive the terminal. A detached process also works on servers without systemd.
             ctl = ["systemctl", "--user"]
             managed = shutil.which("systemctl") and subprocess.run(
@@ -157,7 +175,8 @@ def start(args):
                 units = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user"
                 units.mkdir(parents=True, exist_ok=True)
                 command = " ".join(systemd_quote(v) for v in (launcher, "service", "run", "--state", args.state))
-                unit = ("[Unit]\nDescription=Belltower user server\n[Service]\nUMask=0077\n"
+                unit = ("[Unit]\nDescription=Belltower user server\nStartLimitIntervalSec=60\nStartLimitBurst=3\n"
+                        + "[Service]\nUMask=0077\n"
                         + "Environment=" + systemd_quote("BELLTOWER_CONFIG_DIR=" + str(args.config)) + "\n"
                         + "ExecStart=" + command + "\nRestart=on-failure\nRestartSec=3\n"
                         + "[Install]\nWantedBy=default.target\n")
@@ -165,6 +184,8 @@ def start(args):
                 if not path.exists() or path.read_text() != unit:
                     path.write_text(unit)
                     subprocess.run([*ctl, "daemon-reload"], check=True)
+                if subprocess.run([*ctl, "is-failed", "--quiet", name]).returncode == 0:
+                    subprocess.run([*ctl, "reset-failed", name], check=True)
                 subprocess.run([*ctl, "enable", "--now", name], check=True)
             else:
                 with (args.state / "service.log").open("ab") as log:
@@ -173,8 +194,11 @@ def start(args):
         for _ in range(100):
             if running(args.state) and asyncio.run(healthy(args.url, args.token)):
                 return
+            if reason := read(failure):
+                raise ValueError(f"Could not start the private server on {args.url}. {reason}")
             time.sleep(.1)
-        raise ValueError(f"The private server did not start on {args.url}. Check the user service log or {args.state}/service.log.")
+        raise ValueError(f"The private server did not start on {args.url}. "
+                         f"Check journalctl --user -u {unit_name(args.state)} or {args.state}/service.log.")
 
 
 def remote(args):
