@@ -1,10 +1,8 @@
 use super::*;
 
 pub(super) struct ChatSessionSelection {
-    pub(super) session_id: SessionId,
+    pub(super) session: SessionRecord,
     pub(super) branch_id: BranchId,
-    pub(super) connection_id: ConnectionId,
-    pub(super) project_root: String,
 }
 
 pub(super) async fn open_chat_session(
@@ -16,10 +14,8 @@ pub(super) async fn open_chat_session(
         let inspection = client.inspect_session(session_id).await?.inspection;
         let branch_id = active_or_default_branch(&inspection)?;
         return Ok(ChatSessionSelection {
-            session_id,
+            session: inspection.session,
             branch_id,
-            connection_id: inspection.session.connection_id,
-            project_root: inspection.session.project_root.to_string(),
         });
     }
 
@@ -31,10 +27,8 @@ pub(super) async fn open_chat_session(
         let selected = pick_resume_session(&sessions, &project_root, args.connection.as_ref())?;
         let branch_id = active_or_default_branch_id(client, selected.session_id).await?;
         return Ok(ChatSessionSelection {
-            session_id: selected.session_id,
+            session: selected.clone(),
             branch_id,
-            connection_id: selected.connection_id.clone(),
-            project_root: selected.project_root.to_string(),
         });
     }
 
@@ -61,10 +55,8 @@ pub(super) async fn open_chat_session(
         })
         .await?;
     Ok(ChatSessionSelection {
-        session_id: created.session.session_id,
+        session: created.session,
         branch_id: created.branch.branch_id,
-        connection_id,
-        project_root,
     })
 }
 
@@ -107,7 +99,7 @@ pub(super) async fn load_session_state(
     let (listed_sessions, inspection, connections) =
         tokio::try_join!(listed_sessions_fut, inspection_fut, connections_fut)
             .map_err(|error| error.to_string())?;
-    let listed_sessions = listed_sessions.sessions;
+    let mut listed_sessions = listed_sessions.sessions;
     let inspection = inspection.inspection;
     let current_session = listed_sessions
         .iter()
@@ -117,6 +109,11 @@ pub(super) async fn load_session_state(
     let branch_id = active_or_default_branch(&inspection).map_err(|err| err.to_string())?;
     let transcript =
         load_full_transcript(client.clone(), current_session.session_id, branch_id).await?;
+    let queue_inspection = client
+        .session_queue(current_session.session_id)
+        .await
+        .map_err(|error| error.to_string())?
+        .inspection;
     let connection_model = current_session.model_id.clone().or_else(|| {
         connections
             .connections
@@ -124,10 +121,12 @@ pub(super) async fn load_session_state(
             .find(|connection| connection.id == current_session.connection_id)
             .map(|connection| connection.default_model.clone())
     });
-    let sessions = sorted_sessions(&listed_sessions)
-        .into_iter()
-        .cloned()
-        .collect::<Vec<_>>();
+    if !listed_sessions
+        .iter()
+        .any(|listed| listed.session_id == current_session.session_id)
+    {
+        listed_sessions.push(current_session.clone());
+    }
 
     Ok(LoadedSessionState {
         session: current_session,
@@ -136,12 +135,13 @@ pub(super) async fn load_session_state(
         message_seq_ids: transcript.message_seq_ids,
         operator_commands: transcript.operator_commands,
         has_more_history_before: transcript.has_more_before,
-        sessions,
+        sessions: listed_sessions,
         branches: inspection.branches,
         connections: connections.connections,
         connection_model,
         connection_models: Vec::new(),
         last_event_id: transcript.last_event_id.or(inspection.last_seq_id),
+        queue_inspection,
     })
 }
 

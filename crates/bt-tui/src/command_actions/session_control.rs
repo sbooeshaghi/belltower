@@ -619,8 +619,13 @@ impl ChatApp {
     }
 
     pub(crate) fn create_session(&mut self, raw_input: Option<&str>) {
-        if let Some(task) = self.pending_history_backfill.take() {
-            task.abort();
+        if self.pending_session_load.is_some() {
+            self.enqueue_command_feedback(
+                raw_input,
+                "A session switch is already in progress.",
+                false,
+            );
+            return;
         }
         let client = self.client.clone();
         let request = CreateSessionRequest {
@@ -641,7 +646,7 @@ impl ChatApp {
                 .await
                 .map_err(|error| error.to_string())?;
             Ok(CommandOutcome::SessionCreated {
-                session_id: created.session.session_id,
+                session: created.session,
                 branch_id: created.branch.branch_id,
             })
         });
@@ -679,26 +684,6 @@ impl ChatApp {
             return Ok(());
         }
 
-        if let Some(task) = self.pending_history_backfill.take() {
-            task.abort();
-        }
-        self.stop_event_stream();
-        self.pending_tools.clear();
-        self.pending_approvals.clear();
-        self.pending_inputs.clear();
-        self.queue_inspection = None;
-        self.queue_refresh_requested = true;
-        self.resolving_tools.clear();
-        self.pending_shell_command = None;
-        self.pending_approval_context = None;
-        self.bottom_shell.command_menu_selection = 0;
-        self.bottom_shell.command_menu_scroll_top = 0;
-        self.bottom_shell.approval_menu_selection = 0;
-        self.bottom_shell.question_choice_selection = 0;
-        self.composer.input.clear();
-        self.composer.cursor = 0;
-        self.resume_follow_lock = false;
-        self.auto_follow_messages = true;
         self.pending_resume_command_raw_input = raw_input;
         self.status = format!("Loading {}", session_title(Some(&session)));
         self.scroll_to_bottom();
@@ -714,17 +699,18 @@ impl ChatApp {
         loaded: LoadedSessionState,
         action_label: &str,
     ) -> Result<(), Box<dyn Error>> {
-        self.prepare_for_session_switch();
-        self.session_id = loaded.session.session_id;
+        let raw_input = self.pending_resume_command_raw_input.take();
+        self.switch_session(loaded.session.session_id);
         self.project_root = loaded.session.project_root.to_string();
         self.branch_id = loaded.branch_id;
         self.connection_id = loaded.session.connection_id.clone();
+        self.tool_mode = loaded.session.tool_mode;
         self.connection_model = loaded.connection_model;
         self.messages = loaded.messages;
         self.message_seq_ids = loaded.message_seq_ids;
         self.operator_commands = loaded.operator_commands;
         self.has_more_history_before = loaded.has_more_history_before;
-        self.sessions = loaded.sessions;
+        self.update_session_list(loaded.sessions);
         self.branches = loaded.branches;
         self.connections = loaded.connections;
         self.connection_models = loaded.connection_models;
@@ -732,16 +718,17 @@ impl ChatApp {
         self.status = format!("Ready. {} messages loaded.", self.messages.len());
         self.last_refresh = Instant::now();
         self.last_metadata_refresh = Instant::now();
-        self.last_queue_refresh = Instant::now() - QUEUE_REFRESH_INTERVAL;
+        self.apply_queue_inspection(loaded.queue_inspection);
+        self.last_queue_refresh = Instant::now();
+        self.queue_refresh_requested = false;
         self.refresh_tool_views();
         self.on_messages_changed();
         self.rebuild_committed_history_for_scrollback_reset();
-        self.refresh_queue_cache(true).await?;
         self.request_scrollback_reset(true);
         self.resume_follow_lock = true;
         self.post_resume_layout_sync_pending = true;
         self.ensure_event_stream().await?;
-        if let Some(raw_input) = self.pending_resume_command_raw_input.take() {
+        if let Some(raw_input) = raw_input {
             self.record_operator_command(
                 &raw_input,
                 format!("{action_label} {}", session_title(Some(&loaded.session))),
@@ -777,7 +764,9 @@ impl ChatApp {
         self.active_turn.deferred_canonical_assistant_text = None;
     }
 
-    pub(crate) fn prepare_for_session_switch(&mut self) {
+    pub(crate) fn switch_session(&mut self, session_id: SessionId) {
+        self.switch_session_draft(session_id);
+        self.session_id = session_id;
         self.reset_event_stream();
         if let Some(task) = self.pending_history_backfill.take() {
             task.abort();
@@ -813,9 +802,6 @@ impl ChatApp {
         self.bottom_shell.command_menu_scroll_top = 0;
         self.bottom_shell.approval_menu_selection = 0;
         self.bottom_shell.question_choice_selection = 0;
-        self.composer.input.clear();
-        self.composer.cursor = 0;
-        self.clear_input_history_browse();
         self.committed_history_entries.clear();
         self.printed_message_ids.clear();
         self.printed_tool_call_ids.clear();
