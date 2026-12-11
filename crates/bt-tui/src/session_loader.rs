@@ -42,17 +42,7 @@ pub(super) async fn open_chat_session(
     let project_root = client
         .resolve_project_root(args.project_root.as_deref(), colocated)
         .await?;
-    let connection_id = match &args.connection {
-        Some(id) => id.clone(),
-        None if colocated => default_connection()?,
-        None => {
-            client
-                .status_inspection()
-                .await?
-                .inspection
-                .default_connection
-        }
-    };
+    let connection_id = resolve_connection(client, args.connection.clone(), colocated).await?;
     let model_id = if args.local_setup {
         BelltowerConfig::load(None)?
             .connections
@@ -81,8 +71,20 @@ pub(super) async fn open_chat_session(
     })
 }
 
-pub(super) fn default_connection() -> Result<ConnectionId, Box<dyn Error>> {
-    Ok(BelltowerConfig::load(None)?.defaults.default_connection)
+pub(super) async fn resolve_connection(
+    client: &BelltowerClient,
+    selected: Option<ConnectionId>,
+    colocated: bool,
+) -> Result<ConnectionId, Box<dyn Error>> {
+    match selected {
+        Some(id) => Ok(id),
+        None if colocated => Ok(BelltowerConfig::load(None)?.defaults.default_connection),
+        None => Ok(client
+            .status_inspection()
+            .await?
+            .inspection
+            .default_connection),
+    }
 }
 
 pub(super) async fn active_or_default_branch_id(
@@ -269,6 +271,23 @@ pub(super) async fn load_transcript_page(
     })
 }
 
+pub(super) fn same_project_folder(recorded: &str, requested: &str) -> bool {
+    use std::path::Path;
+    if Path::new(recorded) == Path::new(requested) {
+        return true;
+    }
+    // Windows canonical paths can have a verbatim prefix even when the user supplied a DOS or UNC path.
+    match recorded.strip_prefix(r"\\?\") {
+        Some(verbatim) => match verbatim.strip_prefix(r"UNC\") {
+            Some(share) => requested
+                .strip_prefix(r"\\")
+                .is_some_and(|path| Path::new(path) == Path::new(share)),
+            None => Path::new(verbatim) == Path::new(requested),
+        },
+        None => false,
+    }
+}
+
 pub(super) fn matching_sessions<'a>(
     sessions: &'a [SessionRecord],
     project_root: &str,
@@ -277,7 +296,7 @@ pub(super) fn matching_sessions<'a>(
     let mut matching = sessions
         .iter()
         .filter(|session| {
-            session.project_root.as_std_path() == std::path::Path::new(project_root)
+            same_project_folder(session.project_root.as_str(), project_root)
                 && &session.connection_id == connection_id
         })
         .collect::<Vec<_>>();
@@ -298,8 +317,7 @@ pub(super) fn resume_candidates<'a>(
 ) -> (Vec<&'a SessionRecord>, bool) {
     let mut filtered = sorted_sessions(sessions);
     filtered.retain(|session| {
-        project_root
-            .is_none_or(|root| session.project_root.as_std_path() == std::path::Path::new(root))
+        project_root.is_none_or(|root| same_project_folder(session.project_root.as_str(), root))
             && connection_id.is_none_or(|id| &session.connection_id == id)
     });
     if filtered.is_empty() {

@@ -892,11 +892,8 @@ async function start() {
       view.session = session; view.draftModelApplied = true; tasks.set(session.session_id,session);
     },
     async create(display_name, audience, request_id, project, model, budget) {
-      if (project && !hosted.project_folders) throw new Error('Update Belltower on this host to start a chat in this folder.');
       const {session, branch} = await live.json('/sessions', {display_name, audience, request_id, ...(Object.keys(budget).length ? {budget} : {}),
         ...(project ? {project} : {}), ...(model ? {model_id:model.model_id} : {})});
-      if (project && session.project_root !== (mode.project_root || '/workspace')+'/'+project)
-        throw new Error('This host could not open the selected project folder. Update the workspace host and try again.');
       tasks.set(session.session_id, session);
       renderChats();
       return chatView(session, branch.branch_id);
@@ -1643,10 +1640,10 @@ async function start() {
     $('setup-title').textContent = agent ? 'New subagent' : 'New chat';
     submit.textContent = agent ? 'Start subagent' : 'Create chat';
     $('setup-error').textContent = '';
-    $('directory-label').hidden = agent || Boolean(mode.project_root);
-    $('setup-directory').hidden = agent || Boolean(mode.project_root);
+    $('directory-label').hidden = agent;
+    $('setup-directory').hidden = agent;
     if (mode.project_root) $('setup-directory').value = mode.project_root;
-    $('setup-directory').required = !agent && !mode.project_root;
+    $('setup-directory').required = !agent;
     $('setup-objective').required = agent;
     const connections = $('setup-connection');
     const options = live.connections.map(connection => {
@@ -2161,18 +2158,6 @@ async function start() {
     if (live) {
       try { await loadConnections(); }
       catch (error) { setStatus(error.message); return; }
-    }
-    if (live && mode.project_root && live.connections.length === 1) {
-      const create = $('new-chat');
-      if (create.disabled) return;
-      create.disabled = true;
-      live.json('/sessions', {project_root:mode.project_root, connection_id:live.connections[0].id,
-        display_name:'New chat', approval_mode:'prompt'}).then(async ({session}) => {
-          tasks.set(session.session_id, session);
-          await openLiveTask(session.session_id);
-          input.focus();
-        }).catch(error => setStatus(error.message)).finally(() => { create.disabled = false; });
-      return;
     }
     if (live) return openSetup(false);
     chooseAudience(roster().filter(id => id !== state.name), newLocalChat, display);

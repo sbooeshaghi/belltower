@@ -894,7 +894,7 @@ async fn control_surface_methods_cover_current_release_candidate_routes() {
     for path in [
         "/chosen/folder",
         r"C:\experiments\plate",
-        r"\host\share\plate",
+        r"\\host\share\plate",
     ] {
         assert_eq!(
             client

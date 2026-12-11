@@ -43,6 +43,15 @@ use crate::command_actions::parse_spawn_command_args;
 use crate::command_render::render_turn_start_source;
 use crate::inline_terminal::render_input_text;
 
+#[test]
+fn resume_matches_host_folder_spelling() {
+    use crate::session_loader::same_project_folder;
+    assert!(same_project_folder("/workspace", "/workspace/"));
+    assert!(same_project_folder(r"\\?\C:\Lab", r"C:\Lab"));
+    assert!(same_project_folder(r"\\?\UNC\files\Lab", r"\\files\Lab"));
+    assert!(!same_project_folder(r"\\?\UNC\other\Lab", r"\\files\Lab"));
+}
+
 fn test_client() -> BelltowerClient {
     BelltowerClient::try_from("http://127.0.0.1:7400/").expect("client")
 }

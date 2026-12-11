@@ -113,11 +113,7 @@ function projectPicker(dialog, projectBase, listProjects, choose) {
       status.textContent = !list.children.length && !cursor ? 'No subfolders' : '';
     } catch (error) {
       if (!dialog.open || current !== revision) return;
-      if (error.status === 409 || (error.status === 404 && !folder)) {
-        folder = ''; list.replaceChildren(); path.textContent = '/'; path.title = '/workspace';
-        back.disabled = true; use.disabled = false; use.textContent = 'Use workspace files';
-        status.textContent = 'This host supports the workspace root only.';
-      } else status.textContent = error.message;
+      status.textContent = error.message;
     }
   }
   close.onclick = () => dialog.close();
@@ -240,7 +236,7 @@ export function newChatComposer({hosted, projectBase = '/workspace', workspaceAc
     const folder = find('draft-project');
     folder.querySelector('strong').textContent = project ? projectBase+'/'+project : 'Folder';
     folder.title = project ? projectBase+'/'+project : projectBase;
-    folder.hidden = Boolean(hosted.text_only);
+    folder.hidden = !hosted.project_folders;
     folder.disabled = busy || Boolean(created);
     const picker = find('draft-model'), conn = connection();
     const id = model?.model_id || conn?.default_model;

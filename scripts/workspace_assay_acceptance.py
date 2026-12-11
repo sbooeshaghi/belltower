@@ -359,13 +359,14 @@ def analyze(root, bins, container=None, nested_project=False):
         sessions = json.loads(api("/sessions"))["sessions"]
         assert next(s for s in sessions if s["session_id"] == reply["session_id"])["project_root"] == expected_root
         if not container:
-            local = json.loads(run(
-                bins / "belltower", "run", "--no-setup", "--json", "--project-root", ".",
-                "--prompt", "Name the output figure.", env=env, cwd=project, timeout=45,
-            ))
-            assert local["turn_status"] == "completed"
-            sessions = json.loads(api("/sessions"))["sessions"]
-            assert next(s for s in sessions if s["session_id"] == local["session_id"])["project_root"] == expected_root
+            for folder_args in ([], ["--project-root", "."]):
+                local = json.loads(run(
+                    bins / "belltower", "run", "--no-setup", "--json", *folder_args,
+                    "--prompt", "Name the output figure.", env=env, cwd=project, timeout=45,
+                ))
+                assert local["turn_status"] == "completed"
+                sessions = json.loads(api("/sessions"))["sessions"]
+                assert next(s for s in sessions if s["session_id"] == local["session_id"])["project_root"] == expected_root
         assert_local_server_rejected(bins, db, env, b"another Belltower controller")
         if container:
             # Once the workspace stops, a human shell call must be recorded as failed.

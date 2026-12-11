@@ -105,8 +105,8 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, Wrap};
 use runtime_loop::{ChatExit, ChatOpenMode, run_chat};
 use session_loader::{
-    default_connection, load_full_transcript, load_session_state, load_transcript_page,
-    matching_sessions, open_chat_session, resume_candidates, session_title, sorted_sessions,
+    load_full_transcript, load_session_state, load_transcript_page, matching_sessions,
+    open_chat_session, resolve_connection, resume_candidates, session_title, sorted_sessions,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
@@ -366,17 +366,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 display_name,
                 objective,
             } => {
-                let connection = match connection {
-                    Some(id) => id,
-                    None if colocated => default_connection()?,
-                    None => {
-                        client
-                            .status_inspection()
-                            .await?
-                            .inspection
-                            .default_connection
-                    }
-                };
+                let connection = resolve_connection(&client, connection, colocated).await?;
                 let response = client
                     .create_session(&CreateSessionRequest {
                         execution: None,
