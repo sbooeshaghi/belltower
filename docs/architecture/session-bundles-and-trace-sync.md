@@ -575,9 +575,9 @@ validate, inspect or diff, then retry or create a continuation branch.
 
 This is compare-and-swap semantics. It prevents silent overwrite in
 multi-actor scenarios without introducing Git-like merge behavior.
-The filesystem-backed implementation also serializes head updates with a small
-remote state lock so two local push processes cannot both pass the same CAS
-check and race while writing the head file. A future HTTP registry should expose
+The filesystem remote holds an exclusive OS file lock for each session from
+the head comparison through publication. A competing push can retry when the
+writer exits, including after forced termination. A future HTTP registry should expose
 the same atomic `advance from A to B` operation instead of relying on client-side
 locking.
 

@@ -414,31 +414,24 @@ fn write_remote_state(session_dir: &Path, state: &SessionBundleRemoteState) -> R
     Ok(())
 }
 
-struct RemoteStateLock {
-    path: PathBuf,
-}
-
-impl Drop for RemoteStateLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
-fn acquire_remote_state_lock(session_dir: &Path) -> Result<RemoteStateLock> {
+fn acquire_remote_state_lock(session_dir: &Path) -> Result<fs::File> {
     fs::create_dir_all(session_dir)?;
     let path = session_dir.join(SESSION_BT_REMOTE_LOCK);
-    match OpenOptions::new().write(true).create_new(true).open(&path) {
-        Ok(_) => Ok(RemoteStateLock { path }),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            Err(invalid_sync(format!(
-                "remote state lock {} is already held; pull or retry after the active push completes",
-                path.display()
-            )))
-        }
-        Err(error) => Err(BelltowerError::InvalidState(format!(
-            "failed to acquire remote state lock {}: {error}",
+    // Retain the file so every process always locks the same object, even
+    // when a previous holder was killed before publishing its head.
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(fs::TryLockError::WouldBlock) => Err(invalid_sync(format!(
+            "remote state lock {} is already held; retry after the active push completes",
             path.display()
         ))),
+        Err(fs::TryLockError::Error(error)) => Err(error.into()),
     }
 }
 
@@ -567,17 +560,60 @@ mod tests {
     }
 
     #[test]
-    fn session_bundle_push_rejects_held_remote_state_lock() {
-        let (_store_file, bundle_dir, session_id, _, _) = export_bundle_fixture();
-        let remote_dir = tempdir().expect("remote");
-        let session_dir = remote_session_dir(remote_dir.path(), session_id);
-        RemoteContent::open(remote_dir.path()).unwrap();
-        fs::create_dir_all(&session_dir).expect("session dir");
-        fs::write(session_dir.join(SESSION_BT_REMOTE_LOCK), b"held").expect("lock");
+    fn push_can_advance_the_same_head_after_a_competing_writer_is_killed() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
 
-        let error = push_session_bundle_directory(bundle_dir.path(), remote_dir.path(), None, None)
-            .expect_err("held lock should fail");
-        assert!(error.to_string().contains("remote state lock"));
+        const SESSION_DIR: &str = "BELLTOWER_TEST_LOCKED_REMOTE_SESSION";
+        const READY: &str = "head lock acquired";
+        if let Some(session_dir) = std::env::var_os(SESSION_DIR) {
+            let _lock = acquire_remote_state_lock(Path::new(&session_dir)).unwrap();
+            println!("{READY}");
+            std::io::stdout().flush().unwrap();
+            // EOF also releases the helper if the parent test exits early.
+            std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()).unwrap();
+            return;
+        }
+
+        let (journal, first, id, branch, head) = export_bundle_fixture();
+        let dir = tempdir().unwrap();
+        let remote = dir.path().join("shared remote");
+        push_session_bundle_directory(first.path(), &remote, None, None).unwrap();
+        let (next, _, _, next_head) = export_bundle_with_extra_message(&journal, id, branch);
+        let mut writer = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "sync::tests::push_can_advance_the_same_head_after_a_competing_writer_is_killed",
+                "--nocapture",
+            ])
+            .env(SESSION_DIR, remote_session_dir(&remote, id))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let reader = BufReader::new(writer.stdout.take().unwrap());
+        assert!(
+            reader.lines().any(|line| line.unwrap().ends_with(READY)),
+            "child could not acquire lock"
+        );
+        let push =
+            || push_session_bundle_directory(next.path(), &remote, Some(branch), Some(&head));
+        let concurrent = push();
+        writer.kill().unwrap();
+        assert!(!writer.wait().unwrap().success());
+        assert!(
+            concurrent
+                .unwrap_err()
+                .to_string()
+                .contains("remote state lock")
+        );
+
+        let committed = push().unwrap();
+        assert_eq!(committed.previous_head, Some(head));
+        assert_eq!(committed.new_head, next_head);
+        let pulled = tempdir().unwrap();
+        let restored = pull_session_bundle_directory(&remote, id, pulled.path(), None).unwrap();
+        assert_eq!(restored.bundle_hash, committed.bundle_hash);
     }
 
     #[test]
