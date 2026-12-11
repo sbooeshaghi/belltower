@@ -71,7 +71,7 @@ pub(super) async fn run_chat(
     trace.mark("first_paint.done");
 
     trace.mark("post_paint.metadata_refresh.start");
-    app.refresh().await?;
+    app.load_initial_transcript().await?;
     trace.mark("post_paint.metadata_refresh.done");
     trace.mark("post_paint.sse_connect.start");
     app.ensure_event_stream();

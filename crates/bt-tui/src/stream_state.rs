@@ -101,18 +101,6 @@ impl ChatApp {
                 .is_some_and(|text| !text.is_empty())
     }
 
-    fn flush_complete_tool_cells_for_deferred_assistant(&mut self) -> bool {
-        if !self.has_deferred_assistant_output() {
-            return false;
-        }
-
-        let mut flushed = false;
-        while matches!(self.active_turn.cells.front(), Some(cell) if cell.is_complete()) {
-            flushed |= self.flush_active_cell(TranscriptEntryKind::ToolCall);
-        }
-        flushed
-    }
-
     fn flush_complete_active_cells(&mut self) -> bool {
         let mut flushed = false;
         while matches!(self.active_turn.cells.front(), Some(cell) if cell.is_complete()) {
@@ -162,7 +150,9 @@ impl ChatApp {
 
     fn drain_tool_frontier_and_resume_assistant_stream(&mut self) -> bool {
         let mut flushed = self.flush_ready_tool_cells();
-        flushed |= self.flush_complete_tool_cells_for_deferred_assistant();
+        if self.has_deferred_assistant_output() {
+            flushed |= self.flush_complete_active_cells();
+        }
         let resumed = if self.active_turn.cells.is_empty() {
             self.flush_deferred_streaming_assistant_text()
         } else {
@@ -388,17 +378,11 @@ impl ChatApp {
                 .any(|cell| cell.contains_call_id(call_id))
     }
 
-    fn reconcile_loaded_tool_messages_with_live_cells(&mut self, min_seq_exclusive: Option<i64>) {
+    fn reconcile_loaded_tool_messages_with_live_cells(&mut self) {
         let loaded_tool_messages = self
             .messages
             .iter()
-            .zip(self.message_seq_ids.iter().copied())
-            .filter_map(|(message, seq_id)| {
-                if let Some(min_seq_exclusive) = min_seq_exclusive
-                    && seq_id.is_some_and(|seq_id| seq_id <= min_seq_exclusive)
-                {
-                    return None;
-                }
+            .filter_map(|message| {
                 if message.tool_call().is_none() && message.tool_result().is_none() {
                     return None;
                 }
@@ -476,39 +460,16 @@ impl ChatApp {
             .join("")
     }
 
-    fn has_loaded_assistant_text_after(&self, min_seq_exclusive: Option<i64>) -> bool {
-        self.messages
-            .iter()
-            .zip(self.message_seq_ids.iter().copied())
-            .any(|(message, seq_id)| {
-                if let Some(min_seq_exclusive) = min_seq_exclusive
-                    && seq_id.is_some_and(|seq_id| seq_id <= min_seq_exclusive)
-                {
-                    return false;
-                }
-                message.role == Role::Assistant
-                    && message.tool_call().is_none()
-                    && message.tool_result().is_none()
-                    && !Self::canonical_assistant_visible_text(message).is_empty()
-            })
-    }
-
-    fn flush_complete_tool_cells_before_loaded_assistant(
-        &mut self,
-        min_seq_exclusive: Option<i64>,
-    ) -> bool {
-        if !self.has_loaded_assistant_text_after(min_seq_exclusive) {
-            return false;
+    fn flush_complete_tool_cells_before_loaded_assistant(&mut self) {
+        if self.messages.iter().any(|message| {
+            message.role == Role::Assistant
+                && message.tool_call().is_none()
+                && message.tool_result().is_none()
+                && !Self::canonical_assistant_visible_text(message).is_empty()
+        }) && self.flush_complete_active_cells()
+        {
+            self.emit_final_work_separator_if_needed();
         }
-
-        let mut flushed = false;
-        while matches!(self.active_turn.cells.front(), Some(cell) if cell.is_complete()) {
-            flushed |= self.flush_active_cell(TranscriptEntryKind::ToolCall);
-        }
-        if flushed {
-            flushed |= self.emit_final_work_separator_if_needed();
-        }
-        flushed
     }
 
     fn reconcile_canonical_assistant_text(&mut self, text: &str) -> bool {
@@ -517,7 +478,11 @@ impl ChatApp {
         }
         if !self.active_turn.cells.is_empty() {
             self.queue_or_replace_deferred_canonical_assistant_text(text.to_owned());
-            let _ = self.drain_tool_frontier_and_resume_assistant_stream();
+            self.drain_tool_frontier_and_resume_assistant_stream();
+            if self.active_turn.cells.is_empty() {
+                self.emit_final_work_separator_if_needed();
+                self.flush_deferred_canonical_assistant_text();
+            }
             return true;
         }
 
@@ -553,9 +518,9 @@ impl ChatApp {
         self.printed_message_ids.clear();
         self.printed_tool_call_ids.clear();
         self.printed_operator_command_keys.clear();
-        self.reconcile_loaded_tool_messages_with_live_cells(None);
-        let _ = self.flush_complete_tool_cells_before_loaded_assistant(None);
-        let _ = self.queue_unprinted_scrollback_entries(None);
+        self.reconcile_loaded_tool_messages_with_live_cells();
+        self.flush_complete_tool_cells_before_loaded_assistant();
+        self.queue_unprinted_scrollback_entries();
     }
 
     pub(super) fn rebuild_committed_history_for_scrollback_reset(&mut self) {
@@ -1013,48 +978,6 @@ impl ChatApp {
             _ => {}
         }
         self.last_refresh = Instant::now();
-    }
-
-    pub(super) fn merge_latest_transcript_page(&mut self, page: LoadedTranscriptPage) {
-        let previous_latest_seq = self.latest_loaded_seq();
-        let reconciled_optimistic_user = merge_messages(
-            &mut self.messages,
-            &mut self.message_seq_ids,
-            page.messages,
-            page.message_seq_ids,
-            self.active_turn.pending_user_message_id,
-        );
-        if reconciled_optimistic_user {
-            self.clear_optimistic_user_state();
-        }
-        merge_operator_commands(&mut self.operator_commands, page.operator_commands);
-        if previous_latest_seq.is_some() {
-            self.reconcile_loaded_tool_messages_with_live_cells(previous_latest_seq);
-            let _ = self.flush_complete_tool_cells_before_loaded_assistant(previous_latest_seq);
-        }
-        self.has_more_history_before |= page.has_more_before;
-        self.last_event_id = self.last_event_id.max(page.last_event_id);
-        if let Some(previous_latest_seq) = previous_latest_seq {
-            self.queue_unprinted_scrollback_entries(Some(previous_latest_seq));
-        } else {
-            self.rebuild_committed_history_from_transcript();
-        }
-    }
-
-    pub(super) fn prepend_older_transcript_page(&mut self, page: LoadedTranscriptPage) {
-        let reconciled_optimistic_user = merge_messages(
-            &mut self.messages,
-            &mut self.message_seq_ids,
-            page.messages,
-            page.message_seq_ids,
-            self.active_turn.pending_user_message_id,
-        );
-        if reconciled_optimistic_user {
-            self.clear_optimistic_user_state();
-        }
-        merge_operator_commands(&mut self.operator_commands, page.operator_commands);
-        self.has_more_history_before = page.has_more_before;
-        self.last_event_id = self.last_event_id.max(page.last_event_id);
     }
 
     pub(super) fn clear_optimistic_user_state(&mut self) {

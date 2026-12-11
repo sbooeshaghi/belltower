@@ -73,10 +73,10 @@ pub(crate) enum CommandOutcome {
     SessionSettings { session: SessionRecord },
     /// `/spawn` success: refresh session metadata.
     ChildSpawned,
-    /// `/refresh` and the refresh keybinding: merge the reloaded transcript.
+    /// Refresh and send recovery replay committed events from the live cursor.
     TranscriptRefreshed {
         branch_id: BranchId,
-        page: LoadedTranscriptPage,
+        events: Vec<EventEnvelope>,
         notice: Option<String>,
     },
     /// `/queue clear`: request a queue re-read and report dropped local work.
@@ -89,7 +89,7 @@ pub(crate) enum CommandOutcome {
     /// A local branch selection replaces the transcript with its own lineage.
     BranchSelected {
         branch_id: BranchId,
-        transcript: LoadedTranscriptPage,
+        transcript: LoadedTranscript,
         notice: String,
     },
     /// Session cycling keybindings: hand off to the resume flow.
@@ -315,14 +315,15 @@ impl ChatApp {
             }
             CommandOutcome::TranscriptRefreshed {
                 branch_id,
-                page,
+                events,
                 notice,
             } => {
                 if branch_id != self.branch_id {
                     return Ok(());
                 }
-                self.merge_latest_transcript_page(page);
-                self.refresh_tool_views();
+                for event in events {
+                    self.apply_stream_event(event);
+                }
                 self.request_queue_refresh_now();
                 if self.should_follow_messages() {
                     self.scroll_to_bottom();
@@ -353,7 +354,7 @@ impl ChatApp {
                 self.branch_id = branch_id;
                 self.apply_session_metadata(session);
                 self.refresh_metadata().await?;
-                self.refresh().await?;
+                self.load_initial_transcript().await?;
                 self.ensure_event_stream();
                 self.request_scrollback_reset(true);
                 if let Some(raw_input) = raw_input {

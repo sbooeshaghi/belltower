@@ -745,16 +745,19 @@ impl ChatApp {
         self.auto_follow_messages = true;
     }
 
-    pub(crate) fn apply_loaded_transcript(&mut self, transcript: LoadedTranscriptPage) {
+    pub(crate) fn install_transcript(&mut self, transcript: LoadedTranscript) {
         self.messages = transcript.messages;
         self.message_seq_ids = transcript.message_seq_ids;
         self.operator_commands = transcript.operator_commands;
-        self.has_more_history_before = transcript.has_more_before;
         self.last_event_id = transcript.last_event_id;
         self.status = format!("Ready. {} messages loaded.", self.messages.len());
         self.last_refresh = Instant::now();
         self.refresh_tool_views();
         self.on_messages_changed();
+    }
+
+    pub(crate) fn apply_loaded_transcript(&mut self, transcript: LoadedTranscript) {
+        self.install_transcript(transcript);
         self.rebuild_committed_history_for_scrollback_reset();
         self.request_scrollback_reset(true);
         self.resume_follow_lock = true;
@@ -768,9 +771,6 @@ impl ChatApp {
         self.last_event_id = None;
         self.stream_retry_at = None;
         self.stream_retry_attempt = 0;
-        if let Some(task) = self.pending_history_backfill.take() {
-            task.abort();
-        }
         self.active_turn = ActiveTurnState::default();
         self.adaptive_chunking.reset();
         self.clear_task_status();
@@ -810,7 +810,6 @@ impl ChatApp {
         self.messages.clear();
         self.message_seq_ids.clear();
         self.operator_commands.clear();
-        self.has_more_history_before = false;
         self.pending_tools.clear();
         while let Some(pending) = self.pending_message_submissions.pop_front() {
             pending.handle.abort();

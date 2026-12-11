@@ -76,7 +76,6 @@ impl ChatApp {
             command_task_detail: None,
             pending_session_load: None,
             pending_resume_command_raw_input: None,
-            pending_history_backfill: None,
             pending_shell_command: None,
             pending_approval: None,
             pending_approval_started_at: None,
@@ -94,7 +93,6 @@ impl ChatApp {
             printed_message_ids: BTreeSet::new(),
             printed_tool_call_ids: BTreeSet::new(),
             printed_operator_command_keys: BTreeSet::new(),
-            has_more_history_before: false,
             last_refresh: Instant::now(),
             last_metadata_refresh: Instant::now() - Duration::from_secs(10),
             last_queue_refresh: Instant::now() - QUEUE_REFRESH_INTERVAL,
@@ -533,10 +531,7 @@ impl ChatApp {
         self.queue_assistant_markdown_history_text(source, None)
     }
 
-    pub(super) fn queue_unprinted_scrollback_entries(
-        &mut self,
-        min_seq_exclusive: Option<i64>,
-    ) -> bool {
+    pub(super) fn queue_unprinted_scrollback_entries(&mut self) -> bool {
         let mut queued = false;
         for entry in merged_rendered_transcript_entries(
             &self.messages,
@@ -548,14 +543,6 @@ impl ChatApp {
         ) {
             if !entry.printable_in_scrollback {
                 continue;
-            }
-            if let Some(min_seq_exclusive) = min_seq_exclusive {
-                let Some(seq_id) = entry.seq_id else {
-                    continue;
-                };
-                if seq_id <= min_seq_exclusive {
-                    continue;
-                }
             }
             let Some(key) = entry.key.as_deref() else {
                 continue;

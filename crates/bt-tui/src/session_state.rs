@@ -1,22 +1,12 @@
 use super::*;
 
 impl ChatApp {
-    pub(super) async fn refresh(&mut self) -> Result<(), Box<dyn Error>> {
-        let transcript = if self.messages.is_empty() && self.operator_commands.is_empty() {
-            load_full_transcript(self.client.clone(), self.session_id, self.branch_id).await?
-        } else {
-            load_transcript_page(self.client.clone(), self.session_id, self.branch_id, None).await?
-        };
-        self.merge_latest_transcript_page(transcript);
-        self.refresh_tool_views();
+    pub(super) async fn load_initial_transcript(&mut self) -> Result<(), Box<dyn Error>> {
+        let transcript =
+            load_full_transcript(self.client.clone(), self.session_id, self.branch_id).await?;
+        self.install_transcript(transcript);
+        self.rebuild_committed_history_from_transcript();
         self.refresh_queue_cache(true).await?;
-        if self.should_follow_messages() {
-            self.scroll_to_bottom();
-        }
-        if !self.has_pending_request() {
-            self.status = format!("Ready. {} messages loaded.", self.messages.len());
-        }
-        self.last_refresh = Instant::now();
         if self.last_metadata_refresh.elapsed() >= METADATA_REFRESH_INTERVAL {
             self.refresh_metadata().await?;
         }

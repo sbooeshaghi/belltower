@@ -8,7 +8,6 @@ impl ChatApp {
             self.refresh_queue_cache(false).await?;
         }
         self.poll_session_load_completion().await?;
-        self.poll_history_backfill_completion().await?;
         self.poll_send_completion().await?;
         self.poll_message_submission_completion().await?;
         self.poll_command_completion().await?;
@@ -82,41 +81,6 @@ impl ChatApp {
         Ok(())
     }
 
-    async fn poll_history_backfill_completion(&mut self) -> Result<(), Box<dyn Error>> {
-        if !self
-            .pending_history_backfill
-            .as_ref()
-            .is_some_and(|handle| handle.is_finished())
-        {
-            return Ok(());
-        }
-
-        let handle = self
-            .pending_history_backfill
-            .take()
-            .expect("pending history backfill exists");
-        match handle.await {
-            Ok(Ok(page)) => {
-                let added_messages = page.messages.len();
-                let added_commands = page.operator_commands.len();
-                self.prepend_older_transcript_page(page);
-                self.refresh_tool_views();
-                self.show_notice(format!(
-                    "Loaded older history: {} messages, {} commands.",
-                    added_messages, added_commands
-                ));
-            }
-            Ok(Err(error)) => {
-                self.show_error(format!("history backfill failed: {error}"));
-            }
-            Err(error) => {
-                self.show_error(format!("history backfill task failed: {error}"));
-            }
-        }
-
-        Ok(())
-    }
-
     pub(super) async fn poll_send_completion(&mut self) -> Result<(), Box<dyn Error>> {
         if !self
             .pending_send
@@ -130,8 +94,12 @@ impl ChatApp {
         self.pending_send_started_at = None;
         let was_shell_command = self.pending_shell_command.take().is_some();
 
-        match handle.await {
-            Ok(Ok(PendingSendCompletion::Ack)) => {
+        let outcome = match handle.await {
+            Ok(result) => result.map_err(|error| format!("send failed: {error}")),
+            Err(error) => Err(format!("send task failed: {error}")),
+        };
+        match outcome {
+            Ok(PendingSendCompletion::Ack) => {
                 self.status = format!("Ready. {} messages loaded.", self.messages.len());
                 if self.last_metadata_refresh.elapsed() >= METADATA_REFRESH_INTERVAL {
                     self.refresh_metadata().await?;
@@ -158,27 +126,25 @@ impl ChatApp {
                     self.clear_task_status();
                 }
             }
-            Ok(Ok(PendingSendCompletion::MessageSubmitted(response))) => {
+            Ok(PendingSendCompletion::MessageSubmitted(response)) => {
                 self.apply_message_submission_outcome(response, None, true)
                     .await?;
             }
-            Ok(Err(error)) => {
-                self.active_turn.live = false;
-                self.clear_live_turn_items();
+            Err(message) => {
+                // An acknowledgement can fail after the journal already
+                // delivered the user's message and part of the model reply.
+                if self.active_turn.pending_user_message_id.is_some()
+                    || was_shell_command
+                    || !self.pending_inputs.is_empty()
+                {
+                    self.active_turn.live = false;
+                    self.clear_live_turn_items();
+                    self.remove_optimistic_user_message();
+                    self.clear_task_status();
+                }
                 self.cancel_requested = false;
-                self.remove_optimistic_user_message();
-                self.clear_task_status();
-                self.show_error(format!("send failed: {error}"));
-                self.refresh().await?;
-            }
-            Err(error) => {
-                self.active_turn.live = false;
-                self.clear_live_turn_items();
-                self.cancel_requested = false;
-                self.remove_optimistic_user_message();
-                self.clear_task_status();
-                self.show_error(format!("send task failed: {error}"));
-                self.refresh().await?;
+                self.show_error(message);
+                self.request_transcript_refresh(None);
             }
         }
 

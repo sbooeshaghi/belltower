@@ -172,103 +172,79 @@ pub(super) async fn load_full_transcript(
     client: BelltowerClient,
     session_id: SessionId,
     branch_id: BranchId,
-) -> std::result::Result<LoadedTranscriptPage, String> {
-    let mut combined = LoadedTranscriptPage {
-        messages: Vec::new(),
-        message_seq_ids: Vec::new(),
-        operator_commands: Vec::new(),
-        has_more_before: false,
-        last_event_id: None,
-    };
-    let mut before_seq = None;
-
+) -> std::result::Result<LoadedTranscript, String> {
+    // These are independent projections. A sparse command history says
+    // nothing about how far back the message page reached, and vice versa.
+    let (mut messages, mut commands) = tokio::try_join!(
+        client.branch_messages_page(session_id, branch_id, None, TRANSCRIPT_PAGE_LIMIT),
+        client.branch_operator_commands_page(session_id, branch_id, None, TRANSCRIPT_PAGE_LIMIT),
+    )
+    .map_err(|error| error.to_string())?;
+    // One first page can observe a later commit than the other. Resume SSE
+    // from their common snapshot and let it supply anything newer in order.
+    let last_event_id = messages.last_seq_id.min(commands.last_seq_id);
+    let head = last_event_id.unwrap_or_default();
+    let mut rows = BTreeMap::new();
+    let mut before = None;
     loop {
-        let page = load_transcript_page(client.clone(), session_id, branch_id, before_seq).await?;
-        if combined.last_event_id.is_none() {
-            combined.last_event_id = page.last_event_id;
+        for entry in messages.messages {
+            if entry.seq_id <= head {
+                rows.insert(entry.seq_id, entry.message);
+            }
         }
-
-        let oldest_message = page.message_seq_ids.iter().flatten().copied().min();
-        let oldest_command = page
-            .operator_commands
-            .iter()
-            .filter_map(|command| command.seq_id)
-            .min();
-        let oldest_seq = match (oldest_message, oldest_command) {
-            (Some(left), Some(right)) => Some(left.min(right)),
-            (Some(left), None) => Some(left),
-            (None, Some(right)) => Some(right),
-            (None, None) => None,
-        };
-        let has_more_before = page.has_more_before;
-        let messages = page.messages;
-        let message_seq_ids = page.message_seq_ids;
-        let operator_commands = page.operator_commands;
-        merge_messages(
-            &mut combined.messages,
-            &mut combined.message_seq_ids,
-            messages,
-            message_seq_ids,
-            None,
-        );
-        merge_operator_commands(&mut combined.operator_commands, operator_commands);
-        if !has_more_before {
-            combined.has_more_before = false;
+        if !messages.has_more_before {
             break;
         }
-        let Some(next_before_seq) = oldest_seq else {
-            combined.has_more_before = false;
-            break;
-        };
-        before_seq = Some(next_before_seq);
+        before = Some(older_cursor(before, messages.oldest_seq_id)?);
+        messages = client
+            .branch_messages_page(session_id, branch_id, before, TRANSCRIPT_PAGE_LIMIT)
+            .await
+            .map_err(|error| error.to_string())?;
     }
+    let (message_seq_ids, messages) = rows
+        .into_iter()
+        .map(|(seq, message)| (Some(seq), message))
+        .unzip();
 
-    Ok(combined)
+    let mut rows = BTreeMap::new();
+    let mut before = None;
+    loop {
+        for command in commands.commands {
+            if command.seq_id <= head {
+                rows.insert(
+                    command.seq_id,
+                    RecordedOperatorCommand {
+                        seq_id: Some(command.seq_id),
+                        occurred_at: command.occurred_at,
+                        command_type: command.command_type,
+                        raw_input: command.raw_input,
+                        output: command.output,
+                        success: command.success,
+                    },
+                );
+            }
+        }
+        if !commands.has_more_before {
+            break;
+        }
+        before = Some(older_cursor(before, commands.oldest_seq_id)?);
+        commands = client
+            .branch_operator_commands_page(session_id, branch_id, before, TRANSCRIPT_PAGE_LIMIT)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(LoadedTranscript {
+        messages,
+        message_seq_ids,
+        operator_commands: rows.into_values().collect(),
+        last_event_id,
+    })
 }
 
-pub(super) async fn load_transcript_page(
-    client: BelltowerClient,
-    session_id: SessionId,
-    branch_id: BranchId,
-    before_seq: Option<i64>,
-) -> std::result::Result<LoadedTranscriptPage, String> {
-    let messages_fut =
-        client.branch_messages_page(session_id, branch_id, before_seq, TRANSCRIPT_PAGE_LIMIT);
-    let commands_fut = client.branch_operator_commands_page(
-        session_id,
-        branch_id,
-        before_seq,
-        TRANSCRIPT_PAGE_LIMIT,
-    );
-    let (messages, commands) =
-        tokio::try_join!(messages_fut, commands_fut).map_err(|error| error.to_string())?;
-
-    Ok(LoadedTranscriptPage {
-        messages: messages
-            .messages
-            .iter()
-            .map(|entry| entry.message.clone())
-            .collect(),
-        message_seq_ids: messages
-            .messages
-            .iter()
-            .map(|entry| Some(entry.seq_id))
-            .collect(),
-        operator_commands: commands
-            .commands
-            .into_iter()
-            .map(|command| RecordedOperatorCommand {
-                seq_id: Some(command.seq_id),
-                occurred_at: command.occurred_at,
-                command_type: command.command_type,
-                raw_input: command.raw_input,
-                output: command.output,
-                success: command.success,
-            })
-            .collect(),
-        has_more_before: messages.has_more_before || commands.has_more_before,
-        last_event_id: messages.last_seq_id.or(commands.last_seq_id),
-    })
+fn older_cursor(before: Option<i64>, oldest: Option<i64>) -> Result<i64, String> {
+    oldest
+        .filter(|seq| before.is_none_or(|previous| *seq < previous))
+        .ok_or_else(|| "Transcript page did not advance to older history.".to_owned())
 }
 
 pub(super) fn same_project_folder(recorded: &str, requested: &str) -> bool {
