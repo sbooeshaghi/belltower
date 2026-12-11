@@ -195,11 +195,16 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
         question, = [m for m in messages if m["role"] == "User" and m["parts"] == [{"Text": {"text": PROMPT}}]]
         if requester is not None:
             self.assertEqual(question["participant"], requester)
+        directory = await approver("GET", path + "/directory")
+        self.assertEqual(directory.status, 200)
+        files = (await directory.json())["entries"]
+        self.assertIn("observations.txt", files)
+        self.assertNotIn("figure.svg", files)
         pending, = pending
         request = pending["payload"]["ToolApprovalRequested"]
         path_with_seq = path + "/approve?request_seq=" + str(pending["seq_id"])
         body = {"call_id": request["call_id"], "tool_name": "shell", "scope": "Once",
-                "decision": {"Approved": {"decided_at": pending["occurred_at"], "decided_by": subject,
+                "decision": {"Approved": {"decided_at": pending["occurred_at"], "decided_by": "browser",
                                          "scope": "Once", "source": {"kind": "human"}}}}
         approved = await approver("POST", path_with_seq, json=body)
         self.assertEqual(approved.status, 202, await approved.text())
@@ -215,22 +220,26 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
         result, = [row["payload"]["ToolExecutionFinished"] for row in events if "ToolExecutionFinished" in row["payload"]]
         self.assertEqual((result["call_id"], result["tool_name"]), (request["call_id"], "shell"))
         self.assertFalse(result["result"]["is_error"])
-        # Reopening either client reads the same committed file, including the number of appends.
+        # Match portable fields shared by the live journal and the frozen archive.
+        proof = {
+            row["event_id"]: row for row in events
+            if any(key in row["payload"] for key in ("ToolApprovalRequested", "ToolApprovalResolved", "ToolExecutionFinished"))
+            or row["payload"].get("MessageAppended", {}).get("message") == question
+        }
         for client in (reader, approver):
             figure = await client("GET", path + "/file?path=figure.svg")
             self.assertEqual(figure.status, 200)
             self.assertEqual(await figure.read(), FIGURE)
-
-        # Verify the responding client can freeze the same pending request, decision and result.
-        trace = await approver("GET", path + "/task.bttrace")
-        self.assertEqual(trace.status, 200)
-        with zipfile.ZipFile(io.BytesIO(await trace.read())) as archive:
-            recorded = {json.loads(line)["event"]["event_id"]
-                        for name in archive.namelist() if name.endswith("/events.jsonl")
-                        for line in archive.read(name).splitlines()}
-        for row in events:
-            if any(key in row["payload"] for key in ("ToolApprovalRequested", "ToolApprovalResolved", "ToolExecutionFinished")):
-                self.assertIn(row["event_id"], recorded)
+            trace = await client("GET", path + "/task.bttrace")
+            self.assertEqual(trace.status, 200)
+            with zipfile.ZipFile(io.BytesIO(await trace.read())) as archive:
+                recorded = [json.loads(line)["event"]
+                            for name in archive.namelist() if name.endswith("/events.jsonl")
+                            for line in archive.read(name).splitlines()]
+            by_id = {row["event_id"]: row for row in recorded}
+            for event_id, live in proof.items():
+                for field in ("session_id", "branch_id", "turn_id", "payload"):
+                    self.assertEqual(by_id[event_id][field], live[field], (event_id, field))
 
     async def check_isolated_workspace(self, mine, theirs):
         response = await mine("POST", "/api/spaces", json={"name": "Isolated lab"})
