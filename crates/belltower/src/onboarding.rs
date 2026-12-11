@@ -82,7 +82,13 @@ pub(super) async fn search() -> Result<()> {
     } else {
         run_web_login(args.clone()).await?;
     }
-    run_web_configure(args).await
+    run_web_configure(args).await?;
+    setup_menu::report(bt_tui::SetupResult::Search(backend.id.clone()))
+}
+
+fn remote_access() -> Result<()> {
+    launcher::run_host("start", None)?;
+    setup_menu::report(bt_tui::SetupResult::RemoteAccess)
 }
 
 pub(super) async fn setup(args: SetupArgs) -> Result<()> {
@@ -95,38 +101,43 @@ pub(super) async fn setup(args: SetupArgs) -> Result<()> {
     let result = match args.section.as_deref() {
         Some("model") => run_setup(args).await,
         Some("search") => search().await,
-        Some("access") => launcher::run_host("start", None),
+        Some("access") => remote_access(),
         _ if explicit_model => run_setup(args).await,
         _ => welcome().await,
     };
     match result {
         Err(e) if setup_menu::cancelled(&e) => Ok(()),
+        Err(e) if setup_menu::in_chat() => {
+            eprintln!("{e}");
+            answer("Press Return to go back to chat.")?;
+            Err(e)
+        }
         other => other,
     }
 }
 
-pub(super) fn first_run() -> bool {
-    io::stdin().is_terminal()
-        && io::stdout().is_terminal()
-        && !config_dir().join("onboarding-complete").is_file()
-}
-
 async fn welcome() -> Result<()> {
-    let mut steps = Vec::new();
+    let mut steps = vec![
+        ("Model provider · API key, ORCID or local model", "model"),
+        ("Web search provider", "search"),
+    ];
     if launcher::service_available() {
         steps.push(("Remote access · Sign in to OpenSci", "access"));
     }
-    steps.extend([
-        ("Model provider", "model"),
-        ("Web search provider", "search"),
-    ]);
     let mut options: Vec<_> = steps.iter().map(|(label, _)| (*label).to_owned()).collect();
-    options.push("Open chat".to_owned());
-    let mut selected = steps.len();
+    options.push(
+        if setup_menu::in_chat() {
+            "Back to chat"
+        } else {
+            "Done"
+        }
+        .to_owned(),
+    );
+    let mut selected = 0;
     loop {
         let choice = match setup_menu::choose(
             "Set up Belltower",
-            "Choose what to connect. You can come back with /setup.",
+            "Choose what to connect. These settings apply to this installation.",
             &options,
             selected,
             false,
@@ -139,7 +150,7 @@ async fn welcome() -> Result<()> {
             break;
         };
         let result = match section {
-            "access" => launcher::run_host("start", None),
+            "access" => remote_access(),
             "model" => run_setup(SetupArgs::default()).await,
             _ => search().await,
         };
@@ -151,9 +162,10 @@ async fn welcome() -> Result<()> {
             eprintln!("{e}\nRetry from chat with /setup {section}.");
             answer("Press Return to continue.")?;
         }
+        if setup_menu::in_chat() {
+            break;
+        }
         selected = choice + 1;
     }
-    fs::create_dir_all(config_dir())?;
-    fs::write(config_dir().join("onboarding-complete"), b"1\n")?;
     Ok(())
 }

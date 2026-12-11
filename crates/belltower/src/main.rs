@@ -272,7 +272,7 @@ struct SessionPullArgs {
 
 #[derive(Args, Debug, Clone, Default)]
 struct SetupArgs {
-    /// Revisit one step, or omit to open first-run setup.
+    /// Revisit one step, or omit to open the setup menu.
     #[arg(value_parser = ["model", "search", "access"])]
     section: Option<String>,
     #[arg(long)]
@@ -1237,17 +1237,37 @@ async fn run_setup(args: SetupArgs) -> Result<()> {
                 .iter()
                 .filter(|c| connection_supported(c))
                 .collect();
+            // Listing stored IDs never runs an external credential command or probes
+            // an unrelated provider. The chosen provider is still checked below.
+            let stored = configured_credential_store(None)
+                .and_then(|store| store.store().list_stored())
+                .unwrap_or_default();
             let labels = providers
                 .iter()
-                .map(|c| format!("{}  ·  {}", c.id, c.default_model))
+                .map(|c| {
+                    let saved = if stored.contains(&c.id.0) {
+                        "  ·  key saved"
+                    } else {
+                        ""
+                    };
+                    format!("{}{saved}  ·  {}", c.id, c.default_model)
+                })
                 .collect::<Vec<_>>();
             let default = providers
                 .iter()
-                .position(|c| c.id == config.defaults.default_connection)
+                .position(|c| {
+                    c.id == config.defaults.default_connection && stored.contains(&c.id.0)
+                })
+                .or_else(|| providers.iter().position(|c| stored.contains(&c.id.0)))
+                .or_else(|| {
+                    providers
+                        .iter()
+                        .position(|c| c.id == config.defaults.default_connection)
+                })
                 .unwrap_or(0);
             let index = setup_menu::choose(
                 "Choose a model provider",
-                "You can change providers later with /setup model.",
+                "Use a saved key, sign in with ORCID or connect a local model.",
                 &labels,
                 default,
                 true,
@@ -1315,12 +1335,18 @@ async fn run_setup(args: SetupArgs) -> Result<()> {
         None,
     )
     .await?;
+    let selected_connection =
+        inspect_connection_model_status(&config, &selected, Some(&model), None).await?;
+    if setup_menu::in_chat() && !selected_connection.is_ready() {
+        return Err(BelltowerError::Config(format!(
+            "Cannot use {model} on {selected} ({}). Check the connection or choose a different model with /setup. Your defaults are unchanged.",
+            selected_connection.readiness_label()
+        )));
+    }
     persist_default_connection(&selected)?;
     persist_connection_default_model(&selected, &model)?;
     println!("Default connection set to `{selected}`.");
     println!("Default model set to `{model}`.");
-    let refreshed = BelltowerConfig::load(None)?;
-    let selected_connection = connection_readiness(&refreshed, &selected).await?;
     print_check(
         selected_connection.is_ready(),
         &format!("connection probe for `{selected}`"),
@@ -1330,9 +1356,8 @@ async fn run_setup(args: SetupArgs) -> Result<()> {
             selected_connection.probe_status
         ),
     );
-    if let Some(path) = std::env::var_os("BELLTOWER_CHAT_SETUP_RESULT") {
-        let result = fs::OpenOptions::new().write(true).open(path)?;
-        serde_json::to_writer(result, &(&selected, &model))?;
+    if setup_menu::in_chat() {
+        setup_menu::report(bt_tui::SetupResult::Model(selected, model))?;
     } else {
         println!("Start chatting with `belltower`.");
     }
@@ -2249,7 +2274,10 @@ async fn resolve_model_selection(
             "Choose a model",
             &connection_id.to_string(),
             &choices,
-            0,
+            choices
+                .iter()
+                .position(|m| m == &connection.default_model)
+                .unwrap_or(0),
             true,
         )?;
         return Ok(choices[index].clone());
@@ -2257,6 +2285,28 @@ async fn resolve_model_selection(
 
     if non_interactive {
         return Ok(connection.default_model.clone());
+    }
+
+    if bt_tui::interactive() {
+        let mut choices = vec![connection.default_model.clone()];
+        for model in &connection.model_fallbacks {
+            if !choices.contains(model) {
+                choices.push(model.clone());
+            }
+        }
+        choices.push("Enter a model ID…".to_owned());
+        let index = setup_menu::choose(
+            "Choose a model",
+            "Showing configured models. Live discovery is unavailable.",
+            &choices,
+            0,
+            true,
+        )?;
+        return if index == choices.len() - 1 {
+            prompt_non_empty("Model ID: ")
+        } else {
+            Ok(choices[index].clone())
+        };
     }
 
     println!();
@@ -2329,14 +2379,36 @@ async fn prompt_and_store_key(
         Some(id) => (KeyKind::Search, id),
         None => (KeyKind::Model, connection_id.0.as_str()),
     };
-    let mut options = vec![
-        "Paste an API key".to_owned(),
-        "Environment variable".to_owned(),
-        "Command that returns a key".to_owned(),
+    enum Method {
+        Paste,
+        Environment,
+        Command,
+        Account,
+    }
+    let mut methods = vec![
+        (Method::Paste, "Paste an API key"),
+        (Method::Environment, "Environment variable"),
+        (Method::Command, "Command that returns a key"),
     ];
     if account_target(config, kind, id).is_ok() {
-        options.push("Use a personal key from my OpenSci account".to_owned());
+        // Keep the numeric choices stable for scripts that pipe answers into setup.
+        let position = if bt_tui::interactive() {
+            1
+        } else {
+            methods.len()
+        };
+        methods.insert(
+            position,
+            (
+                Method::Account,
+                "Sign in with ORCID · Use an OpenSci account key",
+            ),
+        );
     }
+    let options = methods
+        .iter()
+        .map(|(_, label)| (*label).to_owned())
+        .collect::<Vec<_>>();
     let index = setup_menu::choose(
         "Connect your provider",
         &connection_id.to_string(),
@@ -2344,9 +2416,12 @@ async fn prompt_and_store_key(
         0,
         false,
     )?;
-    let input = match index {
-        0 => CredentialInput::Literal(prompt_for_secret(connection_id)?),
-        1 => {
+    let input = match methods[index].0 {
+        Method::Paste => CredentialInput::Literal(prompt_for_secret(connection_id)?),
+        Method::Account => {
+            return credentials::use_account(config, kind, id, storage).await;
+        }
+        Method::Environment => {
             let env_var = prompt_non_empty("Environment variable name: ")?;
             if std::env::var(&env_var).is_err() {
                 println!(
@@ -2358,11 +2433,10 @@ async fn prompt_and_store_key(
             }
             CredentialInput::EnvReference(env_var)
         }
-        2 => {
+        Method::Command => {
             let command = prompt_non_empty("Shell command: ")?;
             CredentialInput::CommandReference(command)
         }
-        _ => return credentials::use_account(config, kind, id, storage).await,
     };
     store_credential(&connection_id.0, input, storage)
 }

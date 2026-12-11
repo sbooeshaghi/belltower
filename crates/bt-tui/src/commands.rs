@@ -56,12 +56,29 @@ impl CommandDef {
     }
 }
 
+// Keep the first menu short. The full registry remains searchable and powers /help.
+const MENU: &[&str] = &[
+    "model", "resume", "new", "setup", "use", "status", "help", "quit",
+];
+const REMOTE_MENU: &[&str] = &[
+    "model", "resume", "new", "use", "status", "usage", "help", "quit",
+];
+const BUSY_MENU: &[&str] = &["cancel", "steer", "usage", "status", "help", "detach"];
+
 pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
+    CommandDef {
+        canonical: "quit",
+        aliases: &["exit"],
+        args_hint: "",
+        description: "Exit Belltower",
+        surface: CommandSurface::SlashPrimary,
+        allow_during_request: false,
+    },
     CommandDef {
         canonical: "help",
         aliases: &[],
         args_hint: "",
-        description: "Show available commands",
+        description: "Show commands and shortcuts",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: true,
     },
@@ -69,7 +86,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "status",
         aliases: &[],
         args_hint: "",
-        description: "Render provider auth and readiness for configured connections",
+        description: "Check provider connections",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: true,
     },
@@ -77,7 +94,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "models",
         aliases: &[],
         args_hint: "[connection]",
-        description: "Render model availability, optionally for one connection",
+        description: "List available models",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: true,
     },
@@ -85,7 +102,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "setup",
         aliases: &[],
         args_hint: "[model|search|access]",
-        description: "Configure model providers, web search or OpenSci remote access",
+        description: "Connect providers and services",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: false,
     },
@@ -101,7 +118,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "mcp",
         aliases: &[],
         args_hint: "[reload]",
-        description: "Render MCP server and tool status, or reload MCP server registrations",
+        description: "Manage MCP servers",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: false,
     },
@@ -109,7 +126,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "session",
         aliases: &[],
         args_hint: "",
-        description: "Render a structured summary of the current session",
+        description: "Show details for this chat",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: true,
     },
@@ -117,7 +134,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "inspect",
         aliases: &[],
         args_hint: "[session|tool <call-id>]",
-        description: "Inspect the current session or a specific tool call by id",
+        description: "Inspect this chat or a tool call",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: true,
     },
@@ -125,7 +142,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "history",
         aliases: &[],
         args_hint: "[limit]",
-        description: "Render recent turn history in the chat transcript",
+        description: "Show recent messages",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: true,
     },
@@ -149,7 +166,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "usage",
         aliases: &[],
         args_hint: "[limit]",
-        description: "Render token, cost, and latency summaries from executed turns",
+        description: "Check tokens and cost",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: true,
     },
@@ -213,7 +230,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "new",
         aliases: &[],
         args_hint: "",
-        description: "Create a new session",
+        description: "Start a new chat",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: false,
     },
@@ -221,7 +238,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "compact",
         aliases: &[],
         args_hint: "",
-        description: "Run runtime compaction on the current branch context",
+        description: "Summarize older messages",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: false,
     },
@@ -245,7 +262,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "branch",
         aliases: &["fork"],
         args_hint: "",
-        description: "Create and switch to a new branch",
+        description: "Continue on a new branch",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: false,
     },
@@ -253,7 +270,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "cancel",
         aliases: &["stop"],
         args_hint: "",
-        description: "Cancel the current in-flight turn",
+        description: "Stop the current response",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: true,
     },
@@ -261,7 +278,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "detach",
         aliases: &[],
         args_hint: "",
-        description: "Exit the TUI while leaving the current session running",
+        description: "Leave the chat running and exit",
         surface: CommandSurface::SlashHidden,
         allow_during_request: true,
     },
@@ -269,7 +286,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "steer",
         aliases: &["redirect"],
         args_hint: "<message>",
-        description: "Interrupt the current turn with new instructions",
+        description: "Send a change of direction",
         surface: CommandSurface::SlashHidden,
         allow_during_request: true,
     },
@@ -293,7 +310,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "connection",
         aliases: &["conn"],
         args_hint: "[id]",
-        description: "Show or switch the session connection",
+        description: "Choose a provider",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: false,
     },
@@ -309,7 +326,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "defaults",
         aliases: &["default"],
         args_hint: "[connection <id>|model <model-id>|use <connection> [model]]",
-        description: "Show or update global defaults for future sessions",
+        description: "Set defaults for new chats",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: true,
     },
@@ -325,7 +342,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "use",
         aliases: &[],
         args_hint: "<connection> [model]",
-        description: "Guided connection and model selection with readiness feedback",
+        description: "Switch provider and model",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: false,
     },
@@ -384,22 +401,6 @@ pub(super) fn approval_scope_label(scope: ApprovalScope) -> &'static str {
         ApprovalScope::Session => "for this session",
         ApprovalScope::Always => "always",
     }
-}
-
-pub(super) fn command_catalog_line() -> String {
-    COMMAND_REGISTRY
-        .iter()
-        .filter(|command| command.is_default_visible())
-        .map(|command| {
-            let mut label = format!("/{}", command.canonical);
-            if !command.args_hint.is_empty() {
-                label.push(' ');
-                label.push_str(command.args_hint);
-            }
-            format!("{label} {}", command.description)
-        })
-        .collect::<Vec<_>>()
-        .join("  |  ")
 }
 
 pub(super) fn command_allowed_during_request(command: &CommandDef) -> bool {
@@ -862,19 +863,16 @@ pub(super) fn menu_replacement_start(input: &str) -> usize {
     }
 }
 
-pub(super) fn command_menu_items(
-    input: &str,
-    current_connection: &ConnectionId,
-    current_model: Option<&str>,
-    connections: &[ConnectionDescriptor],
-    readiness: Option<&StatusInspection>,
-    connection_models: &[ConnectionModelInventory],
-    sessions: &[SessionRecord],
-    project_root: &str,
-) -> Vec<CommandMenuItem> {
+pub(super) fn command_menu_items(app: &ChatApp) -> Vec<CommandMenuItem> {
+    let input = app.composer.input.as_str();
     if !input.starts_with('/') {
         return Vec::new();
     }
+    let current_connection = &app.connection_id;
+    let current_model = app.connection_model.as_deref();
+    let connections = &app.connections;
+    let readiness = app.connection_status.as_ref();
+    let connection_models = &app.connection_models;
 
     let replacement_start = menu_replacement_start(input);
     let current_prefix = &input[replacement_start..];
@@ -885,27 +883,71 @@ pub(super) fn command_menu_items(
         preceding.split_whitespace().collect::<Vec<_>>()
     };
 
+    let matching_models = |target: &ConnectionId| {
+        let query = current_prefix.to_lowercase();
+        let mut models = model_menu_items_for_connection(
+            connections,
+            target,
+            current_connection,
+            current_model,
+            connection_models,
+        );
+        if !query.is_empty() {
+            models.retain(|item| item.label.to_lowercase().contains(&query));
+            // A complete model ID must win over a longer variant or a provider prefix.
+            models.sort_by_key(|item| {
+                let label = item.label.to_lowercase();
+                (label != query, !label.starts_with(&query))
+            });
+        }
+        models
+    };
     let mut items = if tokens.is_empty() {
-        let show_all_matching = current_prefix != "/";
-        COMMAND_REGISTRY
+        let menu = if app.turn_is_busy() {
+            BUSY_MENU
+        } else if app.setup.local {
+            MENU
+        } else {
+            REMOTE_MENU
+        };
+        let query = current_prefix.trim_start_matches('/').to_ascii_lowercase();
+        let mut commands = COMMAND_REGISTRY
             .iter()
             .filter(|command| {
                 command.is_slash_enabled()
-                    && (show_all_matching || command.is_default_visible())
-                    && format!("/{}", command.canonical).starts_with(current_prefix)
-            })
-            .map(|command| CommandMenuItem {
-                insert_text: format!(
-                    "/{}{}",
-                    command.canonical,
-                    if command.args_hint.is_empty() {
-                        ""
+                    && if query.is_empty() {
+                        menu.contains(&command.canonical)
                     } else {
-                        " "
+                        command.canonical.starts_with(&query)
+                            || command
+                                .aliases
+                                .iter()
+                                .any(|alias| alias.starts_with(&query))
                     }
-                ),
-                label: command_usage(command),
-                description: command.description.to_owned(),
+            })
+            .collect::<Vec<_>>();
+        commands.sort_by_key(|c| {
+            (
+                c.canonical != query && !c.aliases.contains(&query.as_str()),
+                menu.iter()
+                    .position(|name| *name == c.canonical)
+                    .unwrap_or(menu.len()),
+                c.canonical,
+            )
+        });
+        commands
+            .into_iter()
+            .map(|command| {
+                let label = format!("/{}", command.canonical);
+                CommandMenuItem {
+                    insert_text: if command.args_hint.is_empty() {
+                        label.clone()
+                    } else {
+                        format!("{label} ")
+                    },
+                    label,
+                    description: command.description.to_owned(),
+                }
             })
             .collect::<Vec<_>>()
     } else {
@@ -913,21 +955,56 @@ pub(super) fn command_menu_items(
             return Vec::new();
         };
         match command.canonical {
+            "setup" if tokens.len() == 1 => [
+                ("model", "Connect a model provider or sign in with ORCID"),
+                ("search", "Set up web search"),
+                ("access", "Connect a Linux host to OpenSci"),
+            ]
+            .into_iter()
+            .filter(|(name, _)| name.starts_with(current_prefix))
+            .map(|(name, description)| CommandMenuItem {
+                insert_text: name.to_owned(),
+                label: name.to_owned(),
+                description: description.to_owned(),
+            })
+            .collect(),
             "help" if tokens.len() == 1 => ["all".to_owned()]
                 .into_iter()
                 .filter(|candidate| candidate.starts_with(current_prefix))
                 .map(|candidate| CommandMenuItem {
                     insert_text: candidate.clone(),
                     label: candidate,
-                    description: "Show the advanced slash-command surface".to_owned(),
+                    description: "List all commands".to_owned(),
                 })
                 .collect::<Vec<_>>(),
-            "resume" if tokens.len() == 1 => resume_candidates(sessions, Some(project_root), None)
-                .0
-                .into_iter()
-                .filter(|session| resume_selection_matches(session, current_prefix))
-                .map(resume_menu_item)
-                .collect::<Vec<_>>(),
+            "resume" if tokens.len() == 1 => {
+                let query = current_prefix.trim().to_lowercase();
+                resume_candidates(&app.sessions, Some(&app.project_root), None)
+                    .0
+                    .into_iter()
+                    .filter(|session| session.session_id != app.session_id)
+                    .map(|session| {
+                        let id = &session.session_id;
+                        let mut item = resume_menu_item(
+                            session,
+                            app.session_previews.get(id).map(String::as_str),
+                        );
+                        if app
+                            .session_drafts
+                            .get(id)
+                            .is_some_and(|draft| !draft.input.is_empty())
+                        {
+                            item.label = format!("Draft · {}", item.label);
+                        }
+                        item
+                    })
+                    .filter(|item| {
+                        let title = item.label.to_lowercase();
+                        item.insert_text.starts_with(&query)
+                            || query.split_whitespace().all(|word| title.contains(word))
+                    })
+                    .collect::<Vec<_>>()
+            }
             "connection" if tokens.len() == 1 => connection_menu_items(
                 connections,
                 readiness,
@@ -935,16 +1012,7 @@ pub(super) fn command_menu_items(
                 current_prefix,
                 false,
             ),
-            "model" if tokens.len() == 1 => model_menu_items_for_connection(
-                connections,
-                current_connection,
-                current_connection,
-                current_model,
-                connection_models,
-            )
-            .into_iter()
-            .filter(|candidate| candidate.label.starts_with(current_prefix))
-            .collect::<Vec<_>>(),
+            "model" if tokens.len() == 1 => matching_models(current_connection),
             "use" if tokens.len() == 1 => connection_menu_items(
                 connections,
                 readiness,
@@ -952,19 +1020,7 @@ pub(super) fn command_menu_items(
                 current_prefix,
                 true,
             ),
-            "use" if tokens.len() == 2 => {
-                let target_connection = ConnectionId::new(tokens[1]);
-                model_menu_items_for_connection(
-                    connections,
-                    &target_connection,
-                    current_connection,
-                    current_model,
-                    connection_models,
-                )
-                .into_iter()
-                .filter(|candidate| candidate.label.starts_with(current_prefix))
-                .collect::<Vec<_>>()
-            }
+            "use" if tokens.len() == 2 => matching_models(&ConnectionId::new(tokens[1])),
             "defaults" if tokens.len() == 1 => defaults_action_candidates()
                 .into_iter()
                 .filter(|candidate| candidate.starts_with(current_prefix))
@@ -991,29 +1047,10 @@ pub(super) fn command_menu_items(
                 )
             }
             "defaults" if tokens.len() == 2 && tokens[1] == "model" => {
-                model_menu_items_for_connection(
-                    connections,
-                    current_connection,
-                    current_connection,
-                    current_model,
-                    connection_models,
-                )
-                .into_iter()
-                .filter(|candidate| candidate.label.starts_with(current_prefix))
-                .collect::<Vec<_>>()
+                matching_models(current_connection)
             }
             "defaults" if tokens.len() == 3 && tokens[1] == "use" => {
-                let target_connection = ConnectionId::new(tokens[2]);
-                model_menu_items_for_connection(
-                    connections,
-                    &target_connection,
-                    current_connection,
-                    current_model,
-                    connection_models,
-                )
-                .into_iter()
-                .filter(|candidate| candidate.label.starts_with(current_prefix))
-                .collect::<Vec<_>>()
+                matching_models(&ConnectionId::new(tokens[2]))
             }
             "approve" | "deny" if tokens.len() == 1 => approval_scope_candidates()
                 .into_iter()
@@ -1068,48 +1105,41 @@ pub(super) fn command_menu_items(
         }
     };
 
-    let trim = input.trim_start();
-    if trim == "/" {
-        let frequent = ["/model", "/resume", "/new", "/setup", "/use", "/help"];
-        items.sort_by_key(|item| {
-            frequent
-                .iter()
-                .position(|name| item.insert_text.trim_end() == *name)
-                .unwrap_or(frequent.len())
-        });
-    } else if !trim.starts_with("/resume")
-        && !trim.starts_with("/use")
-        && !trim.starts_with("/connection")
-        && !trim.starts_with("/model")
-        && !trim.starts_with("/defaults")
-    {
-        items.sort_by(|left, right| left.label.cmp(&right.label));
+    // Two chats can legitimately have the same title.
+    if !tokens.is_empty() && tokens[0] != "/resume" {
+        items.dedup_by(|left, right| left.insert_text == right.insert_text);
     }
-    items.dedup_by(|left, right| left.label == right.label);
     items
 }
 
-fn resume_selection_matches(session: &SessionRecord, prefix: &str) -> bool {
-    let query = prefix.trim().to_lowercase();
-    let title = session_title(Some(session)).to_lowercase();
-    session.session_id.to_string().starts_with(&query)
-        || query.split_whitespace().all(|word| title.contains(word))
-}
-
-fn resume_menu_item(session: &SessionRecord) -> CommandMenuItem {
+pub(super) fn resume_menu_item(session: &SessionRecord, preview: Option<&str>) -> CommandMenuItem {
     let session_id = session.session_id.to_string();
+    let updated = session.updated_at.to_offset(time::UtcOffset::UTC);
+    let time = format!("{:02}:{:02} UTC", updated.hour(), updated.minute());
     let label = session
         .display_name
-        .clone()
+        .as_deref()
         .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| format!("Untitled chat · {}", short_id_string(&session_id)));
+        .or(preview)
+        .or(session.objective.as_deref())
+        .and_then(|text| text.trim().lines().next())
+        .map(str::to_owned);
+    let context = if label.is_some() {
+        format!(
+            "{time} · {} · {}",
+            session.connection_id,
+            short_id_string(&session_id)
+        )
+    } else {
+        short_id_string(&session_id)
+    };
     CommandMenuItem {
         insert_text: session_id,
-        label,
+        label: label.unwrap_or_else(|| format!("{} · {time}", session.connection_id)),
         description: format!(
-            "{}  {}",
-            session.updated_at.date(),
-            truncate_path(session.project_root.as_str(), 52)
+            "{}  {context}  {}",
+            updated.date(),
+            truncate_path(&display_project_root(session.project_root.as_str()), 52)
         ),
     }
 }
@@ -1224,24 +1254,26 @@ pub(super) fn resolve_command(query: &str) -> std::result::Result<&'static Comma
 }
 
 pub(super) fn command_help_output(show_all: bool) -> String {
+    if !show_all {
+        return [
+            "Type a message to chat. Press / for the menu or ? for shortcuts.",
+            "/new      Start a chat         /resume    Continue a chat",
+            "/model    Choose a model       /use       Switch provider",
+            "/setup    Connect services     /status    Check providers",
+            "/history  Recent messages      /usage     Tokens and cost",
+            "/branch   Fork this chat       /compact   Summarize context",
+            "/defaults Set chat defaults    /cancel    Stop a response",
+            "/quit     Exit Belltower       /help all  All commands",
+        ]
+        .join("\n");
+    }
     let mut lines = COMMAND_REGISTRY
         .iter()
-        .filter(|command| command.is_slash_enabled() && (show_all || command.is_default_visible()))
+        .filter(|command| command.is_slash_enabled())
         .map(|command| format!("{}\n  {}", command_usage(command), command.description))
         .collect::<Vec<_>>();
 
-    if !show_all
-        && COMMAND_REGISTRY
-            .iter()
-            .any(|command| matches!(command.surface, CommandSurface::SlashHidden))
-    {
-        lines.push("/help all\n  Show advanced slash commands".to_owned());
-    }
-
-    lines.push(
-        "Contextual controls\n  approvals resolve through the approval chooser; queued follow-up state is rendered inline"
-            .to_owned(),
-    );
+    lines.push("Approvals and queued messages appear in the chat.".to_owned());
     lines.join("\n")
 }
 

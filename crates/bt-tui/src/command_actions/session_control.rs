@@ -734,11 +734,12 @@ impl ChatApp {
                 format!("{action_label} {}", session_title(Some(&loaded.session))),
             )
             .await?;
+        } else {
+            self.show_notice(format!(
+                "{action_label} {}",
+                session_title(Some(&loaded.session))
+            ));
         }
-        self.show_notice(format!(
-            "{action_label} {}",
-            session_title(Some(&loaded.session))
-        ));
         Ok(())
     }
 
@@ -765,6 +766,20 @@ impl ChatApp {
     }
 
     pub(crate) fn switch_session(&mut self, session_id: SessionId) {
+        // Use only text already seen in this terminal. Never fetch other transcripts
+        // or rename a shared chat just to fill the resume picker.
+        if let Some(first) = self.messages.iter().find_map(user_message_history_entry) {
+            let preview: String = first
+                .trim()
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(80)
+                .collect();
+            self.session_previews.insert(self.session_id, preview);
+        }
         self.switch_session_draft(session_id);
         self.session_id = session_id;
         self.reset_event_stream();

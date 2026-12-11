@@ -233,6 +233,12 @@ pub(crate) fn render_operator_command(
     let _ = view_width;
     match command.command_type.as_str() {
         "local_error" => render_compact_operator_entry("! error", &command.output),
+        "slash_command" if command.success && command.raw_input == "/new" => {
+            "• New chat".to_owned()
+        }
+        "slash_command" if command.success && command.raw_input.starts_with("/resume ") => {
+            format!("• {}", command.output)
+        }
         _ => {
             let status = if command.success { "ok" } else { "error" };
             render_compact_operator_entry(

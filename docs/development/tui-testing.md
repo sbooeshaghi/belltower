@@ -88,11 +88,17 @@ tmux send-keys -t belltower-test C-j
 tmux send-keys -t belltower-test Escape
 tmux send-keys -t belltower-test C-c
 tmux send-keys -t belltower-test C-b
-tmux send-keys -t belltower-test '['
-tmux send-keys -t belltower-test ']'
+tmux send-keys -t belltower-test M-p
+tmux send-keys -t belltower-test M-n
 ```
 
 Use `capture-pane` after each interaction to inspect what the user would see.
+
+Start from an empty composer and press `?` to verify the shortcut panel. Close it
+with Esc. Type `Which [1,2]?`, open the menu with Ctrl+O, and press Esc. Check
+that the text and cursor are intact. Clear the draft with Ctrl+C and restore it
+with Ctrl+Y. Try `/mo` and Return to open the model picker. Tab should fill the
+selection for editing. Repeat at 44 columns and 14 rows.
 
 Slash-command scope matters:
 
@@ -314,7 +320,7 @@ tmux capture-pane -t belltower-test -p
 
 Expected:
 
-- `Ctrl-C` requests cancellation of the in-flight turn instead of quitting the TUI
+- Esc or `Ctrl-C` requests cancellation of a running reply. Esc closes an open command menu first.
 - queued follow-up messages do not auto-dispatch after the cancelled turn completes
 - `/steer ...` is accepted while a turn is active or paused on approval
 - the next model turn reflects the steering message instead of ignoring it

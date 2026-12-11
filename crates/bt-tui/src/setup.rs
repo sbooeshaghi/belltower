@@ -1,15 +1,17 @@
 //! Run host setup from an interactive chat without submitting or clearing its draft.
 use super::*;
+use bt_tui::SetupResult;
 
 #[derive(Default)]
 pub(super) struct ChatSetup {
     pub local: bool,
+    pub no_prompt: bool,
     pub active: bool,
     pub requested: Option<&'static str>,
     checked: Option<(ConnectionId, Option<String>)>,
 }
 
-pub(super) fn run(section: &str) -> Result<Option<(ConnectionId, String)>, Box<dyn Error>> {
+pub(super) fn run(section: &str) -> Result<Option<SetupResult>, Box<dyn Error>> {
     // Leave stdin and stdout attached to the user's terminal for prompts and masked secrets.
     let result = tempfile::NamedTempFile::new()?;
     let launcher = std::env::current_exe()?
@@ -21,6 +23,7 @@ pub(super) fn run(section: &str) -> Result<Option<(ConnectionId, String)>, Box<d
     if !section.is_empty() {
         command.arg(section);
     }
+    let _dialog = bt_tui::Dialog::enter()?;
     if !command.status()?.success() {
         return Err("Use /setup to try again".into());
     }
@@ -46,73 +49,90 @@ impl ChatApp {
         if !self.setup.active || self.setup.checked.as_ref() == Some(&selection) {
             return true;
         }
-        let inventory = self
+        let response = self
             .client
             .connection_model_inventory(&self.connection_id)
             .await;
-        let inventory = match inventory {
-            Ok(response) => response
-                .connections
-                .into_iter()
-                .find(|c| c.connection_id == self.connection_id),
+        let inventories = match response {
+            Ok(response) => response.connections,
             Err(error) => {
                 self.show_notice(format!("Could not reach the model provider settings: {error}. Your message is still here."));
                 return false;
             }
         };
-        if let Some(inventory) = inventory
-            && (inventory.is_ready()
-                || (inventory.probe_ready
-                    && inventory.readiness_state
-                        == bt_core::ConnectionReadinessState::ConfiguredModelUnavailable
-                    && inventory
-                        .models
-                        .iter()
-                        .any(|model| self.connection_model.as_ref() == Some(&model.model_id))))
-        {
+        let ready = inventories.iter().any(|inventory| {
+            inventory.connection_id == self.connection_id
+                && (inventory.is_ready()
+                    || (inventory.probe_ready
+                        && inventory.readiness_state
+                            == bt_core::ConnectionReadinessState::ConfiguredModelUnavailable
+                        && inventory
+                            .models
+                            .iter()
+                            .any(|model| self.connection_model.as_ref() == Some(&model.model_id))))
+        });
+        self.merge_connection_model_inventories(inventories);
+        if ready {
             self.setup.checked = Some(selection);
             return true;
         }
-        self.show_notice("A model provider is needed for this message. Your draft is saved here.");
-        self.request_setup("model");
+        if !self.setup.local {
+            self.show_notice("Model unavailable on this host. Try /use to switch providers or contact the host owner.");
+        } else if self.setup.no_prompt {
+            self.show_notice("Model unavailable. Use /setup model to connect a provider.");
+        } else {
+            self.request_setup("model");
+        }
         false
     }
 
     /// Apply this invocation's explicit choice before accepting another Enter in the composer.
-    pub(super) async fn finish_setup(
-        &mut self,
-        selection: Result<Option<(ConnectionId, String)>, String>,
-    ) {
+    pub(super) async fn finish_setup(&mut self, selection: Result<Option<SetupResult>, String>) {
         self.setup.checked = None;
-        let selection = match selection {
-            Ok(choice) => choice,
+        let (connection, model) = match selection {
+            Ok(Some(SetupResult::Model(connection, model))) => (connection, model),
+            Ok(Some(SetupResult::Search(provider))) => {
+                self.show_notice(format!("Web search preference set to {provider}."));
+                return;
+            }
+            Ok(Some(SetupResult::RemoteAccess)) => {
+                self.show_notice("Remote access setup complete.");
+                return;
+            }
+            Ok(None) => {
+                if !self.composer.input.is_empty() {
+                    self.show_notice("Draft kept. Press Enter to try again.");
+                }
+                return;
+            }
             Err(error) => {
                 self.show_notice(format!("Setup closed: {error}. Your draft is still here."));
                 return;
             }
         };
-        if let Some((connection, model)) = selection {
-            let request = UpdateSessionRequest {
-                branch_id: self.branch_id,
-                connection_id: Some(connection),
-                model_id: Some(model),
-                tool_mode: None,
-                provider_endpoint: None,
-                picker_retention: None,
-                reset_model_to_default: false,
-            };
-            match self.client.update_session(self.session_id, &request).await {
-                Ok(response) => self.apply_session_metadata(response.session),
-                Err(error) => {
-                    self.show_notice(format!(
-                        "Could not apply the model to this chat: {error}. Your draft is still here."
-                    ));
-                    return;
-                }
+        let request = UpdateSessionRequest {
+            branch_id: self.branch_id,
+            connection_id: Some(connection),
+            model_id: Some(model),
+            tool_mode: None,
+            provider_endpoint: None,
+            picker_retention: None,
+            reset_model_to_default: false,
+        };
+        match self.client.update_session(self.session_id, &request).await {
+            Ok(response) => {
+                self.apply_session_metadata(response.session);
+                self.show_notice(if self.composer.input.is_empty() {
+                    "Model selected. Type a message to begin."
+                } else {
+                    "Model selected. Press Enter to send your draft."
+                });
             }
-        }
-        if !self.composer.input.is_empty() {
-            self.show_notice("Your draft is ready to edit or send.");
+            Err(error) => {
+                self.show_notice(format!(
+                    "Could not apply the model to this chat: {error}. Your draft is still here."
+                ));
+            }
         }
     }
 }

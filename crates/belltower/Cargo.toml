@@ -22,10 +22,9 @@ bt-protocol = { version = "0.1.0", path = "../bt-protocol" }
 bt-providers = { version = "0.1.0", path = "../bt-providers" }
 bt-readiness = { version = "0.1.0", path = "../bt-readiness" }
 bt-session = { version = "0.1.0", path = "../bt-session" }
+bt-tui = { version = "0.1.0", path = "../bt-tui" }
 base64.workspace = true
 clap.workspace = true
-crossterm.workspace = true
-ratatui.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 rpassword.workspace = true

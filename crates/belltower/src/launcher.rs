@@ -141,8 +141,8 @@ pub(crate) fn spawn_tui(
     });
     if options.server.is_none() {
         args.push("--local-setup".into());
-        if !options.no_setup && super::onboarding::first_run() {
-            args.push("--first-run".into());
+        if options.no_setup {
+            args.push("--no-setup".into());
         }
     }
     if let Some(session) = options.session_id {

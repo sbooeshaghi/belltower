@@ -207,8 +207,13 @@ EOF
     "cd \"$root\" && BELLTOWER_CONFIG_DIR=\"$config_dir\" \"$temp_dir/bt-tui\" --server \"http://127.0.0.1:${server_port}/\" chat --project-root \"$temp_dir\" --connection local" \
     Enter
 
-  wait_for_pane_text "$tmux_session" "/setup for providers"
+  wait_for_pane_text "$tmux_session" "/ menu"
   wait_for_pane_text "$tmux_session" "Ask a question"
+
+  tmux send-keys -t "$tmux_session" -l "?"
+  wait_for_pane_text "$tmux_session" "Keyboard shortcuts"
+  tmux send-keys -t "$tmux_session" Escape
+  wait_for_pane_text "$tmux_session" "/ menu"
 
   tmux send-keys -t "$tmux_session" -l "/"
   wait_for_pane_text "$tmux_session" "Choose a model for this chat"
@@ -218,8 +223,12 @@ EOF
   tmux send-keys -t "$tmux_session" Escape
   wait_for_pane_text "$tmux_session" "Ask a question"
 
-  tmux send-keys -t "$tmux_session" -l "first-unsent-draft"
-  wait_for_pane_text "$tmux_session" "› first-unsent-draft"
+  tmux send-keys -t "$tmux_session" -l "first-unsent-draft [1,2]?"
+  wait_for_pane_text "$tmux_session" "› first-unsent-draft [1,2]?"
+  tmux send-keys -t "$tmux_session" C-o
+  wait_for_pane_text "$tmux_session" "Choose a model for this chat"
+  tmux send-keys -t "$tmux_session" Escape
+  wait_for_pane_text "$tmux_session" "› first-unsent-draft [1,2]?"
   tmux send-keys -t "$tmux_session" C-t
   wait_for_pane_text "$tmux_session" "Ask a question"
   if capture_tmux "$tmux_session" | grep -Fq "first-unsent-draft"; then
@@ -251,7 +260,7 @@ EOF
   send_line "$tmux_session" "cancel-hold-turn"
   wait_for_pane_text "$tmux_session" "cancel-hold-turn"
   sleep 0.2
-  send_line "$tmux_session" "/cancel"
+  tmux send-keys -t "$tmux_session" Escape
   wait_for_pane_text_any \
     "$tmux_session" \
     "Cancellation requested for the current turn" \

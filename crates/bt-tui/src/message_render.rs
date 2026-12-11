@@ -339,6 +339,7 @@ fn render_assistant_transcript_parts(
 
     for part in parts {
         match part {
+            MessagePart::Reasoning { .. } if !show_reasoning => continue,
             MessagePart::ToolCall { call } if call.tool_name == "ask" => {
                 blocks.push((
                     TranscriptEntryKind::Assistant,

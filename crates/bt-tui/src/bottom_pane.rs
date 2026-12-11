@@ -6,6 +6,7 @@ use crate::transcript_helpers::message_text_content;
 pub(super) enum BottomSurfaceKind {
     Footer,
     CommandMenu,
+    Shortcuts,
     Question,
     Approval,
 }
@@ -25,42 +26,19 @@ pub(super) struct FooterProps {
     detail: Option<String>,
 }
 
-pub(super) fn footer_height(app: &ChatApp) -> u16 {
-    render_footer_lines(app).len().min(usize::from(u16::MAX)) as u16
-}
-
-fn footer_is_visible(app: &ChatApp) -> bool {
-    app.composer.input.is_empty()
-}
-
-fn bottom_panel_content_height(app: &ChatApp) -> u16 {
+pub(super) fn popup_or_footer_height(app: &ChatApp) -> u16 {
     let surface = render_bottom_surface_content(app);
     match surface.kind {
-        BottomSurfaceKind::Footer => 0,
-        BottomSurfaceKind::CommandMenu => command_menu_panel_height(app),
         BottomSurfaceKind::Question => measured_surface_height(
             &surface.lines,
             app.bottom_panel_view_width(),
             BOTTOM_PANEL_ACTIVE_HEIGHT,
         )
         .max(3),
-        BottomSurfaceKind::Approval => surface
+        _ => surface
             .lines
             .len()
-            .max(1)
-            .min(usize::from(BOTTOM_PANEL_ACTIVE_HEIGHT))
-            as u16,
-    }
-}
-
-pub(super) fn popup_or_footer_height(app: &ChatApp) -> u16 {
-    let content_height = bottom_panel_content_height(app);
-    if content_height > 0 {
-        content_height
-    } else if footer_is_visible(app) {
-        footer_height(app)
-    } else {
-        0
+            .min(usize::from(BOTTOM_PANEL_ACTIVE_HEIGHT)) as u16,
     }
 }
 
@@ -159,17 +137,8 @@ pub(super) fn bottom_shell_height(app: &ChatApp, width: u16) -> u16 {
         .saturating_add(popup_or_footer_height(app))
 }
 
-pub(super) fn command_menu_panel_height(app: &ChatApp) -> u16 {
-    let items = app.current_command_menu_items();
-    if items.is_empty() {
-        2
-    } else {
-        items.len().min(usize::from(BOTTOM_PANEL_ACTIVE_HEIGHT)) as u16
-    }
-}
-
 pub(crate) fn command_menu_visible_row_count() -> usize {
-    usize::from(BOTTOM_PANEL_ACTIVE_HEIGHT.saturating_sub(2)).max(1)
+    usize::from(BOTTOM_PANEL_ACTIVE_HEIGHT.saturating_sub(1)).max(1)
 }
 
 fn measured_surface_height(lines: &[Line<'static>], width: u16, max_height: u16) -> u16 {
@@ -237,15 +206,15 @@ fn render_bottom_surface_content(app: &ChatApp) -> BottomSurfaceView {
     } else if app.should_show_command_menu() {
         let base_title = slash_panel_title(&app.composer.input);
         let items = app.current_command_menu_items();
-        let lines = if items.is_empty() {
-            if base_title == "Resume" {
-                vec![Line::from("No sessions available to resume.")]
+        let width = usize::from(app.bottom_panel_view_width());
+        let total = items.len();
+        let mut lines = if items.is_empty() {
+            let message = if base_title == "Resume" {
+                "No other matching chats in this folder."
             } else {
-                vec![
-                    Line::from("No matching commands."),
-                    Line::from(command_catalog_line()),
-                ]
-            }
+                "No matching commands. Try /help."
+            };
+            vec![Line::from(truncate_inline_text(message, width))]
         } else {
             let visible_row_count = command_menu_visible_row_count();
             let max_start = items.len().saturating_sub(visible_row_count);
@@ -266,7 +235,9 @@ fn render_bottom_surface_content(app: &ChatApp) -> BottomSurfaceView {
                 .take(visible_row_count)
                 .map(|(index, item)| {
                     let style = if index == app.bottom_shell.command_menu_selection {
-                        Style::default().add_modifier(Modifier::BOLD)
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD)
                     } else {
                         Style::default()
                     };
@@ -282,6 +253,32 @@ fn render_bottom_surface_content(app: &ChatApp) -> BottomSurfaceView {
                 })
                 .collect::<Vec<_>>()
         };
+        let hint = if total == 0 {
+            "esc close"
+        } else if width < 40 {
+            "↑↓ · enter · esc back"
+        } else if width < 56 {
+            "↑↓ move · enter select · esc close"
+        } else if base_title == "Resume" {
+            "type to search · ↑↓ move · enter open · esc close"
+        } else {
+            "↑↓ move · enter select · tab complete · esc close"
+        };
+        let hint = if let Some(notice) = app.active_notice() {
+            notice.to_owned()
+        } else if total > command_menu_visible_row_count() {
+            format!(
+                "{}/{}  {hint}",
+                app.bottom_shell.command_menu_selection + 1,
+                total
+            )
+        } else {
+            hint.to_owned()
+        };
+        lines.push(Line::styled(
+            truncate_inline_text(&hint, width),
+            Style::default().add_modifier(Modifier::DIM),
+        ));
         BottomSurfaceView {
             #[cfg(test)]
             title: base_title.to_owned(),
@@ -300,16 +297,41 @@ fn render_bottom_surface_content(app: &ChatApp) -> BottomSurfaceView {
             lines,
             cursor,
         }
+    } else if app.bottom_shell.shortcuts_open {
+        let width = usize::from(app.bottom_panel_view_width());
+        let rows = [
+            "Keyboard shortcuts",
+            "/         Menu       Ctrl+O   Draft menu",
+            "Enter     Send       Ctrl+J   New line",
+            "↑↓        History    Ctrl+T   New chat",
+            "Ctrl+C    Stop/quit  Ctrl+Y   Undo clear",
+            "Ctrl+P/N  Chats      Alt+P/N  Branches",
+            "? or esc to close",
+        ];
+        BottomSurfaceView {
+            #[cfg(test)]
+            title: "Shortcuts".to_owned(),
+            kind: BottomSurfaceKind::Shortcuts,
+            lines: rows
+                .iter()
+                .enumerate()
+                .map(|(index, row)| {
+                    let style = match index {
+                        0 => Style::default().add_modifier(Modifier::BOLD),
+                        6 => Style::default().add_modifier(Modifier::DIM),
+                        _ => Style::default(),
+                    };
+                    Line::styled(truncate_inline_text(row, width), style)
+                })
+                .collect(),
+            cursor: None,
+        }
     } else {
         BottomSurfaceView {
             #[cfg(test)]
             title: "Footer".to_owned(),
             kind: BottomSurfaceKind::Footer,
-            lines: if footer_is_visible(app) {
-                render_footer_lines(app)
-            } else {
-                Vec::new()
-            },
+            lines: render_footer_lines(app),
             cursor: None,
         }
     }
@@ -591,7 +613,20 @@ fn render_footer_lines_from_props(props: &FooterProps, width: u16) -> Vec<Line<'
     }
 }
 
-pub(super) fn startup_lines() -> Vec<Line<'static>> {
+pub(super) fn startup_lines(app: &ChatApp) -> Vec<Line<'static>> {
+    let hint = if app.transcript_output_width < 32 {
+        "/ menu   ? shortcuts"
+    } else if app.transcript_output_width < 51 {
+        if app.setup.local {
+            "/ menu   ? shortcuts   /setup"
+        } else {
+            "/ menu   ? shortcuts   /resume"
+        }
+    } else if app.setup.local {
+        "/ menu   ? shortcuts   /setup providers and access"
+    } else {
+        "/ menu   ? shortcuts   /resume recent chats"
+    };
     let quiet = Style::default().add_modifier(Modifier::DIM);
     vec![
         Line::from(vec![
@@ -603,7 +638,10 @@ pub(super) fn startup_lines() -> Vec<Line<'static>> {
             ),
             Span::styled(concat!("  v", env!("CARGO_PKG_VERSION")), quiet),
         ]),
-        Line::styled("/setup for providers and access   / for commands", quiet),
+        Line::styled(
+            truncate_inline_text(hint, usize::from(app.transcript_output_width)),
+            quiet,
+        ),
     ]
 }
 
@@ -630,8 +668,8 @@ fn command_menu_label_width(items: &[&CommandMenuItem], width: usize) -> usize {
         .map(|item| display_width(&item.label))
         .max()
         .unwrap_or(0);
-    let bounded = natural.clamp(12, 28);
-    bounded.min((content_width / 3).max(12))
+    let bounded = natural.clamp(8, 44);
+    bounded.min((content_width * 2 / 3).max(8))
 }
 
 fn render_approval_menu_entry(choice: ApprovalMenuChoice, selected: bool, width: usize) -> String {
@@ -671,7 +709,10 @@ fn render_command_menu_entry(
         COMPOSER_CONTINUATION_PREFIX
     };
     let content_width = width.saturating_sub(display_width(prefix)).max(1);
-    if item.description.is_empty() || content_width <= label_width.saturating_add(8) {
+    if item.description.is_empty()
+        || content_width <= label_width.saturating_add(8)
+        || display_width(&item.label) > label_width
+    {
         return format!(
             "{prefix}{}",
             truncate_inline_text(&item.label, content_width)

@@ -11,7 +11,7 @@ For an invitation, open the original link and choose **Open in Belltower**. For 
 
 ## Install the Mac CLI
 
-Download the v0.1.11 CLI archive for [Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.11/belltower-v0.1.11-aarch64-apple-darwin.tar.gz) or [Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.11/belltower-v0.1.11-x86_64-apple-darwin.tar.gz). Run `shasum -a 256` on the downloaded file and compare it with its entry in the release’s [SHA256SUMS](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.11/SHA256SUMS).
+Download the v0.1.12 CLI archive for [Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.12/belltower-v0.1.12-aarch64-apple-darwin.tar.gz) or [Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.12/belltower-v0.1.12-x86_64-apple-darwin.tar.gz). Run `shasum -a 256` on the downloaded file and compare it with its entry in the release’s [SHA256SUMS](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.12/SHA256SUMS).
 
 Expand the archive and keep all four executables together. In Terminal, type `cd` followed by a space, drag the extracted folder into the window, and press Return. Run `./belltower --version` to verify the install and `./belltower` to open a terminal chat. A local CLI chat runs without Docker or OpenSci sign-in.
 
@@ -34,7 +34,11 @@ curl -fsSL https://opensci.chat/install.sh | sh
 
 The installer verifies the release, starts a private server on loopback and offers **Enable containerized workspaces with Docker?** Press Return for native workspaces. Choose Docker for collaborators who need to run tools or edit files. An existing rootless engine also works. Installing system packages or granting Docker group access requires administrator authorization. For an unattended private installation use `sh -s -- --no-prompt` in place of `sh`.
 
-On first launch, press Return on **Open chat** to start writing, or use the arrow keys to set up remote access, a model provider or web search. Type to filter providers and models. Reopen the menu with `/setup`. If your first message needs a model, Belltower keeps the draft while you connect one and returns it to the composer for you to send.
+Run `belltower` and type a message. Press Return to send. If your model needs setup, Belltower keeps your draft while you connect a provider. Review the draft and press Return again to send it.
+
+- Press `/` at an empty prompt or `Ctrl+O` while writing. Type to filter, use the arrow keys to move, and press Return to choose. Esc closes the menu and restores your draft.
+- On the host, choose **/setup → Model provider**, then choose a provider. For supported providers, choose **Sign in with ORCID** to use an OpenSci account key. Web search and remote access are optional.
+- Choose **/resume** to find a recent chat or **/new** to start another. Press `?` at an empty prompt to see shortcuts. Esc stops a running reply. Use `/quit` to exit.
 
 To connect remotely, approve the server’s code with ORCID in a browser on any device. Sign in with the same account in the Mac app and select the host under **Workspace**, or open the printed workspace link in your browser. Other people join through a workspace invitation. Native guests can exchange messages. Containerized workspaces also give collaborators access to that workspace’s tools and files.
 

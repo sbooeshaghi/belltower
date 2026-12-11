@@ -126,21 +126,23 @@ def check(executable):
                     try:
                         before = term.expect(f"Port {port} is already in use".encode())
                         assert b"Set up Belltower" not in before
-                        assert not (config / "onboarding-complete").exists()
                     finally:
                         term.close()
                 service("start")
             term = Terminal(executable, env, tmp)
             try:
+                before = term.expect(b"Ask a question")
+                assert b"Set up Belltower" not in before
+                term.send(b"/setup\r")
                 term.expect(b"Set up Belltower")
-                # Ratatui can position adjacent words with cursor moves on unselected rows.
+                # Adjacent words can be separated by terminal cursor movement.
+                for word in (b"Model", b"provider", b"Web", b"search", b"provider"):
+                    term.expect(word)
                 if hosted:
                     term.expect(b"Remote")
                     term.expect(b"access")
-                for word in (b"Model", b"provider", b"Web", b"search", b"provider"):
-                    term.expect(word)
-                term.expect(b"Open chat")
-                term.send(b"\r")
+                term.expect(b"Back")
+                term.send(b"\x1b")
                 term.expect(b"\x1b[?2004h")
                 draft = b"review the observations"
                 term.send(b"\x1b[200~" + draft + b"\x1b[201~")
@@ -154,6 +156,8 @@ def check(executable):
                 term.expect(b"Choose a model provider")
                 term.send(b"openai\r")
                 term.expect(b"Connect your provider")
+                # A loopback provider cannot receive an OpenSci account key.
+                term.expect(b"Paste an API key")
                 term.send(b"\r")
                 term.expect(b"Enter API key for")
                 term.send(b"fixture-model-key\r")
@@ -188,7 +192,6 @@ def check(executable):
                 assert "Private server: running" in service("status")
             assert "fixture-search-key" not in search.stdout
             assert tomllib.loads((config / "config.toml").read_text())["web"]["search_backend"] == "exa"
-            assert (config / "onboarding-complete").is_file()
             term = Terminal(executable, env, tmp)
             try:
                 term.expect(b"\x1b[?2004h")
@@ -201,7 +204,7 @@ def check(executable):
             if hosted:
                 service("stop")
             provider.shutdown()
-    print("First launch, skipped setup, retained draft, model reply, web setup and returning launch passed.")
+    print("Direct chat, optional setup, retained draft, model reply, web setup and returning launch passed.")
 
 
 if __name__ == "__main__":

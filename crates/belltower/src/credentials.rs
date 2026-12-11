@@ -180,9 +180,13 @@ pub(super) async fn use_account(
             }
         }
     };
-    tokio::time::timeout(Duration::from_secs(300), wait)
-        .await
-        .map_err(|_| BelltowerError::Auth("Account key approval expired.".into()))?
+    let approval = tokio::time::timeout(Duration::from_secs(300), wait);
+    let result = if super::setup_menu::in_chat() && bt_tui::interactive() {
+        bt_tui::wait_for_approval(approval).await?
+    } else {
+        approval.await
+    };
+    result.map_err(|_| BelltowerError::Auth("Account key approval expired.".into()))?
 }
 
 fn public_error(error: KeyError) -> BelltowerError {

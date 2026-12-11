@@ -119,6 +119,15 @@ impl ChatApp {
         };
 
         match command.canonical {
+            "quit" => {
+                if parts.next().is_some() {
+                    self.show_notice("Use /quit to exit Belltower.");
+                } else if self.composer.input.is_empty() {
+                    self.should_quit = true;
+                } else {
+                    self.show_notice("Draft kept. Clear it with Ctrl+C before quitting.");
+                }
+            }
             "help" => match parts.next() {
                 None => {
                     self.render_help_command(trimmed, false);
@@ -1162,10 +1171,7 @@ impl ChatApp {
     }
 
     pub(super) fn prompt_export_path(&mut self, format: &str) {
-        self.composer.input = format!("/export {format} ");
-        self.composer.cursor = self.composer.input.len();
-        self.clear_composer_preferred_column();
-        self.clear_input_history_browse();
+        self.open_menu(&format!("/export {format} "));
         self.show_notice("Type an export path, then press Enter.");
     }
 

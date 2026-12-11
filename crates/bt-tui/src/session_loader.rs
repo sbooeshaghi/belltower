@@ -10,14 +10,14 @@ pub(super) async fn open_chat_session(
     args: &ChatArgs,
     mode: ChatOpenMode,
     colocated: bool,
-) -> Result<ChatSessionSelection, Box<dyn Error>> {
+) -> Result<Option<ChatSessionSelection>, Box<dyn Error>> {
     if let Some(session_id) = args.session_id {
         let inspection = client.inspect_session(session_id).await?.inspection;
         let branch_id = active_or_default_branch(&inspection)?;
-        return Ok(ChatSessionSelection {
+        return Ok(Some(ChatSessionSelection {
             session: inspection.session,
             branch_id,
-        });
+        }));
     }
 
     if mode == ChatOpenMode::ResumePicker {
@@ -31,12 +31,16 @@ pub(super) async fn open_chat_session(
             None
         };
         let sessions = client.list_sessions().await?.sessions;
-        let selected = pick_resume_session(&sessions, root.as_deref(), args.connection.as_ref())?;
+        let Some(selected) =
+            pick_resume_session(&sessions, root.as_deref(), args.connection.as_ref())?
+        else {
+            return Ok(None);
+        };
         let branch_id = active_or_default_branch_id(client, selected.session_id).await?;
-        return Ok(ChatSessionSelection {
+        return Ok(Some(ChatSessionSelection {
             session: selected.clone(),
             branch_id,
-        });
+        }));
     }
 
     let project_root = client
@@ -65,10 +69,10 @@ pub(super) async fn open_chat_session(
             approval_mode: None,
         })
         .await?;
-    Ok(ChatSessionSelection {
+    Ok(Some(ChatSessionSelection {
         session: created.session,
         branch_id: created.branch.branch_id,
-    })
+    }))
 }
 
 pub(super) async fn resolve_connection(
@@ -331,10 +335,34 @@ pub(super) fn pick_resume_session<'a>(
     sessions: &'a [SessionRecord],
     project_root: Option<&str>,
     connection_id: Option<&ConnectionId>,
-) -> Result<&'a SessionRecord, Box<dyn Error>> {
+) -> Result<Option<&'a SessionRecord>, Box<dyn Error>> {
     let (candidates, used_fallback) = resume_candidates(sessions, project_root, connection_id);
     if candidates.is_empty() {
+        if bt_tui::interactive() {
+            println!("No recent chats. Run belltower to start one.");
+            return Ok(None);
+        }
         return Err("No sessions are available to resume.".into());
+    }
+
+    if bt_tui::interactive() {
+        let rows = candidates
+            .iter()
+            .map(|session| {
+                let item = commands::resume_menu_item(session, None);
+                format!("{}  ·  {}", item.label, item.description)
+            })
+            .collect::<Vec<_>>();
+        let note = if used_fallback {
+            "No matches in this folder or provider. Showing all chats."
+        } else {
+            "Type to search recent chats."
+        };
+        return match bt_tui::pick("Resume a chat", note, &rows, 0, true, false) {
+            Ok(index) => Ok(Some(candidates[index])),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(None),
+            Err(e) => Err(e.into()),
+        };
     }
 
     println!("Resume session:");
@@ -357,12 +385,12 @@ pub(super) fn pick_resume_session<'a>(
     io::stdin().read_line(&mut input)?;
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Ok(candidates[0]);
+        return Ok(Some(candidates[0]));
     }
     if let Ok(index) = trimmed.parse::<usize>()
         && let Some(session) = candidates.get(index.saturating_sub(1))
     {
-        return Ok(session);
+        return Ok(Some(session));
     }
     candidates
         .iter()
@@ -371,6 +399,7 @@ pub(super) fn pick_resume_session<'a>(
                 || short_id_string(&session.session_id.to_string()) == trimmed
         })
         .copied()
+        .map(Some)
         .ok_or_else(|| format!("unknown resume selection `{trimmed}`").into())
 }
 

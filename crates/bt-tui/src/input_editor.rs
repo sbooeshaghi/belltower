@@ -3,6 +3,8 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoundKeyAction {
     Escape,
+    Menu,
+    Shortcuts,
     CancelOrQuit,
     Submit,
     Complete,
@@ -40,6 +42,21 @@ struct KeyBinding {
 }
 
 const KEY_BINDINGS: &[KeyBinding] = &[
+    KeyBinding {
+        code: KeyCode::Char('o'),
+        modifiers: KeyModifiers::CONTROL,
+        action: BoundKeyAction::Menu,
+    },
+    KeyBinding {
+        code: KeyCode::Char('?'),
+        modifiers: KeyModifiers::NONE,
+        action: BoundKeyAction::Shortcuts,
+    },
+    KeyBinding {
+        code: KeyCode::Char('?'),
+        modifiers: KeyModifiers::SHIFT,
+        action: BoundKeyAction::Shortcuts,
+    },
     KeyBinding {
         code: KeyCode::Esc,
         modifiers: KeyModifiers::NONE,
@@ -201,13 +218,13 @@ const KEY_BINDINGS: &[KeyBinding] = &[
         action: BoundKeyAction::InsertNewline,
     },
     KeyBinding {
-        code: KeyCode::Char('['),
-        modifiers: KeyModifiers::NONE,
+        code: KeyCode::Char('p'),
+        modifiers: KeyModifiers::ALT,
         action: BoundKeyAction::PreviousBranch,
     },
     KeyBinding {
-        code: KeyCode::Char(']'),
-        modifiers: KeyModifiers::NONE,
+        code: KeyCode::Char('n'),
+        modifiers: KeyModifiers::ALT,
         action: BoundKeyAction::NextBranch,
     },
 ];
@@ -313,7 +330,38 @@ impl ChatApp {
     }
 
     fn apply_bound_key_action(&mut self, action: BoundKeyAction) -> Option<ChatAction> {
+        if action != BoundKeyAction::Shortcuts && self.bottom_shell.shortcuts_open {
+            self.bottom_shell.shortcuts_open = false;
+            if matches!(
+                action,
+                BoundKeyAction::Escape | BoundKeyAction::CancelOrQuit | BoundKeyAction::Submit
+            ) {
+                return None;
+            }
+        }
         match action {
+            BoundKeyAction::Menu => {
+                if self.approval_menu_is_active() || self.question_panel_is_active() {
+                    return None;
+                }
+                if self.composer.input.starts_with('/') {
+                    self.close_menu();
+                } else {
+                    self.open_menu("/");
+                }
+                None
+            }
+            BoundKeyAction::Shortcuts => {
+                if self.composer.input.is_empty()
+                    && !self.question_panel_is_active()
+                    && !self.approval_menu_is_active()
+                {
+                    self.bottom_shell.shortcuts_open = !self.bottom_shell.shortcuts_open;
+                } else {
+                    self.insert_input_char('?');
+                }
+                None
+            }
             BoundKeyAction::Escape => {
                 self.handle_escape();
                 None
@@ -322,7 +370,17 @@ impl ChatApp {
                 if self.turn_is_busy() {
                     Some(ChatAction::Cancel)
                 } else {
-                    self.should_quit = true;
+                    if self.composer.input.starts_with('/') {
+                        self.close_menu();
+                    } else if self.composer.input.is_empty() {
+                        self.should_quit = true;
+                    } else {
+                        self.composer.kill_buffer = std::mem::take(&mut self.composer.input);
+                        self.composer.cursor = 0;
+                        self.clear_input_history_browse();
+                        self.clear_composer_preferred_column();
+                        self.show_notice("Draft cleared. Ctrl+Y to restore.");
+                    }
                     None
                 }
             }
@@ -544,6 +602,10 @@ impl ChatApp {
     }
 
     pub(super) fn switch_session_draft(&mut self, session_id: SessionId) {
+        if self.bottom_shell.menu_draft.is_some() {
+            self.close_menu();
+        }
+        self.bottom_shell.shortcuts_open = false;
         // A history preview may contain a previously sent prompt. Save the
         // scratch input from before browsing so it cannot be sent again by mistake.
         self.restore_input_history_draft();
@@ -604,11 +666,11 @@ impl ChatApp {
                 self.composer.cursor = self.composer.input.len();
                 self.clear_composer_preferred_column();
                 self.composer.history_browse_index = Some(index);
-                self.clamp_command_menu_selection();
+                self.reset_menu_after_edit();
             }
             None => {
                 self.restore_input_history_draft();
-                self.clamp_command_menu_selection();
+                self.reset_menu_after_edit();
             }
         }
     }
@@ -621,11 +683,13 @@ impl ChatApp {
         if text.is_empty() {
             return;
         }
+        self.bottom_shell.shortcuts_open = false;
         self.clear_input_history_browse();
+        self.clear_notice();
         self.composer.input.insert_str(self.composer.cursor, text);
         self.composer.cursor += text.len();
         self.clear_composer_preferred_column();
-        self.clamp_command_menu_selection();
+        self.reset_menu_after_edit();
     }
 
     pub(super) fn insert_input_char(&mut self, ch: char) {
@@ -652,7 +716,7 @@ impl ChatApp {
             .replace_range(start..self.composer.cursor, "");
         self.composer.cursor = start;
         self.clear_composer_preferred_column();
-        self.clamp_command_menu_selection();
+        self.reset_menu_after_edit();
     }
 
     pub(super) fn delete_input_char(&mut self) {
@@ -665,7 +729,7 @@ impl ChatApp {
             .input
             .replace_range(self.composer.cursor..end, "");
         self.clear_composer_preferred_column();
-        self.clamp_command_menu_selection();
+        self.reset_menu_after_edit();
     }
 
     pub(super) fn delete_input_word_left(&mut self) {
@@ -679,7 +743,7 @@ impl ChatApp {
             .replace_range(start..self.composer.cursor, "");
         self.composer.cursor = start;
         self.clear_composer_preferred_column();
-        self.clamp_command_menu_selection();
+        self.reset_menu_after_edit();
     }
 
     pub(super) fn kill_input_word_left(&mut self) {
@@ -691,7 +755,7 @@ impl ChatApp {
         self.kill_input_range(start..self.composer.cursor);
         self.composer.cursor = start;
         self.clear_composer_preferred_column();
-        self.clamp_command_menu_selection();
+        self.reset_menu_after_edit();
     }
 
     pub(super) fn delete_input_word_right(&mut self) {
@@ -704,7 +768,7 @@ impl ChatApp {
             .input
             .replace_range(self.composer.cursor..end, "");
         self.clear_composer_preferred_column();
-        self.clamp_command_menu_selection();
+        self.reset_menu_after_edit();
     }
 
     pub(super) fn kill_input_after_cursor(&mut self) {
@@ -724,7 +788,7 @@ impl ChatApp {
             self.kill_input_range(range);
         }
         self.clear_composer_preferred_column();
-        self.clamp_command_menu_selection();
+        self.reset_menu_after_edit();
     }
 
     pub(super) fn kill_input_before_cursor(&mut self) {
@@ -753,7 +817,7 @@ impl ChatApp {
         }
         self.composer.cursor = new_cursor;
         self.clear_composer_preferred_column();
-        self.clamp_command_menu_selection();
+        self.reset_menu_after_edit();
     }
 
     fn kill_input_range(&mut self, range: std::ops::Range<usize>) {
@@ -926,16 +990,7 @@ impl ChatApp {
     }
 
     pub(super) fn current_command_menu_items(&self) -> Vec<CommandMenuItem> {
-        command_menu_items(
-            &self.composer.input,
-            &self.connection_id,
-            self.connection_model.as_deref(),
-            &self.connections,
-            self.connection_status.as_ref(),
-            &self.connection_models,
-            &self.sessions,
-            &self.project_root,
-        )
+        command_menu_items(self)
     }
 
     pub(super) fn should_show_command_menu(&self) -> bool {
@@ -950,7 +1005,7 @@ impl ChatApp {
 
         let items = self.current_command_menu_items();
         if items.is_empty() {
-            return false;
+            return trimmed.starts_with("/resume ") || !trimmed.contains(char::is_whitespace);
         }
 
         if trimmed.ends_with(char::is_whitespace) || items.len() > 1 {
@@ -960,6 +1015,14 @@ impl ChatApp {
         let replacement_start = commands::menu_replacement_start(trimmed);
         let current_prefix = &trimmed[replacement_start..];
         items.iter().any(|item| item.insert_text != current_prefix)
+    }
+
+    fn reset_menu_after_edit(&mut self) {
+        self.bottom_shell.command_menu_selection = 0;
+        self.bottom_shell.command_menu_scroll_top = 0;
+        if self.bottom_shell.menu_draft.is_some() && !self.composer.input.starts_with('/') {
+            self.close_menu();
+        }
     }
 
     pub(super) fn clamp_command_menu_selection(&mut self) {
@@ -1028,6 +1091,8 @@ impl ChatApp {
         self.composer
             .input
             .replace_range(replacement_start.., &selected.insert_text);
+        self.bottom_shell.command_menu_selection = 0;
+        self.bottom_shell.command_menu_scroll_top = 0;
         self.composer.cursor = self.composer.input.len();
         self.clear_composer_preferred_column();
         self.clear_input_history_browse();
@@ -1076,22 +1141,38 @@ impl ChatApp {
         self.show_notice(completion_candidates_line(&completion.candidates));
     }
 
-    fn handle_escape(&mut self) {
-        if self.composer.input.starts_with('/')
-            && !self.approval_menu_is_active()
-            && !self.question_panel_is_active()
-        {
+    pub(super) fn open_menu(&mut self, prompt: &str) {
+        let width = self.composer.view_width;
+        self.bottom_shell.menu_draft = Some(std::mem::take(&mut self.composer));
+        self.composer.view_width = width;
+        self.insert_input_text(prompt);
+    }
+
+    fn close_menu(&mut self) {
+        if let Some(mut draft) = self.bottom_shell.menu_draft.take() {
+            draft.view_width = self.composer.view_width;
+            self.composer = draft;
+        } else {
             self.composer.input.clear();
             self.composer.cursor = 0;
             self.clear_composer_preferred_column();
             self.clear_input_history_browse();
-            self.clamp_command_menu_selection();
+        }
+        self.bottom_shell.command_menu_selection = 0;
+        self.bottom_shell.command_menu_scroll_top = 0;
+    }
+
+    fn handle_escape(&mut self) {
+        if self.bottom_shell.shortcuts_open {
+            self.bottom_shell.shortcuts_open = false;
+        } else if self.composer.input.starts_with('/') && !self.approval_menu_is_active() {
+            self.close_menu();
         } else if self.turn_is_busy() {
-            self.show_notice(
-                "Turn still active. Use /detach to leave it running or Ctrl-C to cancel.",
-            );
-        } else {
-            self.should_quit = true;
+            if !self.approval_menu_is_active() && !self.question_panel_is_active() {
+                self.cancel_active_turn(None);
+            }
+        } else if self.composer.input.is_empty() {
+            self.show_notice("Type a message, press / for the menu or Ctrl+C to quit.");
         }
     }
 
@@ -1099,13 +1180,33 @@ impl ChatApp {
         if let Some(choice) = self.selected_approval_choice() {
             Some(choice.to_chat_action())
         } else if self.composer.input.trim_start().starts_with('/') {
-            let choose_now = self.composer.input.trim_start().starts_with("/resume ")
-                || self.composer.input.trim_start().starts_with("/model ");
-            if self.apply_selected_command_menu_item() {
-                choose_now.then_some(ChatAction::Send)
-            } else {
-                Some(ChatAction::Send)
+            if let Some(query) = self.composer.input.strip_prefix("/resume ")
+                && self.current_command_menu_items().is_empty()
+                && query.trim().parse::<usize>().is_err()
+            {
+                return None;
             }
+            if self.apply_selected_command_menu_item() && self.composer.input.ends_with(' ') {
+                let head = self.composer.input.trim_end();
+                // Tab always completes for editing. Enter only waits when a
+                // command needs another selection or a required argument.
+                if head.starts_with("/use ")
+                    || head.starts_with("/defaults ")
+                    || matches!(
+                        head,
+                        "/model"
+                            | "/resume"
+                            | "/connection"
+                            | "/use"
+                            | "/spawn"
+                            | "/steer"
+                            | "/export"
+                    )
+                {
+                    return None;
+                }
+            }
+            Some(ChatAction::Send)
         } else {
             Some(ChatAction::Send)
         }
@@ -1114,7 +1215,7 @@ impl ChatApp {
     fn navigate_up_in_composer(&mut self) {
         if self.approval_menu_is_active() {
             self.select_previous_approval_choice();
-        } else if self.should_show_command_menu() && !self.current_command_menu_items().is_empty() {
+        } else if self.should_show_command_menu() {
             self.select_previous_command_menu_item();
         } else if self.composer.input.is_empty()
             && self.question_panel_is_active()
@@ -1138,7 +1239,7 @@ impl ChatApp {
     fn navigate_down_in_composer(&mut self) {
         if self.approval_menu_is_active() {
             self.select_next_approval_choice();
-        } else if self.should_show_command_menu() && !self.current_command_menu_items().is_empty() {
+        } else if self.should_show_command_menu() {
             self.select_next_command_menu_item();
         } else if self.composer.input.is_empty()
             && self.question_panel_is_active()
@@ -1195,10 +1296,7 @@ impl ChatApp {
                     return Ok(());
                 }
             }
-            self.composer.input.clear();
-            self.composer.cursor = 0;
-            self.clear_composer_preferred_column();
-            self.clear_input_history_browse();
+            self.close_menu();
             return self.handle_command(&text).await;
         }
 
@@ -1208,29 +1306,28 @@ impl ChatApp {
         {
             return Ok(());
         }
+        if self.pending_inputs.is_empty() && self.pending_shell_command.is_some() {
+            self.show_notice("Wait for the current shell command to finish.");
+            return Ok(());
+        }
+        if self.pending_inputs.is_empty() && is_operator_shell_input(&text) && self.turn_is_busy() {
+            self.show_notice("Wait for the current response before running a shell command.");
+            return Ok(());
+        }
+        if !self.pending_inputs.is_empty() && self.pending_send.is_some() {
+            self.show_notice("Wait for the current question answer to finish.");
+            return Ok(());
+        }
         self.composer.input.clear();
         self.composer.cursor = 0;
         self.clear_composer_preferred_column();
         self.clear_input_history_browse();
         if !self.pending_inputs.is_empty() {
-            if self.pending_send.is_some() {
-                self.show_notice("Wait for the current question answer to finish.");
-                return Ok(());
-            }
             self.start_answer_pending_input(serde_json::Value::String(text));
             return Ok(());
         }
         if is_operator_shell_input(&text) {
-            if self.turn_is_busy() || self.pending_shell_command.is_some() {
-                self.show_notice(
-                    "Operator shell commands do not enter the session queue. Wait for the current request to finish.",
-                );
-                return Ok(());
-            }
             self.start_shell_command(text);
-        } else if self.pending_shell_command.is_some() {
-            self.show_notice("Wait for the current operator shell command to finish.");
-            return Ok(());
         } else if self.pending_send.is_some()
             || self.pending_approval.is_some()
             || self.turn_is_busy()

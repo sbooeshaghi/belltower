@@ -48,6 +48,7 @@ impl ChatApp {
                 ..ComposerState::default()
             },
             session_drafts: BTreeMap::new(),
+            session_previews: BTreeMap::new(),
             bottom_shell: BottomShellState::default(),
             status: "Connected".to_owned(),
             task_status: None,
@@ -328,7 +329,7 @@ impl ChatApp {
     }
 
     pub(super) fn compose_scrollback_reset_lines(&self) -> Vec<Line<'static>> {
-        let mut lines = crate::bottom_pane::startup_lines();
+        let mut lines = crate::bottom_pane::startup_lines(self);
         lines.extend(flatten_history_entries(
             &self.committed_history_entries,
             self.transcript_output_width.max(1),

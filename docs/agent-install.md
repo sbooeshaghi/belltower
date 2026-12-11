@@ -21,11 +21,13 @@ For an unattended private install, use `sh -s -- --no-prompt`. To enable contain
 "$HOME/.local/bin/belltower"
 ```
 
-1. For remote access, choose OpenSci. Give the operator the approval link and code privately. They can open the link on their Mac, match the code and approve with ORCID. Wait for **Host online**.
-2. Choose a model provider for agent replies. Enter credentials at the provider prompt. If a key is already in your SSH shell, setup offers to save it for the background service.
-3. Choose a web search provider for assisted search. Press Return at any of the three steps to skip it.
+The CLI opens a chat. Type a message or choose **/setup** from the `/` menu. Each step is optional.
 
-The CLI opens a chat. To revisit a step, use `/setup access`, `/setup model` or `/setup search`. Ask for a model reply without a provider to open setup with the draft intact.
+1. Use `/setup access` for remote access. Give the operator the approval link and code privately. They can open the link on their Mac, match the code and approve with ORCID. Wait for **Host online**.
+2. Use `/setup model` to choose a model provider. Select **Sign in with ORCID** to reuse an account key where supported. If a key is already in your SSH shell, setup offers to save it for the background service.
+3. Use `/setup search` to choose a web search provider.
+
+If your first message needs a model, Belltower opens setup and keeps the draft. Press Return again when you are ready to send.
 
 ## 3. Connect from a Mac or browser
 

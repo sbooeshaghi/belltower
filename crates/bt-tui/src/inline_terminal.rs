@@ -367,7 +367,11 @@ pub(super) fn draw_chat(frame: &mut custom_terminal::Frame<'_>, app: &mut ChatAp
         live_transcript_lines.clear();
     }
     let live_transcript_height = live_transcript_lines.len().min(usize::from(u16::MAX)) as u16;
-    let menu_above = bottom_surface.kind == crate::bottom_pane::BottomSurfaceKind::CommandMenu;
+    let menu_above = matches!(
+        bottom_surface.kind,
+        crate::bottom_pane::BottomSurfaceKind::CommandMenu
+            | crate::bottom_pane::BottomSurfaceKind::Shortcuts
+    );
     let (upper_height, lower_height) = if menu_above {
         (popup_height, composer_height)
     } else {

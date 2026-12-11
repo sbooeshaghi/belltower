@@ -2109,7 +2109,7 @@ fn compose_scrollback_reset_lines_does_not_inject_banner_to_history_gap() {
         .collect::<Vec<_>>();
     let banner_end = lines
         .iter()
-        .position(|line| line.starts_with("/setup"))
+        .position(|line| line.starts_with("/ menu"))
         .expect("banner help line");
     let command_start = lines
         .iter()
@@ -2161,14 +2161,16 @@ fn bottom_surface_defaults_to_footer_when_no_transient_panel_is_active() {
 }
 
 #[test]
-fn footer_hides_when_composer_has_draft_text() {
+fn footer_keeps_provider_and_feedback_visible_while_editing() {
     let mut app = test_app();
     app.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
 
+    app.show_notice("Draft kept.");
     let surface = render_bottom_panel(&app);
-
     assert_eq!(surface.kind, BottomSurfaceKind::Footer);
-    assert!(surface.lines.is_empty());
+    let text = lines_to_text(&surface.lines);
+    assert!(text.contains("local"));
+    assert!(text.contains("Draft kept."));
 }
 
 #[test]
@@ -3545,7 +3547,7 @@ fn escape_prefixed_option_backspace_deletes_previous_word() {
 }
 
 #[test]
-fn plain_escape_still_exits_after_prefix_timeout() {
+fn plain_escape_keeps_the_chat_open_after_prefix_timeout() {
     let mut app = test_app();
 
     app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
@@ -3554,7 +3556,8 @@ fn plain_escape_still_exits_after_prefix_timeout() {
         Instant::now() + ESCAPE_PREFIX_TIMEOUT + Duration::from_millis(1),
     );
 
-    assert!(app.should_quit);
+    assert!(!app.should_quit);
+    assert!(app.active_notice().unwrap().contains("Ctrl+C"));
 }
 
 #[test]
@@ -3568,6 +3571,195 @@ fn escaping_the_command_menu_returns_to_the_composer() {
     assert!(!app.should_quit);
     assert!(app.composer.input.is_empty());
     assert!(!app.should_show_command_menu());
+}
+
+#[test]
+fn shortcut_keys_are_text_inside_a_message_and_paste_is_literal() {
+    let mut app = test_app();
+    let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+    app.handle_key(key('?'));
+    assert!(app.bottom_shell.shortcuts_open);
+    assert!(app.composer.input.is_empty());
+    for c in "Which [1,2]?".chars() {
+        assert!(app.handle_key(key(c)).is_none());
+    }
+    assert!(!app.bottom_shell.shortcuts_open);
+    assert_eq!(app.composer.input, "Which [1,2]?");
+    app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert!(!app.should_quit);
+    assert!(app.composer.input.is_empty());
+    app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
+    assert_eq!(app.composer.input, "Which [1,2]?");
+    let mut app = test_app();
+    app.handle_paste("? [a]");
+    assert_eq!(app.composer.input, "? [a]");
+    assert!(!app.bottom_shell.shortcuts_open);
+}
+
+#[test]
+fn leaving_the_menu_restores_unicode_input_and_cursor_without_quitting() {
+    let mut app = test_app();
+    app.handle_paste("draft α\nβ");
+    app.move_input_cursor_left();
+    let cursor = app.composer.cursor;
+    for key in [KeyCode::Esc, KeyCode::Backspace, KeyCode::Char('o')] {
+        let toggle = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL);
+        app.handle_key(toggle);
+        assert_eq!(app.composer.input, "/");
+        app.handle_key(if key == toggle.code {
+            toggle
+        } else {
+            KeyEvent::new(key, KeyModifiers::NONE)
+        });
+        app.flush_pending_escape_prefix_if_expired(
+            Instant::now() + ESCAPE_PREFIX_TIMEOUT + Duration::from_millis(1),
+        );
+        assert_eq!(app.composer.input, "draft α\nβ");
+        assert_eq!(app.composer.cursor, cursor);
+        assert!(!app.should_quit);
+    }
+}
+
+#[tokio::test]
+async fn setup_from_menu_preserves_a_draft_and_opens_in_one_enter() {
+    let mut app = test_app();
+    app.setup.local = true;
+    app.handle_paste("keep this");
+    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    app.handle_paste("set");
+    assert!(matches!(
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        Some(ChatAction::Send)
+    ));
+    app.send_input().await.unwrap();
+    assert_eq!(app.setup.requested, Some(""));
+    assert_eq!(app.composer.input, "keep this");
+    app.finish_setup(Ok(None)).await;
+    assert_eq!(app.composer.input, "keep this");
+    assert!(app.pending_send.is_none());
+}
+
+#[test]
+fn tab_completes_and_enter_selects_with_an_updated_filter() {
+    let mut app = test_app();
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    app.handle_paste("/");
+    app.handle_key(key(KeyCode::Down));
+    app.handle_paste("mo");
+    assert_eq!(app.bottom_shell.command_menu_selection, 0);
+    assert_eq!(app.current_command_menu_items()[0].label, "/model");
+    assert!(app.handle_key(key(KeyCode::Enter)).is_none());
+    assert_eq!(app.composer.input, "/model ");
+    for use_tab in [true, false] {
+        let mut app = test_app();
+        app.handle_paste("/ne");
+        if use_tab {
+            assert!(app.handle_key(key(KeyCode::Tab)).is_none());
+            assert_eq!(app.composer.input, "/new");
+        }
+        assert!(matches!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(ChatAction::Send)
+        ));
+        assert_eq!(app.composer.input, "/new");
+    }
+}
+
+#[test]
+fn resume_distinguishes_same_title_chats_and_never_submits_a_failed_search() {
+    let mut app = test_app();
+    for id in [app.session_id, SessionId::new(), SessionId::new()] {
+        let mut session = draft_session_record(id);
+        session.display_name = Some("My notes".into());
+        app.sessions.push(session);
+    }
+    app.handle_paste("/resume my notes");
+    let items = app.current_command_menu_items();
+    assert_eq!(items.len(), 2);
+    assert_ne!(items[0].insert_text, items[1].insert_text);
+    assert_ne!(items[0].description, items[1].description);
+    assert!(
+        items
+            .iter()
+            .all(|item| item.insert_text != app.session_id.to_string())
+    );
+    app.handle_paste(" missing");
+    assert!(
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .is_none()
+    );
+    assert_eq!(app.composer.input, "/resume my notes missing");
+}
+
+#[tokio::test]
+async fn menu_keeps_a_draft_through_a_second_prompt_and_a_chat_switch() {
+    let mut app = test_app();
+    let original = app.session_id;
+    app.sessions.push(draft_session_record(original));
+    app.messages
+        .push(Message::text(Role::User, "What changed this week?"));
+    app.handle_paste("keep writing");
+    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    app.handle_paste("export jsonl");
+    app.send_input().await.unwrap();
+    assert_eq!(app.composer.input, "/export jsonl ");
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    app.flush_pending_escape_prefix_if_expired(
+        Instant::now() + ESCAPE_PREFIX_TIMEOUT + Duration::from_millis(1),
+    );
+    assert_eq!(app.composer.input, "keep writing");
+    app.switch_session(SessionId::new());
+    app.handle_paste("/resume week");
+    let items = app.current_command_menu_items();
+    assert_eq!(items[0].label, "Draft · What changed this week?");
+    assert_eq!(items[0].insert_text, original.to_string());
+    assert!(app.sessions[0].display_name.is_none());
+}
+
+#[test]
+fn model_filter_matches_the_model_after_a_provider_and_prefers_an_exact_id() {
+    let mut app = test_app();
+    app.connections.push(ConnectionDescriptor {
+        id: app.connection_id.clone(),
+        provider: "openai-compatible".into(),
+        base_url: "https://provider.example.test/".parse().unwrap(),
+        default_model: "example/model-mini".into(),
+        auth_methods: Vec::new(),
+        auth_sources: Vec::new(),
+        model_fallbacks: vec!["example/model".into()],
+        discoverable_model_selectors: Vec::new(),
+    });
+    app.handle_paste("/model MINI");
+    assert_eq!(
+        app.current_command_menu_items()[0].label,
+        "example/model-mini"
+    );
+    app.composer.input = "/model example/model".into();
+    assert_eq!(app.current_command_menu_items()[0].label, "example/model");
+}
+
+#[tokio::test]
+async fn remote_and_busy_menus_show_relevant_actions_at_narrow_widths() {
+    let mut app = test_app();
+    app.handle_paste("/");
+    let remote = app.current_command_menu_items();
+    assert!(!remote.iter().any(|item| item.label == "/setup"));
+    app.pending_send = Some(tokio::spawn(std::future::pending()));
+    let busy = app.current_command_menu_items();
+    assert_eq!(busy[0].label, "/cancel");
+    assert!(
+        busy.iter()
+            .all(|item| resolve_command(&item.label).unwrap().allow_during_request)
+    );
+    for width in [24, 40, 80] {
+        app.set_bottom_panel_view_width(width);
+        let panel = render_bottom_panel(&app);
+        assert!(panel.lines.iter().all(|line| line.width() <= width.into()));
+    }
+    app.pending_send.take().unwrap().abort();
+    app.handle_paste("exit");
+    app.send_input().await.unwrap();
+    assert!(app.should_quit);
 }
 
 #[test]
@@ -3675,10 +3867,9 @@ async fn operator_shell_busy_gate_uses_canonical_runtime_state() {
     assert!(app.pending_shell_command.is_none());
     assert_eq!(
         app.active_notice(),
-        Some(
-            "Operator shell commands do not enter the session queue. Wait for the current request to finish."
-        )
+        Some("Wait for the current response before running a shell command.")
     );
+    assert_eq!(app.composer.input, "! echo hi");
 }
 
 #[tokio::test]
@@ -3849,9 +4040,9 @@ fn compaction_noop_output_does_not_claim_an_unnecessary_attempt() {
 #[test]
 fn help_output_mentions_defaults_command() {
     let output = command_help_output(false);
-    assert!(
-        output.contains("/defaults [connection <id>|model <model-id>|use <connection> [model]]")
-    );
+    assert!(output.contains("/defaults"));
+    assert!(output.contains("/help all"));
+    assert!(output.lines().count() <= 10);
     assert!(!output.contains("/approve [once|session|always]"));
     assert!(!output.contains("/queue [clear]"));
 }

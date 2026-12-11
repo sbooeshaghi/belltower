@@ -55,11 +55,14 @@ The current operator contract is:
 - on an installed Linux host, verify the private server before offering first-run
   account or provider setup. Report a port conflict or worker exit in the terminal
   so the user can correct it and reopen the same workspace.
-- fresh chat startup probes readiness for only the selected connection, plus
-  `local` when implicit fallback is needed; full multi-connection inspection
-  remains available through `doctor`, `/status`, and readiness/model inventory
-  surfaces instead of blocking first launch
-- if the implicit default remote connection is unavailable but `local` is ready, the launcher may fall back to `local`; explicit `--connection` selections still fail closed and report the structured readiness reason
+- Interactive launch goes straight to the composer. Check the selected model
+  before the first message. If it needs setup, keep the draft until the user
+  sends it again. A remote client must never configure its host's credentials.
+  `--no-setup` suppresses automatic setup and leaves explicit setup available.
+- The launcher owns setup and credentials. The TUI supplies a shared keyboard
+  picker for setup and interactive `belltower resume`. Preserve line input
+  for noninteractive terminals.
+- For headless runs, if the implicit default remote connection is unavailable but `local` is ready, the launcher may fall back to `local`. Explicit `--connection` selections still fail closed and report the structured readiness reason.
 - `belltower run --prompt ...` is the canonical headless launcher path for scripts and benchmarks; it shares startup/readiness/server bootstrapping with `belltower chat`, then uses `bt-client` to create a normal session and send a normal user message
 - headless runs are honest about turn outcomes: a failed turn prints every
   recorded `session.error` to stderr and exits nonzero; turns that end
@@ -93,7 +96,8 @@ The current operator direction is intentionally compact and shell-first, and sho
 ### Core Interaction Model
 
 - The TUI is a single inline, main-screen interface.
-- It must not use alternate screen in normal operation.
+- Chat stays on the main screen. Only setup and the standalone resume picker
+  temporarily use the alternate screen, so closing them restores the transcript.
 - It must not capture the mouse, so wheel scrolling and drag selection remain terminal-native.
 - It should feel like a shell-native harness, not a fullscreen pane app.
 
@@ -131,9 +135,17 @@ The current operator direction is intentionally compact and shell-first, and sho
 This behavior should explicitly match Codex-style interaction.
 
 - In the default state, the composer alone is bottom-aligned.
-- Conversation history sits above them.
-- Typing `/` opens the command panel below the composer.
-- Opening the command panel appends panel space below the composer and pushes the visible live chat region upward by exactly that panel height.
+- Conversation history sits above the composer.
+- Typing `/` opens a small menu above the composer. Type to narrow the list,
+  including advanced commands. Enter runs an action or opens its next picker.
+  Tab fills in text for editing. Ctrl+O opens the same menu over a draft.
+- When a reply is running, the menu offers cancellation, steering, status,
+  usage, help and detach. A remote client leaves host setup out of the menu.
+- Press `?` at an empty prompt to see shortcuts. Esc dismisses a menu and
+  restores the draft. Brackets are ordinary text. Alt+P and Alt+N cycle branches.
+- During an OpenSci key approval started in chat, Esc cancels the wait and
+  returns to setup or the draft. Setup reports the selected model, search
+  provider or remote access result to chat without passing credentials.
 - If the user cancels slash input by deleting `/`, the command panel disappears and the layout collapses back to the default bottom-aligned state immediately.
 - If the user executes a slash command, the layout also returns to the compact default state once the panel closes.
 - This compact-versus-raised behavior should be stable, not incidental.
@@ -142,6 +154,7 @@ This behavior should explicitly match Codex-style interaction.
 
 - The composer has one contextual panel at a time:
   - slash-command selector
+  - keyboard shortcuts
   - approval chooser
   - compact question guidance
 - Slash choices open directly above the input. Arrow keys move through the choices. Enter picks a model or recent chat and Escape dismisses the command. Tab completes the text for editing.
@@ -151,7 +164,8 @@ This behavior should explicitly match Codex-style interaction.
 ### Footer And Status
 
 - The empty composer shows the active connection, model and working folder. A fork also shows its branch. The session inspector retains the full identifiers. Pending work appears as counts for the operations that are outstanding.
-- Once the composer has draft text, that footer row collapses instead of reserving extra space under the draft.
+- The model and folder stay visible while typing. Notices such as a failed
+  provider check must be visible with a draft in the composer.
 - Waiting state text such as reconnecting, working, waiting on approval, or queued follow-up preview should render as part of the shell-top status stack directly above the composer.
 - Once streamed tool or assistant output is visible in the live turn region, waiting-state text should not duplicate that busy state elsewhere.
 
@@ -168,11 +182,9 @@ This behavior should explicitly match Codex-style interaction.
   opens without fetching every connection's model inventory. The targeted
   `/models <connection>` command refreshes one connection, while `/models`,
   `/status`, and `/doctor` remain explicit full-state operator checks.
-- When the configured default connection is remote and the operator did not
-  explicitly request it, launcher startup uses a short bounded readiness probe.
-  If that probe is missing, degraded, unreachable, or slow while `local` is
-  ready, startup falls back to `local` and leaves full remote readiness to the
-  post-paint TUI/status surfaces. Explicit `--connection` remains strict.
+- The interactive check uses the selected connection when the user sends
+  their first message. The model picker reuses its discovery results.
+  Changing providers or models triggers a fresh check on the next send.
 - Creating a fresh chat session should take the narrow creation path and avoid
   listing or hydrating unrelated historical sessions; resume and explicit
   session selection remain the paths that need session-list reads.
@@ -219,8 +231,11 @@ This behavior should explicitly match Codex-style interaction.
 
 ### In-Flight Controls
 
-- Typing `/` opens the command menu above the composer. `/model`, `/resume`, `/new`, and `/setup` come first. Escape returns to the composer. `/help` lists the other commands.
+- In an idle local chat, typing `/` opens the menu with `/model`, `/resume`, `/new`, and `/setup` first. Escape returns to the composer. `/help` lists common commands and `/help all` includes advanced commands.
 - `/model` changes the model for the current chat. `/use` can also change the connection. `/resume` searches recent chat titles and opens the selected chat on Enter.
+- For unnamed chats, the in-session picker can use the first prompt already
+  seen in this terminal. The preview stays in memory. A fresh process uses
+  the provider, update time and short ID without loading other transcripts.
 - `/compact` is queued through the same non-blocking command path as other
   network-backed operator work and asks the server/runtime to compact the
   active branch. A reduction records canonical `context.compacted` evidence;
@@ -241,9 +256,11 @@ This behavior should explicitly match Codex-style interaction.
   - queued follow-ups should be visible in the normal control-plane flow instead of through a dedicated top-level slash command
 - Advanced or still-unsettled commands may remain exact-typed but should not dominate the default slash menu or default `/help` output.
 - Explicit in-flight turn exit semantics are:
-  - `Esc` warns
+  - `Esc` dismisses a menu first, otherwise interrupts a running response
   - `/detach` leaves the session running
   - `Ctrl-C` cancels the active turn through the same control path as `/cancel`
+- At idle, Ctrl+C clears a draft or exits from an empty composer. `/quit`
+  and `/exit` are explicit ways to leave. Escape alone never exits chat.
 
 ### Non-Goals
 

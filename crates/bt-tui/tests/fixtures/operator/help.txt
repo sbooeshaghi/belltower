@@ -1,40 +1,8 @@
-/help
-  Show available commands
-/status
-  Render provider auth and readiness for configured connections
-/models [connection]
-  Render model availability, optionally for one connection
-/setup [model|search|access]
-  Configure model providers, web search or OpenSci remote access
-/mcp [reload]
-  Render MCP server and tool status, or reload MCP server registrations
-/session
-  Render a structured summary of the current session
-/inspect [session|tool <call-id>]
-  Inspect the current session or a specific tool call by id
-/history [limit]
-  Render recent turn history in the chat transcript
-/usage [limit]
-  Render token, cost, and latency summaries from executed turns
-/new
-  Create a new session
-/compact
-  Run runtime compaction on the current branch context
-/resume [session-id]
-  Return to a recent chat
-/branch
-  Create and switch to a new branch
-/cancel
-  Cancel the current in-flight turn
-/connection [id]
-  Show or switch the session connection
-/model [model-id]
-  Choose a model for this chat
-/defaults [connection <id>|model <model-id>|use <connection> [model]]
-  Show or update global defaults for future sessions
-/use <connection> [model]
-  Guided connection and model selection with readiness feedback
-/help all
-  Show advanced slash commands
-Contextual controls
-  approvals resolve through the approval chooser; queued follow-up state is rendered inline
+Type a message to chat. Press / for the menu or ? for shortcuts.
+/new      Start a chat         /resume    Continue a chat
+/model    Choose a model       /use       Switch provider
+/setup    Connect services     /status    Check providers
+/history  Recent messages      /usage     Tokens and cost
+/branch   Fork this chat       /compact   Summarize context
+/defaults Set chat defaults    /cancel    Stop a response
+/quit     Exit Belltower       /help all  All commands

@@ -68,9 +68,9 @@ use command_render::{
 use commands::session_readiness_summary;
 use commands::{
     CommandMenuItem, RawCommandMode, approval_scope_label, command_allowed_during_request,
-    command_catalog_line, command_help_output, command_menu_items, completion_candidates_line,
-    completion_for_input, is_operator_shell_input, parse_approval_scope, parse_raw_command_args,
-    resolve_command, resolve_raw_turn_selection, resolve_resume_selection, shared_prefix,
+    command_help_output, command_menu_items, completion_candidates_line, completion_for_input,
+    is_operator_shell_input, parse_approval_scope, parse_raw_command_args, resolve_command,
+    resolve_raw_turn_selection, resolve_resume_selection, shared_prefix,
 };
 use crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event as TerminalEvent, KeyCode, KeyEvent,
@@ -230,7 +230,7 @@ enum Command {
 #[derive(Args, Debug, Clone, Default)]
 struct ChatArgs {
     #[arg(long, hide = true, requires = "local_setup")]
-    first_run: bool,
+    no_setup: bool,
     #[arg(long, hide = true)]
     local_setup: bool,
     #[arg(long)]
@@ -538,6 +538,8 @@ struct SessionDraft {
 
 #[derive(Clone, Debug)]
 struct BottomShellState {
+    shortcuts_open: bool,
+    menu_draft: Option<ComposerState>,
     command_menu_selection: usize,
     command_menu_scroll_top: usize,
     approval_menu_selection: usize,
@@ -548,6 +550,8 @@ struct BottomShellState {
 impl Default for BottomShellState {
     fn default() -> Self {
         Self {
+            shortcuts_open: false,
+            menu_draft: None,
             command_menu_selection: 0,
             command_menu_scroll_top: 0,
             approval_menu_selection: 0,
@@ -612,6 +616,7 @@ struct ChatApp {
     resolving_tools: BTreeSet<ToolCallId>,
     composer: ComposerState,
     session_drafts: BTreeMap<SessionId, SessionDraft>,
+    session_previews: BTreeMap<SessionId, String>,
     bottom_shell: BottomShellState,
     status: String,
     task_status: Option<TaskStatusState>,

@@ -8,7 +8,7 @@ Belltower is an open-source Rust harness built around a **session trace**. It re
 
 ## Install Belltower
 
-**Mac app preview v0.1.11** · macOS 13 or later · [Download for Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.11/Belltower-Apple-silicon.zip) · [Download for Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.11/Belltower-Intel.zip)
+**Mac app preview v0.1.12** · macOS 13 or later · [Download for Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.12/Belltower-Apple-silicon.zip) · [Download for Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.12/Belltower-Intel.zip)
 
 Find your chip in **Apple menu → About This Mac**. Open the matching ZIP, drag **Belltower.app** into **Applications**, and open it. This preview is ad-hoc signed and awaiting Apple notarization. [First-open guidance](https://support.apple.com/en-us/102445) · [OpenSci downloads and checksums](https://opensci.chat/download/)
 
@@ -65,7 +65,7 @@ The trace records the provider request for every tool round. [Model connections]
 
 ## Host it for a team
 
-Install Belltower on Linux and run `belltower`. The installer starts a private server and offers Docker for isolated workspaces. To open that server from your Mac, choose OpenSci during setup, approve the matching code with ORCID, then sign in to the app with the same account and choose the server under **Workspace**. [Linux setup and invitations](docs/agent-install.md)
+Install Belltower on Linux and run `belltower`. The installer starts a private server and offers Docker for isolated workspaces. To open that server from your Mac, enter `/setup access` in chat, approve the matching code with ORCID, then sign in to the app with the same account and choose the server under **Workspace**. [Linux setup and invitations](docs/agent-install.md)
 
 For a team site with its own domain and ORCID client, use the reference host installer. [Own-domain installation](deploy/reference-host/README.md)
 

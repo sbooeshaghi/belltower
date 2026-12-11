@@ -27,7 +27,11 @@ pub(super) async fn run_chat(
     let mut trace = StartupTrace::from_env("bt-tui");
     trace.mark("tui.start");
     trace.mark("session.open.start");
-    let selection = open_chat_session(&client, &args, mode, colocated || args.local_setup).await?;
+    let Some(selection) =
+        open_chat_session(&client, &args, mode, colocated || args.local_setup).await?
+    else {
+        return Ok(ChatExit::Quit);
+    };
     trace.mark("session.open.done");
 
     trace.mark("app.construct.start");
@@ -41,9 +45,7 @@ pub(super) async fn run_chat(
     app.apply_session_metadata(selection.session);
     app.setup.active = true;
     app.setup.local = args.local_setup;
-    if args.first_run {
-        app.request_setup("");
-    }
+    app.setup.no_prompt = args.no_setup;
     app.assistant_commit_batch_size = Some(1);
     trace.mark("app.construct.done");
 
@@ -81,12 +83,10 @@ pub(super) async fn run_chat(
         }
         if let Some(section) = app.setup.requested.take() {
             drop(guard);
-            println!();
             let selection = setup::run(section).map_err(|e| e.to_string());
             guard = TerminalGuard::enter()?;
-            terminal.clear()?;
+            terminal.invalidate_viewport();
             app.finish_setup(selection).await;
-            app.pending_scrollback_reset_lines = Some(app.compose_scrollback_reset_lines());
         }
         app.run_stream_commit_tick();
         app.flush_pending_escape_prefix_if_expired(Instant::now());
@@ -108,6 +108,10 @@ pub(super) async fn run_chat(
         }
     }
 
+    // Leave committed messages in terminal scrollback. Hand the shell a clean
+    // line instead of leaving its prompt in the middle of the composer.
+    terminal.clear()?;
+    Write::flush(terminal.backend_mut())?;
     Ok(if app.detach_requested {
         ChatExit::Detached
     } else {

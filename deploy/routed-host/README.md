@@ -4,7 +4,7 @@ A guest signs in at the router's HTTPS address. The workspace owner's computer c
 
 ## Connect a host
 
-On Linux, installation starts a private server. Run `belltower` and choose OpenSci during setup, or run `belltower host` later. Approve the matching code with ORCID and open the host from the same account on your Mac or in a browser. Docker enables isolated workspaces for shared tools and files. [Linux installation](../../docs/install.md#host-on-a-linux-server)
+On Linux, installation starts a private server. Run `belltower` and enter `/setup access` in chat, or run `belltower host` later. Approve the matching code with ORCID and open the host from the same account on your Mac or in a browser. Docker enables isolated workspaces for shared tools and files. [Linux installation](../../docs/install.md#host-on-a-linux-server)
 
 The host directory reports whether the enrolled machine is connected. For an offline host, restore its OpenSci connection. If the host is online but a workspace fails to start, check its Docker engine and workspace controller log, then reload the workspace. The model picker shows the readiness reported by the native server. Missing model credentials belong on the host.
 
