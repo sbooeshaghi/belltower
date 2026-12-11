@@ -7,21 +7,19 @@ use super::launcher::{
 };
 use super::{
     ConnectionChoice, ConnectionPromptMode, auth_methods_support_device_code_login,
-    configured_local_models, connection_needs_auth_setup, connection_needs_launch_setup,
-    connection_prompt_allows, connection_support_label, connection_supported,
-    connection_supports_api_key_login, doctor_connection_detail, headless_display_name,
-    normalize_local_base_url, render_headless_assistant_output, resolve_secret_input,
-    should_fallback_to_local_connection,
+    connection_needs_auth_setup, connection_needs_launch_setup, connection_prompt_allows,
+    connection_support_label, connection_supported, connection_supports_api_key_login,
+    doctor_connection_detail, headless_display_name, render_headless_assistant_output,
+    resolve_model_selection, resolve_secret_input, should_fallback_to_local_connection,
 };
 use axum::routing::get;
 use axum::{Json, Router, serve};
-use bt_auth::{CredentialInput, ResolvedCredential};
+use bt_auth::CredentialInput;
 use bt_core::{
     AuthMethodKind, BelltowerConfig, ConnectionAuthMethodDescriptor, ConnectionDescriptor,
     ConnectionId, ConnectionReadinessInspection, ConnectionSupportState, CredentialKind, Message,
-    Result, Role,
+    Role,
 };
-use bt_providers::provider_for_connection;
 use serde_json::json;
 use std::fs;
 use std::path::Path;
@@ -29,122 +27,6 @@ use std::time::Duration;
 use tempfile::NamedTempFile;
 use tokio::net::TcpListener;
 use url::Url;
-
-#[cfg(test)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ConnectionProbe {
-    ready: bool,
-    status: String,
-}
-
-#[cfg(test)]
-async fn validate_connection(
-    connection: &ConnectionDescriptor,
-    credential: Option<&bt_auth::ResolvedCredential>,
-    timeout: Duration,
-) -> Result<ConnectionProbe> {
-    let provider = provider_for_connection(
-        connection,
-        credential.map(bt_auth::ResolvedCredential::runtime_credential),
-    )?;
-
-    let source_suffix = credential
-        .map(|credential| format!(" via {}", credential_summary(credential)))
-        .unwrap_or_default();
-
-    let status = tokio::time::timeout(timeout, provider.validate()).await;
-    let probe = match status {
-        Ok(Ok(bt_core::ConnectionStatus::Healthy)) => ConnectionProbe {
-            ready: true,
-            status: format!("healthy{source_suffix}"),
-        },
-        Ok(Ok(bt_core::ConnectionStatus::Degraded { reason })) => ConnectionProbe {
-            ready: false,
-            status: format!("degraded: {reason}{source_suffix}"),
-        },
-        Ok(Ok(bt_core::ConnectionStatus::Unreachable { reason })) => ConnectionProbe {
-            ready: false,
-            status: format!("unreachable: {reason}{source_suffix}"),
-        },
-        Ok(Ok(bt_core::ConnectionStatus::Unknown)) => ConnectionProbe {
-            ready: false,
-            status: format!("unknown state{source_suffix}"),
-        },
-        Ok(Err(error)) => ConnectionProbe {
-            ready: false,
-            status: format!("validation failed: {error}{source_suffix}"),
-        },
-        Err(_) => ConnectionProbe {
-            ready: false,
-            status: format!(
-                "unreachable: timed out after {} ms{source_suffix}",
-                timeout.as_millis()
-            ),
-        },
-    };
-    Ok(probe)
-}
-
-#[cfg(test)]
-fn credential_summary(credential: &bt_auth::ResolvedCredential) -> String {
-    let kind = match credential.kind {
-        bt_core::CredentialKind::ApiKey => "secret",
-        bt_core::CredentialKind::OAuthToken => "oauth token",
-        bt_core::CredentialKind::JsonDocument => "json credentials",
-    };
-    if credential.tried_sources.is_empty() {
-        format!("{kind} from {}", credential.source)
-    } else {
-        format!(
-            "{kind} from {} (tried: {})",
-            credential.source,
-            credential.tried_sources.join(" -> ")
-        )
-    }
-}
-
-#[cfg(test)]
-async fn augment_local_probe(
-    config: &BelltowerConfig,
-    connection: &ConnectionDescriptor,
-    base_probe: ConnectionProbe,
-) -> Result<ConnectionProbe> {
-    if !base_probe.ready {
-        return Ok(base_probe);
-    }
-
-    let local_models = configured_local_models(config, connection).await?;
-    let Some(backend_label) = local_models.backend_label else {
-        return Ok(base_probe);
-    };
-
-    if local_models.models.is_empty() {
-        return Ok(ConnectionProbe {
-            ready: false,
-            status: format!(
-                "healthy on {backend_label}, but no models were detected for the configured local backend"
-            ),
-        });
-    }
-
-    if !local_models.models.contains(&connection.default_model) {
-        return Ok(ConnectionProbe {
-            ready: false,
-            status: format!(
-                "healthy on {backend_label}, but configured model `{}` is not available",
-                connection.default_model
-            ),
-        });
-    }
-
-    Ok(ConnectionProbe {
-        ready: true,
-        status: format!(
-            "healthy on {backend_label} with model `{}`",
-            connection.default_model
-        ),
-    })
-}
 
 fn test_connection(provider: &str) -> ConnectionDescriptor {
     ConnectionDescriptor {
@@ -157,6 +39,70 @@ fn test_connection(provider: &str) -> ConnectionDescriptor {
         model_fallbacks: Vec::new(),
         discoverable_model_selectors: Vec::new(),
     }
+}
+
+#[tokio::test]
+async fn local_model_selection_uses_discovery_when_models_are_available() {
+    async fn ollama_models() -> Json<serde_json::Value> {
+        Json(json!({ "models": [{ "name": "second" }, { "name": "first" }] }))
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        serve(
+            listener,
+            Router::new().route("/api/tags", get(ollama_models)),
+        )
+        .await
+        .expect("server");
+    });
+
+    let local = ConnectionId::new("local");
+    let mut config = BelltowerConfig::from_embedded().expect("config");
+    let mut connection = test_connection("openai-compatible");
+    connection.id = local.clone();
+    connection.base_url = format!("http://{addr}/v1").parse().expect("connection url");
+    config.connections = vec![connection];
+    config.models.backends[0].base_url = format!("http://{addr}").parse().expect("backend url");
+
+    assert_eq!(
+        resolve_model_selection(&config, &local, None, true, None)
+            .await
+            .expect("recommend first discovered model"),
+        "second"
+    );
+    config.connections[0].default_model = "first".to_owned();
+    assert_eq!(
+        resolve_model_selection(&config, &local, None, true, None)
+            .await
+            .expect("prefer discoverable configured model"),
+        "first"
+    );
+    let error = resolve_model_selection(&config, &local, Some("other".to_owned()), true, None)
+        .await
+        .expect_err("reject unknown model when the inventory is available");
+    assert!(
+        error
+            .to_string()
+            .contains("not available on Ollama; choose one of: second, first")
+    );
+
+    config.connections[0].base_url = format!("http://{addr}/custom/v1")
+        .parse()
+        .expect("custom connection url");
+    assert_eq!(
+        resolve_model_selection(&config, &local, None, true, None)
+            .await
+            .expect("keep the configured model without a discovered inventory"),
+        "first"
+    );
+    assert_eq!(
+        resolve_model_selection(&config, &local, Some(" other ".to_owned()), true, None)
+            .await
+            .expect("allow an explicit model without a discovered inventory"),
+        "other"
+    );
 }
 
 fn api_key_auth_method() -> ConnectionAuthMethodDescriptor {
@@ -687,154 +633,6 @@ fn stale_helper_dependency_source_forces_cargo_run_helpers() {
     ));
 
     let _ = fs::remove_dir_all(&temp_root);
-}
-
-#[tokio::test]
-async fn validate_connection_reports_healthy_for_openai_style_provider() {
-    async fn models() -> Json<serde_json::Value> {
-        Json(json!({ "data": [] }))
-    }
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        serve(listener, Router::new().route("/v1/models", get(models)))
-            .await
-            .expect("server");
-    });
-
-    let connection = ConnectionDescriptor {
-        id: ConnectionId::new("openai"),
-        provider: "openai-compatible".to_owned(),
-        base_url: format!("http://{addr}/v1").parse().expect("url"),
-        default_model: "o4-mini".to_owned(),
-        auth_methods: Vec::new(),
-        auth_sources: vec!["env:OPENAI_API_KEY".to_owned()],
-        model_fallbacks: Vec::new(),
-        discoverable_model_selectors: Vec::new(),
-    };
-    let credential = ResolvedCredential {
-        provider: "openai".to_owned(),
-        kind: CredentialKind::ApiKey,
-        source: "auth store".to_owned(),
-        tried_sources: Vec::new(),
-        secret: "sk-test".to_owned(),
-        refresh_secret: None,
-        metadata: bt_core::CredentialMetadata::default(),
-    };
-
-    let probe = validate_connection(&connection, Some(&credential), Duration::from_secs(1))
-        .await
-        .expect("probe");
-    assert!(probe.ready);
-    assert!(probe.status.contains("healthy"));
-    assert!(probe.status.contains("auth store"));
-}
-
-#[tokio::test]
-async fn validate_connection_reports_degraded_for_http_error() {
-    async fn models() -> axum::http::StatusCode {
-        axum::http::StatusCode::UNAUTHORIZED
-    }
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        serve(listener, Router::new().route("/v1/models", get(models)))
-            .await
-            .expect("server");
-    });
-
-    let connection = ConnectionDescriptor {
-        id: ConnectionId::new("anthropic"),
-        provider: "anthropic".to_owned(),
-        base_url: format!("http://{addr}/").parse().expect("url"),
-        default_model: "claude-sonnet".to_owned(),
-        auth_methods: Vec::new(),
-        auth_sources: vec!["env:ANTHROPIC_API_KEY".to_owned()],
-        model_fallbacks: Vec::new(),
-        discoverable_model_selectors: Vec::new(),
-    };
-    let credential = ResolvedCredential {
-        provider: "anthropic".to_owned(),
-        kind: CredentialKind::ApiKey,
-        source: "env:ANTHROPIC_API_KEY".to_owned(),
-        tried_sources: Vec::new(),
-        secret: "sk-ant-test".to_owned(),
-        refresh_secret: None,
-        metadata: bt_core::CredentialMetadata::default(),
-    };
-
-    let probe = validate_connection(&connection, Some(&credential), Duration::from_secs(1))
-        .await
-        .expect("probe");
-    assert!(!probe.ready);
-    assert!(probe.status.contains("degraded"));
-    assert!(probe.status.contains("401"));
-}
-
-#[test]
-fn normalize_local_base_url_strips_trailing_v1() {
-    let backend = Url::parse("http://127.0.0.1:11434").expect("url");
-    let connection = Url::parse("http://127.0.0.1:11434/v1").expect("url");
-    assert_eq!(
-        normalize_local_base_url(&backend),
-        normalize_local_base_url(&connection)
-    );
-}
-
-#[tokio::test]
-async fn local_probe_flags_missing_configured_model() {
-    async fn openai_models() -> Json<serde_json::Value> {
-        Json(json!({ "data": [{ "id": "qwen3.5:latest" }] }))
-    }
-
-    async fn ollama_models() -> Json<serde_json::Value> {
-        Json(json!({ "models": [{ "name": "qwen3.5:latest" }] }))
-    }
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        serve(
-            listener,
-            Router::new()
-                .route("/v1/models", get(openai_models))
-                .route("/api/tags", get(ollama_models)),
-        )
-        .await
-        .expect("server");
-    });
-
-    let mut config = BelltowerConfig::from_embedded().expect("config");
-    config.models.backends[0].base_url = format!("http://{addr}").parse().expect("url");
-    config.models.backends[1].enabled = false;
-    config.models.backends[2].enabled = false;
-    config.connections = vec![ConnectionDescriptor {
-        id: ConnectionId::new("local"),
-        provider: "openai-compatible".to_owned(),
-        base_url: format!("http://{addr}/v1").parse().expect("url"),
-        default_model: "qwen3:latest".to_owned(),
-        auth_methods: Vec::new(),
-        auth_sources: Vec::new(),
-        model_fallbacks: Vec::new(),
-        discoverable_model_selectors: Vec::new(),
-    }];
-
-    let base_probe = validate_connection(&config.connections[0], None, Duration::from_secs(1))
-        .await
-        .expect("base probe");
-    assert!(base_probe.ready);
-
-    let probe = augment_local_probe(&config, &config.connections[0], base_probe)
-        .await
-        .expect("probe");
-    assert!(!probe.ready);
-    assert!(
-        probe
-            .status
-            .contains("configured model `qwen3:latest` is not available")
-    );
 }
 
 #[tokio::test]

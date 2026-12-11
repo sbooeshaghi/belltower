@@ -2147,27 +2147,25 @@ async fn resolve_model_selection(
     let connection = find_connection(config, connection_id)?;
 
     if connection_id == &ConnectionId::new("local") {
-        let local_models = configured_local_models(config, connection).await?;
+        let (backend_label, models) = LocalModelManager::from_config(config)?
+            .backend_for_endpoint(&connection.base_url)
+            .await
+            .map(|backend| (backend.label, backend.available_models))
+            .unwrap_or_else(|| ("configured local backend".to_owned(), Vec::new()));
         if let Some(model) = requested {
             let trimmed = model.trim();
             if trimmed.is_empty() {
                 return Err(BelltowerError::Config("model cannot be empty".to_owned()));
             }
-            if !local_models.models.is_empty()
-                && !local_models.models.iter().any(|name| name == trimmed)
-            {
-                let backend_label = local_models
-                    .backend_label
-                    .as_deref()
-                    .unwrap_or("configured local backend");
+            if !models.is_empty() && !models.iter().any(|name| name == trimmed) {
                 return Err(BelltowerError::Config(format!(
                     "model `{trimmed}` is not available on {backend_label}; choose one of: {}",
-                    local_models.models.join(", ")
+                    models.join(", ")
                 )));
             }
             return Ok(trimmed.to_owned());
         }
-        if local_models.models.is_empty() {
+        if models.is_empty() {
             println!(
                 "No local models were detected. Keeping `{}` as the default model.",
                 connection.default_model
@@ -2175,7 +2173,6 @@ async fn resolve_model_selection(
             return Ok(connection.default_model.clone());
         }
 
-        let models = local_models.models;
         let recommended_index = models
             .iter()
             .position(|model| model == &connection.default_model)
@@ -2191,10 +2188,6 @@ async fn resolve_model_selection(
             return Ok(selected);
         }
         println!();
-        let backend_label = local_models
-            .backend_label
-            .as_deref()
-            .unwrap_or("configured local backend");
         println!("Choose a default local model for {backend_label}:");
         for (index, model) in models.iter().enumerate() {
             let suffix = if index == recommended_index {
@@ -2472,56 +2465,6 @@ fn doctor_connection_detail(connection: &ConnectionReadinessInspection) -> Strin
     )
 }
 
-async fn configured_local_models(
-    config: &BelltowerConfig,
-    connection: &ConnectionDescriptor,
-) -> Result<ConfiguredLocalModels> {
-    let manager = LocalModelManager::from_config(config)?;
-    let backends = manager.backends().await;
-    let matching = backends
-        .into_iter()
-        .find(|backend| local_backend_matches(&backend.base_url, &connection.base_url));
-
-    if let Some(backend) = matching {
-        let models = if matches!(backend.status, ModelBackendStatus::Ready) {
-            backend
-                .available_models
-                .into_iter()
-                .filter(|model| !model.trim().is_empty())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        return Ok(ConfiguredLocalModels {
-            backend_label: Some(backend.label),
-            models,
-        });
-    }
-
-    Ok(ConfiguredLocalModels {
-        backend_label: None,
-        models: Vec::new(),
-    })
-}
-
-fn local_backend_matches(backend_base_url: &Url, connection_base_url: &Url) -> bool {
-    normalize_local_base_url(backend_base_url) == normalize_local_base_url(connection_base_url)
-}
-
-fn normalize_local_base_url(url: &Url) -> String {
-    let mut normalized = url.clone();
-    normalized.set_query(None);
-    normalized.set_fragment(None);
-    let path = normalized.path().trim_end_matches('/').to_owned();
-    let path = path.strip_suffix("/v1").unwrap_or(&path).to_owned();
-    if path.is_empty() {
-        normalized.set_path("/");
-    } else {
-        normalized.set_path(&path);
-    }
-    normalized.to_string().trim_end_matches('/').to_owned()
-}
-
 fn render_connection_model_inventory(connection: &bt_core::ConnectionModelInventory) -> String {
     let models = if connection.models.is_empty() {
         "models=0".to_owned()
@@ -2575,12 +2518,6 @@ struct ConnectionChoice {
     device_code_login_supported: bool,
     recommended: bool,
     status: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ConfiguredLocalModels {
-    backend_label: Option<String>,
-    models: Vec<String>,
 }
 
 #[cfg(test)]

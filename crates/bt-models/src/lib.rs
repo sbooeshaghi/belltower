@@ -84,6 +84,21 @@ impl LocalModelManager {
         descriptors
     }
 
+    /// Discover the first configured backend matching this inference endpoint.
+    /// A disabled or unreachable match still identifies the backend, with no available models.
+    pub async fn backend_for_endpoint(&self, endpoint: &Url) -> Option<ModelBackendDescriptor> {
+        let endpoint = normalized_base_url(endpoint);
+        let configured = self
+            .backends
+            .iter()
+            .find(|backend| normalized_base_url(&backend.base_url) == endpoint)?;
+        let mut backend = self.probe_backend(configured).await;
+        backend
+            .available_models
+            .retain(|model| !model.trim().is_empty());
+        Some(backend)
+    }
+
     pub fn recommendations(&self) -> Result<ModelRecommendationsReport> {
         let hardware = detect_hardware_profile();
         let catalog = BelltowerConfig::model_recommendations()?;
@@ -168,6 +183,16 @@ fn backend_label(kind: &ModelBackendKind) -> String {
     }
 }
 
+fn normalized_base_url(url: &Url) -> String {
+    let mut normalized = url.clone();
+    normalized.set_query(None);
+    normalized.set_fragment(None);
+    let path = url.path().trim_end_matches('/');
+    let path = path.strip_suffix("/v1").unwrap_or(path);
+    normalized.set_path(if path.is_empty() { "/" } else { path });
+    normalized.to_string().trim_end_matches('/').to_owned()
+}
+
 fn model_endpoint(base_url: &Url, kind: &ModelBackendKind) -> Url {
     let mut base = base_url.clone();
     if !base.path().ends_with('/') {
@@ -238,10 +263,16 @@ fn detect_total_memory_gb() -> Option<u64> {
 mod tests {
     use super::{LocalModelManager, parse_model_names};
     use axum::Json;
+    use axum::extract::State;
+    use axum::http::StatusCode;
     use axum::routing::get;
     use axum::{Router, serve};
     use bt_core::{BelltowerConfig, ModelBackendKind, ModelBackendStatus};
     use serde_json::{Value, json};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
     use tokio::net::TcpListener;
 
     #[tokio::test]
@@ -317,6 +348,92 @@ mod tests {
             vec!["qwen3-8b", "codestral-22b"]
         );
         assert!(matches!(backends[2].status, ModelBackendStatus::Disabled));
+    }
+
+    #[tokio::test]
+    async fn probes_only_the_first_backend_matching_the_normalized_endpoint() {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/unrelated/api/tags",
+                get(|State(count): State<Arc<AtomicUsize>>| async move {
+                    count.fetch_add(100, Ordering::Relaxed);
+                    Json(json!({ "models": [] }))
+                }),
+            )
+            .route(
+                "/lab/v1/models",
+                get(|State(count): State<Arc<AtomicUsize>>| async move {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    Json(json!({"data": [{"id": "second"}, {"id": " "}, {"id": "first"}]}))
+                }),
+            )
+            .route(
+                "/empty/v1/models",
+                get(|| async { Json(json!({"data": [{"id": ""}]})) }),
+            )
+            .route(
+                "/offline/v1/models",
+                get(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+            )
+            .with_state(Arc::clone(&requests));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move { serve(listener, app).await.expect("server") });
+        let url = |path: &str| format!("http://{addr}{path}").parse().expect("url");
+        let mut config = BelltowerConfig::from_embedded().expect("config");
+        config.models.backends[0].base_url = url("/unrelated");
+        config.models.backends[1].base_url = url("/lab/");
+        config.models.backends[2].base_url = url("/lab");
+        config.models.backends[2].enabled = true;
+        for path in ["/empty", "/offline"] {
+            let mut backend = config.models.backends[1].clone();
+            backend.base_url = url(path);
+            config.models.backends.push(backend);
+        }
+        let manager = LocalModelManager::from_config(&config).expect("manager");
+
+        assert!(
+            manager
+                .backend_for_endpoint(&url("/missing/v1"))
+                .await
+                .is_none()
+        );
+        let selected = manager
+            .backend_for_endpoint(&url("/lab/v1/?query=value#fragment"))
+            .await
+            .expect("first matching backend");
+        assert_eq!(selected.kind, ModelBackendKind::LmStudio);
+        assert_eq!(selected.status, ModelBackendStatus::Ready);
+        assert_eq!(selected.available_models, ["second", "first"]);
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
+
+        let empty = manager
+            .backend_for_endpoint(&url("/empty/v1"))
+            .await
+            .expect("empty backend");
+        assert_eq!(empty.status, ModelBackendStatus::Ready);
+        assert!(empty.available_models.is_empty());
+        let offline = manager
+            .backend_for_endpoint(&url("/offline/v1"))
+            .await
+            .expect("offline backend");
+        assert!(matches!(
+            offline.status,
+            ModelBackendStatus::Unreachable { .. }
+        ));
+        assert!(offline.available_models.is_empty());
+
+        config.models.backends[1].enabled = false;
+        let manager = LocalModelManager::from_config(&config).expect("manager");
+        let disabled = manager
+            .backend_for_endpoint(&url("/lab/v1"))
+            .await
+            .expect("disabled first match");
+        assert_eq!(disabled.kind, ModelBackendKind::LmStudio);
+        assert_eq!(disabled.status, ModelBackendStatus::Disabled);
+        assert!(disabled.available_models.is_empty());
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
     }
 
     #[test]
