@@ -51,6 +51,7 @@ struct OtlpTurnSpan {
 
 #[derive(Clone, Debug)]
 struct OtlpLlmSpan {
+    branch_id: bt_core::BranchId,
     serving_provider: Option<String>,
     ordinal: u32,
     otlp_span_id: String,
@@ -101,19 +102,13 @@ struct OtlpSessionMailboxSpan {
     links: Vec<Value>,
 }
 
-#[derive(Clone, Debug)]
-struct CachedToolRequest {
-    tool_name: String,
-    arguments: Option<Value>,
-    arguments_preview: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-struct CachedApprovalRequestEvidence {
-    request_fingerprint: String,
-    arguments_hash: String,
-    surface: String,
-    risk_class: String,
+/// An approval can resume in a new turn. Only the outstanding request
+/// supplies its arguments and approval evidence to that turn's span.
+#[derive(Default)]
+struct PendingTool<'a> {
+    span: Option<(TurnId, usize)>,
+    arguments: Option<&'a Value>,
+    approval: Option<&'a bt_core::ApprovalRequestSnapshot>,
 }
 
 #[derive(Default)]
@@ -275,29 +270,13 @@ fn build_otlp_export(
 fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan> {
     let mut turns = BTreeMap::<TurnId, OtlpTurnBuilder>::new();
     let mut active_llm_by_turn = BTreeMap::<TurnId, BTreeMap<u32, usize>>::new();
-    let mut active_tool_by_turn = BTreeMap::<TurnId, BTreeMap<String, usize>>::new();
-    let mut cached_tool_requests = BTreeMap::<String, CachedToolRequest>::new();
-    let mut cached_approval_requests = BTreeMap::<String, CachedApprovalRequestEvidence>::new();
-    let mut message_history = Vec::<Message>::new();
+    let mut pending_tools = BTreeMap::<_, PendingTool>::new();
+    let mut manifests = BTreeMap::new();
+    let mut history = BTreeMap::<_, Vec<&Message>>::new();
 
     for event in events {
         if let EventPayload::MessageAppended { message } = &event.payload {
-            message_history.push(message.clone());
-            if let Some(turn_id) = event.turn_id
-                && let Some(index) = latest_active_llm_index(&active_llm_by_turn, turn_id)
-                && let Some(turn) = turns.get_mut(&turn_id)
-            {
-                if let Some(span) = turn.llm_spans.get_mut(index) {
-                    span.output_messages.push(message.clone());
-                }
-            } else if let Some(turn_id) = event.turn_id {
-                let turn = turns.entry(turn_id).or_default();
-                match message.role {
-                    bt_core::Role::User => turn.input_messages.push(message.clone()),
-                    bt_core::Role::Assistant => turn.output_messages.push(message.clone()),
-                    bt_core::Role::Tool | bt_core::Role::System => {}
-                }
-            }
+            history.entry(event.branch_id).or_default().push(message);
         }
 
         let Some(turn_id) = event.turn_id else {
@@ -316,6 +295,31 @@ fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan>
         turn.events.push(span_event.clone());
 
         match &event.payload {
+            EventPayload::MessageAppended { message } => match message.role {
+                bt_core::Role::User => turn.input_messages.push(message.clone()),
+                bt_core::Role::Assistant => {
+                    // Calls are serial within a turn. The journal records the
+                    // finish before appending the answer and tool proposals.
+                    if let Some(call) = turn.llm_spans.last_mut()
+                        && call.branch_id == event.branch_id
+                        && !bt_core::is_context_maintenance(call.ordinal)
+                        && turn.status.is_none()
+                    {
+                        call.output_messages.push(message.clone());
+                    } else {
+                        turn.output_messages.push(message.clone());
+                    }
+                }
+                bt_core::Role::Tool | bt_core::Role::System => {}
+            },
+            EventPayload::TurnContextManifestRecorded { manifest }
+                if manifest.turn_id == turn_id && manifest.branch_id == event.branch_id =>
+            {
+                manifests.insert(
+                    (event.branch_id, turn_id, manifest.llm_call_ordinal),
+                    manifest,
+                );
+            }
             EventPayload::TurnStarted {
                 provider,
                 model,
@@ -354,11 +358,32 @@ fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan>
                 model,
                 message_count,
             } => {
-                let input_messages = trailing_messages(&message_history, *message_count as usize);
-                if turn.input_messages.is_empty() {
+                let key = (event.branch_id, turn_id, *llm_call_ordinal);
+                let request = manifests
+                    .remove(&key)
+                    .and_then(|manifest| manifest.request.as_ref());
+                let input_messages = match request {
+                    Some(request) => request
+                        .get("messages")
+                        .and_then(|messages| serde::Deserialize::deserialize(messages).ok())
+                        .unwrap_or_default(),
+                    None => {
+                        // Older journals had no logical request snapshot.
+                        let branch = history.entry(event.branch_id).or_default();
+                        let start = branch.len().saturating_sub(*message_count as usize);
+                        branch[start..]
+                            .iter()
+                            .map(|m| (*m).clone())
+                            .collect::<Vec<Message>>()
+                    }
+                };
+                if turn.input_messages.is_empty()
+                    && !bt_core::is_context_maintenance(*llm_call_ordinal)
+                {
                     turn.input_messages = input_messages.clone();
                 }
                 turn.llm_spans.push(OtlpLlmSpan {
+                    branch_id: event.branch_id,
                     serving_provider: None,
                     ordinal: *llm_call_ordinal,
                     otlp_span_id: otlp_span_id_from_bytes(&event.span_id.0.as_bytes()[..8]),
@@ -430,76 +455,66 @@ fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan>
                 }
             }
             EventPayload::ToolCallRequested {
-                call_id,
-                tool_name,
-                arguments,
-            } => {
-                cached_tool_requests.insert(
-                    call_id.to_string(),
-                    CachedToolRequest {
-                        tool_name: tool_name.clone(),
-                        arguments: Some(arguments.clone()),
-                        arguments_preview: Some(preview_json(arguments)),
-                    },
-                );
-                let span = ensure_otlp_tool_span(
-                    turn,
-                    &mut active_tool_by_turn,
-                    &cached_tool_requests,
-                    &cached_approval_requests,
-                    turn_id,
-                    &call_id.to_string(),
-                    tool_name,
-                    event.occurred_at,
-                    otlp_span_id_from_bytes(&event.span_id.0.as_bytes()[..8]),
-                );
-                span.end = event.occurred_at;
-                span.arguments = Some(arguments.clone());
-                span.arguments_preview = Some(preview_json(arguments));
-                span.events.push(span_event);
+                call_id, tool_name, ..
             }
-            EventPayload::ToolApprovalRequested { call_id, .. }
-            | EventPayload::ToolApprovalResolved { call_id, .. }
-            | EventPayload::ToolExecutionFinished { call_id, .. } => {
-                let tool_name = match &event.payload {
-                    EventPayload::ToolApprovalRequested { tool_name, .. }
-                    | EventPayload::ToolApprovalResolved { tool_name, .. }
-                    | EventPayload::ToolExecutionFinished { tool_name, .. } => tool_name.as_str(),
-                    _ => unreachable!("tool event matched above"),
-                };
-                if let EventPayload::ToolApprovalRequested {
-                    call_id,
-                    snapshot: Some(snapshot),
-                    ..
-                } = &event.payload
+            | EventPayload::ToolApprovalRequested {
+                call_id, tool_name, ..
+            }
+            | EventPayload::ToolApprovalResolved {
+                call_id, tool_name, ..
+            }
+            | EventPayload::ToolExecutionFinished {
+                call_id, tool_name, ..
+            } => {
+                let key = (event.branch_id, call_id, tool_name);
+                let pending = pending_tools.entry(key).or_default();
+                if pending.span.is_some_and(|(owner, _)| owner != turn_id)
+                    && turn.resumed_from_call_id.as_deref() != Some(call_id.0.as_str())
                 {
-                    cached_approval_requests.insert(
-                        call_id.to_string(),
-                        CachedApprovalRequestEvidence {
-                            request_fingerprint: snapshot.request_fingerprint.clone(),
-                            arguments_hash: snapshot.arguments_hash.clone(),
-                            surface: snapshot.surface.clone(),
-                            risk_class: format!("{:?}", snapshot.tool_metadata.risk_class),
-                        },
-                    );
+                    *pending = PendingTool::default();
                 }
-                let span = ensure_otlp_tool_span(
-                    turn,
-                    &mut active_tool_by_turn,
-                    &cached_tool_requests,
-                    &cached_approval_requests,
-                    turn_id,
-                    &call_id.to_string(),
-                    tool_name,
-                    event.occurred_at,
-                    otlp_span_id_from_bytes(&event.span_id.0.as_bytes()[..8]),
-                );
+                if let EventPayload::ToolCallRequested { arguments, .. } = &event.payload {
+                    *pending = PendingTool {
+                        arguments: Some(arguments),
+                        ..Default::default()
+                    };
+                }
+                if let EventPayload::ToolApprovalRequested { snapshot, .. } = &event.payload {
+                    pending.approval = snapshot.as_ref();
+                }
+                let index = match pending.span {
+                    Some((owner, index)) if owner == turn_id => index,
+                    _ => {
+                        let index = turn.tool_spans.len();
+                        turn.tool_spans.push(OtlpToolSpan {
+                            call_id: call_id.to_string(),
+                            tool_name: tool_name.clone(),
+                            otlp_span_id: otlp_span_id_from_bytes(&event.span_id.0.as_bytes()[..8]),
+                            start: event.occurred_at,
+                            end: event.occurred_at,
+                            arguments: pending.arguments.cloned(),
+                            arguments_preview: pending.arguments.map(preview_json),
+                            output: None,
+                            approval_decision: None,
+                            approval_scope: None,
+                            approval_source: None,
+                            approval_request_fingerprint: None,
+                            approval_arguments_hash: None,
+                            approval_surface: None,
+                            approval_risk_class: None,
+                            is_error: None,
+                            duration_ms: None,
+                            events: Vec::new(),
+                        });
+                        pending.span = Some((turn_id, index));
+                        index
+                    }
+                };
+                let span = &mut turn.tool_spans[index];
                 span.end = event.occurred_at;
-                span.events.push(span_event.clone());
-                if let EventPayload::ToolApprovalRequested {
-                    snapshot: Some(snapshot),
-                    ..
-                } = &event.payload
+                span.events.push(span_event);
+                if let Some(snapshot) = pending.approval
+                    && span.approval_arguments_hash.is_none()
                 {
                     span.approval_request_fingerprint = Some(snapshot.request_fingerprint.clone());
                     span.approval_arguments_hash = Some(snapshot.arguments_hash.clone());
@@ -536,6 +551,7 @@ fn derive_otlp_turns(events: &[EventEnvelope]) -> BTreeMap<TurnId, OtlpTurnSpan>
                     span.output = Some(result.output.clone());
                     span.is_error = Some(result.is_error);
                     span.duration_ms = result.duration_ms;
+                    pending_tools.remove(&key);
                 }
             }
             _ => {}
@@ -626,31 +642,16 @@ fn derive_session_mailbox_spans(
         .collect()
 }
 
-fn trailing_messages(history: &[Message], count: usize) -> Vec<Message> {
-    if count == 0 {
-        return Vec::new();
-    }
-    let start = history.len().saturating_sub(count);
-    history[start..].to_vec()
-}
-
 fn resolve_active_llm_index(
     active_llm_by_turn: &BTreeMap<TurnId, BTreeMap<u32, usize>>,
     turn_id: TurnId,
     ordinal: Option<u32>,
 ) -> Option<usize> {
-    ordinal
-        .and_then(|ordinal| active_llm_by_turn.get(&turn_id)?.get(&ordinal).copied())
-        .or_else(|| latest_active_llm_index(active_llm_by_turn, turn_id))
-}
-
-fn latest_active_llm_index(
-    active_llm_by_turn: &BTreeMap<TurnId, BTreeMap<u32, usize>>,
-    turn_id: TurnId,
-) -> Option<usize> {
-    active_llm_by_turn
-        .get(&turn_id)
-        .and_then(|active| active.iter().next_back().map(|(_, index)| *index))
+    let active = active_llm_by_turn.get(&turn_id)?;
+    match ordinal {
+        Some(ordinal) => active.get(&ordinal).copied(),
+        None => active.last_key_value().map(|(_, index)| *index),
+    }
 }
 
 fn remove_latest_active_llm_index(
@@ -664,62 +665,6 @@ fn remove_latest_active_llm_index(
         active_llm_by_turn.remove(&turn_id);
     }
     index
-}
-
-fn ensure_otlp_tool_span<'a>(
-    turn: &'a mut OtlpTurnBuilder,
-    active_tool_by_turn: &mut BTreeMap<TurnId, BTreeMap<String, usize>>,
-    cached_tool_requests: &BTreeMap<String, CachedToolRequest>,
-    cached_approval_requests: &BTreeMap<String, CachedApprovalRequestEvidence>,
-    turn_id: TurnId,
-    call_id: &str,
-    tool_name: &str,
-    occurred_at: time::OffsetDateTime,
-    otlp_span_id: String,
-) -> &'a mut OtlpToolSpan {
-    let index = if let Some(index) = active_tool_by_turn
-        .get(&turn_id)
-        .and_then(|tool_map| tool_map.get(call_id))
-        .copied()
-    {
-        index
-    } else {
-        let cached = cached_tool_requests.get(call_id);
-        let cached_approval = cached_approval_requests.get(call_id);
-        turn.tool_spans.push(OtlpToolSpan {
-            call_id: call_id.to_owned(),
-            tool_name: cached
-                .map(|request| request.tool_name.clone())
-                .unwrap_or_else(|| tool_name.to_owned()),
-            otlp_span_id,
-            start: occurred_at,
-            end: occurred_at,
-            arguments: cached.and_then(|request| request.arguments.clone()),
-            arguments_preview: cached.and_then(|request| request.arguments_preview.clone()),
-            output: None,
-            approval_decision: None,
-            approval_scope: None,
-            approval_source: None,
-            approval_request_fingerprint: cached_approval
-                .map(|evidence| evidence.request_fingerprint.clone()),
-            approval_arguments_hash: cached_approval
-                .map(|evidence| evidence.arguments_hash.clone()),
-            approval_surface: cached_approval.map(|evidence| evidence.surface.clone()),
-            approval_risk_class: cached_approval.map(|evidence| evidence.risk_class.clone()),
-            is_error: None,
-            duration_ms: None,
-            events: Vec::new(),
-        });
-        let index = turn.tool_spans.len() - 1;
-        active_tool_by_turn
-            .entry(turn_id)
-            .or_default()
-            .insert(call_id.to_owned(), index);
-        index
-    };
-    turn.tool_spans
-        .get_mut(index)
-        .expect("tool span exists immediately after insertion or lookup")
 }
 
 fn otlp_event_from_envelope(event: &EventEnvelope) -> Value {
