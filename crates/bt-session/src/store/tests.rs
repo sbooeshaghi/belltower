@@ -3267,9 +3267,7 @@ fn obsolete_tool_projection_is_rejected_before_the_journal_is_changed() {
         INSERT INTO approval_projection VALUES ('original');",
     )
     .unwrap();
-    let err = SqliteSessionStore::open(file.path())
-        .err()
-        .expect("obsolete journal");
+    let err = SqliteSessionStore::open(file.path()).expect_err("obsolete journal");
     assert!(
         err.to_string()
             .contains("unsupported tool/approval journal schema")
