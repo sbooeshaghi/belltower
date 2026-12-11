@@ -3,7 +3,7 @@
 //! These routes are protocol-facing metadata only; runtime/session semantics
 //! stay in the focused route modules that own those surfaces.
 
-use axum::Json;
+use axum::{Json, extract::State};
 use bt_protocol::{HealthResponse, PROTOCOL_VERSION, ServerCapabilities, ServerInfoResponse};
 
 pub(super) async fn health() -> Json<HealthResponse> {
@@ -28,11 +28,16 @@ fn server_capabilities() -> ServerCapabilities {
     }
 }
 
-pub(super) async fn server_info() -> Json<ServerInfoResponse> {
+pub(super) async fn server_info(State(state): State<super::AppState>) -> Json<ServerInfoResponse> {
     Json(ServerInfoResponse {
         server_version: env!("CARGO_PKG_VERSION").to_owned(),
         protocol_version: PROTOCOL_VERSION.to_owned(),
         supported_protocol_versions: vec![PROTOCOL_VERSION.to_owned()],
         capabilities: server_capabilities(),
+        workspace_root: state
+            .runtime
+            .workspace()
+            .container_root()
+            .map(str::to_owned),
     })
 }

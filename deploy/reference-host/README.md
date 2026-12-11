@@ -59,7 +59,7 @@ Each chat shows its task usage above the message box. Select a subagent to see t
 | `<workspace-id>/` | The native journal and private controller configuration. |
 | Docker volume `bt-space-<workspace-id>-files` | Project files shared by the people and agents in the workspace. |
 
-Supervise the foreground `bt-host serve` command with your service manager under the setup account. `GET /health` checks that the gateway can read its access database and that its state filesystem has available blocks and inodes. To update the checkout, stop the gateway, update Git, run setup again, and restart it. Setup reuses saved settings and credentials. New workers use the image tagged with the checkout revision. Keep existing containers and their volumes together because the journal verifies the worker's container ID.
+Supervise the foreground `bt-host serve` command with your service manager under the setup account. `GET /health` checks that the gateway can read its access database and that its state filesystem has available blocks and inodes. To update the checkout, stop the gateway, update Git, run setup again, and restart it. Setup reuses saved settings and credentials. New workers use the image tagged with the checkout revision. Keep existing containers and their volumes together because the journal verifies the worker's container ID. The controller checks project-folder support when it attaches. If the worker fails this check, inspect the controller log before changing the installation. Recreating a container on the same volume gives it a different ID.
 
 ## Test from a checkout
 

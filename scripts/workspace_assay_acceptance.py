@@ -219,12 +219,13 @@ def analyze(root, bins, container=None, nested_project=False):
         provider.model_key = uuid.uuid4().hex
         threading.Thread(target=provider.serve_forever, daemon=True).start()
         stack.callback(provider.shutdown)
+        port = free_port()
         (config / "config.toml").write_text(
+            f'[server]\nport = {port}\n[defaults]\ndefault_connection = "assay"\n'
             '[connections.assay]\nprovider = "openai-compatible"\n'
             f'base_url = "http://127.0.0.1:{provider.server_port}/v1"\n'
             'default_model = "workspace-assay"\nauth_sources = ["env:BT_ASSAY_MODEL_KEY"]\n'
         )
-        port = free_port()
         base = f"http://127.0.0.1:{port}"
         db = root / "journal.sqlite"
         cmd = [bins / "bt-server", "--port", str(port), "--database", db, "--connection", "assay"]
@@ -262,11 +263,21 @@ def analyze(root, bins, container=None, nested_project=False):
 
         status = json.loads(api("/status/inspect"))["inspection"]
         assert status["default_connection"] == "assay"
+        info = json.loads(api("/server/info"))
+        assert info.get("workspace_root") == ("/workspace" if container else None)
+        if container:
+            try:
+                api("/sessions", {"project_root": str(project), "connection_id": "assay"})
+            except HTTPError as exc:
+                assert exc.code == 400 and b"Choose /workspace" in exc.read()
+            else:
+                raise AssertionError("Container accepted a host directory")
+            assert not json.loads(api("/chats"))["sessions"]
         created = json.loads(
             api(
                 "/sessions",
                 {
-                    "project_root": expected_root if nested_project else str(project),
+                    "project_root": expected_root,
                     "connection_id": status["default_connection"],
                     "model_id": "workspace-assay",
                     "display_name": "Plate-reader assay",
@@ -311,7 +322,7 @@ def analyze(root, bins, container=None, nested_project=False):
         assert skill in provider.requests[0]["messages"][0]["content"]
         if container:
             assert not list(project.iterdir()), (
-                "container execution touched the client-supplied host path"
+                "container execution wrote to a directory on the host"
             )
             figure = run(*guest, "cat", "figure.svg")
             if nested_project:
@@ -338,12 +349,24 @@ def analyze(root, bins, container=None, nested_project=False):
         join_file = shutil.copy(token_file, client / "join.token")
         reply = json.loads(run(
             bins / "belltower", "run", "--server", base, "--token-file", join_file,
-            "--project-root", str(project), "--prompt", "Name the output figure.", "--json", "--no-setup",
+            *(["--project-root", expected_root] if nested_project or not container else []),
+            "--prompt", "Name the output figure.", "--json", "--no-setup",
             env={"HOME": str(client), "PATH": os.environ["PATH"], "BELLTOWER_CONFIG_DIR": str(client)},
-            cwd=client, timeout=45,
+            cwd=client if container else project, timeout=45,
         ))
         assert reply["turn_status"] == "completed" and "figure.svg" in reply["assistant_text"]
         assert (reply["connection_id"], reply["model_id"]) == ("assay", "workspace-assay")
+        sessions = json.loads(api("/sessions"))["sessions"]
+        assert next(s for s in sessions if s["session_id"] == reply["session_id"])["project_root"] == expected_root
+        if not container:
+            for folder_args in ([], ["--project-root", "."]):
+                local = json.loads(run(
+                    bins / "belltower", "run", "--no-setup", "--json", *folder_args,
+                    "--prompt", "Name the output figure.", env=env, cwd=project, timeout=45,
+                ))
+                assert local["turn_status"] == "completed"
+                sessions = json.loads(api("/sessions"))["sessions"]
+                assert next(s for s in sessions if s["session_id"] == local["session_id"])["project_root"] == expected_root
         assert_local_server_rejected(bins, db, env, b"another Belltower controller")
         if container:
             # Once the workspace stops, a human shell call must be recorded as failed.

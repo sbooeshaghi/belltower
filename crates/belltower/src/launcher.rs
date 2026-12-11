@@ -164,12 +164,16 @@ fn spawn_binary(
 ) -> Result<Child> {
     let mut command = if let Some(path) = resolve_binary(binary_name, fresh_helpers) {
         Command::new(path)
-    } else if workspace_root().is_some() {
+    } else if let Some(root) = workspace_root() {
+        // Helpers inherit the invocation directory, including when launched through Cargo.
         let mut command = Command::new("cargo");
-        command.arg("run").arg("-p").arg(package_name).arg("--");
-        if let Some(root) = workspace_root() {
-            command.current_dir(root);
-        }
+        command
+            .arg("run")
+            .arg("--manifest-path")
+            .arg(root.join("Cargo.toml"))
+            .arg("-p")
+            .arg(package_name)
+            .arg("--");
         command
     } else {
         return Err(BelltowerError::InvalidState(format!(

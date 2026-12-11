@@ -9,7 +9,7 @@ do
 done
 test "$(id -u)" -ne 0
 skills=/workspace/.belltower/skills
-printf '%s\n' '{"operation":"instructions"}' | bt-workspace |
+printf '%s\n' '{"operation":"instructions"}' | bt-workspace --project . |
     jq -e --rawfile pointer "$skills/pdf.md" --rawfile guide "$skills/pdf/SKILL.md" \
         'any(.[]; .title == "pdf" and .body == $pointer) and all(.[]; .body != $guide)' >/dev/null
 scratch=$(mktemp -d)

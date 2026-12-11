@@ -97,7 +97,7 @@ try {
       connections:[{provider:'openrouter',default_model:'lab/default',probe_ready:readiness==='ready',readiness_state:readiness,
         models:[{model_id:'lab/default'}, {model_id:'lab/alternate'}]}]});
     if (part === 'projects') {
-      if (route === clone) return intercept.fulfill({status:409});
+      if (route === clone) return intercept.fulfill({status:503,json:{message:'The workspace folder is unavailable.'}});
       const folder = url.searchParams.get('path');
       return json({folders:folder ? [] : ['Proofs','Raw data'],after:null});
     }
@@ -436,8 +436,10 @@ try {
   await choose(clone,first);
   assert.equal(await page.getByRole('textbox',{name:'First message',exact:true}).inputValue(),'');
   await page.locator('#draft-project').click();
-  await page.getByText('This host supports the workspace root only.').waitFor();
-  await page.getByRole('button',{name:'Use workspace files'}).click();
+  const folderDialog = page.locator('#draft-project-dialog');
+  await folderDialog.getByText('The workspace folder is unavailable.').waitFor();
+  assert.equal(await folderDialog.getByRole('button',{name:'Use this folder'}).isDisabled(),true);
+  await folderDialog.getByRole('button',{name:'Close folder picker'}).click();
   assert.equal(await page.locator('#draft-project strong').textContent(),'Folder');
 
   subject = lior;
@@ -488,6 +490,22 @@ try {
   await page.waitForFunction(() => window.navigationEvents.some(message => message.action === 'conversation' && message.value === 'b' && message.kind === 'new'));
   await resize(1100);
   assert.ok((await switcher.boundingBox()).width < 60, 'The workspace shortcuts return to a slim rail on desktop');
+  await page.evaluate(() => sessionStorage.setItem('belltower.workspace.participant','Scientist'));
+  await page.route(site+'/api/workspace',route => route.fulfill({json:{live:true,project_root:'/workspace'}}));
+  await page.route(site+'/chats?*',route => route.fulfill({json:{sessions:[]}}));
+  await page.route(site+'/connections',route => route.fulfill({json:{connections:[{id:'local',default_model:'lab/model'}]}}));
+  await page.route(site+'/sessions',route => route.fulfill({status:400,json:{message:'The selected directory is unavailable.'}}));
+  await page.goto(site+host);
+  await page.locator('#new-chat').click();
+  const nativeFolder = page.locator('#setup-directory');
+  await nativeFolder.waitFor();
+  assert.equal(await nativeFolder.inputValue(),'/workspace');
+  await nativeFolder.fill('/workspace/Proofs/Lab');
+  const submitted = page.waitForRequest(req => req.url() === site+'/sessions' && req.method() === 'POST');
+  await page.locator('#submit-setup').click();
+  assert.equal((await submitted).postDataJSON().project_root,'/workspace/Proofs/Lab');
+  await page.locator('#setup-error').getByText('The selected directory is unavailable.').waitFor();
+  assert.equal(await nativeFolder.inputValue(),'/workspace/Proofs/Lab');
   assert.deepEqual(errors,[]);
   console.log('Passed workspace, folder, members, default and pinned model, first send, retry, sidebar, DMs, account switching and narrow layout.');
 } finally {

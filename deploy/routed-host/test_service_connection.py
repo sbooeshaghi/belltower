@@ -96,7 +96,7 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
         (project / "observations.txt").write_bytes(b"2\n8\n")
         run = await asyncio.create_subprocess_exec(
             bundle / "belltower", "run", "--server", base, "--token-file", state / "server.token",
-            "--connection", "handoff", "--no-setup", "--prompt", PROMPT, "--json", cwd=project,
+            "--connection", "handoff", "--project-root", str(project), "--no-setup", "--prompt", PROMPT, "--json", cwd=project,
             env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
         self.addAsyncCleanup(stop, run)
@@ -139,7 +139,7 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                 path = "/w/" + space
                 chats = (await (await mine("GET", path + "/chats")).json())["sessions"]
                 opened = next(chat for chat in chats if chat["session_id"] == private)
-                self.assertEqual(opened["project_root"], str(project))
+                self.assertEqual(opened["project_root"], str(project.resolve()))
                 cli_path = f"{path}/sessions/{private}"
                 location = await (await mine("GET", cli_path + "/location")).json()
                 self.assertEqual(location["root_session_id"], private)
@@ -150,7 +150,7 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                 folders = await (await mine("GET", path + "/projects")).json()
                 self.assertIn("Lab", folders["folders"])
                 remote = await (await mine("POST", path + "/sessions", json={"project": "Lab", "audience": []})).json()
-                self.assertEqual(remote["session"]["project_root"], str(state / "files" / "Lab"))
+                self.assertEqual(remote["session"]["project_root"], str((state / "files" / "Lab").resolve()))
                 self.assertNotEqual(remote["session"]["session_id"], private)
                 self.assertEqual((await theirs("GET", "/api/workspace?space=" + space)).status, 404)
                 shared = await (await mine("POST", path + "/sessions", json={"display_name":"Review"})).json()

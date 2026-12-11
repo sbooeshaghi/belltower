@@ -34,7 +34,8 @@
       "mcp_inventory": true,
       "mcp_reload": true,
       "spawn_session": true
-    }
+    },
+    "workspace_root": "/workspace"
   },
   "status_inspection_response": {
     "inspection": {

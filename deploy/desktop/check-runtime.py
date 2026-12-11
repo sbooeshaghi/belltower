@@ -29,7 +29,7 @@ def main(helper, resources):
     worker = "belltower-desktop-workspace:" + version
     host = "belltower-desktop-host:" + version
     probe = subprocess.check_output(
-        ["docker", "run", "--rm", "--network", "none", "-i", worker, "bt-workspace"],
+        ["docker", "run", "--rm", "--network", "none", "-i", worker, "bt-workspace", "--project", "."],
         input=b'{"operation":"validate"}\n',
     )
     if not isinstance(json.loads(probe), list):

@@ -212,6 +212,38 @@ impl BelltowerClient {
             .await?)
     }
 
+    /// # Launcher / local TUI only
+    /// Only a client launched on the server's machine may use its invocation directory.
+    pub async fn resolve_project_root(
+        &self,
+        selected: Option<&str>,
+        colocated: bool,
+    ) -> Result<String> {
+        if let Some(root) = selected
+            && (!colocated || std::path::Path::new(root).is_absolute())
+        {
+            // The host validates this path using its own filesystem and path syntax.
+            return Ok(root.to_owned());
+        }
+        if let Some(root) = self.server_info().await?.workspace_root {
+            // A Unix container path may be absolute even when this client runs on Windows.
+            return Ok(selected.map(str::to_owned).unwrap_or(root));
+        }
+        if !colocated {
+            return Err(BelltowerError::Config(
+                "Specify --project-root with an absolute directory on the selected Belltower host."
+                    .into(),
+            )
+            .into());
+        }
+        std::path::absolute(selected.unwrap_or("."))?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| {
+                BelltowerError::Config("The project directory is not a UTF-8 path.".into()).into()
+            })
+    }
+
     /// # Remote client-safe
     pub async fn create_session(
         &self,

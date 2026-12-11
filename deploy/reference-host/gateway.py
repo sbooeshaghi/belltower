@@ -631,8 +631,8 @@ async def proxy_workspace(request):
                 if saved["fingerprint"] != fingerprint:
                     raise web.HTTPConflict(text="This chat request has already been used.")
                 return web.Response(text=saved["response"], content_type="application/json")
-            if project:
-                # A mixed-version installation must acknowledge folder support before creating a chat.
+            if personal and project:
+                # Native personal sessions must select an existing folder within the owner's files.
                 await native_json("projects?" + urlencode({"path": project}))
             async with http.post(backend + "/sessions", headers=auth, json=body) as res:
                 if res.status >= 300:

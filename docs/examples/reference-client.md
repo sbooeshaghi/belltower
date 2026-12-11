@@ -25,6 +25,7 @@ Set an explicit bearer token for that server, then run the example:
 ```bash
 export BELLTOWER_URL=http://127.0.0.1:7400
 export BELLTOWER_AUTH_TOKEN=<server bearer token>
+export BELLTOWER_REFERENCE_PROJECT_ROOT="$PWD"
 cargo run -p bt-client --example reference_client
 ```
 
@@ -38,9 +39,10 @@ Optional knobs:
 ```bash
 export BELLTOWER_REFERENCE_CONNECTION=local
 export BELLTOWER_REFERENCE_MODEL=qwen3.5:latest
-export BELLTOWER_REFERENCE_PROJECT_ROOT="$PWD"
 export BELLTOWER_REFERENCE_PROMPT="Say hello from the reference client."
 ```
+
+For a native server on another machine, set `BELLTOWER_REFERENCE_PROJECT_ROOT` to a directory on that machine. A container server advertises `/workspace` as its default.
 
 The example prints streamed assistant text as it arrives, approves any approval
 request once if one appears, waits for `turn.finished`, then exports the session

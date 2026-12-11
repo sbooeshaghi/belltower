@@ -249,11 +249,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     agent_tools::spawn_wake_pump(state.clone());
     billing::spawn_reconciliation(state.runtime.clone());
     trace.mark("server.ready");
-    let fixed_root = state
-        .runtime
-        .workspace()
-        .container_id()
-        .map(|_| bt_workspace::CONTAINER_ROOT);
+    let fixed_root = state.runtime.workspace().container_root();
     let mut app = build_app(state.clone(), model_catalog(&state));
     if args.web {
         eprintln!("Workspace: {}", server_url.join("workspace")?);
@@ -558,15 +554,14 @@ async fn create_session(
     ApiJson(request): ApiJson<CreateSessionRequest>,
 ) -> Result<Json<CreateSessionResponse>, ApiError> {
     let approval_mode = parse_approval_mode(request.approval_mode.as_deref())?;
-    let workspace = state.runtime.workspace();
-    if workspace.container_id().is_some() {
-        let project = bt_workspace::container_project(camino::Utf8Path::new(&request.project_root))
-            .map_err(|e| bt_core::BelltowerError::Protocol(e.to_string()))?;
-        if project != bt_workspace::CONTAINER_ROOT {
-            workspace.validation(&project).await.map_err(|_| bt_core::BelltowerError::Protocol(
-                "The project folder is unavailable. Check the directory and workspace worker version.".into()))?;
-        }
-    }
+    let project_root = state
+        .runtime
+        .workspace()
+        .resolve_project(camino::Utf8Path::new(&request.project_root))
+        .await
+        .map_err(|error| {
+            bt_core::BelltowerError::Protocol(format!("Cannot open project directory: {error}"))
+        })?;
     let model =
         if request.model_id.is_none() && std::env::var_os("BELLTOWER_SERVICE_CONFIG").is_some() {
             state
@@ -579,7 +574,7 @@ async fn create_session(
             request.model_id
         };
     let (session, branch) = state.runtime.create_session_configured(
-        request.project_root.into(),
+        project_root,
         request.connection_id,
         model,
         request.tool_mode.unwrap_or_default(),

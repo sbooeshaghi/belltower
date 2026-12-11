@@ -32,7 +32,7 @@ async def check_worker(image):
     probe = await asyncio.create_subprocess_exec(
         "docker", "run", "--rm", "--pull", "never", "-i", "--network", "none", "--read-only",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-        "--entrypoint", "bt-workspace", image, stdin=asyncio.subprocess.PIPE,
+        "--entrypoint", "bt-workspace", image, "--project", ".", stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
         reply, errors = await asyncio.wait_for(probe.communicate(b'{"operation":"validate"}\n'), 45)

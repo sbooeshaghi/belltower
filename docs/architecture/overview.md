@@ -16,9 +16,13 @@ Collaborators attach to one server and branch. The server commits each turn to
 its SQLite journal. Local execution uses the session's project directory. A
 container-backed server mounts the workspace at `/workspace`. Each chat records
 its chosen project directory there. Its tools, Files pane, and terminal start in
-that directory, and its subagents inherit it. Workers from before folder selection
-use the workspace root. The server pins its container ID before recovery. Model
-credentials, approvals and trace export stay in the native server. Container
+that directory, and its subagents inherit it. The server checks the worker's
+project-scoped operations at startup and pins its container ID before recovery.
+The authenticated server info response advertises the container root so clients
+can default to it when the user omits a folder. Explicit paths must identify a
+directory in the selected workspace. A remote native server requires the user
+to supply that host’s project folder. Model credentials, approvals and trace
+export stay in the native server. Container
 provisioning, data volumes and hosting are operator concerns. A submitted message can
 carry a participant display name. This label survives queueing, replay and
 export. It conveys attribution within a trusted team sharing server access.

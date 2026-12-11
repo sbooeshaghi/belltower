@@ -190,7 +190,6 @@ async fn explicit_server_owns_the_model_connection() {
     .await
     .expect("the connection is configured on the selected server");
     assert_eq!(launch.connection_id, connection);
-    assert_eq!(launch.project_root, "/workspace");
     assert!(launch.launched_server.is_none());
 }
 

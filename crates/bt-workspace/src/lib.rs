@@ -30,14 +30,20 @@ pub const PROJECT_TOOLS: [&str; 6] = ["read", "write", "edit", "list", "search",
 
 /// Container-backed sessions may select an existing directory below the mounted volume.
 pub fn container_project(root: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
-    // Older native callers supplied their host cwd even when using a container.
-    let Some(relative) = root.as_str().strip_prefix("/workspace/") else {
-        return Ok(CONTAINER_ROOT.into());
-    };
-    if relative.is_empty() {
+    if matches!(root.as_str(), "/workspace" | "/workspace/") {
         return Ok(CONTAINER_ROOT.into());
     }
-    files::validate(relative, false)?;
+    let invalid_project = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Choose /workspace or an existing folder under /workspace in the container.",
+        )
+    };
+    let relative = root
+        .as_str()
+        .strip_prefix("/workspace/")
+        .ok_or_else(invalid_project)?;
+    files::validate(relative, false).map_err(|_| invalid_project())?;
     Ok(root.to_owned())
 }
 
@@ -51,7 +57,7 @@ pub enum WorkspaceRequest {
         arguments: Value,
         timeout_seconds: u64,
     },
-    // A distinct operation makes an older worker reject a guarded write.
+    /// The worker checks the last hash observed by the branch when one is supplied.
     Write {
         arguments: Value,
         expected_hash: Option<PortableHash>,
@@ -69,7 +75,6 @@ pub enum Workspace {
 #[derive(Clone)]
 pub struct Container {
     id: String,
-    project_folders: bool,
     mutations: Arc<Mutex<()>>,
 }
 
@@ -102,24 +107,16 @@ impl Workspace {
                 String::from_utf8_lossy(&result.stderr).trim()
             )));
         }
-        let mut container = Container {
+        let container = Container {
             id,
-            project_folders: false,
             mutations: Arc::default(),
         };
-        let root = Utf8Path::new(CONTAINER_ROOT);
-        let mut scoped = container.command(root, WORKER)?;
-        scoped.args(["--project", "."]);
-        // The journal can pin a worker from an earlier release. Its original root remains usable.
-        container.project_folders =
-            Container::exchange::<Vec<String>>(scoped, &WorkspaceRequest::Validate, None)
-                .await
-                .is_ok();
-        if !container.project_folders {
-            container
-                .request::<Vec<String>>(root, &WorkspaceRequest::Validate, None)
-                .await?;
-        }
+        container
+            .request::<Vec<String>>(Utf8Path::new(CONTAINER_ROOT), &WorkspaceRequest::Validate, None)
+            .await
+            .map_err(|error| BelltowerError::Config(format!(
+                "Cannot attach to workspace container {name}. It must run a Belltower worker supporting --project . at /workspace. {error}"
+            )))?;
         Ok(Self::Container(container))
     }
 
@@ -128,6 +125,45 @@ impl Workspace {
             Self::Local => None,
             Self::Container(c) => Some(&c.id),
         }
+    }
+
+    pub fn container_root(&self) -> Option<&'static str> {
+        self.container_id().map(|_| CONTAINER_ROOT)
+    }
+
+    /// Resolve a new session's directory on its host. Reopening a journal uses the recorded path.
+    pub async fn resolve_project(&self, root: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
+        use std::io::{Error, ErrorKind};
+        if matches!(self, Self::Container(_)) {
+            let root = container_project(root)?;
+            if root != CONTAINER_ROOT {
+                self.validation(&root).await.map_err(|_| {
+                    Error::new(
+                        ErrorKind::NotFound,
+                        "The selected directory is unavailable in this workspace.",
+                    )
+                })?;
+            }
+            return Ok(root);
+        }
+        if !root.is_absolute() {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "Choose an absolute project directory on this host.",
+            ));
+        }
+        let root = root.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let root = root.canonicalize_utf8()?;
+            if !root.is_dir() {
+                return Err(Error::new(
+                    ErrorKind::NotADirectory,
+                    "The selected project path must be a directory.",
+                ));
+            }
+            Ok(root)
+        })
+        .await?
     }
 
     pub async fn validation(&self, root: &Utf8Path) -> Result<Vec<String>> {
@@ -226,12 +262,11 @@ impl Container {
                     .as_str(),
                 program,
             ]);
-            if program == WORKER {
-                // Older workers reject this mode instead of running the tool at the volume root.
-                command.args(["--project", "."]);
-            }
         } else {
             command.arg(program);
+        }
+        if program == WORKER {
+            command.args(["--project", "."]);
         }
         Ok(command)
     }
@@ -242,14 +277,7 @@ impl Container {
         request: &WorkspaceRequest,
         cancellation: Option<CancellationSignal>,
     ) -> Result<T> {
-        Self::exchange(self.command(root, WORKER)?, request, cancellation).await
-    }
-
-    async fn exchange<T: DeserializeOwned>(
-        mut command: Command,
-        request: &WorkspaceRequest,
-        cancellation: Option<CancellationSignal>,
-    ) -> Result<T> {
+        let mut command = self.command(root, WORKER)?;
         let timeout = match request {
             WorkspaceRequest::Execute {
                 timeout_seconds, ..
@@ -357,5 +385,30 @@ impl ToolExecutor for ContainerTool {
                 .request(&context.project_root, &request, context.cancellation)
                 .await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_container_project_must_name_the_volume_or_a_folder_inside_it() {
+        for path in ["/workspace", "/workspace/Projects/Plate 1"] {
+            assert_eq!(container_project(Utf8Path::new(path)).unwrap(), path);
+        }
+        for path in [
+            "",
+            ".",
+            "Lab",
+            "/tmp/Lab",
+            "/workspaces/Lab",
+            "/workspace/../Lab",
+        ] {
+            assert_eq!(
+                container_project(Utf8Path::new(path)).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+        }
     }
 }

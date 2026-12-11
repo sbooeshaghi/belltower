@@ -9,6 +9,7 @@ pub(super) async fn open_chat_session(
     client: &BelltowerClient,
     args: &ChatArgs,
     mode: ChatOpenMode,
+    colocated: bool,
 ) -> Result<ChatSessionSelection, Box<dyn Error>> {
     if let Some(session_id) = args.session_id {
         let inspection = client.inspect_session(session_id).await?.inspection;
@@ -19,12 +20,18 @@ pub(super) async fn open_chat_session(
         });
     }
 
-    let project_root = resolved_project_root(args)?;
-    let connection_id = args.connection.clone().unwrap_or(default_connection()?);
-
     if mode == ChatOpenMode::ResumePicker {
+        let root = if args.project_root.is_some() || colocated {
+            Some(
+                client
+                    .resolve_project_root(args.project_root.as_deref(), colocated)
+                    .await?,
+            )
+        } else {
+            None
+        };
         let sessions = client.list_sessions().await?.sessions;
-        let selected = pick_resume_session(&sessions, &project_root, args.connection.as_ref())?;
+        let selected = pick_resume_session(&sessions, root.as_deref(), args.connection.as_ref())?;
         let branch_id = active_or_default_branch_id(client, selected.session_id).await?;
         return Ok(ChatSessionSelection {
             session: selected.clone(),
@@ -32,6 +39,10 @@ pub(super) async fn open_chat_session(
         });
     }
 
+    let project_root = client
+        .resolve_project_root(args.project_root.as_deref(), colocated)
+        .await?;
+    let connection_id = resolve_connection(client, args.connection.clone(), colocated).await?;
     let model_id = if args.local_setup {
         BelltowerConfig::load(None)?
             .connections
@@ -44,8 +55,8 @@ pub(super) async fn open_chat_session(
     let created = client
         .create_session(&CreateSessionRequest {
             execution: None,
-            project_root: project_root.clone(),
-            connection_id: connection_id.clone(),
+            project_root,
+            connection_id,
             model_id,
             tool_mode: None,
             display_name: args.display_name.clone(),
@@ -60,8 +71,20 @@ pub(super) async fn open_chat_session(
     })
 }
 
-pub(super) fn default_connection() -> Result<ConnectionId, Box<dyn Error>> {
-    Ok(BelltowerConfig::load(None)?.defaults.default_connection)
+pub(super) async fn resolve_connection(
+    client: &BelltowerClient,
+    selected: Option<ConnectionId>,
+    colocated: bool,
+) -> Result<ConnectionId, Box<dyn Error>> {
+    match selected {
+        Some(id) => Ok(id),
+        None if colocated => Ok(BelltowerConfig::load(None)?.defaults.default_connection),
+        None => Ok(client
+            .status_inspection()
+            .await?
+            .inspection
+            .default_connection),
+    }
 }
 
 pub(super) async fn active_or_default_branch_id(
@@ -248,11 +271,21 @@ pub(super) async fn load_transcript_page(
     })
 }
 
-pub(super) fn resolved_project_root(args: &ChatArgs) -> Result<String, Box<dyn Error>> {
-    if let Some(project_root) = &args.project_root {
-        return Ok(project_root.clone());
+pub(super) fn same_project_folder(recorded: &str, requested: &str) -> bool {
+    use std::path::Path;
+    if Path::new(recorded) == Path::new(requested) {
+        return true;
     }
-    Ok(std::env::current_dir()?.display().to_string())
+    // Windows canonical paths can have a verbatim prefix even when the user supplied a DOS or UNC path.
+    match recorded.strip_prefix(r"\\?\") {
+        Some(verbatim) => match verbatim.strip_prefix(r"UNC\") {
+            Some(share) => requested
+                .strip_prefix(r"\\")
+                .is_some_and(|path| Path::new(path) == Path::new(share)),
+            None => Path::new(verbatim) == Path::new(requested),
+        },
+        None => false,
+    }
 }
 
 pub(super) fn matching_sessions<'a>(
@@ -263,7 +296,8 @@ pub(super) fn matching_sessions<'a>(
     let mut matching = sessions
         .iter()
         .filter(|session| {
-            session.project_root.as_str() == project_root && &session.connection_id == connection_id
+            same_project_folder(session.project_root.as_str(), project_root)
+                && &session.connection_id == connection_id
         })
         .collect::<Vec<_>>();
     matching.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
@@ -278,20 +312,14 @@ pub(super) fn sorted_sessions(sessions: &[SessionRecord]) -> Vec<&SessionRecord>
 
 pub(super) fn resume_candidates<'a>(
     sessions: &'a [SessionRecord],
-    project_root: &str,
+    project_root: Option<&str>,
     connection_id: Option<&ConnectionId>,
 ) -> (Vec<&'a SessionRecord>, bool) {
-    let filtered = match connection_id {
-        Some(connection_id) => matching_sessions(sessions, project_root, connection_id),
-        None => {
-            let mut matching = sessions
-                .iter()
-                .filter(|session| session.project_root.as_str() == project_root)
-                .collect::<Vec<_>>();
-            matching.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
-            matching
-        }
-    };
+    let mut filtered = sorted_sessions(sessions);
+    filtered.retain(|session| {
+        project_root.is_none_or(|root| same_project_folder(session.project_root.as_str(), root))
+            && connection_id.is_none_or(|id| &session.connection_id == id)
+    });
     if filtered.is_empty() {
         (sorted_sessions(sessions), true)
     } else {
@@ -301,7 +329,7 @@ pub(super) fn resume_candidates<'a>(
 
 pub(super) fn pick_resume_session<'a>(
     sessions: &'a [SessionRecord],
-    project_root: &str,
+    project_root: Option<&str>,
     connection_id: Option<&ConnectionId>,
 ) -> Result<&'a SessionRecord, Box<dyn Error>> {
     let (candidates, used_fallback) = resume_candidates(sessions, project_root, connection_id);

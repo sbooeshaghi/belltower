@@ -448,6 +448,7 @@ fn operator_fixtures() -> OperatorFixtures {
             }],
         },
         server_info_response: ServerInfoResponse {
+            workspace_root: Some("/workspace".to_owned()),
             server_version: "0.1.0".to_owned(),
             protocol_version: "belltower.v1".to_owned(),
             supported_protocol_versions: vec!["belltower.v1".to_owned()],

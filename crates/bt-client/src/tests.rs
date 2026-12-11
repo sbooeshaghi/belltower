@@ -371,6 +371,39 @@ fn stream_headers_include_last_event_id() {
     );
 }
 
+#[tokio::test]
+async fn attached_native_servers_require_a_folder_even_on_loopback() {
+    let app = Router::new().route(
+        "/server/info",
+        get(|| async {
+            Json(ServerInfoResponse {
+                workspace_root: None,
+                ..sample_server_info_response()
+            })
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = BelltowerClient::new_with_auth_token(url, "join-token").unwrap();
+    assert!(
+        client
+            .resolve_project_root(None, false)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("--project-root")
+    );
+    for root in [None, Some(".")] {
+        let selected = client.resolve_project_root(root, true).await.unwrap();
+        assert_eq!(
+            std::path::Path::new(&selected),
+            std::env::current_dir().unwrap()
+        );
+    }
+    server.abort();
+}
+
 #[test]
 fn public_belltower_client_methods_have_consumer_mode_annotations() {
     const REMOTE: &str = "/// # Remote client-safe";
@@ -385,6 +418,7 @@ fn public_belltower_client_methods_have_consumer_mode_annotations() {
         "with_auth_token",
         "health",
         "server_info",
+        "resolve_project_root",
         "create_session",
         "spawn_session",
         "list_chats",
@@ -835,7 +869,10 @@ async fn control_surface_methods_cover_current_release_candidate_routes() {
         .await
         .expect("clear queue");
     let _connections = client.connections().await.expect("connections");
-    let _server_info = client.server_info().await.expect("server info");
+    assert_eq!(
+        client.resolve_project_root(None, false).await.unwrap(),
+        "/workspace"
+    );
     let _status = client.status_inspection().await.expect("status");
     let _backends = client.model_backends().await.expect("model backends");
     let _connection_models = client.connection_models().await.expect("connection models");
@@ -852,6 +889,21 @@ async fn control_surface_methods_cover_current_release_candidate_routes() {
     let _mcp_tools = client.mcp_tools().await.expect("mcp tools");
 
     server.abort();
+    server.await.unwrap_err();
+    // A supplied folder is forwarded to the host without a metadata request.
+    for path in [
+        "/chosen/folder",
+        r"C:\experiments\plate",
+        r"\\host\share\plate",
+    ] {
+        assert_eq!(
+            client
+                .resolve_project_root(Some(path), false)
+                .await
+                .unwrap(),
+            path
+        );
+    }
 }
 
 fn sample_create_session_response() -> CreateSessionResponse {
@@ -965,6 +1017,7 @@ fn sample_status_response() -> StatusInspectionResponse {
 
 fn sample_server_info_response() -> ServerInfoResponse {
     ServerInfoResponse {
+        workspace_root: Some("/workspace".to_owned()),
         server_version: "0.1.0".to_owned(),
         protocol_version: PROTOCOL_VERSION.to_owned(),
         supported_protocol_versions: vec![PROTOCOL_VERSION.to_owned()],

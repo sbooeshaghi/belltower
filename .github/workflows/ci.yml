@@ -87,3 +87,12 @@ jobs:
 
       - name: Verify trace head recovery after a writer exits on Windows
         run: cargo test --locked -p bt-session --lib push_can_advance_the_same_head_after_a_competing_writer_is_killed
+
+      - name: Verify host project selection and native session creation on Windows
+        shell: bash
+        run: |
+          set -e
+          cargo test --locked -p bt-client --lib tests::attached_native_servers_require_a_folder_even_on_loopback -- --exact
+          cargo test --locked -p bt-client --lib tests::control_surface_methods_cover_current_release_candidate_routes -- --exact
+          cargo test --locked -p bt-tui --bin bt-tui tests::resume_matches_host_folder_spelling -- --exact
+          cargo test --locked -p bt-server --bin bt-server tests::native_admission_binds_an_existing_directory_before_creating_the_chat -- --exact

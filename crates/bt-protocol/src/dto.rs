@@ -640,6 +640,9 @@ pub struct ServerInfoResponse {
     pub protocol_version: String,
     pub supported_protocol_versions: Vec<String>,
     pub capabilities: ServerCapabilities,
+    /// The fixed container root. Native filesystems have no server-selected project base.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<String>,
 }
 
 #[cfg(test)]
