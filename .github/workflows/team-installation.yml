@@ -2,8 +2,9 @@ name: Team installation
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
+  workflow_dispatch:
   workflow_call:
     inputs:
       source_sha:
