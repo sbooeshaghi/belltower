@@ -8,7 +8,7 @@ On Linux, installation starts a private server. Run `belltower` and choose OpenS
 
 The host directory reports whether the enrolled machine is connected. For an offline host, restore its OpenSci connection. If the host is online but a workspace fails to start, check its Docker engine and workspace controller log, then reload the workspace. The model picker shows the readiness reported by the native server. Missing model credentials belong on the host.
 
-In the Linux personal workspace, an invited chat reader can post human messages and see when an action needs the owner. The owner reviews tools and answers agent questions. To let other participants approve tools and work on shared files, invite them to a containerized workspace and include them in the chat audience.
+In the Linux personal workspace, an invited chat reader can post human messages and see when an action needs the owner. The reader can follow the agent graph and usage, send messages and search chat history. The owner reviews tools and answers agent questions. To let other participants approve tools and work on shared files, invite them to a containerized workspace and include them in the chat audience.
 
 On a Mac, open the desktop app and choose **New workspace** to work locally. **Share via OpenSci** registers the computer through ORCID and connects it outbound. [Desktop app](../desktop/README.md)
 

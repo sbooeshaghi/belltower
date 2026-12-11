@@ -24,7 +24,7 @@ const sessions = {
 const file = (route, space) => route === clone ? 'clone.csv' : space === first ? 'plate.csv' : 'coefficients.txt';
 const audiences = new Map(), posts = [], roots = [], errors = [], invitations = [];
 let subject = owner, failFirstPost = true;
-const guestCatalogs = [];
+const guestRequests = new Set();
 let textOnly = false, pending = [], readiness = 'ready', peerError, workspaceError;
 const index = await readFile(new URL('index.html', assets), 'utf8');
 const browser = await chromium.launch({
@@ -49,8 +49,17 @@ try {
     if (path === host || path === clone) {
       const bootstrap = `<script type="module">
         import {configureWorkspaceTransport} from '/workspace/live.mjs';
-        configureWorkspaceTransport((path, init) => fetch(path, {...init, headers:{...init?.headers,
-          'X-Fixture-Host':location.pathname}}), location.pathname, ${JSON.stringify(subject)});
+        configureWorkspaceTransport(async (path, init) => {
+          const response = await fetch(path, {...init, headers:{...init?.headers, 'X-Fixture-Host':location.pathname}});
+          if (${pending.length > 0} && path.endsWith('/events/stream') && response.ok) {
+            // An active turn stays live while the user navigates its controls.
+            await response.body.cancel();
+            return new Response(new ReadableStream({start(controller) {
+              init.signal.addEventListener('abort', () => controller.close(), {once:true});
+            }}), {headers:response.headers});
+          }
+          return response;
+        }, location.pathname, ${JSON.stringify(subject)});
         await import('/workspace/app.mjs');
       </script>`;
       return intercept.fulfill({contentType:'text/html', body:index.replace('<script type="module" src="/workspace/app.mjs"></script>',bootstrap)});
@@ -77,12 +86,12 @@ try {
     const [, w, space, part, id, action] = path.split('/');
     const chats = sessions[route][space];
     if (w !== 'w' || !chats) return intercept.fulfill({status:404});
+    if (textOnly) {
+      const endpoint = part === 'sessions' && id ? path.split('/').slice(5).join('/') : part;
+      guestRequests.add(req.method()+' '+endpoint);
+    }
     if (part === 'chats' && workspaceError) return intercept.fulfill({status:503,contentType:'text/plain',body:workspaceError});
     if (part === 'chats') return json({sessions:chats,incoming:{},direct_incoming:{}});
-    if (textOnly && (part === 'models' || part === 'connections')) {
-      guestCatalogs.push(path);
-      return intercept.fulfill({status:403});
-    }
     if (part === 'connections') return json({connections:[{id:'openrouter',default_model:'lab/default'}]});
     if (part === 'models') return path.endsWith('/endpoints') ? json({endpoints:[{provider:'Test provider',tag:'test-provider',supported_parameters:['reasoning']}]}) : json({
       connections:[{provider:'openrouter',default_model:'lab/default',probe_ready:readiness==='ready',readiness_state:readiness,
@@ -127,6 +136,7 @@ try {
       return intercept.fulfill({contentType:'text/event-stream',body:': heartbeat\n\n'}).catch(() => {});
     }
     if (action === 'message' || action === 'chat') {
+      if (textOnly && action === 'chat') return json({outcome:'appended'});
       posts.push({route,space,id,action,data:req.postDataJSON()});
       if (failFirstPost) {
         failFirstPost = false;
@@ -174,7 +184,7 @@ try {
     textOnly = guest;
     subject = 'alice';
     sessions[host][first][0].model_id = 'lab/default';
-    pending = history(approve);
+    pending = history({TurnStarted:{turn_id:turn}},approve);
     await open(host,first,labChat);
     const actions = page.locator('#live-actions');
     await actions.waitFor();
@@ -183,9 +193,39 @@ try {
       assert.equal(await actions.getByRole('button').count(),0);
       const model = page.getByRole('button',{name:'Model: lab/default'});
       assert.equal(await model.isDisabled(),true);
+      // The same live turn and measured usage give full collaborators Stop and Limits.
+      await page.locator('#agent-activity').getByText('Awaiting approval').waitFor();
+      await page.locator('#usage-metrics').waitFor();
+      for (const id of ['stop-turn','edit-budget','add-agent']) assert.equal(await page.locator('#'+id).isVisible(),false,id);
+      assert.equal(await page.locator('#chat-folder').isDisabled(),true);
+      if (!(await page.locator('#details').isVisible())) await page.locator('#show-details').click();
+      for (const selector of ['#launch-form','[data-page=files]','[data-page=terminal]'])
+        assert.equal(await page.locator('#browser-home').locator(selector).isVisible(),false,selector);
+      const graph = page.locator('#browser-home [data-page=graph]');
+      await graph.focus(); await page.keyboard.press('Enter');
+      await page.locator('#graph-panel').waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('#chats .chat-more').first().focus();
+      await page.keyboard.press('Enter');
+      await page.locator('#copy-chat-link').waitFor();
+      for (const id of ['rename-chat','export-session']) assert.equal(await page.locator('#'+id).isVisible(),false,id);
+      await page.keyboard.press('Escape');
+      await page.locator("#settings").click();
+      await page.locator("#settings-general").waitFor();
+      assert.equal(await page.locator("#chat-approval-setting").isVisible(),false);
+      await page.locator("#leave-settings").click();
+      const compose = page.locator('#message-input');
+      await compose.fill('@');
+      await page.locator('#mention-options [role=option]').first().waitFor();
+      assert.equal(await page.locator('#mention-options').getByRole('option',{name:'Agent',exact:true}).count(),0);
+      await compose.fill('I can see the request.');
+      const sent = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/'+labChat+'/chat'));
+      await compose.press('Enter'); await sent;
     } else {
       await actions.getByRole('button',{name:'Approve once'}).waitFor();
       await actions.getByRole('button',{name:'Deny',exact:true}).waitFor();
+      await page.locator('#stop-turn').waitFor();
+      await page.locator('#edit-budget').waitFor();
     }
     delete sessions[host][first][0].model_id;
     pending = history(ask,{TurnFinished:{status:'awaiting_input'}});
@@ -194,7 +234,17 @@ try {
       await actions.getByText('Waiting for the host owner to answer the agent’s question.').waitFor();
       assert.equal(await actions.getByRole('textbox').count(),0);
       assert.equal(await page.locator('#change-model').isVisible(),false);
-      assert.deepEqual(guestCatalogs,[]);
+      await page.getByRole('button',{name:'Direct messages',exact:true}).click();
+      await page.locator('#contacts').getByRole('button',{name:/Lior/}).click();
+      await page.locator('#direct-input').fill('Separate note');
+      await page.waitForFunction(() => !document.getElementById("direct-send").disabled);
+      const direct = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/human-dm/chat'));
+      await page.locator('#direct-input').press('Enter'); await direct;
+      assert.equal(await page.locator('#direct-export').isVisible(),false);
+      // Check the requests the guest made, including background refreshes and keyboard actions.
+      assert.deepEqual([...guestRequests].sort(),
+        ['GET audience','GET chat/window','GET chats','GET events/stream','GET location','GET task-usage','GET workflow','POST chat','POST direct'].sort());
+
     } else {
       await actions.getByRole('textbox',{name:'Which sample?'}).waitFor();
     }
