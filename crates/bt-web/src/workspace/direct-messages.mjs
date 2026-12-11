@@ -46,7 +46,7 @@ export function directMessages({live, storageKey, roster, own, name, avatar, ent
   }
   function controls() {
     $('direct-send').disabled = !view?.ready || view.sending || !input.value.trim();
-    $('direct-export').hidden = !live || !view?.ready;
+    $('direct-export').hidden = !download || !live || !view?.ready;
   }
   function remember(peer, draft) {
     if (draft) drafts.set(peer, draft); else drafts.delete(peer);
@@ -179,7 +179,7 @@ export function directMessages({live, storageKey, roster, own, name, avatar, ent
   };
   $('direct-export').onclick = async () => {
     const v = view;
-    if (!v?.ready || !live) return;
+    if (!download || !v?.ready || !live) return;
     try {
       const blob = await live.download(v.path+'/task.bttrace');
       if (view === v) download(blob, v.path.split('/').pop()+'.bttrace');

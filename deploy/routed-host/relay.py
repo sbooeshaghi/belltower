@@ -87,9 +87,12 @@ class Relay:
 
     async def peer(self, request):
         self.account(request)
-        host = self.hosts.get(request.match_info["pin"])
+        pin = request.match_info["pin"]
+        if pin not in self.keys:
+            raise web.HTTPNotFound(text="This workspace host is not enrolled.")
+        host = self.hosts.get(pin)
         if not host:
-            raise web.HTTPServiceUnavailable(text="This workspace host is offline.")
+            return web.json_response({"code": "host_offline"}, status=503)
         return web.json_response({"certificate": host[1]})
 
     async def wire(self, request):

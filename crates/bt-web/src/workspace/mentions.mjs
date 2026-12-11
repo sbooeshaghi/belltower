@@ -38,7 +38,7 @@ export function addressesPerson(parts) {
   return !!parts.find(part => part.target || part.text.trim())?.target;
 }
 
-export function bindMentions(input, trigger, list, choices, onInput) {
+export function bindMentions(input, trigger, list, choices, onInput, includeAgent = true) {
   let items = [], active = 0, start = 0;
   const close = () => {
     list.hidden = true;
@@ -61,7 +61,9 @@ export function bindMentions(input, trigger, list, choices, onInput) {
     if (!match || input.selectionEnd !== input.selectionStart || prefix.replace(/(`+)[\s\S]*?\1/g,'').includes('`')) return close();
     const query = match[1].toLowerCase();
     start = prefix.lastIndexOf('@');
-    items = [{name:'Agent',alias:'@agent',subject:''}, ...choices()].filter(item =>
+    const people = choices();
+    const options = includeAgent ? [{name:'Agent',alias:'@agent',subject:''}, ...people] : people;
+    items = options.filter(item =>
       [item.name,item.alias,item.subject].some(value => value.toLowerCase().includes(query)));
     if (!items.length) return close();
     list.replaceChildren(...items.map((item,index) => {

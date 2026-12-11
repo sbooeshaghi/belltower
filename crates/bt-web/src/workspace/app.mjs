@@ -220,10 +220,14 @@ function hydrateDisclosure(container, preview, event, label, readExact, draw) {
 
 function imagePreviews(parent, images, session, live) {
   for (const image of images || []) {
+    if (!live) {
+      parent.append(element('span','Image attachment'));
+      continue;
+    }
     const details = element('details',null,'recorded-image');
     details.append(element('summary','View image'));
     details.ontoggle = async () => {
-      if (!details.open || details.childElementCount > 1 || !live) return;
+      if (!details.open || details.childElementCount > 1) return;
       const picture = element('img'); picture.alt = 'Recorded image';
       details.append(picture);
       try {
@@ -423,7 +427,9 @@ async function start() {
   if (!response.ok) throw new Error('Could not open the workspace.');
   const mode = await response.json();
   const hosted = mode.hosted;
+  const textOnly = Boolean(hosted?.text_only);
   const live = mode.live ? await connect(hosted) : null;
+  const toolClient = textOnly ? null : live;
   const recordedRoster = view => view?.events.findLast(e => e.payload.SessionParticipantsRecorded)?.payload.SessionParticipantsRecorded.participants;
   const rootNames = recordedRoster(mode.sessions?.find(v => mode.root === v.session.session_id)) || {};
   const display = id => hosted?.members.find(member => member.subject === id)?.name || selected?.names?.[id] || rootNames[id] || id;
@@ -581,6 +587,8 @@ async function start() {
       if (browsingContext === 'draft') side.append(button('Use this folder',() => draft.useFolder(path),'control'));
     } catch (error) { if (request === folderRequest) status.textContent = error.message; }
   }
+  $('launch-form').hidden = textOnly;
+  $('browser-home').querySelector('[data-page=files]').hidden = textOnly;
   const browser = fileBrowser(page => {
     terminals.hide();
     const side = $('browser-panel');
@@ -622,7 +630,7 @@ async function start() {
     } else if (page.kind === 'terminal') {
       if (live && root && !directContact) terminals.show(page,side);
     }
-  }, page => terminals.close(page));
+  }, page => terminals.close(page), !textOnly);
 
   function showRecordedFolder() {
     const prefix = folder ? folder+'/' : '';
@@ -645,7 +653,7 @@ async function start() {
     saveBlob(data,path.split('/').pop() + (folder ? '.zip' : ''));
   }
   async function loadFiles(force = false) {
-    if (browsingContext !== 'chat' || !live || !root?.workspaceReady || !(mode.project_root || root.session.project_root)) return;
+    if (textOnly || browsingContext !== 'chat' || !live || !root?.workspaceReady || !(mode.project_root || root.session.project_root)) return;
     const id = root.session.session_id;
     if (!force && listingSession === id) return;
     listingSession = id;
@@ -714,7 +722,8 @@ async function start() {
     $('chat-menu').setAttribute('aria-label','Actions for '+chatTitle(id));
     $('chat-menu-status').textContent = '';
     $('delete-chat').hidden = true;
-    $('export-session').hidden = !live && !(workspace.hasArchive && id === workspace.root);
+    $('rename-chat').hidden = textOnly;
+    $('export-session').hidden = textOnly || (!live && !(workspace.hasArchive && id === workspace.root));
     $('copy-chat-link').hidden = !live || (hosted?.device && !hosted.spaces.find(s => s.id === hosted.space)?.sharing);
     if (!chatMenu.open(anchor)) return;
     if (hosted) {
@@ -732,7 +741,7 @@ async function start() {
   $('rename-form').onsubmit = async e => {
     e.preventDefault();
     const id = menuId, name = $('chat-name').value.trim();
-    if (!name) return;
+    if (textOnly || !name) return;
     try {
       if (!live) { (state.chatLabels ||= {})[id] = name; save(); }
       else {
@@ -934,7 +943,7 @@ async function start() {
 
   $('stop-turn').onclick = async () => {
     const view = selected, turn = view?.activeTurn;
-    if (!turn || view.stopping === turn) return;
+    if (textOnly || !turn || view.stopping === turn) return;
     view.stopping = turn;
     drawActivity();
     try {
@@ -946,7 +955,7 @@ async function start() {
   };
   function drawActivity() {
     const stop = $('stop-turn');
-    stop.hidden = !(live && selected?.activeTurn && selected.streamStatus === 'Live');
+    stop.hidden = !(live && !textOnly && selected?.activeTurn && selected.streamStatus === 'Live');
     stop.disabled = Boolean(selected?.activeTurn && selected.stopping === selected.activeTurn);
     const status = selected?.streamStatus === 'Live' && selected.activity;
     const label = $('agent-activity');
@@ -964,7 +973,7 @@ async function start() {
     panel.setAttribute('aria-label', wholeTask ? 'Task usage' : 'Subagent usage');
     const edit = $('edit-budget');
     const fields = taskUsage(snapshot, id);
-    edit.hidden = !live || !fields;
+    edit.hidden = textOnly || !live || !fields;
     edit.textContent = budgetScopes(snapshot, id).length ? 'Limits set' : 'Limits';
     edit.setAttribute('aria-label', wholeTask ? 'Edit task limits' : `Edit limits for ${selected.name}`);
     const notice = $('usage-notice');
@@ -1021,6 +1030,7 @@ async function start() {
     return `${name} · ${limits.join(' / ')}`;
   }
   $('edit-budget').onclick = () => {
+    if (textOnly) return;
     const task = root, view = selected;
     const id = view.session.session_id;
     const row = task.usage.sessions.find(row => row.session_id === id);
@@ -1060,12 +1070,13 @@ async function start() {
   function drawModel() {
     const session = selected?.session;
     const button = $('change-model');
-    button.hidden = !session || (!live && !session.model_id);
-    $('chat-reasoning').hidden = !session || !live;
+    button.hidden = !session || ((!live || textOnly) && !session.model_id);
+    button.disabled = Boolean(textOnly);
+    $('chat-reasoning').hidden = !session || !live || textOnly;
     if (button.hidden) return;
     const fallback = live?.connections.find(c => c.id === session.connection_id)?.default_model;
     const id = session.model_id || fallback || 'Model';
-    if (live) {
+    if (live && !textOnly) {
       const view = selected, revision = session.settings_revision_id;
       if (hosted?.reasoning_levels && view.requestedReasoning !== revision) {
         view.requestedReasoning = revision;
@@ -1081,8 +1092,8 @@ async function start() {
         setting?.effort, value => setEffort(view,value), !setting || setting.pinned);
     }
     const label = [id, session.provider_endpoint].filter(Boolean).join(' · ');
-    button.textContent = [id.split('/').pop(), session.provider_endpoint].filter(Boolean).join(' · ') + ' ▾';
-    const action = live ? 'Change model' : 'Browse recorded models';
+    button.textContent = [id.split('/').pop(), session.provider_endpoint].filter(Boolean).join(' · ') + (textOnly ? '' : ' ▾');
+    const action = textOnly ? 'Model' : live ? 'Change model' : 'Browse recorded models';
     button.title = action + ' · ' + label;
     button.setAttribute('aria-label', action + ': ' + label);
   }
@@ -1530,7 +1541,7 @@ async function start() {
   }
   const actionEvent = event => actionOriginals.get(event) ?? event;
   async function refreshChildRequests() {
-    if (!live || !root || sessions.size < 2 || document.hidden || $('workspace').hidden || inboxBusy) return;
+    if (!live || !root || sessions.size < 2 || textOnly || document.hidden || $('workspace').hidden || inboxBusy) return;
     const target = root;
     inboxBusy = true;
     try {
@@ -1557,6 +1568,11 @@ async function start() {
     actionsKey = key;
     container.replaceChildren();
     container.hidden = !approvals.length && !ask;
+    if (textOnly) {
+      if (approvals.length) container.append(element('p', 'Waiting for the host owner to review the tool request.'));
+      if (ask) container.append(element('p', 'Waiting for the host owner to answer the agent’s question.'));
+      return;
+    }
     for (const event of approvals) {
       const request = actionEvent(event).payload.ToolApprovalRequested;
       const {call_id, tool_name} = request;
@@ -1613,6 +1629,7 @@ async function start() {
   }
 
   function openSetup(agent) {
+    if (textOnly) return;
     const form = $('setup-form');
     const dialog = $('setup-dialog');
     const submit = $('submit-setup');
@@ -1690,6 +1707,7 @@ async function start() {
     $('chat-workspace-label').textContent = $('dm-workspace-label').textContent = label;
     const path = selected?.session.project_root || root?.session.project_root || mode.project_root;
     $('chat-folder').hidden = !path;
+    $('chat-folder').disabled = textOnly;
     $('chat-folder').querySelector('span').textContent = path || '';
     $('chat-folder').title = 'Folder · '+(path || '');
     $('folder-menu').querySelector('strong').textContent = path || '';
@@ -1834,7 +1852,7 @@ async function start() {
         returnBrowser = null;
       } else { detailsOpen = false; browser.reset(); }
     }
-    $('browser-home').querySelector('[data-page=terminal]').hidden = !(live && root && browsingContext === 'chat');
+    $('browser-home').querySelector('[data-page=terminal]').hidden = !(live && !textOnly && root && browsingContext === 'chat');
     $('browser-home').querySelector('[data-page=graph]').hidden = !selected || browsingContext !== 'chat';
     renderChats(); renderTrays();
     markVisible();
@@ -1865,7 +1883,7 @@ async function start() {
     return hosted?.members.some(row => row.subject !== id && row.name === name) ? name+' · '+id : name;
   }
   if (hosted || !live) inbox = directMessages({live,storageKey:storageKey+'.direct',roster,own:() => state.name,
-    name:memberLabel,avatar,enterToSend:() => state.enterToSend,onSelect:enterDirect,download:saveBlob,notices,onView:markVisible,
+    name:memberLabel,avatar,enterToSend:() => state.enterToSend,onSelect:enterDirect,download:textOnly ? null : saveBlob,notices,onView:markVisible,
     render:(block,peer,readEvent) => messageRow(block, '', mentionOptions([...new Set([state.name,peer])]
       .map(subject => ({subject,name:display(subject)}))), readEvent && (event => readEvent(event.event_id)))});
   const pageRoute = bindSettings({mode,showWorkspace:showWorkspacePage,
@@ -1873,7 +1891,7 @@ async function start() {
   async function loadApprovalSetting() {
     const view = selected, setting = $('chat-approval-setting'), checkbox = $('chat-auto-approve');
     setting.hidden = true;
-    if (!live || !view || directContact) return;
+    if (!live || !view || directContact || textOnly) return;
     try {
       const enabled = await live.json(modePath(view));
       if (view !== selected) return;
@@ -2088,8 +2106,8 @@ async function start() {
       $('checks-panel').hidden = !selected || !checks.length;
       $('archive').hidden = !selected || !workspace.hasArchive;
     }
-    $('add-agent').hidden = !(live && root?.branch);
-    $('browser-home').querySelector('[data-page=terminal]').hidden = !(live && root && browsingContext === 'chat');
+    $('add-agent').hidden = !(live && !textOnly && root?.branch);
+    $('browser-home').querySelector('[data-page=terminal]').hidden = !(live && !textOnly && root && browsingContext === 'chat');
 
   }
 
@@ -2114,7 +2132,7 @@ async function start() {
 
   let loadingConnections;
   function loadConnections() {
-    if (hosted?.text_only) return Promise.resolve([]);
+    if (textOnly) return Promise.resolve([]);
     loadingConnections ??= live.json('/connections').then(({connections}) => {
       live.connections = connections;
       $('browse-models').hidden = !connections.length;
@@ -2303,8 +2321,8 @@ async function start() {
   async function postLiveMessage(view, text, attachment, people) {
     const parts = mentionParts(text, people);
     const outgoing = parts.map(part => part.target?.token ?? part.text).join('');
-    if (hosted?.text_only && mentionsAgent(outgoing)) throw new Error('Use a containerized workspace to ask the agent.');
-    const chat = hosted?.text_only || (!mentionsAgent(outgoing) && addressesPerson(parts));
+    if (textOnly && mentionsAgent(outgoing)) throw new Error('Use a containerized workspace to ask the agent.');
+    const chat = textOnly || (!mentionsAgent(outgoing) && addressesPerson(parts));
     const participant = state.name, branch = view.branch;
     const pending = view.pendingPost;
     if (!pending || pending.text !== text || pending.attachment !== attachment ||
@@ -2442,7 +2460,7 @@ async function start() {
 
   function renderBlock(block, query, prior, searchEvent) {
     const {event} = block;
-    if (block.type === 'activity') return renderActivity(block, query, live, exactEvent, prior, searchEvent);
+    if (block.type === 'activity') return renderActivity(block, query, toolClient, exactEvent, prior, searchEvent);
     if (block.type === 'reasoning') return reasoningDetails(event, block.text, query, true, block.summary, exactEvent);
     if (block.type === 'turn') {
       const node = element('div', null, 'turn');
@@ -2475,7 +2493,7 @@ async function start() {
     if (block.type === 'failure') {
       const node = element('div', null, 'notice');
       node.append(element('span', block.text), time(event), eventEvidence(event, 'Call outcome'));
-      if (live) {
+      if (live && !textOnly) {
         const ordinal = event.payload.CompletionFinished.llm_call_ordinal;
         const show = async before => {
           const path = `/sessions/${event.session_id}/branches/${event.branch_id}/turns/${event.turn_id}/raw_chunks/page?llm_call_ordinal=${ordinal}&limit=20`;
@@ -2497,7 +2515,7 @@ async function start() {
       if (block.author) tint(detail, 'person:' + block.author);
       node.append(detail, time(event));
       if (block.resolution) node.append(eventEvidence(block.resolution, 'Delivery'));
-      const retry = queueRetryButton(block, live, selected, setStatus);
+      const retry = queueRetryButton(block, toolClient, selected, setStatus);
       if (retry) node.append(retry);
       return node;
     }
@@ -2550,12 +2568,12 @@ async function start() {
       hydrateDisclosure(body, messageText(block.text, query, 'message-body', people), event, 'Read full message', readExact, original => {
         const message = conversation([original]).find(item => item.type === 'message');
         const full = messageText(message?.text || '', query, 'message-body', people);
-        imagePreviews(full, message?.images, event.session_id, live);
+        imagePreviews(full, message?.images, event.session_id, toolClient);
         return full;
       });
     } else {
       body.append(live ? messageText(block.text, query, 'message-body', people) : prose(block.text, query, block.text, 'Read full message', people));
-      imagePreviews(body, block.images, event.session_id, live);
+      imagePreviews(body, block.images, event.session_id, toolClient);
     }
     if (user && live && mentionParts(block.text,mentions).some(part => part.target?.subject === state.name)) {
       node.classList.add('mentioned-you');
@@ -2740,7 +2758,7 @@ async function start() {
     $('back').onclick = parent ? () => select(parent, record.parent_turn_id) : null;
     renderSessionButtons();
     if (live) {
-      $('add-agent').hidden = !selected?.branch;
+      $('add-agent').hidden = textOnly || !selected?.branch;
       updateComposer();
     }
     renderPeople();
@@ -2765,7 +2783,7 @@ async function start() {
     $('agent-tree').querySelector('[aria-current="true"]')?.focus({preventScroll:true});
   };
   $('usage-subagents').onclick = $('show-agent-graph').onclick;
-  const chooseDraftModel = bindModelPicker({live, sessions, currentView:() => selected, mainSession:() => root, select, drawModel});
+  const chooseDraftModel = bindModelPicker({live, hosted, sessions, currentView:() => selected, mainSession:() => root, select, drawModel});
   document.addEventListener('pointerdown',event => {
     if (!$('task-people').contains(event.target)) $('task-people').open = false;
   });
@@ -2832,13 +2850,13 @@ async function start() {
   }
   if (live) {
     const scope = $('workspace-scope');
-    scope.hidden = false;
+    scope.hidden = textOnly;
     const picker = $('file-input'), upload = $('upload-file');
     upload.onclick = () => picker.click();
     picker.onchange = async () => {
       const file = picker.files[0], target = root;
       picker.value = '';
-      if (!target || !file) return;
+      if (textOnly || !target || !file) return;
       const uploadFolder = folder;
       const notify = text => {
         if (root === target && folder === uploadFolder) $('file-status').textContent = fileNotice = text;
@@ -2875,15 +2893,15 @@ async function start() {
     scope.querySelector('code').textContent = mode.project_root || '';
     scope.title = mode.project_root ? 'Every chat can access everything in this directory. Open a folder to browse its files.' : 'Everyone here can access these chats.';
     $('chats-title').textContent = hosted ? 'Chats' : 'Shared chats';
-    input.placeholder = 'Ask the agent, or @mention a teammate…';
+    input.placeholder = textOnly ? 'Message a teammate…' : 'Ask the agent, or @mention a teammate…';
     const warmCatalog = () => {
       const connection = selected?.session.connection_id || live.connections[0]?.id;
-      if (connection && !document.hidden) Promise.resolve(live.catalog(connection)).catch(() => {});
+      if (!textOnly && connection && !document.hidden) Promise.resolve(live.catalog(connection)).catch(() => {});
     };
     warmCatalog();
     setInterval(warmCatalog, 300_000);
     $('mention-agent').hidden = false;
-    refreshMentionMenu = bindMentions(input, $('mention-agent'), $('mention-options'), chatMentions, updateComposer);
+    refreshMentionMenu = bindMentions(input, $('mention-agent'), $('mention-options'), chatMentions, updateComposer, !textOnly);
     if (hosted) {
       const refresh = () => {
         if (!document.hidden) void refreshDirectory().catch(() => {}); // Keep the cached roster while offline.
@@ -2905,7 +2923,7 @@ async function start() {
     let dismissExport;
     exportButton.onclick = async () => {
       const id = menuId || root?.session.session_id;
-      if (!id || exportButton.disabled) return;
+      if (textOnly || !id || exportButton.disabled) return;
       if (chatMenu.visible()) chatMenu.close();
       clearTimeout(dismissExport);
       exportButton.disabled = true;

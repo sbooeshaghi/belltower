@@ -143,7 +143,10 @@ Native Codex/ChatGPT and Claude Code sessions are capture sources for
 Connections declare credential sources. The server resolves credentials and
 owns authenticated provider requests. Launcher, status and TUI consume the
 same readiness inspection. A successful inventory probe establishes endpoint
-availability. The session captures the evidence supplied on each completion.
+availability. The per-connection model inventory caches a successful probe for
+five minutes. When it expires or the default model changes, the next caller
+receives the new probe result. An unsuccessful probe can be retried immediately
+after the host operator fixes the connection. The session captures the evidence supplied on each completion.
 
 Provider keys belong to the installation. Settings and the CLI use the same
 credential store and resolver. Model credentials use the configured connection
