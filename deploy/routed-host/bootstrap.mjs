@@ -52,8 +52,8 @@ function chooseClient(desktopURL) {
 async function start() {
   const entry = await prepareWorkspaceLink(window, {inviteKey, returnKey, shareKey}, chooseClient);
   if (entry === 'invalid') return invalidInvitation();
-  const peer = await fetch('/connect/hosts/' + pin, {cache:'no-store'});
-  if (peer.status === 401) {
+  const peer = await fetch('/connect/hosts/' + pin, {cache:'no-store'}).catch(() => null);
+  if (peer?.status === 401) {
     const signIn = async () => {
       sessionStorage.setItem(returnKey, chatReturnPath(location.search,location.hash));
       location.assign('/connect/login/' + pin);
@@ -62,7 +62,12 @@ async function start() {
     offer('Sign in to open this workspace.', 'Sign in with ORCID', signIn);
     return;
   }
-  if (!peer.ok) throw new Error('The workspace host is offline.');
+  if (!peer?.ok) {
+    if (peer?.status === 404) throw new Error('This host is not enrolled. Open a current workspace link.');
+    if (peer?.status === 503 && (await peer.json().catch(() => null))?.code === 'host_offline')
+      throw new Error('This host is offline. Ask the host owner to reconnect it to OpenSci, then retry.');
+    throw new Error('OpenSci could not look up the host. Retry the connection.');
+  }
   // Only the router can identify whose cross-host navigation history to open.
   const directoryAccount = /BelltowerDesktop\/2\b/.test(navigator.userAgent) ? null :
     fetch('/connect/desktop/account',{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(3000)})

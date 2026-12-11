@@ -183,6 +183,7 @@ bash scripts/tui_acceptance.sh tmux
 The tmux gate starts a temporary `bt-server`, a local OpenAI-compatible mock
 provider, and `bt-tui` in a fixed-size tmux pane. It then drives:
 
+- `Ctrl-T`, `Ctrl-N`, and `Ctrl-P` round-trip independent unsent drafts in two sessions before either records activity
 - `/doctor`
 - `/use local bt-tui-mock`
 - a configurable long-session prompt loop

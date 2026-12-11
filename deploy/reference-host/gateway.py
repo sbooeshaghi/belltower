@@ -18,7 +18,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar, w
 from identity import AuthorLink, Orcid, clean_name
 from site_config import CALLBACK, ORCID_ID, ORCID_SITES, https_origin, load_site, provider_environment
 from store import Store, digest
-from workers import REPO, Workers
+from workers import REPO, Workers, WorkspaceStartError
 
 COOKIE = "__Host-bt-user"
 FLOW = "__Host-bt-login"
@@ -84,6 +84,10 @@ async def guard(request, handler):
         return await handler(request)
     except PermissionError:
         raise web.HTTPNotFound()
+    except WorkspaceStartError as error:
+        logging.getLogger(__name__).warning("Workspace startup failed", exc_info=True)
+        raise web.HTTPServiceUnavailable(text="The host is online, but the workspace could not start. "
+            "Ask the host operator to check Docker and the workspace controller log, then retry.") from error
     except (ValueError, KeyError, TypeError):
         raise web.HTTPBadRequest(text="Invalid request.")
     except sqlite3.OperationalError as error:

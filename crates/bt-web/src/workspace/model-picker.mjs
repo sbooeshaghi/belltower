@@ -265,7 +265,7 @@ function modelList({options, current, hasProviders, live, connection, active, ch
   return {resume:filter, pause() { observer.disconnect(); queue.clear(); }};
 }
 
-export function bindModelPicker({live, sessions, currentView, mainSession, select, drawModel}) {
+export function bindModelPicker({live, hosted, sessions, currentView, mainSession, select, drawModel}) {
   $('close-model').onclick = () => $('model-dialog').close();
   let modelRequest = 0;
   const browse = $('browse-models');
@@ -287,6 +287,8 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
     const status = $('endpoint-status');
     const table = $('endpoint-table');
     const error = $('model-error');
+    const readiness = $('model-readiness');
+    readiness.hidden = true;
     const branch = view?.branch;
     const choiceSession = draft ? draft.session : view?.session;
     const connection = choiceSession?.connection_id ?? live?.connections?.[0]?.id;
@@ -386,7 +388,16 @@ export function bindModelPicker({live, sessions, currentView, mainSession, selec
       if (live) {
         const inventory = await live.catalog(connection);
         if (!active()) return;
-        const {models, default_model, provider} = inventory.connections[0];
+        const {models, default_model, provider, readiness_state} = inventory.connections[0];
+        if (readiness_state && readiness_state !== 'ready' && readiness_state !== 'unknown_state') {
+          let action;
+          if (hosted && !hosted.account.can_manage_provider_keys) action = 'Ask the host operator to check the model connection.';
+          else if (readiness_state === 'missing_auth') action = 'Configure credentials for this connection on the host.';
+          else if (readiness_state === 'configured_model_unavailable') action = 'Choose an available model or update the default on the host.';
+          else action = 'Check the model connection on the host.';
+          readiness.textContent = connection + ' · ' + readiness_state.replaceAll('_',' ') + '. ' + action;
+          readiness.hidden = false;
+        }
         hasProviders = provider === 'openrouter';
         current = readOnly ? null : choiceSession?.model_id || default_model;
         const byId = new Map(models.map(model => [model.model_id, model.details]));

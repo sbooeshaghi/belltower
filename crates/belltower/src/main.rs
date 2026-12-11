@@ -17,9 +17,9 @@ use bt_models::LocalModelManager;
 use bt_protocol::{CreateSessionRequest, SendMessageOutcome, SendMessageRequest};
 use bt_providers::connection_supported;
 use bt_readiness::{
-    backend_models_detail, format_backend_status, inspect_connection_model_inventory,
-    inspect_connection_model_status, inspect_connection_models, inspect_connection_status,
-    inspect_status, inspect_web_status,
+    WebBackendCredentialState, WebBackendInspection, backend_models_detail, format_backend_status,
+    inspect_connection_model_inventory, inspect_connection_model_status, inspect_connection_models,
+    inspect_connection_status, inspect_status, inspect_web_status,
 };
 use bt_session::{
     PortableSessionBundleExporter, PortableSessionBundleImporter, SessionBundleArtifactInput,
@@ -1453,7 +1453,7 @@ async fn run_web_configure(args: WebBackendCredentialArgs) -> Result<()> {
             backend.id
         );
     }
-    println!("Default web search backend set to `{}`.", backend.id);
+    println!("Saved web search preference `{}`.", backend.id);
     let refreshed = BelltowerConfig::load(None)?;
     print_web_status(&refreshed)
 }
@@ -1979,42 +1979,53 @@ fn find_web_backend<'a>(
 fn print_web_status(config: &BelltowerConfig) -> Result<()> {
     let inspection = inspect_web_status(config)?;
     println!("Web retrieval");
+    match inspection.effective_search_backend {
+        Ok(backend) => println!("Search backend: {backend}"),
+        Err(error) => println!("Search backend: unavailable ({error})"),
+    }
     println!(
-        "Search backend: {}",
-        inspection.search_backend.as_deref().unwrap_or("auto")
+        "Search preference: {}",
+        inspection
+            .configured_search_backend
+            .as_deref()
+            .unwrap_or("auto")
     );
     println!("Fetch backend: {}", inspection.fetch_backend);
     println!("Backends:");
     for backend in &inspection.backends {
-        print_check(
-            backend.is_ready(),
-            &format!("  {}", backend.backend_id),
-            web_backend_detail(backend),
-        );
+        println!("  {}: {}", backend.backend_id, web_backend_detail(backend));
     }
     Ok(())
 }
 
-fn web_backend_detail(backend: &bt_core::WebBackendReadinessInspection) -> String {
-    let auth_detail = match &backend.auth_source {
-        Some(source) => {
-            if backend.auth_tried_sources.is_empty() {
-                format!("; credential resolved from {source}")
-            } else {
-                format!(
-                    "; credential resolved from {source} (tried: {})",
-                    backend.auth_tried_sources.join(" -> ")
-                )
-            }
-        }
-        None => String::new(),
+fn web_backend_detail(backend: &WebBackendInspection) -> String {
+    let mut detail = match backend.state {
+        WebBackendCredentialState::Disabled => "disabled".to_owned(),
+        WebBackendCredentialState::Configured => "API key configured (untested)".to_owned(),
+        WebBackendCredentialState::Missing => "API key missing".to_owned(),
+        WebBackendCredentialState::Unsupported => "unsupported credential type".to_owned(),
+        WebBackendCredentialState::LookupFailed => "credential lookup failed".to_owned(),
     };
-    format!(
-        "{}: {}{}",
-        backend.readiness_label(),
-        backend.probe_status,
-        auth_detail
-    )
+    if let Some(source) = &backend.auth_source {
+        let tried = if backend.auth_tried_sources.is_empty() {
+            String::new()
+        } else {
+            format!(", tried {}", backend.auth_tried_sources.join(" -> "))
+        };
+        detail.push_str(&format!(" (source {source}{tried})"));
+    }
+    if matches!(
+        backend.state,
+        WebBackendCredentialState::Missing
+            | WebBackendCredentialState::Unsupported
+            | WebBackendCredentialState::LookupFailed
+    ) {
+        detail.push_str(&format!(
+            ". Run `belltower web login {}`.",
+            backend.backend_id
+        ));
+    }
+    detail
 }
 
 fn ensure_connection_supported(connection: &ConnectionDescriptor) -> Result<()> {

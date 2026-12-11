@@ -33,11 +33,12 @@ pub(super) async fn run_chat(
     trace.mark("app.construct.start");
     let mut app = ChatApp::new(
         client,
-        selection.session_id,
+        selection.session.session_id,
         selection.branch_id,
-        selection.project_root,
-        selection.connection_id,
+        selection.session.project_root.to_string(),
+        selection.session.connection_id.clone(),
     );
+    app.sessions.push(selection.session);
     app.setup.active = true;
     app.setup.local = args.local_setup;
     app.assistant_commit_batch_size = Some(1);

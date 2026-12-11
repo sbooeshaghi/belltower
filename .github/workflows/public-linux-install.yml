@@ -32,11 +32,8 @@ jobs:
           "$cli" service containers
           "$cli" service status | grep -F 'Containerized workspaces: enabled'
           "$cli" service stop
-          export BT_TEST_LINUX_BUNDLE="$BELLTOWER_INSTALL_PREFIX/share/belltower/cli/current"
-          base="$BT_TEST_LINUX_BUNDLE/belltower-host/gateway-lib"
-          export PYTHONHOME="$base" PYTHONPATH="$GITHUB_WORKSPACE/deploy/routed-host" PYTHONDONTWRITEBYTECODE=1
-          export PATH="$base/bin:$PATH" BT_TEST_CONTAINER_WORKSPACE=1
-          "$base"/lib/ld-musl-*.so.1 --library-path "$base/lib" "$base/bin/python" -sP "$PYTHONPATH/test_service_connection.py"
+          BT_TEST_CONTAINER_WORKSPACE=1 sh deploy/routed-host/run-bundle-check \
+            "$BELLTOWER_INSTALL_PREFIX/share/belltower/cli/current" test_service_connection.py
       - name: Start the installed server without Docker on Oracle Linux 9
         run: |
           docker run --rm --read-only --tmpfs /tmp:exec --user "$(id -u):$(id -g)" \

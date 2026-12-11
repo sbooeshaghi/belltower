@@ -24,6 +24,8 @@ const sessions = {
 const file = (route, space) => route === clone ? 'clone.csv' : space === first ? 'plate.csv' : 'coefficients.txt';
 const audiences = new Map(), posts = [], roots = [], errors = [], invitations = [];
 let subject = owner, failFirstPost = true;
+const guestRequests = new Set();
+let textOnly = false, pending = [], readiness = 'ready', peerError, workspaceError;
 const index = await readFile(new URL('index.html', assets), 'utf8');
 const browser = await chromium.launch({
   executablePath:process.env.CHROME_EXECUTABLE || undefined, headless:true,
@@ -36,11 +38,28 @@ try {
     const req = intercept.request(), url = new URL(req.url());
     if (url.origin !== site) return intercept.abort();
     const path = url.pathname, json = value => intercept.fulfill({json:value});
+    if (peerError) {
+      if (path === host) return intercept.fulfill({contentType:'text/html',
+        body:'<p id="loading"></p><script type="module" src="/connect/bootstrap.mjs"></script>'});
+      if (path === '/connect/hosts/'+host.split('/')[2]) return peerError === 'network' ? intercept.abort() : intercept.fulfill(peerError);
+      const name = path.split('/').at(-1);
+      const source = path.startsWith('/connect/assets/') ? new URL(name,assets) : new URL('../routed-host/'+name,import.meta.url);
+      return intercept.fulfill({contentType:'text/javascript',body:await readFile(source)});
+    }
     if (path === host || path === clone) {
       const bootstrap = `<script type="module">
         import {configureWorkspaceTransport} from '/workspace/live.mjs';
-        configureWorkspaceTransport((path, init) => fetch(path, {...init, headers:{...init?.headers,
-          'X-Fixture-Host':location.pathname}}), location.pathname, ${JSON.stringify(subject)});
+        configureWorkspaceTransport(async (path, init) => {
+          const response = await fetch(path, {...init, headers:{...init?.headers, 'X-Fixture-Host':location.pathname}});
+          if (${pending.length > 0} && path.endsWith('/events/stream') && response.ok) {
+            // An active turn stays live while the user navigates its controls.
+            await response.body.cancel();
+            return new Response(new ReadableStream({start(controller) {
+              init.signal.addEventListener('abort', () => controller.close(), {once:true});
+            }}), {headers:response.headers});
+          }
+          return response;
+        }, location.pathname, ${JSON.stringify(subject)});
         await import('/workspace/app.mjs');
       </script>`;
       return intercept.fulfill({contentType:'text/html', body:index.replace('<script type="module" src="/workspace/app.mjs"></script>',bootstrap)});
@@ -57,7 +76,7 @@ try {
       const space = url.searchParams.get('space') || first;
       if (space === first && route === host) members.push({subject:'alice',name:'Alice'});
       return json({live:true,project_root:'/workspace',hosted:{
-        space, project_folders:true, reasoning_levels:true, connection_id:"openrouter", spaces:spaces.filter(s => sessions[route][s.id]), account:{subject}, members,
+        space, text_only:textOnly, project_folders:!textOnly, reasoning_levels:true, connection_id:"openrouter", spaces:spaces.filter(s => sessions[route][s.id]), account:{subject,can_manage_provider_keys:subject===owner}, members,
       }});
     }
     if (path === '/api/spaces/'+first+'/invite' && req.method() === 'POST') {
@@ -67,10 +86,15 @@ try {
     const [, w, space, part, id, action] = path.split('/');
     const chats = sessions[route][space];
     if (w !== 'w' || !chats) return intercept.fulfill({status:404});
+    if (textOnly) {
+      const endpoint = part === 'sessions' && id ? path.split('/').slice(5).join('/') : part;
+      guestRequests.add(req.method()+' '+endpoint);
+    }
+    if (part === 'chats' && workspaceError) return intercept.fulfill({status:503,contentType:'text/plain',body:workspaceError});
     if (part === 'chats') return json({sessions:chats,incoming:{},direct_incoming:{}});
     if (part === 'connections') return json({connections:[{id:'openrouter',default_model:'lab/default'}]});
     if (part === 'models') return path.endsWith('/endpoints') ? json({endpoints:[{provider:'Test provider',tag:'test-provider',supported_parameters:['reasoning']}]}) : json({
-      connections:[{provider:'openrouter',default_model:'lab/default',probe_ready:true,
+      connections:[{provider:'openrouter',default_model:'lab/default',probe_ready:readiness==='ready',readiness_state:readiness,
         models:[{model_id:'lab/default'}, {model_id:'lab/alternate'}]}]});
     if (part === 'projects') {
       if (route === clone) return intercept.fulfill({status:409});
@@ -106,12 +130,13 @@ try {
     if (action === 'audience') return json({readers:audiences.get(id)?.map(subject => ({subject})) ?? null});
     if (action === 'directory') return json({entries:[selected?.project_root === '/workspace/Proofs' ? 'Proof.lean' : file(route,space)],more:false});
     if (action === 'file' && url.searchParams.get('path') === 'plate.csv') return intercept.fulfill({contentType:'text/csv',body:'sample,count\nA01,12\n'});
-    if (path.endsWith('/chat/window')) return json({events:[],context:[],older:null,cursor:0});
+    if (path.endsWith('/chat/window')) return json({events:[],context:pending,older:null,cursor:pending.at(-1)?.seq_id ?? 0});
     if (path.endsWith('/events/stream')) {
       await new Promise(resolve => setTimeout(resolve,150));
       return intercept.fulfill({contentType:'text/event-stream',body:': heartbeat\n\n'}).catch(() => {});
     }
     if (action === 'message' || action === 'chat') {
+      if (textOnly && action === 'chat') return json({outcome:'appended'});
       posts.push({route,space,id,action,data:req.postDataJSON()});
       if (failFirstPost) {
         failFirstPost = false;
@@ -134,6 +159,108 @@ try {
     if (await launch.isVisible()) await launch.click();
     await page.locator('.file-link').getByText(name,{exact:true}).waitFor();
   }
+  for (const [failure, message] of [
+    ['network', 'OpenSci could not look up the host.'],
+    [{status:503,json:{code:'host_offline'}}, 'This host is offline.'],
+    [{status:503,contentType:'text/plain',body:'OpenSci unavailable'}, 'OpenSci could not look up the host.'],
+    [{status:404}, 'This host is not enrolled.'],
+    [{status:401}, 'Sign in to open this workspace.'],
+  ]) {
+    peerError = failure;
+    await page.goto(site+host);
+    await page.locator('#loading').getByText(message,{exact:false}).waitFor();
+  }
+  peerError = null;
+  workspaceError = 'The host is online, but the workspace could not start. Ask the host operator to check Docker.';
+  await open(host,first,labChat);
+  await page.locator('#loading').getByText(workspaceError,{exact:true}).waitFor();
+  workspaceError = null;
+  const approve = {ToolApprovalRequested:{call_id:'observe',tool_name:'read'}};
+  const ask = {ToolCallRequested:{call_id:'question',tool_name:'ask',arguments:{question:'Which sample?'}}};
+  const turn = randomUUID();
+  const history = (...payloads) => payloads.map((payload,i) => ({event_id:randomUUID(),seq_id:i+1,
+    session_id:labChat,branch_id:branch,turn_id:turn,occurred_at:[2026,1,0,0,0,0,0,0,0],payload}));
+  for (const guest of [true,false]) {
+    textOnly = guest;
+    subject = 'alice';
+    sessions[host][first][0].model_id = 'lab/default';
+    pending = history({TurnStarted:{turn_id:turn}},approve);
+    await open(host,first,labChat);
+    const actions = page.locator('#live-actions');
+    await actions.waitFor();
+    if (guest) {
+      await actions.getByText('Waiting for the host owner to review the tool request.').waitFor();
+      assert.equal(await actions.getByRole('button').count(),0);
+      const model = page.getByRole('button',{name:'Model: lab/default'});
+      assert.equal(await model.isDisabled(),true);
+      // The same live turn and measured usage give full collaborators Stop and Limits.
+      await page.locator('#agent-activity').getByText('Awaiting approval').waitFor();
+      await page.locator('#usage-metrics').waitFor();
+      for (const id of ['stop-turn','edit-budget','add-agent']) assert.equal(await page.locator('#'+id).isVisible(),false,id);
+      assert.equal(await page.locator('#chat-folder').isDisabled(),true);
+      if (!(await page.locator('#details').isVisible())) await page.locator('#show-details').click();
+      for (const selector of ['#launch-form','[data-page=files]','[data-page=terminal]'])
+        assert.equal(await page.locator('#browser-home').locator(selector).isVisible(),false,selector);
+      const graph = page.locator('#browser-home [data-page=graph]');
+      await graph.focus(); await page.keyboard.press('Enter');
+      await page.locator('#graph-panel').waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('#chats .chat-more').first().focus();
+      await page.keyboard.press('Enter');
+      await page.locator('#copy-chat-link').waitFor();
+      for (const id of ['rename-chat','export-session']) assert.equal(await page.locator('#'+id).isVisible(),false,id);
+      await page.keyboard.press('Escape');
+      await page.locator("#settings").click();
+      await page.locator("#settings-general").waitFor();
+      assert.equal(await page.locator("#chat-approval-setting").isVisible(),false);
+      await page.locator("#leave-settings").click();
+      const compose = page.locator('#message-input');
+      await compose.fill('@');
+      await page.locator('#mention-options [role=option]').first().waitFor();
+      assert.equal(await page.locator('#mention-options').getByRole('option',{name:'Agent',exact:true}).count(),0);
+      await compose.fill('I can see the request.');
+      const sent = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/'+labChat+'/chat'));
+      await compose.press('Enter'); await sent;
+    } else {
+      await actions.getByRole('button',{name:'Approve once'}).waitFor();
+      await actions.getByRole('button',{name:'Deny',exact:true}).waitFor();
+      await page.locator('#stop-turn').waitFor();
+      await page.locator('#edit-budget').waitFor();
+    }
+    delete sessions[host][first][0].model_id;
+    pending = history(ask,{TurnFinished:{status:'awaiting_input'}});
+    await open(host,first,labChat);
+    if (guest) {
+      await actions.getByText('Waiting for the host owner to answer the agent’s question.').waitFor();
+      assert.equal(await actions.getByRole('textbox').count(),0);
+      assert.equal(await page.locator('#change-model').isVisible(),false);
+      await page.getByRole('button',{name:'Direct messages',exact:true}).click();
+      await page.locator('#contacts').getByRole('button',{name:/Lior/}).click();
+      await page.locator('#direct-input').fill('Separate note');
+      await page.waitForFunction(() => !document.getElementById("direct-send").disabled);
+      const direct = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/human-dm/chat'));
+      await page.locator('#direct-input').press('Enter'); await direct;
+      assert.equal(await page.locator('#direct-export').isVisible(),false);
+      // Check the requests the guest made, including background refreshes and keyboard actions.
+      assert.deepEqual([...guestRequests].sort(),
+        ['GET audience','GET chat/window','GET chats','GET events/stream','GET location','GET task-usage','GET workflow','POST chat','POST direct'].sort());
+
+    } else {
+      await actions.getByRole('textbox',{name:'Which sample?'}).waitFor();
+    }
+  }
+  pending = [];
+  subject = owner;
+  readiness = 'missing_auth';
+  await open(host,first,labChat);
+  await page.locator('#change-model').click();
+  await page.locator('#model-readiness').getByText(/Configure credentials for this connection on the host/).waitFor();
+  await page.locator('#close-model').click();
+  readiness = 'ready';
+  await page.locator('#change-model').click();
+  await page.locator('#model-list').getByText('lab/default',{exact:true}).waitFor();
+  assert.equal(await page.locator('#model-readiness').isVisible(),false);
+  await page.locator('#close-model').click();
   await open(host,first,labChat);
   await page.locator('#title').getByText('Lab notes').waitFor();
   await checkFiles('plate.csv');
@@ -252,7 +379,7 @@ try {
   await page.locator('#chat-reasoning select').selectOption('high');
   await page.waitForFunction(() => document.querySelector('#chat-reasoning select').value === 'high');
   assert.equal(await page.locator('#chat-folder span').textContent(),'/workspace/Proofs');
-  assert.equal(await page.locator('#participants').textContent(),'Members (2)');
+  await page.waitForFunction(() => document.getElementById('participants').textContent === 'Members (2)');
   assert.equal(roots[0].data.model_id,'lab/alternate');
   assert.equal(roots[0].root.provider_endpoint,null);
   assert.equal(posts.length,2);

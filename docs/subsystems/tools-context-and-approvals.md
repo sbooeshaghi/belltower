@@ -209,9 +209,21 @@ belltower web status
 
 The controller resolves `web:openai`, `web:openai_alpha` and `web:exa` through the existing
 credential store. It also accepts `OPENAI_API_KEY` or `EXA_API_KEY`.
-`belltower web configure <id>` saves the search selection. The
-`BELLTOWER_WEB_SEARCH_BACKEND` environment variable overrides it. With
-neither set, the first enabled backend with a credential handles the search.
+`belltower web configure <id>` saves the search preference. A directly
+invoked tool call can supply a backend ID. For ordinary searches,
+`BELLTOWER_WEB_SEARCH_BACKEND` overrides the saved preference. With
+neither set, the first enabled backend with a resolved API key handles
+the search. A selected backend without a key needs setup before it can
+handle a search.
+
+`belltower web status` shows the effective search backend in the current
+environment, the saved preference, and the independent fetch backend.
+The host service uses its own environment. Status reports configured keys
+without sending a provider request. Use `belltower credentials test search
+<id>` or **Settings → Search → Test** to verify a key. `/setup search`
+prompts for an API key when the selected backend has an incompatible
+credential.
+
 OpenAI search uses `gpt-5-mini` by default. Set `model` under
 `[web.backends.openai]` to change the search model.
 

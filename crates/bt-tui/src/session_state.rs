@@ -28,7 +28,9 @@ impl ChatApp {
 
     pub(super) async fn refresh_metadata(&mut self) -> Result<(), Box<dyn Error>> {
         let listed_sessions = self.client.list_sessions().await?.sessions;
-        let current_session = listed_sessions
+        self.update_session_list(listed_sessions);
+        let current_session = self
+            .sessions
             .iter()
             .find(|session| session.session_id == self.session_id)
             .cloned();
@@ -37,10 +39,6 @@ impl ChatApp {
             self.tool_mode = session.tool_mode;
             self.project_root = session.project_root.to_string();
         }
-        self.sessions = sorted_sessions(&listed_sessions)
-            .into_iter()
-            .cloned()
-            .collect();
         self.connections = self.client.connections().await?.connections;
         self.connection_model = current_session
             .as_ref()
@@ -54,6 +52,19 @@ impl ChatApp {
         self.branches = self.client.branches(self.session_id).await?.branches;
         self.last_metadata_refresh = Instant::now();
         Ok(())
+    }
+
+    pub(super) fn update_session_list(&mut self, mut listed_sessions: Vec<SessionRecord>) {
+        let mut listed_ids: BTreeSet<_> = listed_sessions.iter().map(|s| s.session_id).collect();
+        // The server omits sessions with no journal events. Keep those we
+        // can still navigate to locally if they are active or have saved input.
+        listed_sessions.extend(self.sessions.drain(..).filter(|record| {
+            (record.session_id == self.session_id
+                || self.session_drafts.contains_key(&record.session_id))
+                && listed_ids.insert(record.session_id)
+        }));
+        listed_sessions.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+        self.sessions = listed_sessions;
     }
 
     pub(super) fn apply_session_metadata(&mut self, session: SessionRecord) {

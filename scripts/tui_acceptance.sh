@@ -170,6 +170,15 @@ default_connection = "local"
 [context]
 summary_connection = "local"
 
+[models.backends.ollama]
+enabled = false
+
+[models.backends.lm_studio]
+enabled = false
+
+[models.backends.llama_cpp]
+enabled = false
+
 [connections.local]
 provider = "openai-compatible"
 base_url = "http://127.0.0.1:${mock_port}/v1"
@@ -182,6 +191,7 @@ EOF
   BELLTOWER_CONFIG_DIR="$config_dir" \
     "$temp_dir/bt-server" \
       --host 127.0.0.1 \
+      --connection local \
       --port "$server_port" \
       --database "$temp_dir/belltower.sqlite" >"$server_log" 2>&1 &
   server_pid="$!"
@@ -194,11 +204,31 @@ EOF
 
   tmux new-session -d -s "$tmux_session" -x 100 -y 30
   tmux send-keys -t "$tmux_session" \
-    "cd \"$root\" && BELLTOWER_CONFIG_DIR=\"$config_dir\" \"$temp_dir/bt-tui\" --server \"http://127.0.0.1:${server_port}/\" chat --project-root \"$root\" --connection local" \
+    "cd \"$root\" && BELLTOWER_CONFIG_DIR=\"$config_dir\" \"$temp_dir/bt-tui\" --server \"http://127.0.0.1:${server_port}/\" chat --project-root \"$temp_dir\" --connection local" \
     Enter
 
   wait_for_pane_text "$tmux_session" "Welcome to Belltower"
   wait_for_pane_text "$tmux_session" "Type to chat"
+
+  tmux send-keys -t "$tmux_session" -l "first-unsent-draft"
+  wait_for_pane_text "$tmux_session" "› first-unsent-draft"
+  tmux send-keys -t "$tmux_session" C-t
+  wait_for_pane_text "$tmux_session" "Type to chat"
+  if capture_tmux "$tmux_session" | grep -Fq "first-unsent-draft"; then
+    printf 'First session draft leaked into the new session.\n' >&2
+    return 1
+  fi
+  tmux send-keys -t "$tmux_session" -l "second-unsent-draft"
+  wait_for_pane_text "$tmux_session" "› second-unsent-draft"
+  tmux send-keys -t "$tmux_session" C-n
+  wait_for_pane_text "$tmux_session" "› first-unsent-draft"
+  tmux send-keys -t "$tmux_session" C-p
+  wait_for_pane_text "$tmux_session" "› second-unsent-draft"
+  tmux send-keys -t "$tmux_session" C-u
+  wait_for_pane_text "$tmux_session" "Type to chat"
+  BELLTOWER_CONFIG_DIR="$config_dir" "$temp_dir/bt-tui" \
+    --server "http://127.0.0.1:${server_port}/" sessions list \
+    | python3 -c 'import json, sys; assert not json.load(sys.stdin)["sessions"], "Drafts created session activity"'
 
   send_line "$tmux_session" "/doctor"
   wait_for_pane_text "$tmux_session" "Doctor status=ok"

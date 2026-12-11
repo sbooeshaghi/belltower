@@ -30,7 +30,7 @@ export function browserDestination(value, knownPaths = []) {
 const labels = {home:'New tab', files:'Files', terminal:'Terminal', matches:'File search', graph:'Agent graph'};
 const tabLabel = page => page.kind === 'files' && page.path ? page.path.split('/').filter(Boolean).at(-1) : labels[page.kind];
 
-export function fileBrowser(show, dispose = () => {}) {
+export function fileBrowser(show, dispose = () => {}, allowWorkspaceTools = true) {
   let tabs = [], current;
   const page = () => current.history[current.index];
   function redraw(focusTab = false) {
@@ -72,9 +72,13 @@ export function fileBrowser(show, dispose = () => {}) {
     current = {history:[initial], index:0};
     tabs.push(current);
     redraw();
-    if (focus && initial.kind === 'home') $('launch-address').focus({preventScroll:true});
+    if (focus && initial.kind === 'home') {
+      const control = allowWorkspaceTools ? $('launch-address') : $('browser-home').querySelector('[data-page=graph]');
+      if (!control.hidden) control.focus({preventScroll:true});
+    }
   }
   function navigate(target) {
+    if (!allowWorkspaceTools && target.kind !== 'home' && target.kind !== 'graph') return;
     if (!current) { newTab(target); return; }
     if (JSON.stringify(page()) !== JSON.stringify(target)) {
       for (const entry of current.history.splice(++current.index,Infinity,target)) dispose(entry);

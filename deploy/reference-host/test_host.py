@@ -283,6 +283,24 @@ class HostedTests(HostedCase):
         self.assertEqual((config / "auth.json").read_text(), "rotated credential")
         self.assertEqual((private_config / "auth.json").read_text(), "workspace credential")
 
+    async def test_online_host_reports_workspace_start_failure_to_a_member(self):
+        owner = self.store.login("owner", "Ada")
+        space = self.store.create("owner", "Lab")
+        path = "/w/" + space + "/chats"
+        def headers(cookie):
+            return {"Cookie": COOKIE + "=" + cookie, "X-Belltower-Workspace": "1"}
+        with patch.object(self.app["workers"], "docker", side_effect=OSError("internal engine socket detail")) as docker:
+            stranger = self.store.login("other", "Lin")
+            self.assertEqual((await self.client.get(path, headers=headers(stranger))).status, 404)
+            docker.assert_not_called()
+            with self.assertLogs("gateway", level="WARNING"):
+                response = await self.client.get(path, headers=headers(owner))
+            self.assertEqual(response.status, 503)
+            message = await response.text()
+            self.assertIn("host is online", message)
+            self.assertIn("controller log", message)
+            self.assertNotIn("internal engine socket detail", message)
+
     async def test_workspace_cleanup_can_retry_after_its_container_is_removed(self):
         workers = self.app["workers"]
         space, neighbour = str(uuid.uuid4()), str(uuid.uuid4())
@@ -806,13 +824,22 @@ class HostedTests(HostedCase):
             self.assertIn(b"/workspace/Proofs/Lab", output)
             self.assertIn(b"\n42\r\n", output)
 
+        spawned = await request(owner, chat + "/spawn", "POST", json={
+            "parent_branch_id": branch, "objective": "Inspect the observations", "dispatch": False,
+        })
+        child = spawned["child_session"]
+        self.assertEqual(child["parent_session_id"], session["session_id"])
+        self.assertEqual(child["project_root"], session["project_root"])
+        child_file = "sessions/" + child["session_id"] + "/file?path=answer.txt"
+        self.assertEqual(await request(owner, child_file), b"42\n")
+
         archive = await request(owner, chat + "/task.bttrace")
         with zipfile.ZipFile(io.BytesIO(archive)) as trace:
-            records = [json.loads(line) for file in trace.namelist() if file.endswith("/events.jsonl")
-                       for line in trace.read(file).splitlines()]
-        starts = [row["event"]["payload"]["SessionStarted"] for row in records
-                  if "SessionStarted" in row["event"]["payload"]]
-        self.assertEqual([entry["project_root"] for entry in starts], ["/workspace/Proofs/Lab"])
+            events = [json.loads(line)["event"] for name in trace.namelist() if name.endswith("/events.jsonl")
+                      for line in trace.read(name).splitlines()]
+        folders = {event["session_id"]: event["payload"]["SessionStarted"]["project_root"]
+                   for event in events if "SessionStarted" in event["payload"]}
+        self.assertEqual(folders, dict.fromkeys((session["session_id"], child["session_id"]), "/workspace/Proofs/Lab"))
 
     @unittest.skipUnless(
         os.environ.get("BT_TEST_DOCKER") == "1",

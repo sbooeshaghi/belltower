@@ -3219,6 +3219,121 @@ fn kill_buffer_survives_composer_clear() {
     assert_eq!(app.composer.input, "alpha beta");
 }
 
+fn draft_session_record(session_id: SessionId) -> SessionRecord {
+    let now = OffsetDateTime::now_utc();
+    SessionRecord {
+        session_id,
+        project_root: "/tmp/belltower".into(),
+        connection_id: ConnectionId::new("local"),
+        provider_endpoint: None,
+        model_id: None,
+        tool_mode: SessionToolMode::Extended,
+        settings_revision_id: default_settings_revision_id(),
+        created_at: now,
+        updated_at: now,
+        status: SessionStatus::Active,
+        display_name: None,
+        objective: None,
+        parent_session_id: None,
+        parent_branch_id: None,
+        parent_turn_id: None,
+    }
+}
+
+#[test]
+fn session_switch_restores_the_draft_instead_of_the_history_preview() {
+    let mut app = test_app();
+    let first = app.session_id;
+    let second = SessionId::new();
+    let kill = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+    let yank = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL);
+    app.handle_paste("discarded in first chat");
+    app.handle_key(kill);
+    app.handle_paste("first draft α");
+    app.move_input_cursor_left();
+    let first_cursor = app.composer.cursor;
+    app.messages.push(Message::text(Role::User, "Already sent"));
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(app.composer.input, "Already sent");
+
+    app.switch_session(second);
+    app.handle_key(yank);
+    assert!(app.composer.input.is_empty());
+    app.handle_paste("second\nmultiline draft");
+
+    app.switch_session(first);
+    assert_eq!(app.composer.input, "first draft α");
+    assert_eq!(app.composer.cursor, first_cursor);
+    assert!(app.composer.history_browse_index.is_none());
+    assert!(!app.session_drafts.contains_key(&first));
+
+    app.switch_session(second);
+    assert_eq!(app.composer.input, "second\nmultiline draft");
+    assert!(!app.session_drafts.contains_key(&second));
+}
+
+#[test]
+fn draft_only_sessions_survive_metadata_refresh_without_duplicate_entries() {
+    let mut app = test_app();
+    let first = draft_session_record(app.session_id);
+    let second = draft_session_record(SessionId::new());
+    app.sessions.push(first.clone());
+    app.update_session_list(Vec::new());
+    assert_eq!(app.sessions.len(), 1, "keep active eventless session");
+    app.handle_paste("unsent first draft");
+    app.switch_session(second.session_id);
+    app.update_session_list(vec![second.clone()]);
+    assert_eq!(app.sessions.len(), 2, "keep draft-only session");
+
+    app.update_session_list(vec![first, second]);
+    assert_eq!(
+        app.sessions.len(),
+        2,
+        "use the server record once it appears"
+    );
+}
+
+#[tokio::test]
+async fn failed_session_load_keeps_the_current_draft_and_edits() {
+    let mut app = test_app();
+    let original = app.session_id;
+    app.last_event_id = Some(1);
+    let (_sender, receiver) = tokio::sync::mpsc::channel(1);
+    app.stream_updates = Some(receiver);
+    app.stream_task = Some(tokio::spawn(std::future::pending()));
+    app.handle_paste("draft before");
+
+    app.start_resume_session(draft_session_record(SessionId::new()), None)
+        .await
+        .expect("start resume");
+    assert_eq!(app.composer.input, "draft before");
+    app.handle_paste(" and during the switch");
+
+    app.pending_session_load
+        .take()
+        .expect("pending resume")
+        .abort();
+    app.pending_session_load = Some(tokio::spawn(async {
+        Err("fixture load failed".to_owned())
+    }));
+    while !app.pending_session_load.as_ref().unwrap().is_finished() {
+        tokio::task::yield_now().await;
+    }
+    app.poll_background().await.expect("poll failed load");
+
+    assert_eq!(app.session_id, original);
+    assert_eq!(app.composer.input, "draft before and during the switch");
+    assert!(app.session_drafts.is_empty());
+    assert!(
+        app.operator_commands
+            .last()
+            .unwrap()
+            .output
+            .contains("session switch failed: fixture load failed")
+    );
+    app.stop_event_stream();
+}
+
 #[test]
 fn command_menu_scroll_advances_without_recentering() {
     let mut app = test_app();

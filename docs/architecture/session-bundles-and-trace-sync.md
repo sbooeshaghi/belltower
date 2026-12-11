@@ -531,11 +531,11 @@ Remote sync is append-only replication of verified session evidence.
 The filesystem remote stores immutable snapshots in a shared SQLite content store.
 `belltower session push` validates the bundle and advances its branch head with
 compare-and-swap. `belltower session pull` restores the current head, or an
-older snapshot selected with `--bundle-hash`. Previously published directory
-bundles remain readable. When that session is next published, the remote indexes
-its existing immutable file ranges in place. Keep those directories with the
-SQLite database when moving a remote. A pull stages and validates the result
-before publishing it.
+older snapshot selected with `--bundle-hash`. The content database stores all bytes for these
+snapshots. Move the database and the session head files together when moving
+a remote. Start a fresh remote and push the original bundles or task archives
+when replacing an obsolete private storage format. A pull stages and validates
+the result before publishing it.
 
 `bt-record push <task.bttrace> --remote <dir>` validates a whole task and returns
 its existing archive snapshot hash. `bt-record pull <snapshot-hash> --remote
@@ -575,9 +575,9 @@ validate, inspect or diff, then retry or create a continuation branch.
 
 This is compare-and-swap semantics. It prevents silent overwrite in
 multi-actor scenarios without introducing Git-like merge behavior.
-The filesystem-backed implementation also serializes head updates with a small
-remote state lock so two local push processes cannot both pass the same CAS
-check and race while writing the head file. A future HTTP registry should expose
+The filesystem remote holds an exclusive OS file lock for each session from
+the head comparison through publication. A competing push can retry when the
+writer exits, including after forced termination. A future HTTP registry should expose
 the same atomic `advance from A to B` operation instead of relying on client-side
 locking.
 

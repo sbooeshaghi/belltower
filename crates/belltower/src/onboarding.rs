@@ -74,14 +74,14 @@ pub(super) async fn search() -> Result<()> {
             api_key_env: None,
             api_key_command: None,
         };
-        if !inspect_web_status(&config)?
-            .backends
-            .iter()
-            .any(|b| b.backend_id == backend.id && b.is_ready())
+        let descriptor = backend.credential_descriptor();
+        if bt_auth::CredentialResolver::new()?
+            .resolve_api_key(&descriptor)
+            .is_ok_and(|key| key.is_some())
         {
-            run_web_login(args.clone()).await?;
+            offer_shell_key(&descriptor)?;
         } else {
-            offer_shell_key(&backend.credential_descriptor())?;
+            run_web_login(args.clone()).await?;
         }
         return run_web_configure(args).await;
     }

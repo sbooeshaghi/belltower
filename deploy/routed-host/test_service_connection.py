@@ -1,5 +1,6 @@
 """Run a packaged native service through enrollment, account discovery and a second client."""
 import asyncio
+import io
 import json
 import os
 from pathlib import Path
@@ -9,10 +10,31 @@ import tempfile
 import unittest
 from urllib.parse import parse_qs, urlsplit
 import uuid
+import zipfile
 
-from aiohttp import ClientSession, DummyCookieJar
+from aiohttp import DummyCookieJar, web
+from aiohttp.test_utils import TestServer
 from linux_service import healthy
 from routed_test_client import login, router_fixture, signed_in
+from test_router import PEOPLE
+
+
+PROMPT = "Plot the mean signal from observations.txt."
+FIGURE = b'<svg xmlns="http://www.w3.org/2000/svg"><rect width="5" height="2"/></svg>\n'
+PLOT = """awk '{s+=$1} END {printf "<svg xmlns=\\"http://www.w3.org/2000/svg\\"><rect width=\\"%g\\" height=\\"2\\"/></svg>\\n",s/NR}' observations.txt >> figure.svg"""
+REPLY = "The mean signal is 5. The plot is in figure.svg."
+
+
+async def model_completion(request):
+    messages = (await request.json())["messages"]
+    if any(m["role"] == "tool" for m in messages):
+        delta, finish = {"content": REPLY}, "stop"
+    else:
+        delta = {"tool_calls": [{"index": 0, "id": "plot", "type": "function",
+                                 "function": {"name": "shell", "arguments": json.dumps({"command": PLOT})}}]}
+        finish = "tool_calls"
+    chunk = {"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+    return web.Response(text="data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n", content_type="text/event-stream")
 
 
 @unittest.skipUnless(os.getenv("BT_TEST_LINUX_BUNDLE"), "requires a native Linux release bundle")
@@ -27,6 +49,20 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
         await site.start()
         resources, state, config = root / "resources", root / "state", root / "config"
         resources.mkdir()
+        config.mkdir()
+        model = web.Application()
+        async def models(request):
+            return web.json_response({"data": [{"id": "handoff-model"}]})
+        model.router.add_get("/v1/models", models)
+        model.router.add_post("/v1/chat/completions", model_completion)
+        upstream = TestServer(model)
+        await upstream.start_server()
+        self.addAsyncCleanup(upstream.close)
+        (config / "config.toml").write_text(
+            '[defaults]\ndefault_connection = "handoff"\n[connections.handoff]\n'
+            f'provider = "openai-compatible"\nbase_url = "{upstream.make_url("/v1")}"\n'
+            'default_model = "handoff-model"\nauth_sources = ["env:BT_HANDOFF_KEY"]\n'
+        )
         runtime = bundle / "belltower-host"
         manifest = json.loads((runtime / "runtime.json").read_text())
         (resources / "runtime.json").write_text(json.dumps(dict(manifest, origin=origin)))
@@ -38,7 +74,8 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         base = f"http://127.0.0.1:{port}"
-        env = dict(os.environ, HOME=str(root), SSL_CERT_FILE=str(root / "router.pem"), BELLTOWER_HOST_NAME="Lab Linux")
+        env = dict(os.environ, HOME=str(root), SSL_CERT_FILE=str(root / "router.pem"), BELLTOWER_HOST_NAME="Lab Linux",
+                   BELLTOWER_CONFIG_DIR=str(config), BELLTOWER_AUTH_STORE="file", BT_HANDOFF_KEY="fixture")
         gateway = bundle / "belltower-host/gateway"
         async def command(action):
             return await asyncio.create_subprocess_exec(gateway, action, resources, state, config, str(port), "local",
@@ -54,12 +91,21 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                 if daemon.returncode is not None:
                     self.fail((await daemon.stderr.read()).decode())
                 await asyncio.sleep(.05)
-        native_auth = {"Authorization": "Bearer " + (state / "server.token").read_text().strip()}
-        async with ClientSession() as native:
-            response = await native.post(base + "/sessions", headers=native_auth, json={
-                "connection_id":"local", "project_root":str(root), "display_name":"Terminal draft"})
-            self.assertLess(response.status, 300)
-            private = (await response.json())["session"]["session_id"]
+        project = root / "Terminal project"
+        project.mkdir()
+        (project / "observations.txt").write_bytes(b"2\n8\n")
+        run = await asyncio.create_subprocess_exec(
+            bundle / "belltower", "run", "--server", base, "--token-file", state / "server.token",
+            "--connection", "handoff", "--no-setup", "--prompt", PROMPT, "--json", cwd=project,
+            env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        self.addAsyncCleanup(stop, run)
+        out, err = await asyncio.wait_for(run.communicate(), 30)
+        self.assertEqual(run.returncode, 0, err.decode())
+        terminal = json.loads(out)
+        private = terminal["session_id"]
+        self.assertEqual(terminal["turn_status"], "awaiting_approval", terminal)
+        self.assertFalse((project / "figure.svg").exists())
 
         async with client(cookie_jar=DummyCookieJar()) as http:
             owner, guest = await login(http, origin, "first"), await login(http, origin, "second")
@@ -92,7 +138,20 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                 space = info["space"]
                 path = "/w/" + space
                 chats = (await (await mine("GET", path + "/chats")).json())["sessions"]
-                self.assertIn(private, [chat["session_id"] for chat in chats])
+                opened = next(chat for chat in chats if chat["session_id"] == private)
+                self.assertEqual(opened["project_root"], str(project))
+                cli_path = f"{path}/sessions/{private}"
+                location = await (await mine("GET", cli_path + "/location")).json()
+                self.assertEqual(location["root_session_id"], private)
+                self.assertEqual(location["active_branch_id"], terminal["branch_id"])
+                await self.approve_plot(mine, mine, cli_path, PEOPLE["first"][0])
+                self.assertEqual((project / "figure.svg").read_bytes(), FIGURE)
+                (state / "files" / "Lab").mkdir()
+                folders = await (await mine("GET", path + "/projects")).json()
+                self.assertIn("Lab", folders["folders"])
+                remote = await (await mine("POST", path + "/sessions", json={"project": "Lab", "audience": []})).json()
+                self.assertEqual(remote["session"]["project_root"], str(state / "files" / "Lab"))
+                self.assertNotEqual(remote["session"]["session_id"], private)
                 self.assertEqual((await theirs("GET", "/api/workspace?space=" + space)).status, 404)
                 shared = await (await mine("POST", path + "/sessions", json={"display_name":"Review"})).json()
                 invite = await (await mine("POST", f"/api/spaces/{space}/invite", json={})).json()
@@ -117,6 +176,71 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((await hosts(owner))[0]["online"])
             self.assertTrue(await healthy(base, state / "server.token"))
 
+    async def approve_plot(self, reader, approver, path, subject, *, requester=None):
+        async def window():
+            response = await reader("GET", path + "/chat/window")
+            self.assertEqual(response.status, 200, await response.text())
+            page = await response.json()
+            return sorted(page["events"] + page["context"], key=lambda row: row["seq_id"])
+
+        async with asyncio.timeout(20):
+            while True:
+                events = await window()
+                pending = [e for e in events if "ToolApprovalRequested" in e["payload"]]
+                if pending:
+                    break
+                await asyncio.sleep(.05)
+        messages = [row["payload"]["MessageAppended"]["message"] for row in events
+                    if "MessageAppended" in row["payload"]]
+        question, = [m for m in messages if m["role"] == "User" and m["parts"] == [{"Text": {"text": PROMPT}}]]
+        if requester is not None:
+            self.assertEqual(question["participant"], requester)
+        directory = await approver("GET", path + "/directory")
+        self.assertEqual(directory.status, 200)
+        files = (await directory.json())["entries"]
+        self.assertIn("observations.txt", files)
+        self.assertNotIn("figure.svg", files)
+        pending, = pending
+        request = pending["payload"]["ToolApprovalRequested"]
+        path_with_seq = path + "/approve?request_seq=" + str(pending["seq_id"])
+        body = {"call_id": request["call_id"], "tool_name": "shell", "scope": "Once",
+                "decision": {"Approved": {"decided_at": pending["occurred_at"], "decided_by": "browser",
+                                         "scope": "Once", "source": {"kind": "human"}}}}
+        approved = await approver("POST", path_with_seq, json=body)
+        self.assertEqual(approved.status, 202, await approved.text())
+        async with asyncio.timeout(20):
+            while True:
+                events = await window()
+                if REPLY in json.dumps(events):
+                    break
+                await asyncio.sleep(.05)
+        decisions = [e["payload"]["ToolApprovalResolved"] for e in events if "ToolApprovalResolved" in e["payload"]]
+        self.assertEqual([d["decision"]["Approved"]["decided_by"] for d in decisions], [subject])
+        self.assertEqual([d["call_id"] for d in decisions], [request["call_id"]])
+        result, = [row["payload"]["ToolExecutionFinished"] for row in events if "ToolExecutionFinished" in row["payload"]]
+        self.assertEqual((result["call_id"], result["tool_name"]), (request["call_id"], "shell"))
+        self.assertFalse(result["result"]["is_error"])
+        # Match portable fields shared by the live journal and the frozen archive.
+        proof = {
+            row["event_id"]: row for row in events
+            if any(key in row["payload"] for key in ("ToolApprovalRequested", "ToolApprovalResolved", "ToolExecutionFinished"))
+            or row["payload"].get("MessageAppended", {}).get("message") == question
+        }
+        for client in (reader, approver):
+            figure = await client("GET", path + "/file?path=figure.svg")
+            self.assertEqual(figure.status, 200)
+            self.assertEqual(await figure.read(), FIGURE)
+            trace = await client("GET", path + "/task.bttrace")
+            self.assertEqual(trace.status, 200)
+            with zipfile.ZipFile(io.BytesIO(await trace.read())) as archive:
+                recorded = [json.loads(line)["event"]
+                            for name in archive.namelist() if name.endswith("/events.jsonl")
+                            for line in archive.read(name).splitlines()]
+            by_id = {row["event_id"]: row for row in recorded}
+            for event_id, live in proof.items():
+                for field in ("session_id", "branch_id", "turn_id", "payload"):
+                    self.assertEqual(by_id[event_id][field], live[field], (event_id, field))
+
     async def check_isolated_workspace(self, mine, theirs):
         response = await mine("POST", "/api/spaces", json={"name": "Isolated lab"})
         self.assertEqual(response.status, 200, await response.text())
@@ -131,6 +255,15 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
             token = parse_qs(urlsplit(invite["url"]).fragment)["invite"][0]
             self.assertEqual((await theirs("POST", "/join/" + token)).status, 303)
             self.assertEqual(await (await theirs("GET", file)).read(), b"Observation 1")
+            path = f"/w/{space}/sessions/{chat}"
+            uploaded = await mine("POST", path + "/file?path=observations.txt", data=b"2\n8\n")
+            self.assertEqual(uploaded.status, 201)
+            location = await (await mine("GET", path + "/location")).json()
+            message = {"role": "User", "parts": [{"Text": {"text": PROMPT}}], "message_id": str(uuid.uuid4()),
+                       "created_at": [2026, 1, 0, 0, 0, 0, 0, 0, 0]}
+            sent = await mine("POST", path + "/message", json={"branch_id": location["active_branch_id"], "message": message})
+            self.assertEqual(sent.status, 202, await sent.text())
+            await self.approve_plot(mine, theirs, path, PEOPLE["second"][0], requester=PEOPLE["first"][0])
         finally:
             removed = await mine("POST", f"/api/spaces/{space}/delete", json={})
             self.assertEqual(removed.status, 200, await removed.text())

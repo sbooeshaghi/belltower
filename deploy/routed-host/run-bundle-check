@@ -1,0 +1,11 @@
+#!/bin/sh
+# Exercise the packaged gateway interpreter, modules and OpenSSL on the runner's native Linux.
+set -eu
+bundle=$(cd "$1" && pwd)
+checks=$(cd "$(dirname "$0")" && pwd)
+check="$checks/$2"
+shift 2
+base="$bundle/belltower-host/gateway-lib"
+export BT_TEST_LINUX_BUNDLE="$bundle" PYTHONHOME="$base" PYTHONPATH="$checks" PYTHONDONTWRITEBYTECODE=1
+export PATH="$base/bin:$PATH"
+exec "$base"/lib/ld-musl-*.so.1 --library-path "$base/lib" "$base/bin/python" -sP "$check" "$@"

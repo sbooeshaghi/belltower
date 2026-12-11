@@ -62,6 +62,7 @@ struct TestServer {
     base_url: String,
     token: String,
     runtime: Arc<BelltowerRuntime>,
+    catalogs: super::ModelCatalog,
     _temp_dir: Option<TempDir>,
     handle: JoinHandle<()>,
     process: Option<(
@@ -11502,6 +11503,82 @@ async fn cancel_during_in_flight_turn_drops_pending_steer_follow_up() {
     assert_eq!(requests.len(), 2);
 }
 
+#[tokio::test]
+async fn model_picker_reports_an_expired_probes_failure_and_recovers() {
+    use bt_core::ConnectionReadinessState;
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let probe_calls = calls.clone();
+    let models = get(move || {
+        let count = probe_calls.fetch_add(1, Ordering::SeqCst);
+        async move {
+            let model = if count == 1 { "alternate" } else { "preferred" };
+            Json(json!({"data": [{"id":model}]}))
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let provider = tokio::spawn(async move {
+        axum::serve(listener, Router::new().route("/v1/models", models))
+            .await
+            .unwrap();
+    });
+    let id = ConnectionId::new("lab");
+    let mut config = BelltowerConfig::from_embedded().unwrap();
+    config.connections.push(ConnectionDescriptor {
+        id: id.clone(),
+        provider: "openai-compatible".into(),
+        base_url: format!("http://{addr}/v1").parse().unwrap(),
+        default_model: "preferred".into(),
+        auth_methods: vec![],
+        auth_sources: vec![],
+        model_fallbacks: vec![],
+        discoverable_model_selectors: vec![],
+    });
+    let server = spawn_server(config).await;
+    let client = api_client(&server);
+    let inventory = async || {
+        client
+            .connection_model_inventory(&id)
+            .await
+            .unwrap()
+            .connections
+            .remove(0)
+    };
+    assert_eq!(
+        inventory().await.readiness_state,
+        ConnectionReadinessState::Ready
+    );
+    assert_eq!(
+        inventory().await.readiness_state,
+        ConnectionReadinessState::Ready
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    {
+        let mut slot = server.catalogs[&id].lock().await;
+        slot.as_mut().unwrap().0 -= std::time::Duration::from_secs(301);
+    }
+    let failed = inventory().await;
+    assert_eq!(
+        failed.readiness_state,
+        ConnectionReadinessState::ConfiguredModelUnavailable
+    );
+    assert!(!failed.probe_ready);
+    assert!(
+        failed
+            .models
+            .iter()
+            .all(|model| model.model_id != "preferred")
+    );
+    assert_eq!(
+        inventory().await.readiness_state,
+        ConnectionReadinessState::Ready
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    provider.abort();
+}
+
 async fn spawn_server(config: BelltowerConfig) -> TestServer {
     let temp_dir = TempDir::new().expect("tempdir");
     let database_path = temp_dir.path().join("belltower.sqlite");
@@ -11551,7 +11628,8 @@ async fn start_test_server(
     // Mirror production startup: the wake pump dispatches wake-mode
     // related-session messages to idle destinations.
     crate::agent_tools::spawn_wake_pump(state.clone());
-    let app = build_app(state.clone());
+    let catalogs = super::model_catalog(&state);
+    let app = build_app(state.clone(), catalogs.clone());
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let handle = tokio::spawn(async move {
@@ -11568,6 +11646,7 @@ async fn start_test_server(
         base_url: format!("http://{addr}/"),
         token,
         runtime,
+        catalogs,
         _temp_dir: temp_dir,
         handle,
         process: None,

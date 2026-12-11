@@ -38,7 +38,8 @@ async function setup() {
         status.textContent = 'Your workspace is ready.';
         sessionStorage.removeItem(key); return;
       }
-      if (peer && peer.status !== 503) break;
+      // Approval precedes the server's signed claim (404) and relay connection (503).
+      if (peer && peer.status !== 404 && peer.status !== 503) break;
       await new Promise(resolve => setTimeout(resolve, 1000));
     }
     status.textContent = 'Check belltower host status on the server, then try again.';

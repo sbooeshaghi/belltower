@@ -202,6 +202,11 @@ This behavior should explicitly match Codex-style interaction.
   while pending, failures land in visible history with the command label).
   Session switches abort queued commands rather than letting them apply to
   the wrong session. Operator-command recording is preserved on every path.
+- During an interactive TUI process, `Ctrl-T` opens a fresh composer and
+  `Ctrl-P` or `Ctrl-N` restores the destination session's unsent draft and
+  cursor. A session with a local draft remains reachable before its first
+  journal event. A failed session load leaves the current draft available.
+  `Ctrl-Y` restores text cut within the current session's composer.
 - `/inspect tool <call-id>` drills into a specific tool call in detail without rerendering prior transcript output.
 - Humans and agents should share the same inspection concept and data model.
 

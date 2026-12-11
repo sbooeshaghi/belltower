@@ -265,7 +265,7 @@ export function newChatComposer({hosted, projectBase = '/workspace', workspaceAc
   }
   const people = () => mentionOptions(hosted.members.filter(person => readers === null ||
     person.subject === hosted.account.subject || readers.includes(person.subject)));
-  bindMentions(field, find('draft-mention'), find('draft-mentions'), people, () => { save(); update(); });
+  bindMentions(field, find('draft-mention'), find('draft-mentions'), people, () => { save(); update(); }, !hosted.text_only);
   const openProject = projectPicker(find('draft-project-dialog'), projectBase, listProjects, folder => { project = folder; save(); update(); });
   find('draft-project').onclick = () => openProject(project,find('draft-project'));
   find('draft-limits').onclick = () => editLimits(budget,value => { budget=value; save(); update(); });

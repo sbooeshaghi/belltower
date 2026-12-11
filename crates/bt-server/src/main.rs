@@ -250,7 +250,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     billing::spawn_reconciliation(state.runtime.clone());
     trace.mark("server.ready");
     let fixed_root = state.runtime.workspace().container_root();
-    let mut app = build_app(state.clone());
+    let mut app = build_app(state.clone(), model_catalog(&state));
     if args.web {
         eprintln!("Workspace: {}", server_url.join("workspace")?);
         eprintln!("Server token file: {endpoint_auth_token_path}");
@@ -304,15 +304,18 @@ type ModelCatalog = Arc<
     >,
 >;
 
-fn build_app(state: AppState) -> Router {
-    let catalogs: ModelCatalog = Arc::new(
+fn model_catalog(state: &AppState) -> ModelCatalog {
+    Arc::new(
         state
             .runtime
             .connections()
             .into_iter()
             .map(|connection| (connection.id, tokio::sync::Mutex::new(None)))
             .collect(),
-    );
+    )
+}
+
+fn build_app(state: AppState, catalogs: ModelCatalog) -> Router {
     let protected = Router::new()
         .route("/chats", get(list_chats))
         .route("/projects", get(workspace_files::projects))
@@ -2035,36 +2038,27 @@ async fn connection_model_inventory(
         .find(|c| c.id == connection_id)
         .map(|c| &c.default_model);
     let mut cache = slot.lock().await;
-    if cache
-        .as_ref()
-        .is_some_and(|(_, item)| Some(&item.default_model) != configured_model)
+    if let Some((stamp, value)) = cache.as_ref()
+        && Some(&value.default_model) == configured_model
+        && stamp.elapsed() < std::time::Duration::from_secs(300)
     {
-        *cache = None;
+        return Ok(Json(ConnectionModelsResponse {
+            connections: vec![value.clone()],
+        }));
     }
-    let fresh = cache
-        .as_ref()
-        .is_some_and(|(stamp, _)| stamp.elapsed() < std::time::Duration::from_secs(300));
-    if !fresh {
-        let result = inspect_connection_model_inventory(config.as_ref(), &connection_id).await;
-        match result {
-            Ok(value) if value.probe_ready => {
-                state
-                    .runtime
-                    .image_capabilities()
-                    .observe(&connection_id, &value.models);
-                *cache = Some((std::time::Instant::now(), value));
-            }
-            Ok(value) if cache.is_none() => {
-                return Ok(Json(ConnectionModelsResponse {
-                    connections: vec![value],
-                }));
-            }
-            Err(error) if cache.is_none() => return Err(error.into()),
-            _ => {}
-        }
+
+    // Only a successful probe can satisfy the next lookup from cache.
+    *cache = None;
+    let value = inspect_connection_model_inventory(config.as_ref(), &connection_id).await?;
+    if value.probe_ready {
+        state
+            .runtime
+            .image_capabilities()
+            .observe(&connection_id, &value.models);
+        *cache = Some((std::time::Instant::now(), value.clone()));
     }
     Ok(Json(ConnectionModelsResponse {
-        connections: vec![cache.as_ref().expect("cached inventory").1.clone()],
+        connections: vec![value],
     }))
 }
 

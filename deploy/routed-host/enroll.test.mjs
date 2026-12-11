@@ -39,13 +39,16 @@ test('a server approval survives ORCID and opens the matching route only when co
     }
     assert.equal(path, '/connect/hosts/' + pin);
     assert.equal(returned.element('clients').hidden, true);
-    return ++probes === 1 ? new Response(null,{status:503}) : Response.json({certificate:'test'});
+    probes++;
+    if (probes === 1) return new Response(null,{status:404});
+    if (probes === 2) return Response.json({code:'host_offline'},{status:503});
+    return Response.json({certificate:'test'});
   });
   await returned.done;
   assert.equal(returned.element('action').textContent, 'Approve server');
   assert.equal(returned.element('code').textContent, 'BBBBBBBB');
   await returned.element('action').onclick();
-  assert.equal(probes, 2);
+  assert.equal(probes, 3);
   assert.equal(returned.element('clients').hidden, false);
   assert.equal(returned.element('desktop').href, 'belltower://' + origin + route);
   assert.equal(returned.element('browser').href, route);

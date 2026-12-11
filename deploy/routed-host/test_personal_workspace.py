@@ -106,10 +106,14 @@ class PersonalWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(posted.status, 200, await posted.text())
             history = await cli.get(self.native + "/sessions/" + root + "/chat/window", headers=auth)
             self.assertIn(message["text"], await history.text())
-            for method, target in [("get",path+"/file?path=notes"), ("post",path+"/terminal"),
-                                   ("post",path+"/message"), ("post",path+"/approve"), ("get",self.base+"/projects")]:
-                denied = await getattr(self.client, method)(target, headers=self.guest)
-                self.assertEqual(denied.status,403,target)
+            for action in ("file?path=notes", "directory", "task.bttrace", "approvals"):
+                denied = await self.client.get(path+"/"+action, headers=self.guest)
+                self.assertEqual(denied.status, 403, action)
+            for action in ("terminal", "message", "spawn", "approve", "answer", "cancel", "budget", "approval-mode", "name"):
+                denied = await self.client.post(path+"/"+action, headers=self.guest)
+                self.assertEqual(denied.status, 403, action)
+            for action in ("projects", "connections"):
+                self.assertEqual((await self.client.get(self.base+"/"+action, headers=self.guest)).status, 403, action)
             extra = await self.client.post("/api/spaces", headers=self.owner, json={"name":"Isolated"})
             self.assertEqual(extra.status,409)
             self.assertIn("belltower service containers",await extra.text())
