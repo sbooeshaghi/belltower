@@ -165,6 +165,19 @@ test('opening the model picker twice shares one inventory request', async t => {
   assert.equal(count,2);
 });
 
+test('a failed provider probe replaces stale readiness and is retried after setup', async t => {
+  let now = 0, ready = true;
+  t.mock.method(Date,'now',() => now);
+  t.mock.method(globalThis,'fetch',async () => Response.json({connections:[{probe_ready:ready}]}));
+  const client = liveClient('test');
+  assert.equal((await client.catalog('lab')).connections[0].probe_ready,true);
+  now += 300_001;
+  ready = false;
+  assert.equal((await client.catalog('lab')).connections[0].probe_ready,false);
+  ready = true;
+  assert.equal((await client.catalog('lab')).connections[0].probe_ready,true);
+});
+
 test('the transcript distinguishes a recovered summary failure from a failed answer', () => {
   const event = payload => ({turn_id:'t', payload});
   const error = ordinal => event({CompletionFinished:{llm_call_ordinal:ordinal, finish_reason:'Error'}});

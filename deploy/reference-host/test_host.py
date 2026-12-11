@@ -283,6 +283,24 @@ class HostedTests(HostedCase):
         self.assertEqual((config / "auth.json").read_text(), "rotated credential")
         self.assertEqual((private_config / "auth.json").read_text(), "workspace credential")
 
+    async def test_online_host_reports_workspace_start_failure_to_a_member(self):
+        owner = self.store.login("owner", "Ada")
+        space = self.store.create("owner", "Lab")
+        path = "/w/" + space + "/chats"
+        def headers(cookie):
+            return {"Cookie": COOKIE + "=" + cookie, "X-Belltower-Workspace": "1"}
+        with patch.object(self.app["workers"], "docker", side_effect=OSError("internal engine socket detail")) as docker:
+            stranger = self.store.login("other", "Lin")
+            self.assertEqual((await self.client.get(path, headers=headers(stranger))).status, 404)
+            docker.assert_not_called()
+            with self.assertLogs("gateway", level="WARNING"):
+                response = await self.client.get(path, headers=headers(owner))
+            self.assertEqual(response.status, 503)
+            message = await response.text()
+            self.assertIn("host is online", message)
+            self.assertIn("controller log", message)
+            self.assertNotIn("internal engine socket detail", message)
+
     async def test_workspace_cleanup_can_retry_after_its_container_is_removed(self):
         workers = self.app["workers"]
         space, neighbour = str(uuid.uuid4()), str(uuid.uuid4())

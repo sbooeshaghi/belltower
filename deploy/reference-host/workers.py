@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import tempfile
 import uuid
 from pathlib import Path
@@ -12,6 +13,10 @@ from pathlib import Path
 from workspace_network import start_worker
 
 REPO = Path(__file__).resolve().parents[2]
+
+
+class WorkspaceStartError(RuntimeError):
+    """The authenticated gateway could not start the workspace runtime."""
 
 
 class Workers:
@@ -67,6 +72,12 @@ class Workers:
     async def get(self, space):
         if str(uuid.UUID(space)) != space:
             raise ValueError("Invalid workspace.")
+        try:
+            return await self._open(space)
+        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
+            raise WorkspaceStartError() from error
+
+    async def _open(self, space):
         async with self.lock:
             current = self.active.get(space)
             if current and current[0].returncode is None:

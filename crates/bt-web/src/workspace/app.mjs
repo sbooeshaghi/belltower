@@ -1530,7 +1530,7 @@ async function start() {
   }
   const actionEvent = event => actionOriginals.get(event) ?? event;
   async function refreshChildRequests() {
-    if (!live || !root || sessions.size < 2 || document.hidden || $('workspace').hidden || inboxBusy) return;
+    if (!live || !root || sessions.size < 2 || hosted?.text_only || document.hidden || $('workspace').hidden || inboxBusy) return;
     const target = root;
     inboxBusy = true;
     try {
@@ -1557,6 +1557,11 @@ async function start() {
     actionsKey = key;
     container.replaceChildren();
     container.hidden = !approvals.length && !ask;
+    if (hosted?.text_only) {
+      if (approvals.length) container.append(element('p', 'Waiting for the host owner to review the tool request.'));
+      if (ask) container.append(element('p', 'Waiting for the host owner to answer the agent’s question.'));
+      return;
+    }
     for (const event of approvals) {
       const request = actionEvent(event).payload.ToolApprovalRequested;
       const {call_id, tool_name} = request;
@@ -1873,7 +1878,7 @@ async function start() {
   async function loadApprovalSetting() {
     const view = selected, setting = $('chat-approval-setting'), checkbox = $('chat-auto-approve');
     setting.hidden = true;
-    if (!live || !view || directContact) return;
+    if (!live || !view || directContact || hosted?.text_only) return;
     try {
       const enabled = await live.json(modePath(view));
       if (view !== selected) return;
@@ -2765,7 +2770,7 @@ async function start() {
     $('agent-tree').querySelector('[aria-current="true"]')?.focus({preventScroll:true});
   };
   $('usage-subagents').onclick = $('show-agent-graph').onclick;
-  const chooseDraftModel = bindModelPicker({live, sessions, currentView:() => selected, mainSession:() => root, select, drawModel});
+  const chooseDraftModel = bindModelPicker({live, hosted, sessions, currentView:() => selected, mainSession:() => root, select, drawModel});
   document.addEventListener('pointerdown',event => {
     if (!$('task-people').contains(event.target)) $('task-people').open = false;
   });

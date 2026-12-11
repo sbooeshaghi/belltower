@@ -44,17 +44,17 @@ export function liveClient(token, expired, prefix = '', participant) {
   function catalog(connection) {
     const entry = catalogs.get(connection) || {};
     catalogs.set(connection, entry);
-    if (!entry.pending && (!entry.value || Date.now() - entry.updated >= 300_000)) {
+    // Recheck a failed probe when the picker reopens after host configuration.
+    const ready = entry.value?.connections?.[0]?.probe_ready;
+    if (!entry.pending && (!ready || Date.now() - entry.updated >= 300_000)) {
       entry.pending = request('/models/connections/' + encodeURIComponent(connection))
         .then(response => response.json()).then(value => {
-          if (value.connections?.[0]?.probe_ready || !entry.value) {
-            entry.value = value; entry.updated = Date.now();
-          }
-          return entry.value;
+          entry.value = value;
+          entry.updated = Date.now();
+          return value;
         }).finally(() => { entry.pending = null; });
-      if (entry.value) entry.pending.catch(() => {});
     }
-    return entry.value ?? entry.pending;
+    return entry.pending ?? entry.value;
   }
 
   const routes = new Map();

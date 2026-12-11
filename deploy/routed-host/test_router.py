@@ -132,6 +132,12 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(pin, [row["pin"] for row in (await (await self.client.get(directory, headers=other)).json())["hosts"]])
             offline = (await (await self.client.get(directory, headers=browser)).json())["hosts"]
             self.assertFalse(next(row for row in offline if row["pin"] == pin)["online"])
+            peer = "/connect/hosts/" + pin
+            self.assertEqual((await self.client.get(peer)).status, 401)
+            self.assertEqual((await self.client.get("/connect/hosts/" + "0"*64, headers=browser)).status, 404)
+            unavailable = await self.client.get(peer, headers=browser)
+            self.assertEqual(unavailable.status, 503)
+            self.assertEqual(await unavailable.json(), {"code":"host_offline"})
             ws = await self.client.ws_connect("/connect/control/"+pin, headers=auth | {"X-Belltower-Control":"ack-v1", "X-Belltower-Host-Name":"evolution"})
             await ws.send_str(base64.b64encode(cert).decode())
             self.assertTrue((await ws.receive_json(timeout=2))["ready"])
