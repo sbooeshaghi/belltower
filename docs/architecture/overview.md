@@ -172,35 +172,9 @@ The event log is append-only, but read paths do not scan serialized enums. Bellt
 
 Replay and export can still reconstruct from the canonical stream, but operational reads are projection-backed.
 
-## Workspace Structure
+## Workspace structure
 
-| Rust crate | What it owns |
-| --- | --- |
-| [belltower](../../crates/belltower) | The CLI launcher for local workspaces, terminal chats, headless runs, and evaluations. |
-| [bt-web](../../crates/bt-web) | The browser workspace, including live chat and shared file previews. |
-| [bt-tui](../../crates/bt-tui) | The interactive terminal UI. |
-| [bt-client](../../crates/bt-client) | The Rust client for authenticated server requests and event streams. |
-| [bt-protocol](../../crates/bt-protocol) | The versioned request, response, error, and event types on the wire. |
-| [bt-server](../../crates/bt-server) | The HTTP API, live event delivery, and the adapters that connect the runtime to providers and tools. |
-| [bt-core](../../crates/bt-core) | IDs, messages, event types, configuration, and traits shared across the harness. |
-| [bt-runtime](../../crates/bt-runtime) | Session and subagent coordination, approvals, queues, and committing turn events. |
-| [bt-agent](../../crates/bt-agent) | The turn loop that reads model responses, requests tools, and continues with their results. |
-| [bt-context](../../crates/bt-context) | Project instructions, prompt assembly, token budgets, and context compaction. |
-| [bt-providers](../../crates/bt-providers) | Model API requests and translation of provider streams into a common completion format. |
-| [bt-auth](../../crates/bt-auth) | Credentials for model and service connections. |
-| [bt-models](../../crates/bt-models) | Local model discovery and recommendations. |
-| [bt-readiness](../../crates/bt-readiness) | Probes that check whether a configured connection and model are available. |
-| [bt-tools](../../crates/bt-tools) | Built-in tools, including file operations, shell, web search, and fetch. |
-| [bt-workspace](../../crates/bt-workspace) | Project execution and file access in a local directory or a Docker worker. |
-| [bt-mcp](../../crates/bt-mcp) | External tool discovery and calls through the Model Context Protocol. |
-| [bt-session](../../crates/bt-session) | The SQLite journal, raw provider chunks, replay, and session bundles. |
-| [bt-recorder](../../crates/bt-recorder) | The `bt-record` binary, external session capture, portable `.bttrace` packages, and the offline viewer. |
-| [bt-otel](../../crates/bt-otel) | Conversion of recorded events into OpenTelemetry spans and OTLP exports. |
-| [bt-eval](../../crates/bt-eval) | Repeated trials through the native client, frozen session evidence, and human or agent grading. |
-
-To inspect a crate's direct dependencies, run `cargo tree -p bt-runtime --edges normal --depth 1` with its package name. [Workspace manifest](../../Cargo.toml) · [Versioned event and trace schemas](../../schema)
-
-The optional Python team host verifies human sign-in and routes browser requests. Its store owns invitations, workspace membership, and chat audiences. Its worker manager starts a private native server and a Docker worker per workspace. [Gateway](../../deploy/reference-host/gateway.py) · [Membership store](../../deploy/reference-host/store.py) · [Worker manager](../../deploy/reference-host/workers.py) · [Worker image](../../containers/workspace/Dockerfile)
+The [system map](system-map.md) identifies each subsystem, its callers, and the state it owns. It traces a local message and a remote collaborator’s approval, and lists the capabilities of each distributed package.
 
 ## Crate Responsibilities
 
