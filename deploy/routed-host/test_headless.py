@@ -93,7 +93,8 @@ class HeadlessTests(unittest.IsolatedAsyncioTestCase):
                         fields = {k: v[0] for k, v in parse_qs(urlsplit(approval["approval"]).fragment).items()}
                         self.assertEqual((fields.pop("client"), fields["pin"], fields["challenge"][:8].upper()),
                                          ("headless", pin, approval["code"]))
-                        self.assertEqual((await http.get(origin + "/connect/hosts/" + pin, headers=owner)).status, 503)
+                        # The host is enrolled only after its owner approves the code.
+                        self.assertEqual((await http.get(origin + "/connect/hosts/" + pin, headers=owner)).status, 404)
                         self.assertEqual((await http.post(origin + "/connect/desktop/approve", headers=owner,
                                                          data=fields)).status, 200)
                         await stage("online")
