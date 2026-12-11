@@ -151,7 +151,7 @@ pub use types::{
     SequencedMessageRecord, SessionBudgetProjection, SessionControlProjection,
     SessionInspectionMetrics, SessionSettingsRevisionProjection, SessionTurnAdmission,
     SteerProjection, ToolOperationRecoveryRecord, ToolRunProjection, TranscriptPage,
-    TurnRecoveryRecord, VisibleRelatedMessage,
+    TurnRecoveryRecord, UserMessageReceipt, VisibleRelatedMessage,
 };
 
 impl SqliteSessionStore {
@@ -1520,7 +1520,8 @@ impl SqliteSessionStore {
         expected_settings_revision_id: u64,
         cancel_clear_event: &EventEnvelope,
         started_events: &[EventEnvelope],
-        queued_events: &[EventEnvelope],
+        queued_audit: Option<&EventEnvelope>,
+        participants: Option<bt_core::ParticipantDirectory>,
     ) -> Result<SessionTurnAdmission> {
         let tx = self
             .connection
@@ -1541,22 +1542,41 @@ impl SqliteSessionStore {
                 settings_revision_id: current_settings_revision_id,
             });
         }
-        validate_turn_admission_events(
+        let (branch, message) = validate_turn_admission_events(
             session_id,
             expected_settings_revision_id,
             cancel_clear_event,
             started_events,
-            queued_events,
+            queued_audit,
         )?;
-
+        let event_id = bt_core::EventId(message.message_id.0);
+        if let Some(receipt) = Self::user_message_receipt_in(&tx, session_id, branch, message)? {
+            return Ok(SessionTurnAdmission::Existing(receipt));
+        }
         if Self::session_budget_exhausted_in_tx(&tx, session_id)? {
             return Ok(SessionTurnAdmission::BudgetExhausted);
         }
 
         let mut commit = JournalCommit::default();
+        if let Some(names) = participants
+            && let Some(record) = Self::record_participants_in_tx(&tx, session_id, branch, names)?
+        {
+            commit.events.push(record);
+        }
         if Self::session_has_pending_work_in_tx(&tx, session_id)? {
-            for event in queued_events {
-                commit.append(&tx, event.clone())?;
+            let mut queued = EventEnvelope::new(
+                session_id,
+                branch,
+                SpanKind::Agent,
+                EventPayload::SessionQueuedMessageEnqueued {
+                    message: message.clone(),
+                    settings_revision_id: expected_settings_revision_id,
+                },
+            );
+            queued.event_id = event_id;
+            commit.append(&tx, queued)?;
+            if let Some(audit) = queued_audit {
+                commit.append(&tx, audit.clone())?;
             }
             let position = tx
                 .query_row(
@@ -1574,8 +1594,11 @@ impl SqliteSessionStore {
         if Self::cancel_requested_in_tx(&tx, session_id)? {
             commit.append(&tx, cancel_clear_event.clone())?;
         }
-        for event in started_events {
-            commit.append(&tx, event.clone())?;
+        for mut event in started_events.iter().cloned() {
+            if matches!(event.payload, EventPayload::MessageAppended { .. }) {
+                event.event_id = event_id;
+            }
+            commit.append(&tx, event)?;
         }
         tx.commit().map_err(storage_error)?;
         Ok(SessionTurnAdmission::Started { commit })

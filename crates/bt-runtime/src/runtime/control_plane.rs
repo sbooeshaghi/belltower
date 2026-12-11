@@ -634,7 +634,14 @@ impl BelltowerRuntime {
         branch: &BranchRecord,
         message: Message,
     ) -> Result<UserMessageAdmission> {
-        self.record_participants(session.session_id, branch.branch_id)?;
+        if let Some(receipt) = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .user_message_receipt(session.session_id, branch.branch_id, &message)?
+        {
+            return Ok(receipt.into());
+        }
         let mut settings_revision_id = session.settings_revision_id;
         for _ in 0..8 {
             let turn_session = self.session_for_settings_revision(session, settings_revision_id)?;
@@ -674,15 +681,6 @@ impl BelltowerRuntime {
                 TurnStartSource::UserMessage,
                 None,
             );
-            let queued_event = EventEnvelope::new(
-                session.session_id,
-                branch.branch_id,
-                SpanKind::Agent,
-                EventPayload::SessionQueuedMessageEnqueued {
-                    message: message.clone(),
-                    settings_revision_id,
-                },
-            );
             let queued_audit_event = operator_command_event(
                 session.session_id,
                 branch.branch_id,
@@ -696,8 +694,9 @@ impl BelltowerRuntime {
                 settings_revision_id,
                 cancel_clear_event,
                 vec![message_event, turn_started_event],
-                vec![queued_event, queued_audit_event],
+                queued_audit_event,
             )? {
+                SessionTurnAdmission::Existing(receipt) => return Ok(receipt.into()),
                 SessionTurnAdmission::Started { .. } => {
                     return Ok(UserMessageAdmission::Started(AdmittedTurn::new(
                         session.session_id,

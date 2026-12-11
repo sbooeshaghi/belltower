@@ -949,6 +949,7 @@ async fn send_message(
             detach_session_turn(&state, session.clone(), branch.clone(), started);
             SendMessageOutcome::Dispatched
         }
+        UserMessageAdmission::AlreadyDispatched => SendMessageOutcome::Dispatched,
         UserMessageAdmission::Queued { position } => SendMessageOutcome::Queued { position },
     };
     Ok((

@@ -10705,13 +10705,15 @@ async fn a_model_switch_names_both_models_in_the_next_provider_request() {
 async fn followup_reaches_the_next_provider_call_in_the_same_turn() {
     let gate = Arc::new(tokio::sync::Notify::new());
     let provider = spawn_mock_safe_tool_provider(Some(gate.clone())).await;
-    let server = spawn_server(config_for_mock_provider(&provider.base_url)).await;
-    let api = api_client(&server);
     let project = TempDir::new().unwrap();
+    let database = project.path().join("journal.sqlite");
+    let config = config_for_mock_provider(&provider.base_url);
+    let server = spawn_server_with_database_path(config.clone(), &database).await;
+    let api = api_client(&server);
     let created = api
         .create_session(
             &serde_json::from_value(json!({
-                "project_root":project.path(), "connection_id":"local", "model_id":"fixture-model"
+                "project_root":server.project_root, "connection_id":"local", "model_id":"fixture-model"
             }))
             .unwrap(),
         )
@@ -10725,23 +10727,51 @@ async fn followup_reaches_the_next_provider_call_in_the_same_turn() {
             message,
         }
     };
-    api.send_message(
-        id,
-        &send(Message::text(Role::User, "list the files"), "Ada"),
-    )
-    .await
-    .unwrap();
-    let queued = api
-        .send_message(
-            id,
-            &send(Message::text(Role::User, "check the CSV too"), "Lin"),
-        )
-        .await
-        .unwrap();
-    assert!(matches!(queued.outcome, SendMessageOutcome::Queued { .. }));
+    let first = send(Message::text(Role::User, "list the files"), "Ada");
+    let next = send(Message::text(Role::User, "check the CSV too"), "Lin");
+    // A lost HTTP response can race the original request or arrive after a restart.
+    let (one, two) = tokio::join!(api.send_message(id, &first), api.send_message(id, &first));
+    let dispatched = one.unwrap();
+    assert_eq!(dispatched.outcome, SendMessageOutcome::Dispatched);
+    assert_eq!(two.unwrap(), dispatched);
+    let queued = api.send_message(id, &next).await.unwrap();
+    assert_eq!(queued.outcome, SendMessageOutcome::Queued { position: 1 });
+    assert_eq!(api.send_message(id, &next).await.unwrap(), queued);
     gate.notify_one();
     settle(&api, id).await;
     assert_eq!(api.session_turns(id).await.unwrap().turns.len(), 1);
+    let journal = api.session_events(id, None).await.unwrap();
+    assert_eq!(
+        journal
+            .events
+            .iter()
+            .filter(|e| matches!(e.payload, EventPayload::ToolExecutionFinished { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        journal
+            .events
+            .iter()
+            .filter(|e| matches!(e.payload, EventPayload::SessionQueuedMessageEnqueued { .. }))
+            .count(),
+        1
+    );
+    drop(server);
+
+    // An acknowledgment must not require the original provider to still exist.
+    let mut offline = config;
+    offline
+        .connections
+        .retain(|c| c.id != ConnectionId::new("local"));
+    let server = spawn_server_with_database_path(offline, &database).await;
+    let api = api_client(&server);
+    let stream = server.runtime.subscribe();
+    for request in [&first, &next] {
+        assert_eq!(api.send_message(id, request).await.unwrap(), dispatched);
+    }
+    assert_eq!(api.session_events(id, None).await.unwrap(), journal);
+    assert!(stream.is_empty());
     let requests = provider.requests.as_ref().unwrap().lock().unwrap();
     assert_eq!(requests.len(), 2);
     let continuation = requests[1]["messages"].as_array().unwrap();
@@ -10753,6 +10783,136 @@ async fn followup_reaches_the_next_provider_call_in_the_same_turn() {
             .contains("[Lin] check the CSV too")
     );
     assert!(continuation.iter().any(|message| message["role"] == "tool"));
+}
+
+#[tokio::test]
+async fn message_retries_check_scope_content_images_and_queue_clears() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let provider = spawn_mock_safe_tool_provider(Some(gate.clone())).await;
+    let server = spawn_server(config_for_mock_provider(&provider.base_url)).await;
+    let api = api_client(&server);
+    let create = serde_json::from_value(json!({
+        "project_root":server.project_root, "connection_id":"local", "model_id":"fixture-model"
+    }))
+    .unwrap();
+    let created = api.create_session(&create).await.unwrap();
+    let other = api.create_session(&create).await.unwrap();
+    let id = created.session.session_id;
+    let branch_id = created.branch.branch_id;
+    let branch = api
+        .create_branch(
+            id,
+            &CreateBranchRequest {
+                from_branch_id: branch_id,
+                from_event_id: None,
+                activate: false,
+                carry_summary: false,
+            },
+        )
+        .await
+        .unwrap()
+        .branch;
+    let mut message = Message::text(Role::User, "list the files");
+    let ada: bt_core::ParticipantName = "Ada".to_owned().try_into().unwrap();
+    message.participant = Some(ada.clone());
+    let first = SendMessageRequest { branch_id, message };
+    let mut chat = bt_protocol::PostChatRequest {
+        branch_id,
+        message_id: bt_core::MessageId::new(),
+        participant: ada,
+        text: "list the files".into(),
+        images: vec![],
+    };
+    api.post_chat(id, &chat).await.unwrap();
+    let mut as_agent = first.clone();
+    as_agent.message.message_id = chat.message_id;
+    assert_eq!(
+        api.send_message(id, &as_agent).await.unwrap_err().class(),
+        Some(ErrorClass::Protocol)
+    );
+    api.send_message(id, &first).await.unwrap();
+    chat.message_id = first.message.message_id;
+    assert_eq!(
+        api.post_chat(id, &chat).await.unwrap_err().class(),
+        Some(ErrorClass::Protocol)
+    );
+    let mut changed = first.clone();
+    changed.message.parts = vec![MessagePart::Text {
+        text: "delete a file".into(),
+    }];
+    let mut later = first.clone();
+    later.message.created_at += time::Duration::seconds(1);
+    let mut impersonated = first.clone();
+    impersonated.message.participant = Some("Lin".to_owned().try_into().unwrap());
+    for request in [
+        changed,
+        later,
+        impersonated,
+        SendMessageRequest {
+            branch_id: branch.branch_id,
+            ..first.clone()
+        },
+    ] {
+        assert_eq!(
+            api.send_message(id, &request).await.unwrap_err().class(),
+            Some(ErrorClass::Protocol)
+        );
+    }
+    let elsewhere = SendMessageRequest {
+        branch_id: other.branch.branch_id,
+        ..first
+    };
+    assert_eq!(
+        api.send_message(other.session.session_id, &elsewhere)
+            .await
+            .unwrap_err()
+            .class(),
+        Some(ErrorClass::Protocol)
+    );
+
+    let image =
+        bt_core::ImageInput::from_bytes(include_bytes!("../../../fixtures/images/pixel.gif"))
+            .unwrap();
+    let mut queued = SendMessageRequest {
+        branch_id,
+        message: Message::from_part(Role::User, MessagePart::Image { image }),
+    };
+    let receipt = api.send_message(id, &queued).await.unwrap();
+    assert_eq!(receipt.outcome, SendMessageOutcome::Queued { position: 1 });
+    let next = SendMessageRequest {
+        branch_id,
+        message: Message::text(Role::User, "more work"),
+    };
+    assert_eq!(
+        api.send_message(id, &next).await.unwrap().outcome,
+        SendMessageOutcome::Queued { position: 2 }
+    );
+    assert_eq!(api.send_message(id, &queued).await.unwrap(), receipt);
+    queued.message.images_mut().next().unwrap().data = Some("invalid".into());
+    assert_eq!(
+        api.send_message(id, &queued).await.unwrap_err().class(),
+        Some(ErrorClass::Protocol)
+    );
+    queued.message.images_mut().next().unwrap().data = None;
+    assert_eq!(api.send_message(id, &queued).await.unwrap(), receipt);
+    assert_eq!(
+        api.clear_session_queue(id)
+            .await
+            .unwrap()
+            .cleared_messages
+            .len(),
+        2
+    );
+    assert!(
+        api.send_message(id, &queued)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("dropped")
+    );
+    gate.notify_one();
+    settle(&api, id).await;
+    assert_eq!(api.session_turns(id).await.unwrap().turns.len(), 1);
 }
 
 #[tokio::test]

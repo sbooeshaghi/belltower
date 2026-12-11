@@ -1818,14 +1818,14 @@ fn turn_admission_starts_once_then_queues_and_claims_oldest_continuation() {
     )
     .with_turn_id(first_turn_id);
     let first_start = turn_started_event(&session, &branch, first_turn_id);
-    let first_queue = queued_message_event(&session, &branch, "first");
     let admission = store
         .admit_turn_or_queue(
             session.session_id,
             session.settings_revision_id,
             &cancel_clear_event(&session, &branch),
             &[first_message, first_start],
-            &[first_queue],
+            None,
+            None,
         )
         .expect("admit first turn");
     assert!(matches!(
@@ -1834,25 +1834,24 @@ fn turn_admission_starts_once_then_queues_and_claims_oldest_continuation() {
     ));
 
     let second_turn_id = TurnId::new();
+    let message = Message::text(Role::User, "second");
+    let second_queue_id = bt_core::EventId(message.message_id.0);
     let second_message = EventEnvelope::new(
         session.session_id,
         branch.branch_id,
         SpanKind::Agent,
-        EventPayload::MessageAppended {
-            message: Message::text(Role::User, "second"),
-        },
+        EventPayload::MessageAppended { message },
     )
     .with_turn_id(second_turn_id);
     let second_start = turn_started_event(&session, &branch, second_turn_id);
-    let second_queue = queued_message_event(&session, &branch, "second");
-    let second_queue_id = second_queue.event_id;
     let admission = store
         .admit_turn_or_queue(
             session.session_id,
             session.settings_revision_id,
             &cancel_clear_event(&session, &branch),
             &[second_message, second_start],
-            &[second_queue],
+            None,
+            None,
         )
         .expect("queue second turn");
     assert!(matches!(
@@ -1944,7 +1943,8 @@ fn turn_transition_primitives_reject_malformed_event_batches() {
             session.settings_revision_id,
             &cancel_clear_event(&session, &branch),
             &[],
-            &[queued_message_event(&session, &branch, "queued")],
+            None,
+            None,
         )
         .expect_err("empty started transition must fail");
     assert!(error.to_string().contains("turn transition"));
@@ -1983,28 +1983,19 @@ fn turn_transition_primitives_reject_malformed_event_batches() {
         .with_turn_id(turn_id),
         turn_started_event(&session, &branch, turn_id),
     ];
-    let duplicate_queue_events = vec![
-        queued_message_event(&session, &branch, "new input"),
-        EventEnvelope::new(
-            session.session_id,
-            branch.branch_id,
-            SpanKind::Agent,
-            EventPayload::SessionQueuedMessageEnqueued {
-                message: Message::text(Role::User, "wrong revision"),
-                settings_revision_id: session.settings_revision_id + 1,
-            },
-        ),
-    ];
+    // Only an audit event is accepted alongside the canonical input.
+    let extra_queue = queued_message_event(&session, &branch, "new input");
     let error = store
         .admit_turn_or_queue(
             session.session_id,
             session.settings_revision_id,
             &cancel_clear_event(&session, &branch),
             &started_events,
-            &duplicate_queue_events,
+            Some(&extra_queue),
+            None,
         )
         .expect_err("duplicate queued transition must fail");
-    assert!(error.to_string().contains("settings revision"));
+    assert!(error.to_string().contains("audit event"));
 
     let continuation_turn_id = TurnId::new();
     let malformed_resolution = vec![
@@ -2246,7 +2237,8 @@ fn reopening_without_rebuild_marker_recovers_active_turn_projection() {
                 .with_turn_id(follow_up_turn_id),
                 turn_started_event(&session, &branch, follow_up_turn_id),
             ],
-            &[queued_message_event(&session, &branch, "follow up")],
+            None,
+            None,
         )
         .expect("queue behind reconstructed active turn");
     assert!(matches!(
@@ -2269,7 +2261,8 @@ fn turn_admission_retries_stale_settings_without_appending_events() {
             session.settings_revision_id + 1,
             &cancel_clear_event(&session, &branch),
             &[turn_started_event(&session, &branch, turn_id)],
-            &[queued_message_event(&session, &branch, "queued")],
+            None,
+            None,
         )
         .expect("stale admission");
     assert_eq!(
@@ -2326,11 +2319,8 @@ fn exhausted_budget_blocks_direct_and_continuation_claims_without_consuming_work
                 .with_turn_id(direct_turn_id),
                 turn_started_event(&session, &branch, direct_turn_id),
             ],
-            &[queued_message_event(
-                &session,
-                &branch,
-                "blocked direct work",
-            )],
+            None,
+            None,
         )
         .expect("evaluate direct admission");
     assert_eq!(admission, SessionTurnAdmission::BudgetExhausted);

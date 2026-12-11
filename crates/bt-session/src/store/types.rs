@@ -239,7 +239,14 @@ pub struct SessionInspectionMetrics {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum UserMessageReceipt {
+    Dispatched,
+    Queued { position: usize },
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum SessionTurnAdmission {
+    Existing(UserMessageReceipt),
     Started {
         commit: super::JournalCommit,
     },
