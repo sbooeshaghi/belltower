@@ -36,6 +36,11 @@ def build_image(source, tag, dockerfile, version):
 def verify_desktop(host):
     # Run the real gateway and credential CLI with two users on container loopback.
     tests = HERE.parent / "routed-host"
+    test_image = subprocess.check_output(
+        ["docker", "build", "--quiet", "--build-arg", f"HOST_IMAGE={host}",
+         "-f", str(HERE / "test-router.Dockerfile"), str(HERE.parent)],
+        text=True,
+    ).strip()
     subprocess.run(
         [
             "docker",
@@ -52,7 +57,7 @@ def verify_desktop(host):
             "BT_SERVER_BIN=/usr/local/bin/bt-server",
             "--mount",
             f"type=bind,src={tests},dst=/opt/belltower/deploy/routed-host,readonly",
-            host,
+            test_image,
             "python3",
             "-m",
             "unittest",
