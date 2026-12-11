@@ -824,13 +824,22 @@ class HostedTests(HostedCase):
             self.assertIn(b"/workspace/Proofs/Lab", output)
             self.assertIn(b"\n42\r\n", output)
 
+        spawned = await request(owner, chat + "/spawn", "POST", json={
+            "parent_branch_id": branch, "objective": "Inspect the observations", "dispatch": False,
+        })
+        child = spawned["child_session"]
+        self.assertEqual(child["parent_session_id"], session["session_id"])
+        self.assertEqual(child["project_root"], session["project_root"])
+        child_file = "sessions/" + child["session_id"] + "/file?path=answer.txt"
+        self.assertEqual(await request(owner, child_file), b"42\n")
+
         archive = await request(owner, chat + "/task.bttrace")
         with zipfile.ZipFile(io.BytesIO(archive)) as trace:
-            records = [json.loads(line) for file in trace.namelist() if file.endswith("/events.jsonl")
-                       for line in trace.read(file).splitlines()]
-        starts = [row["event"]["payload"]["SessionStarted"] for row in records
-                  if "SessionStarted" in row["event"]["payload"]]
-        self.assertEqual([entry["project_root"] for entry in starts], ["/workspace/Proofs/Lab"])
+            events = [json.loads(line)["event"] for name in trace.namelist() if name.endswith("/events.jsonl")
+                      for line in trace.read(name).splitlines()]
+        folders = {event["session_id"]: event["payload"]["SessionStarted"]["project_root"]
+                   for event in events if "SessionStarted" in event["payload"]}
+        self.assertEqual(folders, dict.fromkeys((session["session_id"], child["session_id"]), "/workspace/Proofs/Lab"))
 
     @unittest.skipUnless(
         os.environ.get("BT_TEST_DOCKER") == "1",

@@ -13,14 +13,9 @@ export BT_HOST_STATE="${BT_HOST_STATE:-$state/host}" BELLTOWER_CONFIG_DIR="${BEL
 ./belltower service stop
 
 # Run the actual terminal and remote enrollment in the same network-isolated release environment.
-(
-    base="$PWD/belltower-host/gateway-lib"
-    checks=${BT_RELEASE_CHECKS:-/source/deploy/routed-host}
-    export PYTHONHOME="$base" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$checks"
-    export PATH="$base/bin:$PATH" BT_TEST_LINUX_BUNDLE="$PWD"
-    "$base"/lib/ld-musl-*.so.1 --library-path "$base/lib" "$base/bin/python" -sP "$checks/test_first_chat.py" "$PWD/belltower"
-    "$base"/lib/ld-musl-*.so.1 --library-path "$base/lib" "$base/bin/python" -sP "$checks/test_service_connection.py"
-)
+checks=${BT_RELEASE_CHECKS:-/source/deploy/routed-host}
+sh "$checks/run-bundle-check" "$PWD" test_first_chat.py "$PWD/belltower"
+sh "$checks/run-bundle-check" "$PWD" test_service_connection.py
 
 BELLTOWER_STARTUP_TRACE="$state/startup" ./bt-server --host 127.0.0.1 --port 19873 \
     --database "$state/test.sqlite" >"$state/server.log" 2>&1 &
