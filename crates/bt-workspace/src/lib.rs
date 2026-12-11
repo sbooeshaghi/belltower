@@ -131,6 +131,41 @@ impl Workspace {
         self.container_id().map(|_| CONTAINER_ROOT)
     }
 
+    /// Resolve a new session's directory on its host. Reopening a journal uses the recorded path.
+    pub async fn resolve_project(&self, root: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
+        use std::io::{Error, ErrorKind};
+        if matches!(self, Self::Container(_)) {
+            let root = container_project(root)?;
+            if root != CONTAINER_ROOT {
+                self.validation(&root).await.map_err(|_| {
+                    Error::new(
+                        ErrorKind::NotFound,
+                        "The selected directory is unavailable in this workspace.",
+                    )
+                })?;
+            }
+            return Ok(root);
+        }
+        if !root.is_absolute() {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "Choose an absolute project directory on this host.",
+            ));
+        }
+        let root = root.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let root = root.canonicalize_utf8()?;
+            if !root.is_dir() {
+                return Err(Error::new(
+                    ErrorKind::NotADirectory,
+                    "The selected project path must be a directory.",
+                ));
+            }
+            Ok(root)
+        })
+        .await?
+    }
+
     pub async fn validation(&self, root: &Utf8Path) -> Result<Vec<String>> {
         match self {
             Self::Local => Ok(bt_context::validation_surfaces_for_project(root)),

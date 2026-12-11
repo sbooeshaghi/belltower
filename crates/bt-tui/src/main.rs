@@ -168,8 +168,8 @@ enum TranscriptDensity {
 #[command(name = "bt-tui")]
 #[command(about = "Belltower protocol client")]
 struct Cli {
-    #[arg(long, default_value = "http://127.0.0.1:7400/")]
-    server: String,
+    #[arg(long)]
+    server: Option<String>,
     /// Shared server bearer-token file.
     #[arg(long)]
     token_file: Option<std::path::PathBuf>,
@@ -300,7 +300,9 @@ enum ModelCommand {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let cli = Cli::parse();
-    let mut client = BelltowerClient::try_from(cli.server.as_str())?;
+    let colocated = cli.server.is_none() && cli.token_file.is_none();
+    let mut client =
+        BelltowerClient::try_from(cli.server.as_deref().unwrap_or("http://127.0.0.1:7400/"))?;
     if let Some(path) = cli.token_file {
         client = client.with_auth_token_path(path);
     }
@@ -310,12 +312,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     match cli.command.unwrap_or(Command::Chat(ChatArgs::default())) {
         Command::Chat(args) => {
-            if run_chat(client, args, ChatOpenMode::New).await? == ChatExit::Detached {
+            if run_chat(client, args, ChatOpenMode::New, colocated).await? == ChatExit::Detached {
                 std::process::exit(DETACH_EXIT_CODE);
             }
         }
         Command::Resume(args) => {
-            if run_chat(client, args, ChatOpenMode::ResumePicker).await? == ChatExit::Detached {
+            if run_chat(client, args, ChatOpenMode::ResumePicker, colocated).await?
+                == ChatExit::Detached
+            {
                 std::process::exit(DETACH_EXIT_CODE);
             }
         }
@@ -362,11 +366,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 display_name,
                 objective,
             } => {
-                let connection = connection.unwrap_or(default_connection()?);
+                let connection = match connection {
+                    Some(id) => id,
+                    None if colocated => default_connection()?,
+                    None => {
+                        client
+                            .status_inspection()
+                            .await?
+                            .inspection
+                            .default_connection
+                    }
+                };
                 let response = client
                     .create_session(&CreateSessionRequest {
                         execution: None,
-                        project_root,
+                        project_root: client
+                            .resolve_project_root(Some(&project_root), colocated)
+                            .await?,
                         connection_id: connection,
                         model_id: None,
                         tool_mode: None,

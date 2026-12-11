@@ -22,11 +22,12 @@ pub(super) async fn run_chat(
     client: BelltowerClient,
     args: ChatArgs,
     mode: ChatOpenMode,
+    colocated: bool,
 ) -> Result<ChatExit, Box<dyn Error>> {
     let mut trace = StartupTrace::from_env("bt-tui");
     trace.mark("tui.start");
     trace.mark("session.open.start");
-    let selection = open_chat_session(&client, &args, mode).await?;
+    let selection = open_chat_session(&client, &args, mode, colocated || args.local_setup).await?;
     trace.mark("session.open.done");
 
     trace.mark("app.construct.start");

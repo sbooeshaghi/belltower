@@ -371,21 +371,37 @@ fn stream_headers_include_last_event_id() {
     );
 }
 
-#[test]
-fn remote_native_servers_require_a_folder_on_that_host() {
-    let remote = Url::parse("https://lab.example/").unwrap();
-    let error = super::default_project_root(&remote, None).unwrap_err();
-    assert!(error.to_string().contains("--project-root"));
-    assert_eq!(
-        super::default_project_root(&remote, Some("/workspace".into())).unwrap(),
-        "/workspace"
+#[tokio::test]
+async fn attached_native_servers_require_a_folder_even_on_loopback() {
+    let app = Router::new().route(
+        "/server/info",
+        get(|| async {
+            Json(ServerInfoResponse {
+                workspace_root: None,
+                ..sample_server_info_response()
+            })
+        }),
     );
-    for url in ["http://localhost", "http://127.0.0.1", "http://[::1]"] {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = BelltowerClient::new_with_auth_token(url, "join-token").unwrap();
+    assert!(
+        client
+            .resolve_project_root(None, false)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("--project-root")
+    );
+    for root in [None, Some(".")] {
+        let selected = client.resolve_project_root(root, true).await.unwrap();
         assert_eq!(
-            super::default_project_root(&Url::parse(url).unwrap(), None).unwrap(),
-            std::env::current_dir().unwrap().to_str().unwrap()
+            std::path::Path::new(&selected),
+            std::env::current_dir().unwrap()
         );
     }
+    server.abort();
 }
 
 #[test]
@@ -854,7 +870,7 @@ async fn control_surface_methods_cover_current_release_candidate_routes() {
         .expect("clear queue");
     let _connections = client.connections().await.expect("connections");
     assert_eq!(
-        client.resolve_project_root(None).await.unwrap(),
+        client.resolve_project_root(None, false).await.unwrap(),
         "/workspace"
     );
     let _status = client.status_inspection().await.expect("status");
@@ -875,13 +891,19 @@ async fn control_surface_methods_cover_current_release_candidate_routes() {
     server.abort();
     server.await.unwrap_err();
     // A supplied folder is forwarded to the host without a metadata request.
-    assert_eq!(
-        client
-            .resolve_project_root(Some("/chosen/folder"))
-            .await
-            .unwrap(),
-        "/chosen/folder"
-    );
+    for path in [
+        "/chosen/folder",
+        r"C:\experiments\plate",
+        r"\host\share\plate",
+    ] {
+        assert_eq!(
+            client
+                .resolve_project_root(Some(path), false)
+                .await
+                .unwrap(),
+            path
+        );
+    }
 }
 
 fn sample_create_session_response() -> CreateSessionResponse {

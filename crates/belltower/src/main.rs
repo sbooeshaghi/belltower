@@ -1019,7 +1019,7 @@ async fn run_headless_turn(args: &RunArgs, prompt: &str, launch: &PreparedLaunch
                     ..Default::default()
                 }),
             project_root: client
-                .resolve_project_root(args.project_root.as_deref())
+                .resolve_project_root(args.project_root.as_deref(), args.server.is_none())
                 .await
                 .map_err(client_error)?,
             connection_id: launch.connection_id.clone(),

@@ -219,12 +219,13 @@ def analyze(root, bins, container=None, nested_project=False):
         provider.model_key = uuid.uuid4().hex
         threading.Thread(target=provider.serve_forever, daemon=True).start()
         stack.callback(provider.shutdown)
+        port = free_port()
         (config / "config.toml").write_text(
+            f'[server]\nport = {port}\n[defaults]\ndefault_connection = "assay"\n'
             '[connections.assay]\nprovider = "openai-compatible"\n'
             f'base_url = "http://127.0.0.1:{provider.server_port}/v1"\n'
             'default_model = "workspace-assay"\nauth_sources = ["env:BT_ASSAY_MODEL_KEY"]\n'
         )
-        port = free_port()
         base = f"http://127.0.0.1:{port}"
         db = root / "journal.sqlite"
         cmd = [bins / "bt-server", "--port", str(port), "--database", db, "--connection", "assay"]
@@ -348,7 +349,7 @@ def analyze(root, bins, container=None, nested_project=False):
         join_file = shutil.copy(token_file, client / "join.token")
         reply = json.loads(run(
             bins / "belltower", "run", "--server", base, "--token-file", join_file,
-            *(["--project-root", expected_root] if nested_project else []),
+            *(["--project-root", expected_root] if nested_project or not container else []),
             "--prompt", "Name the output figure.", "--json", "--no-setup",
             env={"HOME": str(client), "PATH": os.environ["PATH"], "BELLTOWER_CONFIG_DIR": str(client)},
             cwd=client if container else project, timeout=45,
@@ -357,6 +358,14 @@ def analyze(root, bins, container=None, nested_project=False):
         assert (reply["connection_id"], reply["model_id"]) == ("assay", "workspace-assay")
         sessions = json.loads(api("/sessions"))["sessions"]
         assert next(s for s in sessions if s["session_id"] == reply["session_id"])["project_root"] == expected_root
+        if not container:
+            local = json.loads(run(
+                bins / "belltower", "run", "--no-setup", "--json", "--project-root", ".",
+                "--prompt", "Name the output figure.", env=env, cwd=project, timeout=45,
+            ))
+            assert local["turn_status"] == "completed"
+            sessions = json.loads(api("/sessions"))["sessions"]
+            assert next(s for s in sessions if s["session_id"] == local["session_id"])["project_root"] == expected_root
         assert_local_server_rejected(bins, db, env, b"another Belltower controller")
         if container:
             # Once the workspace stops, a human shell call must be recorded as failed.

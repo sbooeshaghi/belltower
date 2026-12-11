@@ -11,6 +11,7 @@ pub(super) async fn open_chat_session(
     client: &BelltowerClient,
     args: &ChatArgs,
     mode: ChatOpenMode,
+    colocated: bool,
 ) -> Result<ChatSessionSelection, Box<dyn Error>> {
     if let Some(session_id) = args.session_id {
         let inspection = client.inspect_session(session_id).await?.inspection;
@@ -23,14 +24,18 @@ pub(super) async fn open_chat_session(
         });
     }
 
-    let project_root = client
-        .resolve_project_root(args.project_root.as_deref())
-        .await?;
-    let connection_id = args.connection.clone().unwrap_or(default_connection()?);
-
     if mode == ChatOpenMode::ResumePicker {
+        let root = if args.project_root.is_some() || colocated {
+            Some(
+                client
+                    .resolve_project_root(args.project_root.as_deref(), colocated)
+                    .await?,
+            )
+        } else {
+            None
+        };
         let sessions = client.list_sessions().await?.sessions;
-        let selected = pick_resume_session(&sessions, &project_root, args.connection.as_ref())?;
+        let selected = pick_resume_session(&sessions, root.as_deref(), args.connection.as_ref())?;
         let branch_id = active_or_default_branch_id(client, selected.session_id).await?;
         return Ok(ChatSessionSelection {
             session_id: selected.session_id,
@@ -40,6 +45,20 @@ pub(super) async fn open_chat_session(
         });
     }
 
+    let project_root = client
+        .resolve_project_root(args.project_root.as_deref(), colocated)
+        .await?;
+    let connection_id = match &args.connection {
+        Some(id) => id.clone(),
+        None if colocated => default_connection()?,
+        None => {
+            client
+                .status_inspection()
+                .await?
+                .inspection
+                .default_connection
+        }
+    };
     let model_id = if args.local_setup {
         BelltowerConfig::load(None)?
             .connections
@@ -52,8 +71,8 @@ pub(super) async fn open_chat_session(
     let created = client
         .create_session(&CreateSessionRequest {
             execution: None,
-            project_root: project_root.clone(),
-            connection_id: connection_id.clone(),
+            project_root,
+            connection_id,
             model_id,
             tool_mode: None,
             display_name: args.display_name.clone(),
@@ -65,8 +84,8 @@ pub(super) async fn open_chat_session(
     Ok(ChatSessionSelection {
         session_id: created.session.session_id,
         branch_id: created.branch.branch_id,
-        connection_id,
-        project_root,
+        connection_id: created.session.connection_id,
+        project_root: created.session.project_root.to_string(),
     })
 }
 
@@ -258,7 +277,8 @@ pub(super) fn matching_sessions<'a>(
     let mut matching = sessions
         .iter()
         .filter(|session| {
-            session.project_root.as_str() == project_root && &session.connection_id == connection_id
+            session.project_root.as_std_path() == std::path::Path::new(project_root)
+                && &session.connection_id == connection_id
         })
         .collect::<Vec<_>>();
     matching.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
@@ -273,20 +293,15 @@ pub(super) fn sorted_sessions(sessions: &[SessionRecord]) -> Vec<&SessionRecord>
 
 pub(super) fn resume_candidates<'a>(
     sessions: &'a [SessionRecord],
-    project_root: &str,
+    project_root: Option<&str>,
     connection_id: Option<&ConnectionId>,
 ) -> (Vec<&'a SessionRecord>, bool) {
-    let filtered = match connection_id {
-        Some(connection_id) => matching_sessions(sessions, project_root, connection_id),
-        None => {
-            let mut matching = sessions
-                .iter()
-                .filter(|session| session.project_root.as_str() == project_root)
-                .collect::<Vec<_>>();
-            matching.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
-            matching
-        }
-    };
+    let mut filtered = sorted_sessions(sessions);
+    filtered.retain(|session| {
+        project_root
+            .is_none_or(|root| session.project_root.as_std_path() == std::path::Path::new(root))
+            && connection_id.is_none_or(|id| &session.connection_id == id)
+    });
     if filtered.is_empty() {
         (sorted_sessions(sessions), true)
     } else {
@@ -296,7 +311,7 @@ pub(super) fn resume_candidates<'a>(
 
 pub(super) fn pick_resume_session<'a>(
     sessions: &'a [SessionRecord],
-    project_root: &str,
+    project_root: Option<&str>,
     connection_id: Option<&ConnectionId>,
 ) -> Result<&'a SessionRecord, Box<dyn Error>> {
     let (candidates, used_fallback) = resume_candidates(sessions, project_root, connection_id);

@@ -148,26 +148,6 @@ enum ClientAuthSource {
     Static(String),
 }
 
-/// Resolve an omitted selection using the project base already obtained from server info.
-pub fn default_project_root(base_url: &Url, workspace_root: Option<String>) -> Result<String> {
-    if let Some(root) = workspace_root {
-        return Ok(root);
-    }
-    if !is_loopback(base_url) {
-        return Err(BelltowerError::Config(
-            "Specify --project-root with a directory on the remote Belltower host.".into(),
-        )
-        .into());
-    }
-    std::env::current_dir()?
-        .into_os_string()
-        .into_string()
-        .map_err(|_| {
-            BelltowerError::Config("The current directory is not a UTF-8 project path.".into())
-                .into()
-        })
-}
-
 impl BelltowerClient {
     /// # Launcher / local TUI only
     #[deprecated(
@@ -233,12 +213,35 @@ impl BelltowerClient {
     }
 
     /// # Launcher / local TUI only
-    /// Use the selected folder verbatim. Only an omitted selection needs the server's project base.
-    pub async fn resolve_project_root(&self, selected: Option<&str>) -> Result<String> {
-        if let Some(root) = selected {
+    /// Only a client launched on the server's machine may use its invocation directory.
+    pub async fn resolve_project_root(
+        &self,
+        selected: Option<&str>,
+        colocated: bool,
+    ) -> Result<String> {
+        if let Some(root) = selected
+            && (!colocated || std::path::Path::new(root).is_absolute())
+        {
+            // The host validates this path using its own filesystem and path syntax.
             return Ok(root.to_owned());
         }
-        default_project_root(&self.base_url, self.server_info().await?.workspace_root)
+        if let Some(root) = self.server_info().await?.workspace_root {
+            // A Unix container path may be absolute even when this client runs on Windows.
+            return Ok(selected.map(str::to_owned).unwrap_or(root));
+        }
+        if !colocated {
+            return Err(BelltowerError::Config(
+                "Specify --project-root with an absolute directory on the selected Belltower host."
+                    .into(),
+            )
+            .into());
+        }
+        std::path::absolute(selected.unwrap_or("."))?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| {
+                BelltowerError::Config("The project directory is not a UTF-8 path.".into()).into()
+            })
     }
 
     /// # Remote client-safe
@@ -1193,17 +1196,14 @@ impl BelltowerClient {
     }
 }
 
-fn is_loopback(base_url: &Url) -> bool {
-    match base_url.host() {
+fn discovered_auth_token_paths(base_url: &Url) -> Result<Vec<std::path::PathBuf>> {
+    let loopback = match base_url.host() {
         Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
-    }
-}
-
-fn discovered_auth_token_paths(base_url: &Url) -> Result<Vec<std::path::PathBuf>> {
-    if !is_loopback(base_url) {
+    };
+    if !loopback {
         return Err(BelltowerError::Auth(
             "remote servers require an explicit token or --token-file".into(),
         )

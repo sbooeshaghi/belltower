@@ -202,10 +202,10 @@ uses the same setting. Supported values depend on the model.
 To run against an existing native server, pass its URL and join-token file.
 That server supplies the model and search credentials and interprets the project path.
 Omitting `--connection` uses the server's default. Omitting `--project-root`
-uses `/workspace` with a container worker. A loopback native server defaults to
-the client's current directory. For a remote native server, including one reached
-through an SSH port forward to localhost, pass `--project-root` with the folder
-on that host. For a container subfolder, use its full path, for example
+uses `/workspace` with a container worker. A normal local launch uses the current
+directory and resolves relative paths there. When attaching to a native server
+with `--server`, pass an absolute `--project-root` on that host. This also
+applies to an SSH port forward through localhost. For a container subfolder, use its full path, for example
 `--project-root /workspace/Experiments`. On the public team site,
 collaborators sign in through the browser.
 

@@ -917,7 +917,7 @@ pub(super) fn command_menu_items(
                     description: "Show the advanced slash-command surface".to_owned(),
                 })
                 .collect::<Vec<_>>(),
-            "resume" if tokens.len() == 1 => resume_candidates(sessions, project_root, None)
+            "resume" if tokens.len() == 1 => resume_candidates(sessions, Some(project_root), None)
                 .0
                 .into_iter()
                 .filter(|session| resume_selection_matches(session, current_prefix))
@@ -1118,7 +1118,7 @@ pub(super) fn resolve_resume_selection<'a>(
     project_root: &str,
     selection: &str,
 ) -> std::result::Result<&'a SessionRecord, String> {
-    let (candidates, _) = resume_candidates(sessions, project_root, None);
+    let (candidates, _) = resume_candidates(sessions, Some(project_root), None);
     if candidates.is_empty() {
         return Err("No sessions are available to resume.".to_owned());
     }

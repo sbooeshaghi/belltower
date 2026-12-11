@@ -58,6 +58,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 struct TestServer {
+    project_root: String,
     base_url: String,
     token: String,
     runtime: Arc<BelltowerRuntime>,
@@ -578,7 +579,7 @@ async fn error_envelope_matrix_pins_client_visible_error_classes() {
         .create_session(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: storage_server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -638,6 +639,44 @@ async fn error_envelope_matrix_pins_client_visible_error_classes() {
 }
 
 #[tokio::test]
+async fn native_admission_binds_an_existing_directory_before_creating_the_chat() {
+    let server = spawn_server(BelltowerConfig::from_embedded().unwrap()).await;
+    let client = Client::new();
+    let root = std::path::Path::new(&server.project_root);
+    let file = root.join("notes.txt");
+    std::fs::write(&file, "notes").unwrap();
+    let create = |path: &std::path::Path| {
+        server.request(&client, Method::POST, "sessions")
+        .json(&json!({"project_root": path, "connection_id": "local", "display_name": "Experiment"})).send()
+    };
+    for invalid in [
+        std::path::Path::new("."),
+        file.as_path(),
+        &root.join("missing"),
+    ] {
+        assert_error_response(
+            create(invalid).await.unwrap(),
+            StatusCode::BAD_REQUEST,
+            ErrorClass::Protocol,
+        )
+        .await;
+    }
+    assert!(server.runtime.list_chats().unwrap().is_empty());
+    let created: CreateSessionResponse = create(&root.join("."))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        created.session.project_root.as_std_path(),
+        root.canonicalize().unwrap()
+    );
+}
+
+#[tokio::test]
 async fn unnamed_chats_share_project_files_and_rename_without_changing_identity() {
     let project = tempfile::tempdir().unwrap();
     std::fs::write(project.path().join("measurements.csv"), "signal\n2\n4\n9\n").unwrap();
@@ -689,7 +728,7 @@ async fn shared_chat_posts_are_attributed_and_retryable_without_starting_a_turn(
         .create_session(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".into(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -831,7 +870,7 @@ async fn approve_missing_tool_call_returns_not_found() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("openai"),
             model_id: None,
             tool_mode: None,
@@ -883,7 +922,7 @@ async fn approve_with_wrong_tool_name_returns_not_found_and_keeps_pending_approv
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -964,7 +1003,7 @@ async fn route_inventory_sanity_covers_current_release_candidate_surface() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("openai"),
             model_id: None,
             tool_mode: None,
@@ -1838,7 +1877,7 @@ async fn failed_streaming_turn_records_session_error_and_failed_turn_finish() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -1959,7 +1998,7 @@ async fn pre_turn_failure_closes_prestarted_turn() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("preflight-auth"),
             model_id: Some("gpt-5.4-mini".to_owned()),
             tool_mode: None,
@@ -2078,7 +2117,7 @@ async fn storage_failure_during_turn_records_error_and_halts() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -2213,7 +2252,7 @@ async fn wall_clock_budget_exhaustion_records_checkpoint_and_persists_cancel_sta
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -2365,7 +2404,7 @@ async fn wall_clock_budget_accounting_survives_server_restart() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: first_server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -2489,7 +2528,7 @@ async fn session_settings_can_be_updated() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -2635,7 +2674,7 @@ async fn session_budget_route_configures_runtime_budget() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -2708,7 +2747,7 @@ async fn settings_and_budget_updates_preserve_explicit_branch_provenance_across_
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: first_server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -2875,7 +2914,7 @@ async fn settings_and_budget_updates_preserve_explicit_branch_provenance_across_
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: first_server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -3052,7 +3091,7 @@ async fn compact_route_runs_runtime_owned_compaction() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("openai"),
             model_id: Some("o4-mini".to_owned()),
             tool_mode: None,
@@ -3244,7 +3283,7 @@ async fn compact_route_returns_truthful_noop_without_compaction_event() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("openai"),
             model_id: Some("o4-mini".to_owned()),
             tool_mode: None,
@@ -3327,7 +3366,7 @@ async fn proactive_compaction_records_model_summary_and_session_continues() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -3537,7 +3576,7 @@ async fn degraded_mcp_servers_do_not_break_turn_execution() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -3609,7 +3648,7 @@ async fn session_export_returns_legacy_bundle_jsonl_html_sharegpt_and_otlp() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -3857,7 +3896,7 @@ async fn otlp_push_uploads_real_protobuf_to_collector() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -4273,7 +4312,7 @@ async fn otlp_push_reports_protobuf_partial_success_details() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -4336,7 +4375,7 @@ async fn otlp_push_reports_json_warning_only_partial_success() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -4395,7 +4434,7 @@ async fn otlp_push_keeps_success_when_collector_returns_unreadable_success_body(
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -5011,7 +5050,7 @@ async fn operator_commands_are_recorded_in_session_events() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -5138,7 +5177,7 @@ async fn clear_queue_route_drains_runtime_queue_and_records_drops() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -5250,7 +5289,7 @@ async fn spawn_route_creates_child_session_with_lineage_and_events() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("openai"),
             model_id: Some("o4-mini".to_owned()),
             tool_mode: None,
@@ -5479,7 +5518,7 @@ async fn workflow_route_reports_parent_child_runtime_state() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("openai"),
             model_id: Some("o4-mini".to_owned()),
             tool_mode: None,
@@ -5658,7 +5697,7 @@ async fn operator_spawn_dispatches_child_objective_and_wakes_parent() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: Some(SessionToolMode::Extended),
@@ -6477,7 +6516,7 @@ async fn branch_create_and_activate_preserve_handoff_context() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -6593,7 +6632,7 @@ async fn branch_create_can_fork_from_explicit_event_boundary() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -6696,7 +6735,7 @@ async fn event_stream_replays_from_last_event_id_and_delivers_live_updates() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -6874,7 +6913,7 @@ async fn event_stream_delivers_completion_chunks_before_turn_finishes() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -6975,7 +7014,7 @@ async fn event_stream_recovers_from_broadcast_lag_by_replaying_store_events() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -7076,7 +7115,7 @@ async fn event_stream_replays_across_process_restart_without_duplicates() {
         .create_session(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: first_server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -7915,7 +7954,7 @@ async fn control_persistence_survives_restart_via_protocol_path() {
         .create_session(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: first_server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -10107,7 +10146,7 @@ async fn answer_round_trip_starts_resumed_turn_before_result_events() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -10283,7 +10322,7 @@ async fn answer_round_trip_resumes_pending_call_on_original_branch() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -10455,7 +10494,7 @@ async fn answer_resume_keeps_paused_settings_revision_after_session_model_change
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -10987,7 +11026,7 @@ async fn busy_session_send_returns_queued_outcome() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -11131,7 +11170,7 @@ async fn idle_cancel_request_does_not_queue_next_direct_message() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -11206,7 +11245,7 @@ async fn steer_during_in_flight_turn_runs_a_follow_up_turn() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -11310,7 +11349,7 @@ async fn cancel_during_in_flight_turn_drops_pending_steer_follow_up() {
         .json(&CreateSessionRequest {
             execution: None,
             approval_mode: None,
-            project_root: "/tmp/project".to_owned(),
+            project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             model_id: None,
             tool_mode: None,
@@ -11519,7 +11558,13 @@ async fn start_test_server(
         axum::serve(listener, app).await.expect("server should run");
     });
 
+    let project = database_path
+        .parent()
+        .expect("database directory")
+        .join("project");
+    std::fs::create_dir_all(&project).expect("test project");
     TestServer {
+        project_root: project.to_str().expect("UTF-8 test project").to_owned(),
         base_url: format!("http://{addr}/"),
         token,
         runtime,
