@@ -481,7 +481,6 @@ async function start() {
   const drafts = new Map();
   // Chat views are rebuilt on navigation. Keep unsent and unacknowledged replies with the session.
   const replies = new Map();
-  const queuedNotice = 'Queued for the next model call';
   if (preview && !root && !state.chats.length) {
     state.chats.push({id:messageId(), title:'New chat', messages:[]});
     save();
@@ -1197,7 +1196,7 @@ async function start() {
       lastDirectoryRoot = directory;
       endRename();
       jumpTurn = null;
-      setStatus(selected.reply.error || (selected.reply.queuedMessage ? queuedNotice : ''));
+      setStatus(selected.reply.error || '');
       const link = new URL(window.location.href);
       link.searchParams.set('task', activeChat);
       if (hosted) link.searchParams.set('space',hosted.space);
@@ -1356,10 +1355,6 @@ async function start() {
           const primaryRequest = activeBranch && type === 'CompletionRequested' && !isContextMaintenance(payload.llm_call_ordinal);
           if (primaryRequest) {
             view.liveCall = {turn:event.turn_id, ordinal:payload.llm_call_ordinal, model:callModel(payload)};
-          }
-          if (type === 'MessageAppended' && payload.message.message_id === view.reply.queuedMessage) {
-            view.reply.queuedMessage = null;
-            if (view === selected && actionStatus === queuedNotice) setStatus('');
           }
           if (!historical && type === 'SessionSpawned' && !sessions.has(payload.child_session_id)) void refreshWorkflow();
           if (activeBranch && (type === 'TurnStarted' || type === 'TurnFinished' || primaryRequest || type === 'SessionError'
@@ -2377,19 +2372,17 @@ async function start() {
     const {id, at, chat, outgoing} = submission.pendingPost;
     if (!chat && textOnly) throw new Error('This workspace only permits messages to people.');
     const path = '/sessions/'+view.session.session_id;
-    const result = chat
-      ? await live.json(path+'/chat', {branch_id:branch, message_id:id, participant, text:outgoing, ...(attachment ? {images:[attachment.image]} : {})})
-      : await live.json(path+'/message', {branch_id:branch, message:{role:'User', message_id:id, created_at:at, participant,
+    if (chat) {
+      await live.json(path+'/chat', {branch_id:branch, message_id:id, participant, text:outgoing, ...(attachment ? {images:[attachment.image]} : {})});
+    } else {
+      await live.json(path+'/message', {branch_id:branch, message:{role:'User', message_id:id, created_at:at, participant,
         parts:[...(outgoing ? [{Text:{text:outgoing}}] : []), ...(attachment ? [{Image:{image:attachment.image}}] : [])]}})
         .catch(error => {
           if (error.code === 'message_dropped') submission.pendingPost = null;
           throw error;
         });
+    }
     submission.pendingPost = null;
-    const current = sessions.get(view.session.session_id) || view;
-    const queued = result.outcome === 'queued' && !current.events.some(event => event.payload.MessageAppended?.message.message_id === id);
-    if (queued) current.reply.queuedMessage = id;
-    return queued;
   }
   $('composer').onsubmit = async event => {
     event.preventDefault();
@@ -2405,13 +2398,10 @@ async function start() {
       setStatus('');
       updateComposer();
       try {
-        const queued = await postLiveMessage(view, text, attachment, chatMentions(), reply);
+        await postLiveMessage(view, text, attachment, chatMentions(), reply);
         if (reply.attachment === attachment) delete reply.attachment;
         if (reply.text === submitted) reply.text = '';
-        if (selected?.reply === reply) {
-          if (input.value === submitted) input.value = '';
-          setStatus(queued ? queuedNotice : '');
-        }
+        if (selected?.reply === reply && input.value === submitted) input.value = '';
       } catch (error) {
         reply.error = error.message;
         if (selected?.reply === reply) setStatus(reply.error);
@@ -2458,7 +2448,7 @@ async function start() {
     }
     if (live) {
       input.value = selected.reply.text;
-      setStatus(selected.reply.error || (selected.reply.queuedMessage ? queuedNotice : ''));
+      setStatus(selected.reply.error || '');
     }
     jumpTurn = turn;
     if (turn) { next.searchContext = null; next.searchFocus = null; }
