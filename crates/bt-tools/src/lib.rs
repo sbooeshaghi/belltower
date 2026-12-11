@@ -18,5 +18,5 @@ pub use shell::ShellTool;
 pub use text::{MAX_TOOL_RESULT_BYTES, MAX_TOOL_RESULT_LINES, truncate_text};
 pub use web::{
     DownloadedFile, WebFetchTool, WebSearchCredential, WebSearchTool, download_https,
-    test_search_credential,
+    effective_web_search_backend, test_search_credential,
 };

@@ -86,7 +86,7 @@ impl WebRetrievalConfig {
         match backend.kind {
             WebBackendKind::Exa => Ok(WebFetchBackendConfig::Exa(backend)),
             WebBackendKind::OpenAiAlpha => Ok(WebFetchBackendConfig::OpenAiAlpha(backend)),
-            WebBackendKind::OpenAi => Err(BelltowerError::Config(format!(
+            _ => Err(BelltowerError::Config(format!(
                 "web backend `{id}` supports search only"
             ))),
         }
