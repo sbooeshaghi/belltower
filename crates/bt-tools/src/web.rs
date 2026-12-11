@@ -416,6 +416,16 @@ fn select_search_backend(
     }))
 }
 
+/// Resolve the backend used for ordinary searches without sending a request.
+pub fn effective_web_search_backend(
+    config: &WebRetrievalConfig,
+    credentials: &[WebSearchCredential],
+) -> Result<String> {
+    Ok(select_search_backend(None, config, credentials)?
+        .name()
+        .to_owned())
+}
+
 /// A bounded operator-initiated authentication test through the real search adapter.
 pub async fn test_search_credential(config: &WebBackendConfig, api_key: String) -> Result<()> {
     let backend = search_backend_from_config(

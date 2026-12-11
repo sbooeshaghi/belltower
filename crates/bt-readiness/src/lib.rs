@@ -1,6 +1,11 @@
 #![forbid(unsafe_code)]
 
 pub mod installation_keys;
+mod web;
+
+pub use web::{
+    WebBackendCredentialState, WebBackendInspection, WebRetrievalInspection, inspect_web_status,
+};
 
 use bt_auth::{CredentialResolver, ResolvedCredential, auth_storage_summary};
 use bt_core::{
@@ -8,8 +13,7 @@ use bt_core::{
     ConnectionModelInventory, ConnectionModelOption, ConnectionModelSource,
     ConnectionReadinessInspection, ConnectionReadinessState, ConnectionStatus,
     ConnectionSupportState, CredentialKind, ModelBackendDescriptor, ModelBackendStatus, Result,
-    StatusInspection, WebBackendConfig, WebBackendReadinessInspection, WebBackendReadinessState,
-    WebRetrievalInspection,
+    StatusInspection,
 };
 use bt_models::LocalModelManager;
 use bt_providers::{connection_supported, provider_for_connection};
@@ -27,20 +31,6 @@ pub async fn inspect_status(config: &BelltowerConfig) -> Result<StatusInspection
         auth_storage: auth_storage_summary(None)?,
         default_connection: config.defaults.default_connection.clone(),
         connections,
-    })
-}
-
-pub fn inspect_web_status(config: &BelltowerConfig) -> Result<WebRetrievalInspection> {
-    let resolver = CredentialResolver::new()?;
-    Ok(WebRetrievalInspection {
-        search_backend: config.web.search_backend.clone(),
-        fetch_backend: config.web.fetch_backend.clone(),
-        backends: config
-            .web
-            .backends
-            .iter()
-            .map(|backend| inspect_web_backend(backend, &resolver))
-            .collect::<Result<Vec<_>>>()?,
     })
 }
 
@@ -411,82 +401,6 @@ fn connection_timeout_inspection(
             timeout.as_millis()
         ),
     }
-}
-
-fn inspect_web_backend(
-    backend: &WebBackendConfig,
-    resolver: &CredentialResolver,
-) -> Result<WebBackendReadinessInspection> {
-    if !backend.enabled {
-        return Ok(WebBackendReadinessInspection {
-            backend_id: backend.id.clone(),
-            provider: backend.kind.provider_name().to_owned(),
-            enabled: false,
-            auth_state: ConnectionAuthState::Missing,
-            auth_kind: None,
-            auth_source: None,
-            auth_tried_sources: Vec::new(),
-            readiness_state: WebBackendReadinessState::Disabled,
-            probe_ready: false,
-            probe_status: "disabled in config".to_owned(),
-        });
-    }
-
-    let descriptor = backend.credential_descriptor();
-    let credential = match resolver.resolve(&descriptor) {
-        Ok(credential) => credential,
-        Err(error) => {
-            return Ok(WebBackendReadinessInspection {
-                backend_id: backend.id.clone(),
-                provider: backend.kind.provider_name().to_owned(),
-                enabled: true,
-                auth_state: ConnectionAuthState::Missing,
-                auth_kind: None,
-                auth_source: None,
-                auth_tried_sources: Vec::new(),
-                readiness_state: WebBackendReadinessState::Degraded,
-                probe_ready: false,
-                probe_status: format!("auth resolution failed: {error}"),
-            });
-        }
-    };
-
-    if let Some(credential) = credential {
-        return Ok(WebBackendReadinessInspection {
-            backend_id: backend.id.clone(),
-            provider: backend.kind.provider_name().to_owned(),
-            enabled: true,
-            auth_state: ConnectionAuthState::Configured,
-            auth_kind: Some(credential.kind.clone()),
-            auth_source: Some(credential.source.clone()),
-            auth_tried_sources: credential.tried_sources.clone(),
-            readiness_state: WebBackendReadinessState::Ready,
-            probe_ready: true,
-            probe_status: format!("configured via {}", credential_summary(&credential)),
-        });
-    }
-
-    let status = if backend.auth_sources.is_empty() {
-        "no auth sources configured".to_owned()
-    } else {
-        format!(
-            "missing auth; run `belltower web login {}` or set {}",
-            backend.id,
-            backend.auth_sources.join(", ")
-        )
-    };
-    Ok(WebBackendReadinessInspection {
-        backend_id: backend.id.clone(),
-        provider: backend.kind.provider_name().to_owned(),
-        enabled: true,
-        auth_state: ConnectionAuthState::Missing,
-        auth_kind: None,
-        auth_source: None,
-        auth_tried_sources: Vec::new(),
-        readiness_state: WebBackendReadinessState::MissingAuth,
-        probe_ready: false,
-        probe_status: status,
-    })
 }
 
 #[derive(Clone, Debug)]
@@ -922,7 +836,7 @@ mod tests {
     use super::{
         inspect_connection, inspect_connection_model_inventory, inspect_connection_models,
         inspect_connection_status, inspect_connection_status_with_timeout, inspect_status,
-        inspect_web_status, probe_connection_readiness, validate_connection,
+        probe_connection_readiness, validate_connection,
     };
     use axum::extract::State;
     use axum::routing::get;
@@ -931,8 +845,7 @@ mod tests {
     use bt_core::{
         AuthMethodKind, BelltowerConfig, ConnectionAuthMethodDescriptor, ConnectionDescriptor,
         ConnectionId, ConnectionModelSelector, ConnectionModelSource, ConnectionReadinessState,
-        CredentialKind, CredentialMetadata, Credentials, WebBackendConfig, WebBackendKind,
-        WebBackendReadinessState,
+        CredentialKind, CredentialMetadata, Credentials,
     };
     use serde_json::json;
     use std::sync::{
@@ -998,32 +911,6 @@ mod tests {
         );
         assert!(!connection.is_ready());
         assert!(connection.probe_status.contains("missing auth"));
-    }
-
-    #[test]
-    fn inspect_web_status_reports_missing_backend_auth() {
-        let mut config = BelltowerConfig::from_embedded().expect("config");
-        config.web.search_backend = Some("test-exa".to_owned());
-        config.web.backends = vec![WebBackendConfig {
-            id: "test-exa".to_owned(),
-            kind: WebBackendKind::Exa,
-            enabled: true,
-            base_url: "https://api.exa.ai".parse().expect("url"),
-            model: None,
-            auth_sources: vec!["env:BT_TEST_MISSING_EXA_KEY".to_owned()],
-        }];
-
-        let inspection = inspect_web_status(&config).expect("inspection");
-        assert_eq!(inspection.search_backend.as_deref(), Some("test-exa"));
-        assert_eq!(inspection.backends.len(), 1);
-        let backend = &inspection.backends[0];
-        assert_eq!(backend.backend_id, "test-exa");
-        assert_eq!(
-            backend.readiness_state,
-            WebBackendReadinessState::MissingAuth
-        );
-        assert!(!backend.is_ready());
-        assert!(backend.probe_status.contains("belltower web login"));
     }
 
     #[tokio::test]

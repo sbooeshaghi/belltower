@@ -7,6 +7,7 @@ use std::{
 
 const MODEL_KEY: &str = "fixture-model-key";
 const SEARCH_KEY: &str = "!literal-fixture-key";
+const WRONG_KIND: &str = "fixture-oauth-token";
 
 fn cli(home: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_belltower"));
@@ -34,7 +35,9 @@ fn invoke(mut command: Command, stdin: &str) -> Output {
     let out = child.wait_with_output().unwrap();
     for stream in [&out.stdout, &out.stderr] {
         let text = String::from_utf8_lossy(stream);
-        assert!(!text.contains(MODEL_KEY) && !text.contains(SEARCH_KEY));
+        assert!(
+            !text.contains(MODEL_KEY) && !text.contains(SEARCH_KEY) && !text.contains(WRONG_KIND)
+        );
     }
     out
 }
@@ -107,6 +110,58 @@ fn installation_and_cli_share_keys_and_keep_fallback_sources_separate() {
     ephemeral.env("BELLTOWER_AUTH_STORE", "ephemeral");
     assert!(!invoke(ephemeral, SEARCH_KEY).status.success());
     assert_eq!(std::fs::read(home.join("auth.json")).unwrap(), stable);
+}
+
+#[test]
+fn search_setup_replaces_an_incompatible_credential_and_reports_the_effective_selection() {
+    use bt_auth::{CredentialStore, FileAuthStore};
+    use bt_core::{CredentialKind, Credentials};
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path();
+    let store = FileAuthStore::new(home.join("auth.json"));
+    store
+        .store(
+            "web:exa",
+            Credentials {
+                provider: "web:exa".to_owned(),
+                kind: CredentialKind::OAuthToken,
+                secret: WRONG_KIND.to_owned(),
+                refresh_secret: None,
+                metadata: Default::default(),
+            },
+        )
+        .unwrap();
+    reply(
+        home,
+        &["credentials", "set", "search", "openai"],
+        SEARCH_KEY,
+    );
+
+    let status = invoke(cli(home, &["web", "status"]), "");
+    assert!(status.status.success());
+    let stdout = String::from_utf8(status.stdout).unwrap();
+    assert!(stdout.contains("Search backend: openai"));
+    assert!(stdout.contains("Search preference: auto"));
+    assert!(stdout.contains("openai: API key configured (untested)"));
+    assert!(stdout.contains("exa: unsupported credential type"));
+
+    let mut setup = cli(home, &["setup", "search"]);
+    setup
+        .env("FIXTURE_KEY", SEARCH_KEY)
+        .env("BELLTOWER_WEB_SEARCH_BACKEND", "OPENAI");
+    let result = invoke(setup, "exa\n2\nFIXTURE_KEY\n");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    assert!(stdout.contains("How should Belltower authenticate `web:exa`?"));
+    assert!(stdout.contains("Search preference: exa"));
+    assert!(stdout.contains("Search backend: openai"));
+    assert!(stdout.contains("Fetch backend: direct_http"));
+    assert!(stdout.contains("exa: API key configured (untested)"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
