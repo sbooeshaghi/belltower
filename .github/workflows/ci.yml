@@ -84,3 +84,6 @@ jobs:
 
       - name: Test Windows shell execution and process-tree teardown
         run: cargo test -p bt-tools shell::tests --locked
+
+      - name: Verify trace head recovery after a writer exits on Windows
+        run: cargo test --locked -p bt-session --lib push_can_advance_the_same_head_after_a_competing_writer_is_killed
