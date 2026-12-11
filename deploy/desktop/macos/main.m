@@ -41,7 +41,7 @@
 @property(nonatomic, copy) NSArray<NSDictionary *> *ownedHosts;
 @property(nonatomic, copy) NSString *ownedHostSubject;
 @property(nonatomic) BOOL discovered, documentReady, readingDirectory, synced, checkedAccount;
-@property(nonatomic) BOOL needsSignIn, returnHomeAfterSignIn, verifiedJoinedAccount;
+@property(nonatomic) BOOL needsSignIn, returnHomeAfterSignIn;
 @property(nonatomic) BOOL busy, waitingForHost, onHome, checking;
 @property(nonatomic) BOOL explicitConversation;
 @end
@@ -243,13 +243,10 @@ static NSString *directPeer(NSURL *url) {
     self.waitingForHost = NO;
     self.localDestination = nil;
     [self display:self.home];
+    [self checkJoinedAccount];
     [self.home callAsyncJavaScript:@"window.showPage?.(page, automatic, preferred)"
                         arguments:@{@"page":page, @"automatic":@(automatic), @"preferred":self.activeKey ?: @""}
                           inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
-    [self drawDirectory];
-    [self checkJoinedAccount];
-    self.synced = NO;
-    [self readDirectory];
     [self refresh];
 }
 - (void)startChatHome:(id)sender {
@@ -281,20 +278,24 @@ static NSString *directPeer(NSURL *url) {
     [self openWeb:[NSURL URLWithString:[self.origin stringByAppendingFormat:@"/connect/login/%@",destination]]];
 }
 - (void)checkJoinedAccount {
-    if (!self.remoteConfiguration) return;
-    self.verifiedJoinedAccount = NO;
+    // Both Home and the active device sidebar must drop stale shortcuts before a recheck.
+    [self.directory useAccount:nil];
+    [self drawDirectory];
     NSUInteger check = ++self.accountCheck;
+    [self fetchJoinedAccount:^(NSDictionary *body, NSInteger status) {
+        if (check != self.accountCheck || (!self.onHome && !self.web.device)) return;
+        [self updateHostDirectory:body status:status];
+        [self drawDirectory];
+    }];
+}
+- (void)fetchJoinedAccount:(void (^)(NSDictionary *, NSInteger))reply {
     NSURL *url = [NSURL URLWithString:[self.origin stringByAppendingString:@"/connect/desktop/account"]];
     [self.remoteConfiguration.websiteDataStore.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
-        if (check != self.accountCheck || (!self.onHome && !self.web.device)) return;
         NSHTTPCookie *login = nil;
         for (NSHTTPCookie *cookie in cookies)
             if ([cookie.name isEqual:@"__Host-opensci-route"] && [cookie.domain isEqual:url.host] &&
                 cookie.secure && (!cookie.expiresDate || cookie.expiresDate.timeIntervalSinceNow > 0)) login = cookie;
-        if (!login) {
-            self.ownedHosts = @[];
-            [self.directory signOut]; self.needsSignIn = YES; [self drawDirectory]; return;
-        }
+        if (!login) { reply(nil, 401); return; }
         NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
         [config.HTTPCookieStorage setCookie:login];
         config.timeoutIntervalForRequest = 5;
@@ -303,18 +304,23 @@ static NSString *directPeer(NSURL *url) {
             NSInteger status = [(NSHTTPURLResponse *)response statusCode];
             NSDictionary *body = status == 200 && [response.URL isEqual:url] && data ?
                 [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (check != self.accountCheck || (!self.onHome && !self.web.device)) return;
-                [self updateHostDirectory:body status:status];
-                [self drawDirectory];
-            });
+            dispatch_async(dispatch_get_main_queue(), ^{ reply(body, status); });
             [session finishTasksAndInvalidate];
         }] resume];
     }];
 }
+- (void)pruneRecentViews {
+    for (WorkspaceWebView *view in self.recentViews.copy) {
+        // A pending account check hides shortcuts but does not revoke a warm draft.
+        if (!view.device && !self.directory.accountSubject && !self.needsSignIn) continue;
+        if ((!view.device && ![view.subject isEqual:self.directory.accountSubject]) ||
+            ![self.directory entryURL:view.workspaceKey])
+            [self.recentViews removeObject:view];
+    }
+}
 - (void)updateHostDirectory:(NSDictionary *)body status:(NSInteger)status {
-    self.verifiedJoinedAccount = NO;
-    if ([body isKindOfClass:NSDictionary.class] && [body[@"subject"] isKindOfClass:NSString.class]) {
+    if (status == 200 && [body isKindOfClass:NSDictionary.class] &&
+        [body[@"subject"] isKindOfClass:NSString.class] && [body[@"subject"] length]) {
         [self.directory useAccount:body[@"subject"]]; self.needsSignIn = NO;
         NSMutableArray *owned = [NSMutableArray new];
         for (id host in [body[@"hosts"] isKindOfClass:NSArray.class] ? body[@"hosts"] : @[]) {
@@ -325,11 +331,11 @@ static NSString *directPeer(NSURL *url) {
         }
         self.ownedHosts = owned;
         self.ownedHostSubject = body[@"subject"];
-        self.verifiedJoinedAccount = YES;
     } else if (status == 401) {
         self.ownedHosts = @[];
         [self.directory signOut]; self.needsSignIn = YES;
     }
+    [self pruneRecentViews];
 }
 - (void)applicationDidBecomeActive:(NSNotification *)notification {
     if (self.onHome || self.web.device) [self checkJoinedAccount];
@@ -344,7 +350,7 @@ static NSString *directPeer(NSURL *url) {
     [self showHomePage:@"host" automatic:NO];
 }
 - (void)openOwnedHost:(NSString *)route {
-    if (!self.verifiedJoinedAccount || ![self.ownedHostSubject isEqual:self.directory.accountSubject] || ![route isKindOfClass:NSString.class]) return;
+    if (![self.ownedHostSubject isEqual:self.directory.accountSubject] || ![route isKindOfClass:NSString.class]) return;
     for (NSDictionary *host in self.ownedHosts) {
         if (![host[@"route"] isEqual:route]) continue;
         if ([host[@"online"] boolValue]) [self openWeb:[self.directory workspaceURL:route]];
@@ -465,10 +471,10 @@ static NSString *directPeer(NSURL *url) {
 }
 - (void)drawDirectory {
     NSArray *entries = self.directory.entries;
-    NSArray *hosts = self.verifiedJoinedAccount && [self.ownedHostSubject isEqual:self.directory.accountSubject] ? self.ownedHosts ?: @[] : @[];
-    [self.home callAsyncJavaScript:@"window.showDirectory?.(entries, signedOut, verified, hosts)"
+    NSArray *hosts = [self.ownedHostSubject isEqual:self.directory.accountSubject] ? self.ownedHosts ?: @[] : @[];
+    [self.home callAsyncJavaScript:@"window.showDirectory?.(entries, signedOut, hosts)"
                          arguments:@{@"entries" : entries, @"signedOut" : @(self.needsSignIn),
-                                     @"verified":@(self.verifiedJoinedAccount), @"hosts":hosts}
+                                     @"hosts":hosts}
                            inFrame:nil
                     inContentWorld:WKContentWorld.pageWorld
                  completionHandler:nil];
@@ -604,6 +610,12 @@ static NSString *directPeer(NSURL *url) {
               if (revision != self.documentRevision)
                   return;
               self.readingDirectory = NO;
+              // A background page cannot change the account selected by Home.
+              if (self.onHome && !self.openingKey && !self.web.device &&
+                  (![result isKindOfClass:NSDictionary.class] || ![self.directory.accountSubject isEqual:result[@"subject"]])) {
+                  self.synced = YES;
+                  return;
+              }
               if (![result isKindOfClass:NSDictionary.class]) {
                   self.synced = YES;
                   if (self.openingKey && self.web.workspaceKey) {
@@ -621,8 +633,9 @@ static NSString *directPeer(NSURL *url) {
                   }
                   return;
               }
+              // A foreground router check supersedes any outstanding Home request.
+              if (!self.web.device && (!self.onHome || self.openingKey)) ++self.accountCheck;
               if ([result[@"signedOut"] boolValue] || result[@"changedAccount"]) {
-                  self.verifiedJoinedAccount = NO;
                   self.synced = YES;
                   self.needsSignIn = [result[@"signedOut"] boolValue];
                   self.activeKey = nil;
@@ -652,16 +665,13 @@ static NSString *directPeer(NSURL *url) {
               }
               if (![self.directory reconcile:result at:self.web.URL])
                   return;
-              if (!self.web.device) { self.needsSignIn = NO; self.verifiedJoinedAccount = YES; }
+              if (!self.web.device) self.needsSignIn = NO;
               self.synced = YES;
               self.activeKey = [self.directory keyAt:route space:result[@"space"]];
               self.web.workspaceKey = [result[@"missing"] boolValue] ? nil : self.activeKey;
               self.web.subject = result[@"subject"];
               self.web.shellReady = self.web.shellReady || [result[@"ready"] boolValue];
-              for (WorkspaceWebView *view in self.recentViews.copy)
-                  if ((!view.device && !self.web.device && ![view.subject isEqual:self.web.subject]) ||
-                      ![self.directory entryURL:view.workspaceKey])
-                      [self.recentViews removeObject:view];
+              [self pruneRecentViews];
               self.members = result[@"members"];
               NSURL *legacy = [self previousWorkspace];
               if (parameter(legacy, @"space") && [[self.directory route:legacy] isEqual:route]) {
@@ -757,6 +767,7 @@ static NSString *directPeer(NSURL *url) {
     BOOL connectedHost = NO;
     for (WorkspaceWebView *view in pages.reverseObjectEnumerator) {
         if (view.device != [self.directory isDeviceURL:url] || !view.workspaceKey || !view.shellReady || view.loading ||
+            (!view.device && ![view.subject isEqual:self.directory.accountSubject]) ||
             ![[self.directory route:view.URL] isEqual:[self.directory route:url]])
             continue;
         connectedHost = YES;
@@ -1117,7 +1128,6 @@ static NSString *directPeer(NSURL *url) {
     if ([v.URL.host isEqual:[NSURL URLWithString:self.origin].host] &&
         [v.URL.path isEqual:@"/connect/logout"]) {
         self.needsSignIn = YES;
-        self.verifiedJoinedAccount = NO;
         [self.recentViews removeAllObjects];
         [self.directory signOut];
         [self showHome:nil];

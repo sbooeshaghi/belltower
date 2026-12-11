@@ -39,7 +39,7 @@ The desktop launcher starts the team gateway and opens its `bt-web` UI on loopba
 
 The Mac shell and Linux CLI share the Rust host controller in `crates/bt-hostctl`. Both use the same Docker images, gateway and host-registration protocol.
 
-The desktop directory keeps local workspaces under the OS user and joined workspaces under the signed-in OpenSci account. Each host supplies its own membership list. The app identifies a workspace by the host fingerprint and workspace ID and remembers its last chat locally. The routed page has an isolated navigation control. Only the bundled home can start or stop a host.
+Local workspaces stay available to the Mac user while OpenSci checks the account, when the network is unavailable and after sign-out. Home and the workspace sidebar show cached joined workspaces, conversations and remote hosts only after OpenSci verifies the current account. Switching accounts selects that account’s own shortcuts. Each host supplies its own membership list. The app identifies a workspace by the host fingerprint and workspace ID and remembers its last chat locally. The routed page has an isolated navigation control. Only the bundled home can start or stop a host.
 
 ## Build from source
 

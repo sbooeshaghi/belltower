@@ -19,10 +19,11 @@ static void check(BOOL ok, NSString *message) {
 }
 static void until(BOOL (^predicate)(void), NSString *message) {
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:12];
-    while (!predicate() && deadline.timeIntervalSinceNow > 0)
+    while (!predicate()) {
+        check(deadline.timeIntervalSinceNow > 0, message);
         [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode
                                beforeDate:[NSDate dateWithTimeIntervalSinceNow:.02]];
-    check(predicate(), message);
+    }
 }
 static id js(WKWebView *view, NSString *source, WKContentWorld *world) {
     __block BOOL done = NO;
@@ -61,6 +62,8 @@ static NSUInteger documentLoads;
 }
 @end
 @interface TestDesktop : Desktop
+@property(nonatomic, copy) NSString *account;
+@property(nonatomic, copy) void (^pendingAccount)(NSDictionary *, NSInteger);
 @end
 @implementation TestDesktop
 - (WorkspaceWebView *)makeWorkspaceView {
@@ -75,7 +78,11 @@ static NSUInteger documentLoads;
 }
 - (void)command:(NSString *)action {
 } // No Docker or host enrollment in the navigation test.
-- (void)checkJoinedAccount {} // Fixture identity is returned by the simulated router document.
+- (void)fetchJoinedAccount:(void (^)(NSDictionary *, NSInteger))reply {
+    if (!self.account) self.pendingAccount = reply;
+    else if (!self.account.length) reply(nil, 401);
+    else reply(@{@"subject":self.account, @"hosts":@[]}, 200);
+}
 @end
 
 int main(int argc, const char **argv) {
@@ -86,6 +93,7 @@ int main(int argc, const char **argv) {
         NSUserDefaults *prefs = [[NSUserDefaults alloc] initWithSuiteName:suite];
         TestDesktop *app = [TestDesktop new];
         app.origin = @"https://router.example";
+        app.account = @"person-a";
         app.directory = [[WorkspaceDirectory alloc] initWithOrigin:app.origin defaults:prefs];
         app.navigationWorld = [WKContentWorld worldWithName:@"Belltower workspace navigation"];
         app.resources = [NSURL fileURLWithPath:base isDirectory:YES];
@@ -238,6 +246,9 @@ int main(int argc, const char **argv) {
                   isEqual:@"Proof workshop"],
               @"home sorted by recency");
         WorkspaceDirectory *again = [[WorkspaceDirectory alloc] initWithOrigin:app.origin defaults:prefs];
+        check(!again.entries.count && ![again entryURL:keyA],
+              @"relaunch hides joined shortcuts until the account is verified");
+        [again useAccount:@"person-a"];
         check([parameter([again entryURL:keyA], @"task") isEqual:T2] &&
                   [parameter([again entryURL:keyB], @"task") isEqual:U1],
               @"both chat choices survive relaunch");
@@ -250,6 +261,7 @@ int main(int argc, const char **argv) {
         [again rememberRecent:@[] workspace:keyA];
         [again updateCatalog:@[listedChat] space:A at:[NSURL URLWithString:keyA]];
         WorkspaceDirectory *reopened = [[WorkspaceDirectory alloc] initWithOrigin:app.origin defaults:prefs];
+        [reopened useAccount:@"person-a"];
         check([parameter([reopened destination:keyA kind:@"chat" identifier:T1], @"task") isEqual:T1],
               @"an unvisited chat in the host catalog survives reopening");
         check(![reopened destination:keyB kind:@"chat" identifier:T1], @"catalog entries are scoped to their workspace");
@@ -320,17 +332,20 @@ int main(int argc, const char **argv) {
         js(app.home, @"document.getElementById('home-note').value=''", page);
         [app switchWorkspace:keyA];
         until(^BOOL { return [app.activeKey isEqual:keyA] && !app.openingKey; }, @"returned to joined workspace");
+        app.account = @"";
         js(app.web, @"window.fetch=async()=>new Response(null,{status:401});void 0", page);
-        [app showWorkspaces:nil];
+        [app switchWorkspace:keyA destination:app.web.URL];
         until(^BOOL { return app.needsSignIn && app.directory.entries.count == 1; }, @"expired sign-in retains local workspace");
         check([js(app.home, @"document.getElementById('account-signin').textContent", page)
                   isEqual:@"Sign in with ORCID"], @"Home offers sign-in when the desktop session expires");
         check([js(app.home, @"document.getElementById('previous').hidden && !document.getElementById('remote-account').hidden",page) boolValue],
               @"the signed-out directory has one sign-in action");
+        app.account = @"person-a";
         js(app.home, @"document.getElementById('account-signin').click()", page);
         until(^BOOL { return ((FixtureView *)app.web).loginPath && app.onHome && !app.needsSignIn && app.directory.entries.count; },
               @"sign-in from Home returns to the populated directory");
         check([((FixtureView *)app.web).loginPath isEqual:[@"/connect/login/" stringByAppendingString:pin]], @"login used the selected host");
+        app.account = @"visitor";
         js(app.web, @"localStorage.account='visitor'", page);
         [app switchWorkspace:keyA];
         until(^BOOL { return app.onHome && !app.openingKey && app.directory.entries.count == 1; },
@@ -347,6 +362,7 @@ int main(int argc, const char **argv) {
         NSURL *lastDM = [app.directory entryURL:keyA];
         check([directPeer(lastDM) isEqual:@"device-local/Lab #1%"] && !parameter(lastDM,@"task"),
               @"returning to a DM restores the member's full identity independently of the last agent chat");
+        app.account = @"person-a";
         js(app.web, @"localStorage.account='person-a';localStorage.removeItem('revokedSpace')", page);
         [app switchWorkspace:keyA destination:[app.directory destination:keyA kind:@"new" identifier:nil]];
         until(^BOOL { return !app.onHome && !app.openingKey && [app.web.URL.fragment isEqual:@"new-chat"]; },
@@ -355,6 +371,18 @@ int main(int argc, const char **argv) {
         until(^BOOL {
             return [js(app.web, @"window.fixturePicker?.querySelector('select')?.value", app.navigationWorld) isEqual:keyA];
         }, @"new chat picker selects its actual host and workspace");
+        NSDictionary *localHost = app.host;
+        [app publish:@{@"stage":@"stopped", @"workspace":hostRoute}];
+        app.account = nil;
+        [app showHomePage:@"home" automatic:YES];
+        check([js(app.home, @"!document.getElementById('home-page').hidden && !document.getElementById('opening-status').textContent", page) boolValue]
+              && app.onHome && !app.openingKey, @"automatic reopen waits for verification when the local host is stopped");
+        app.pendingAccount(@{@"subject":@"person-a"}, 200);
+        app.pendingAccount = nil;
+        until(^BOOL { return !app.onHome && !app.openingKey && [app.activeKey isEqual:keyA] && [app.web.URL.fragment isEqual:@"new-chat"]; },
+              @"a verified joined workspace automatically reopens for a new chat");
+        [app publish:localHost];
+        app.account = @"person-a";
         [app showWorkspaces:nil];
         until(^BOOL { return app.onHome; }, @"bundled Workspaces opens for a host without settings navigation");
         NSString *freshPin = [@"" stringByPaddingToLength:64 withString:@"e" startingAtIndex:0];
@@ -380,16 +408,48 @@ int main(int argc, const char **argv) {
         until(^BOOL { return [app.web.URL.path containsString:freshPin]; },
               @"the host opens at its pinned workspace URL");
         until(^BOOL { return app.web.shellReady && app.synced; }, @"the last remote workspace opened");
+        NSString *remoteKey = app.activeKey;
+        NSURL *remoteURL = app.web.URL;
+        js(app.web, @"document.getElementById('draft').value='Pending experiment'",page);
+        app.account = nil;
         [app showHome:nil];
-        app.verifiedJoinedAccount = NO;
-        [app drawDirectory];
-        until(^BOOL { return [js(app.home, @"!joinedReady && entries.some(row => row.device)", page) boolValue]; },
-              @"local entries are available while account verification is pending");
+        check(app.pendingAccount && ![app.directory entryURL:keyA], @"pending shortcuts cannot be opened");
+        NSString *localOnly = @"document.querySelectorAll('#workspace-list .workspace-row').length === 1 && "
+             "document.querySelector('#workspace-list strong').textContent === 'My workspace' && "
+             "!document.querySelector('#owned-hosts button') && !document.querySelector('#home-destination optgroup') && "
+             "![...document.querySelectorAll('#home-destination option')].some(o=>o.text.includes('Proof workshop'))";
+        until(^BOOL { return [js(app.home, localOnly, page) boolValue]; },
+              @"only local entries are available while account verification is pending");
         [app showHomePage:@"home" automatic:YES];
         until(^BOOL { return !app.onHome && app.web.device && [app.web.URL.fragment isEqual:@"new-chat"]; },
               @"a cached remote cannot block a ready local composer");
         NSString *localKey = app.activeKey;
+        NSString *pickerHasRemote = [NSString stringWithFormat:
+            @"!!window.fixturePicker?.querySelector('option[value=\"%@\"]')",keyA];
+        until(^BOOL { return [js(app.web, @"window.fixturePicker?.querySelector('select')?.value", app.navigationWorld) isEqual:localKey]; },
+              @"local picker is ready before account verification completes");
+        check(![js(app.web, pickerHasRemote, app.navigationWorld) boolValue], @"local picker hides pending joined entries");
+        app.pendingAccount(@{@"subject":@"person-a"}, 200);
+        app.pendingAccount = nil;
+        until(^BOOL { return [js(app.web, pickerHasRemote, app.navigationWorld) boolValue]; },
+              @"verification restores only this account’s shortcuts in the local picker");
+        check(!app.onHome && [app.activeKey isEqual:localKey], @"verification leaves the local composer in place");
         NSURL *localURL = app.web.URL;
+        [app switchWorkspace:remoteKey destination:remoteURL];
+        until(^BOOL { return !app.openingKey && [app.activeKey isEqual:remoteKey]; }, @"return to the verified remote");
+        check([js(app.web, @"document.getElementById('draft').value",page) isEqual:@"Pending experiment"],
+              @"temporary account verification preserves the remote draft");
+        [app switchWorkspace:localKey destination:localURL];
+        until(^BOOL { return !app.openingKey && [app.activeKey isEqual:localKey]; }, @"return to the local composer");
+        [app checkJoinedAccount];
+        void (^lateReply)(NSDictionary *, NSInteger) = app.pendingAccount;
+        app.pendingAccount = nil;
+        check(![js(app.web, pickerHasRemote, app.navigationWorld) boolValue], @"rechecking hides the prior account");
+        app.account = @"person-b";
+        [app checkJoinedAccount];
+        lateReply(@{@"subject":@"person-a"}, 200);
+        check([app.directory.accountSubject isEqual:@"person-b"] && [js(app.home,localOnly,page) boolValue] &&
+              ![js(app.web,pickerHasRemote,app.navigationWorld) boolValue], @"a late reply cannot restore a previous account");
         js(app.web, @"localStorage.brokenChatModule='1'", page);
         [app showHome:nil];
         [app markOpening:localKey];
