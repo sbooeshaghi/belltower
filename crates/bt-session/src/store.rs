@@ -151,7 +151,7 @@ pub use types::{
     SequencedMessageRecord, SessionBudgetProjection, SessionControlProjection,
     SessionInspectionMetrics, SessionSettingsRevisionProjection, SessionTurnAdmission,
     SteerProjection, ToolOperationRecoveryRecord, ToolRunProjection, TranscriptPage,
-    TurnRecoveryRecord, VisibleRelatedMessage,
+    TurnRecoveryRecord, UserMessageReceipt, VisibleRelatedMessage,
 };
 
 impl SqliteSessionStore {
@@ -1520,7 +1520,8 @@ impl SqliteSessionStore {
         expected_settings_revision_id: u64,
         cancel_clear_event: &EventEnvelope,
         started_events: &[EventEnvelope],
-        queued_events: &[EventEnvelope],
+        queued_audit: Option<&EventEnvelope>,
+        participants: Option<bt_core::ParticipantDirectory>,
     ) -> Result<SessionTurnAdmission> {
         let tx = self
             .connection
@@ -1541,22 +1542,41 @@ impl SqliteSessionStore {
                 settings_revision_id: current_settings_revision_id,
             });
         }
-        validate_turn_admission_events(
+        let (branch, message) = validate_turn_admission_events(
             session_id,
             expected_settings_revision_id,
             cancel_clear_event,
             started_events,
-            queued_events,
+            queued_audit,
         )?;
-
+        let event_id = bt_core::EventId(message.message_id.0);
+        if let Some(receipt) = Self::user_message_receipt_in(&tx, session_id, branch, message)? {
+            return Ok(SessionTurnAdmission::Existing(receipt));
+        }
         if Self::session_budget_exhausted_in_tx(&tx, session_id)? {
             return Ok(SessionTurnAdmission::BudgetExhausted);
         }
 
         let mut commit = JournalCommit::default();
+        if let Some(names) = participants
+            && let Some(record) = Self::record_participants_in_tx(&tx, session_id, branch, names)?
+        {
+            commit.events.push(record);
+        }
         if Self::session_has_pending_work_in_tx(&tx, session_id)? {
-            for event in queued_events {
-                commit.append(&tx, event.clone())?;
+            let mut queued = EventEnvelope::new(
+                session_id,
+                branch,
+                SpanKind::Agent,
+                EventPayload::SessionQueuedMessageEnqueued {
+                    message: message.clone(),
+                    settings_revision_id: expected_settings_revision_id,
+                },
+            );
+            queued.event_id = event_id;
+            commit.append(&tx, queued)?;
+            if let Some(audit) = queued_audit {
+                commit.append(&tx, audit.clone())?;
             }
             let position = tx
                 .query_row(
@@ -1574,11 +1594,81 @@ impl SqliteSessionStore {
         if Self::cancel_requested_in_tx(&tx, session_id)? {
             commit.append(&tx, cancel_clear_event.clone())?;
         }
-        for event in started_events {
-            commit.append(&tx, event.clone())?;
+        for mut event in started_events.iter().cloned() {
+            if matches!(event.payload, EventPayload::MessageAppended { .. }) {
+                event.event_id = event_id;
+            }
+            commit.append(&tx, event)?;
         }
         tx.commit().map_err(storage_error)?;
         Ok(SessionTurnAdmission::Started { commit })
+    }
+
+    /// Serialize explicit clears and post-turn cancellation with both dispatch
+    /// paths. Only the current pending rows can have a drop and its audit recorded.
+    pub fn drop_queued_messages(
+        &mut self,
+        session: SessionId,
+        cancelled_branch: Option<BranchId>,
+        reason: &str,
+        audit: impl Fn(&QueuedMessageProjection) -> EventEnvelope,
+    ) -> Result<(Vec<QueuedMessageProjection>, JournalCommit)> {
+        // Reuse the controller views on this connection inside the write transaction.
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        let mut commit = JournalCommit::default();
+        if let Some(branch) = cancelled_branch {
+            if !Self::cancel_requested_in_tx(&tx, session)? {
+                return Ok((Vec::new(), commit));
+            }
+            let steers = self.load_pending_steers(session)?;
+            commit.append(
+                &tx,
+                EventEnvelope::new(
+                    session,
+                    branch,
+                    SpanKind::Agent,
+                    EventPayload::SessionCancelCleared {
+                        reason: "cancel request consumed after turn completion".into(),
+                    },
+                ),
+            )?;
+            if !steers.is_empty() {
+                commit.append(
+                    &tx,
+                    EventEnvelope::new(
+                        session,
+                        branch,
+                        SpanKind::Agent,
+                        EventPayload::SessionSteersResolved {
+                            steer_event_ids: steers.into_iter().map(|s| s.steer_event_id).collect(),
+                            outcome: bt_core::SteerResolutionOutcome::Dropped,
+                            combined_message: None,
+                            reason: Some(reason.to_owned()),
+                        },
+                    ),
+                )?;
+            }
+        }
+        let pending = self.load_pending_queued_messages(session)?;
+        for queued in &pending {
+            commit.append(
+                &tx,
+                EventEnvelope::new(
+                    session,
+                    queued.branch_id,
+                    SpanKind::Agent,
+                    EventPayload::SessionQueuedMessageResolved {
+                        queue_event_id: queued.queue_event_id,
+                        outcome: bt_core::QueuedMessageResolutionOutcome::Dropped,
+                        reason: Some(reason.to_owned()),
+                    },
+                ),
+            )?;
+            commit.append(&tx, audit(queued))?;
+        }
+        tx.commit().map_err(storage_error)?;
+        Ok((pending, commit))
     }
 
     /// Consume a compatible FIFO prefix between provider calls. Resolving the queue
