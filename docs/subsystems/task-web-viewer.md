@@ -203,7 +203,7 @@ with the same Markdown renderer as text arrives and after it is saved. A
 maintenance completion shows “Compacting context” until its checkpoint is
 recorded. The conversation shows that checkpoint, including a fallback when
 one was used. Maintenance text stays in the trace. Reasoning and grouped tool calls start
-collapsed. Expand a group to inspect its output while the reply continues.
+collapsed. Expand a tool group to see its steps, then open a step to inspect its inputs, output, and recorded events while the reply continues.
 **Download trace (.bttrace)** in the chat menu exports the whole task, including its child sessions. The standalone server authenticates with its join token. The reference host uses the signed-in account and enforces chat membership.
 
 ## Recorded scientific workspace
@@ -250,17 +250,21 @@ and foreground process when the user views a different tray tab. Closing the
 tab or leaving the task ends the terminal. The session trace contains the
 terminal's displayed bytes. The live client loads the bundled xterm.js 6.0.0 renderer and Fit addon 0.11.0 when the first terminal opens. Offline recordings offer the files contained in
 the example. Files also shows the recorded summary, checks and archive when supplied.
-The B button on the far-left rail toggles the chat list. Both trays open as drawers
+The toolbar toggles the chat list. Profile, notifications and settings sit in its footer. Both trays open as drawers
 on narrow windows. Drag either divider to resize its tray or drag it to the outer
 edge to close. A focused divider also accepts arrow keys to resize and Home to
 close. Reopening restores the width for that desktop or drawer layout.
-Settings has separate pages for chat preferences, model keys, and search keys.
+Settings includes searchable sections for account details, chat preferences, model keys, search keys, and workspaces and their hosts.
 The provider pages show the operator commands for the installation. Browse
 models opens the installation's catalog, including in an empty workspace.
 Choosing a provider for a turn happens in the chat composer.
 
-On a team host, Direct messages lists the workspace members. Selecting a name
-opens the same private session for both people across browsers and sign-ins.
+Recent chats puts shared chats and individual DMs in one activity-ordered list.
+Group by workspace presents the same conversations under their workspace names.
+The current host supplies the accessible chats, members and DM activity for each
+workspace. Other connected hosts can contribute their last known titles. Each
+selection carries its host, workspace, conversation kind and identifier.
+Selecting a person opens the pair’s private session in that workspace.
 Every message, including a literal `@agent`, is a human chat post. The pair
 can download the conversation as a native trace. The browser keeps its own
 draft and pending message ID so a retry can acknowledge the original post.

@@ -3,6 +3,12 @@
 const device = location.pathname === "/workspace";
 const transport = await import(device ? "/workspace/live.mjs" : "/connect/assets/live.mjs");
 const connected = transport.workspacePath === location.pathname;
+if (device && connected && document.getElementById("app")?.hidden &&
+    document.querySelector('script[type="module"][src="/workspace/app.mjs"]')) {
+  // A dependency can fail before the chat installs its ready/error handlers.
+  try { await import("/workspace/app.mjs"); }
+  catch { throw new Error("Could not load the chat. Select the workspace to retry."); }
+}
 if (!connected && !checkAccount) return {waiting: true};
 const account = device ? null : fetch("/connect/desktop/account", {cache: "no-store", redirect: "error"});
 const requestedSpace = new URL(location.href).searchParams.get("space");
@@ -44,6 +50,11 @@ if (device) {
 }
 if (hosted) api = transport.liveClient(null, null, "", hosted.account.subject);
 if (createName) {
+  if (reuseOwnedSpace && device) {
+    const owned = hosted.spaces.filter(space => space.owner === subject);
+    const workspace = owned.find(space => space.id === hosted.space) || owned[0];
+    if (workspace) return {created:workspace.id};
+  }
   return {created: (await api.json("/api/spaces", {name: createName})).id};
 }
 const spaces = hosted?.spaces || [];

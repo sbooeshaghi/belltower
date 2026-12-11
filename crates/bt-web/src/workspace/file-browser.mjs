@@ -31,7 +31,7 @@ const labels = {home:'New tab', files:'Files', terminal:'Terminal', matches:'Fil
 const tabLabel = page => page.kind === 'files' && page.path ? page.path.split('/').filter(Boolean).at(-1) : labels[page.kind];
 
 export function fileBrowser(show, dispose = () => {}, allowWorkspaceTools = true) {
-  let tabs = [], current;
+  let tabs = [], current, recent = [];
   const page = () => current.history[current.index];
   function redraw(focusTab = false) {
     const active = page();
@@ -58,6 +58,12 @@ export function fileBrowser(show, dispose = () => {}, allowWorkspaceTools = true
     visible.scrollIntoView({block:'nearest',inline:'nearest'});
     if (focusTab) visible.focus({preventScroll:true});
     const home = active.kind === 'home';
+    const recentFiles = $('browser-recent');
+    recentFiles.hidden = !home || !allowWorkspaceTools || !recent.length;
+    recentFiles.querySelector('ul').replaceChildren(...(recentFiles.hidden ? [] : recent).map(path => {
+      const row = element('li'), link = button(path,() => open(path),'file-link');
+      link.title = '/'+path; row.append(link); return row;
+    }));
     $('browser-home').hidden = !home;
     $('file-location').hidden = home || active.kind === 'graph';
     $('file-back').disabled = current.index === 0;
@@ -119,8 +125,9 @@ export function fileBrowser(show, dispose = () => {}, allowWorkspaceTools = true
     navigate(kind === 'files' ? {kind,path:''} : {kind});
   };
   return {open, openGraph, page:() => current && page(), navigate,
-    detach() { const state = {tabs,current}; tabs = []; current = null; return state; },
-    restore(state) { for (const tab of tabs) for (const entry of tab.history) dispose(entry); ({tabs,current} = state); redraw(); },
-    reset() { for (const tab of tabs) for (const entry of tab.history) dispose(entry); tabs = []; newTab({kind:'home'}, false); },
+    recordOpened(path) { recent = [path,...recent.filter(previous => previous !== path)].slice(0,6); },
+    detach() { const state = {tabs,current,recent}; tabs = []; recent = []; current = null; return state; },
+    restore(state) { for (const tab of tabs) for (const entry of tab.history) dispose(entry); ({tabs,current,recent} = state); redraw(); },
+    reset() { for (const tab of tabs) for (const entry of tab.history) dispose(entry); tabs = []; recent = []; newTab({kind:'home'}, false); },
     refresh() { if (current) show(page()); }};
 }

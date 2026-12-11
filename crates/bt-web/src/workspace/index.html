@@ -22,6 +22,7 @@
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
     <symbol id="i-graph" viewBox="0 0 24 24"><rect x="3" y="3" width="6" height="5" rx="1"/><path d="M6 8v10h7M6 12h7"/><rect x="13" y="9" width="7" height="5" rx="1"/><rect x="13" y="16" width="7" height="5" rx="1"/></symbol>
     <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m5 0h4"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 10V4h6m4 16h6v-6M4 4l6 6m10 10-6-6"/></symbol>
     <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h7m5 0h4M4 17h3m5 0h8M16 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Zm-4 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z"/></symbol>
     <symbol id="i-bell" viewBox="0 0 24 24"><path d="M5 17h14l-2-3v-4a5 5 0 0 0-10 0v4l-2 3Zm5 3h4"/></symbol>
     <symbol id="i-members" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 19v-2a6 6 0 0 1 12 0v2m0-14a3 3 0 0 1 0 6m2 2a5 5 0 0 1 4 5"/></symbol>
@@ -33,13 +34,15 @@
     <button id="notice-dismiss" class="icon-control" type="button" aria-label="Dismiss notification">×</button>
   </aside>
   <span id="notice-announcement" class="sr-only" role="status"></span>
+  <div id="host-conversations" hidden></div>
   <div class="app" id="app" hidden>
     <div class="tray-controls" id="tray-controls" role="group" aria-label="Workspace toolbar">
       <button id="show-sidebar" class="icon-control" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="Open chat list" title="Open chat list"><svg class="glyph" aria-hidden="true"><use href="#i-panel-right"></use></svg></button>
+      <button id="toolbar-new-chat" class="icon-control" type="button" aria-label="New chat" title="New chat" hidden><svg class="glyph" aria-hidden="true"><use href="#i-edit"></use></svg></button>
       <header class="task-header chat-header">
         <div class="task-heading">
           <div>
-            <div class="title-row"><span class="chat-origin-dot" aria-hidden="true"></span><h1 id="title"></h1></div>
+            <div class="title-row"><h1 id="title"></h1></div>
             <p class="recording" id="recording">Recorded <span aria-hidden="true">·</span> <time id="date"></time></p>
             <p class="recording" id="workspace-status" role="status" hidden></p>
           </div>
@@ -54,26 +57,24 @@
       </header>
       <button id="show-details" class="icon-control" type="button" aria-label="Open workspace browser" title="Open workspace browser" aria-controls="details" aria-expanded="false" hidden><svg class="glyph" aria-hidden="true"><use href="#i-panel-right"></use></svg></button>
     </div>
-    <div class="rail">
-      <div class="rail-actions">
-        <button class="icon-control" id="settings" type="button" aria-label="Settings" title="Settings" aria-controls="settings-page"><svg class="glyph" aria-hidden="true"><use href="#i-settings"></use></svg></button>
-        <button class="icon-control" id="notifications" type="button" title="Notifications" aria-label="Notifications" aria-controls="notification-list" aria-expanded="false"><svg class="glyph" aria-hidden="true"><use href="#i-bell"></use></svg></button>
-        <button class="icon-control" id="my-profile" type="button" aria-label="Your profile" aria-haspopup="dialog"></button>
-      </div>
-    </div>
     <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
       <div class="tray-divider" id="chat-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Chat list width" aria-controls="sidebar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="30" title="Drag to resize · Use left and right arrow keys"></div>
       <header class="sidebar-header"><span id="brand-name">Belltower</span><strong id="workspace-name" hidden></strong><button type="button" id="manage-space" class="icon-control" aria-label="Workspace menu" title="Workspace menu" aria-controls="workspace-menu" aria-expanded="false" hidden><svg class="glyph" aria-hidden="true"><use href="#i-more"></use></svg></button></header>
       <button id="new-chat" class="new-chat" type="button"><svg class="glyph" aria-hidden="true"><use href="#i-edit"></use></svg>New chat</button>
       <div class="sidebar-content">
-        <h2 id="chats-title">Shared chats</h2>
-        <nav id="chats" aria-label="Shared chats"></nav>
-        <section id="direct-list" hidden><h2>Direct messages</h2><nav id="contacts" aria-label="Direct messages"></nav></section>
+        <h2 id="chats-title">Chats</h2>
+        <nav id="chats" aria-label="Chats"></nav>
+        <div id="contacts" hidden></div>
       </div>
       <section id="notification-list" hidden aria-labelledby="notifications-title">
         <button id="back-chats" type="button" class="sidebar-item">← Chats</button>
         <h2 id="notifications-title">Notifications</h2><div id="notification-items"></div>
       </section>
+      <footer class="sidebar-footer" aria-label="Account controls">
+        <button class="icon-control" id="my-profile" type="button" aria-label="Your account" aria-haspopup="menu" aria-expanded="false" aria-controls="account-menu"></button>
+        <button class="icon-control" id="notifications" type="button" title="Notifications" aria-label="Notifications" aria-controls="notification-list" aria-expanded="false"><svg class="glyph" aria-hidden="true"><use href="#i-bell"></use></svg></button>
+        <button class="icon-control" id="settings" type="button" aria-label="Settings" title="Settings" aria-controls="settings-page"><svg class="glyph" aria-hidden="true"><use href="#i-settings"></use></svg></button>
+      </footer>
     </aside>
     <main class="workspace" id="workspace" aria-labelledby="title">
       <section class="chat" aria-label="Conversation">
@@ -161,6 +162,7 @@
       <header class="details-header">
         <nav id="file-tabs" aria-label="Browser tabs"></nav>
         <button type="button" id="new-tab" class="icon-control" aria-label="New tab" title="New tab" ><svg class="glyph" aria-hidden="true"><use href="#i-plus"></use></svg></button>
+        <button type="button" id="focus-browser" class="icon-control" aria-controls="details" aria-pressed="false" aria-label="Expand workspace browser" title="Expand workspace browser"><svg class="glyph" aria-hidden="true"><use href="#i-expand"></use></svg><span hidden>Back to chat</span></button>
       </header>
       <form id="file-location" aria-label="Workspace location">
         <button type="button" class="icon-control" id="file-back" aria-label="Back" title="Back" disabled>←</button>
@@ -177,6 +179,7 @@
           <button type="button" data-page="terminal" hidden><svg class="glyph" aria-hidden="true"><use href="#i-terminal"></use></svg>Terminal</button>
           <button type="button" data-page="graph" hidden><svg class="glyph" aria-hidden="true"><use href="#i-graph"></use></svg>Agent graph</button>
         </nav>
+        <section id="browser-recent" hidden aria-labelledby="browser-recent-title"><h2 id="browser-recent-title">Recent files</h2><ul></ul></section>
       </section>
       <section id="browser-panel" class="details-body" hidden></section>
       <section id="graph-panel" class="details-body" aria-labelledby="graph-title" hidden>
@@ -210,6 +213,14 @@
     </aside>
   </div>
   <div id="workspace-menu" class="dropdown" popover="auto" aria-label="Workspace actions"></div>
+  <div id="account-menu" class="dropdown" role="menu" popover="auto" aria-label="Your account">
+    <div class="account-identity"><strong id="account-menu-name"></strong><small id="account-menu-workspace"></small></div>
+    <p id="account-usage" hidden></p>
+    <hr>
+    <button class="sidebar-item" type="button" role="menuitem" data-section="account">Account</button>
+    <button class="sidebar-item" type="button" role="menuitem" data-section="general">Settings</button>
+    <button class="sidebar-item" type="button" role="menuitem" data-section="workspaces">Workspaces</button>
+  </div>
   <div id="chat-menu" class="dropdown" popover="auto" aria-label="Chat actions">
     <div class="scope-options">
       <button class="sidebar-item" id="rename-chat" type="button">Rename chat</button>
@@ -314,6 +325,7 @@
         <input type="search" id="model-search" aria-label="Search models" placeholder="Search models…" autocomplete="off" spellcheck="false" autofocus>
         <p id="model-readiness" role="status" hidden></p>
         <div id="model-list"></div>
+        <button class="text-button" type="button" id="compare-models" hidden>Compare models and routes…</button>
       </section>
       <section id="model-endpoints" aria-label="Provider selection" hidden>
         <div class="route-selection">
@@ -335,7 +347,7 @@
       <form method="dialog"><button class="control" type="submit">Close</button></form>
     </header>
     <div class="profile-card" id="profile-card"></div>
-    <form id="signout" action="/auth/logout" method="post" hidden><button class="control">Sign out</button></form>
+    <button id="profile-account" class="control" type="button" hidden>Account settings</button>
     <form class="preferences" id="profile-form">
       <label for="display-name">Display name</label>
       <input id="display-name" required maxlength="60" autocomplete="nickname">
@@ -345,15 +357,32 @@
   <section id="settings-page" aria-label="Settings" hidden>
     <nav class="settings-nav" aria-label="Settings sections">
       <button id="leave-settings" type="button" class="text-button">← Back to chat</button><h1>Settings</h1>
-      <a href="#settings/general">General</a><a href="#settings/models">Model providers</a><a href="#settings/search">Web search</a><a href="#settings/connections">Connections</a>
+      <input id="settings-filter" type="search" aria-label="Find a setting" placeholder="Find a setting" autocomplete="off">
+      <a href="#settings/account" data-keywords="profile display name identity member sign out">Account</a>
+      <a href="#settings/general" data-keywords="enter send timestamps approval tools">General</a>
+      <a href="#settings/models" data-keywords="keys providers models credentials">Model providers</a>
+      <a href="#settings/search" data-keywords="providers keys fetch">Web search</a>
+      <a href="#settings/workspaces" data-keywords="connections host directory join create">Workspaces</a>
+      <small id="settings-no-match" role="status" hidden>No matching settings</small>
     </nav>
     <div class="settings-content">
+      <section id="settings-account" hidden><h2 tabindex="-1">Account</h2>
+        <dl class="account-info">
+          <div><dt>Display name</dt><dd><span id="account-name"></span> <button class="text-button" id="account-edit" type="button" hidden>Edit</button></dd></div>
+          <div id="account-id-row" hidden><dt>Participant ID</dt><dd id="account-id"></dd></div>
+          <div><dt>Workspace</dt><dd id="account-space"></dd></div>
+          <div><dt>Provider keys</dt><dd><a id="personal-provider-keys" href="https://opensci.chat/connect/keys" target="_blank" rel="noopener noreferrer">Manage personal keys</a></dd></div>
+        </dl>
+        <form id="signout" action="/auth/logout" method="post" hidden><button class="control">Sign out</button></form>
+      </section>
       <section id="settings-general"><h2 tabindex="-1">General</h2>
         <label><span>Press Enter to send</span><input id="enter-to-send" type="checkbox"></label>
         <label><span>Show timestamps</span><input id="show-timestamps" type="checkbox"></label>
         <label id="chat-approval-setting" hidden><span>Automatically approve tools in this chat</span><input id="chat-auto-approve" type="checkbox"></label>
       </section>
-      <section id="settings-connections" hidden><h2 tabindex="-1">Connections</h2><div id="settings-hosts"></div><a id="connections-directory" href="https://opensci.chat/connect/account">Open host directory</a></section>
+      <section id="settings-workspaces" hidden><h2 tabindex="-1">Workspaces</h2>
+        <div id="workspace-directory"><a id="connections-directory" href="https://opensci.chat/connect/account">Open host directory</a></div>
+      </section>
       <section id="settings-models" hidden><h2 tabindex="-1">Model providers</h2><p id="model-key-location"></p><div id="model-key-commands"></div><button type="button" class="control" id="browse-models" hidden>Browse models</button></section>
       <section id="settings-search" hidden><h2 tabindex="-1">Web search</h2><p id="search-key-location"></p><div id="search-key-commands"></div><p>Direct HTTP fetch works without an API key.</p></section>
     </div>

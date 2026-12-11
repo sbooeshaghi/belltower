@@ -58,11 +58,6 @@ impl ChatApp {
         let raw_text = controller.raw_text().to_owned();
         let emitted = controller.finalize(self.show_reasoning, self.transcript_density());
         self.adaptive_chunking.reset();
-        if !raw_text.is_empty() {
-            self.active_turn
-                .committed_assistant_text
-                .push_str(&raw_text);
-        }
         let mut flushed = if let Some(cell) = emitted {
             self.queue_history_cell(cell, TranscriptEntryKind::Assistant, None)
         } else {
@@ -433,14 +428,6 @@ impl ChatApp {
         }
     }
 
-    fn current_assistant_prefix_text(&self) -> String {
-        let mut prefix = self.active_turn.committed_assistant_text.clone();
-        if let Some(controller) = self.active_turn.stream_controller.as_ref() {
-            prefix.push_str(controller.raw_text());
-        }
-        prefix
-    }
-
     fn queue_or_replace_deferred_canonical_assistant_text(&mut self, text: String) {
         match self.active_turn.deferred_canonical_assistant_text.as_mut() {
             Some(existing) if existing.len() >= text.len() => {}
@@ -453,7 +440,7 @@ impl ChatApp {
         if suffix.is_empty() {
             return false;
         }
-        self.active_turn.committed_assistant_text.push_str(suffix);
+        self.active_turn.completion_text.push_str(suffix);
         self.queue_assistant_markdown_history_text(
             suffix.to_owned(),
             Some(if continuation {
@@ -534,13 +521,13 @@ impl ChatApp {
             return true;
         }
 
-        let prefix = self.current_assistant_prefix_text();
+        let prefix = self.active_turn.completion_text.as_str();
         if !prefix.is_empty() {
             let trimmed_prefix = prefix.trim_end_matches('\n');
             if text == prefix || text == trimmed_prefix {
                 return true;
             }
-            if let Some(suffix) = text.strip_prefix(&prefix) {
+            if let Some(suffix) = text.strip_prefix(prefix) {
                 return self.queue_canonical_assistant_suffix(suffix, true);
             }
             if let Some(suffix) = text.strip_prefix(trimmed_prefix) {
@@ -693,7 +680,7 @@ impl ChatApp {
         self.pending_scrollback_reset_text = None;
         self.pending_scrollback_reset_lines = None;
         self.pending_history_entries.clear();
-        self.active_turn.committed_assistant_text.clear();
+        self.active_turn.completion_text.clear();
         self.active_turn.deferred_streaming_assistant_text.clear();
         self.active_turn.deferred_canonical_assistant_text = None;
         self.active_turn.committed_tool_result_call_ids.clear();
@@ -817,6 +804,9 @@ impl ChatApp {
                 } else {
                     self.mark_live_turn_start();
                     self.active_turn.live = true;
+                    // Each provider call produces its own canonical assistant message.
+                    // The preceding call's prose stays in history on the other side of its tools.
+                    self.active_turn.completion_text.clear();
                     self.start_stream_controller_if_needed();
                     self.set_task_status("Working", Some(format!("{provider} ({model})")));
                 }
@@ -834,6 +824,7 @@ impl ChatApp {
                 deltas,
                 ..
             } if !llm_call_ordinal.is_some_and(is_context_maintenance) => {
+                self.mark_live_turn_start();
                 let mut live_output_changed = false;
 
                 for delta in &deltas {
@@ -925,10 +916,15 @@ impl ChatApp {
                             }
                             live_output_changed = true;
                         }
+                        CompletionDelta::AppendText { text }
+                        | CompletionDelta::AppendRefusal {
+                            text: Some(text), ..
+                        } => {
+                            self.active_turn.completion_text.push_str(text);
+                        }
                         CompletionDelta::CloseToolCall { .. }
-                        | CompletionDelta::AppendText { .. }
                         | CompletionDelta::AppendReasoning { .. }
-                        | CompletionDelta::AppendRefusal { .. }
+                        | CompletionDelta::AppendRefusal { text: None, .. }
                         | CompletionDelta::SetStructuredOutput { .. } => {}
                     }
                 }

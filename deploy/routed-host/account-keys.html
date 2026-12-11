@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Personal provider keys · OpenSci</title>
+  <style>
+    :root { font: 16px/1.5 system-ui, sans-serif; color: #242824; background: #f7f7f3; }
+    * { box-sizing: border-box; }
+    main { max-width: 37rem; margin: clamp(2rem, 8vh, 6rem) auto; padding: 0 1.5rem 3rem; }
+    a { color: #254e43; }
+    h1 { margin: 1.4rem 0 .35rem; font-size: clamp(1.8rem,5vw,2.3rem); letter-spacing: -.045em; }
+    h2 { font-size: 1.15rem; margin: 1.4rem 0 .5rem; }
+    p { margin: .3rem 0 1rem; }
+    label { display: block; margin: 1rem 0 .3rem; font-weight: 600; }
+    select, input { width: 100%; min-width: 0; font: inherit; border: 1px solid #89958b; border-radius: .4rem; padding: .55rem .7rem; background: white; color: inherit; }
+    .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: .8rem 0; }
+    button { font: inherit; padding: .45rem .9rem; border-radius: .4rem; border: 1px solid #9ba79f; background: white; color: #254e43; cursor: pointer; }
+    .primary { background: #254e43; color: white; border-color: #254e43; }
+    button:disabled { opacity: .55; cursor: default; }
+    fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+    section { border-top: 1px solid #cdd3cd; margin-top: 1.5rem; }
+    #endpoint, #account, #copy-note { color: #48594f; overflow-wrap: anywhere; }
+    #endpoint { display: block; margin: .3rem 0; }
+    code { font-size: 1.1rem; font-weight: bold; }
+    [role=status]:not(:empty), [role=alert]:not(:empty) { margin-top: 1rem; }
+    [role=alert] { color: #8d3025; }
+  </style>
+</head>
+<body><main>
+  <a id="back" href="/connect/account">← Workspaces</a>
+  <h1>Personal provider keys</h1>
+  <p id="account"></p>
+  <p id="login" hidden><a href="/connect/login/keys">Sign in with ORCID</a> to manage your keys.</p>
+  <form id="settings" hidden>
+    <fieldset id="fields">
+      <label for="provider">Provider</label>
+      <select id="provider"></select>
+      <small id="endpoint"></small>
+      <label id="secret-label" for="secret">API key</label>
+      <input id="secret" type="password" autocomplete="new-password" autocapitalize="none" spellcheck="false" maxlength="8192">
+      <div class="actions">
+        <button id="save" type="submit">Save to account</button>
+        <button id="remove" type="button">Remove from account</button>
+      </div>
+      <section id="destination">
+        <h2 id="destination-title">Use on an installation</h2>
+        <p id="cli-code" hidden>Match this code in your terminal: <code></code></p>
+        <div id="host-choice"><label for="host">Your host</label><select id="host"></select></div>
+        <p id="copy-note"></p>
+        <button class="primary" id="use" type="button"></button>
+      </section>
+    </fieldset>
+  </form>
+  <p id="status" role="status"></p><p id="error" role="alert"></p>
+  <script type="module" src="/connect/account-keys.mjs"></script>
+</main></body></html>

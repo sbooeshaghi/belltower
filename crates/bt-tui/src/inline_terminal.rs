@@ -367,18 +367,27 @@ pub(super) fn draw_chat(frame: &mut custom_terminal::Frame<'_>, app: &mut ChatAp
         live_transcript_lines.clear();
     }
     let live_transcript_height = live_transcript_lines.len().min(usize::from(u16::MAX)) as u16;
+    let menu_above = bottom_surface.kind == crate::bottom_pane::BottomSurfaceKind::CommandMenu;
+    let (upper_height, lower_height) = if menu_above {
+        (popup_height, composer_height)
+    } else {
+        (composer_height, popup_height)
+    };
     let chunks = chat_layout_chunks(
         area,
         live_transcript_height.min(live_height_budget),
         shell_gap_height,
         shell_aux_height,
-        composer_height,
-        popup_height,
+        upper_height,
+        lower_height,
     );
     let transcript_area = chunks[0];
     let shell_aux_area = chunks[2];
-    let input_area = chunks[3];
-    let bottom_area = chunks[4];
+    let (input_area, bottom_area) = if menu_above {
+        (chunks[4], chunks[3])
+    } else {
+        (chunks[3], chunks[4])
+    };
     app.set_message_view_size(transcript_area.width, transcript_area.height);
     app.set_input_view_width(composer_wrap_width(input_area.width));
     app.set_bottom_panel_view_width(bottom_area.width);
@@ -469,8 +478,8 @@ pub(super) fn chat_layout_chunks(
     live_transcript_height: u16,
     shell_gap_height: u16,
     shell_aux_height: u16,
-    composer_height: u16,
-    popup_height: u16,
+    upper_height: u16,
+    lower_height: u16,
 ) -> Vec<Rect> {
     Layout::default()
         .direction(Direction::Vertical)
@@ -478,8 +487,8 @@ pub(super) fn chat_layout_chunks(
             Constraint::Length(live_transcript_height),
             Constraint::Length(shell_gap_height),
             Constraint::Length(shell_aux_height),
-            Constraint::Length(composer_height),
-            Constraint::Length(popup_height),
+            Constraint::Length(upper_height),
+            Constraint::Length(lower_height),
             Constraint::Min(0),
         ])
         .split(area)

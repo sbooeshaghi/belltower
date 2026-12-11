@@ -39,10 +39,12 @@ pub(crate) fn summarize_tool_detail(
     arguments: &serde_json::Value,
 ) -> Option<String> {
     match tool_name {
-        "list" => arguments
-            .get("path")
-            .and_then(|value| value.as_str())
-            .map(truncate_detail),
+        "list" => Some(truncate_detail(
+            arguments
+                .get("path")
+                .and_then(|value| value.as_str())
+                .unwrap_or("."),
+        )),
         "shell" => arguments
             .get("command")
             .and_then(|value| value.as_str())

@@ -524,35 +524,36 @@ pub(super) fn queued_follow_up_preview_lines(app: &ChatApp, width: u16) -> Vec<L
 }
 
 fn footer_props(app: &ChatApp) -> FooterProps {
-    let session_context = format!(
-        "Session: {} (Branch: {}) | {} ({})",
-        short_id_string(&app.session_id.to_string()),
-        short_id_string(&app.branch_id.to_string()),
-        app.connection_id,
-        app.effective_model(),
-    );
+    let mut session_context = format!("{} · {}", app.connection_id, app.effective_model());
+    if let Some(branch) = app
+        .branches
+        .iter()
+        .find(|b| b.branch_id == app.branch_id && !b.is_default)
+    {
+        session_context.push_str(&format!(
+            " · branch {}",
+            short_id_string(&branch.branch_id.to_string())
+        ));
+    }
     let cwd = display_project_root(&app.project_root);
     let queue_detail = app.queue_inspection.as_ref().and_then(|queue| {
-        (!queue.queued_messages.is_empty()
-            || !queue.pending_approvals.is_empty()
-            || !queue.pending_inputs.is_empty()
-            || queue.cancel_requested
-            || queue.pending_steer_count > 0)
-            .then(|| {
-                format!(
-                    "queue messages={} approvals={} inputs={} cancel_requested={} pending_steer={}",
-                    queue.queued_messages.len(),
-                    queue.pending_approvals.len(),
-                    queue.pending_inputs.len(),
-                    queue.cancel_requested,
-                    queue.pending_steer_count
-                )
-            })
+        let mut state = Vec::new();
+        for (count, label) in [
+            (queue.queued_messages.len(), "queued"),
+            (queue.pending_approvals.len(), "awaiting approval"),
+            (queue.pending_inputs.len(), "awaiting input"),
+            (queue.pending_steer_count as usize, "steering"),
+        ] {
+            if count > 0 {
+                state.push(format!("{count} {label}"));
+            }
+        }
+        if queue.cancel_requested {
+            state.push("Stopping turn…".to_owned());
+        }
+        (!state.is_empty()).then(|| state.join(" · "))
     });
-    let detail = app
-        .active_notice()
-        .map(|notice| format!("note {}", notice))
-        .or(queue_detail);
+    let detail = app.active_notice().map(str::to_owned).or(queue_detail);
     FooterProps {
         session_context,
         cwd,
@@ -562,7 +563,7 @@ fn footer_props(app: &ChatApp) -> FooterProps {
 
 fn render_footer_lines_from_props(props: &FooterProps, width: u16) -> Vec<Line<'static>> {
     let width = usize::from(width).max(1);
-    let inline_context = format!("{} | {}", props.session_context, props.cwd);
+    let inline_context = format!("{} · {}", props.session_context, props.cwd);
     let context_lines = if display_width(&inline_context) <= width {
         vec![Line::from(Span::styled(
             inline_context,
@@ -590,33 +591,20 @@ fn render_footer_lines_from_props(props: &FooterProps, width: u16) -> Vec<Line<'
     }
 }
 
-pub(super) fn render_startup_banner(app: &ChatApp, tmux_warning: Option<&str>) -> String {
-    let mut lines = vec![
-        format!(
-            "Welcome to Belltower v{} ({})",
-            env!("CARGO_PKG_VERSION"),
-            display_project_root(&app.project_root)
-        ),
-        String::new(),
-        format!(
-            "* Session: {} Branch: {} (/resume or create a /new one)",
-            short_id_string(&app.session_id.to_string()),
-            short_id_string(&app.branch_id.to_string()),
-        ),
-        format!(
-            "* Connection: {} Model: {} (switch with /use)",
-            app.connection_id,
-            app.effective_model(),
-        ),
-        "* Type /help for a list of commands".to_owned(),
-    ];
-
-    if let Some(tmux_warning) = tmux_warning {
-        lines.push(String::new());
-        lines.push(tmux_warning.to_owned());
-    }
-
-    lines.join("\n")
+pub(super) fn startup_lines() -> Vec<Line<'static>> {
+    let quiet = Style::default().add_modifier(Modifier::DIM);
+    vec![
+        Line::from(vec![
+            Span::styled(
+                "Belltower",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(concat!("  v", env!("CARGO_PKG_VERSION")), quiet),
+        ]),
+        Line::styled("/setup for providers and access   / for commands", quiet),
+    ]
 }
 
 fn slash_panel_title(input: &str) -> &'static str {

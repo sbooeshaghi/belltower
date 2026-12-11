@@ -7,10 +7,6 @@ const inviteKey = 'opensci.invite.' + pin;
 const returnKey = 'opensci.return.' + pin;
 const shareKey = 'opensci.share.' + pin;
 
-function base64url(bytes) {
-  return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
-}
-
 function offer(text, label, action) {
   page.textContent = text + ' ';
   const button = document.createElement('button');
@@ -80,17 +76,8 @@ async function start() {
     history.replaceState(null,'',location.pathname+dest);
   }
   page.textContent = 'Connecting securely to the workspace…';
-  const {workspaceFetch} = await import('./transport.mjs');
-  const request = await workspaceFetch(pin, (await peer.json()).certificate);
-  const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
-  const challenge = base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
-  const grant = await fetch('/connect/grant/' + pin, {method:'POST', body:new URLSearchParams({challenge}), redirect:'error'});
-  if (!grant.ok) throw new Error('Your sign-in expired.');
-  const {code} = await grant.json();
-  const session = await request('/routed/session', {method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({code, verifier})});
-  if (!session.ok) throw new Error('The workspace host could not verify this sign-in.');
-  const account = await session.json();
+  const {openWorkspaceSession} = await import('./transport.mjs');
+  const {request, account} = await openWorkspaceSession(pin, (await peer.json()).certificate);
   const share = JSON.parse(sessionStorage.getItem(shareKey) || 'null');
   if (share) {
     const [token, space] = share;

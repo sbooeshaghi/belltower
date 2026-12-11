@@ -140,17 +140,17 @@ This behavior should explicitly match Codex-style interaction.
 
 ### Reserved Bottom Area
 
-- The reserved area under the composer behaves in one of three modes:
+- The composer has one contextual panel at a time:
   - slash-command selector
   - approval chooser
   - compact question guidance
-- The slash-command panel is keyboard-first, compact, and stable while typing.
+- Slash choices open directly above the input. Arrow keys move through the choices. Enter picks a model or recent chat and Escape dismisses the command. Tab completes the text for editing.
 - The command menu should render as concise bounded single-line entries rather than relying on awkward paragraph wrapping.
 - The approval chooser should be obvious, arrow-navigable, and confirm with `Enter`.
 
 ### Footer And Status
 
-- The default empty-composer layout keeps a quiet inline footer under the composer for session, branch, connection, and queue context.
+- The empty composer shows the active connection, model and working folder. A fork also shows its branch. The session inspector retains the full identifiers. Pending work appears as counts for the operations that are outstanding.
 - Once the composer has draft text, that footer row collapses instead of reserving extra space under the draft.
 - Waiting state text such as reconnecting, working, waiting on approval, or queued follow-up preview should render as part of the shell-top status stack directly above the composer.
 - Once streamed tool or assistant output is visible in the live turn region, waiting-state text should not duplicate that busy state elsewhere.
@@ -219,9 +219,8 @@ This behavior should explicitly match Codex-style interaction.
 
 ### In-Flight Controls
 
-- The default slash surface is intentionally narrow and centered on frequent operator flows:
-  - `/help`, `/use`, `/status`, `/defaults`, `/session`, `/inspect`, `/history`, `/usage`, `/new`, `/branch`, `/cancel`, `/mcp`, `/models [connection]`, `/connection`, and `/compact`
-- `/connection` and `/use` are the primary session-local provider/model controls.
+- Typing `/` opens the command menu above the composer. `/model`, `/resume`, `/new`, and `/setup` come first. Escape returns to the composer. `/help` lists the other commands.
+- `/model` changes the model for the current chat. `/use` can also change the connection. `/resume` searches recent chat titles and opens the selected chat on Enter.
 - `/compact` is queued through the same non-blocking command path as other
   network-backed operator work and asks the server/runtime to compact the
   active branch. A reduction records canonical `context.compacted` evidence;

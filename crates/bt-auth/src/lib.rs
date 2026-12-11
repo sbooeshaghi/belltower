@@ -41,6 +41,12 @@ pub struct ResolvedCredential {
 }
 
 impl ResolvedCredential {
+    fn matches_connection(&self, connection: &ConnectionDescriptor) -> bool {
+        self.metadata.api_key_target.as_deref().is_none_or(|target| {
+            bt_core::ApiKeyTarget::for_connection(connection).as_ref() == Some(target)
+        })
+    }
+
     #[must_use]
     pub fn runtime_credential(&self) -> RuntimeCredential {
         match self.kind {
@@ -136,7 +142,9 @@ impl CredentialResolver {
         &self,
         connection: &ConnectionDescriptor,
     ) -> Result<Option<(ResolvedCredential, bool)>> {
-        if let Some(credential) = self.store.load_with_origin(connection.id.0.as_str())? {
+        if let Some(credential) = self.store.load_with_origin(connection.id.0.as_str())?
+            && credential.0.matches_connection(connection)
+        {
             return Ok(Some(credential));
         }
 
@@ -215,7 +223,10 @@ impl CredentialResolver {
         &self,
         connection: &ConnectionDescriptor,
     ) -> Result<Option<ResolvedCredential>> {
-        self.store.load(connection.id.0.as_str())
+        Ok(self
+            .store
+            .load(connection.id.0.as_str())?
+            .filter(|c| c.matches_connection(connection)))
     }
 
     async fn resolve_from_auth_store_fresh(
@@ -1136,6 +1147,7 @@ mod tests {
                     secret: "oauth-access".to_owned(),
                     refresh_secret: Some("oauth-refresh".to_owned()),
                     metadata: CredentialMetadata {
+                        api_key_target: None,
                         account_id: Some("acct-123".to_owned()),
                         plan_type: Some("pro".to_owned()),
                         workspace_id: Some("ws-abc".to_owned()),
@@ -1156,6 +1168,7 @@ mod tests {
                 access_token: "oauth-access".to_owned(),
                 refresh_token: Some("oauth-refresh".to_owned()),
                 metadata: CredentialMetadata {
+                    api_key_target: None,
                     account_id: Some("acct-123".to_owned()),
                     plan_type: Some("pro".to_owned()),
                     workspace_id: Some("ws-abc".to_owned()),
@@ -1197,6 +1210,7 @@ mod tests {
     fn auth_store_round_trips_oauth_bundle_metadata() {
         let (_temp, store) = temp_store();
         let metadata = CredentialMetadata {
+            api_key_target: None,
             account_id: Some("acct-chatgpt".to_owned()),
             plan_type: Some("plus".to_owned()),
             workspace_id: Some("ws-main".to_owned()),

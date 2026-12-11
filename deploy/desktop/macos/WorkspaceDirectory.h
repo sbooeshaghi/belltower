@@ -22,5 +22,6 @@
 - (void)visit:(NSString *)key task:(NSString *)task peer:(NSString *)peer;
 - (void)visitDraft:(NSString *)key;
 - (void)rememberRecent:(NSArray *)items workspace:(NSString *)key;
+- (BOOL)updateCatalog:(NSArray *)items space:(NSString *)space at:(NSURL *)url;
 - (NSURL *)destination:(NSString *)key kind:(NSString *)kind identifier:(NSString *)identifier;
 @end

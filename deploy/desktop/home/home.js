@@ -2,7 +2,7 @@ const el = id => document.getElementById(id);
 const send = (action, value = "", extra = {}) => window.webkit.messageHandlers.desktop.postMessage({action, value, ...extra});
 let entries = [], info = {}, needsSignIn = false, opening = "";
 let autoOpen = true, preferred = "", joinedReady = false;
-let requestingDefault = false;
+let requestingDefault = false, formOrigin = "home";
 let hosts = [];
 
 function stayOnHome() {
@@ -13,18 +13,30 @@ function stayOnHome() {
 
 function openDefault() {
   if (!autoOpen || opening || !info.stage || el("home-page").hidden) return;
-  const entry = entries.find(row => row.key === preferred) || entries[0];
-  if (!entry || (entry.device ? !info.local : !joinedReady)) return;
+  const available = entries.filter(row => row.device ? info.local :
+    joinedReady && !hosts.some(host => host.route === row.route && !host.online));
+  const entry = available.find(row => row.key === preferred) || available[0];
+  if (!entry) return;
   autoOpen = false;
   requestingDefault = true;
   send("compose",entry.key);
 }
 window.showPage = (next, automatic = false, key = "") => {
+  if (next === "new" || next === "join") {
+    formOrigin = el("directory-page").hidden ? "home" : "directory";
+    el(next+"-page").querySelector(".back").textContent = formOrigin === "directory" ? "← Workspaces" : "← Home";
+  }
+  const settings = next === "directory" || next === "host";
+  el("home-settings-nav").hidden = !settings;
+  for (const button of el("home-settings-nav").querySelectorAll("[data-page]")) {
+    if (button.dataset.page === next) button.setAttribute("aria-current","page"); else button.removeAttribute("aria-current");
+  }
   autoOpen = next === "home" && automatic && !el("home-note").value;
   requestingDefault = false;
   preferred = key;
   for (const name of ["home", "directory", "new", "join", "host"]) el(name + "-page").hidden = name !== next;
   el("error").hidden = true;
+  if (settings) el(next === "directory" ? "workspaces-title" : "host-title").focus({preventScroll:true});
   if (next === "new") {
     el("create-form").reset(); el("name").focus();
     el("create").textContent = el("home-note").value ? "Create and review draft" : "Create workspace";
@@ -36,10 +48,8 @@ window.completeLocalDraft = text => { if (el("home-note").value === text) el("ho
 window.showError = message => { el("error").textContent = message; el("error").hidden = false; };
 window.joinError = message => { window.showPage("join"); window.showError(message); };
 function emptyState() {
-  const signIn = needsSignIn && info.canResume;
   el("directory").hidden = !entries.length;
-  el("previous").hidden = !info.canResume || (!signIn && (entries.length > 0 || info.local));
-  el("previous").textContent = signIn ? "Sign in with ORCID" : "Open existing workspace";
+  el("previous").hidden = needsSignIn || !info.canResume || entries.length > 0 || Boolean(info.local);
   el("empty").hidden = entries.length > 0 || hosts.length > 0;
   el("empty").textContent = "Start on this Mac. No account needed.";
 }
@@ -48,7 +58,6 @@ window.showDirectory = (next, signedOut = false, verifiedJoined = false, owned =
   entries = next.slice().sort((a, b) => (b.opened || 0) - (a.opened || 0));
   needsSignIn = signedOut;
   joinedReady = verifiedJoined;
-  window.renderWorkspaceRail(next, "", true);
   const selector = el("home-destination");
   selector.replaceChildren(new Option("This Mac",""));
   for (const row of entries.filter(row => row.device || !hosts.some(host => host.route === row.route)))
@@ -63,12 +72,19 @@ window.showDirectory = (next, signedOut = false, verifiedJoined = false, owned =
   }
   if (signedOut) selector.append(new Option('Sign in to find your hosts…','signin'));
   selector.append(new Option("Join via link…","join"),new Option("New workspace…","new"),new Option("All workspaces…","directory"));
-  el('account-signin').hidden = !signedOut;
+  el('remote-account').hidden = !signedOut;
+  el('home-signin').hidden = !signedOut;
   const machines = el('owned-hosts');
   machines.replaceChildren();
+  if (hosts.length) {
+    const heading = document.createElement('h2'); heading.textContent = 'Remote hosts'; machines.append(heading);
+  }
   for (const host of hosts) {
-    const button = document.createElement('button'); button.className = 'workspace-row'; button.type = 'button';
-    button.textContent = host.name + (host.online ? ' · Online' : ' · Offline');
+    const button = document.createElement('button'); button.type = 'button';
+    button.className = 'workspace-row host-row';
+    const name = document.createElement('span'), state = document.createElement('small');
+    name.textContent = host.name; state.textContent = host.online ? 'Online' : 'Offline';
+    button.append(name,state); button.disabled = !host.online;
     button.onclick = () => send('ownedHost',host.route); machines.append(button);
   }
   const rowFor = entry => {
@@ -86,7 +102,7 @@ window.showDirectory = (next, signedOut = false, verifiedJoined = false, owned =
       state.textContent = entry.sharing ? "Shared via OpenSci" : "Sharing off";
       text.append(state);
     }
-    row.append(window.workspaceBadge(entry), text, owner, arrow);
+    row.append(text, owner, arrow);
     return row;
   };
   const list = el("workspace-list"); list.replaceChildren();
@@ -105,7 +121,6 @@ window.showDirectory = (next, signedOut = false, verifiedJoined = false, owned =
 };
 window.setOpening = key => {
   opening = key;
-  window.setWorkspaceOpening(key);
   for (const row of el("workspace-list").children) {
     if (key && row.dataset.key === key) row.setAttribute("aria-busy", "true");
     else row.removeAttribute("aria-busy");
@@ -113,9 +128,8 @@ window.setOpening = key => {
   const entry = key && entries.find(item => item.key === key);
   el("opening-status").textContent = entry ? "Opening " + entry.name + "…" : "";
 };
-el("all-workspaces").onclick = () => window.showPage("directory");
-el("home-create").onclick = el("new-workspace").onclick = () => window.showPage("new");
-el("join-workspace").onclick = el("directory-join").onclick = () => window.showPage("join");
+el("new-workspace").onclick = () => window.showPage("new");
+el("directory-join").onclick = () => window.showPage("join");
 el("home-note").oninput = el("home-note").oncompositionstart = stayOnHome;
 el("home-page").addEventListener("pointerdown", stayOnHome);
 el("home-page").addEventListener("keydown", stayOnHome);
@@ -127,12 +141,21 @@ el("home-destination").onchange = event => {
   else if (key) send("compose",key);
 };
 el("local-draft").onsubmit = event => {
-  event.preventDefault(); window.showPage("new");
-  el("name").value = "My workspace"; el("name").select();
+  event.preventDefault();
+  send("localChat", "", {draft:el("home-note").value});
 };
-for (const button of document.querySelectorAll(".back")) button.onclick = () => send("home");
+el("home-note").addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault(); el("local-draft").requestSubmit();
+  }
+});
+for (const button of document.querySelectorAll(".back")) button.onclick = () => {
+  if (button.closest("#new-page,#join-page") && formOrigin === "directory") window.showPage("directory");
+  else send("home");
+};
+for (const button of el("home-settings-nav").querySelectorAll("[data-page]")) button.onclick = () => window.showPage(button.dataset.page);
 el("previous").onclick = () => send("resume");
-el("account-signin").onclick = () => send("signin");
+el("home-signin").onclick = el("account-signin").onclick = () => send("signin");
 el("create-form").onsubmit = event => {
   event.preventDefault();
   const name = el("name").value.trim();

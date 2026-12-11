@@ -1,5 +1,3 @@
-import {ownedHosts} from './host-directory.mjs';
-import {routerSubject} from './live.mjs';
 import {$} from './dom.mjs';
 import {providerKeySettings} from './provider-keys.mjs';
 
@@ -7,15 +5,39 @@ export function bindSettings({mode, showWorkspace, hideWorkspace, loadApproval})
   const showKeys = providerKeySettings(mode);
   const links = [...$('settings-page').querySelectorAll('.settings-nav a')];
   const locationPath = () => location.pathname+location.search;
+  const filter = $('settings-filter');
+  let returnFocus;
+  function filterSections() {
+    const words = filter.value.trim().toLowerCase().split(/\s+/);
+    for (const link of links) {
+      const terms = (link.textContent + ' ' + link.dataset.keywords).toLowerCase();
+      link.hidden = !words.every(word => terms.includes(word));
+    }
+    $('settings-no-match').hidden = links.some(link => !link.hidden);
+  }
+  filter.oninput = filterSections;
+  filter.onkeydown = event => {
+    if (event.key === 'Escape' && filter.value) {
+      event.preventDefault(); filter.value = ''; filterSections();
+    } else if (event.key === 'Enter') {
+      event.preventDefault(); links.find(link => !link.hidden)?.click();
+    }
+  };
   function route() {
-    const match = /^#settings(?:\/(general|models|search|connections))?$/.exec(location.hash);
+    const match = /^#settings(?:\/(account|general|models|search|workspaces|connections))?$/.exec(location.hash);
     const open = Boolean(match);
     $('settings-page').hidden = !open;
     $('app').classList.toggle('in-settings',open);
     $('settings').setAttribute('aria-expanded',String(open));
-    if (!open) { showKeys(null); showWorkspace(); return; }
+    if (!open) {
+      showKeys(null); showWorkspace();
+      if (filter.value) { filter.value = ''; filterSections(); }
+      if (returnFocus?.getClientRects().length) returnFocus.focus({preventScroll:true});
+      returnFocus = null;
+      return;
+    }
     hideWorkspace();
-    const section = match[1] || 'general';
+    const section = match[1] === 'connections' ? 'workspaces' : match[1] || 'general';
     showKeys(({models:'model', search:'search'})[section]);
     for (const link of links) {
       const name = link.hash.split('/')[1];
@@ -24,37 +46,31 @@ export function bindSettings({mode, showWorkspace, hideWorkspace, loadApproval})
     }
     $('settings-'+section).querySelector('h2').focus({preventScroll:true});
     if (section === 'general') void loadApproval();
-    if (section === 'connections' && routerSubject) {
-      $('connections-directory').href = '/connect/account';
-      const list = $('settings-hosts');
-      list.replaceChildren();
-      ownedHosts().then(hosts => {
-        list.replaceChildren(...hosts.map(host => {
-          const row = document.createElement('p'), label = document.createElement(host.online ? 'a' : 'span');
-          label.textContent = host.name + (host.online ? ' · Online' : ' · Offline');
-          if (host.online) label.href = host.route;
-          row.append(label); return row;
-        }));
-      }).catch(error => { list.textContent = error.message; });
-    }
+
   }
   for (const link of links) link.onclick = event => {
     event.preventDefault();
     history.replaceState(history.state,'',locationPath()+link.hash);
     route();
   };
-  $('settings').onclick = () => {
-    if (!$('settings-page').hidden) { $('leave-settings').click(); return; }
-    history.pushState({workspaceSettings:true},'',locationPath()+'#settings/general');
+  function open(section, trigger) {
+    const url = locationPath()+'#settings/'+section;
+    if ($('settings-page').hidden) {
+      returnFocus = trigger;
+      history.pushState({workspaceSettings:true},'',url);
+    } else history.replaceState(history.state,'',url);
     route();
+  }
+  $('settings').onclick = () => {
+    if ($('settings-page').hidden) open('general',$('settings'));
+    else $('leave-settings').click();
   };
   $('leave-settings').onclick = () => {
     if (history.state?.workspaceSettings) history.back();
     else { history.replaceState(null,'',locationPath()); route(); }
-    $('settings').focus();
   };
   window.addEventListener('hashchange',route);
   // A history entry that changes both the query and the fragment may only emit popstate.
   window.addEventListener('popstate',route);
-  return route;
+  return {route,open};
 }

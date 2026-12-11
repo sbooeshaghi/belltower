@@ -1,7 +1,7 @@
 //! Interactive setup is optional. Each choice uses the same commands as Settings.
 use super::*;
 
-fn answer(prompt: &str) -> Result<String> {
+pub(super) fn answer(prompt: &str) -> Result<String> {
     print!("{prompt} ");
     io::stdout().flush()?;
     let mut input = String::new();
@@ -51,40 +51,38 @@ pub(super) fn offer_shell_key(connection: &ConnectionDescriptor) -> Result<()> {
 pub(super) async fn search() -> Result<()> {
     let config = BelltowerConfig::load(None)?;
     let options: Vec<_> = config.web.backends.iter().filter(|b| b.enabled).collect();
-    println!("Web search providers");
-    for (index, backend) in options.iter().enumerate() {
-        println!("  {}  {}", index + 1, backend.id);
+    let labels = options
+        .iter()
+        .map(|b| b.id.clone())
+        .chain(std::iter::once("Skip for now".to_owned()))
+        .collect::<Vec<_>>();
+    let index = setup_menu::choose(
+        "Choose a web search provider",
+        "Your model provider is configured separately.",
+        &labels,
+        labels.len() - 1,
+        true,
+    )?;
+    let Some(backend) = options.get(index) else {
+        return Ok(());
+    };
+    let args = WebBackendCredentialArgs {
+        backend: backend.id.clone(),
+        storage: None,
+        api_key: None,
+        api_key_env: None,
+        api_key_command: None,
+    };
+    let descriptor = backend.credential_descriptor();
+    if bt_auth::CredentialResolver::new()?
+        .resolve_api_key(&descriptor)
+        .is_ok_and(|key| key.is_some())
+    {
+        offer_shell_key(&descriptor)?;
+    } else {
+        run_web_login(args.clone()).await?;
     }
-    loop {
-        let input = answer("Choose a provider, or press Return to skip:")?;
-        if input.is_empty() {
-            return Ok(());
-        }
-        let Some(backend) = options.iter().enumerate().find_map(|(i, backend)| {
-            (input == (i + 1).to_string() || backend.id.eq_ignore_ascii_case(&input))
-                .then_some(*backend)
-        }) else {
-            println!("Choose a provider from the list.");
-            continue;
-        };
-        let args = WebBackendCredentialArgs {
-            backend: backend.id.clone(),
-            storage: None,
-            api_key: None,
-            api_key_env: None,
-            api_key_command: None,
-        };
-        let descriptor = backend.credential_descriptor();
-        if bt_auth::CredentialResolver::new()?
-            .resolve_api_key(&descriptor)
-            .is_ok_and(|key| key.is_some())
-        {
-            offer_shell_key(&descriptor)?;
-        } else {
-            run_web_login(args.clone()).await?;
-        }
-        return run_web_configure(args).await;
-    }
+    run_web_configure(args).await
 }
 
 pub(super) async fn setup(args: SetupArgs) -> Result<()> {
@@ -94,45 +92,66 @@ pub(super) async fn setup(args: SetupArgs) -> Result<()> {
         || args.api_key.is_some()
         || args.api_key_env.is_some()
         || args.api_key_command.is_some();
-    match args.section.as_deref() {
-        Some("model") if explicit_model || wants("Configure a model provider now? [y/N]")? => {
-            run_setup(args).await
-        }
-        Some("model") => Ok(()),
+    let result = match args.section.as_deref() {
+        Some("model") => run_setup(args).await,
         Some("search") => search().await,
         Some("access") => launcher::run_host("start", None),
         _ if explicit_model => run_setup(args).await,
         _ => welcome().await,
+    };
+    match result {
+        Err(e) if setup_menu::cancelled(&e) => Ok(()),
+        other => other,
     }
 }
 
-pub(super) async fn first_run() -> Result<()> {
-    if io::stdin().is_terminal()
+pub(super) fn first_run() -> bool {
+    io::stdin().is_terminal()
         && io::stdout().is_terminal()
         && !config_dir().join("onboarding-complete").is_file()
-    {
-        welcome().await?;
-    }
-    Ok(())
 }
 
 async fn welcome() -> Result<()> {
-    println!("Welcome to Belltower\nPress Return to skip any step. You can return with /setup.");
-    if launcher::service_available()
-        && wants("Connect this host to OpenSci for remote access and group chats? [y/N]")?
-        && let Err(error) = launcher::run_host("start", None)
-    {
-        eprintln!("{error}\nRetry from chat with /setup access.");
+    let mut steps = Vec::new();
+    if launcher::service_available() {
+        steps.push(("Remote access · Sign in to OpenSci", "access"));
     }
-    if wants("Set up a model provider? [y/N]")?
-        && let Err(error) = run_setup(SetupArgs::default()).await
-    {
-        eprintln!("{error}\nRetry from chat with /setup model.");
-    }
-    if wants("Set up a web search provider? [y/N]")?
-        && let Err(error) = search().await
-    {
-        eprintln!("{error}\nRetry from chat with /setup search.");
+    steps.extend([
+        ("Model provider", "model"),
+        ("Web search provider", "search"),
+    ]);
+    let mut options: Vec<_> = steps.iter().map(|(label, _)| (*label).to_owned()).collect();
+    options.push("Open chat".to_owned());
+    let mut selected = steps.len();
+    loop {
+        let choice = match setup_menu::choose(
+            "Set up Belltower",
+            "Choose what to connect. You can come back with /setup.",
+            &options,
+            selected,
+            false,
+        ) {
+            Ok(index) => index,
+            Err(e) if setup_menu::cancelled(&e) => break,
+            Err(e) => return Err(e),
+        };
+        let Some(&(_, section)) = steps.get(choice) else {
+            break;
+        };
+        let result = match section {
+            "access" => launcher::run_host("start", None),
+            "model" => run_setup(SetupArgs::default()).await,
+            _ => search().await,
+        };
+        if let Err(e) = result {
+            if setup_menu::cancelled(&e) {
+                selected = choice;
+                continue;
+            }
+            eprintln!("{e}\nRetry from chat with /setup {section}.");
+            answer("Press Return to continue.")?;
+        }
+        selected = choice + 1;
     }
     fs::create_dir_all(config_dir())?;
     fs::write(config_dir().join("onboarding-complete"), b"1\n")?;

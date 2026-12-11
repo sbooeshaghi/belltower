@@ -87,3 +87,11 @@ one search on the chosen backend and can consume provider quota.
 The managed file store serializes writers with a sibling lock, then replaces
 the store atomically. On Unix the new store has mode 0600. Keychain writers
 share an OS-account lock for updates to the credential index.
+
+## Personal account keys
+
+An ORCID sign-in identifies the owner of an optional OpenSci model or search key. The router stores each literal encrypted under that issuer and subject, provider kind, configured ID, provider profile and HTTPS endpoint. The account inventory exposes only those descriptors. A user saves a literal on the account page explicitly. Existing installation credentials, environment references and OAuth tokens stay in their existing stores.
+
+`belltower credentials use-account model <id>` and `search <id>` display a one-time approval link. The installation holds the private verifier. The account owner verifies the displayed code and approves that specific key. An enrolled host can also redeem an owner-issued grant for its own fingerprint using its enrollment credential. The gateway checks its authenticated installation administrator and its native provider descriptor before installing a copy. Grants are single-use, expire within five minutes for a CLI or 90 seconds for a host, and become unusable when the issuing login ends or the saved key changes.
+
+The installed entry records the account and pins the provider profile and endpoint. Updates to the endpoint require a new approval. Ordinary local key selection and store precedence apply, including external overrides. Rotation or removal from the account affects future imports. An installed copy can be replaced or removed independently through the normal credential controls. Shared workspaces use the host’s effective key for all participants.

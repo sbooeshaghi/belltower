@@ -273,7 +273,13 @@ async def run_credential_command(launcher, state, args, key):
     fields = ("kind", "id", "label", "configured", "writable", "stored", "source")
 
     def row(value):
-        return {field: value[field] for field in fields}
+        public = {field: value[field] for field in fields}
+        target = value.get("account_target")
+        if target:
+            public["account_target"] = {f: target[f] for f in ("kind", "id", "provider", "endpoint")}
+        if value.get("account"):
+            public["account"] = value["account"]
+        return public
 
     try:
         data = json.loads(output)
@@ -316,6 +322,23 @@ async def admin_credentials(request):
             key = body["key"].encode()
             if not 1 <= len(key) <= 8192 or not key.strip() or any(c < 32 or c == 127 for c in key):
                 raise web.HTTPBadRequest(text="Invalid provider key.")
+        elif action == "use-account":
+            if (not isinstance(body, dict) or set(body) != {"code"} or not isinstance(body["code"], str)
+                    or not re.fullmatch(r"[A-Za-z0-9_-]{43}", body["code"])):
+                raise web.HTTPBadRequest(text="Invalid account approval.")
+            redeem = getattr(request.app["signin"], "redeem_account_key", None)
+            if not redeem:
+                raise web.HTTPNotFound()
+            identity(request)
+            current = (await request.app["credential_command"](["status", kind, id_], None))["credential"]
+            target = current.get("account_target")
+            if not target or not current["writable"]:
+                raise web.HTTPBadRequest(text="This installation cannot store a personal key for that provider.")
+            device = request.app.get("desktop")
+            owner = device.owner if device else account["subject"]
+            copy = await redeem(request.app["http"], owner, body["code"], target)
+            key = json.dumps(copy).encode()
+            action = "install-account"
         elif body != {}:
             raise web.HTTPBadRequest(text="Invalid request.")
         # The login can expire or be revoked while a request body is arriving.
@@ -445,36 +468,12 @@ async def logout(request):
 
 async def asset(request):
     name = request.match_info.get("file", "style.css")
-    if name not in {
-        "style.css",
-        "app.mjs",
-        "agent-graph.mjs",
-        "agent-graph.css",
-        "chat-window.mjs",
-        "host-directory.mjs",
-        "chat-start.mjs",
-        "chat-directory.mjs",
-        "dom.mjs",
-        "direct-messages.mjs",
-        "notifications.mjs",
-        "settings.mjs",
-        "provider-keys.mjs",
-        "terminal.mjs",
-        "xterm.mjs",
-        "xterm-fit.mjs",
-        "xterm.css",
-        "model-picker.mjs",
-        "live.mjs",
-        "mentions.mjs",
-        "prose.mjs",
-        "katex.mjs",
-        "preview.mjs",
-        "file-browser.mjs",
-        "files.mjs",
-        "thread.mjs",
-    }:
+    if not re.fullmatch(r"[A-Za-z0-9-]+\.(?:mjs|css)", name):
         raise web.HTTPNotFound()
-    response = web.FileResponse(request.app["assets"] / name)
+    path = request.app["assets"] / name
+    if not path.is_file() or path.is_symlink():
+        raise web.HTTPNotFound()
+    response = web.FileResponse(path)
     response.content_type = "text/css" if name.endswith(".css") else "text/javascript"
     return response
 
@@ -513,6 +512,25 @@ async def proxy(request):
                 del streams[key]
 
 
+def chat_listing(request, space, sessions, *, activity, incoming=None):
+    subject = identity(request)["subject"]
+    store = request.app["store"]
+    members = store.members(space, subject)
+    roots = store.visible(space, subject)
+    result = {"sessions": [s for s in sessions if s["session_id"] in roots]}
+    if activity:
+        peers = store.direct_peers(space, subject)
+        result["members"] = members
+        result["direct_updated"] = {
+            peers[s["session_id"]]: s["updated_at"] for s in sessions
+            if s["session_id"] in peers and s.get("updated_at")
+        }
+        if incoming is not None:
+            result["incoming"] = {root: seq for root, seq in incoming.items() if root in roots}
+            result["direct_incoming"] = {peers[root]: seq for root, seq in incoming.items() if root in peers}
+    return result
+
+
 async def proxy_workspace(request):
     if request.headers.get("X-Belltower-Workspace") != "1":
         raise web.HTTPForbidden()
@@ -534,6 +552,10 @@ async def proxy_workspace(request):
         if not ((method == "GET" and (path == "chats" or readable))
                 or (method == "POST" and (path in ("sessions", "direct") or session and session[2] == "chat"))):
             raise web.HTTPForbidden(text="Guest tools require a containerized workspace on this host.")
+    directory = method == "GET" and path == "chats" and request.query.get("view") == "directory"
+    if directory and not personal:
+        sessions = await asyncio.to_thread(workers.conversation_rows, space)
+        return web.json_response(chat_listing(request, space, sessions, activity=True))
     roots = store.visible(space, subject)
     backend, token = await request.app["workers"].get(space)
     http = request.app["http"]
@@ -556,19 +578,16 @@ async def proxy_workspace(request):
             return web.Response(body=data, status=response.status, content_type="application/json")
     if (method, path) == ("GET", "chats"):
         with_activity = "activity_for" in request.query
-        endpoint = "chats?" + urlencode({"activity_for": subject}) if with_activity else "chats"
+        endpoint = "chats?" + urlencode({"activity_for": subject}) if with_activity and not directory else "chats"
         listing = await native_json(endpoint)
         identity(request)
         if personal and not text_only:
             store.import_personal_chats(space, subject, listing["sessions"])
-        roots = store.visible(space, subject)
-        result = {"sessions": [s for s in listing["sessions"] if s["session_id"] in roots]}
-        if with_activity and "incoming" in listing:
-            incoming = listing["incoming"]
-            result["incoming"] = {root: seq for root, seq in incoming.items() if root in roots}
-            peers = store.direct_peers(space, subject)
-            result["direct_incoming"] = {peers[root]: seq for root, seq in incoming.items() if root in peers}
-        return web.json_response(result)
+        sessions = listing["sessions"]
+        if directory:
+            sessions = [{key: s.get(key) for key in ("session_id", "display_name", "updated_at")} for s in sessions]
+        return web.json_response(chat_listing(request, space, sessions, activity=directory or with_activity,
+                                              incoming=listing.get("incoming")))
     body = None
     if (method, path) == ("POST", "direct"):
         data = await request.json()
@@ -903,7 +922,7 @@ def application(store, resources, *, origin, signin, initial_owner, connection, 
             web.post("/join/{token}", join),
             web.get("/api/workspace", workspace),
             web.get("/api/admin/credentials", admin_credentials, allow_head=False),
-            web.post("/api/admin/credentials/{kind:model|search}/{id}/{action:set|test|remove}", admin_credentials),
+            web.post("/api/admin/credentials/{kind:model|search}/{id}/{action:set|test|remove|use-account}", admin_credentials),
             web.post("/api/spaces", spaces),
             web.post("/api/spaces/{space}/invite", invite),
             web.post("/api/spaces/{space}/name", rename_space),

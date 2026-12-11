@@ -22,6 +22,7 @@ const sessions = {
   [clone]:{[first]:[session(labChat,'Lab notes')]},
 };
 const file = (route, space) => route === clone ? 'clone.csv' : space === first ? 'plate.csv' : 'coefficients.txt';
+const plate = 'well,condition,count\nA01,Control,12\nA02,Control,14\nB01,Treated,19\nB02,Treated,23\n';
 const audiences = new Map(), posts = [], roots = [], errors = [], invitations = [];
 let subject = owner, failFirstPost = true;
 const guestRequests = new Set();
@@ -91,7 +92,12 @@ try {
       guestRequests.add(req.method()+' '+endpoint);
     }
     if (part === 'chats' && workspaceError) return intercept.fulfill({status:503,contentType:'text/plain',body:workspaceError});
-    if (part === 'chats') return json({sessions:chats,incoming:{},direct_incoming:{}});
+    if (part === 'chats') {
+      const members = [{subject:owner,name:'Sina'},{subject:lior,name:'Lior'}];
+      if (space === first && route === host) members.push({subject:'alice',name:'Alice'});
+      return json({sessions:chats.map(chat => ({updated_at:space === first ? '2026-12-01' : '2026-12-03',...chat})),
+        members,incoming:{},direct_incoming:{},direct_updated:space === first ? {[lior]:'2026-12-02'} : {}});
+    }
     if (part === 'connections') return json({connections:[{id:'openrouter',default_model:'lab/default'}]});
     if (part === 'models') return path.endsWith('/endpoints') ? json({endpoints:[{provider:'Test provider',tag:'test-provider',supported_parameters:['reasoning']}]}) : json({
       connections:[{provider:'openrouter',default_model:'lab/default',probe_ready:readiness==='ready',readiness_state:readiness,
@@ -124,12 +130,15 @@ try {
     if (action === 'location') return json({root_session_id:id,active_branch_id:branch});
     if (action === 'workflow') return json({inspection:{nodes:[{session:selected,active_branch_id:branch,runtime_state:'Idle'}]}});
     if (action === 'task-usage') {
-      const usage = {calls:0,tokens:0,tool_calls:0,turn_duration_ms:0,models:[]};
+      const sampleReply = pending.some(e => e.payload.MessageAppended?.message.role === 'Assistant');
+      const usage = sampleReply
+        ? {calls:1,tokens:486,tool_calls:2,turn_duration_ms:8200,models:['lab/default'],cost:{pending_calls:1}}
+        : {calls:0,tokens:0,tool_calls:0,turn_duration_ms:0,models:[]};
       return json({root_session_id:id,total:usage,sessions:[{session_id:id,usage}]});
     }
     if (action === 'audience') return json({readers:audiences.get(id)?.map(subject => ({subject})) ?? null});
     if (action === 'directory') return json({entries:[selected?.project_root === '/workspace/Proofs' ? 'Proof.lean' : file(route,space)],more:false});
-    if (action === 'file' && url.searchParams.get('path') === 'plate.csv') return intercept.fulfill({contentType:'text/csv',body:'sample,count\nA01,12\n'});
+    if (action === 'file' && url.searchParams.get('path') === 'plate.csv') return intercept.fulfill({contentType:'text/csv',body:plate});
     if (path.endsWith('/chat/window')) return json({events:[],context:pending,older:null,cursor:pending.at(-1)?.seq_id ?? 0});
     if (path.endsWith('/events/stream')) {
       await new Promise(resolve => setTimeout(resolve,150));
@@ -175,6 +184,9 @@ try {
   await open(host,first,labChat);
   await page.locator('#loading').getByText(workspaceError,{exact:true}).waitFor();
   workspaceError = null;
+  await page.locator('#loading').getByRole('button',{name:'Retry',exact:true}).click();
+  await page.locator('#app').waitFor({state:'visible'});
+  await page.goto('about:blank');
   const approve = {ToolApprovalRequested:{call_id:'observe',tool_name:'read'}};
   const ask = {ToolCallRequested:{call_id:'question',tool_name:'ask',arguments:{question:'Which sample?'}}};
   const turn = randomUUID();
@@ -234,8 +246,7 @@ try {
       await actions.getByText('Waiting for the host owner to answer the agent’s question.').waitFor();
       assert.equal(await actions.getByRole('textbox').count(),0);
       assert.equal(await page.locator('#change-model').isVisible(),false);
-      await page.getByRole('button',{name:'Direct messages',exact:true}).click();
-      await page.locator('#contacts').getByRole('button',{name:/Lior/}).click();
+      await page.locator('#chats').getByRole('button',{name:'Direct message with Lior · Assay',exact:true}).click();
       await page.locator('#direct-input').fill('Separate note');
       await page.waitForFunction(() => !document.getElementById("direct-send").disabled);
       const direct = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/human-dm/chat'));
@@ -260,16 +271,124 @@ try {
   await page.locator('#change-model').click();
   await page.locator('#model-list').getByText('lab/default',{exact:true}).waitFor();
   assert.equal(await page.locator('#model-readiness').isVisible(),false);
-  await page.locator('#close-model').click();
+  const modelDialog = page.locator('#model-dialog'), modelSearch = page.locator('#model-search');
+  assert.ok((await modelDialog.boundingBox()).width <= 355);
+  assert.ok(await modelSearch.evaluate(el => el === document.activeElement));
+  assert.equal(await page.locator('#model-list [aria-current="true"]').textContent(),'lab/default');
+  await modelSearch.fill('alternate');
+  await modelSearch.press('Enter');
+  await page.locator('#model-endpoints').getByRole('button',{name:/Test provider/}).waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await modelDialog.isVisible(),false);
+  await page.locator('#change-model').click();
+  await page.getByRole('button',{name:'Compare models and routes…'}).click();
+  await page.locator('#model-list table').waitFor();
+  assert.ok((await modelDialog.boundingBox()).width > 355);
+  await page.keyboard.press('Escape');
+  const message = (role,participant,text) => ({MessageAppended:{message:{role,participant,parts:[{Text:{text}}]}}});
+  const read = (path,content) => [
+    {ToolCallRequested:{call_id:path,tool_name:'read',arguments:{path}}},
+    {ToolExecutionFinished:{call_id:path,result:{is_error:false,output:{content}}}},
+  ];
+  pending = history(message('User',owner,'How do the counts compare across the two conditions?'),
+    {TurnStarted:{turn_id:turn}},...read('plate.csv',plate),...read('protocol.md','Count each well once.'),
+    message('Assistant','Agent','The control wells averaged **13 counts** and the treated wells averaged **21 counts**. Both treated wells had higher counts than either control.'),
+    {TurnFinished:{status:'completed'}});
   await open(host,first,labChat);
   await page.locator('#title').getByText('Lab notes').waitFor();
+  const chatList = page.locator('#chats');
+  const sibling = chatList.getByRole('button',{name:'Lab notes · Combinatorics',exact:true});
+  await sibling.waitFor();
+  assert.equal(await chatList.getByRole('button',{name:/^(Unpin|Pin) /}).count(),0);
+  const leading = await chatList.locator('.line').evaluateAll(rows => rows.slice(0,3).map(row => row.title));
+  assert.deepEqual(leading,['Lab notes — Combinatorics','Direct message with Lior — Assay','Lab notes — Assay']);
+  await sibling.click();
+  await page.waitForURL(site+workspace(host,second)+'&task='+otherChat);
+  await checkFiles('coefficients.txt');
+  await chatList.getByRole('button',{name:'Direct message with Lior · Assay',exact:true}).click();
+  await page.waitForURL(site+workspace(host,first)+'#dm/'+lior);
+  await page.locator('#direct-input').waitFor();
+  await chatList.locator('.chat-item').getByText('Lab notes',{exact:true}).click();
+  await page.locator('#title').waitFor();
+  const steps = page.locator('#thread .activity').filter({hasText:'Read 2 files'});
+  await steps.locator(':scope > summary').click();
+  const toolRows = steps.locator('.tool');
+  await toolRows.first().waitFor();
+  assert.equal(await toolRows.count(),2);
+  assert.equal(await toolRows.locator('pre').count(),0,'Opening the group only materializes the step headings');
+  const plateStep = toolRows.filter({hasText:'Read plate.csv'});
+  await plateStep.locator(':scope > summary').click();
+  await plateStep.getByText(plate.trim(),{exact:false}).waitFor();
+  assert.equal(await toolRows.nth(1).getAttribute('open'),null);
+  await plateStep.locator(':scope > summary').click();
   await checkFiles('plate.csv');
   await page.locator('.file-link').getByText('plate.csv',{exact:true}).click();
   const fileCell = page.locator('#file-body').getByText('A01',{exact:true});
   await fileCell.waitFor();
   const leftToggle = page.locator('#show-sidebar'), rightToggle = page.locator('#show-details');
   const reply = page.getByRole('textbox',{name:'Message',exact:true});
+  if (process.env.BT_CHAT_SCREENSHOT) await page.screenshot({path:process.env.BT_CHAT_SCREENSHOT});
+  assert.equal(await chatList.getByText('Pinned',{exact:true}).count(),0);
   await reply.fill('Keep this draft');
+  await page.locator('#new-tab').click();
+  await page.locator('#browser-recent').getByRole('button',{name:'plate.csv',exact:true}).click();
+  await fileCell.waitFor();
+  await page.locator('#focus-browser').click();
+  assert.equal(await reply.isVisible(),false);
+  assert.ok((await page.locator('#details').boundingBox()).width >= page.viewportSize().width-1);
+  await page.keyboard.press('Escape');
+  await fileCell.waitFor();
+  assert.equal(await reply.inputValue(),'Keep this draft');
+  await page.locator('#my-profile').click();
+  await page.locator('#account-menu').getByRole('menuitem',{name:'Account',exact:true}).click();
+  await page.locator('#account-name').getByText('Sina',{exact:true}).waitFor();
+  assert.equal(await page.locator('#account-space').textContent(),'Assay');
+  await page.locator('.settings-nav').getByRole('link',{name:'Workspaces'}).click();
+  const settingsWorkspaces = page.locator('#settings-workspaces');
+  await settingsWorkspaces.getByRole('button',{name:/Combinatorics/}).waitFor();
+  assert.equal(await settingsWorkspaces.getByRole('button',{name:/Sign in/}).count(),0);
+  await settingsWorkspaces.getByRole('button',{name:'New workspace'}).click();
+  await page.locator('#space-name').waitFor();
+  await page.keyboard.press('Escape');
+  await settingsWorkspaces.getByRole('button',{name:'Join workspace'}).click();
+  await page.getByLabel('Invitation or chat link').waitFor();
+  await page.keyboard.press('Escape');
+  const settingsSearch = page.getByRole('searchbox',{name:'Find a setting'});
+  await settingsSearch.fill('not a setting');
+  await page.getByText('No matching settings').waitFor();
+  await settingsSearch.fill('model key');
+  await settingsSearch.press('Enter');
+  await page.locator('#settings-models').waitFor();
+  await page.locator('#leave-settings').click();
+  await fileCell.waitFor();
+  assert.equal(await reply.inputValue(),'Keep this draft');
+  pending = [];
+  await leftToggle.click();
+  assert.equal(await page.locator('.rail,.web-workspaces,.web-scope').count(),0);
+  assert.equal(await page.locator('.sidebar-footer').isVisible(),false,'The account controls fold with the sidebar');
+  await page.locator('#toolbar-new-chat').click();
+  await page.locator('#draft-input').waitFor();
+  await page.locator('#draft-file').setInputFiles({name:'well.png',mimeType:'image/png',
+    buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jkWQAAAAASUVORK5CYII=','base64')});
+  await page.waitForFunction(() => document.querySelector('#draft-remove img')?.naturalWidth === 1);
+  await page.locator('#draft-remove').click();
+  assert.equal(await page.locator('#draft-remove img').count(),0);
+  assert.equal(await page.locator('#file-paths option').count(),0,'The draft has its own file suggestions');
+  await page.goBack();
+  await fileCell.waitFor();
+  assert.equal(await reply.inputValue(),'Keep this draft');
+  await page.keyboard.press('Control+k');
+  const chatSearch = page.locator('#chats').getByRole('searchbox',{name:'Find a chat'});
+  await chatSearch.fill('missingzz');
+  await page.locator('#chats').getByText('No matching chats').waitFor();
+  await chatSearch.press('Escape');
+  assert.equal(await reply.inputValue(),'Keep this draft');
+  await page.keyboard.press('Meta+k');
+  await chatSearch.fill('assay notes');
+  await chatSearch.press('Enter');
+  await page.waitForURL(site+workspace(host,first)+'&task='+labChat);
+  assert.equal(await chatSearch.isVisible(),false);
+  assert.equal(await reply.inputValue(),'Keep this draft');
   const resize = async width => {
     await page.setViewportSize({width,height:800});
     await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
@@ -405,21 +524,22 @@ try {
 
   const group = page.getByRole('button',{name:'Group chats by workspace'});
   assert.equal(await group.getAttribute('aria-pressed'),'false');
-  assert.ok(await page.locator('#chats .dot').count() >= 3);
-  assert.equal(await page.locator('#chats small').count(),0);
+  assert.equal(await page.locator('#chats .dot').count(),0);
+  assert.deepEqual((await chatList.locator('.line[title^="Lab notes —"] .origin').allTextContents()).sort(),['Assay','Combinatorics'],
+    'Same-named chats identify their workspace directly in Recents');
   await group.click();
+  assert.equal(await page.locator('#chats .origin').count(),0,'Grouped chats already have a workspace heading');
   const assay = page.locator('#chats details').filter({hasText:'Assay'});
-  await assay.locator('summary').click();
-  await assay.getByRole('button',{name:'Lab notes'}).click();
+  if (!(await assay.evaluate(el => el.open))) await assay.locator('summary').click();
+  await assay.getByRole('button',{name:/^Lab notes · Assay/}).click();
   await page.waitForURL(site+workspace(host,first)+'&task='+labChat);
-  await page.getByRole('button',{name:'Direct messages',exact:true}).click();
-  await page.locator('#contacts').getByRole('button',{name:/Lior/}).click();
+  await page.locator('#chats').getByRole('button',{name:'Direct message with Lior · Assay',exact:true}).click();
   await page.locator('#direct-input').waitFor({state:'visible'});
   assert.equal(await page.locator('#details').isVisible(),false);
   await page.locator('#new-chat').click();
   await choose(host,second);
   await group.click();
-  await page.locator('#chats').getByRole('button',{name:/DM · Lior.*Assay/}).click();
+  await page.locator('#chats').getByRole('button',{name:/Direct message with Lior.*Assay/}).click();
   await page.waitForURL(site+workspace(host,first)+'#dm/'+lior);
   await page.locator('#direct-title').getByText('Lior').waitFor();
   assert.equal(await page.locator('#title').isVisible(),false, 'Only the DM title is visible in direct messages');
@@ -435,6 +555,14 @@ try {
   assert.equal(await page.getByRole('textbox',{name:'First message',exact:true}).inputValue(),'Unsent in Assay');
   await choose(clone,first);
   assert.equal(await page.getByRole('textbox',{name:'First message',exact:true}).inputValue(),'');
+  const otherHostChat = chatList.getByRole('button',{name:/^Lab notes · Assay.*aaaaaaaa/});
+  await otherHostChat.click();
+  await page.waitForURL(site+workspace(host,first)+'&task='+labChat);
+  await checkFiles('plate.csv');
+  await chatList.getByRole('button',{name:/^Lab notes · Assay.*bbbbbbbb/}).click();
+  await page.waitForURL(site+workspace(clone,first)+'&task='+labChat);
+  await checkFiles('clone.csv');
+  await page.locator('#new-chat').click();
   await page.locator('#draft-project').click();
   const folderDialog = page.locator('#draft-project-dialog');
   await folderDialog.getByText('The workspace folder is unavailable.').waitFor();
@@ -457,39 +585,49 @@ try {
   await page.waitForURL(site+workspace(host,second)+'&task='+otherChat);
   await page.locator('#title').getByText('Lab notes').waitFor();
 
-  // Exercise the Mac rail with trusted input through its closed shadow root.
+  // Trusted keyboard navigation reaches a chat inside the Mac's private directory.
   await resize(814);
   const desktop = await page.context().newCDPSession(page);
   await desktop.send('Network.setUserAgentOverride',{userAgent:await page.evaluate(() => navigator.userAgent+' BelltowerDesktop/2')});
   await page.reload();
   await page.locator('#app').waitFor({state:'visible'});
-  const [railScript,railStyle] = await Promise.all(['rail.js','rail.css'].map(file =>
-    readFile(new URL('./home/'+file,import.meta.url),'utf8')));
+  const navigation = await readFile(new URL('./macos/navigation.js',import.meta.url),'utf8');
   await page.evaluate(() => {
     window.navigationEvents = [];
-    window.webkit = {messageHandlers:{workspaceNavigation:{postMessage: message => window.navigationEvents.push(message)}}};
+    window.webkit = {messageHandlers:{workspaceNavigation:{postMessage:message => window.navigationEvents.push(message)}}};
   });
-  await page.addScriptTag({content:railScript});
-  await page.evaluate(styles => window.renderWorkspaceRail([
-    {key:'a',route:'/workspace',name:'Assay',ownerName:'You',device:true},
-    {key:'b',route:'/workspace',name:'Combinatorics',ownerName:'Lior',device:true},
-  ],'a',false,styles),railStyle);
-  if (await leftToggle.getAttribute('aria-expanded') === 'false') await leftToggle.click();
-  const switcher = page.locator('.desktop-nav-slot');
-  const menu = page.locator('#manage-space');
-  const [pickerBox,menuBox] = await Promise.all([switcher,menu].map(node => node.boundingBox()));
-  assert.ok(pickerBox.x + pickerBox.width <= menuBox.x + 1 && pickerBox.y < menuBox.y + menuBox.height, 'Workspace picker and actions share the sidebar heading');
-  assert.equal(await page.locator('#workspace-name').isVisible(),false);
-  await menu.focus();
-  await page.keyboard.press('Shift+Tab');
-  assert.equal(await switcher.evaluate(el => el === document.activeElement),true);
-  await page.keyboard.press('c');
-  await page.waitForFunction(() => document.getElementById('sidebar').classList.contains('other-workspace'));
-  assert.ok(!await page.evaluate(() => window.navigationEvents.some(message => message.action === 'switch')));
-  await page.locator('#new-chat').click();
-  await page.waitForFunction(() => window.navigationEvents.some(message => message.action === 'conversation' && message.value === 'b' && message.kind === 'new'));
-  await resize(1100);
-  assert.ok((await switcher.boundingBox()).width < 60, 'The workspace shortcuts return to a slim rail on desktop');
+  await page.addScriptTag({content:navigation});
+  await page.evaluate(() => window.renderConversationDirectory([
+    {key:'a',route:'/workspace',name:'Assay',ownerName:'You',device:true,sharing:true,catalog:[{kind:'chat',id:'remote',title:'Unvisited project',updated:5}]},
+    {key:'b',route:'/workspace',name:'Combinatorics',ownerName:'You',device:true,sharing:false},
+  ],'b',[],true));
+  assert.equal(await chatList.evaluate(el => el.shadowRoot),null);
+  await page.keyboard.press('Control+k');
+  await page.keyboard.type('Unvisited project');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => window.navigationEvents.some(m => m.action === 'conversation' && m.value === 'a' && m.id === 'remote'));
+  const footer = page.locator('.sidebar-footer');
+  for (const width of [814,390,1100]) {
+    await resize(width);
+    if (await leftToggle.getAttribute('aria-expanded') === 'false') await leftToggle.click();
+    const buttons = await footer.getByRole('button').all();
+    const boxes = await Promise.all(buttons.map(button => button.boundingBox()));
+    assert.equal(boxes.length,3);
+    assert.ok(boxes.every(b => Math.abs(b.y-boxes[0].y)<2) && boxes[0].x<boxes[1].x && boxes[1].x<boxes[2].x);
+    const list = await chatList.boundingBox();
+    assert.ok(boxes[0].y > list.y && boxes[0].y + boxes[0].height <= page.viewportSize().height);
+  }
+  await resize(1280);
+  await page.locator('#settings').click();
+  await page.locator('.settings-nav').getByRole('link',{name:'Workspaces'}).click();
+  const settingsTree = await desktop.send('Accessibility.getFullAXTree');
+  const signIns = settingsTree.nodes.filter(n => !n.ignored && n.role.value === 'button' && /sign in/i.test(n.name.value));
+  assert.equal(signIns.length,1,'The signed-out Mac Workspaces screen has one sign-in button');
+  assert.equal(signIns[0].name.value,'Sign in with ORCID');
+  if (process.env.BT_SETTINGS_SCREENSHOT) await page.screenshot({path:process.env.BT_SETTINGS_SCREENSHOT});
+  const {model} = await desktop.send('DOM.getBoxModel',{backendNodeId:signIns[0].backendDOMNodeId});
+  await page.mouse.click((model.content[0]+model.content[4])/2,(model.content[1]+model.content[5])/2);
+  await page.waitForFunction(() => window.navigationEvents.filter(m => m.action === 'signin').length === 1);
   await page.evaluate(() => sessionStorage.setItem('belltower.workspace.participant','Scientist'));
   await page.route(site+'/api/workspace',route => route.fulfill({json:{live:true,project_root:'/workspace'}}));
   await page.route(site+'/chats?*',route => route.fulfill({json:{sessions:[]}}));
@@ -507,7 +645,7 @@ try {
   await page.locator('#setup-error').getByText('The selected directory is unavailable.').waitFor();
   assert.equal(await nativeFolder.inputValue(),'/workspace/Proofs/Lab');
   assert.deepEqual(errors,[]);
-  console.log('Passed workspace, folder, members, default and pinned model, first send, retry, sidebar, DMs, account switching and narrow layout.');
+  console.log('Passed workspace navigation, interleaved direct messages and cross-workspace ordering, tool steps, file previews, browser focus, account settings, image drafts, model selection, first send, retry, DMs and narrow layouts.');
 } finally {
   await browser.close();
 }

@@ -5,9 +5,11 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 from workspace_network import start_worker
@@ -68,6 +70,19 @@ class Workers:
             if not os.path.lexists(target):
                 target.symlink_to(os.path.relpath(self.provider_dir / name, config))
         return config
+
+    def conversation_rows(self, space):
+        """Read a container workspace's session projection without starting its controller."""
+        database = self.root / str(uuid.UUID(space)) / "journal.sqlite"
+        if not database.is_file():
+            return []
+        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            return [dict(row) for row in db.execute(
+                """SELECT session_id, display_name, updated_at FROM sessions
+                   WHERE parent_session_id IS NULL AND (display_name IS NOT NULL OR EXISTS
+                     (SELECT 1 FROM events WHERE events.session_id = sessions.session_id))"""
+            )]
 
     async def get(self, space):
         if str(uuid.UUID(space)) != space:

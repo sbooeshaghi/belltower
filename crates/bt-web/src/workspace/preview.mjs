@@ -14,8 +14,9 @@ export function previewSpaces(recording) {
   const requested = new URL(location.href).searchParams.get('space');
   const current = savedSpaces().find(space => space.id === requested) || study;
 
-  return {current, isStudy:current.id === study.id, bind() {
-    bindSpaces(current, () => [study, ...savedSpaces()], (name) => {
+  const available = () => [study,...savedSpaces()];
+  return {current, available, isStudy:current.id === study.id, bind() {
+    return bindSpaces(current, available, (name) => {
       const members = [...new Set($('space-members').value.split(',').map(s => s.trim()).filter(Boolean))];
       const space = {id:messageId(), name, members};
       localStorage.setItem(key, JSON.stringify([...savedSpaces(), space]));

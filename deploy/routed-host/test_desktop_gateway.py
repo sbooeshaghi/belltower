@@ -16,12 +16,12 @@ from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from aiohttp import DummyCookieJar
 
 import host
-from routed_test_client import login as browser_login, router_fixture, signed_in as workspace_session
+from routed_test_client import approve_key_in_browser, login as browser_login, router_fixture, signed_in as workspace_session
 from test_router import PEOPLE
 
 
@@ -105,7 +105,7 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
             any("CompletionRequested" in p or "TurnStarted" in p for p in payloads)
         )
 
-    async def check_host_credentials(self, mine, theirs, state):
+    async def check_host_credentials(self, mine, theirs, state, http, origin, owner, pin):
         base = "/api/admin/credentials"
         expected = {("model", "openrouter"), ("search", "exa")}
         for kind, provider in expected:
@@ -125,11 +125,32 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
             {(row["kind"], row["id"]) for row in inventory if row["stored"]}, expected
         )
         self.assertEqual((state / "provider/auth.json").stat().st_mode & 0o777, 0o600)
+        target = next(row["account_target"] for row in inventory if row["id"] == "exa")
+        subject = PEOPLE["first"][0]
+        personal = "account-fixture-" + secrets.token_hex(16)
+        base_account = origin + "/connect/keys/"
+        data = {"subject":subject, "target":target}
+        self.assertEqual((await http.post(base_account + "save", headers=owner, json=data | {"key":personal})).status, 200)
+        grant = await http.post(base_account + "host-grant", headers=owner, json=data | {"pin":pin})
+        self.assertEqual(grant.status, 200)
+        approval = await grant.json()
+        path = base + "/search/exa/use-account"
+        self.assertEqual((await theirs("POST", path, json=approval)).status, 404)
+        used = await mine("POST", path, json=approval)
+        self.assertEqual(used.status, 200, await used.text())
+        public = await used.json()
+        self.assertEqual(public["credential"]["account"], "https://orcid.org/" + subject)
+        self.assertEqual(public["credential"]["source"], "stored")
+        self.assertNotIn(personal, str(public))
+        self.assertEqual((await mine("POST", path, json=approval)).status, 409)
+        if os.environ.get("PLAYWRIGHT_MODULE"):
+            intent = urlencode({"host":pin, "target":json.dumps(target)})
+            await approve_key_in_browser(state.parent, origin + "/connect/keys#" + intent)
 
     async def test_new_host_invite_join_and_reopen(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            origin, client, runner, router_site = await router_fixture(root)
+            origin, client, runner, router_site = await router_fixture(root, build=host.HERE / "build")
             state = root / "My Host"
             pin, der, secret = host.initialize(state)
             workspace_tls = ssl.create_default_context(
@@ -273,7 +294,7 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                                 self.assertEqual((await mine("GET", "/api/workspace?space="+other)).status, 404)
                                 if os.environ.get("BT_SERVER_BIN"):
                                     await self.check_host_credentials(
-                                        mine, theirs, state
+                                        mine, theirs, state, http, origin, owner, pin
                                     )
                                 self.assertTrue(
                                     info["account"]["can_manage_provider_keys"]

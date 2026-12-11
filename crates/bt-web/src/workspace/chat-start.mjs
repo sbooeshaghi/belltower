@@ -1,89 +1,120 @@
-import {ownedHosts} from './host-directory.mjs';
 import {chooseAudience} from './preview.mjs';
 import {bindMentions, mentionOptions} from './mentions.mjs';
-import {element, showPicker} from './dom.mjs';
-import {routerSubject, workspacePath, imageInput, messageId} from './live.mjs';
+import {attachmentPreview, element, showPicker} from './dom.mjs';
+import {liveClient, ownedHosts, routerSubject, workspacePath, imageInput, messageId} from './live.mjs';
 
-export function browserChatDirectory(hosted) {
-  const routed = /^\/connect\/[a-f0-9]{64}\/workspace$/;
-  const account = routerSubject && (hosted.account.orcid || hosted.account.subject) === routerSubject && routed.test(workspacePath)
-    ? routerSubject : null;
-  const index = account && 'belltower.hosts.v1.'+encodeURIComponent(account)+'.';
-  const prefix = 'belltower.recents.'+encodeURIComponent(account || hosted.account.subject)+'.';
-  const here = hosted.spaces.map(space => {
-    return {key:workspacePath+'?space='+encodeURIComponent(space.id), route:workspacePath, id:space.id,
-      name:space.name, device:Boolean(hosted.device), ownerName:space.owner === hosted.account.subject ? 'You' :
-        hosted.members.find(person => person.subject === space.owner)?.name || space.owner};
+import {timestamp} from './thread.mjs';
+
+function storedList(key) {
+  try { const value = JSON.parse(localStorage.getItem(key)); return Array.isArray(value) ? value : undefined; } catch {}
+}
+function saveList(key, items) {
+  try { localStorage.setItem(key,JSON.stringify(items)); } catch {}
+}
+
+function conversationItems(listing,members,account) {
+  const people = members.map(({subject,name}) => {
+    const label = name && members.some(p => p.subject !== subject && p.name === name) ? name+' · '+subject : name || subject;
+    return {kind:'dm',id:subject,title:label+(subject === account ? ' (you)' : ''),updated:timestamp(listing.direct_updated?.[subject]).getTime() || 0};
   });
+  return [...listing.sessions.map(s => ({kind:'chat',id:s.session_id,title:s.display_name || 'New chat',updated:timestamp(s.updated_at).getTime() || 0})),...people];
+}
+
+// Collect only conversation names and activity from each workspace on this authenticated host.
+// The selected workspace already has a chat poll. Other workspaces need no open message streams.
+export function hostChatDirectory(hosted, listing, manage) {
+  const desktop = navigator.userAgent.includes('BelltowerDesktop/2');
+  const subject = hosted.account.subject, active = hosted.space;
+  const client = liveClient(null,undefined,'',subject);
+  const routed = /^\/connect\/[a-f0-9]{64}\/workspace$/;
+  const account = routerSubject && (hosted.account.orcid || subject) === routerSubject && routed.test(workspacePath) ? routerSubject : null;
+  const accountKey = encodeURIComponent(account || subject);
+  const hostIndex = account && 'belltower.hosts.v1.'+accountKey+'.';
+  const prefix = 'belltower.recents.'+accountKey+'.', cache = 'belltower.conversations.'+accountKey+'.';
+  const here = hosted.spaces.map(space => ({key:workspacePath+'?space='+encodeURIComponent(space.id), route:workspacePath,
+    id:space.id,name:space.name,device:Boolean(hosted.device),sharing:space.sharing,
+    ownerName:space.owner === subject ? 'You' : hosted.members.find(person => person.subject === space.owner)?.name || space.owner}));
   const directory = [...here];
-  if (index) {
+  if (!desktop && hostIndex) {
+    saveList(hostIndex+workspacePath,here);
     try {
-      localStorage.setItem(index+workspacePath,JSON.stringify(here));
       for (const key of Object.keys(localStorage)) {
-        const route = key.slice(index.length);
-        if (!key.startsWith(index) || route === workspacePath || !routed.test(route)) continue;
-        for (const e of JSON.parse(localStorage.getItem(key)) || [])
-          if (e.route === route && e.key === route+'?space='+encodeURIComponent(e.id)) directory.push(e);
+        const route = key.slice(hostIndex.length);
+        if (!key.startsWith(hostIndex) || route === workspacePath || !routed.test(route)) continue;
+        for (const e of storedList(key) || []) if (e.route === route && e.key === route+'?space='+encodeURIComponent(e.id)) directory.push(e);
       }
-    } catch { /* Opening the current host does not require a saved directory. */ }
-  }
-  for (const entry of directory) {
-    let recent = [];
-    try {
-      const saved = JSON.parse(localStorage.getItem(prefix+entry.key));
-      if (Array.isArray(saved)) recent = saved;
     } catch {}
-    entry.recent = recent;
   }
   let hosts = [];
-  const show = window.mountChatDirectory({
-    openHost(route) {
-      if (hosts.some(host => host.route === route && host.online)) location.assign(route);
-    },
-    open(key, kind, id) {
+  const current = here.find(e => e.id === active);
+  for (const e of directory) {
+    e.recent = storedList(prefix+e.key) || [];
+    e.catalog = storedList(cache+e.key);
+  }
+  // Only this host's own snapshots enter its DOM. The Mac combines other hosts in an isolated world.
+  const snapshots = desktop && document.getElementById('host-conversations');
+  const show = !desktop && window.mountChatDirectory({
+    openHost(route) { if (hosts.some(h => h.route === route && h.online)) location.assign(route); },
+    open(key,kind,id) {
       const entry = directory.find(e => e.key === key);
       if (!entry) return;
-      const url = new URL(entry.route, location.origin);
+      const url = new URL(entry.route,location.origin);
       url.searchParams.set('space',entry.id);
-      if (kind === 'workspace' && entry.recent.length) ({kind,id} = entry.recent[0]);
       if (kind === 'chat') url.searchParams.set('task',id);
       if (kind === 'dm') url.hash = 'dm/'+encodeURIComponent(id);
       if (kind === 'new') url.hash = 'new-chat';
       location.assign(url);
     },
-    join:document.getElementById('draft-join')?.hidden ? null : () => document.getElementById('draft-join').click(),
-    create:() => document.getElementById('draft-new-workspace').click(),
-    remember(key, recent) {
-      try { localStorage.setItem(prefix+key,JSON.stringify(recent)); } catch {}
-    },
+    manage, join:document.getElementById('draft-join')?.hidden ? null : () => document.getElementById('draft-join')?.click(),
+    create:() => document.getElementById('draft-new-workspace')?.click(),
+    remember:(key,recent) => saveList(prefix+key,recent),
   });
-  const active = here.find(e => e.id === hosted.space)?.key;
-  show(directory,active);
-  if (account) ownedHosts().then(list => { hosts = list; show(directory,active,hosts); }).catch(() => {});
-  const nav = element('nav',null,'web-workspaces'), picker = element('select',null,'web-scope');
-  nav.setAttribute('aria-label','Filter chats by workspace');
-  picker.setAttribute('aria-label','Filter chats by workspace');
-  const shortcuts = [{key:'',name:'All chats'},...directory];
-  function filter(key) {
-    show.filter(key); picker.value = key;
-    for (const button of nav.children) {
-      if (button.value === key) button.setAttribute('aria-current','true');
-      else button.removeAttribute('aria-current');
-    }
-    if (!document.getElementById('notification-list').hidden) document.getElementById('back-chats').click();
+  const paint = () => { if (show) show(directory,current.key,hosts); };
+  const published = new Map();
+  function publish(entry,items) {
+    const json = JSON.stringify(items);
+    if (published.get(entry.id) === json) return;
+    published.set(entry.id,json);
+    entry.catalog = items;
+    if (snapshots) {
+      let row = [...snapshots.children].find(el => el.dataset.space === entry.id);
+      if (!row) { row = document.createElement('span'); row.dataset.space = entry.id; snapshots.append(row); }
+      row.textContent = json;
+    } else { saveList(cache+entry.key,items); paint(); }
   }
-  for (const entry of shortcuts) {
-    const mark = entry.key ? entry.name.trim().split(/\s+/u).map(part => Array.from(part)[0]).slice(0,2).join('').toUpperCase() : 'B';
-    const button = element('button',mark); button.type = 'button'; button.value = entry.key;
-    const name = entry.key ? entry.name + (entry.ownerName ? ' · '+entry.ownerName : '') : entry.name;
-    button.title = name; button.setAttribute('aria-label',name); button.onclick = () => filter(entry.key);
-    if (entry.key) button.dataset.tone = [...entry.key].reduce((n,c) => (n*31+c.charCodeAt(0))>>>0,0)%4;
-    nav.append(button); picker.append(new Option(name,entry.key));
+  const update = live => publish(current,conversationItems(live,live.members || hosted.members,subject));
+  update(listing);
+  let loading = false;
+  async function refresh() {
+    if (loading || document.hidden) return;
+    loading = true;
+    try {
+      await Promise.all(here.filter(e => e !== current).map(async e => {
+        try {
+          const list = await client.json('/w/'+encodeURIComponent(e.id)+'/chats?view=directory&activity_for='+encodeURIComponent(subject));
+          const members = list.members || (await client.json('/api/workspace?space='+encodeURIComponent(e.id))).hosted.members;
+          publish(e,conversationItems(list,members,subject));
+        } catch (error) {
+          if ([401,403,404].includes(error.status)) publish(e,[]);
+        }
+      }));
+    } finally { loading = false; }
   }
-  picker.onchange = () => filter(picker.value);
-  document.querySelector('#app > .rail').prepend(nav);
-  document.querySelector('.sidebar-header').prepend(picker); filter('');
-
+  void refresh();
+  setInterval(refresh,30000);
+  document.addEventListener('visibilitychange',refresh);
+  if (show) {
+    window.addEventListener('storage',event => {
+      for (const e of directory) {
+        if (event.key === cache+e.key) e.catalog = storedList(event.key);
+        else if (event.key === prefix+e.key) e.recent = storedList(event.key) || [];
+        else continue;
+        paint(); break;
+      }
+    });
+    if (account) ownedHosts().then(list => { hosts = list; paint(); }).catch(() => {});
+  }
+  return update;
 }
 
 // Browse the selected workspace without creating a chat or accessing another chat's history.
@@ -132,7 +163,7 @@ export function newChatComposer({hosted, projectBase = '/workspace', workspaceAc
   const panel = element('main', null, 'workspace new-conversation');
   panel.id = 'chat-draft'; panel.hidden = true;
   panel.setAttribute('aria-labelledby', 'draft-title');
-  panel.innerHTML = `<div class="draft-welcome"><h1 id="draft-title">Start a chat</h1></div>
+  panel.innerHTML = `<div class="draft-welcome"><h1 id="draft-title">What are you working on?</h1></div>
     <form class="draft-form"><div class="draft-card">
     <div class="draft-usage" role="group" aria-label="New task usage"><span>0 tokens <small>($0)</small></span>
       <button type="button" class="text-button" id="draft-limits" aria-haspopup="dialog">Limits</button></div>
@@ -140,7 +171,7 @@ export function newChatComposer({hosted, projectBase = '/workspace', workspaceAc
       <div id="draft-mentions" role="listbox" aria-label="Mention someone" hidden></div>
       <input id="draft-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
       <button id="draft-remove" type="button" class="compose-control" hidden></button>
-      <textarea id="draft-input" rows="2" aria-label="First message" aria-autocomplete="list" aria-controls="draft-mentions" placeholder="Write a message…"></textarea>
+      <textarea id="draft-input" rows="2" aria-label="First message" aria-autocomplete="list" aria-controls="draft-mentions" placeholder="Ask a question or describe a task…"></textarea>
       <div class="compose-actions"><button class="compose-control" id="draft-attach" type="button" aria-label="Attach image">＋</button>
         <button class="compose-control" id="draft-mention" type="button" aria-label="Mention someone">@</button>
         <label id="draft-reasoning" class="effort-choice" hidden><select aria-label="Reasoning level"></select></label>
@@ -183,6 +214,7 @@ export function newChatComposer({hosted, projectBase = '/workspace', workspaceAc
   const route = new URL(hosted.public_route || workspacePath, location.origin);
   const routed = /^\/connect\/[a-f0-9]{64}\/workspace$/;
   const join = find('draft-join-dialog'), link = find('draft-join-link');
+  document.body.append(join);
   find('draft-join').hidden = !routed.test(route.pathname) || route.protocol !== 'https:';
   find('draft-join').onclick = () => { join.showModal(); link.focus(); };
   join.querySelector('[type=button]').onclick = () => join.close();
@@ -255,8 +287,7 @@ export function newChatComposer({hosted, projectBase = '/workspace', workspaceAc
     find('draft-attach').disabled = busy;
     find('draft-mention').disabled = busy;
     const remove = find('draft-remove');
-    remove.hidden = !attachment; remove.disabled = busy;
-    if (attachment) remove.textContent = attachment.name+' ×';
+    attachmentPreview(remove,attachment); remove.disabled = busy;
     find('draft-destination').inert = busy || Boolean(created);
   }
   const people = () => mentionOptions(hosted.members.filter(person => readers === null ||

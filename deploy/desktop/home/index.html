@@ -6,34 +6,39 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
     <title>Belltower</title>
     <link rel="stylesheet" href="home.css">
-    <link rel="stylesheet" href="rail.css">
   </head>
   <body>
-    <aside id="desktop-rail"></aside>
+    <nav id="home-settings-nav" aria-label="Settings" hidden>
+      <button class="back">← Back to app</button><h2>Settings</h2>
+      <button type="button" data-page="directory">Workspaces</button>
+      <button type="button" data-page="host">Hosting on this Mac</button>
+    </nav>
     <main>
       <section id="home-page" aria-labelledby="home-title">
-        <div hidden><button id="all-workspaces">Workspaces</button><button id="home-create">New workspace</button><button id="join-workspace">Join a workspace</button></div>
-        <div class="home-welcome"><h1 id="home-title">Start a chat</h1><p>On this Mac. No account needed.</p></div>
+        <div class="home-welcome"><h1 id="home-title">What are you working on?</h1>
+        </div>
         <form id="local-draft">
-          <div class="home-compose"><textarea id="home-note" rows="3" aria-label="First message" autofocus placeholder="Write a message…"></textarea>
-            <div><button type="submit">Continue</button></div>
+          <div class="home-compose"><textarea id="home-note" rows="2" aria-label="First message" autofocus placeholder="Ask a question or describe a task…"></textarea>
+            <div><button type="submit" id="open-local-chat">Open local chat</button></div>
           </div>
           <div class="home-context"><label for="home-destination">Workspace <select id="home-destination"><option value="">This Mac</option><option value="join">Join via link…</option><option value="new">New workspace…</option><option value="directory">All workspaces…</option></select></label>
-            <span title="Default workspace folder">Folder</span><span title="Only you">Members (1)</span></div>
+            <button id="home-signin" type="button" class="quiet" hidden>Find a remote host</button></div>
         </form>
       </section>
       <section id="directory-page" aria-labelledby="workspaces-title" hidden>
-        <button class="back">← Home</button>
-        <header><h1 id="workspaces-title">Workspaces</h1><div class="actions">
-          <button id="new-workspace" class="secondary"><span aria-hidden="true">＋</span> New workspace</button>
-          <button id="directory-join" class="secondary">Join</button>
-        </div></header>
+        <h1 id="workspaces-title" tabindex="-1">Workspaces</h1>
+        <div class="actions">
+          <button id="new-workspace">New workspace</button>
+          <button id="directory-join" class="secondary">Join workspace</button>
+        </div>
         <div id="directory" hidden>
           <nav id="workspace-list" aria-label="Workspace directory"></nav>
         </div>
         <p id="empty">Start on this Mac. No account needed.</p>
         <div id="owned-hosts" aria-label="Your hosts"></div>
-        <button id="account-signin" class="secondary" hidden>Sign in to find your hosts</button>
+        <section id="remote-account" hidden><h2>Remote hosts</h2>
+          <div class="settings-row"><span>Find hosts linked to your OpenSci account.</span><button id="account-signin" class="secondary">Sign in with ORCID</button></div>
+        </section>
         <button id="previous" class="secondary" hidden>Open existing workspace</button>
       </section>
       <section id="new-page" aria-labelledby="new-title" hidden>
@@ -56,8 +61,7 @@
         </form>
       </section>
       <section id="host-page" aria-labelledby="host-title" hidden>
-        <button class="back">← Home</button>
-        <h1 id="host-title">Hosting on this Mac</h1>
+        <h1 id="host-title" tabindex="-1">Hosting on this Mac</h1>
         <p id="status" role="status">Checking this Mac…</p><output id="code" hidden></output>
         <div class="actions"><button id="host" disabled>Start hosting</button>
           <button id="engine" class="secondary" hidden>Set up Docker</button>
@@ -67,6 +71,6 @@
       </section>
       <p id="opening-status" role="status"></p><p id="error" role="alert" hidden></p>
     </main>
-    <script src="rail.js"></script><script src="home.js"></script>
+    <script src="home.js"></script>
   </body>
 </html>

@@ -15,10 +15,10 @@
     <section class="app" aria-labelledby="app-title">
       <h1 id="app-title">Belltower for Mac</h1>
       <p class="intro">Start a local workspace or open an invitation from a teammate.</p>
-      <p class="release">Developer preview v0.1.9 · macOS 13 or later · Awaiting Apple notarization</p>
+      <p class="release">Developer preview v0.1.10 · macOS 13 or later · Awaiting Apple notarization</p>
       <div class="actions">
-        <a class="button primary" href="v0.1.9/Belltower-Apple-silicon.zip" download>Download for Apple silicon</a>
-        <a class="button" href="v0.1.9/Belltower-Intel.zip" download>Download for Intel</a>
+        <a class="button primary" href="v0.1.10/Belltower-Apple-silicon.zip" download>Download for Apple silicon</a>
+        <a class="button" href="v0.1.10/Belltower-Intel.zip" download>Download for Intel</a>
       </div>
       <p class="hint">Check Apple menu → About This Mac. An Apple M-series chip uses the Apple silicon download.</p>
       <ol>
@@ -28,17 +28,17 @@
       <p>Joining someone? Reopen their invitation and choose <strong>Open in Belltower</strong>. To start your own workspace, run Docker on your Mac and choose <strong>New workspace</strong>. Local work needs no OpenSci account.</p>
       <details><summary>Verify your download</summary>
         <p>Compare <code>shasum -a 256</code> of your ZIP with its published checksum.</p>
-        <p><a href="v0.1.9/Belltower-Apple-silicon.zip.sha256">Apple silicon SHA-256</a> · <a href="v0.1.9/Belltower-Intel.zip.sha256">Intel SHA-256</a></p>
+        <p><a href="v0.1.10/Belltower-Apple-silicon.zip.sha256">Apple silicon SHA-256</a> · <a href="v0.1.10/Belltower-Intel.zip.sha256">Intel SHA-256</a></p>
       </details>
     </section>
 
     <section id="cli" aria-labelledby="cli-title">
       <h2 id="cli-title">Use the CLI</h2>
-      <p>For a local terminal chat on your Mac, download the <a href="https://github.com/sbooeshaghi/belltower/releases/download/v0.1.9/belltower-v0.1.9-aarch64-apple-darwin.tar.gz">Apple silicon CLI</a> or <a href="https://github.com/sbooeshaghi/belltower/releases/download/v0.1.9/belltower-v0.1.9-x86_64-apple-darwin.tar.gz">Intel CLI</a>. The CLI runs without Docker or an OpenSci account.</p>
+      <p>For a local terminal chat on your Mac, download the <a href="https://github.com/sbooeshaghi/belltower/releases/download/v0.1.10/belltower-v0.1.10-aarch64-apple-darwin.tar.gz">Apple silicon CLI</a> or <a href="https://github.com/sbooeshaghi/belltower/releases/download/v0.1.10/belltower-v0.1.10-x86_64-apple-darwin.tar.gz">Intel CLI</a>. The CLI runs without Docker or an OpenSci account.</p>
       <p>Expand the archive and keep its executables together. In Terminal, type <code>cd</code> and a space, drag the extracted folder into the window, and press Return. Then run</p>
       <pre><code>./belltower --version
 ./belltower</code></pre>
-      <p class="hint"><a href="https://github.com/sbooeshaghi/belltower/releases/download/v0.1.9/SHA256SUMS">CLI checksums</a> · <a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/install.md#install-the-mac-cli">Add the CLI to your PATH</a></p>
+      <p class="hint"><a href="https://github.com/sbooeshaghi/belltower/releases/download/v0.1.10/SHA256SUMS">CLI checksums</a> · <a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/install.md#install-the-mac-cli">Add the CLI to your PATH</a></p>
       <details><summary>Install on an Ubuntu server</summary>
         <p>Run this as your Linux user. The installer starts a private server and offers Docker for isolated workspaces. Run <code>belltower</code> to set up providers and optionally connect your Mac through OpenSci.</p>
         <pre><code>curl -fsSL https://opensci.chat/install.sh | sh</code></pre>

@@ -148,7 +148,9 @@ five minutes. When it expires or the default model changes, the next caller
 receives the new probe result. An unsuccessful probe can be retried immediately
 after the host operator fixes the connection. The session captures the evidence supplied on each completion.
 
-Provider keys belong to the installation. Settings and the CLI use the same
+Runtime provider keys resolve on the installation. An ORCID account can also
+hold personal keys. Its owner can approve a copy for a particular CLI or
+owned host and reuse it across chats. Settings and the CLI use the same
 credential store and resolver. Model credentials use the configured connection
 ID. Search credentials use the web adapter's ID in its own namespace. Saving a
 key leaves the choice of model, search backend and fetch backend to their
@@ -156,8 +158,8 @@ existing configuration. A credential test uses an authenticated provider request
 
 The hosted gateway authorizes the designated installation owner. A native
 loopback workspace can enable the same controls with a separate administrator
-token. Settings returns key status and source; the key itself goes only to
-the store and the upstream provider. Session traces record the answering model
+token. Installation Settings returns key status and source. Personal account
+transfers write directly to the installation credential store. Session traces record the answering model
 and the web adapter that supplied a tool result. Participant identity, billing
 and session history need no credential fields.
 

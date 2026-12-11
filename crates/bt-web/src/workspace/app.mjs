@@ -2,9 +2,9 @@ import {budgetScopes, budgetValues, durationText, formatUsd, imageInput, taskUsa
 import {renderProse, renderStreamingProse} from './prose.mjs';
 import {addressesPerson, bindMentions, mentionOptions, mentionParts} from './mentions.mjs';
 import {previewSpaces, bindSpaces, chooseAudience} from './preview.mjs';
-import {browserChatDirectory, newChatComposer} from './chat-start.mjs';
+import {hostChatDirectory, newChatComposer} from './chat-start.mjs';
 import './chat-directory.mjs';
-import {directMessages} from './direct-messages.mjs';
+import {directMessages, recordedDirectActivity} from './direct-messages.mjs';
 import {markUnread, messageNotices} from './notifications.mjs';
 import {fileBrowser} from './file-browser.mjs';
 import {agentNavigation, eventLabel, workflowLabel} from './agent-graph.mjs';
@@ -13,7 +13,7 @@ import {activitySummary, appendChunk, callModel, conversation, isContextMaintena
 import {applyQueueWindow, bindChatSearch, materializeOnOpen, mergeChatEvents, queueRetryButton, refreshQueueAnchor, sessionChat, snapshotPartial} from './chat-window.mjs';
 import {agentActivity, mentionsAgent, liveClient, messageId, wireTime} from './live.mjs';
 
-import {$, button, dropdown, element} from './dom.mjs';
+import {$, attachmentPreview, button, dropdown, element} from './dom.mjs';
 import {workspaceTerminals} from './terminal.mjs';
 import {bindSettings} from './settings.mjs';
 import {bindModelPicker} from './model-picker.mjs';
@@ -85,9 +85,9 @@ function inspect(title, meta, text) {
   return ++inspectorVersion;
 }
 
-function inspectFile(path, read, live = false, downloadFile) {
+function inspectFile(path, read, live, downloadFile, opened) {
   closeFile();
-  activePreview = {path,read,live,downloadFile};
+  activePreview = {path,read,live,downloadFile,opened};
   $('file-body').textContent = 'Opening file…';
   $('file-meta').textContent = '';
   $('details-body').hidden = true;
@@ -119,6 +119,7 @@ async function refreshPreview(view) {
       if (previous) URL.revokeObjectURL(previous);
       view.etag = etag;
       view.meta = [size.toLocaleString()+' bytes',caption].filter(Boolean).join(' · ');
+      view.opened(view.path);
     }
     $('file-meta').textContent = view.meta || '';
   } catch (error) {
@@ -271,11 +272,13 @@ function toolBody(content, item, query, live, exact) {
   if (item.policyApproval) content.append(evidence(item.policyApproval, 'Policy approval', exact));
 }
 
-function tool(item, query, live, exact, searchEvent) {
+function tool(item, query, live, exact, searchEvent, prior) {
   const {data, event, result} = item;
   const outcome = toolOutcome(item);
-  const details = element('section', null, 'tool');
-  const label = element('header', null, 'tool-heading');
+  const details = element('details', null, 'tool');
+  details.dataset.step = event.event_id;
+  details.open = Boolean(searchEvent || (query && activityMatches(item,query)) || prior?.open);
+  const label = element('summary', null, 'tool-heading');
   highlight(label, toolLabel(data), query);
   if (!outcome || outcome.is_error) {
     label.append(element('span', outcome ? 'Failed' : 'No recorded result', `tool-state${outcome ? ' error' : ''}`));
@@ -284,11 +287,19 @@ function tool(item, query, live, exact, searchEvent) {
   details.append(label);
   const content = element('div', null, 'tool-content');
   details.append(content);
-  if (!event.deferred && !result?.deferred) {
-    toolBody(content, item, query, live, exact);
-    return details;
-  }
+  const populate = materializeOnOpen(details, () => {
+    if (event.deferred || result?.deferred) deferredTool(content,item,query,live,exact,searchEvent);
+    else toolBody(content,item,query,live,exact);
+    if (prior) [...content.querySelectorAll('details')].forEach((part, i) => {
+      if (prior.nested[i] !== undefined && !(query && part.open)) part.open = prior.nested[i];
+    });
+  });
+  populate();
+  return details;
+}
 
+function deferredTool(content, item, query, live, exact, searchEvent) {
+  const {event, result} = item;
   const matched = searchEvent === event.event_id && !event.deferred ? event :
     searchEvent === result?.event_id && !result?.deferred ? result : null;
   const exactMatch = matched && element('div');
@@ -323,7 +334,6 @@ function tool(item, query, live, exact, searchEvent) {
     if (exactMatch) exactMatch.hidden = resolved && reveal.open;
     void load();
   });
-  return details;
 }
 
 function activityMatches(item, query) {
@@ -344,11 +354,11 @@ function renderActivity(block, query, live, exact, prior, searchEvent) {
   const populate = materializeOnOpen(group, () => {
     for (const item of block.items) {
       const matched = searchEvent && [item.event, item.result, item.policyApproval].some(event => event?.event_id === searchEvent);
-      const row = tool(item, searchEvent && !matched ? '' : query, live, exact, matched ? searchEvent : undefined);
+      const row = tool(item, searchEvent && !matched ? '' : query, live, exact, matched ? searchEvent : undefined,
+        prior?.steps?.get(item.event.event_id));
       if (matched) row.classList.add('current-match');
       body.append(row);
     }
-    if (prior) [...body.querySelectorAll('details')].forEach((item, index) => { item.open = Boolean(prior.nested[index]); });
   });
   group.open = Boolean(query || searchEvent || prior?.open);
   populate();
@@ -475,8 +485,9 @@ async function start() {
     save();
   }
   const lastChat = preview && state.chats.find(chat => chat.id === state.lastChat);
-  let inbox, directContact;
-  let activeChat = lastChat?.id || workspace.root || state.chats[0]?.id;
+  let inbox, directContact, updateDirectory;
+  const requestedChat = preview && new URL(location.href).searchParams.get('task');
+  let activeChat = (requestedChat && (requestedChat === workspace.root || state.chats.some(chat => chat.id === requestedChat)) && requestedChat) || lastChat?.id || workspace.root || state.chats[0]?.id;
   let selected = activeChat === workspace.root ? root : null;
   const navigation = agentNavigation({
     tabs:$('sessions'), graph:$('agent-tree'), tint:(button,id) => tint(button, 'agent:' + id),
@@ -498,12 +509,6 @@ async function start() {
     for (const row of $('chats').children) markUnread(row.querySelector('.chat-item'), unread.has('chat/'+row.dataset.id));
     for (const row of $('contacts').children) markUnread(row, unread.has('dm/'+row.dataset.peer));
     unreadItems = unread; drawNotifications();
-    const unreadDMs = [...unread].filter(key => key.startsWith('dm/')).length;
-    const contactsToggle = $('direct-list').querySelector('.contacts-toggle');
-    if (contactsToggle) {
-      contactsToggle.toggleAttribute('data-unread',unreadDMs > 0);
-      contactsToggle.setAttribute('aria-label','Direct messages'+(unreadDMs ? ' · '+unreadDMs+' unread' : ''));
-    }
     document.title = unread.size ? '('+unread.size+') '+baseTitle : baseTitle;
     noticeKey = latest;
     $('message-notice').hidden = !latest;
@@ -621,7 +626,7 @@ async function start() {
           if (!file) throw new Error('File not found in this workspace.');
           const blob = new Blob([file.text]);
           return {blob,size:blob.size};
-        },Boolean(live), live && root ? () => downloadPath(root.session.session_id,path,false) : null);
+        },Boolean(live), live && root ? () => downloadPath(root.session.session_id,path,false) : null, browser.recordOpened);
       }
     } else if (page.kind === 'graph') {
       if (live && root?.workspaceReady && !directContact) void refreshWorkflow(root);
@@ -652,24 +657,32 @@ async function start() {
     const data = await live.download(fileUrl(id,path) + '&download=' + (folder ? 'folder' : 'file'));
     saveBlob(data,path.split('/').pop() + (folder ? '.zip' : ''));
   }
+  function resetFileListing() {
+    ++fileVersion;
+    listingKey = listingSession = null;
+    $('file-paths').replaceChildren(); $('project-files').replaceChildren();
+    $('file-status').textContent = ''; $('file-pages').hidden = true;
+  }
+  function resetBrowserFolder() {
+    const graph = browser.page()?.kind === 'graph';
+    folder = ''; fileNotice = ''; cursors = [''];
+    expandedFolders.clear();
+    browser.reset();
+    if (graph) browser.openGraph();
+  }
   async function loadFiles(force = false) {
     if (textOnly || browsingContext !== 'chat' || !live || !root?.workspaceReady || !(mode.project_root || root.session.project_root)) return;
     const id = root.session.session_id;
+    const directory = root.session.project_root || mode.project_root;
+    if (lastDirectoryRoot !== undefined && lastDirectoryRoot !== directory) {
+      resetFileListing();
+      resetBrowserFolder();
+    }
+    lastDirectoryRoot = directory;
     if (!force && listingSession === id) return;
     listingSession = id;
     const version = ++fileVersion;
     const list = $('project-files'), status = $('file-status');
-    const directory = root.session.project_root || mode.project_root;
-    if (lastDirectoryRoot !== undefined && lastDirectoryRoot !== directory) {
-      lastDirectoryRoot = directory;
-      listingKey = null; fileNotice = ''; cursors = [''];
-      expandedFolders.clear();
-      const keepGraph = browser.page()?.kind === 'graph';
-      browser.reset();
-      if (keepGraph) browser.openGraph();
-      return;
-    }
-    lastDirectoryRoot = directory;
     const path = folder, after = cursors.at(-1);
     const scope = $('workspace-scope').querySelector('code');
     const location = [directory.replace(/\/$/,''),path].filter(Boolean).join('/');
@@ -911,7 +924,7 @@ async function start() {
       for (const [id, text] of JSON.parse(sessionStorage.getItem(storageKey + '.drafts') || '[]')) drafts.set(id, text);
       input.value = drafts.get(activeChat) || '';
     } catch {}
-    preview.bind();
+    workspaceActions = preview.bind();
     window.addEventListener('pagehide', () => {
       drafts.set(activeChat, input.value);
       try { sessionStorage.setItem(storageKey + '.drafts', JSON.stringify([...drafts])); } catch {}
@@ -962,6 +975,8 @@ async function start() {
 
   function drawUsage() {
     const panel = $('session-usage');
+    const accountUsage = $('account-usage');
+    accountUsage.hidden = true;
     panel.hidden = !selected;
     if (panel.hidden) return;
     const snapshot = live ? root?.usage : workspace.task_usage;
@@ -979,6 +994,10 @@ async function start() {
     notice.hidden = !notice.textContent;
     $('usage-metrics').hidden = !fields;
     if (!fields) return;
+    if (!directContact && browsingContext === 'chat') {
+      accountUsage.textContent = (wholeTask ? 'This chat' : 'This subagent') + ' · ' + fields.tokens + ' · ' + fields.price;
+      accountUsage.hidden = false;
+    }
     $('usage-scope').textContent = wholeTask ? 'Task total' : 'This subagent';
     $('usage-tokens').textContent = fields.tokens;
     $('usage-price').textContent = '(' + fields.price + ')';
@@ -1164,7 +1183,15 @@ async function start() {
       if (id !== taskId) sessions.set(id, chatView({session_id:id}, location.active_branch_id));
       selected = sessions.get(id);
       terminals.reset();
-      if (browser.page()?.kind === 'terminal') browser.navigate({kind:'home'});
+      browserFocused = false;
+      resetFileListing();
+      const directory = root.session.project_root;
+      if (directory && directory === lastDirectoryRoot) {
+        closeFile();
+        if (browser.page()?.kind === 'terminal') browser.navigate({kind:'home'});
+        else browser.refresh();
+      } else resetBrowserFolder();
+      lastDirectoryRoot = directory;
       endRename();
       jumpTurn = null;
       setStatus('');
@@ -1702,6 +1729,7 @@ async function start() {
     const current = hosted?.spaces.find(space => space.id === hosted.space);
     const label = current?.name || preview?.current.name || 'This computer';
     $('chat-workspace-label').textContent = $('dm-workspace-label').textContent = label;
+    $('account-menu-workspace').textContent = $('account-space').textContent = label;
     const path = selected?.session.project_root || root?.session.project_root || mode.project_root;
     $('chat-folder').hidden = !path;
     $('chat-folder').disabled = textOnly;
@@ -1766,7 +1794,7 @@ async function start() {
     $('profile-card').replaceChildren(avatar(name), element('strong', display(name)),
       element('span', hosted ? name : own ? 'Local profile' : live ? 'Collaborator' : 'Recorded participant', 'profile-role'));
     $('profile-form').hidden = !own || Boolean(hosted);
-    $('signout').hidden = !(own && hosted && !hosted.device);
+    $('profile-account').hidden = !(own && hosted);
     $('display-name').value = own ? state.name : '';
     $('profile-dialog').showModal();
   }
@@ -1782,11 +1810,22 @@ async function start() {
   }
 
   function refreshProfile() {
+    const name = display(state.name);
     $('my-profile').replaceChildren(avatar(state.name));
-    $('my-profile').title = state.name + ' · Your profile';
-    $('my-profile').setAttribute('aria-label', 'Your profile');
+    $('my-profile').title = name + ' · Your account';
+    $('account-menu-name').textContent = $('account-name').textContent = name;
+    $('account-id-row').hidden = !hosted;
+    $('account-id').textContent = hosted?.account.subject || '';
+    $('account-edit').hidden = Boolean(hosted);
+    $('signout').hidden = !hosted || hosted.device;
   }
-  $('my-profile').onclick = () => openProfile(state.name, true);
+  const accountMenu = dropdown($('account-menu'));
+  $('my-profile').onclick = () => { drawUsage(); accountMenu.open($('my-profile')); };
+  for (const item of $('account-menu').querySelectorAll('[data-section]')) item.onclick = () => {
+    accountMenu.close(); openSettings(item.dataset.section,$('my-profile'));
+  };
+  $('profile-account').onclick = () => { $('profile-dialog').close(); openSettings('account',$('my-profile')); };
+  $('account-edit').onclick = () => openProfile(state.name,true);
   $('profile-form').onsubmit = event => {
     event.preventDefault();
     const name = $('display-name').value.trim();
@@ -1838,15 +1877,17 @@ async function start() {
     if (composing) $('workspace').hidden = true;
     const nextContext = directContact ? 'dm/'+directContact : composing ? 'draft' : 'chat';
     if (browsingContext !== nextContext) {
+      browserFocused = false;
       const previousContext = browsingContext;
       browsingContext = nextContext;
-      ++fileVersion; ++folderRequest; terminals.hide(); closeFile();
+      resetFileListing(); ++folderRequest; terminals.hide(); closeFile();
       if (previousContext === 'chat') { chatDetailsOpen = detailsOpen; returnBrowser = {task:activeChat,state:browser.detach()}; }
       if (nextContext === 'chat') {
         detailsOpen = chatDetailsOpen;
         if (returnBrowser?.task === activeChat) browser.restore(returnBrowser.state);
         else browser.reset();
         returnBrowser = null;
+        if (detailsOpen) void loadFiles();
       } else { detailsOpen = false; browser.reset(); }
     }
     $('browser-home').querySelector('[data-page=terminal]').hidden = !(live && !textOnly && root && browsingContext === 'chat');
@@ -1883,12 +1924,12 @@ async function start() {
     name:memberLabel,avatar,enterToSend:() => state.enterToSend,onSelect:enterDirect,download:textOnly ? null : saveBlob,notices,onView:markVisible,
     render:(block,peer,readEvent) => messageRow(block, '', mentionOptions([...new Set([state.name,peer])]
       .map(subject => ({subject,name:display(subject)}))), readEvent && (event => readEvent(event.event_id)))});
-  const pageRoute = bindSettings({mode,showWorkspace:showWorkspacePage,
+  const {route:pageRoute, open:openSettings} = bindSettings({mode,showWorkspace:showWorkspacePage,
     hideWorkspace:() => inbox?.show(null), loadApproval:loadApprovalSetting});
   async function loadApprovalSetting() {
     const view = selected, setting = $('chat-approval-setting'), checkbox = $('chat-auto-approve');
     setting.hidden = true;
-    if (!live || !view || directContact || textOnly) return;
+    if (!live || !view || browsingContext !== 'chat' || textOnly) return;
     try {
       const enabled = await live.json(modePath(view));
       if (view !== selected) return;
@@ -1913,6 +1954,7 @@ async function start() {
   const sidebarSize = () => compactTrays.matches ? 'compact' : 'wide';
   let sidebarOpen = !compactTrays.matches;
   let detailsOpen = !matchMedia('(max-width: 960px)').matches;
+  let browserFocused = false;
   let chatDetailsOpen = detailsOpen;
 
   const app = $('app');
@@ -1934,7 +1976,7 @@ async function start() {
     function size(requested = sizes.get(key()), keepOther = false) {
       if (pane.hidden || !divider.getClientRects().length || !app.clientWidth) return;
       const left = direction === 1, css = getComputedStyle(app);
-      const available = app.clientWidth - parseFloat(css.getPropertyValue('--rail-track'));
+      const available = app.clientWidth;
       const filesMin = parseFloat(css.getPropertyValue('--files-min'));
       const filesBesideChat = !$('details').hidden && $('file-divider').getClientRects().length > 0;
       const reserved = left ? (filesBesideChat ? (keepOther ? $('details').offsetWidth : filesMin) : 0)
@@ -2000,18 +2042,25 @@ async function start() {
   }
 
   function sizeTrays() {
+    if (browserFocused) return;
     chatTray();
     fileTray();
   }
   new ResizeObserver(sizeTrays).observe(app);
 
   function renderTrays() {
-    const rightVisible = detailsOpen && !(compactTrays.matches && sidebarOpen);
+    const rightVisible = detailsOpen && (browserFocused || !(compactTrays.matches && sidebarOpen));
     $('app').classList.toggle('sidebar-open', sidebarOpen);
     $('app').classList.toggle('details-open', rightVisible);
+    $('app').classList.toggle('browser-focused', rightVisible && browserFocused);
     $('sidebar').hidden = !sidebarOpen;
-
+    $('toolbar-new-chat').hidden = sidebarOpen;
     $('details').hidden = !rightVisible;
+    const focus = $('focus-browser'), focusLabel = browserFocused ? 'Back to chat' : 'Expand workspace browser';
+    focus.title = focusLabel; focus.setAttribute('aria-label',focusLabel);
+    focus.setAttribute('aria-pressed',String(browserFocused));
+    focus.querySelector('span').hidden = !browserFocused;
+    focus.querySelector('use').setAttribute('href',browserFocused ? '#i-back' : '#i-expand');
     sizeTrays();
     $('show-sidebar').title = sidebarOpen ? 'Close chat list' : 'Open chat list';
     $('show-sidebar').setAttribute('aria-label',$('show-sidebar').title);
@@ -2023,12 +2072,14 @@ async function start() {
   }
 
   function toggleSidebar(open) {
+    browserFocused = false;
     sidebarBySize[sidebarSize()] = sidebarOpen = open;
     renderTrays();
     $('show-sidebar').focus();
   }
 
   function toggleDetails(open) {
+    if (!open) browserFocused = false;
     detailsOpen = open;
     if (open && compactTrays.matches) sidebarBySize.compact = sidebarOpen = false;
     if (open && activePreview?.live) void refreshPreview(activePreview);
@@ -2042,6 +2093,12 @@ async function start() {
     else toggleSidebar(!sidebarOpen);
   };
   $('show-details').onclick = () => toggleDetails($('details').hidden);
+  $('toolbar-new-chat').onclick = () => $('new-chat').click();
+  $('focus-browser').onclick = () => {
+    browserFocused = !browserFocused;
+    renderTrays();
+    $('focus-browser').focus({preventScroll:true});
+  };
   compactTrays.onchange = () => {
     const focused = document.activeElement;
     sidebarOpen = sidebarBySize[sidebarSize()];
@@ -2051,8 +2108,9 @@ async function start() {
     }
   };
   $('app').addEventListener('keydown', event => {
-    if (event.key !== 'Escape') return;
-    if ($('task-people').open) { $('task-people').open = false; $('participants').focus(); }
+    if (event.key !== 'Escape' || event.defaultPrevented || event.target.closest('.xterm')) return;
+    if (browserFocused) { $('focus-browser').click(); event.preventDefault(); }
+    else if ($('task-people').open) { $('task-people').open = false; $('participants').focus(); }
     else if (activePreview && $('details').contains(event.target)) { browser.open(folder ? folder+'/' : ''); $('file-address').focus(); }
     else if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
     else if ($('details').contains(event.target)) toggleDetails(false);
@@ -2072,6 +2130,8 @@ async function start() {
     const focusId = $('chats').contains(focused) && focused.closest('.chat-row')?.dataset.id;
     $('chats').replaceChildren(...list.map(id => {
       const name = chatTitle(id), row = element('div',null,'chat-row'); row.dataset.id = id;
+      const updated = live ? tasks.get(id)?.updated_at : id === workspace.root ? state.replies.at(-1)?.occurred_at || root.session.updated_at : latest(state.chats.find(chat => chat.id === id));
+      row.dataset.updated = timestamp(updated).getTime() || 0;
       row.slot = 'chat-'+id;
       const item = button(name, () => { leaveConversationOverlay(); if (live) void openLiveTask(id); else openChat(id); renderChats(); }, 'sidebar-item chat-item');
       item.title = name;
@@ -2093,9 +2153,6 @@ async function start() {
 
   function renderHeader() {
     const chat = live ? null : localChat();
-    const dotKey = hosted ? workspacePath+'?space='+encodeURIComponent(hosted.space) : '';
-    document.querySelector('.chat-origin-dot').style.backgroundColor =
-      ['#65937e','#7292b8','#af8a41','#b77f68'][[...dotKey].reduce((n,c) => (n*31+c.charCodeAt(0))>>>0,0)%4];
     $('title').textContent = activeChat ? chatTitle(activeChat) : 'Chats';
     $('recording').hidden = Boolean(live || chat);
     if (preview) {
@@ -2275,11 +2332,7 @@ async function start() {
   function updateComposer() {
     const attachment = imageDrafts.get(selected?.session.session_id);
     $('attach-image').hidden = !live || !selected?.branch;
-    $('remove-image').hidden = !attachment;
-    if (attachment) {
-      $('remove-image').textContent = attachment.name + ' ×';
-      $('remove-image').setAttribute('aria-label','Remove ' + attachment.name);
-    }
+    attachmentPreview($('remove-image'),attachment);
     $('send-message').disabled = (!input.value.trim() && !attachment) || (live && (!selected?.branch || sending));
   }
   $('attach-image').onclick = () => $('image-file').click();
@@ -2612,7 +2665,11 @@ async function start() {
     if (live && thread.dataset.session === selected?.session.session_id) {
       for (const block of thread.children) {
         if (!block.dataset.record) continue;
-        const state = {open:block.open, nested:[...block.querySelectorAll('details')].map(item => item.open)};
+        const capture = node => ({open:node.open, nested:[...node.querySelectorAll('details')].map(item => item.open)});
+        const activity = block.querySelector('.activity-body');
+        const state = activity
+          ? {open:block.open, steps:new Map([...activity.children].map(row => [row.dataset.step,capture(row)]))}
+          : capture(block);
         disclosure.set(block.dataset.record, state);
         for (const id of block.dataset.eventIds?.split(' ') || []) disclosure.set('event:' + id, state);
       }
@@ -2644,7 +2701,7 @@ async function start() {
       }
       if (prior && block.type !== 'activity') {
         if (node.localName === 'details' && !match) node.open = prior.open;
-        [...node.querySelectorAll('details')].forEach((item, i) => { item.open = Boolean(prior.nested[i]); });
+        [...node.querySelectorAll('details')].forEach((item, i) => { item.open = Boolean(prior.nested?.[i]); });
       }
       return node;
     }
@@ -2977,6 +3034,7 @@ async function start() {
           if (current && root) { root.name = current.display_name || 'New chat'; root.session.display_name = current.display_name; }
           renderChats(); renderHeader();
         }
+        updateDirectory?.(listing);
         notices.update(listing, visiblePosition());
       } catch (error) {
         if (hosted && error.status === 404) location.replace(workspacePath);
@@ -2992,8 +3050,41 @@ async function start() {
   $('app').hidden = false;
   $('loading').hidden = true;
   pageRoute();
-  if (hosted && !navigator.userAgent.includes('BelltowerDesktop/2')) browserChatDirectory(hosted);
+  const manage = () => openSettings('workspaces',$('my-profile'));
+  if (hosted) updateDirectory = hostChatDirectory(hosted,live.listing,manage);
+  else {
+    const current = preview?.current || {id:'live',name:'Workspace'};
+    const entries = (preview?.available() || [current]).map(space => {
+      const key = 'belltower.workspace.v1.'+space.id;
+      let saved = {};
+      try { saved = JSON.parse(localStorage.getItem(key)) || {}; } catch {}
+      const catalog = (saved.chats || []).map(chat => ({id:chat.id,kind:'chat',title:saved.chatLabels?.[chat.id] || chat.title,
+        updated:timestamp(chat.messages?.at(-1)?.occurred_at || chat.created).getTime() || 0}));
+      if (space.id === mode.root) {
+        const record = mode.sessions.find(view => view.session.session_id === mode.root)?.session;
+        catalog.push({id:mode.root,kind:'chat',title:saved.chatLabels?.[mode.root] || record?.display_name || 'Chat',updated:timestamp(saved.replies?.at(-1)?.occurred_at || record?.updated_at).getTime() || 0});
+      }
+      if (preview) {
+        const activity = recordedDirectActivity(key+'.direct'), own = saved.name || 'You';
+        const members = space.members || Object.keys(rootNames);
+        for (const id of new Set([...members,...activity.keys(),own])) {
+          const name = space.id === mode.root ? rootNames[id] || id : id;
+          catalog.push({id,kind:'dm',title:name+(id === own ? ' (you)' : ''),updated:activity.get(id) || 0});
+        }
+      }
+      return {key:space.id,name:space.name,catalog,device:true};
+    });
+    window.mountChatDirectory({open(key,kind,id) {
+      const url = new URL(location.pathname,location.origin);
+      if (preview && key !== mode.root) url.searchParams.set('space',key);
+      if (kind === 'chat') url.searchParams.set('task',id);
+      if (kind === 'dm') url.hash = 'dm/'+encodeURIComponent(id);
+      location.assign(url);
+    },manage,create:workspaceActions?.create})(entries,current.id);
+  }
 }
 
 $('close').addEventListener('click', () => $('inspector').close());
-start().catch(error => { $('loading').textContent = error.message; });
+start().catch(error => {
+  $('loading').replaceChildren(element('span', error.message), ' ', button('Retry', () => location.reload()));
+});

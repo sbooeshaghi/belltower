@@ -1,4 +1,4 @@
-import {$, button, element} from './dom.mjs';
+import {$, button, element, showPicker} from './dom.mjs';
 import {catalogNumber, fixedRate, formatRange, modelFeatures, modelLatency, modelModality, modelRate,
   modelRawReasoning, providerReasoning, reasoningCoverage, routeRange, sortedRows, tokenPrice} from './live.mjs';
 
@@ -267,6 +267,12 @@ function modelList({options, current, hasProviders, live, connection, active, ch
 
 export function bindModelPicker({live, hosted, sessions, currentView, mainSession, select, drawModel}) {
   $('close-model').onclick = () => $('model-dialog').close();
+  let compare = $('compare-models');
+  if (!compare) {
+    compare = element('button','Compare models and routes…','text-button');
+    compare.type = 'button'; compare.id = 'compare-models'; compare.hidden = true;
+    $('model-choice').append(compare);
+  }
   let modelRequest = 0;
   const browse = $('browse-models');
   browse.hidden = !live?.connections?.length;
@@ -288,6 +294,8 @@ export function bindModelPicker({live, hosted, sessions, currentView, mainSessio
     const table = $('endpoint-table');
     const error = $('model-error');
     const readiness = $('model-readiness');
+    let compact = Boolean(live && !readOnly);
+    compare.hidden = true;
     readiness.hidden = true;
     const branch = view?.branch;
     const choiceSession = draft ? draft.session : view?.session;
@@ -299,6 +307,8 @@ export function bindModelPicker({live, hosted, sessions, currentView, mainSessio
       lookup?.abort();
       choice.hidden = false;
       back.hidden = details.hidden = true;
+      dialog.classList.toggle('model-quick',compact);
+      compare.hidden = !compact || !models;
       title.textContent = readOnly ? 'Model catalog' : live ? 'Change model' : 'Recorded models';
       error.textContent = '';
       models?.resume();
@@ -342,6 +352,7 @@ export function bindModelPicker({live, hosted, sessions, currentView, mainSessio
       const controller = new AbortController();
       lookup = controller;
       choice.hidden = true;
+      dialog.classList.remove('model-quick');
       back.hidden = details.hidden = false;
       title.textContent = readOnly ? option.label : 'Choose provider';
       error.textContent = '';
@@ -375,13 +386,19 @@ export function bindModelPicker({live, hosted, sessions, currentView, mainSessio
       }
     }
     dialog.onclose = () => { lookup?.abort(); models?.pause(); };
+    dialog.onclick = event => {
+      if (saving || event.target !== dialog || !dialog.classList.contains('model-quick')) return;
+      const box = dialog.getBoundingClientRect();
+      if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
+    };
     back.onclick = () => { if (!saving) showModelList(); };
     search.value = '';
     search.oninput = search.onkeydown = null;
     list.replaceChildren();
     showModelList();
     error.textContent = 'Loading models…';
-    dialog.showModal();
+    const anchor = !readOnly && (draft ? $('draft-model') : $('change-model'));
+    showPicker(dialog,anchor,() => dialog.classList.contains('model-quick'));
     search.focus();
     try {
       let options;
@@ -411,8 +428,40 @@ export function bindModelPicker({live, hosted, sessions, currentView, mainSessio
           value:v.session.session_id, label:v.session.model_id + ' · ' + (v === mainSession() ? 'Main chat' : v.name)
         }));
       }
-      models = modelList({options,current,hasProviders,live,connection,active,
-        choose:hasProviders ? providerPage : readOnly ? null : option => apply(option)});
+      const choose = hasProviders ? providerPage : readOnly ? null : option => apply(option);
+      function compareModels() {
+        compact = false; dialog.classList.remove('model-quick'); compare.hidden = true;
+        models = modelList({options,current,hasProviders,live,connection,active,choose});
+        search.focus();
+      }
+      if (compact) {
+        function filter() {
+          const words = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+          const matches = options.filter(option => words.every(word =>
+            (option.label+' '+(option.features || '')).toLowerCase().includes(word)));
+          list.replaceChildren(...matches.map(option => {
+            const item = button(option.label,() => choose(option,item),'model-option');
+            if (option.value === current) item.setAttribute('aria-current','true');
+            return item;
+          }));
+          error.textContent = matches.length ? '' : 'No matching models';
+        }
+        models = {resume:filter,pause() {}};
+        search.oninput = filter;
+        search.onkeydown = event => {
+          if (event.isComposing || !['ArrowDown','Enter'].includes(event.key)) return;
+          event.preventDefault();
+          const first = list.firstElementChild;
+          if (event.key === 'Enter') first?.click(); else first?.focus();
+        };
+        list.onkeydown = event => {
+          if (!dialog.classList.contains('model-quick')) return;
+          if (event.key === 'ArrowDown') { event.preventDefault(); event.target.nextElementSibling?.focus(); }
+          if (event.key === 'ArrowUp') { event.preventDefault(); (event.target.previousElementSibling || search).focus(); }
+        };
+        compare.onclick = compareModels; compare.hidden = false;
+        filter();
+      } else compareModels();
     } catch (e) { if (active()) error.textContent = e.message; }
   }
   return draft => open(false,draft);

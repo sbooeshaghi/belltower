@@ -38,9 +38,12 @@ pub(super) async fn run_chat(
         selection.session.project_root.to_string(),
         selection.session.connection_id.clone(),
     );
-    app.sessions.push(selection.session);
+    app.apply_session_metadata(selection.session);
     app.setup.active = true;
     app.setup.local = args.local_setup;
+    if args.first_run {
+        app.request_setup("");
+    }
     app.assistant_commit_batch_size = Some(1);
     trace.mark("app.construct.done");
 
@@ -82,8 +85,8 @@ pub(super) async fn run_chat(
             let selection = setup::run(section).map_err(|e| e.to_string());
             guard = TerminalGuard::enter()?;
             terminal.clear()?;
-            app.pending_scrollback_reset_lines = Some(app.compose_scrollback_reset_lines());
             app.finish_setup(selection).await;
+            app.pending_scrollback_reset_lines = Some(app.compose_scrollback_reset_lines());
         }
         app.run_stream_commit_tick();
         app.flush_pending_escape_prefix_if_expired(Instant::now());

@@ -1040,6 +1040,7 @@ mod tests {
                     secret: "not-a-jwt".to_owned(),
                     refresh_secret: Some("refresh-token".to_owned()),
                     metadata: CredentialMetadata {
+                        api_key_target: None,
                         account_id: Some("acct-123".to_owned()),
                         plan_type: Some("plus".to_owned()),
                         workspace_id: None,
@@ -1224,6 +1225,7 @@ mod tests {
             secret: "oauth-access".to_owned(),
             refresh_secret: Some("oauth-refresh".to_owned()),
             metadata: bt_core::CredentialMetadata {
+                api_key_target: None,
                 account_id: Some("acct-123".to_owned()),
                 plan_type: Some("pro".to_owned()),
                 workspace_id: Some("ws-main".to_owned()),

@@ -5,6 +5,12 @@ static BOOL isID(NSString *value) {
            [[NSUUID alloc] initWithUUIDString:value];
 }
 static BOOL isText(id value) { return [value isKindOfClass:NSString.class] && [value length] > 0; }
+static BOOL isChatItem(NSDictionary *item) {
+    if (![item isKindOfClass:NSDictionary.class] || !isText(item[@"title"])) return NO;
+    NSString *kind = item[@"kind"], *identifier = item[@"id"];
+    return ([kind isEqual:@"chat"] && isID(identifier)) ||
+           ([kind isEqual:@"dm"] && isText(identifier) && identifier.length <= 256);
+}
 
 @implementation WorkspaceDirectory {
     NSString *_origin;
@@ -136,7 +142,7 @@ static BOOL isText(id value) { return [value isKindOfClass:NSString.class] && [v
     else {
         BOOL found = NO;
         for (NSDictionary *entry in self.entries) if ([entry[@"key"] isEqual:key])
-            for (NSDictionary *item in entry[@"recent"])
+            for (NSDictionary *item in (entry[@"catalog"] ?: entry[@"recent"] ?: @[]))
                 if ([item[@"kind"] isEqual:kind] && [item[@"id"] isEqual:identifier]) found = YES;
         if (!found) return nil;
         if ([kind isEqual:@"dm"]) url.fragment = [@"dm/" stringByAppendingString:identifier];
@@ -150,11 +156,8 @@ static BOOL isText(id value) { return [value isKindOfClass:NSString.class] && [v
     if (![items isKindOfClass:NSArray.class] || items.count > 40) return;
     NSMutableArray *clean = [NSMutableArray new];
     for (NSDictionary *item in items) {
-        if (![item isKindOfClass:NSDictionary.class]) return;
+        if (!isChatItem(item) || ![item[@"opened"] isKindOfClass:NSNumber.class]) return;
         NSString *kind = item[@"kind"], *identifier = item[@"id"], *title = item[@"title"];
-        if ((!([kind isEqual:@"chat"] && isID(identifier)) &&
-             !([kind isEqual:@"dm"] && isText(identifier) && identifier.length <= 256)) ||
-            !isText(title) || ![item[@"opened"] isKindOfClass:NSNumber.class]) return;
         [clean addObject:@{@"kind":kind, @"id":identifier, @"title":[title substringToIndex:MIN(title.length, 256)],
                            @"opened":item[@"opened"]}];
     }
@@ -167,6 +170,29 @@ static BOOL isText(id value) { return [value isKindOfClass:NSString.class] && [v
         [self store:rows device:device];
         return;
     }
+}
+- (BOOL)updateCatalog:(NSArray *)items space:(NSString *)space at:(NSURL *)url {
+    NSString *key = [self keyAt:url space:space];
+    if (!key || ![items isKindOfClass:NSArray.class]) return NO;
+    BOOL device = [self isDeviceURL:url];
+    NSMutableArray *entries = [(device ? self.deviceEntries : self.accountEntries) mutableCopy];
+    for (NSUInteger i = 0; i < entries.count; ++i) {
+        if (![entries[i][@"key"] isEqual:key]) continue;
+        NSMutableArray *catalog = [NSMutableArray arrayWithCapacity:items.count];
+        for (NSDictionary *item in items) {
+            if (!isChatItem(item) || ![item[@"updated"] isKindOfClass:NSNumber.class]) return NO;
+            NSString *title = item[@"title"];
+            [catalog addObject:@{@"kind":item[@"kind"], @"id":item[@"id"],
+                                 @"title":[title substringToIndex:MIN(title.length,256)], @"updated":item[@"updated"]}];
+        }
+        if ([catalog isEqual:entries[i][@"catalog"]]) return NO;
+        NSMutableDictionary *entry = [entries[i] mutableCopy];
+        entry[@"catalog"] = catalog;
+        entries[i] = entry;
+        [self store:entries device:device];
+        return YES;
+    }
+    return NO;
 }
 - (BOOL)reconcile:(NSDictionary *)snapshot at:(NSURL *)url {
     NSURL *route = [self route:url];
@@ -209,6 +235,7 @@ static BOOL isText(id value) { return [value isKindOfClass:NSString.class] && [v
             continue;
         NSMutableDictionary *merged = [row mutableCopy];
         [merged addEntriesFromDictionary:fresh[key]];
+        [merged removeObjectForKey:@"pins"];
         if ([merged[@"ownerName"] isEqual:merged[@"owner"]] && [row[@"owner"] isEqual:merged[@"owner"]] &&
             row[@"ownerName"])
             merged[@"ownerName"] = row[@"ownerName"];

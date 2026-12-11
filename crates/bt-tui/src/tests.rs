@@ -1560,6 +1560,100 @@ fn canonical_assistant_message_does_not_reprint_already_streamed_text() {
 }
 
 #[test]
+fn tool_turn_prints_each_provider_reply_once_live_and_after_redraw() {
+    let mut app = test_app();
+    app.show_reasoning = true;
+    let mut seq = 0;
+    let mut visible = String::new();
+    let mut emit = |payload| {
+        seq += 1;
+        app.apply_stream_event(event(seq, payload));
+        app.run_stream_commit_tick();
+        if let Some(lines) = app.take_new_history_lines() {
+            visible.push_str(&lines_to_text(&lines));
+            visible.push('\n');
+        }
+    };
+    let intro = "I will check this folder.";
+    let summary = "I found two files.\nBoth are plain text.";
+    for (ordinal, text) in [(1, intro), (2, summary)] {
+        emit(EventPayload::CompletionRequested {
+            llm_call_ordinal: ordinal,
+            provider: "test".into(),
+            model: "test".into(),
+            message_count: ordinal,
+        });
+        emit(EventPayload::CompletionChunk {
+            llm_call_ordinal: Some(ordinal),
+            raw_chunk_index: None,
+            deltas: vec![
+                CompletionDelta::AppendReasoning {
+                    text: Some("Fixture progress.\n".into()),
+                    summary: true,
+                    redacted: false,
+                    opaque_replay: None,
+                },
+                CompletionDelta::AppendText { text: text.into() },
+            ],
+        });
+        emit(EventPayload::CompletionFinished {
+            llm_call_ordinal: ordinal,
+            provider: "test".into(),
+            model: "test".into(),
+            serving_provider: None,
+            usage: TokenUsage::unavailable(),
+            cost: None,
+            finish_reason: if ordinal == 1 { "tool_calls" } else { "stop" }.into(),
+            latency_ms: 1,
+        });
+        emit(EventPayload::MessageAppended {
+            message: assistant_message(text),
+        });
+        if ordinal == 1 {
+            let call_id = ToolCallId::new("list-files");
+            emit(EventPayload::ToolCallRequested {
+                call_id: call_id.clone(),
+                tool_name: "list".into(),
+                arguments: json!({}),
+            });
+            emit(EventPayload::ToolExecutionFinished {
+                call_id: call_id.clone(),
+                tool_name: "list".into(),
+                result: ToolResultEnvelope {
+                    call_id,
+                    tool_name: "list".into(),
+                    is_error: false,
+                    images: vec![],
+                    output: json!({"entries":["a.txt","b.txt"]}),
+                    duration_ms: Some(1),
+                },
+            });
+        }
+    }
+    emit(EventPayload::TurnFinished {
+        turn_id: bt_core::TurnId::new(),
+        provider: "test".into(),
+        model: "test".into(),
+        status: "completed".into(),
+        finish_reason: Some("stop".into()),
+        latency_ms: 1,
+    });
+    let redraw = lines_to_text(&app.compose_scrollback_reset_lines());
+    for history in [&visible, &redraw] {
+        for line in [
+            intro,
+            "List .",
+            "I found two files.",
+            "Both are plain text.",
+        ] {
+            assert_eq!(history.matches(line).count(), 1, "{line}: {history}");
+        }
+        assert!(history.find(intro) < history.find("List ."));
+        assert!(history.find("List .") < history.find("I found two files."));
+    }
+}
+
+#[test]
 fn canonical_assistant_message_mismatch_commits_final_text() {
     let mut app = test_app();
     app.apply_stream_event(event(
@@ -1936,7 +2030,7 @@ fn compose_scrollback_reset_lines_includes_banner_and_committed_history() {
         },
     ));
     let reset = lines_to_text(&app.compose_scrollback_reset_lines());
-    assert!(reset.contains("Welcome to Belltower"));
+    assert!(reset.contains("Belltower  v"));
     assert!(reset.contains("hello"));
 }
 
@@ -1991,7 +2085,7 @@ fn terminal_resize_reflow_schedules_hard_clear_and_source_backed_repaint() {
             .as_ref()
             .expect("resize should schedule source-backed repaint"),
     );
-    assert!(reset.contains("Welcome to Belltower"));
+    assert!(reset.contains("Belltower  v"));
     assert!(reset.contains("hello"));
     assert!(
         app.take_new_history_lines().is_none(),
@@ -2015,7 +2109,7 @@ fn compose_scrollback_reset_lines_does_not_inject_banner_to_history_gap() {
         .collect::<Vec<_>>();
     let banner_end = lines
         .iter()
-        .position(|line| line == "* Type /help for a list of commands")
+        .position(|line| line.starts_with("/setup"))
         .expect("banner help line");
     let command_start = lines
         .iter()
@@ -2046,12 +2140,12 @@ fn inline_viewport_height_grows_when_active_cell_is_present() {
 }
 
 #[test]
-fn footer_renders_session_branch_connection_model_and_cwd() {
-    let app = test_app();
+fn footer_identifies_model_connection_and_folder() {
+    let mut app = test_app();
+    app.connection_model = Some("science-model".into());
     let footer = lines_to_text(&render_footer_lines(&app));
-    assert!(footer.contains("Session:"));
-    assert!(footer.contains("local"));
-    assert!(footer.contains("belltower"));
+    assert!(footer.contains("local · science-model · /tmp/belltower"));
+    assert!(!footer.contains(&app.session_id.to_string()[..8]));
 }
 
 #[test]
@@ -2062,7 +2156,7 @@ fn bottom_surface_defaults_to_footer_when_no_transient_panel_is_active() {
 
     assert_eq!(surface.title, "Footer");
     assert_eq!(surface.kind, BottomSurfaceKind::Footer);
-    assert!(text.contains("Session:"));
+    assert!(text.contains("local"));
     assert!(text.contains("/tmp/belltower"));
 }
 
@@ -2830,8 +2924,8 @@ fn footer_shows_canonical_queue_summary() {
     });
 
     let footer = lines_to_text(&render_footer_lines(&app));
-    assert!(footer.contains("queue messages=1"));
-    assert!(footer.contains("cancel_requested=true"));
+    assert!(footer.contains("1 queued · 1 steering · Stopping turn…"));
+    assert!(!footer.contains("awaiting approval"));
 }
 
 #[test]
@@ -3464,6 +3558,38 @@ fn plain_escape_still_exits_after_prefix_timeout() {
 }
 
 #[test]
+fn escaping_the_command_menu_returns_to_the_composer() {
+    let mut app = test_app();
+    app.handle_paste("/");
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    app.flush_pending_escape_prefix_if_expired(
+        Instant::now() + ESCAPE_PREFIX_TIMEOUT + Duration::from_millis(1),
+    );
+    assert!(!app.should_quit);
+    assert!(app.composer.input.is_empty());
+    assert!(!app.should_show_command_menu());
+}
+
+#[test]
+fn resume_by_title_words_accepts_the_matching_chat_in_one_enter() {
+    let mut app = test_app();
+    let mut chat = draft_session_record(SessionId::new());
+    chat.display_name = Some("Recheck plate counts".into());
+    let id = chat.session_id;
+    app.sessions.push(chat);
+    app.handle_paste("/resume count PLATE");
+    assert_eq!(
+        app.current_command_menu_items()[0].label,
+        "Recheck plate counts"
+    );
+    assert!(matches!(
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        Some(ChatAction::Send)
+    ));
+    assert_eq!(app.composer.input, format!("/resume {id}"));
+}
+
+#[test]
 fn repeat_key_events_advance_command_menu_selection() {
     let mut app = test_app();
     app.handle_paste("/d");
@@ -3747,7 +3873,8 @@ fn root_slash_menu_prefers_primary_commands() {
     assert!(items.iter().any(|item| item.label.starts_with("/use")));
     assert!(!items.iter().any(|item| item.label.starts_with("/approve")));
     assert!(!items.iter().any(|item| item.label.starts_with("/queue")));
-    assert!(!items.iter().any(|item| item.label.starts_with("/resume")));
+    assert_eq!(items[0].insert_text.trim(), "/model");
+    assert_eq!(items[1].insert_text.trim(), "/resume");
 }
 
 #[test]

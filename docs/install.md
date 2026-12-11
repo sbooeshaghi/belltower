@@ -7,11 +7,11 @@
 
 Visit [Download Belltower](https://opensci.chat/download/) and choose **Apple silicon** or **Intel**. Apple menu → **About This Mac** identifies your chip. Open the ZIP, move **Belltower.app** to **Applications**, and open it. This preview is ad-hoc signed. Apple notarization is pending. [Apple’s first-open guidance](https://support.apple.com/en-us/102445)
 
-For an invitation, open the original link and choose **Open in Belltower**. To host a workspace on your Mac, start Docker and choose **New workspace**. Local use needs no OpenSci account. [Desktop guide](../deploy/desktop/README.md) · [Copy an installation prompt for your agent](https://opensci.chat/download/#agent)
+For an invitation, open the original link and choose **Open in Belltower**. For local work, choose **Open local chat** and start Docker if prompted. Belltower creates your first workspace and opens your draft. You can use it without an OpenSci account. [Desktop guide](../deploy/desktop/README.md) · [Copy an installation prompt for your agent](https://opensci.chat/download/#agent)
 
 ## Install the Mac CLI
 
-Download the v0.1.9 CLI archive for [Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.9/belltower-v0.1.9-aarch64-apple-darwin.tar.gz) or [Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.9/belltower-v0.1.9-x86_64-apple-darwin.tar.gz). Run `shasum -a 256` on the downloaded file and compare it with its entry in the release’s [SHA256SUMS](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.9/SHA256SUMS).
+Download the v0.1.10 CLI archive for [Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.10/belltower-v0.1.10-aarch64-apple-darwin.tar.gz) or [Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.10/belltower-v0.1.10-x86_64-apple-darwin.tar.gz). Run `shasum -a 256` on the downloaded file and compare it with its entry in the release’s [SHA256SUMS](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.10/SHA256SUMS).
 
 Expand the archive and keep all four executables together. In Terminal, type `cd` followed by a space, drag the extracted folder into the window, and press Return. Run `./belltower --version` to verify the install and `./belltower` to open a terminal chat. A local CLI chat runs without Docker or OpenSci sign-in.
 
@@ -34,7 +34,7 @@ curl -fsSL https://opensci.chat/install.sh | sh
 
 The installer verifies the release, starts a private server on loopback and offers **Enable containerized workspaces with Docker?** Press Return for native workspaces. Choose Docker for collaborators who need to run tools or edit files. An existing rootless engine also works. Installing system packages or granting Docker group access requires administrator authorization. For an unattended private installation use `sh -s -- --no-prompt` in place of `sh`.
 
-On the first CLI launch, choose whether to connect this host to OpenSci, configure a model provider and configure a web search provider. Press Return to skip any step. Chat opens with the selected defaults. Use `/setup` to return to these choices. Model setup keeps an unsent draft in the composer.
+On first launch, press Return on **Open chat** to start writing, or use the arrow keys to set up remote access, a model provider or web search. Type to filter providers and models. Reopen the menu with `/setup`. If your first message needs a model, Belltower keeps the draft while you connect one and returns it to the composer for you to send.
 
 To connect remotely, approve the server’s code with ORCID in a browser on any device. Sign in with the same account in the Mac app and select the host under **Workspace**, or open the printed workspace link in your browser. Other people join through a workspace invitation. Native guests can exchange messages. Containerized workspaces also give collaborators access to that workspace’s tools and files.
 
@@ -117,6 +117,20 @@ Expected result:
   state.
 
 ## Choose providers
+
+### Reuse a personal key
+
+With an account-key-capable OpenSci router and Belltower build, open **Settings → Account → Manage personal keys** and sign in with ORCID. Choose a model or search provider and save its API key. You can also save your first key while connecting an installation.
+
+| Where you chat | How to connect your saved key |
+| --- | --- |
+| Local CLI or remote CLI over SSH | Run `belltower credentials use-account model openrouter` on that machine. Open the printed link in your browser, match the code and approve. For Exa, use `belltower credentials use-account search exa`. |
+| Browser or Mac app connected to your host | Open **Settings → Model providers** or **Web search**, choose **Use account key**, then approve the named host. Both clients use that host’s saved copy. |
+| Shared containerized workspace | The host owner connects the provider once. Invited participants sign in with their own ORCID and use the host’s configured provider for shared chats. |
+
+The installation keeps its copy across chats, restarts and sign-ins. You choose which installations receive a key. Replacing or removing the account copy affects future imports. To change an existing copy, repeat the approval or remove it in the host’s provider settings. To invalidate a key everywhere, revoke it with the provider.
+
+### Configure an installation directly
 
 A local model can run without a provider key. For OpenRouter, store your model
 key with the launcher. Web search has a separate login. For example, these

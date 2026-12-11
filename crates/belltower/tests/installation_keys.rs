@@ -113,6 +113,42 @@ fn installation_and_cli_share_keys_and_keep_fallback_sources_separate() {
 }
 
 #[test]
+fn account_key_survives_reopening_and_only_resolves_for_the_approved_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let status = ["credentials", "status", "model", "openrouter"];
+    let import = ["credentials", "install-account", "model", "openrouter"];
+    let target = reply(home, &status, "")["credential"]["account_target"].clone();
+    assert_eq!(target["endpoint"], "https://openrouter.ai/api/v1");
+    let account = "https://orcid.org/0000-0000-0000-0001";
+    let copy = serde_json::json!({"target":target, "account":account, "key":MODEL_KEY}).to_string();
+    assert_eq!(
+        reply(home, &import, &copy)["credential"]["account"],
+        account
+    );
+    let fresh = reply(home, &status, "");
+    assert_eq!(fresh["credential"]["configured"], true);
+    assert_eq!(fresh["credential"]["account"], account);
+    std::fs::write(
+        home.join("config.toml"),
+        "[connections.openrouter]\nbase_url=\"https://other.example/v1\"\n",
+    )
+    .unwrap();
+    let moved = reply(home, &status, "");
+    assert_eq!(moved["credential"]["configured"], false);
+    assert_eq!(moved["credential"]["stored"], true);
+    assert!(!invoke(cli(home, &import), &copy).status.success());
+    std::fs::write(home.join("config.toml"), "").unwrap();
+    assert_eq!(reply(home, &status, "")["credential"]["account"], account);
+    let reset = reply(
+        home,
+        &["credentials", "set", "model", "openrouter"],
+        MODEL_KEY,
+    );
+    assert!(reset["credential"]["account"].is_null());
+}
+
+#[test]
 fn search_setup_replaces_an_incompatible_credential_and_reports_the_effective_selection() {
     use bt_auth::{CredentialStore, FileAuthStore};
     use bt_core::{CredentialKind, Credentials};
@@ -157,7 +193,7 @@ fn search_setup_replaces_an_incompatible_credential_and_reports_the_effective_se
         String::from_utf8_lossy(&result.stderr)
     );
     let stdout = String::from_utf8(result.stdout).unwrap();
-    assert!(stdout.contains("How should Belltower authenticate `web:exa`?"));
+    assert!(stdout.contains("Connect your provider\nweb:exa"));
     assert!(stdout.contains("Search preference: exa"));
     assert!(stdout.contains("Search backend: openai"));
     assert!(stdout.contains("Fetch backend: direct_http"));

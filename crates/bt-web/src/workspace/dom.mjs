@@ -14,10 +14,33 @@ export function button(text, onClick, className) {
   return node;
 }
 
+export function attachmentPreview(control, attachment) {
+  control.hidden = !attachment;
+  if (!attachment) {
+    if (control.firstChild) control.replaceChildren();
+    return;
+  }
+  const {image, name} = attachment;
+  const label = 'Remove ' + name;
+  if (control.firstElementChild?.dataset.hash === image.hash && control.title === label) return;
+  const picture = element('img');
+  picture.alt = ''; picture.dataset.hash = image.hash;
+  picture.src = 'data:' + image.media_type + ';base64,' + image.data;
+  control.title = label;
+  control.setAttribute('aria-label',label);
+  control.replaceChildren(picture,element('span',name),element('span','×'));
+}
+
 // Keep contextual choices beside the composer, including when its controls wrap.
-export function showPicker(dialog, anchor) {
+export function showPicker(dialog, anchor, anchored = () => true) {
   if (!anchor) { dialog.showModal(); return; }
   const place = () => {
+    const atAnchor = anchored();
+    dialog.classList.toggle('context-picker', atAnchor);
+    if (!atAnchor) {
+      for (const prop of ['left','top','max-height']) dialog.style.removeProperty(prop);
+      return;
+    }
     const box = anchor.getBoundingClientRect(), gap = 6, margin = 8;
     const above = box.top - gap - margin, below = innerHeight - box.bottom - gap - margin;
     dialog.style.maxHeight = Math.max(80, Math.max(above, below)) + 'px';

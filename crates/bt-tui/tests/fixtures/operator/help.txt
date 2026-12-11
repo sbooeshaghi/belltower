@@ -20,12 +20,16 @@
   Create a new session
 /compact
   Run runtime compaction on the current branch context
+/resume [session-id]
+  Return to a recent chat
 /branch
   Create and switch to a new branch
 /cancel
   Cancel the current in-flight turn
 /connection [id]
   Show or switch the session connection
+/model [model-id]
+  Choose a model for this chat
 /defaults [connection <id>|model <model-id>|use <connection> [model]]
   Show or update global defaults for future sessions
 /use <connection> [model]

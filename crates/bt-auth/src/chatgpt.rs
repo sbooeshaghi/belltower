@@ -409,6 +409,7 @@ fn metadata_from_tokens(id_token: &str, access_token: &str) -> Result<Credential
     let access_claims = decode_jwt_claims(access_token)?;
 
     Ok(CredentialMetadata {
+        api_key_target: None,
         account_id: top_level_or_nested_claim(&id_claims, "chatgpt_account_id")
             .or_else(|| top_level_or_nested_claim(&access_claims, "chatgpt_account_id")),
         plan_type: top_level_or_nested_claim(&id_claims, "chatgpt_plan_type")
@@ -517,6 +518,7 @@ mod tests {
         assert_eq!(
             stored.metadata,
             CredentialMetadata {
+                api_key_target: None,
                 account_id: Some("acct_device".to_owned()),
                 plan_type: Some("plus".to_owned()),
                 workspace_id: Some("workspace_device".to_owned()),

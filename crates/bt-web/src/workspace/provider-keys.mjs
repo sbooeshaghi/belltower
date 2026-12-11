@@ -28,7 +28,7 @@ function secretForm(label, submitLabel, onSubmit, onCancel) {
   return form;
 }
 
-function providerRow(initial, client, signal) {
+function providerRow(initial, client, signal, route) {
   let row = initial;
   const item = element('div', null, 'provider-key-row');
   item.dataset.kind = row.kind;
@@ -43,14 +43,24 @@ function providerRow(initial, client, signal) {
   item.append(summary, editor, status);
 
   function draw() {
-    const state = row.source === 'external' ? 'Managed externally' : row.configured ? 'Configured' : 'No key';
+    const state = row.source === 'external' ? 'Managed externally' : row.account ? 'OpenSci account · ' + row.account.split('/').pop() :
+      row.configured ? 'Configured' : 'No key';
     identity.replaceChildren(element('strong', row.label), element('small', state));
     editor.replaceChildren();
     actions.replaceChildren();
     if (row.writable) {
-      actions.append(control(row.stored ? 'Replace key' : 'Add key', () => {
+      if (route && row.account_target) {
+        const link = element('a', 'Use account key', 'control');
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        const url = new URL('/connect/keys',route);
+        url.hash = new URLSearchParams({host:route.pathname.split('/')[2], target:JSON.stringify(row.account_target)}).toString();
+        link.href = url.href;
+        actions.append(link);
+      }
+      actions.append(control(row.stored ? 'Replace host key' : 'Add host key', () => {
         status.textContent = '';
-        editor.replaceChildren(secretForm('API key for '+row.label, 'Save key', key => act('set', {key}), cancel));
+        editor.replaceChildren(secretForm('API key for '+row.label, 'Save on this host', key => act('set', {key}), cancel));
         editor.querySelector('input').focus();
       }));
     }
@@ -94,6 +104,12 @@ export function providerKeySettings(mode) {
   const hosted = mode.hosted;
   const owner = hosted?.account.can_manage_provider_keys;
   const local = !hosted && mode.local_key_management;
+  let page = new URL(location.href);
+  if (['127.0.0.1','localhost','[::1]'].includes(page.hostname) && hosted?.device && hosted.public_route) {
+    page = new URL(hosted.public_route);
+  }
+  const route = page.protocol === 'https:' && /^\/connect\/[a-f0-9]{64}\/workspace$/.test(page.pathname) ? page : null;
+  $('personal-provider-keys').href = new URL('/connect/keys', route || 'https://opensci.chat').href;
   let client = owner ? liveClient(null, () => location.reload(), '', hosted.account.subject) : null;
   let pending;
   function show(kind) {
@@ -117,9 +133,11 @@ export function providerKeySettings(mode) {
         const result = await client.json(base, undefined, signal);
         if (signal.aborted) return;
         const rows = result.credentials.filter(row => row.kind === kind);
-        list.replaceChildren(...rows.map(row => providerRow(row, client, signal)));
-        info.textContent = rows.length ? (kind === 'search' ? 'Keys are shared by this installation. Test runs one search.' :
-          'Keys are shared by this installation.') : 'No providers configured.';
+        const ownedRoute = hosted?.device && !hosted.account.orcid ? null : route;
+        list.replaceChildren(...rows.map(row => providerRow(row, client, signal, ownedRoute)));
+        info.textContent = rows.length ? 'Chats on this host use these keys.' +
+          (local ? ' To reuse a personal key, run belltower credentials use-account from the CLI.' : '') +
+          (kind === 'search' ? ' Test runs one search.' : '') : 'No providers configured.';
       } catch (error) {
         if (signal.aborted) return;
         if (local && (error.status === 401 || error.status === 403)) {

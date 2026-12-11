@@ -1,7 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>Workspace fixture</title>
 <p id="loading" hidden>Connecting</p>
-<div id="app"><nav class="rail"><button id="show-sidebar" class="brand-mark">B</button></nav><main id="workspace"><textarea id="draft"></textarea></main></div>
-<nav id="chats"></nav><nav id="contacts"></nav><div id="draft-destination"></div><textarea id="draft-input"></textarea>
+<div id="app"><button id="show-sidebar">Chats</button><main id="workspace"><textarea id="draft"></textarea></main></div>
+<div id="host-conversations" hidden></div><nav id="chats"></nav><nav id="contacts"></nav><div id="draft-destination"></div><textarea id="draft-input"></textarea>
 <script>
 const first = '11111111-1111-4111-8111-111111111111', second = '22222222-2222-4222-8222-222222222222';
 const a1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', a2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', b1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
@@ -10,9 +10,17 @@ if (localStorage.holdSpace === space) document.getElementById('app').hidden = tr
 const spaces = [{id:first,name:'Proof workshop',owner:'person-a'},{id:second,name:'Combinatorics lab',owner:'person-b'}];
 const device = location.hostname === '127.0.0.1';
 if (device) spaces.splice(0);
+if (device && localStorage.savedDraft) document.getElementById('draft-input').value = localStorage.savedDraft;
 const created = '33333333-3333-4333-8333-333333333333';
 if (localStorage.createdSpace) spaces.push({id:created,name:localStorage.createdSpace,owner:'person-a'});
 if (localStorage.freshHost) spaces.splice(0, spaces.length, {id:first,name:localStorage.firstName || 'Workspace',owner:'person-a'});
+for (const entry of spaces.filter(item => item.id !== localStorage.revokedSpace && localStorage.account !== 'visitor')) {
+  const row = document.createElement('span');
+  row.dataset.space = entry.id;
+  const ids = entry.id === first ? [a1,a2] : entry.id === second ? [b1] : [];
+  row.textContent = JSON.stringify(ids.map(id => ({kind:'chat',id,title:'Lab notes',updated:1})));
+  document.getElementById('host-conversations').append(row);
+}
 window.fetch = async () => new Response(JSON.stringify({subject:localStorage.account || 'person-a'}));
 window.fixtureAPI = {async json(path,body) {
   if (localStorage.revokedSpace && path === '/api/workspace?space='+localStorage.revokedSpace)
@@ -35,8 +43,16 @@ window.fixtureAPI = {async json(path,body) {
 }};
 const module = 'export const workspacePath=location.pathname; export const liveClient=()=>window.fixtureAPI;';
 const map = document.createElement('script'); map.type = 'importmap';
-map.textContent = JSON.stringify({imports:{[location.origin+(device?'/workspace/live.mjs':'/connect/assets/live.mjs')]:'data:text/javascript,'+encodeURIComponent(module)}});
+map.textContent = JSON.stringify({imports:{
+  [location.origin+(device?'/workspace/live.mjs':'/connect/assets/live.mjs')]:'data:text/javascript,'+encodeURIComponent(module),
+  [location.origin+'/workspace/app.mjs']:'data:text/javascript,'+encodeURIComponent('throw new Error("Missing test dependency")'),
+}});
 document.head.append(map);
+if (device && localStorage.brokenChatModule) {
+  document.getElementById('app').hidden = true;
+  const app = document.createElement('script'); app.type = 'module'; app.src = '/workspace/app.mjs';
+  document.head.append(app);
+}
 function openChat(task) {
   if (task) {
     const url=new URL(location.href); url.searchParams.set('space',space); url.searchParams.set('task',task);

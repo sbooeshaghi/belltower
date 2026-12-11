@@ -54,6 +54,23 @@ class RouterIdentity:
     def __init__(self, origin, pin, enrollment):
         self.issuer, self.pin, self.enrollment = origin, pin, enrollment
 
+    async def redeem_account_key(self, http, owner, code, target):
+        if not owner or not re.fullmatch(ORCID_ID, owner):
+            raise web.HTTPForbidden(text="This host needs a verified owner.")
+        async with http.post(
+            self.issuer + "/connect/keys/redeem/" + self.pin, json={"code": code, "target": target},
+            headers={"Authorization": "Bearer " + self.enrollment},
+            allow_redirects=False, timeout=ClientTimeout(total=12),
+        ) as response:
+            if response.status != 200:
+                raise web.HTTPConflict(text="Account key approval expired or the provider changed. Approve a new copy.")
+            copy = await response.json()
+        if (not isinstance(copy, dict) or copy.get("target") != target
+                or copy.get("account") not in {"https://orcid.org/" + owner, "https://sandbox.orcid.org/" + owner}
+                or not isinstance(copy.get("key"), str)):
+            raise web.HTTPForbidden()
+        return copy
+
     async def session(self, request):
         fields = await request.json()
         code, verifier = fields["code"], fields["verifier"]

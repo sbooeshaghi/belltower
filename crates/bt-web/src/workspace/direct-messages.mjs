@@ -1,6 +1,6 @@
 import {$, button, element} from './dom.mjs';
 import {messageId, wireTime} from './live.mjs';
-import {conversation} from './thread.mjs';
+import {conversation, timestamp} from './thread.mjs';
 import {mergeChatEvents, sessionChat} from './chat-window.mjs';
 import {markUnread} from './notifications.mjs';
 
@@ -13,31 +13,23 @@ function save(key, map) {
   try { sessionStorage.setItem(key, JSON.stringify([...map])); } catch {}
 }
 
+export function recordedDirectActivity(storageKey) {
+  return new Map(Array.from(stored(storageKey), ([id,notes]) =>
+    [id,timestamp(Array.isArray(notes) && notes.at(-1)?.at).getTime() || 0]));
+}
+
 export function directMessages({live, storageKey, roster, own, name, avatar, enterToSend, onSelect, render, download, notices, onView}) {
   const draftsKey = storageKey + '.drafts', drafts = stored(draftsKey);
   const notes = live ? null : stored(storageKey);
   const input = $('direct-input'), thread = $('direct-thread'), status = $('direct-status');
   let view;
 
-  const heading = $('direct-list').querySelector('h2');
-  const toggle = button('Direct messages', () => {
-    const open = $('contacts').hidden;
-    $('contacts').hidden = !open;
-    toggle.setAttribute('aria-expanded',String(open));
-    try { localStorage.setItem(storageKey+'.contacts-open',String(open)); } catch {}
-  }, 'contacts-toggle');
-  let expanded = false;
-  try { expanded = localStorage.getItem(storageKey+'.contacts-open') === 'true'; } catch {}
-  $('contacts').hidden = !expanded;
-  toggle.setAttribute('aria-expanded',String(expanded));
-  toggle.setAttribute('aria-controls','contacts'); heading.replaceChildren(toggle);
-
   function directory() {
-    $('direct-list').hidden = false;
     if (view) $('direct-title').textContent = name(view.peer) + (view.peer === own() ? ' (you)' : '');
     $('contacts').replaceChildren(...roster().map(id => {
       const item = button(null, () => onSelect(id), 'sidebar-item');
       item.dataset.peer = id;
+      item.dataset.updated = timestamp(notes?.get(id)?.at(-1)?.at).getTime() || 0;
       markUnread(item, notices?.isUnread('dm/'+id));
       item.append(avatar(id), element('span', name(id) + (id === own() ? ' (you)' : '')));
       if (view?.peer === id) item.setAttribute('aria-current','page');
@@ -163,7 +155,7 @@ export function directMessages({live, storageKey, roster, own, name, avatar, ent
       } else {
         const list = notes.get(v.peer) || [], note = {text:draft.text.trim(), at:wireTime()};
         v.rows.set(list.length, recordedBlock(note, list.length)); list.push(note);
-        notes.set(v.peer, list); save(storageKey, notes); paint(v, 'end');
+        notes.set(v.peer, list); save(storageKey, notes); directory(); paint(v, 'end');
       }
       acknowledge(v, draft.id);
       if (view === v && live) status.textContent = '';

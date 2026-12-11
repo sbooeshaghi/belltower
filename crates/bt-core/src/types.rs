@@ -888,6 +888,8 @@ pub enum CredentialKind {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CredentialMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_target: Option<Box<ApiKeyTarget>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_type: Option<String>,
@@ -898,7 +900,33 @@ pub struct CredentialMetadata {
 impl CredentialMetadata {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.account_id.is_none() && self.plan_type.is_none() && self.workspace_id.is_none()
+        self.api_key_target.is_none()
+            && self.account_id.is_none()
+            && self.plan_type.is_none()
+            && self.workspace_id.is_none()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiKeyTarget {
+    pub provider: String,
+    pub endpoint: String,
+}
+
+impl ApiKeyTarget {
+    pub fn for_connection(connection: &ConnectionDescriptor) -> Option<Self> {
+        let url = &connection.base_url;
+        (url.scheme() == "https"
+            && url.has_host()
+            && url.port() != Some(0)
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none())
+        .then(|| Self {
+            provider: connection.provider_profile().to_owned(),
+            endpoint: url.as_str().trim_end_matches('/').to_owned(),
+        })
     }
 }
 

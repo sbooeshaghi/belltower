@@ -202,6 +202,7 @@ fn oauth_metadata_from_parts(
     workspace_id: Option<String>,
 ) -> CredentialMetadata {
     CredentialMetadata {
+        api_key_target: None,
         account_id: empty_to_none(account_id),
         plan_type: empty_to_none(plan_type),
         workspace_id: empty_to_none(workspace_id),

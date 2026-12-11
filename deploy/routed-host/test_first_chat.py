@@ -1,4 +1,4 @@
-"""Exercise first launch and a retained draft in the real terminal UI of a Linux release."""
+"""Exercise first launch and retained drafts through the installed terminal entry point."""
 import errno
 import fcntl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -89,6 +89,9 @@ class Terminal:
 
 def check(executable):
     executable = Path(executable).resolve()
+    hosted = (executable.parent / "belltower-host/gateway").is_file()
+    if os.environ.get("BT_TEST_LINUX_BUNDLE"):
+        assert hosted, "Packaged Linux releases must exercise the host setup path"
     with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
         provider.requests = []
         threading.Thread(target=provider.serve_forever, daemon=True).start()
@@ -115,48 +118,52 @@ def check(executable):
         def service(command):
             return subprocess.check_output([executable, "service", command], env=env, text=True, cwd=tmp)
         try:
-            with socket.socket() as occupied:
-                occupied.bind(("127.0.0.1", port))
-                occupied.listen()
-                term = Terminal(executable, env, tmp)
-                try:
-                    before = term.expect(f"Port {port} is already in use".encode())
-                    assert b"Welcome to Belltower" not in before
-                    assert not (config / "onboarding-complete").exists()
-                finally:
-                    term.close()
-            service("start")
+            if hosted:
+                with socket.socket() as occupied:
+                    occupied.bind(("127.0.0.1", port))
+                    occupied.listen()
+                    term = Terminal(executable, env, tmp)
+                    try:
+                        before = term.expect(f"Port {port} is already in use".encode())
+                        assert b"Set up Belltower" not in before
+                        assert not (config / "onboarding-complete").exists()
+                    finally:
+                        term.close()
+                service("start")
             term = Terminal(executable, env, tmp)
             try:
-                for prompt in (b"Connect this host to OpenSci", b"Set up a model provider?", b"Set up a web search provider?"):
-                    term.expect(prompt)
-                    term.send(b"\r")
+                term.expect(b"Set up Belltower")
+                # Ratatui can position adjacent words with cursor moves on unselected rows.
+                if hosted:
+                    term.expect(b"Remote")
+                    term.expect(b"access")
+                for word in (b"Model", b"provider", b"Web", b"search", b"provider"):
+                    term.expect(word)
+                term.expect(b"Open chat")
+                term.send(b"\r")
                 term.expect(b"\x1b[?2004h")
                 draft = b"review the observations"
                 term.send(b"\x1b[200~" + draft + b"\x1b[201~")
                 term.expect(draft)
                 term.send(b"\r")
-                term.expect(b"Configure a model provider now?")
-                term.send(b"\r")
+                term.expect(b"Choose a model provider")
+                term.send(b"\x1b")
                 term.expect(b"\x1b[?2004h")
                 term.expect(draft)
                 term.send(b"\r")
-                term.expect(b"Configure a model provider now?")
-                term.send(b"y\r")
-                term.expect(b"Selection [")
+                term.expect(b"Choose a model provider")
                 term.send(b"openai\r")
-                term.expect(b"How should Belltower authenticate")
-                term.expect(b"Selection [1]:")
+                term.expect(b"Connect your provider")
                 term.send(b"\r")
                 term.expect(b"Enter API key for")
                 term.send(b"fixture-model-key\r")
-                term.expect(b"Choose a default model for")
-                term.expect(b"Selection [")
+                term.expect(b"Choose a model")
                 term.send(b"\r")
                 term.expect(b"\x1b[?2004h")
                 term.expect(draft)
                 term.send(b"\r")
-                token = (root / "host/server.token").read_text().strip()
+                token_file = root / "host/server.token" if hosted else config / "auth_token"
+                token = token_file.read_text().strip()
                 def get(path):
                     request = Request(f"http://127.0.0.1:{port}" + path, headers={"Authorization": "Bearer " + token})
                     with urlopen(request, timeout=2) as response:
@@ -176,21 +183,25 @@ def check(executable):
             search = subprocess.run([executable, "setup", "search"], input="exa\ny\n", capture_output=True,
                                     text=True, env=dict(env, EXA_API_KEY="fixture-search-key"), cwd=tmp, timeout=15)
             assert search.returncode == 0, search.stderr
-            assert "Stored credentials for `web:exa`" in search.stdout, search.stdout
+            if hosted:
+                assert "Stored credentials for `web:exa`" in search.stdout, search.stdout
+                assert "Private server: running" in service("status")
             assert "fixture-search-key" not in search.stdout
             assert tomllib.loads((config / "config.toml").read_text())["web"]["search_backend"] == "exa"
             assert (config / "onboarding-complete").is_file()
-            assert "Private server: running" in service("status")
             term = Terminal(executable, env, tmp)
             try:
-                first_frame = term.expect(b"\x1b[?2004h")
-                assert b"Connect this host" not in first_frame
+                term.expect(b"\x1b[?2004h")
+                term.expect(b"Ask a question")
+                term.send(b"\x1b[200~returning user draft\x1b[201~")
+                term.expect(b"returning user draft")
             finally:
                 term.close()
         finally:
-            service("stop")
+            if hosted:
+                service("stop")
             provider.shutdown()
-    print("First launch, skipped setup, retained draft, model reply, web setup and persistent service passed.")
+    print("First launch, skipped setup, retained draft, model reply, web setup and returning launch passed.")
 
 
 if __name__ == "__main__":

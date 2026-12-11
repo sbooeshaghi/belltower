@@ -759,7 +759,7 @@ impl ChatApp {
         self.pending_visible_clear = false;
         self.pending_scrollback_reset_text = None;
         self.pending_scrollback_reset_lines = None;
-        self.active_turn.committed_assistant_text.clear();
+        self.active_turn.completion_text.clear();
         self.active_turn.deferred_streaming_assistant_text.clear();
         self.active_turn.deferred_canonical_assistant_text = None;
     }

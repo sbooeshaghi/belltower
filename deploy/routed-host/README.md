@@ -49,6 +49,10 @@ Set `BT_ROUTE_CONFIG` to the path of a private JSON file with `origin`, `environ
 
 To allow self-service desktop hosting, set `host_registry` to a persistent, private SQLite file writable by the router and install OpenSSL. `hosts` can be empty. To let an existing manually enrolled host move into the app, map its fingerprint to its verified owner ORCID in an optional `host_owners` object. Keep the same router origin and registry volume across upgrades.
 
+For personal provider keys, install `deploy/routed-host/requirements.txt` in the router’s Python environment and deploy the account-keys Python, HTML and JavaScript files alongside the router. The first account save creates a private 32-byte encryption key at `<host_registry>.keys`. Set `account_key_file` to choose another private path. Back up this key separately from the registry and restore both when moving the service. The router needs access to both to fulfill an approved transfer. A standalone CLI can select a self-hosted HTTPS origin with `BELLTOWER_ACCOUNT_ORIGIN` and optionally trust its private CA certificate with `BELLTOWER_ACCOUNT_CA_FILE`.
+
+The account integration tests use a temporary HTTPS router and fixture identities. With `BT_SERVER_BIN` pointing to a built `bt-server` beside `belltower`, run `python -m unittest discover -s deploy/routed-host`. To exercise the actual approval screen as well, build the browser transport and set `PLAYWRIGHT_MODULE` to the Playwright module path and `CHROME_EXECUTABLE` to Chromium.
+
 For a dedicated router such as opensci.chat, proxy the entire HTTPS origin to the router. With Apache 2.4.47 or later, set the following directives in its TLS virtual host.
 
 ```apache
@@ -58,7 +62,7 @@ ProxyPassReverse / http://127.0.0.1:7426/
 CustomLog ${APACHE_LOG_DIR}/opensci-router-access.log "%t %m %>s"
 ```
 
-The root page opens a host-issued invitation or chat link. `GET /health` identifies the service as `belltower-router`. ORCID callbacks, host connections and browser connections use that same origin. Only the host computer runs the workspace gateway and worker. Its files, keys and traces stay there.
+The root page opens a host-issued invitation or chat link. `GET /health` identifies the service as `belltower-router`. ORCID callbacks, host connections and browser connections use that same origin. The host runs the workspace gateway and worker and keeps workspace files, installed credentials and traces locally. People manage their optional account-held keys at `/connect/keys`.
 
 ### OpenSci downloads
 

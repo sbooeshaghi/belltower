@@ -328,10 +328,7 @@ impl ChatApp {
     }
 
     pub(super) fn compose_scrollback_reset_lines(&self) -> Vec<Line<'static>> {
-        let mut lines = crate::bottom_pane::render_startup_banner(self, None)
-            .lines()
-            .map(|line| Line::from(line.to_owned()))
-            .collect::<Vec<_>>();
+        let mut lines = crate::bottom_pane::startup_lines();
         lines.extend(flatten_history_entries(
             &self.committed_history_entries,
             self.transcript_output_width.max(1),
@@ -646,7 +643,7 @@ impl ChatApp {
         self.active_turn.cells.clear();
         self.active_turn.stream_controller = None;
         self.active_turn.streaming_tool_arguments.clear();
-        self.active_turn.committed_assistant_text.clear();
+        self.active_turn.completion_text.clear();
         self.active_turn.deferred_streaming_assistant_text.clear();
         self.active_turn.deferred_canonical_assistant_text = None;
         self.active_turn.committed_tool_result_call_ids.clear();
@@ -708,7 +705,7 @@ impl ChatApp {
         let new_turn_boundary =
             self.active_turn.message_start.is_none() && self.active_turn.command_start.is_none();
         if new_turn_boundary {
-            self.active_turn.committed_assistant_text.clear();
+            self.active_turn.completion_text.clear();
             self.active_turn.deferred_streaming_assistant_text.clear();
             self.active_turn.deferred_canonical_assistant_text = None;
             self.active_turn.committed_tool_result_call_ids.clear();

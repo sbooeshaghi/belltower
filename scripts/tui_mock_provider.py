@@ -73,6 +73,7 @@ def _tool_call_chunks() -> list[object]:
         separators=(",", ":"),
     )
     return [
+        {"choices": [{"delta": {"role": "assistant", "content": "I will run the approved check.\n"}, "finish_reason": None}]},
         {
             "choices": [
                 {

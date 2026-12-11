@@ -2,7 +2,15 @@
 
 ## Linux installation and first chat
 
-Installation starts an authenticated loopback server under the installing account. Docker is an optional installation choice. An explicit OpenSci approval connects the host to the owner's account. The router lists only that account's enrolled machines and their connection status. The host continues to authorize every workspace request. Workspace names, membership, journals and provider keys stay on the host.
+Installation starts an authenticated loopback server under the installing account. Docker is an optional installation choice. An explicit OpenSci approval connects the host to the owner's account. The router lists only that account's enrolled machines and their connection status. The host authorizes every workspace request and keeps workspace names, membership, journals and installation credentials.
+
+### Personal provider keys
+
+A signed-in person can explicitly save a model or search API key to their ORCID account. OpenSci encrypts these records at rest and scopes each one to its issuer, person, provider and endpoint. Listing or editing an account returns metadata. Existing installation keys, environment variables and subscription tokens are outside the account store.
+
+The owner can authorize a copy of one saved key on an enrolled host. The router verifies both the person's session and the receiving host's registered identity. A standalone CLI uses a short-lived approval with a matching code and a verifier held by the CLI. The receiving installation checks its configured endpoint, records the account on the imported key, and can use it offline. Personal key management is available to workspace guests. Joining a workspace grants no access to a guest's saved keys. Group chats continue to use the workspace provider.
+
+Acceptance includes two accounts with the same provider, two independently approved installations, reconnecting without re-entry, rotating and removing a key, expired grants, and a guest attempting to provision someone else's host. Installation copies can be replaced or removed in the existing credential settings.
 
 The CLI opens a chat after a skippable setup for OpenSci, model access and web search. The terminal and desktop use the selected host's provider settings. In a native workspace, the owner can run tools. Collaborators can send human messages. Collaborator tool use requires a container workspace. A failed container stays assigned to its original execution environment.
 
@@ -12,7 +20,7 @@ A workspace owner connects a machine to an OpenSci router. Guests open an invita
 
 | Owner | Responsibility |
 | --- | --- |
-| Router | Serve the trusted browser client, authenticate people with ORCID, and pair authenticated browser and host WebSockets. Keep expiring sign-in codes and online connections in memory. |
+| Router | Serve the browser client, authenticate people with ORCID, pair browser and host WebSockets, and store encrypted personal keys when the account owner chooses to save them. Keep expiring grants and online connections in memory. |
 | Host | Hold its private TLS key, verify the router's identity handoff, redeem invitations, enforce chat access, and run the existing team gateway and isolated workers. The journal and files stay here. |
 | Browser | Pin the host certificate from the invitation, run standard TLS over the paired connection, and speak the existing HTTP and streaming API to the host. |
 
@@ -40,7 +48,7 @@ The host retains a stable participant identity for local work. Verified ORCID en
 
 The desktop app owns machine setup and the window that displays the routed workspace. Joining an invitation needs only the window. Hosting starts the existing gateway and workspace image in a local container engine. Browser and desktop participants use the same ORCID identity, invitations, Settings, permissions, journal and export. The app can open an already running host without taking ownership of its process.
 
-A new host generates its certificate and enrollment secret locally. The owner approves a short-lived pairing in an ORCID-authenticated browser. The host completes it over HTTPS with the private pairing verifier and a signature made with its certificate key. The router persists only the certificate fingerprint, enrollment-secret hash and verified owner. Approval expires, registration is retryable, and a registered fingerprint cannot be reassigned. Existing operator-enrolled hosts continue to connect.
+A new host generates its certificate and enrollment secret locally. The owner approves a short-lived pairing in an ORCID-authenticated browser. The host completes it over HTTPS with the private pairing verifier and a signature made with its certificate key. The host registration stores the certificate fingerprint, enrollment-secret hash and verified owner. Approval expires, registration is retryable, and a registered fingerprint cannot be reassigned. Existing operator-enrolled hosts continue to connect.
 
 The desktop package contains the host setup and an isolated workspace runtime or its build inputs. Only the gateway can manage the local engine. Worker containers receive their workspace volume. Closing a workspace window disconnects its client; stopping the host is a separate action. A second computer must be able to host with its own keys and join the first computer from the same app.
 

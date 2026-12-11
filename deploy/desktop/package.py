@@ -37,8 +37,8 @@ def inputs():
         ],
         cwd=ROOT,
     )
-    paths = {os.fsdecode(n) for n in tracked.split(b"\0") if n}
-    # Include new workspace sources when packaging an uncommitted development checkout.
+    # Package the working tree, including source additions and deletions in a development build.
+    paths = {name for name in os.fsdecode(tracked).split("\0") if name and os.path.lexists(ROOT / name)}
     extra = subprocess.check_output(["git", "ls-files", "-z", "--others", "--exclude-standard", "--",
                                      ":(glob)crates/*/src/**/*.rs", "crates/bt-web/src/workspace/*.mjs"], cwd=ROOT)
     paths.update(os.fsdecode(n) for n in extra.split(b"\0") if n)
@@ -145,6 +145,7 @@ def app(out, arch, runtime, identity):
         resources.mkdir()
         bundle_runtime(resources, arch, runtime)
         shutil.copytree(HERE / "home", resources / "home")
+        shutil.copy2(HERE / "macos/navigation.js", resources / "navigation.js")
         shutil.copy2(ROOT / "crates/bt-web/src/workspace/chat-directory.mjs", resources / "chat-directory.mjs")
         shutil.copy2(HERE / "macos/workspace.js", resources / "workspace.js")
         shutil.copy2(ROOT / "LICENSE", resources / "LICENSE")

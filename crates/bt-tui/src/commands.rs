@@ -229,8 +229,8 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "resume",
         aliases: &[],
         args_hint: "[session-id]",
-        description: "Resume a previous session from a recency-ordered list",
-        surface: CommandSurface::SlashHidden,
+        description: "Return to a recent chat",
+        surface: CommandSurface::SlashPrimary,
         allow_during_request: false,
     },
     CommandDef {
@@ -301,8 +301,8 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "model",
         aliases: &["mod"],
         args_hint: "[model-id]",
-        description: "Show or switch the session model",
-        surface: CommandSurface::SlashHidden,
+        description: "Choose a model for this chat",
+        surface: CommandSurface::SlashPrimary,
         allow_during_request: false,
     },
     CommandDef {
@@ -851,6 +851,17 @@ pub(super) fn completion_for_input(
     })
 }
 
+pub(super) fn menu_replacement_start(input: &str) -> usize {
+    if input.starts_with("/resume ") {
+        "/resume ".len()
+    } else {
+        input
+            .rmatch_indices(char::is_whitespace)
+            .next()
+            .map_or(0, |(index, space)| index + space.len())
+    }
+}
+
 pub(super) fn command_menu_items(
     input: &str,
     current_connection: &ConnectionId,
@@ -865,13 +876,7 @@ pub(super) fn command_menu_items(
         return Vec::new();
     }
 
-    let replacement_start = if input.ends_with(char::is_whitespace) {
-        input.len()
-    } else {
-        input
-            .rfind(char::is_whitespace)
-            .map_or(0, |index| index + 1)
-    };
+    let replacement_start = menu_replacement_start(input);
     let current_prefix = &input[replacement_start..];
     let preceding = input[..replacement_start].trim_end();
     let tokens = if preceding.is_empty() {
@@ -1064,7 +1069,15 @@ pub(super) fn command_menu_items(
     };
 
     let trim = input.trim_start();
-    if !trim.starts_with("/resume")
+    if trim == "/" {
+        let frequent = ["/model", "/resume", "/new", "/setup", "/use", "/help"];
+        items.sort_by_key(|item| {
+            frequent
+                .iter()
+                .position(|name| item.insert_text.trim_end() == *name)
+                .unwrap_or(frequent.len())
+        });
+    } else if !trim.starts_with("/resume")
         && !trim.starts_with("/use")
         && !trim.starts_with("/connection")
         && !trim.starts_with("/model")
@@ -1077,37 +1090,25 @@ pub(super) fn command_menu_items(
 }
 
 fn resume_selection_matches(session: &SessionRecord, prefix: &str) -> bool {
-    if prefix.is_empty() {
-        return true;
-    }
-
-    let normalized = prefix.to_ascii_lowercase();
-    let session_id = session.session_id.to_string();
-    session_id.starts_with(prefix)
-        || short_id_string(&session_id).starts_with(prefix)
-        || session_title(Some(session))
-            .to_ascii_lowercase()
-            .starts_with(&normalized)
-}
-
-fn resume_updated_at_label(updated_at: time::OffsetDateTime) -> String {
-    updated_at
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_else(|_| updated_at.to_string())
+    let query = prefix.trim().to_lowercase();
+    let title = session_title(Some(session)).to_lowercase();
+    session.session_id.to_string().starts_with(&query)
+        || query.split_whitespace().all(|word| title.contains(word))
 }
 
 fn resume_menu_item(session: &SessionRecord) -> CommandMenuItem {
     let session_id = session.session_id.to_string();
-    let short_id = short_id_string(&session_id);
-    let model = session.model_id.as_deref().unwrap_or("default");
+    let label = session
+        .display_name
+        .clone()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| format!("Untitled chat · {}", short_id_string(&session_id)));
     CommandMenuItem {
         insert_text: session_id,
-        label: format!("{} [{}]", session_title(Some(session)), short_id),
+        label,
         description: format!(
-            "{}  {} / {}  {}",
-            resume_updated_at_label(session.updated_at),
-            session.connection_id,
-            model,
+            "{}  {}",
+            session.updated_at.date(),
             truncate_path(session.project_root.as_str(), 52)
         ),
     }

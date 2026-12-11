@@ -207,13 +207,21 @@ EOF
     "cd \"$root\" && BELLTOWER_CONFIG_DIR=\"$config_dir\" \"$temp_dir/bt-tui\" --server \"http://127.0.0.1:${server_port}/\" chat --project-root \"$temp_dir\" --connection local" \
     Enter
 
-  wait_for_pane_text "$tmux_session" "Welcome to Belltower"
-  wait_for_pane_text "$tmux_session" "Type to chat"
+  wait_for_pane_text "$tmux_session" "/setup for providers"
+  wait_for_pane_text "$tmux_session" "Ask a question"
+
+  tmux send-keys -t "$tmux_session" -l "/"
+  wait_for_pane_text "$tmux_session" "Choose a model for this chat"
+  tmux send-keys -t "$tmux_session" Enter
+  wait_for_pane_text "$tmux_session" "› /model"
+  wait_for_pane_text_any "$tmux_session" "Current session model" "Configured default for local"
+  tmux send-keys -t "$tmux_session" Escape
+  wait_for_pane_text "$tmux_session" "Ask a question"
 
   tmux send-keys -t "$tmux_session" -l "first-unsent-draft"
   wait_for_pane_text "$tmux_session" "› first-unsent-draft"
   tmux send-keys -t "$tmux_session" C-t
-  wait_for_pane_text "$tmux_session" "Type to chat"
+  wait_for_pane_text "$tmux_session" "Ask a question"
   if capture_tmux "$tmux_session" | grep -Fq "first-unsent-draft"; then
     printf 'First session draft leaked into the new session.\n' >&2
     return 1
@@ -225,7 +233,7 @@ EOF
   tmux send-keys -t "$tmux_session" C-p
   wait_for_pane_text "$tmux_session" "› second-unsent-draft"
   tmux send-keys -t "$tmux_session" C-u
-  wait_for_pane_text "$tmux_session" "Type to chat"
+  wait_for_pane_text "$tmux_session" "Ask a question"
   BELLTOWER_CONFIG_DIR="$config_dir" "$temp_dir/bt-tui" \
     --server "http://127.0.0.1:${server_port}/" sessions list \
     | python3 -c 'import json, sys; assert not json.load(sys.stdin)["sessions"], "Drafts created session activity"'
@@ -266,10 +274,18 @@ EOF
   send_line "$tmux_session" "approval please"
   wait_for_pane_text "$tmux_session" "approval: shell"
   tmux send-keys -t "$tmux_session" Enter
-  wait_for_pane_text "$tmux_session" "Approval accepted"
+  wait_for_pane_text "$tmux_session" "Tool result recorded in history."
 
   send_line "$tmux_session" "/inspect session"
   wait_for_pane_text "$tmux_session" "Tool calls:"
+  local transcript
+  transcript="$(capture_tmux "$tmux_session")"
+  for line in "I will run the approved check." "Tool result recorded in history."; do
+    if [[ "$(grep -Fc "$line" <<< "$transcript")" != 1 ]]; then
+      printf 'Expected one visible copy of: %s\n' "$line" >&2
+      return 1
+    fi
+  done
   send_line "$tmux_session" "/compact"
   wait_for_pane_text_any \
     "$tmux_session" \

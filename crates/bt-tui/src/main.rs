@@ -154,10 +154,10 @@ const COMPOSER_RIGHT_PADDING: u16 = 1;
 const MIN_COMPOSER_BODY_HEIGHT: u16 = 3;
 const DEFAULT_TEXT_VIEW_WIDTH: u16 = 80;
 const ESCAPE_PREFIX_TIMEOUT: Duration = Duration::from_millis(50);
-const COMPOSER_BACKGROUND: Color = Color::Rgb(58, 58, 58);
+const COMPOSER_BACKGROUND: Color = Color::Rgb(43, 48, 46);
 const COMPOSER_PREFIX: &str = "› ";
 const COMPOSER_CONTINUATION_PREFIX: &str = "  ";
-const INPUT_PLACEHOLDER: &str = "Type to chat. Escape to exit. /help for commands";
+const INPUT_PLACEHOLDER: &str = "Ask a question or describe a task…";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TranscriptDensity {
     Normal,
@@ -229,6 +229,8 @@ enum Command {
 
 #[derive(Args, Debug, Clone, Default)]
 struct ChatArgs {
+    #[arg(long, hide = true, requires = "local_setup")]
+    first_run: bool,
     #[arg(long, hide = true)]
     local_setup: bool,
     #[arg(long)]
@@ -569,7 +571,7 @@ struct ActiveTurnState {
     stream_controller: Option<StreamController>,
     streaming_tool_arguments: BTreeMap<ToolCallId, String>,
     committed_tool_result_call_ids: BTreeSet<ToolCallId>,
-    committed_assistant_text: String,
+    completion_text: String,
     deferred_streaming_assistant_text: String,
     deferred_canonical_assistant_text: Option<String>,
     pending_user_message_id: Option<bt_core::MessageId>,

@@ -8,11 +8,11 @@ Belltower is an open-source Rust harness built around a **session trace**. It re
 
 ## Install Belltower
 
-**Mac app preview v0.1.9** · macOS 13 or later · [Download for Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.9/Belltower-Apple-silicon.zip) · [Download for Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.9/Belltower-Intel.zip)
+**Mac app preview v0.1.10** · macOS 13 or later · [Download for Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.10/Belltower-Apple-silicon.zip) · [Download for Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.10/Belltower-Intel.zip)
 
 Find your chip in **Apple menu → About This Mac**. Open the matching ZIP, drag **Belltower.app** into **Applications**, and open it. This preview is ad-hoc signed and awaiting Apple notarization. [First-open guidance](https://support.apple.com/en-us/102445) · [OpenSci downloads and checksums](https://opensci.chat/download/)
 
-Open an invitation to join someone’s workspace. To start your own, run Docker and choose **New workspace**. Local work needs no OpenSci account. Choose **Share via OpenSci** when you want to invite someone.
+Open an invitation to join someone’s workspace. To start on your Mac, choose **Open local chat** and start Docker if prompted. Belltower creates your first workspace automatically. Choose **Share via OpenSci** when you want to invite someone.
 
 - **Mac CLI** — Expand the archive, keep the executables together, and run `./belltower` from that folder. [CLI downloads and PATH setup](docs/install.md#install-the-mac-cli)
 - **Linux CLI or host** — Run `curl -fsSL https://opensci.chat/install.sh | sh` on x86-64 or arm64. The installer starts your private server and offers Docker for isolated workspaces. Run `belltower` to set up providers and optional remote access. [Linux host guide](docs/agent-install.md)

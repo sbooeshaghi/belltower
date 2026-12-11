@@ -111,6 +111,8 @@ impl ChatApp {
                 }
             }
         }
-        self.show_notice("Back in chat. Your draft is ready to edit or send.");
+        if !self.composer.input.is_empty() {
+            self.show_notice("Your draft is ready to edit or send.");
+        }
     }
 }

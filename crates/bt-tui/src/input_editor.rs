@@ -957,13 +957,7 @@ impl ChatApp {
             return true;
         }
 
-        let replacement_start = if trimmed.ends_with(char::is_whitespace) {
-            trimmed.len()
-        } else {
-            trimmed
-                .rfind(char::is_whitespace)
-                .map_or(0, |index| index + 1)
-        };
+        let replacement_start = commands::menu_replacement_start(trimmed);
         let current_prefix = &trimmed[replacement_start..];
         items.iter().any(|item| item.insert_text != current_prefix)
     }
@@ -1027,14 +1021,7 @@ impl ChatApp {
             return false;
         };
 
-        let replacement_start = if self.composer.input.ends_with(char::is_whitespace) {
-            self.composer.input.len()
-        } else {
-            self.composer
-                .input
-                .rfind(char::is_whitespace)
-                .map_or(0, |index| index + 1)
-        };
+        let replacement_start = commands::menu_replacement_start(&self.composer.input);
         if self.composer.input[replacement_start..] == selected.insert_text {
             return false;
         }
@@ -1090,7 +1077,16 @@ impl ChatApp {
     }
 
     fn handle_escape(&mut self) {
-        if self.turn_is_busy() {
+        if self.composer.input.starts_with('/')
+            && !self.approval_menu_is_active()
+            && !self.question_panel_is_active()
+        {
+            self.composer.input.clear();
+            self.composer.cursor = 0;
+            self.clear_composer_preferred_column();
+            self.clear_input_history_browse();
+            self.clamp_command_menu_selection();
+        } else if self.turn_is_busy() {
             self.show_notice(
                 "Turn still active. Use /detach to leave it running or Ctrl-C to cancel.",
             );
@@ -1103,8 +1099,10 @@ impl ChatApp {
         if let Some(choice) = self.selected_approval_choice() {
             Some(choice.to_chat_action())
         } else if self.composer.input.trim_start().starts_with('/') {
+            let choose_now = self.composer.input.trim_start().starts_with("/resume ")
+                || self.composer.input.trim_start().starts_with("/model ");
             if self.apply_selected_command_menu_item() {
-                None
+                choose_now.then_some(ChatAction::Send)
             } else {
                 Some(ChatAction::Send)
             }

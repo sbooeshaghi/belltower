@@ -6,6 +6,7 @@ import io
 import hashlib
 import json
 import os
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -144,7 +145,7 @@ class HostedTests(HostedCase):
         # check on a denied request would instead try it and return a service error.
         for login, status in ((other, 404), (member, 404), ({"Origin": ORIGIN}, 401)):
             self.assertEqual((await self.client.get(base, headers=login)).status, status)
-            for action in ("set", "test", "remove"):
+            for action in ("set", "test", "remove", "use-account"):
                 res = await self.client.post(base + "/search/exa/" + action, headers=login, json={})
                 self.assertEqual(res.status, status)
 
@@ -220,6 +221,40 @@ class HostedTests(HostedCase):
                 for action in ("set", "test", "remove"):
                     await run(action, kind, id_)
             await run("test", "search", "exa", fail=True)
+
+    async def test_sidebar_directory_only_reads_visible_conversation_metadata(self):
+        def headers(subject):
+            return {"Cookie": COOKIE + "=" + self.store.login(subject, subject), "X-Belltower-Workspace": "1"}
+        owner, guest, stranger = (headers(name) for name in ("owner", "guest", "stranger"))
+        space = self.store.create("owner", "Lab")
+        self.store.redeem(self.store.invite(space, "owner"), "guest")
+        shared, private, direct, other_dm = (str(uuid.uuid4()) for _ in range(4))
+        self.store.register_chat(space, shared, "owner", None)
+        self.store.register_chat(space, private, "owner", [])
+        self.store.direct_root(space, "owner", "guest", register=direct)
+        self.store.direct_root(space, "owner", "owner", register=other_dm)
+        path = f"/w/{space}/chats?view=directory&activity_for=owner"
+        workers = self.app["workers"]
+        folder = workers.root / space
+        with patch.object(workers, "get", side_effect=AssertionError("A directory read started a worker")):
+            empty = await (await self.client.get(path, headers=guest)).json()
+            self.assertEqual(empty["sessions"], [])
+            self.assertFalse(folder.exists())
+            folder.mkdir()
+            with sqlite3.connect(folder / "journal.sqlite") as db:
+                db.executescript("CREATE TABLE sessions(session_id,display_name,updated_at,parent_session_id);"
+                                 "CREATE TABLE events(session_id);")
+                db.executemany("INSERT INTO sessions VALUES (?,?,?,NULL)", [
+                    (shared, "Shared", "2026-02-03"), (private, "Private", "2026-02-02"),
+                    (direct, "Pair", "2026-02-04"), (other_dm, "Personal", "2026-02-05"),
+                ])
+            visible = await (await self.client.get(path, headers=guest)).json()
+            self.assertEqual([s["session_id"] for s in visible["sessions"]], [shared])
+            self.assertEqual({p["subject"] for p in visible["members"]}, {"owner", "guest"})
+            self.assertEqual(visible["direct_updated"], {"owner": "2026-02-04"})
+            mine = await (await self.client.get(path, headers=owner)).json()
+            self.assertEqual({s["session_id"] for s in mine["sessions"]}, {private, shared})
+            self.assertEqual((await self.client.get(path, headers=stranger)).status, 404)
 
     async def test_window_search_and_event_reads_use_the_chat_audience(self):
         def account(subject):
@@ -489,16 +524,19 @@ class HostedTests(HostedCase):
         token = self.store.login(OWNER, "Mira", initial_owner=OWNER)
         headers = {"Cookie": COOKIE + "=" + token}
         space = self.store.workspaces(OWNER)[0]["id"]
+        web_assets = REPO / "crates/bt-web/src/workspace"
+        for asset in sorted(web_assets.iterdir()):
+            if asset.suffix not in (".mjs", ".css"):
+                continue
+            async with self.client.get("/workspace/" + asset.name, headers=headers) as response:
+                self.assertEqual(response.status, 200, asset.name)
+                self.assertEqual(response.content_type, "text/css" if asset.suffix == ".css" else "text/javascript")
+                self.assertEqual(await response.read(), asset.read_bytes())
+        for filename in ["missing.mjs", "index.html", "katex.LICENSE"]:
+            async with self.client.get("/workspace/" + filename, headers=headers) as response:
+                self.assertEqual(response.status, 404, filename)
         for route, asset in [
             ("/workspace", "crates/bt-web/src/workspace/index.html"),
-            ("/workspace/app.mjs", "crates/bt-web/src/workspace/app.mjs"),
-            ("/workspace/model-picker.mjs", "crates/bt-web/src/workspace/model-picker.mjs"),
-            ("/workspace/dom.mjs", "crates/bt-web/src/workspace/dom.mjs"),
-            ("/workspace/direct-messages.mjs", "crates/bt-web/src/workspace/direct-messages.mjs"),
-            ("/workspace/notifications.mjs", "crates/bt-web/src/workspace/notifications.mjs"),
-            ("/workspace/agent-graph.mjs", "crates/bt-web/src/workspace/agent-graph.mjs"),
-            ("/workspace/agent-graph.css", "crates/bt-web/src/workspace/agent-graph.css"),
-            ("/workspace/settings.mjs", "crates/bt-web/src/workspace/settings.mjs"),
             ("/viewer/?space=" + space, "crates/bt-recorder/src/web/index.html"),
             ("/viewer/app.js", "crates/bt-recorder/src/web/app.js"),
             ("/viewer/mentions.mjs", "crates/bt-web/src/workspace/mentions.mjs"),

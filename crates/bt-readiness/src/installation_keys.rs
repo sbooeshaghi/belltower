@@ -4,8 +4,8 @@ use bt_auth::{
     configured_credential_store, store_credential,
 };
 use bt_core::{
-    AuthMethodKind, BelltowerConfig, ConnectionAuthMethodDescriptor, ConnectionDescriptor,
-    CredentialKind, WebBackendConfig,
+    ApiKeyTarget, AuthMethodKind, BelltowerConfig, ConnectionAuthMethodDescriptor,
+    ConnectionDescriptor, CredentialKind, CredentialMetadata, Credentials, WebBackendConfig,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -21,6 +21,24 @@ pub enum KeyKind {
     Search,
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountTarget {
+    pub kind: KeyKind,
+    pub id: String,
+    pub provider: String,
+    pub endpoint: String,
+}
+
+// Contains the literal only while transferring it into the local credential store.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountCopy {
+    pub target: AccountTarget,
+    pub account: String,
+    pub key: String,
+}
+
 // Intentionally no Debug implementation: Set carries the administrator's literal secret.
 pub enum KeyAction<'a> {
     List,
@@ -33,6 +51,7 @@ pub enum KeyAction<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyError {
     Invalid,
+    ApprovalMismatch,
     Unknown,
     ReadOnly,
     Unavailable,
@@ -45,6 +64,9 @@ impl fmt::Display for KeyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Invalid => "Enter a nonempty, single-line API key of up to 8192 bytes.",
+            Self::ApprovalMismatch => {
+                "The provider or endpoint changed. Approve a new copy for this installation."
+            }
             Self::Unknown => "Unknown API-key connection.",
             Self::ReadOnly => "The installation credential store is read-only.",
             Self::Unavailable => "The installation credential store is unavailable.",
@@ -71,6 +93,92 @@ struct Target<'a> {
     id: &'a str,
     descriptor: ConnectionDescriptor,
     search: Option<&'a WebBackendConfig>,
+}
+
+impl Target<'_> {
+    fn account_target(&self) -> Option<AccountTarget> {
+        let target = ApiKeyTarget::for_connection(&self.descriptor)?;
+        if target.endpoint.len() > 2048
+            || ![self.id, target.provider.as_str()].iter().all(|name| {
+                !name.is_empty()
+                    && name.len() <= 128
+                    && name
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            })
+        {
+            return None;
+        }
+        Some(AccountTarget {
+            kind: self.kind,
+            id: self.id.to_owned(),
+            provider: target.provider,
+            endpoint: target.endpoint,
+        })
+    }
+}
+
+pub fn account_target(
+    config: &BelltowerConfig,
+    kind: KeyKind,
+    id: &str,
+) -> Result<AccountTarget, KeyError> {
+    targets(config)
+        .find(|t| t.kind == kind && t.id == id)
+        .and_then(|t| t.account_target())
+        .ok_or(KeyError::Unknown)
+}
+
+fn valid_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_KEY_BYTES
+        && key.trim() == key
+        && !key.chars().any(char::is_control)
+}
+
+pub fn install_account_copy(
+    config: &BelltowerConfig,
+    kind: KeyKind,
+    id: &str,
+    copy: AccountCopy,
+    mode: Option<CredentialStoreMode>,
+) -> Result<String, KeyError> {
+    let target = targets(config)
+        .find(|t| t.kind == kind && t.id == id)
+        .ok_or(KeyError::Unknown)?;
+    if target.account_target().as_ref() != Some(&copy.target) {
+        return Err(KeyError::ApprovalMismatch);
+    }
+    if !valid_key(&copy.key)
+        || copy.account.is_empty()
+        || copy.account.len() > 256
+        || copy.account.chars().any(char::is_control)
+    {
+        return Err(KeyError::Invalid);
+    }
+    let store = configured_credential_store(mode).map_err(|_| KeyError::Unavailable)?;
+    if store.mode() == CredentialStoreMode::Ephemeral {
+        return Err(KeyError::ReadOnly);
+    }
+    let store_id = &target.descriptor.id.0;
+    store
+        .store()
+        .store(
+            store_id,
+            Credentials {
+                provider: store_id.to_owned(),
+                kind: CredentialKind::ApiKey,
+                secret: copy.key,
+                refresh_secret: None,
+                metadata: CredentialMetadata {
+                    account_id: Some(copy.account),
+                    api_key_target: ApiKeyTarget::for_connection(&target.descriptor).map(Box::new),
+                    ..Default::default()
+                },
+            },
+        )
+        .map_err(|_| KeyError::Unavailable)?;
+    Ok(store.summary().to_owned())
 }
 
 fn targets(config: &BelltowerConfig) -> impl Iterator<Item = Target<'_>> {
@@ -119,15 +227,21 @@ pub async fn manage(config: &BelltowerConfig, action: KeyAction<'_>) -> Result<V
             .map_err(|_| KeyError::Unavailable)
     };
     let row = |target: &Target<'_>, ids: &[String]| -> Result<Value, KeyError> {
-        let source = resolver
+        let resolved = resolver
             .resolve_with_origin(&target.descriptor)
             .map_err(|_| KeyError::Unavailable)?
-            .filter(|(c, _)| c.kind == CredentialKind::ApiKey)
-            .map(|(_, managed)| if managed { "stored" } else { "external" });
+            .filter(|(c, _)| c.kind == CredentialKind::ApiKey);
+        let source = resolved
+            .as_ref()
+            .map(|(_, managed)| if *managed { "stored" } else { "external" });
+        let account = resolved
+            .as_ref()
+            .filter(|(c, _)| c.metadata.api_key_target.is_some())
+            .and_then(|(c, _)| c.metadata.account_id.as_ref());
         Ok(
             json!({ "kind": target.kind, "id": target.id, "label": target.id,
             "stored": ids.contains(&target.descriptor.id.0), "writable": writable,
-            "configured": source.is_some(), "source": source }),
+            "configured": source.is_some(), "source": source, "account_target": target.account_target(), "account": account }),
         )
     };
 
@@ -153,11 +267,7 @@ pub async fn manage(config: &BelltowerConfig, action: KeyAction<'_>) -> Result<V
             return Err(KeyError::ReadOnly);
         }
         KeyAction::Set(_, _, key) => {
-            if key.is_empty()
-                || key.len() > MAX_KEY_BYTES
-                || key.trim() != key
-                || key.chars().any(char::is_control)
-            {
+            if !valid_key(key) {
                 return Err(KeyError::Invalid);
             }
             store_credential(

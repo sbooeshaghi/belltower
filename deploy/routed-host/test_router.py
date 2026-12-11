@@ -1,10 +1,14 @@
 import asyncio
 import base64
+from contextlib import closing
 import hashlib
 from pathlib import Path
 import secrets
+import sqlite3
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 from aiohttp import web
@@ -71,7 +75,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get(path, params=params,
             headers={"Cookie": router.FLOW + "=" + first.cookies[router.FLOW].value}, allow_redirects=False)
         self.assertEqual(response.status, 303)
-        if destination in ("desktop", "account"):
+        if destination in ("desktop", "account", "keys"):
             self.assertEqual(response.headers["Location"], "/connect/" + destination)
         self.assertEqual((await self.client.get(path, params=params)).status, 401)
         return {"Origin": ORIGIN, "Cookie": router.SESSION + "=" + response.cookies[router.SESSION].value}
@@ -81,6 +85,82 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get("/connect/desktop/account", headers=browser)
         self.assertEqual(response.status, 200)
         self.assertEqual((await response.json())["subject"], PEOPLE["first"][0])
+
+    async def test_personal_keys_are_private_persistent_and_bound_to_one_installation(self):
+        base = "/connect/keys"
+        self.assertEqual((await self.client.get(base)).status, 200)
+        self.assertEqual((await self.client.get(base + "/list")).status, 401)
+        owner, guest = await self.login("first", "keys"), await self.login("second", "keys")
+        subject = PEOPLE["first"][0]
+        target = {"kind": "search", "id": "exa", "provider": "exa", "endpoint": "https://api.exa.ai"}
+        literal = "fixture-" + secrets.token_hex(16)
+        common = {"subject": subject, "target": target}
+        async def change(action, headers=owner, **fields):
+            return await self.client.post(base + "/" + action, headers=headers, json=common | fields)
+        self.assertEqual((await change("save", guest, key=literal)).status, 409)
+        self.assertEqual((await change("save", {**owner,"Origin":"https://elsewhere.example"}, key=literal)).status, 403)
+        self.assertEqual(await (await change("save", key=literal)).json(), {"ok": True})
+        inventory = await (await self.client.get(base + "/list", headers=owner)).json()
+        self.assertEqual(inventory["keys"], [target])
+        self.assertNotIn(literal, str(inventory))
+        self.assertEqual((await (await self.client.get(base + "/list", headers=guest)).json())["keys"], [])
+        host_pin, enrollment = "b" * 64, secrets.token_urlsafe(32)
+        with closing(sqlite3.connect(self.state / "hosts.sqlite")) as db, db:
+            db.execute("INSERT INTO hosts VALUES (?,?,?)", (host_pin, router.digest(enrollment), subject))
+            sealed, revision = db.execute("SELECT sealed, revision FROM account_keys").fetchone()
+            self.assertNotIn(literal.encode(), sealed)
+            from account_keys import AccountKeys
+            path = self.state / "hosts.sqlite.keys"
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            reopened = AccountKeys(db, path, "https://orcid.org")
+            self.assertEqual(reopened.open(subject, target, revision), literal)
+        self.assertEqual((await change("host-grant", pin=self.pin)).status, 403)
+        self.assertEqual((await change("host-grant", guest, subject=PEOPLE["second"][0], pin=host_pin)).status, 404)
+        other = {"subject": PEOPLE["second"][0]}
+        self.assertEqual((await change("save", guest, **other, key="second-fixture-key")).status, 200)
+        self.assertEqual((await change("host-grant", guest, **other, pin=host_pin)).status, 403)
+        code = (await (await change("host-grant", pin=host_pin)).json())["code"]
+        url = base + "/redeem/" + host_pin
+        auth = {"Authorization": "Bearer " + enrollment}
+        body = {"code": code, "target": target}
+        self.assertEqual((await self.client.post(url, headers=owner, json=body)).status, 403)
+        self.assertEqual((await self.client.post(url, headers=self.auth, json=body)).status, 401)
+        self.assertEqual((await self.client.post(url, headers=auth, json=body | {"target":target | {"id":"other"}})).status, 403)
+        installed = await self.client.post(url, headers=auth, json=body)
+        self.assertEqual(installed.headers["Cache-Control"], "no-store")
+        self.assertEqual(await installed.json(), {"key":literal, "account":"https://orcid.org/" + subject, "target":target})
+        self.assertEqual((await self.client.post(url, headers=auth, json=body)).status, 401)
+        expired = (await (await change("host-grant", pin=host_pin)).json())["code"]
+        later = router.time.monotonic() + 91
+        with patch.object(router, "time", SimpleNamespace(monotonic=lambda: later)):
+            self.assertEqual((await self.client.post(url, headers=auth, json={"code":expired,"target":target})).status, 401)
+
+        verifier = secrets.token_urlsafe(32)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        claim = {"target":target, "verifier":verifier}
+        async def redeem():
+            return await self.client.post(base + "/redeem", json=claim)
+        async def approve():
+            return await change("cli-grant", challenge=challenge)
+        self.assertEqual((await redeem()).status, 202)
+        self.assertEqual((await approve()).status, 200)
+        self.assertEqual((await self.client.post(base + "/redeem", headers=owner, json=claim)).status, 403)
+        self.assertEqual((await (await redeem()).json())["key"], literal)
+        self.assertEqual((await redeem()).status, 202)
+        self.assertEqual((await approve()).status, 200)
+        self.assertEqual((await change("save", key=literal + "-rotated")).status, 200)
+        self.assertEqual((await redeem()).status, 409)
+        self.assertEqual((await change("remove")).status, 200)
+        self.assertEqual((await redeem()).status, 409)
+        self.assertEqual((await (await self.client.get(base + "/list", headers=owner)).json())["keys"], [])
+        verifier = secrets.token_urlsafe(32)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+        claim["verifier"] = verifier
+        self.assertEqual((await change("cli-grant", guest, **other, challenge=challenge)).status, 200)
+        self.assertEqual((await (await redeem()).json())["key"], "second-fixture-key")
+        self.assertEqual((await change("cli-grant", guest, **other, challenge=challenge)).status, 200)
+        await self.client.post("/connect/logout", headers=guest, allow_redirects=False)
+        self.assertEqual((await redeem()).status, 403)
 
     async def test_identity_is_bound_to_its_host_verifier_and_one_exchange(self):
         for person in PEOPLE:

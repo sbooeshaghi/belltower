@@ -45,6 +45,7 @@ mod credentials;
 mod eval;
 mod launcher;
 mod onboarding;
+mod setup_menu;
 
 const DEFAULT_SERVER_START_TIMEOUT: Duration = Duration::from_secs(10);
 const WORKSPACE_SERVER_START_TIMEOUT: Duration = Duration::from_secs(90);
@@ -697,9 +698,6 @@ async fn run_chat_mode(args: ChatArgs, launch_mode: TuiLaunchMode) -> Result<()>
     if launcher::service_available() {
         launcher::run_service("ensure", None)?;
     }
-    if !args.no_setup {
-        onboarding::first_run().await?;
-    }
     let mut launch =
         prepare_runtime(args.clone(), None, "belltower", LaunchNoticeTarget::Stdout).await?;
     let args = ChatArgs {
@@ -1234,9 +1232,27 @@ async fn run_setup(args: SetupArgs) -> Result<()> {
             ));
         }
         None => {
-            println!("Welcome to Belltower setup.");
-            println!();
-            prompt_for_connection(&config, ConnectionPromptMode::Runnable).await?
+            let providers: Vec<_> = config
+                .connections
+                .iter()
+                .filter(|c| connection_supported(c))
+                .collect();
+            let labels = providers
+                .iter()
+                .map(|c| format!("{}  ·  {}", c.id, c.default_model))
+                .collect::<Vec<_>>();
+            let default = providers
+                .iter()
+                .position(|c| c.id == config.defaults.default_connection)
+                .unwrap_or(0);
+            let index = setup_menu::choose(
+                "Choose a model provider",
+                "You can change providers later with /setup model.",
+                &labels,
+                default,
+                true,
+            )?;
+            providers[index].id.clone()
         }
     };
 
@@ -1278,11 +1294,7 @@ async fn run_setup(args: SetupArgs) -> Result<()> {
                         .to_owned(),
                 ));
                 }
-                let storage = store_credential(
-                    selected.0.as_str(),
-                    prompt_for_credential_input(&selected)?,
-                    None,
-                )?;
+                let storage = prompt_and_store_key(&config, &selected, None).await?;
                 println!("Stored credentials in {storage}");
                 println!(
                     "Belltower will resolve them through the configured auth storage on each run."
@@ -1308,8 +1320,7 @@ async fn run_setup(args: SetupArgs) -> Result<()> {
     println!("Default connection set to `{selected}`.");
     println!("Default model set to `{model}`.");
     let refreshed = BelltowerConfig::load(None)?;
-    let inspection = inspect_status(&refreshed).await?;
-    let selected_connection = find_connection_inspection(&inspection, &selected)?;
+    let selected_connection = connection_readiness(&refreshed, &selected).await?;
     print_check(
         selected_connection.is_ready(),
         &format!("connection probe for `{selected}`"),
@@ -1361,11 +1372,11 @@ async fn run_login(args: LoginArgs) -> Result<()> {
     }
     ensure_connection_supports_api_key_login(descriptor)?;
 
-    let secret = match resolve_secret_input(args.api_key, args.api_key_env, args.api_key_command)? {
-        Some(secret) => secret,
-        None => prompt_for_credential_input(&connection)?,
+    let storage = match resolve_secret_input(args.api_key, args.api_key_env, args.api_key_command)?
+    {
+        Some(secret) => store_credential(&connection.0, secret, explicit_storage)?,
+        None => prompt_and_store_key(&config, &connection, explicit_storage).await?,
     };
-    let storage = store_credential(connection.0.as_str(), secret, explicit_storage)?;
     println!("Stored credentials for `{}` in {}", connection, storage);
     Ok(())
 }
@@ -1469,11 +1480,11 @@ async fn run_web_login(args: WebBackendCredentialArgs) -> Result<()> {
     }
     let explicit_storage = args.storage.clone().map(Into::into);
     let credential_id = ConnectionId::new(backend.credential_provider_id());
-    let secret = match resolve_secret_input(args.api_key, args.api_key_env, args.api_key_command)? {
-        Some(secret) => secret,
-        None => prompt_for_credential_input(&credential_id)?,
+    let storage = match resolve_secret_input(args.api_key, args.api_key_env, args.api_key_command)?
+    {
+        Some(secret) => store_credential(&credential_id.0, secret, explicit_storage)?,
+        None => prompt_and_store_key(&config, &credential_id, explicit_storage).await?,
     };
-    let storage = store_credential(&credential_id.0, secret, explicit_storage)?;
     println!(
         "Stored credentials for web backend `{}` in {storage}.",
         backend.id
@@ -2189,30 +2200,19 @@ async fn resolve_model_selection(
             }
             return Ok(selected);
         }
-        println!();
-        println!("Choose a default local model for {backend_label}:");
-        for (index, model) in models.iter().enumerate() {
-            let suffix = if index == recommended_index {
-                " (recommended)"
-            } else {
-                ""
-            };
-            println!("  {}. {}{}", index + 1, model, suffix);
-        }
-        print!("Selection [{}]: ", recommended_index + 1);
-        io::stdout().flush()?;
-        let mut input = String::new();
-        io::stdin().read_line(&mut input)?;
-        let trimmed = input.trim();
-        if trimmed.is_empty() {
-            return Ok(models[recommended_index].clone());
-        }
-        if let Ok(index) = trimmed.parse::<usize>()
-            && let Some(model) = models.get(index.saturating_sub(1))
-        {
-            return Ok(model.clone());
-        }
-        return Ok(trimmed.to_owned());
+        let mut labels = models.clone();
+        labels.push("Enter a model ID…".to_owned());
+        let index = setup_menu::choose(
+            "Choose a model",
+            &backend_label,
+            &labels,
+            recommended_index,
+            true,
+        )?;
+        return match models.get(index) {
+            Some(model) => Ok(model.clone()),
+            None => prompt_non_empty("Model ID: "),
+        };
     }
 
     let discoverable_models =
@@ -2245,29 +2245,14 @@ async fn resolve_model_selection(
             return Ok(recommended);
         }
 
-        println!();
-        println!("Choose a default model for `{connection_id}`:");
-        for (index, model) in choices.iter().enumerate() {
-            let suffix = if index == 0 { " (recommended)" } else { "" };
-            println!("  {}. {}{}", index + 1, model, suffix);
-        }
-        print!("Selection [1]: ");
-        io::stdout().flush()?;
-        let mut input = String::new();
-        io::stdin().read_line(&mut input)?;
-        let trimmed = input.trim();
-        if trimmed.is_empty() {
-            return Ok(recommended);
-        }
-        if let Ok(index) = trimmed.parse::<usize>()
-            && let Some(model) = choices.get(index.saturating_sub(1))
-        {
-            return Ok(model.clone());
-        }
-        return Err(BelltowerError::Config(format!(
-            "model `{trimmed}` is not discoverable for `{connection_id}`; choose one of: {}",
-            choices.join(", ")
-        )));
+        let index = setup_menu::choose(
+            "Choose a model",
+            &connection_id.to_string(),
+            &choices,
+            0,
+            true,
+        )?;
+        return Ok(choices[index].clone());
     }
 
     if non_interactive {
@@ -2334,20 +2319,34 @@ fn prompt_for_secret(connection_id: &ConnectionId) -> Result<String> {
     Ok(secret)
 }
 
-fn prompt_for_credential_input(connection_id: &ConnectionId) -> Result<CredentialInput> {
-    println!();
-    println!("How should Belltower authenticate `{connection_id}`?");
-    println!("  1. Paste API key now (recommended)");
-    println!("  2. Reference an environment variable");
-    println!("  3. Reference a shell command");
-    print!("Selection [1]: ");
-    io::stdout().flush()?;
-
-    let mut input = String::new();
-    io::stdin().read_line(&mut input)?;
-    match input.trim() {
-        "" | "1" | "paste" => Ok(CredentialInput::Literal(prompt_for_secret(connection_id)?)),
-        "2" | "env" => {
+async fn prompt_and_store_key(
+    config: &BelltowerConfig,
+    connection_id: &ConnectionId,
+    storage: Option<CredentialStoreMode>,
+) -> Result<String> {
+    use bt_readiness::installation_keys::{KeyKind, account_target};
+    let (kind, id) = match connection_id.0.strip_prefix("web:") {
+        Some(id) => (KeyKind::Search, id),
+        None => (KeyKind::Model, connection_id.0.as_str()),
+    };
+    let mut options = vec![
+        "Paste an API key".to_owned(),
+        "Environment variable".to_owned(),
+        "Command that returns a key".to_owned(),
+    ];
+    if account_target(config, kind, id).is_ok() {
+        options.push("Use a personal key from my OpenSci account".to_owned());
+    }
+    let index = setup_menu::choose(
+        "Connect your provider",
+        &connection_id.to_string(),
+        &options,
+        0,
+        false,
+    )?;
+    let input = match index {
+        0 => CredentialInput::Literal(prompt_for_secret(connection_id)?),
+        1 => {
             let env_var = prompt_non_empty("Environment variable name: ")?;
             if std::env::var(&env_var).is_err() {
                 println!(
@@ -2357,16 +2356,15 @@ fn prompt_for_credential_input(connection_id: &ConnectionId) -> Result<Credentia
             if launcher::service_available() {
                 println!("The background service also needs {env_var} in its own environment.");
             }
-            Ok(CredentialInput::EnvReference(env_var))
+            CredentialInput::EnvReference(env_var)
         }
-        "3" | "command" => {
+        2 => {
             let command = prompt_non_empty("Shell command: ")?;
-            Ok(CredentialInput::CommandReference(command))
+            CredentialInput::CommandReference(command)
         }
-        other => Err(BelltowerError::Auth(format!(
-            "unknown credential input mode `{other}`"
-        ))),
-    }
+        _ => return credentials::use_account(config, kind, id, storage).await,
+    };
+    store_credential(&connection_id.0, input, storage)
 }
 
 fn prompt_non_empty(prompt: &str) -> Result<String> {
@@ -2430,19 +2428,6 @@ async fn connection_choices(config: &BelltowerConfig) -> Result<Vec<ConnectionCh
         }
     }
     Ok(choices)
-}
-
-fn find_connection_inspection<'a>(
-    inspection: &'a bt_core::StatusInspection,
-    connection_id: &ConnectionId,
-) -> Result<&'a ConnectionReadinessInspection> {
-    inspection
-        .connections
-        .iter()
-        .find(|connection| &connection.connection_id == connection_id)
-        .ok_or_else(|| {
-            BelltowerError::Config(format!("connection `{connection_id}` is not configured"))
-        })
 }
 
 fn doctor_connection_detail(connection: &ConnectionReadinessInspection) -> String {
