@@ -585,9 +585,6 @@ pub fn push_archive(path: &Path, remote: &Path) -> Result<(PortableHash, RemoteS
         .map(|(name, f)| Ok((name, PortableHash::new(f.hash)?)))
         .collect::<Result<Vec<_>>>()?;
     let mut store = RemoteContent::open(remote)?;
-    for member in &verified.document.task.members {
-        store.index_legacy_session(member.session_id)?;
-    }
     let report = store.publish(
         RemoteSnapshotScope::Task,
         &snapshot,

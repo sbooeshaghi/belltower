@@ -3259,116 +3259,33 @@ fn stale_resume_cannot_claim_a_newer_request_with_the_same_call_id() {
 }
 
 #[test]
-fn migration_rebuilds_tool_and_approval_projections_with_composite_identity() {
-    let file = NamedTempFile::new().expect("tempfile");
-    let (first_session, first_branch) = sample_session();
-    let (second_session, second_branch) = sample_session();
-    let call_id = ToolCallId::new("reused-provider-call-id");
-
-    {
-        let mut store = SqliteSessionStore::open(file.path()).expect("open store");
-        for (session, branch, tool_name) in [
-            (&first_session, &first_branch, "first-tool"),
-            (&second_session, &second_branch, "second-tool"),
-        ] {
-            store
-                .create_session(session, branch)
-                .expect("create session");
-            store
-                .append_event(&EventEnvelope::new(
-                    session.session_id,
-                    branch.branch_id,
-                    SpanKind::Tool,
-                    EventPayload::ToolCallRequested {
-                        call_id: call_id.clone(),
-                        tool_name: tool_name.to_owned(),
-                        arguments: serde_json::json!({ "tool": tool_name }),
-                    },
-                ))
-                .expect("append tool request");
-            store
-                .append_event(&EventEnvelope::new(
-                    session.session_id,
-                    branch.branch_id,
-                    SpanKind::Tool,
-                    EventPayload::ToolApprovalRequested {
-                        call_id: call_id.clone(),
-                        tool_name: tool_name.to_owned(),
-                        snapshot: None,
-                    },
-                ))
-                .expect("append approval request");
-        }
-
-        store
-            .connection
-            .execute_batch(
-                "DROP TABLE approval_projection;
-                 DROP TABLE tool_run_projection;
-                 CREATE TABLE approval_projection (
-                    call_id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    tool_name TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    request_fingerprint TEXT,
-                    request_snapshot_json TEXT,
-                    decision_json TEXT,
-                    resolution_json TEXT,
-                    updated_at TEXT NOT NULL
-                 );
-                 CREATE TABLE tool_run_projection (
-                    call_id TEXT PRIMARY KEY,
-                    session_id TEXT NOT NULL,
-                    tool_name TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    arguments_json TEXT,
-                    result_json TEXT,
-                    updated_at TEXT NOT NULL
-                 );",
-            )
-            .expect("replace with legacy projection schema");
-    }
-
-    let store = SqliteSessionStore::open(file.path()).expect("migrate store");
-    for (session, tool_name) in [
-        (&first_session, "first-tool"),
-        (&second_session, "second-tool"),
-    ] {
-        let tool_runs = store
-            .load_tool_runs(session.session_id)
-            .expect("load rebuilt tool runs");
-        let approvals = store
-            .load_approvals(session.session_id)
-            .expect("load rebuilt approvals");
-        assert_eq!(tool_runs.len(), 1);
-        assert_eq!(tool_runs[0].tool_name, tool_name);
-        assert_eq!(approvals.len(), 1);
-        assert_eq!(approvals[0].tool_name, tool_name);
-    }
-
-    for table in ["approval_projection", "tool_run_projection"] {
-        let mut statement = store
-            .connection
-            .prepare(&format!("PRAGMA table_info({table})"))
-            .expect("table info");
-        let primary_key_columns = statement
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(1)?, row.get::<_, i64>(5)?))
-            })
-            .expect("primary key columns")
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .expect("collect primary key columns");
-        assert!(primary_key_columns.contains(&("session_id".to_owned(), 1)));
-        assert!(primary_key_columns.contains(&("call_id".to_owned(), 2)));
-        for identity_column in ["branch_id", "turn_id", "requested_seq_id"] {
-            assert!(
-                primary_key_columns
-                    .iter()
-                    .any(|(column, _)| column == identity_column),
-                "{table} is missing {identity_column}"
-            );
-        }
-    }
+fn obsolete_tool_projection_is_rejected_before_the_journal_is_changed() {
+    let file = NamedTempFile::new().unwrap();
+    let old = rusqlite::Connection::open(file.path()).unwrap();
+    old.execute_batch(
+        "CREATE TABLE approval_projection(call_id TEXT PRIMARY KEY);
+        INSERT INTO approval_projection VALUES ('original');",
+    )
+    .unwrap();
+    let err = SqliteSessionStore::open(file.path())
+        .err()
+        .expect("obsolete journal");
+    assert!(
+        err.to_string()
+            .contains("unsupported tool/approval journal schema")
+    );
+    assert_eq!(
+        old.query_row("SELECT call_id FROM approval_projection", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "original"
+    );
+    assert!(
+        !old.prepare("SELECT 1 FROM sqlite_schema WHERE name='sessions'")
+            .unwrap()
+            .exists([])
+            .unwrap()
+    );
 }
 
 #[test]
@@ -4687,78 +4604,6 @@ fn fresh_cost_budget_starts_at_known_zero_without_cancelling() {
         .expect("budget lookup")
         .expect("budget projection");
     assert_eq!(projection.cost_used_usd, Some(0.0));
-}
-
-#[test]
-fn migration_normalizes_only_fresh_legacy_cost_budgets() {
-    let file = NamedTempFile::new().expect("tempfile");
-    let (fresh_session, fresh_branch) = sample_session();
-    let (used_session, used_branch) = sample_session();
-    {
-        let mut store = SqliteSessionStore::open(file.path()).expect("open store");
-        for (session, branch) in [
-            (&fresh_session, &fresh_branch),
-            (&used_session, &used_branch),
-        ] {
-            store
-                .create_session(session, branch)
-                .expect("create session");
-            store
-                .append_event(&EventEnvelope::new(
-                    session.session_id,
-                    branch.branch_id,
-                    SpanKind::Session,
-                    EventPayload::BudgetConfigured {
-                        budget: BudgetConfig {
-                            max_cost_usd: Some(5.0),
-                            ..BudgetConfig::default()
-                        },
-                    },
-                ))
-                .expect("configure cost budget");
-        }
-        store
-            .connection
-            .execute(
-                "UPDATE session_budget_projection SET cost_used_usd = NULL WHERE session_id = ?1",
-                [fresh_session.session_id.to_string()],
-            )
-            .expect("restore fresh legacy cost state");
-        store
-            .connection
-            .execute(
-                "UPDATE session_budget_projection
-                 SET cost_used_usd = NULL, turns_used = 1
-                 WHERE session_id = ?1",
-                [used_session.session_id.to_string()],
-            )
-            .expect("restore used legacy cost state");
-    }
-
-    let store = SqliteSessionStore::open(file.path()).expect("reopen migrated store");
-    let fresh = store
-        .load_session_budget(fresh_session.session_id)
-        .expect("fresh budget lookup")
-        .expect("fresh budget projection");
-    assert_eq!(fresh.cost_used_usd, Some(0.0));
-    assert!(!fresh.budget.is_exhausted(
-        fresh.tokens_used,
-        fresh.turns_used,
-        fresh.elapsed_seconds,
-        fresh.cost_used_usd,
-    ));
-
-    let used = store
-        .load_session_budget(used_session.session_id)
-        .expect("used budget lookup")
-        .expect("used budget projection");
-    assert_eq!(used.cost_used_usd, None);
-    assert!(!used.budget.is_exhausted(
-        used.tokens_used,
-        used.turns_used,
-        used.elapsed_seconds,
-        used.cost_used_usd,
-    ));
 }
 
 #[test]
