@@ -3404,8 +3404,10 @@ async fn failed_session_load_keeps_the_current_draft_and_edits() {
     let original = app.session_id;
     app.last_event_id = Some(1);
     let (_sender, receiver) = tokio::sync::mpsc::channel(1);
-    app.stream_updates = Some(receiver);
-    app.stream_task = Some(tokio::spawn(std::future::pending()));
+    app.event_stream = Some(super::ChatStream {
+        task: tokio::spawn(std::future::pending()),
+        events: receiver,
+    });
     app.handle_paste("draft before");
 
     app.start_resume_session(draft_session_record(SessionId::new()), None)
@@ -4773,4 +4775,106 @@ async fn enqueued_settings_update_keeps_its_invocation_branch() {
         .expect("update settings");
     let request = captured_request.await.expect("capture task");
     assert_eq!(request.branch_id, invocation_branch);
+}
+
+#[tokio::test]
+async fn stream_retries_once_per_disconnect_and_replays_only_new_text() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut app = test_app();
+    app.client = BelltowerClient::new_with_auth_token(
+        format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap(),
+        "fixture-token",
+    )
+    .unwrap();
+    app.last_event_id = Some(10);
+    app.queue_refresh_requested = false;
+    let chunk = |seq_id, text: &str| {
+        let mut envelope = event(
+            seq_id,
+            EventPayload::CompletionChunk {
+                llm_call_ordinal: Some(1),
+                raw_chunk_index: None,
+                deltas: vec![CompletionDelta::AppendText {
+                    text: text.to_owned(),
+                }],
+            },
+        );
+        envelope.session_id = app.session_id;
+        envelope.branch_id = app.branch_id;
+        let frame = json!({
+            "id": seq_id, "event": "completion.chunk",
+            "protocol_version": bt_protocol::PROTOCOL_VERSION, "data": envelope,
+        });
+        format!("data: {frame}\n\n")
+    };
+    let first = chunk(11, "First.\n");
+    let second = chunk(12, "Second.\n");
+
+    // Let each response finish before the UI can poll. Even on a slow terminal
+    // the receiver must deliver its final buffered events before being replaced.
+    for (body, cursor, delay) in [
+        ("data: invalid\n\n", 10, 1),
+        ("", 10, 2),
+        ("", 10, 4),
+        ("", 10, 5),
+        ("", 10, 5),
+        (&first, 10, 1),
+        (&format!("{first}{second}"), 11, 1),
+    ] {
+        app.stream_retry_at = app.stream_retry_at.map(|_| Instant::now());
+        app.poll_background().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(&mut socket).lines();
+            let mut last_event_id = None;
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if line.is_empty() { break; }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("last-event-id: ") {
+                    last_event_id = Some(value.parse::<i64>().unwrap());
+                }
+            }
+            assert_eq!(last_event_id, Some(cursor));
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}");
+            socket.write_all(response.as_bytes()).await.unwrap();
+            drop(socket);
+            while !app.event_stream.as_ref().unwrap().task.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+
+        let before = Instant::now();
+        app.poll_background().await.unwrap();
+        let wait = Duration::from_secs(delay);
+        let deadline = app
+            .stream_retry_at
+            .expect("disconnect should schedule a retry");
+        assert!((before + wait..=Instant::now() + wait).contains(&deadline));
+        app.poll_background().await.unwrap();
+        assert!(app.event_stream.is_none(), "retried before the deadline");
+        assert!(lines_to_text(&shell_aux_lines(&app, 80)).contains("Reconnecting"));
+    }
+    assert_eq!(app.last_event_id, Some(12));
+    app.apply_stream_event(event(
+        13,
+        EventPayload::TurnFinished {
+            turn_id: bt_core::TurnId::new(),
+            provider: "fixture".to_owned(),
+            model: "fixture".to_owned(),
+            status: "completed".to_owned(),
+            finish_reason: Some("stop".to_owned()),
+            latency_ms: 10,
+        },
+    ));
+    let printed = lines_to_text(&app.take_new_history_lines().expect("committed output"));
+    assert_eq!(printed.matches("First.").count(), 1);
+    assert_eq!(printed.matches("Second.").count(), 1);
+    assert_eq!(
+        app.operator_commands.len(),
+        1,
+        "show the malformed frame error once"
+    );
 }

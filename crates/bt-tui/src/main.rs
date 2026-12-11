@@ -137,6 +137,7 @@ const COMMAND_NOTICE_TTL: Duration = Duration::from_secs(5);
 const METADATA_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const FALLBACK_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const QUEUE_REFRESH_INTERVAL: Duration = Duration::from_millis(100);
+const EVENT_STREAM_CAPACITY: usize = 128;
 const EVENT_STREAM_RETRY_MAX_DELAY: Duration = Duration::from_secs(5);
 const DETACH_EXIT_CODE: i32 = 75;
 const BOTTOM_PANEL_ACTIVE_HEIGHT: u16 = 7;
@@ -658,8 +659,7 @@ struct ChatApp {
     pending_approval_started_at: Option<Instant>,
     pending_approval_context: Option<PendingApprovalAction>,
     cancel_requested: bool,
-    stream_task: Option<JoinHandle<()>>,
-    stream_updates: Option<mpsc::Receiver<ChatStreamUpdate>>,
+    event_stream: Option<ChatStream>,
     last_event_id: Option<i64>,
     stream_retry_at: Option<Instant>,
     stream_retry_attempt: u8,
@@ -677,10 +677,9 @@ struct ChatApp {
     last_queue_refresh: Instant,
 }
 
-enum ChatStreamUpdate {
-    Event(Box<EventEnvelope>),
-    Error(String),
-    Closed,
+struct ChatStream {
+    task: JoinHandle<Result<(), String>>,
+    events: mpsc::Receiver<EventEnvelope>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

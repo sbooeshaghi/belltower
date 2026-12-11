@@ -320,9 +320,6 @@ impl ChatApp {
                 if !self.has_pending_request() {
                     self.status = format!("Ready. {} messages loaded.", self.messages.len());
                 }
-                if self.last_event_id.is_none() {
-                    self.bootstrap_event_cursor().await?;
-                }
                 self.last_refresh = Instant::now();
                 if self.last_metadata_refresh.elapsed() >= METADATA_REFRESH_INTERVAL {
                     self.refresh_metadata().await?;
@@ -347,7 +344,7 @@ impl ChatApp {
                 self.apply_session_metadata(session);
                 self.refresh_metadata().await?;
                 self.refresh().await?;
-                self.ensure_event_stream().await?;
+                self.ensure_event_stream();
                 self.request_scrollback_reset(true);
                 if let Some(raw_input) = raw_input {
                     self.record_operator_command(

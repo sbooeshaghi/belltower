@@ -74,7 +74,7 @@ pub(super) async fn run_chat(
     app.refresh().await?;
     trace.mark("post_paint.metadata_refresh.done");
     trace.mark("post_paint.sse_connect.start");
-    app.ensure_event_stream().await?;
+    app.ensure_event_stream();
     trace.mark("post_paint.sse_connect.done");
 
     loop {
@@ -232,15 +232,29 @@ async fn handle_idle_refresh(app: &mut ChatApp) -> Result<(), Box<dyn Error>> {
         && app.last_metadata_refresh.elapsed() >= METADATA_REFRESH_INTERVAL
     {
         if let Err(error) = app.refresh_metadata().await {
+            app.last_metadata_refresh = Instant::now();
             app.show_error(format!("refresh failed: {error}"));
         }
     } else if app.pending_session_load.is_none()
         && !app.has_pending_request()
-        && app.stream_task.is_none()
+        && app.event_stream.is_none()
         && app.last_refresh.elapsed() >= FALLBACK_REFRESH_INTERVAL
-        && let Err(error) = app.refresh().await
     {
-        app.show_error(format!("refresh failed: {error}"));
+        // A transcript page's session head can skip undelivered chunks and turn
+        // boundaries. Poll the same committed events the stream would deliver.
+        match app
+            .client
+            .session_events(app.session_id, app.last_event_id)
+            .await
+        {
+            Ok(page) => {
+                for event in page.events {
+                    app.apply_stream_event(event);
+                }
+            }
+            Err(error) => app.show_error(format!("refresh failed: {error}")),
+        }
+        app.last_refresh = Instant::now();
     }
 
     Ok(())

@@ -563,109 +563,45 @@ impl ChatApp {
         self.pending_history_entries.clear();
     }
 
-    pub(super) async fn bootstrap_event_cursor(&mut self) -> Result<(), Box<dyn Error>> {
-        let response = self.client.inspect_session(self.session_id).await?;
-        self.last_event_id = response.inspection.last_seq_id;
-        Ok(())
-    }
-
-    pub(super) async fn ensure_event_stream(&mut self) -> Result<(), Box<dyn Error>> {
-        if self
-            .stream_task
-            .as_ref()
-            .is_some_and(|task| !task.is_finished())
-            && self.stream_updates.is_some()
+    pub(super) fn ensure_event_stream(&mut self) {
+        // A finished reader may still have committed events waiting in the channel.
+        if self.event_stream.is_some() || self.stream_retry_at.is_some_and(|at| Instant::now() < at)
         {
-            return Ok(());
-        }
-        if let Some(retry_at) = self.stream_retry_at
-            && Instant::now() < retry_at
-        {
-            return Ok(());
-        }
-        if self.last_event_id.is_none() {
-            self.bootstrap_event_cursor().await?;
+            return;
         }
 
-        self.stop_event_stream();
-        // Slow terminals apply backpressure. Committed events remain replayable.
-        let (sender, receiver) = mpsc::channel(128);
+        let (sender, events) = mpsc::channel(EVENT_STREAM_CAPACITY);
         let client = self.client.clone();
         let session_id = self.session_id;
         let last_event_id = self.last_event_id;
-        self.stream_updates = Some(receiver);
-        self.stream_task = Some(tokio::spawn(async move {
-            match client.stream_events(session_id, last_event_id).await {
-                Ok(mut stream) => {
-                    while let Some(item) = stream.next().await {
-                        match item {
-                            Ok(raw) => {
-                                if raw.event == "error" {
-                                    let message = serde_json::from_value::<ErrorEnvelope>(raw.data)
-                                        .map(|error| {
-                                            format!(
-                                                "stream error: {} ({})",
-                                                error.message, error.code
-                                            )
-                                        })
-                                        .unwrap_or_else(|error| {
-                                            format!("failed to parse stream error: {error}")
-                                        });
-                                    let _ = sender.send(ChatStreamUpdate::Error(message)).await;
-                                    return;
-                                }
-
-                                match serde_json::from_value::<EventEnvelope>(raw.data) {
-                                    Ok(event) => {
-                                        if sender
-                                            .send(ChatStreamUpdate::Event(Box::new(event)))
-                                            .await
-                                            .is_err()
-                                        {
-                                            return;
-                                        }
-                                    }
-                                    Err(error) => {
-                                        let _ = sender
-                                            .send(ChatStreamUpdate::Error(format!(
-                                                "failed to parse streamed event: {error}"
-                                            )))
-                                            .await;
-                                        return;
-                                    }
-                                }
-                            }
-                            Err(error) => {
-                                let _ = sender
-                                    .send(ChatStreamUpdate::Error(format!(
-                                        "event stream failed: {error}"
-                                    )))
-                                    .await;
-                                return;
-                            }
-                        }
-                    }
-                    let _ = sender.send(ChatStreamUpdate::Closed).await;
+        let task = tokio::spawn(async move {
+            let mut stream = client
+                .stream_events(session_id, last_event_id)
+                .await
+                .map_err(|error| format!("failed to open event stream: {error}"))?;
+            while let Some(item) = stream.next().await {
+                let raw = item.map_err(|error| format!("event stream failed: {error}"))?;
+                if raw.event == "error" {
+                    let error = serde_json::from_value::<ErrorEnvelope>(raw.data)
+                        .map_err(|error| format!("failed to parse stream error: {error}"))?;
+                    return Err(format!("stream error: {} ({})", error.message, error.code));
                 }
-                Err(error) => {
-                    let _ = sender
-                        .send(ChatStreamUpdate::Error(format!(
-                            "failed to open event stream: {error}"
-                        )))
-                        .await;
+                let event = serde_json::from_value(raw.data)
+                    .map_err(|error| format!("failed to parse streamed event: {error}"))?;
+                if sender.send(event).await.is_err() {
+                    break;
                 }
             }
-        }));
+            Ok(())
+        });
+        self.event_stream = Some(ChatStream { task, events });
         self.stream_retry_at = None;
-        self.stream_retry_attempt = 0;
-        Ok(())
     }
 
     pub(super) fn stop_event_stream(&mut self) {
-        if let Some(task) = self.stream_task.take() {
-            task.abort();
+        if let Some(stream) = self.event_stream.take() {
+            stream.task.abort();
         }
-        self.stream_updates = None;
     }
 
     pub(super) fn reset_event_stream(&mut self) {
@@ -690,21 +626,6 @@ impl ChatApp {
         let delay = next_stream_retry_delay(self.stream_retry_attempt);
         self.stream_retry_at = Some(Instant::now() + delay);
         self.stream_retry_attempt = self.stream_retry_attempt.saturating_add(1);
-    }
-
-    pub(super) fn apply_stream_update(&mut self, update: ChatStreamUpdate) {
-        match update {
-            ChatStreamUpdate::Event(event) => self.apply_stream_event(*event),
-            ChatStreamUpdate::Error(message) => {
-                self.show_error(message);
-                self.stop_event_stream();
-                self.schedule_stream_retry();
-            }
-            ChatStreamUpdate::Closed => {
-                self.stop_event_stream();
-                self.schedule_stream_retry();
-            }
-        }
     }
 
     pub(super) fn apply_stream_event(&mut self, event: EventEnvelope) {
@@ -757,7 +678,6 @@ impl ChatApp {
                 {
                     self.refresh_tool_views();
                     self.on_messages_changed();
-                    self.stream_retry_attempt = 0;
                     return;
                 }
                 let matched_optimistic_user =
@@ -791,7 +711,6 @@ impl ChatApp {
                 }
                 self.refresh_tool_views();
                 self.on_messages_changed();
-                self.stream_retry_attempt = 0;
             }
             EventPayload::CompletionRequested {
                 llm_call_ordinal,

@@ -16,9 +16,6 @@ impl ChatApp {
         if !self.has_pending_request() {
             self.status = format!("Ready. {} messages loaded.", self.messages.len());
         }
-        if self.last_event_id.is_none() {
-            self.bootstrap_event_cursor().await?;
-        }
         self.last_refresh = Instant::now();
         if self.last_metadata_refresh.elapsed() >= METADATA_REFRESH_INTERVAL {
             self.refresh_metadata().await?;
@@ -100,9 +97,9 @@ impl ChatApp {
             return Ok(());
         }
 
-        let response = self.client.session_queue(self.session_id).await?;
-        self.apply_queue_inspection(response.inspection);
+        let response = self.client.session_queue(self.session_id).await;
         self.last_queue_refresh = Instant::now();
+        self.apply_queue_inspection(response?.inspection);
         self.queue_refresh_requested = false;
         Ok(())
     }

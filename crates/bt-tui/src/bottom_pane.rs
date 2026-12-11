@@ -60,7 +60,9 @@ pub(super) const fn shell_top_gap_height() -> u16 {
 
 pub(super) fn shell_aux_lines(app: &ChatApp, width: u16) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    let status_lines = if app.question_panel_is_active() {
+    let status_lines = if app.stream_retry_at.is_some() {
+        vec![Line::from("• Reconnecting to event stream…")]
+    } else if app.question_panel_is_active() {
         Vec::new()
     } else {
         pending_chat_placeholder_lines(app, width)

@@ -727,7 +727,7 @@ impl ChatApp {
         self.request_scrollback_reset(true);
         self.resume_follow_lock = true;
         self.post_resume_layout_sync_pending = true;
-        self.ensure_event_stream().await?;
+        self.ensure_event_stream();
         if let Some(raw_input) = raw_input {
             self.record_operator_command(
                 &raw_input,

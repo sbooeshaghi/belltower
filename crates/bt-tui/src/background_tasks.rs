@@ -3,7 +3,7 @@ use tokio::sync::mpsc::error::TryRecvError;
 
 impl ChatApp {
     pub(super) async fn poll_background(&mut self) -> Result<(), Box<dyn Error>> {
-        self.poll_event_stream_background().await?;
+        self.poll_event_stream_background().await;
         if self.pending_session_load.is_none() {
             self.refresh_queue_cache(false).await?;
         }
@@ -16,48 +16,36 @@ impl ChatApp {
         Ok(())
     }
 
-    async fn poll_event_stream_background(&mut self) -> Result<(), Box<dyn Error>> {
+    async fn poll_event_stream_background(&mut self) {
         if self.pending_session_load.is_none() {
-            self.ensure_event_stream().await?;
+            self.ensure_event_stream();
         }
 
-        let mut updates = Vec::new();
-        let mut disconnected = false;
-        if let Some(receiver) = self.stream_updates.as_mut() {
-            loop {
-                match receiver.try_recv() {
-                    Ok(update) => updates.push(update),
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        disconnected = true;
-                        break;
+        // Keep keyboard input responsive during large replays.
+        for _ in 0..EVENT_STREAM_CAPACITY {
+            let Some(stream) = self.event_stream.as_mut() else {
+                break;
+            };
+            match stream.events.try_recv() {
+                Ok(event) => {
+                    if event.seq_id > self.last_event_id {
+                        self.stream_retry_attempt = 0;
                     }
+                    self.apply_stream_event(event);
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    let stream = self.event_stream.take().expect("polled an open stream");
+                    match stream.task.await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(message)) => self.show_error(message),
+                        Err(error) => self.show_error(format!("event stream task failed: {error}")),
+                    }
+                    self.schedule_stream_retry();
+                    break;
                 }
             }
         }
-
-        for update in updates {
-            self.apply_stream_update(update);
-        }
-
-        if disconnected {
-            self.stop_event_stream();
-            self.schedule_stream_retry();
-        }
-
-        if self
-            .stream_task
-            .as_ref()
-            .is_some_and(|task| task.is_finished())
-        {
-            let task = self.stream_task.take().expect("stream task exists");
-            let _ = task.await;
-            if self.stream_updates.is_none() {
-                self.schedule_stream_retry();
-            }
-        }
-
-        Ok(())
     }
 
     async fn poll_session_load_completion(&mut self) -> Result<(), Box<dyn Error>> {
@@ -81,13 +69,13 @@ impl ChatApp {
                 self.pending_resume_command_raw_input = None;
                 self.show_error(format!("session switch failed: {error}"));
                 self.status = format!("Ready. {} messages loaded.", self.messages.len());
-                self.ensure_event_stream().await?;
+                self.ensure_event_stream();
             }
             Err(error) => {
                 self.pending_resume_command_raw_input = None;
                 self.show_error(format!("session switch task failed: {error}"));
                 self.status = format!("Ready. {} messages loaded.", self.messages.len());
-                self.ensure_event_stream().await?;
+                self.ensure_event_stream();
             }
         }
 

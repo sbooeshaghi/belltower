@@ -241,7 +241,11 @@ It should not be:
 
 ### Reconnect Flow
 
-The TUI uses event-stream recovery with `Last-Event-ID`.
+The TUI drains buffered events before retrying a closed or failed stream.
+Each disconnect schedules one retry after 1, 2, 4 and then at most 5 seconds.
+A new committed event on the stream resets the delay. An empty session starts
+without a cursor. Reconnect and fallback polling use `Last-Event-ID` to
+resume from the last consumed event, including during an unfinished reply.
 
 Important invariants:
 
