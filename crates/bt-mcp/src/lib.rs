@@ -67,12 +67,7 @@ impl McpRegistry {
     }
 
     pub async fn tools(&self) -> Result<Vec<McpToolDescriptor>> {
-        Ok(self
-            .registered_tools()
-            .await?
-            .into_iter()
-            .map(|tool| tool.descriptor)
-            .collect())
+        Ok(self.inventory().await?.tools)
     }
 
     pub async fn inventory(&self) -> Result<McpInventorySnapshot> {
