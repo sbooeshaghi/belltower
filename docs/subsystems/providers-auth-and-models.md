@@ -203,14 +203,18 @@ At minimum Belltower should detect:
 - LM Studio
 - llama.cpp-compatible servers
 
-Truthfulness rules:
+`bt-models` matches the local connection URL to the first configured
+backend after ignoring the query, fragment, trailing slash, and a trailing
+`/v1`. Setup and readiness both use that backend's available models.
+A connection inventory uses one backend observation for its model list and
+readiness result.
 
-- the configured local connection must map to a real backend
-- backend reachability is not enough
-- the configured default model must also exist on that backend
-- for remote providers, configured-model unavailability should only be surfaced when the runtime can actually discover a non-empty model inventory; failed or empty discovery is not strong enough evidence on its own
-
-This is a place where the launcher must stay strict rather than optimistic.
+After a successful provider probe, `bt-readiness` reports whether the
+matched backend exposes models and whether the configured default appears
+among them. A local endpoint without a configured backend match uses the
+provider probe alone. Setup keeps the default or accepts an explicit model
+when discovery offers no choices. For remote providers, a successful
+non-empty inventory may establish that the configured model is unavailable.
 
 ## Design Commitments
 

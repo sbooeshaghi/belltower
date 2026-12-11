@@ -135,18 +135,53 @@ async fn inspect_connection_model_inventory_inner(
     resolver: &CredentialResolver,
 ) -> Result<ConnectionModelInventory> {
     let credential = resolve_credential_for_readiness(resolver, connection).await;
+    if connection.id == bt_core::ConnectionId::new("local") {
+        return inspect_local_connection_model_inventory(config, connection, credential).await;
+    }
     if should_probe_remote_models_once(connection, &credential) {
         return inspect_remote_connection_model_inventory_once(config, connection, credential)
             .await;
     }
 
-    let inspection =
-        inspect_connection_with_credential(config, connection, credential.clone()).await?;
-    let (discovered_source, discovered_models) = if credential.error.is_some() {
-        (None, Vec::new())
+    let inspection = inspect_connection_with_credential(config, connection, credential).await?;
+    Ok(build_connection_model_inventory(
+        connection,
+        inspection,
+        None,
+        Vec::new(),
+    ))
+}
+
+async fn inspect_local_connection_model_inventory(
+    config: &BelltowerConfig,
+    connection: &ConnectionDescriptor,
+    credential: ReadinessCredential,
+) -> Result<ConnectionModelInventory> {
+    let base_probe = connection_base_probe(config, connection, &credential).await?;
+    let backend = if credential.error.is_none() && connection_supported(connection) {
+        // A backend can expose models even when the configured inference endpoint is down.
+        match discover_local_backend(config, &connection.base_url).await {
+            Ok(backend) => backend,
+            Err(error) if base_probe.ready => return Err(error),
+            Err(_) => None,
+        }
     } else {
-        discover_connection_models(config, connection, credential.credential.as_ref()).await?
+        None
     };
+    let probe = augment_local_probe(connection, base_probe, backend.as_ref());
+    let inspection = connection_inspection_from_probe(connection, &credential, probe);
+    let (discovered_source, discovered_models) = backend
+        .map(|backend| {
+            (
+                Some(backend.label),
+                backend
+                    .available_models
+                    .into_iter()
+                    .map(ConnectionModelOption::discovered)
+                    .collect(),
+            )
+        })
+        .unwrap_or_default();
     Ok(build_connection_model_inventory(
         connection,
         inspection,
@@ -159,8 +194,7 @@ fn should_probe_remote_models_once(
     connection: &ConnectionDescriptor,
     credential: &ReadinessCredential,
 ) -> bool {
-    connection.id != bt_core::ConnectionId::new("local")
-        && connection_supported(connection)
+    connection_supported(connection)
         && credential.error.is_none()
         && (connection.auth_sources.is_empty() || credential.credential.is_some())
         && credential
@@ -183,7 +217,7 @@ async fn inspect_remote_connection_model_inventory_once(
 
     let discovery = tokio::time::timeout(
         timeout,
-        try_discover_connection_models(config, connection, credential.credential.as_ref()),
+        try_discover_connection_models(connection, credential.credential.as_ref()),
     )
     .await;
 
@@ -274,10 +308,14 @@ async fn inspect_connection_with_credential(
     connection: &ConnectionDescriptor,
     credential: ReadinessCredential,
 ) -> Result<ConnectionReadinessInspection> {
-    let probe = if let Some(error) = credential.error.as_deref() {
-        credential_resolution_failure_probe(error)
+    let base_probe = connection_base_probe(config, connection, &credential).await?;
+    let probe = if !base_probe.ready {
+        base_probe
+    } else if connection.id == bt_core::ConnectionId::new("local") {
+        let backend = discover_local_backend(config, &connection.base_url).await?;
+        augment_local_probe(connection, base_probe, backend.as_ref())
     } else {
-        probe_connection_readiness(config, connection, credential.credential.as_ref()).await?
+        augment_remote_probe(connection, credential.credential.as_ref(), base_probe).await?
     };
 
     Ok(connection_inspection_from_probe(
@@ -285,6 +323,17 @@ async fn inspect_connection_with_credential(
         &credential,
         probe,
     ))
+}
+
+async fn connection_base_probe(
+    config: &BelltowerConfig,
+    connection: &ConnectionDescriptor,
+    credential: &ReadinessCredential,
+) -> Result<ConnectionProbe> {
+    if let Some(error) = credential.error.as_deref() {
+        return Ok(credential_resolution_failure_probe(error));
+    }
+    probe_connection_readiness(config, connection, credential.credential.as_ref()).await
 }
 
 fn connection_inspection_from_probe(
@@ -619,50 +668,30 @@ async fn probe_connection_readiness(
         });
     }
 
-    let base_probe = validate_connection(
+    validate_connection(
         connection,
         credential,
         Duration::from_millis(config.models.request_timeout_ms.max(1_000)),
     )
-    .await?;
-
-    if connection.id == bt_core::ConnectionId::new("local") {
-        return augment_local_probe(config, connection, base_probe).await;
-    }
-
-    augment_remote_probe(config, connection, credential, base_probe).await
+    .await
 }
 
 async fn discover_connection_models(
-    config: &BelltowerConfig,
     connection: &ConnectionDescriptor,
     credential: Option<&ResolvedCredential>,
 ) -> Result<(Option<String>, Vec<ConnectionModelOption>)> {
-    match try_discover_connection_models(config, connection, credential).await {
+    match try_discover_connection_models(connection, credential).await {
         Ok(discovery) => Ok(discovery),
         Err(_) => Ok((None, Vec::new())),
     }
 }
 
 async fn try_discover_connection_models(
-    config: &BelltowerConfig,
     connection: &ConnectionDescriptor,
     credential: Option<&ResolvedCredential>,
 ) -> Result<(Option<String>, Vec<ConnectionModelOption>)> {
     if !connection_supported(connection) {
         return Ok((None, Vec::new()));
-    }
-
-    if connection.id == bt_core::ConnectionId::new("local") {
-        let local_models = configured_local_models(config, connection).await?;
-        return Ok((
-            local_models.backend_label,
-            local_models
-                .models
-                .into_iter()
-                .map(ConnectionModelOption::discovered)
-                .collect(),
-        ));
     }
 
     if !connection.auth_sources.is_empty() && credential.is_none() {
@@ -790,63 +819,58 @@ fn supported_auth_methods_summary(connection: &ConnectionDescriptor) -> String {
         .join(", ")
 }
 
-async fn augment_local_probe(
-    config: &BelltowerConfig,
+fn augment_local_probe(
     connection: &ConnectionDescriptor,
     base_probe: ConnectionProbe,
-) -> Result<ConnectionProbe> {
+    backend: Option<&ModelBackendDescriptor>,
+) -> ConnectionProbe {
     if !base_probe.ready {
-        return Ok(base_probe);
+        return base_probe;
     }
 
-    let local_models = configured_local_models(config, connection).await?;
-    let Some(backend_label) = local_models.backend_label else {
-        return Ok(base_probe);
+    let Some(backend) = backend else {
+        return base_probe;
     };
+    let backend_label = &backend.label;
 
-    if local_models.models.is_empty() {
-        return Ok(ConnectionProbe {
+    if backend.available_models.is_empty() {
+        return ConnectionProbe {
             state: ConnectionReadinessState::NoLocalModelsDetected,
             ready: false,
             status: format!(
                 "healthy on {backend_label}, but no models were detected for the configured local backend"
             ),
-        });
+        };
     }
 
-    if !local_models.models.contains(&connection.default_model) {
-        return Ok(ConnectionProbe {
+    if !backend.available_models.contains(&connection.default_model) {
+        return ConnectionProbe {
             state: ConnectionReadinessState::ConfiguredModelUnavailable,
             ready: false,
             status: format!(
                 "healthy on {backend_label}, but configured model `{}` is not available",
                 connection.default_model
             ),
-        });
+        };
     }
 
-    Ok(ConnectionProbe {
+    ConnectionProbe {
         state: ConnectionReadinessState::Ready,
         ready: true,
         status: format!(
             "healthy on {backend_label} with model `{}`",
             connection.default_model
         ),
-    })
+    }
 }
 
 async fn augment_remote_probe(
-    config: &BelltowerConfig,
     connection: &ConnectionDescriptor,
     credential: Option<&ResolvedCredential>,
     base_probe: ConnectionProbe,
 ) -> Result<ConnectionProbe> {
-    if !base_probe.ready {
-        return Ok(base_probe);
-    }
-
     let (discovered_source, raw_discovered_models) =
-        discover_connection_models(config, connection, credential).await?;
+        discover_connection_models(connection, credential).await?;
     if raw_discovered_models.is_empty() {
         return Ok(base_probe);
     }
@@ -868,57 +892,13 @@ async fn augment_remote_probe(
     })
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct ConfiguredLocalModels {
-    backend_label: Option<String>,
-    models: Vec<String>,
-}
-
-async fn configured_local_models(
+async fn discover_local_backend(
     config: &BelltowerConfig,
-    connection: &ConnectionDescriptor,
-) -> Result<ConfiguredLocalModels> {
-    let manager = LocalModelManager::from_config(config)?;
-    let backends = manager.backends().await;
-    let matching = backends
-        .into_iter()
-        .find(|backend| local_backend_matches(&backend.base_url, &connection.base_url));
-
-    if let Some(backend) = matching {
-        let models = if matches!(backend.status, ModelBackendStatus::Ready) {
-            backend
-                .available_models
-                .into_iter()
-                .filter(|model| !model.trim().is_empty())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        return Ok(ConfiguredLocalModels {
-            backend_label: Some(backend.label),
-            models,
-        });
-    }
-
-    Ok(ConfiguredLocalModels::default())
-}
-
-fn local_backend_matches(backend_base_url: &Url, connection_base_url: &Url) -> bool {
-    normalize_local_base_url(backend_base_url) == normalize_local_base_url(connection_base_url)
-}
-
-fn normalize_local_base_url(url: &Url) -> String {
-    let mut normalized = url.clone();
-    normalized.set_query(None);
-    normalized.set_fragment(None);
-    let path = normalized.path().trim_end_matches('/').to_owned();
-    let path = path.strip_suffix("/v1").unwrap_or(&path).to_owned();
-    if path.is_empty() {
-        normalized.set_path("/");
-    } else {
-        normalized.set_path(&path);
-    }
-    normalized.to_string().trim_end_matches('/').to_owned()
+    endpoint: &Url,
+) -> Result<Option<ModelBackendDescriptor>> {
+    Ok(LocalModelManager::from_config(config)?
+        .backend_for_endpoint(endpoint)
+        .await)
 }
 
 pub fn backend_models_detail(backend: &ModelBackendDescriptor) -> String {
@@ -944,6 +924,7 @@ mod tests {
         inspect_connection_status, inspect_connection_status_with_timeout, inspect_status,
         inspect_web_status, probe_connection_readiness, validate_connection,
     };
+    use axum::extract::State;
     use axum::routing::get;
     use axum::{Json, Router, serve};
     use bt_auth::{CredentialResolver, FileAuthStore, ResolvedCredential};
@@ -1526,6 +1507,67 @@ mod tests {
         assert!(selected.is_ready(), "{}", selected.probe_status);
         assert_eq!(selected.default_model, "qwen3.5:latest");
         assert_eq!(config.connections[0].default_model, "qwen3:latest");
+    }
+
+    #[tokio::test]
+    async fn local_inventory_uses_one_backend_observation_for_models_and_readiness() {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route("/v1/models", get(|| async { Json(json!({ "data": [] })) }))
+            .route(
+                "/api/tags",
+                get(|State(requests): State<Arc<AtomicUsize>>| async move {
+                    let models = if requests.fetch_add(1, Ordering::Relaxed) == 0 {
+                        json!([{ "name": "second" }, { "name": "first" }])
+                    } else {
+                        json!([])
+                    };
+                    Json(json!({ "models": models }))
+                }),
+            )
+            .with_state(Arc::clone(&requests));
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move { serve(listener, app).await.expect("server") });
+        let mut config = BelltowerConfig::from_embedded().expect("config");
+        let mut connection = test_connection("openai-compatible");
+        let local = ConnectionId::new("local");
+        connection.id = local.clone();
+        connection.base_url = format!("http://{addr}/v1").parse().expect("connection url");
+        config.connections = vec![connection];
+        config.models.backends[0].base_url = format!("http://{addr}").parse().expect("backend url");
+
+        let inventory = inspect_connection_model_inventory(&config, &local)
+            .await
+            .expect("inventory");
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
+        assert_eq!(inventory.discovered_source.as_deref(), Some("Ollama"));
+        assert_eq!(
+            inventory.readiness_state,
+            ConnectionReadinessState::ConfiguredModelUnavailable
+        );
+        assert_eq!(inventory.discoverable_models(), ["second", "first"]);
+
+        let empty = inspect_connection_model_inventory(&config, &local)
+            .await
+            .expect("empty inventory");
+        assert_eq!(requests.load(Ordering::Relaxed), 2);
+        assert_eq!(empty.discovered_source.as_deref(), Some("Ollama"));
+        assert_eq!(
+            empty.readiness_state,
+            ConnectionReadinessState::NoLocalModelsDetected
+        );
+        assert!(empty.models.is_empty());
+
+        config.models.backends.clear();
+        let unmatched = inspect_connection_model_inventory(&config, &local)
+            .await
+            .expect("healthy without a configured backend match");
+        assert_eq!(requests.load(Ordering::Relaxed), 2);
+        assert_eq!(unmatched.readiness_state, ConnectionReadinessState::Ready);
+        assert!(unmatched.discovered_source.is_none());
+        assert_eq!(unmatched.models[0].model_id, "test-model");
+        assert_eq!(unmatched.models[0].source, ConnectionModelSource::Default);
     }
 
     #[tokio::test]
