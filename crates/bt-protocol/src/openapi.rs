@@ -24,6 +24,7 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
     generator.subschema_for::<crate::SendMessageOutcome>();
     generator.subschema_for::<crate::SendMessageResponse>();
     generator.subschema_for::<crate::ApproveToolRequest>();
+    generator.subschema_for::<crate::AnswerToolRequest>();
     generator.subschema_for::<crate::ChatSearchResponse>();
     generator.subschema_for::<crate::ChatHistoryResponse>();
     generator.subschema_for::<crate::ChatWindowResponse>();
@@ -308,13 +309,6 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
         ),
     );
     schemas.insert(
-        "AnswerToolRequest".to_owned(),
-        object_schema(
-            [("call_id", string_schema()), ("response", any_schema())],
-            ["call_id", "response"],
-        ),
-    );
-    schemas.insert(
         "CancelSessionRequest".to_owned(),
         object_schema(
             [
@@ -595,10 +589,6 @@ fn map_schema(values: Value) -> Value {
 
 fn nullable(schema: Value) -> Value {
     json!({ "anyOf": [schema, { "type": "null" }] })
-}
-
-fn any_schema() -> Value {
-    json!({})
 }
 
 fn string_schema() -> Value {

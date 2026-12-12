@@ -99,10 +99,6 @@ fn operation(route: &RouteSpec) -> Value {
         parameters
             .push(json!({"name":"model","in":"query","required":true,"schema":{"type":"string"}}));
     }
-    if route.path.ends_with("/approve") {
-        parameters.push(json!({"name":"request_seq","in":"query","description":"Sequence of the displayed approval request","schema":{"type":"integer","format":"int64"}}));
-        parameters.push(json!({"name":"automatic_for_chat","in":"query","description":"Enable automatic approval in this chat if this human approval succeeds","schema":{"type":"boolean","default":false}}));
-    }
     if file || route.path.ends_with("/directory") {
         parameters
             .push(json!({"name":"path","in":"query","required":file,"schema":{"type":"string"}}));

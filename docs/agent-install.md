@@ -23,8 +23,8 @@ For an unattended private install, use `sh -s -- --no-prompt`. To enable contain
 
 The CLI opens a chat. Type a message or choose **/setup** from the `/` menu. Each step is optional.
 
-1. Use `/setup access` for remote access. Give the operator the approval link and code privately. They can open the link on their Mac, match the code and approve with ORCID. Wait for **Host online**.
-2. Use `/setup model` to choose a model provider. Select **Sign in with ORCID** to reuse an account key where supported. If a key is already in your SSH shell, setup offers to save it for the background service.
+1. Use `/setup access` for remote access. Give the operator the approval link and code privately. They can open the link on another device, match the eight-character code, sign in with ORCID and choose **Approve server**. Wait for **Host online**.
+2. Use `/setup model` to choose a model provider. Select **Sign in with ORCID** to [approve a personal key for this installation](install.md#reuse-a-personal-key) where supported. This approval is separate from remote access. If a key is already in your SSH shell, setup offers to save it for the background service.
 3. Use `/setup search` to choose a web search provider.
 
 If your first message needs a model, Belltower opens setup and keeps the draft. Press Return again when you are ready to send.

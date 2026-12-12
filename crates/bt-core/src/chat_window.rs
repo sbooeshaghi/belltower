@@ -16,7 +16,7 @@ pub struct ChatDisplayEvent {
     pub occurred_at: OffsetDateTime,
     /// Display payload, using the original journal variant and field names.
     pub payload: Value,
-    /// Display-only attribution carried by a recorded spawn.
+    /// Selected evidence references and attribution for this display event.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub attributes: std::collections::BTreeMap<String, Value>,
     /// Presentation content was shortened; fetch the source by event_id.

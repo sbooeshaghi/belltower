@@ -326,6 +326,7 @@ fn inspection_fixtures() -> InspectionFixtures {
                     settings_revision_id: default_settings_revision_id(),
                 }],
                 pending_approvals: vec![PendingApprovalInspection {
+                    request_seq: 9,
                     call_id: ToolCallId::new("call-approval-1"),
                     tool_name: "shell".to_owned(),
                     branch_id: branch_id(),
@@ -335,6 +336,7 @@ fn inspection_fixtures() -> InspectionFixtures {
                     request_snapshot: None,
                 }],
                 pending_inputs: vec![PendingInputInspection {
+                    request_seq: 10,
                     call_id: ToolCallId::new("call-input-1"),
                     prompt: "Choose the deployment target".to_owned(),
                     choices: vec!["staging".to_owned(), "prod".to_owned()],

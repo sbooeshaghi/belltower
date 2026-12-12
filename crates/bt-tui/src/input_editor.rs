@@ -601,7 +601,45 @@ impl ChatApp {
         self.composer.history_browse_index = None;
     }
 
+    // The question temporarily owns the composer, including behind a slash
+    // menu. Keep chat input separate from the most recent unsent answer.
+    pub(super) fn change_question_draft(&mut self, active: bool) {
+        let draft = self
+            .bottom_shell
+            .menu_draft
+            .as_mut()
+            .unwrap_or(&mut self.composer);
+        let width = draft.view_width;
+        let Some(chat) = self.bottom_shell.chat_before_question.take() else {
+            if active {
+                self.bottom_shell.chat_before_question = Some(std::mem::take(draft));
+                draft.view_width = width;
+            }
+            return;
+        };
+        let interrupted = !draft.input.is_empty();
+        let answer = if interrupted {
+            std::mem::take(&mut draft.input)
+        } else {
+            std::mem::take(&mut draft.kill_buffer)
+        };
+        *draft = if active {
+            self.bottom_shell.chat_before_question = Some(chat);
+            ComposerState::default()
+        } else {
+            chat
+        };
+        draft.view_width = width;
+        if !answer.is_empty() {
+            draft.kill_buffer = answer;
+        }
+        if interrupted {
+            self.show_notice("Question changed. Ctrl+Y to restore your answer.");
+        }
+    }
+
     pub(super) fn switch_session_draft(&mut self, session_id: SessionId) {
+        self.change_question_draft(false);
         if self.bottom_shell.menu_draft.is_some() {
             self.close_menu();
         }
@@ -881,112 +919,6 @@ impl ChatApp {
             vec![String::new()]
         };
         (visible, scroll_row)
-    }
-
-    pub(super) fn question_panel_is_active(&self) -> bool {
-        !self.has_pending_request()
-            && !self.composer.input.trim_start().starts_with('/')
-            && !self.pending_inputs.is_empty()
-    }
-
-    pub(super) fn approval_menu_is_active(&self) -> bool {
-        self.pending_approval.is_none() && !self.pending_approvals.is_empty()
-    }
-
-    pub(super) fn clamp_approval_menu_selection(&mut self) {
-        let len = ApprovalMenuChoice::all().len();
-        if self.pending_approvals.is_empty() || len == 0 {
-            self.bottom_shell.approval_menu_selection = 0;
-        } else if self.bottom_shell.approval_menu_selection >= len {
-            self.bottom_shell.approval_menu_selection = len - 1;
-        }
-    }
-
-    pub(super) fn clamp_question_choice_selection(&mut self) {
-        let len = self
-            .pending_inputs
-            .first()
-            .map(|pending| pending.choices.len())
-            .unwrap_or(0);
-        if len == 0 {
-            self.bottom_shell.question_choice_selection = 0;
-        } else if self.bottom_shell.question_choice_selection >= len {
-            self.bottom_shell.question_choice_selection = len - 1;
-        }
-    }
-
-    pub(super) fn select_previous_question_choice(&mut self) {
-        if !self.question_panel_is_active() {
-            return;
-        }
-        let len = self
-            .pending_inputs
-            .first()
-            .map(|pending| pending.choices.len())
-            .unwrap_or(0);
-        if len == 0 {
-            return;
-        }
-        self.bottom_shell.question_choice_selection = self
-            .bottom_shell
-            .question_choice_selection
-            .saturating_sub(1);
-    }
-
-    pub(super) fn select_next_question_choice(&mut self) {
-        if !self.question_panel_is_active() {
-            return;
-        }
-        let len = self
-            .pending_inputs
-            .first()
-            .map(|pending| pending.choices.len())
-            .unwrap_or(0);
-        if len == 0 {
-            return;
-        }
-        self.bottom_shell.question_choice_selection =
-            (self.bottom_shell.question_choice_selection + 1).min(len - 1);
-    }
-
-    pub(super) fn selected_question_choice(&self) -> Option<String> {
-        if !self.question_panel_is_active() {
-            return None;
-        }
-        self.pending_inputs.first().and_then(|pending| {
-            pending
-                .choices
-                .get(self.bottom_shell.question_choice_selection)
-                .cloned()
-        })
-    }
-
-    pub(super) fn select_previous_approval_choice(&mut self) {
-        let len = ApprovalMenuChoice::all().len();
-        if !self.approval_menu_is_active() || len == 0 {
-            return;
-        }
-        self.bottom_shell.approval_menu_selection =
-            self.bottom_shell.approval_menu_selection.saturating_sub(1);
-    }
-
-    pub(super) fn select_next_approval_choice(&mut self) {
-        let len = ApprovalMenuChoice::all().len();
-        if !self.approval_menu_is_active() || len == 0 {
-            return;
-        }
-        self.bottom_shell.approval_menu_selection =
-            (self.bottom_shell.approval_menu_selection + 1).min(len - 1);
-    }
-
-    pub(super) fn selected_approval_choice(&self) -> Option<ApprovalMenuChoice> {
-        self.approval_menu_is_active()
-            .then(|| {
-                ApprovalMenuChoice::all()
-                    .get(self.bottom_shell.approval_menu_selection)
-                    .copied()
-            })
-            .flatten()
     }
 
     pub(super) fn current_command_menu_items(&self) -> Vec<CommandMenuItem> {
@@ -1323,6 +1255,9 @@ impl ChatApp {
         self.clear_composer_preferred_column();
         self.clear_input_history_browse();
         if !self.pending_inputs.is_empty() {
+            // Like Ctrl+C, keep the last answer available via Ctrl+Y if
+            // another participant wins the claim while this POST is pending.
+            self.composer.kill_buffer.clone_from(&text);
             self.start_answer_pending_input(serde_json::Value::String(text));
             return Ok(());
         }
@@ -1367,6 +1302,8 @@ impl ChatApp {
                     session_id,
                     &AnswerToolRequest {
                         call_id: pending.call_id,
+                        request_seq: pending.request_seq,
+                        participant: "bt-tui".to_owned().try_into().expect("valid operator name"),
                         response,
                     },
                 )

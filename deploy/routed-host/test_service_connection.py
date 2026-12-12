@@ -168,7 +168,7 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                     if enable.returncode:
                         log = state / "host-setup.log"
                         self.fail(err.decode() + (log.read_text()[-1800:] if log.exists() else ""))
-                    self.assertIn(b"Containerized workspaces are ready", out)
+                    self.assertEqual(out.count(b"Containerized workspaces are ready."), 1)
                     await self.check_isolated_workspace(mine, theirs)
             off = await command("disconnect")
             await asyncio.wait_for(off.communicate(), 15)
@@ -202,11 +202,10 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("figure.svg", files)
         pending, = pending
         request = pending["payload"]["ToolApprovalRequested"]
-        path_with_seq = path + "/approve?request_seq=" + str(pending["seq_id"])
-        body = {"call_id": request["call_id"], "tool_name": "shell", "scope": "Once",
+        body = {"call_id": request["call_id"], "tool_name": "shell", "request_seq": pending["seq_id"],
                 "decision": {"Approved": {"decided_at": pending["occurred_at"], "decided_by": "browser",
                                          "scope": "Once", "source": {"kind": "human"}}}}
-        approved = await approver("POST", path_with_seq, json=body)
+        approved = await approver("POST", path + "/approve", json=body)
         self.assertEqual(approved.status, 202, await approved.text())
         async with asyncio.timeout(20):
             while True:

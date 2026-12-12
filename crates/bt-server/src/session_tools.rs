@@ -24,7 +24,11 @@ pub fn register_session_tools(
     registry.register_arc(Arc::new(AskTool::new(session_id, branch_id)));
 }
 
-pub fn try_build_ask_response(tool_call: &ToolCall, response: Value) -> Result<ToolResultEnvelope> {
+pub fn try_build_ask_response(
+    tool_call: &ToolCall,
+    response: Value,
+    participant: bt_core::ParticipantName,
+) -> Result<ToolResultEnvelope> {
     if tool_call.tool_name != "ask" {
         return Err(BelltowerError::Tool(format!(
             "tool `{}` is not resumable via answer",
@@ -60,6 +64,7 @@ pub fn try_build_ask_response(tool_call: &ToolCall, response: Value) -> Result<T
             "question": question,
             "choices": choices,
             "response": response,
+            "answered_by": participant,
         }),
         duration_ms: None,
     })

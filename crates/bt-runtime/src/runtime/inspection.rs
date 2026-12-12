@@ -309,80 +309,71 @@ impl BelltowerRuntime {
         tool_name: &str,
         kind: ResumableToolCallKind,
     ) -> Result<Option<ResumableToolCall>> {
-        let Some(inspection) = self.inspect_tool_call(session_id, call_id.clone())? else {
+        let Some(session) = self.load_session(session_id)? else {
             return Ok(None);
         };
-        if inspection.tool_name != tool_name {
-            return Ok(None);
-        }
-
-        let is_pending = match kind {
-            ResumableToolCallKind::Approval => {
-                inspection.approval_status.as_deref() == Some("pending")
-            }
-            ResumableToolCallKind::Input => {
-                inspection.execution_status.as_deref() == Some("requested")
-            }
-        };
-        if !is_pending || inspection.completed_seq_id.is_some() || inspection.result.is_some() {
-            return Ok(None);
-        }
-
-        let session = self
-            .load_session(session_id)?
-            .ok_or_else(|| bt_core::BelltowerError::InvalidState("session not found".to_owned()))?;
-        let Some(request_identity) = ({
+        // Read the same local controller rows as the pending list. Copied
+        // history cannot supply an executable request.
+        let (run, approval) = {
             let store = self.store.lock().map_err(|_| {
                 bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned())
             })?;
-            match kind {
-                ResumableToolCallKind::Approval => store
-                    .load_approvals(session_id)?
-                    .into_iter()
-                    .find(|approval| {
-                        approval.call_id == call_id
-                            && approval.tool_name == tool_name
-                            && approval.status == "pending"
-                    })
-                    .map(|approval| {
-                        (
-                            approval.branch_id,
-                            approval.turn_id,
-                            approval.requested_seq_id,
-                        )
-                    }),
-                ResumableToolCallKind::Input => store
-                    .load_tool_runs(session_id)?
-                    .into_iter()
-                    .find(|run| {
-                        run.call_id == call_id
-                            && run.tool_name == tool_name
-                            && run.status == "requested"
-                    })
-                    .map(|run| (run.branch_id, run.turn_id, run.requested_seq_id)),
+            // Load the claimed approval first. If another process replaces
+            // it before we read the arguments, the claim will be stale.
+            let approval = match kind {
+                ResumableToolCallKind::Approval => {
+                    let Some(approval) = store
+                        .load_controller_approvals(session_id)?
+                        .into_iter()
+                        .find(|approval| {
+                            approval.call_id == call_id
+                                && approval.tool_name == tool_name
+                                && approval.status == "pending"
+                        })
+                    else {
+                        return Ok(None);
+                    };
+                    Some(approval)
+                }
+                ResumableToolCallKind::Input => None,
+            };
+            let Some(run) = store
+                .load_controller_tool_runs(session_id)?
+                .into_iter()
+                .find(|run| {
+                    run.call_id == call_id
+                        && run.tool_name == tool_name
+                        && run.status == "requested"
+                })
+            else {
+                return Ok(None);
+            };
+            if approval.as_ref().is_some_and(|a| {
+                a.turn_id != run.turn_id
+                    || a.branch_id != run.branch_id
+                    || a.requested_seq_id <= run.requested_seq_id
+            }) {
+                return Ok(None);
             }
-        }) else {
-            return Ok(None);
+            (run, approval)
         };
-        let branch_id = request_identity.0.ok_or_else(|| {
+        let PendingToolCallContext {
+            branch_id,
+            turn_id,
+            requested_seq_id,
+            settings_revision_id,
+        } = self.pending_tool_call_context(
+            session_id,
+            &call_id,
+            run.branch_id,
+            run.turn_id,
+            approval
+                .as_ref()
+                .map_or(run.requested_seq_id, |a| a.requested_seq_id),
+        )?;
+        let arguments = run.arguments.ok_or_else(|| {
             bt_core::BelltowerError::InvalidState(format!(
-                "tool call `{call_id}` is missing canonical branch metadata"
-            ))
-        })?;
-        let turn_id = request_identity.1.ok_or_else(|| {
-            bt_core::BelltowerError::InvalidState(format!(
-                "tool call `{call_id}` is missing canonical turn metadata"
-            ))
-        })?;
-        let settings_revision_id = self.settings_revision_for_turn(session_id, turn_id)?;
-        let requested_seq_id = request_identity.2.ok_or_else(|| {
-            bt_core::BelltowerError::InvalidState(format!(
-                "tool call `{call_id}` is missing canonical request sequence metadata"
-            ))
-        })?;
-        let arguments = inspection.arguments.ok_or_else(|| {
-            bt_core::BelltowerError::InvalidState(format!(
-                "tool call `{call_id}` is missing canonical arguments"
+                "tool call {call_id} is missing canonical arguments"
             ))
         })?;
         let branch = self.load_branch(session_id, branch_id)?.ok_or_else(|| {
@@ -468,42 +459,35 @@ impl BelltowerRuntime {
             expected_file_hash,
             settings_revision_id,
             tool_call: ToolCall {
-                tool_name: inspection.tool_name,
+                tool_name: run.tool_name,
                 call_id: call_id.to_string(),
                 arguments,
             },
-            approval_request_snapshot: inspection.approval_request_snapshot,
+            approval_request_snapshot: approval.and_then(|a| a.request_snapshot),
         }))
     }
 
-    pub(super) fn pending_tool_call_context(
+    fn pending_tool_call_context(
         &self,
         session_id: SessionId,
         call_id: &ToolCallId,
+        branch_id: Option<bt_core::BranchId>,
+        turn_id: Option<TurnId>,
+        requested_seq_id: Option<i64>,
     ) -> Result<PendingToolCallContext> {
-        let inspection = self
-            .inspect_tool_call(session_id, call_id.clone())?
-            .ok_or_else(|| {
-                bt_core::BelltowerError::InvalidState(format!(
-                    "pending tool call `{call_id}` is missing canonical inspection data"
-                ))
-            })?;
-        let branch_id = inspection.branch_id.ok_or_else(|| {
+        let missing = |field: &str| {
             bt_core::BelltowerError::InvalidState(format!(
-                "pending tool call `{call_id}` is missing canonical branch metadata"
+                "tool call {call_id} is missing canonical {field} metadata"
             ))
-        })?;
-        let turn_id = inspection.turn_id.ok_or_else(|| {
-            bt_core::BelltowerError::InvalidState(format!(
-                "pending tool call `{call_id}` is missing canonical turn metadata"
-            ))
-        })?;
-        let settings_revision_id = self.settings_revision_for_turn(session_id, turn_id)?;
-
+        };
+        let branch_id = branch_id.ok_or_else(|| missing("branch"))?;
+        let turn_id = turn_id.ok_or_else(|| missing("turn"))?;
+        let requested_seq_id = requested_seq_id.ok_or_else(|| missing("request sequence"))?;
         Ok(PendingToolCallContext {
             branch_id,
             turn_id,
-            settings_revision_id,
+            requested_seq_id,
+            settings_revision_id: self.settings_revision_for_turn(session_id, turn_id)?,
         })
     }
 
@@ -560,10 +544,17 @@ impl BelltowerRuntime {
             .into_iter()
             .filter(|approval| approval.status == "pending")
             .map(|approval| {
-                let context = self.pending_tool_call_context(session_id, &approval.call_id)?;
+                let context = self.pending_tool_call_context(
+                    session_id,
+                    &approval.call_id,
+                    approval.branch_id,
+                    approval.turn_id,
+                    approval.requested_seq_id,
+                )?;
                 Ok(PendingApprovalInspection {
                     call_id: approval.call_id,
                     tool_name: approval.tool_name,
+                    request_seq: context.requested_seq_id,
                     branch_id: context.branch_id,
                     turn_id: context.turn_id,
                     settings_revision_id: context.settings_revision_id,
@@ -616,18 +607,25 @@ impl BelltowerRuntime {
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default();
-                Some((run.call_id, prompt, choices, run.updated_at))
+                Some((run, prompt, choices))
             })
-            .map(|(call_id, prompt, choices, requested_at)| {
-                let context = self.pending_tool_call_context(session_id, &call_id)?;
+            .map(|(run, prompt, choices)| {
+                let context = self.pending_tool_call_context(
+                    session_id,
+                    &run.call_id,
+                    run.branch_id,
+                    run.turn_id,
+                    run.requested_seq_id,
+                )?;
                 Ok(PendingInputInspection {
-                    call_id,
+                    call_id: run.call_id,
                     prompt,
                     choices,
+                    request_seq: context.requested_seq_id,
                     branch_id: context.branch_id,
                     turn_id: context.turn_id,
                     settings_revision_id: context.settings_revision_id,
-                    requested_at,
+                    requested_at: run.updated_at,
                 })
             })
             .collect()
