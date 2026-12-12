@@ -10,7 +10,7 @@ use super::{
     connection_needs_auth_setup, connection_needs_launch_setup, connection_prompt_allows,
     connection_support_label, connection_supported, connection_supports_api_key_login,
     doctor_connection_detail, headless_display_name, render_headless_assistant_output,
-    resolve_model_selection, resolve_secret_input, should_fallback_to_local_connection,
+    resolve_local_model_selection, resolve_secret_input, should_fallback_to_local_connection,
 };
 use axum::routing::get;
 use axum::{Json, Router, serve};
@@ -67,21 +67,28 @@ async fn local_model_selection_uses_discovery_when_models_are_available() {
     config.models.backends[0].base_url = format!("http://{addr}").parse().expect("backend url");
 
     assert_eq!(
-        resolve_model_selection(&config, &local, None, true, None)
+        resolve_local_model_selection(&config, &config.connections[0], None, true)
             .await
-            .expect("recommend first discovered model"),
+            .expect("recommend first discovered model")
+            .0,
         "second"
     );
     config.connections[0].default_model = "first".to_owned();
     assert_eq!(
-        resolve_model_selection(&config, &local, None, true, None)
+        resolve_local_model_selection(&config, &config.connections[0], None, true)
             .await
-            .expect("prefer discoverable configured model"),
+            .expect("prefer discoverable configured model")
+            .0,
         "first"
     );
-    let error = resolve_model_selection(&config, &local, Some("other".to_owned()), true, None)
-        .await
-        .expect_err("reject unknown model when the inventory is available");
+    let error = resolve_local_model_selection(
+        &config,
+        &config.connections[0],
+        Some("other".to_owned()),
+        true,
+    )
+    .await
+    .expect_err("reject unknown model when the inventory is available");
     assert!(
         error
             .to_string()
@@ -92,15 +99,22 @@ async fn local_model_selection_uses_discovery_when_models_are_available() {
         .parse()
         .expect("custom connection url");
     assert_eq!(
-        resolve_model_selection(&config, &local, None, true, None)
+        resolve_local_model_selection(&config, &config.connections[0], None, true)
             .await
-            .expect("keep the configured model without a discovered inventory"),
+            .expect("keep the configured model without a discovered inventory")
+            .0,
         "first"
     );
     assert_eq!(
-        resolve_model_selection(&config, &local, Some(" other ".to_owned()), true, None)
-            .await
-            .expect("allow an explicit model without a discovered inventory"),
+        resolve_local_model_selection(
+            &config,
+            &config.connections[0],
+            Some(" other ".to_owned()),
+            true
+        )
+        .await
+        .expect("allow an explicit model without a discovered inventory")
+        .0,
         "other"
     );
 }

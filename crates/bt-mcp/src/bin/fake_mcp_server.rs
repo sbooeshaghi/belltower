@@ -4,6 +4,9 @@ use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
 fn main() -> io::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let stall_method = args.next();
+    let stall_file = args.next();
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = io::BufReader::new(stdin.lock());
@@ -17,6 +20,17 @@ fn main() -> io::Result<()> {
             .get("method")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if stall_method.as_deref() == Some(std::ffi::OsStr::new(method))
+            && let Some(path) = stall_file.as_ref().map(std::path::Path::new)
+            && path.exists()
+        {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            std::fs::write(path, listener.local_addr()?.to_string())?;
+            while path.exists() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            return Ok(());
+        }
         let params = frame.get("params").cloned().unwrap_or_else(|| json!({}));
         let result = match method {
             "initialize" => json!({
