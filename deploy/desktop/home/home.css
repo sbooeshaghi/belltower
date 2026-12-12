@@ -34,8 +34,7 @@ button.secondary { color:var(--ink); border-color:var(--line); background:var(--
 button.back { color:var(--muted); background:transparent; padding:3px 0; margin:0 0 20px; font-weight:450; }
 button:disabled { cursor:default; opacity:.55; }
 button:focus-visible,input:focus-visible { outline:2px solid #41896d; outline-offset:2px; }
-#directory,#empty,#previous { margin-top:26px; }
-#empty:not([hidden]) + #previous { margin-top:0; }
+#directory,#empty { margin-top:26px; }
 #opening-status:empty { display:none; }
 main:has(#home-page:not([hidden])) > :is(#opening-status,#error) { order:-1; align-self:center; margin:4px 0; }
 .workspace-row[aria-busy] { background:var(--hover); }

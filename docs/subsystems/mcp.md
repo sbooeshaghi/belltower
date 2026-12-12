@@ -67,6 +67,13 @@ Current interpretation:
 - `ready`: Belltower has a live server and a cached discovered tool inventory
 - `degraded`: the last MCP initialization, discovery, or call path failed and the reason is operator-visible
 
+Each enabled server has up to five seconds for discovery, including transport
+initialization and `tools/list`. Discovery runs across servers concurrently.
+A server that times out appears as degraded and contributes no tools to that
+discovery result. Healthy servers and built-in tools remain available. An
+interrupted stdio exchange closes its transport and terminates the managed
+child process. The next discovery request can reconnect and retry.
+
 The current operator/query surfaces are:
 
 - TUI `/mcp` and `/doctor`

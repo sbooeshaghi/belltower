@@ -87,16 +87,8 @@ impl LocalModelManager {
     /// Discover the first configured backend matching this inference endpoint.
     /// A disabled or unreachable match still identifies the backend, with no available models.
     pub async fn backend_for_endpoint(&self, endpoint: &Url) -> Option<ModelBackendDescriptor> {
-        let endpoint = normalized_base_url(endpoint);
-        let configured = self
-            .backends
-            .iter()
-            .find(|backend| normalized_base_url(&backend.base_url) == endpoint)?;
-        let mut backend = self.probe_backend(configured).await;
-        backend
-            .available_models
-            .retain(|model| !model.trim().is_empty());
-        Some(backend)
+        let configured = match_backend(&self.backends, endpoint, |backend| &backend.base_url)?;
+        Some(self.probe_backend(configured).await)
     }
 
     pub fn recommendations(&self) -> Result<ModelRecommendationsReport> {
@@ -140,7 +132,10 @@ impl LocalModelManager {
                         label: backend_label(&backend.kind),
                         base_url: backend.base_url.clone(),
                         status: ModelBackendStatus::Ready,
-                        available_models: parse_model_names(&backend.kind, value),
+                        available_models: parse_model_names(&backend.kind, value)
+                            .into_iter()
+                            .filter(|model| !model.trim().is_empty())
+                            .collect(),
                     },
                     Err(error) => ModelBackendDescriptor {
                         kind: backend.kind.clone(),
@@ -173,6 +168,25 @@ impl LocalModelManager {
             },
         }
     }
+}
+
+/// Select the first matching backend from a completed discovery pass.
+pub fn observed_backend_for_endpoint<'a>(
+    observations: &'a [ModelBackendDescriptor],
+    endpoint: &Url,
+) -> Option<&'a ModelBackendDescriptor> {
+    match_backend(observations, endpoint, |backend| &backend.base_url)
+}
+
+fn match_backend<'a, T>(
+    backends: &'a [T],
+    endpoint: &Url,
+    base_url: impl Fn(&T) -> &Url,
+) -> Option<&'a T> {
+    let endpoint = normalized_base_url(endpoint);
+    backends
+        .iter()
+        .find(|backend| normalized_base_url(base_url(backend)) == endpoint)
 }
 
 fn backend_label(kind: &ModelBackendKind) -> String {

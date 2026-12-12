@@ -531,6 +531,41 @@ fn mirrored_fields_capture_related_session_delivery_and_resolution() {
     assert!(settlement_summary.contains(&resulting_turn_id.to_string()));
 }
 
+fn request_manifest(
+    session: &SessionRecord,
+    turn: TurnId,
+    branch: BranchId,
+    ordinal: u32,
+    model: &str,
+    input: Message,
+) -> bt_core::ContextManifest {
+    let request = bt_core::CompletionRequest {
+        connection_id: session.connection_id.clone(),
+        model: model.into(),
+        messages: vec![input],
+        provider_endpoint: None,
+        system_prompt: None,
+        tools: vec![],
+        structured_output: None,
+        max_tokens: None,
+        seed: None,
+        temperature: None,
+        thinking: None,
+    };
+    bt_core::ContextManifest::from_completion_request(
+        turn,
+        branch,
+        ordinal,
+        "openai",
+        model,
+        1,
+        None,
+        &request,
+        ordinal == 2,
+        &[],
+    )
+}
+
 #[test]
 fn otlp_export_sets_openinference_span_kinds_and_llm_io() {
     let session = session();
@@ -557,9 +592,10 @@ fn otlp_export_sets_openinference_span_kinds_and_llm_io() {
             branch_id,
             SpanKind::Agent,
             EventPayload::MessageAppended {
-                message: user_message,
+                message: user_message.clone(),
             },
-        ),
+        )
+        .with_turn_id(turn_id),
         EventEnvelope::new(
             session.session_id,
             branch_id,
@@ -579,20 +615,27 @@ fn otlp_export_sets_openinference_span_kinds_and_llm_io() {
             session.session_id,
             branch_id,
             SpanKind::Llm,
-            EventPayload::CompletionRequested {
-                llm_call_ordinal: 1,
-                provider: "openai".to_owned(),
-                model: "o4-mini".to_owned(),
-                message_count: 1,
+            EventPayload::TurnContextManifestRecorded {
+                manifest: request_manifest(
+                    &session,
+                    turn_id,
+                    branch_id,
+                    1,
+                    "o4-mini",
+                    user_message,
+                ),
             },
         )
         .with_turn_id(turn_id),
         EventEnvelope::new(
             session.session_id,
             branch_id,
-            SpanKind::Agent,
-            EventPayload::MessageAppended {
-                message: assistant_message,
+            SpanKind::Llm,
+            EventPayload::CompletionRequested {
+                llm_call_ordinal: 1,
+                provider: "openai".to_owned(),
+                model: "o4-mini".to_owned(),
+                message_count: 1,
             },
         )
         .with_turn_id(turn_id),
@@ -637,6 +680,15 @@ fn otlp_export_sets_openinference_span_kinds_and_llm_io() {
                 }),
                 finish_reason: "stop".to_owned(),
                 latency_ms: 42,
+            },
+        )
+        .with_turn_id(turn_id),
+        EventEnvelope::new(
+            session.session_id,
+            branch_id,
+            SpanKind::Agent,
+            EventPayload::MessageAppended {
+                message: assistant_message,
             },
         )
         .with_turn_id(turn_id),
@@ -746,6 +798,116 @@ fn otlp_export_sets_openinference_span_kinds_and_llm_io() {
         event_attr(llm_span, "completion.chunk", "belltower.delta_text_preview")
             .and_then(|value| value["stringValue"].as_str()),
         Some("This repo contains Belltower.")
+    );
+}
+
+#[test]
+fn otlp_links_mail_and_compacted_context_to_their_own_calls() {
+    let session = session();
+    let branch = BranchId::new();
+    let turn = TurnId::new();
+    let event = |kind, payload| {
+        EventEnvelope::new(session.session_id, branch, kind, payload).with_turn_id(turn)
+    };
+    let append = |role, text: &str| {
+        event(
+            SpanKind::Agent,
+            EventPayload::MessageAppended {
+                message: Message::text(role, text),
+            },
+        )
+    };
+    let call = |ordinal, input: Message| {
+        let manifest = request_manifest(&session, turn, branch, ordinal, "model", input);
+        [
+            event(
+                SpanKind::Llm,
+                EventPayload::TurnContextManifestRecorded { manifest },
+            ),
+            event(
+                SpanKind::Llm,
+                EventPayload::CompletionRequested {
+                    llm_call_ordinal: ordinal,
+                    provider: "openai".into(),
+                    model: "model".into(),
+                    message_count: 1,
+                },
+            ),
+            event(
+                SpanKind::Llm,
+                EventPayload::CompletionFinished {
+                    llm_call_ordinal: ordinal,
+                    provider: "openai".into(),
+                    model: "model".into(),
+                    serving_provider: None,
+                    cost: None,
+                    finish_reason: "stop".into(),
+                    latency_ms: 5,
+                    usage: bt_core::TokenUsage {
+                        reported: Some(true),
+                        prompt_tokens: 2,
+                        completion_tokens: 1,
+                        total_tokens: 3,
+                        cache_read_tokens: None,
+                        cache_write_tokens: None,
+                        reasoning_tokens: None,
+                    },
+                },
+            ),
+        ]
+    };
+    // The parent assignment enters context through the mailbox. The journal's
+    // last message belongs to a different branch and was never sent.
+    let mut events = vec![EventEnvelope::new(
+        session.session_id,
+        BranchId::new(),
+        SpanKind::Agent,
+        EventPayload::MessageAppended {
+            message: Message::text(Role::User, "other branch"),
+        },
+    )];
+    events.extend(call(1, Message::text(Role::User, "parent assignment")));
+    events.push(append(Role::Assistant, "progress"));
+    events.push(append(Role::User, "new instructions"));
+    events.extend(call(
+        bt_core::post_tool_maintenance_ordinal(2),
+        Message::text(Role::User, "summary request"),
+    ));
+    events.extend(call(2, Message::text(Role::System, "compact excerpt")));
+    events.push(append(Role::Assistant, "final answer"));
+
+    let document: Value =
+        serde_json::from_str(&crate::export_otlp_json(&session, &events, None).unwrap()).unwrap();
+    let calls = spans_by_name(&document, "llm_call");
+    assert_eq!(calls.len(), 3);
+    let messages = |span: &Value, key| -> Value {
+        serde_json::from_str(
+            span_attr(span, key).unwrap()["stringValue"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        messages(calls[0], "input.value")[0]["content"],
+        "parent assignment"
+    );
+    assert_eq!(
+        messages(calls[0], "output.value"),
+        serde_json::json!([{"role":"assistant","content":"progress"}])
+    );
+    assert_eq!(
+        messages(calls[1], "input.value")[0]["content"],
+        "summary request"
+    );
+    assert!(span_attr(calls[1], "output.value").is_none());
+    assert_eq!(
+        messages(calls[2], "input.value")[0]["content"],
+        "compact excerpt"
+    );
+    assert_eq!(
+        messages(calls[2], "output.value")[0]["content"],
+        "final answer"
     );
 }
 
@@ -882,6 +1044,10 @@ fn otlp_turn_root_input_stays_turn_local_when_history_exists() {
         .unwrap_or_default();
     assert!(turn_input.contains("List the workspace files."));
     assert!(!turn_input.contains("This repo contains Belltower."));
+    // The user message belongs to this turn, but a request snapshot is absent.
+    let call = span_by_name(&document, "llm_call");
+    assert!(span_attr(call, "input.value").is_none());
+    assert!(span_attr(call, "llm.input_messages.0.message.role").is_none());
 }
 
 #[test]
@@ -913,7 +1079,7 @@ fn otlp_export_sets_tool_io_and_event_previews() {
             },
         },
     );
-    let events = vec![
+    let mut events = vec![
         EventEnvelope::new(
             session.session_id,
             branch_id,
@@ -978,9 +1144,26 @@ fn otlp_export_sets_tool_io_and_event_previews() {
         .with_turn_id(turn_id),
     ];
 
+    events.push(
+        EventEnvelope::new(
+            session.session_id,
+            branch_id,
+            SpanKind::Tool,
+            EventPayload::ToolCallRequested {
+                call_id: ToolCallId::new("call_1"),
+                tool_name: "read".into(),
+                arguments: serde_json::json!({"path": "other.toml"}),
+            },
+        )
+        .with_turn_id(turn_id),
+    );
+
     let otlp = export_session(&session, &[], &events, ExportFormat::Otlp).expect("otlp export");
     let document: Value = serde_json::from_str(&otlp.content).expect("valid otlp json");
-    let tool_span = span_by_name(&document, "tool_execution");
+    let tools = spans_by_name(&document, "tool_execution");
+    assert_eq!(tools.len(), 2);
+    let tool_span = tools[0];
+    assert!(span_attr(tools[1], "output.value").is_none());
 
     assert_eq!(
         span_attr(tool_span, "openinference.span.kind")

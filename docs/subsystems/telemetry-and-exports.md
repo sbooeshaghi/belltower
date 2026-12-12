@@ -185,6 +185,19 @@ The current `bt-otel` export now maps the canonical store into richer OpenInfere
   `session.related_message.settled` event records the exact obligation, terminal
   reply, outcome kind, and settling turn.
 
+Each `llm_call` represents one admitted request. The exporter matches its
+context manifest by branch, turn and call ordinal. It reads the input messages
+from the recorded request, including mailbox deliveries and compacted excerpts
+in the order the agent used them. When the snapshot is unavailable, the span
+omits its input bundle. Conversation history alone cannot establish what the
+provider received.
+
+The runtime closes the provider stream before it appends the assistant's
+answer and proposed tool calls. Those messages belong to the corresponding
+primary call in that turn. They do not extend its measured duration. User
+follow-ups, tool results and maintenance calls stay separate. Each new tool
+request begins a distinct span even when the provider reuses a call ID.
+
 Portable session bundles preserve each session's own mailbox event copy. When
 related parent and child bundles are imported into the same store, projections
 reconstruct sent/received state from those canonical events; exporters do not

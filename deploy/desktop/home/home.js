@@ -1,7 +1,7 @@
 const el = id => document.getElementById(id);
 const send = (action, value = "", extra = {}) => window.webkit.messageHandlers.desktop.postMessage({action, value, ...extra});
-let entries = [], info = {}, needsSignIn = false, opening = "";
-let autoOpen = true, preferred = "", joinedReady = false;
+let entries = [], info = {}, opening = "";
+let autoOpen = true, preferred = "";
 let requestingDefault = false, formOrigin = "home";
 let hosts = [];
 
@@ -14,7 +14,7 @@ function stayOnHome() {
 function openDefault() {
   if (!autoOpen || opening || !info.stage || el("home-page").hidden) return;
   const available = entries.filter(row => row.device ? info.local :
-    joinedReady && !hosts.some(host => host.route === row.route && !host.online));
+    !hosts.some(host => host.route === row.route && !host.online));
   const entry = available.find(row => row.key === preferred) || available[0];
   if (!entry) return;
   autoOpen = false;
@@ -47,17 +47,9 @@ window.showPage = (next, automatic = false, key = "") => {
 window.completeLocalDraft = text => { if (el("home-note").value === text) el("home-note").value = ""; };
 window.showError = message => { el("error").textContent = message; el("error").hidden = false; };
 window.joinError = message => { window.showPage("join"); window.showError(message); };
-function emptyState() {
-  el("directory").hidden = !entries.length;
-  el("previous").hidden = needsSignIn || !info.canResume || entries.length > 0 || Boolean(info.local);
-  el("empty").hidden = entries.length > 0 || hosts.length > 0;
-  el("empty").textContent = "Start on this Mac. No account needed.";
-}
-window.showDirectory = (next, signedOut = false, verifiedJoined = false, owned = []) => {
+window.showDirectory = (next, signedOut = false, owned = []) => {
   hosts = owned;
   entries = next.slice().sort((a, b) => (b.opened || 0) - (a.opened || 0));
-  needsSignIn = signedOut;
-  joinedReady = verifiedJoined;
   const selector = el("home-destination");
   selector.replaceChildren(new Option("This Mac",""));
   for (const row of entries.filter(row => row.device || !hosts.some(host => host.route === row.route)))
@@ -116,7 +108,8 @@ window.showDirectory = (next, signedOut = false, verifiedJoined = false, owned =
     list.append(head, ...group.map(rowFor));
   }
   window.setOpening(opening);
-  emptyState();
+  el("directory").hidden = !entries.length;
+  el("empty").hidden = entries.length > 0 || hosts.length > 0;
   openDefault();
 };
 window.setOpening = key => {
@@ -154,7 +147,6 @@ for (const button of document.querySelectorAll(".back")) button.onclick = () => 
   else send("home");
 };
 for (const button of el("home-settings-nav").querySelectorAll("[data-page]")) button.onclick = () => window.showPage(button.dataset.page);
-el("previous").onclick = () => send("resume");
 el("home-signin").onclick = el("account-signin").onclick = () => send("signin");
 el("create-form").onsubmit = event => {
   event.preventDefault();
@@ -191,7 +183,6 @@ window.showHost = state => {
   el("engine").hidden = !["new","stopped","error"].includes(stage);
   el("log").hidden = !["error","preparing"].includes(stage);
   el("stop").hidden = !info.managed || !["approval","online","connecting","local","error"].includes(stage);
-  emptyState();
   openDefault();
 };
 for (const id of ["stop","engine","log"]) el(id).onclick = () => send(id);

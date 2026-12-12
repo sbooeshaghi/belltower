@@ -2,21 +2,6 @@
 use super::*;
 
 impl BelltowerRuntime {
-    pub(super) fn record_participants(&self, session: SessionId, branch: BranchId) -> Result<()> {
-        let Some(names) = self.participant_directory(session)? else {
-            return Ok(());
-        };
-        self.ensure_session_started_for(session, branch)?;
-        let mut store = self
-            .store
-            .lock()
-            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
-        if let Some((event, seq)) = store.record_participants(session, branch, names)? {
-            self.publish_committed_event(&store, event, seq);
-        }
-        Ok(())
-    }
-
     /// Record a collaborator's words in branch history without admitting a turn.
     pub fn post_chat(
         &self,

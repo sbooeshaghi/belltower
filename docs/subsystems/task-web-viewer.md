@@ -269,6 +269,8 @@ Every message, including a literal `@agent`, is a human chat post. The pair
 can download the conversation as a native trace. The browser keeps its own
 draft and pending message ID so a retry can acknowledge the original post.
 
+An existing live conversation owns its text, attachment and pending send while switching chats in the same workspace view. Retrying unchanged content on the same branch uses the original message ID, destination and resolved mentions even while the roster reloads. If the host confirms a queued message was dropped, the next explicit send starts a new request. A late response belongs to the submitting conversation. It can clear only the acknowledged draft. Native web shows the serving address in the workspace label.
+
 The offline example also previews workspace switching, chat audiences and
 direct messages. Messages composed in that example stay in the browser tab.
 Use the workspace menu to switch or create a browser-local workspace. Choose the
