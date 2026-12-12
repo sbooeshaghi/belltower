@@ -1157,7 +1157,7 @@ pub(crate) fn render_session_output(inspection: &SessionInspection) -> String {
     };
 
     format!(
-        "Session {}\nStatus: {:?}  Runtime: {}\nProject: {}\nConnection: {}  Model: {}\nActive branch: {}  Total branches: {}\nTurns: {}  Messages: {}  Tool calls: {}\nApprovals: {} total, {} pending\nRaw chunks: {}  Last seq: {}\nControls: cancel_requested={}  pending_steer={}\n{}",
+        "Session {}\nStatus: {:?}  Runtime: {}\nProject: {}\nConnection: {}  Model: {}\nActive branch: {}  Total branches: {}\nTurns: {}  Messages: {}  Tool calls: {}\nApprovals: {} decided, {} pending\nRaw chunks: {}  Last seq: {}\nControls: cancel_requested={}  pending_steer={}\n{}",
         short_id_string(&inspection.session.session_id.to_string()),
         inspection.session.status,
         render_runtime_state(inspection.runtime_state),
@@ -1169,7 +1169,9 @@ pub(crate) fn render_session_output(inspection: &SessionInspection) -> String {
         inspection.turn_count,
         inspection.message_count,
         inspection.tool_call_count,
-        inspection.approval_count,
+        inspection
+            .approval_count
+            .saturating_sub(inspection.pending_approval_count),
         inspection.pending_approval_count,
         inspection.raw_chunk_count,
         inspection

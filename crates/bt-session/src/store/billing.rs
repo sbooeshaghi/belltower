@@ -341,16 +341,12 @@ impl SqliteSessionStore {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .map_err(storage_error)?;
-        let tool_calls = u64::from(Self::committed_tool_call_count(db, session)?);
         if let Some(cached) = db.query_row("SELECT usage FROM session_usage_cache WHERE session_id=?1 AND through_event=?2 AND through_chunk=?3",
             params![sid,through_event,through_chunk], |row|row.get::<_,String>(0)).optional().map_err(storage_error)? {
-            let mut view: UsageView = serde_json::from_str(&cached)?;
-            // Cache rows can outlive the code that originally derived the tool total.
-            view.summary.tool_calls = tool_calls;
-            return Ok(view);
+            return Ok(serde_json::from_str(&cached)?);
         }
         let mut summary = SessionUsageSummary {
-            tool_calls,
+            tool_calls: u64::from(Self::committed_tool_call_count(db, session)?),
             ..Default::default()
         };
         let mut evidence = Vec::new();
