@@ -8,9 +8,9 @@ Belltower is an open-source Rust harness built around a **session trace**. It re
 
 ## Install Belltower
 
-**Mac app preview v0.1.13** · macOS 13 or later · [Download for Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.13/Belltower-Apple-silicon.zip) · [Download for Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.13/Belltower-Intel.zip) · [GitHub release and checksums](https://github.com/sbooeshaghi/belltower/releases/tag/v0.1.13)
+**Mac app v0.1.13** · macOS 13 or later · [Download for Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.13/Belltower-Apple-silicon-notarized.zip) · [Download for Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.13/Belltower-Intel-notarized.zip) · [GitHub release and checksums](https://github.com/sbooeshaghi/belltower/releases/tag/v0.1.13)
 
-Find your chip in **Apple menu → About This Mac**. Open the matching ZIP, drag **Belltower.app** into **Applications**, and open it. This preview is ad-hoc signed and awaiting Apple notarization. [First-open guidance](https://support.apple.com/en-us/102445)
+Find your chip in **Apple menu → About This Mac**. Open the matching ZIP, drag **Belltower.app** into **Applications**, and open it. Both downloads are signed with Developer ID and notarized by Apple.
 
 Open an invitation to join someone’s workspace. To start on your Mac, choose **Open local chat** and start Docker if prompted. Belltower creates your first workspace automatically. Choose **Share via OpenSci** when you want to invite someone.
 
@@ -22,7 +22,7 @@ Open an invitation to join someone’s workspace. To start on your Mac, choose *
 
 **Ask your agent to install the Mac app**
 
-> Install the Belltower Mac preview linked in the sbooeshaghi/belltower README. Choose the ZIP for my Mac, verify its published SHA-256, and put Belltower.app in Applications. Leave the first-open approval to me.
+> Install the notarized Belltower Mac app linked in the sbooeshaghi/belltower README. Choose the ZIP for my Mac, verify its published SHA-256, and put Belltower.app in Applications. Leave the first-open approval to me.
 
 [Copy a prompt for the Mac app, Mac CLI, or Ubuntu host](https://opensci.chat/download/#agent)
 

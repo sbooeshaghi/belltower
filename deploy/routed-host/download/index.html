@@ -16,20 +16,20 @@
       <h1 id="app-title">Belltower for Mac</h1>
       <p class="intro">Start a local workspace or open an invitation from a teammate.</p>
       <p><a href="#cli">Use the CLI on Mac, Windows or Linux</a></p>
-      <p class="release">Developer preview v0.1.13 · macOS 13 or later · Awaiting Apple notarization</p>
+      <p class="release">v0.1.13 · macOS 13 or later · Signed with Developer ID and notarized by Apple</p>
       <div class="actions">
-        <a class="button primary" href="v0.1.13/Belltower-Apple-silicon.zip" download>Download for Apple silicon</a>
-        <a class="button" href="v0.1.13/Belltower-Intel.zip" download>Download for Intel</a>
+        <a class="button primary" href="v0.1.13-notarized/Belltower-Apple-silicon-notarized.zip" download>Download for Apple silicon</a>
+        <a class="button" href="v0.1.13-notarized/Belltower-Intel-notarized.zip" download>Download for Intel</a>
       </div>
       <p class="hint">Check Apple menu → About This Mac. An Apple M-series chip uses the Apple silicon download.</p>
       <ol>
         <li>Open the ZIP and drag <strong>Belltower.app</strong> into <strong>Applications</strong>.</li>
-        <li>Open Belltower. If macOS blocks the first launch and you trust the download, go to <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>. <a href="https://support.apple.com/en-us/102445">Apple’s first-open guidance</a></li>
+        <li>Open <strong>Belltower</strong> from Applications.</li>
       </ol>
       <p>Joining someone? Reopen their invitation and choose <strong>Open in Belltower</strong>. To start on your Mac, choose <strong>Open local chat</strong> and start Docker if prompted. Local work needs no OpenSci account.</p>
       <details><summary>Verify your download</summary>
         <p>Compare <code>shasum -a 256</code> of your ZIP with its published checksum.</p>
-        <p><a href="v0.1.13/Belltower-Apple-silicon.zip.sha256">Apple silicon SHA-256</a> · <a href="v0.1.13/Belltower-Intel.zip.sha256">Intel SHA-256</a></p>
+        <p><a href="v0.1.13-notarized/Belltower-Apple-silicon-notarized.zip.sha256">Apple silicon SHA-256</a> · <a href="v0.1.13-notarized/Belltower-Intel-notarized.zip.sha256">Intel SHA-256</a></p>
       </details>
     </section>
 
@@ -51,7 +51,7 @@
     <section id="agent" aria-labelledby="agent-title">
       <h2 id="agent-title">Ask your agent to install it</h2>
       <details name="prompts" open><summary>Mac app</summary>
-        <p id="app-prompt" class="prompt">Install the Belltower Mac preview from https://opensci.chat/download/. Choose the ZIP for my Mac, verify its SHA-256, and put Belltower.app in Applications. Leave any macOS approval to me.</p>
+        <p id="app-prompt" class="prompt">Install the notarized Belltower Mac app from https://opensci.chat/download/. Choose the ZIP for my Mac, verify its SHA-256, and put Belltower.app in Applications. Leave any macOS approval to me.</p>
         <button hidden data-copy="app-prompt">Copy Mac app prompt</button>
       </details>
       <details name="prompts"><summary>Mac CLI</summary>

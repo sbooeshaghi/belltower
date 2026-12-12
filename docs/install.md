@@ -7,7 +7,7 @@
 
 ## Install the Mac app
 
-Visit [Download Belltower](https://opensci.chat/download/) and choose **Apple silicon** or **Intel**. Apple menu → **About This Mac** identifies your chip. The app requires macOS 13 or later. Open the ZIP, move **Belltower.app** to **Applications**, and open it. This preview is ad-hoc signed. Apple notarization is pending. [Apple’s first-open guidance](https://support.apple.com/en-us/102445)
+Visit [Download Belltower](https://opensci.chat/download/) and choose **Apple silicon** or **Intel**. Apple menu → **About This Mac** identifies your chip. The app requires macOS 13 or later. Open the ZIP, move **Belltower.app** to **Applications**, and open it. Both downloads are signed with Developer ID and notarized by Apple.
 
 For an invitation, open the original link and choose **Open in Belltower**. For local work, choose **Open local chat** and start Docker if prompted. Belltower creates your first workspace and opens your draft. You can use it without an OpenSci account. [Desktop guide](../deploy/desktop/README.md) · [Copy an installation prompt for your agent](https://opensci.chat/download/#agent)
 

@@ -4,9 +4,9 @@ Belltower uses the same workspace UI in the desktop app and the browser. A Mac c
 
 ## Open the app
 
-Choose **Apple silicon** or **Intel** on the [OpenSci download page](https://opensci.chat/download/). Both ZIPs include the workspace runtime. Open the ZIP, move **Belltower.app** to **Applications**, and open it. The preview supports macOS 13 or later. It has an ad-hoc signature and is awaiting Apple notarization. [Apple’s first-open guidance](https://support.apple.com/en-us/102445) · [Mac CLI](https://opensci.chat/download/#cli) · [Agent installation prompts](https://opensci.chat/download/#agent)
+Choose **Apple silicon** or **Intel** on the [OpenSci download page](https://opensci.chat/download/). Both ZIPs include the workspace runtime. Open the ZIP, move **Belltower.app** to **Applications**, and open it. The app requires macOS 13 or later. Both downloads are signed with Developer ID and notarized by Apple. [Mac CLI](https://opensci.chat/download/#cli) · [Agent installation prompts](https://opensci.chat/download/#agent)
 
-[GitHub Releases](https://github.com/sbooeshaghi/belltower/releases/latest) also publishes the Mac preview. OpenSci and GitHub can offer different versions. Use the `.zip.sha256` file beside the ZIP you downloaded.
+On [GitHub Releases](https://github.com/sbooeshaghi/belltower/releases/latest), choose the ZIP ending in `-notarized.zip` for your chip. The ZIPs without that suffix are the original ad hoc previews. Verify your download against its matching `.zip.sha256` file.
 
 **To join**, follow an invitation and choose **Open in Belltower** or **Continue in browser**. Sign in with ORCID if prompted, then accept the invitation to open its workspace. You can also paste an invitation or chat link under **Workspace → Join via link…**. Guests can join without installing Docker or setting up provider keys.
 

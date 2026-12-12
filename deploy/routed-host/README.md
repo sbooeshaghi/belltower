@@ -70,7 +70,9 @@ The root page opens a host-issued invitation or chat link. `GET /health` identif
 
 OpenSci serves [its public download page](https://opensci.chat/download/) and versioned Mac ZIPs as static files. To host it, include [download-apache.conf](download-apache.conf) in the OpenSci TLS virtual host before the catch-all proxy. Put the contents of [download](download/) in `/srv/opensci/downloads/`. Keep this public directory separate from host state and journals.
 
-The [tagged Mac build](../desktop/README.md#build-from-source) attaches both ZIPs and their `.sha256` files to the GitHub release after both architectures pass. Fetch the four assets for that tag directly onto the staging host, verify both checksums, and place them under `/srv/opensci/downloads/<tag>/` before updating the links in `index.html`. Use a new version directory when replacing a preview with a notarized build. The router can stay online during download-page updates.
+The [tagged Mac build](../desktop/README.md#build-from-source) attaches ad hoc previews to GitHub after both architectures pass. For public distribution, sign the helper and app with Developer ID, submit each build to Apple, and staple the accepted tickets. Verify the ticket, signature and Gatekeeper assessment on each app after extracting the final ZIP. Publish both `-notarized.zip` files and their matching `.sha256` files as separate assets on the same release.
+
+Fetch the four notarized assets onto the staging host from GitHub. Verify both checksums, place the files under `/srv/opensci/downloads/<tag>-notarized/`, then update the links in `index.html`. Keep earlier ZIPs at their original URLs. The router stays online during download updates.
 
 Installations that share a domain with a separate gateway can use the [path-specific Apache rules](apache.conf). In either configuration, keep OAuth query strings and invitation links out of access logs. The router keeps sign-in sessions in memory. Restarting it requires a fresh browser sign-in and hosts reconnect automatically.
 
