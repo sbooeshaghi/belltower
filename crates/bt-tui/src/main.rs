@@ -105,8 +105,8 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, Wrap};
 use runtime_loop::{ChatExit, ChatOpenMode, run_chat};
 use session_loader::{
-    load_full_transcript, load_session_state, load_transcript_page, matching_sessions,
-    open_chat_session, resolve_connection, resume_candidates, session_title, sorted_sessions,
+    load_full_transcript, load_session_state, matching_sessions, open_chat_session,
+    resolve_connection, resume_candidates, session_title, sorted_sessions,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
@@ -125,18 +125,15 @@ pub(crate) use text_utils::{
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
-pub(crate) use transcript_helpers::{
-    errors_look_equivalent, merge_messages, merge_operator_commands, operator_command_print_key,
-};
-use transcript_view::{
-    compare_transcript_seq_ids, merged_rendered_transcript_entries, render_operator_command,
-};
+pub(crate) use transcript_helpers::{errors_look_equivalent, operator_command_print_key};
+use transcript_view::{merged_rendered_transcript_entries, render_operator_command};
 pub(crate) use user_surface::{composer_text_area_rect, composer_wrap_width, user_surface_style};
 
 const COMMAND_NOTICE_TTL: Duration = Duration::from_secs(5);
 const METADATA_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const FALLBACK_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const QUEUE_REFRESH_INTERVAL: Duration = Duration::from_millis(100);
+const EVENT_STREAM_CAPACITY: usize = 128;
 const EVENT_STREAM_RETRY_MAX_DELAY: Duration = Duration::from_secs(5);
 const DETACH_EXIT_CODE: i32 = 75;
 const BOTTOM_PANEL_ACTIVE_HEIGHT: u16 = 7;
@@ -510,11 +507,10 @@ struct RecordedOperatorCommand {
 }
 
 #[derive(Clone, Debug)]
-struct LoadedTranscriptPage {
+struct LoadedTranscript {
     messages: Vec<Message>,
     message_seq_ids: Vec<Option<i64>>,
     operator_commands: Vec<RecordedOperatorCommand>,
-    has_more_before: bool,
     last_event_id: Option<i64>,
 }
 
@@ -652,14 +648,12 @@ struct ChatApp {
     command_task_detail: Option<String>,
     pending_session_load: Option<JoinHandle<std::result::Result<LoadedSessionState, String>>>,
     pending_resume_command_raw_input: Option<String>,
-    pending_history_backfill: Option<JoinHandle<std::result::Result<LoadedTranscriptPage, String>>>,
     pending_shell_command: Option<String>,
     pending_approval: Option<JoinHandle<std::result::Result<(), String>>>,
     pending_approval_started_at: Option<Instant>,
     pending_approval_context: Option<PendingApprovalAction>,
     cancel_requested: bool,
-    stream_task: Option<JoinHandle<()>>,
-    stream_updates: Option<mpsc::Receiver<ChatStreamUpdate>>,
+    event_stream: Option<ChatStream>,
     last_event_id: Option<i64>,
     stream_retry_at: Option<Instant>,
     stream_retry_attempt: u8,
@@ -671,16 +665,14 @@ struct ChatApp {
     printed_message_ids: BTreeSet<String>,
     printed_tool_call_ids: BTreeSet<String>,
     printed_operator_command_keys: BTreeSet<String>,
-    has_more_history_before: bool,
     last_refresh: Instant,
     last_metadata_refresh: Instant,
     last_queue_refresh: Instant,
 }
 
-enum ChatStreamUpdate {
-    Event(Box<EventEnvelope>),
-    Error(String),
-    Closed,
+struct ChatStream {
+    task: JoinHandle<Result<(), String>>,
+    events: mpsc::Receiver<EventEnvelope>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -780,16 +772,12 @@ struct PendingApprovalAction {
 struct LoadedSessionState {
     session: SessionRecord,
     branch_id: BranchId,
-    messages: Vec<Message>,
-    message_seq_ids: Vec<Option<i64>>,
-    operator_commands: Vec<RecordedOperatorCommand>,
-    has_more_history_before: bool,
+    transcript: LoadedTranscript,
     sessions: Vec<SessionRecord>,
     branches: Vec<BranchRecord>,
     connections: Vec<ConnectionDescriptor>,
     connection_model: Option<String>,
     connection_models: Vec<ConnectionModelInventory>,
-    last_event_id: Option<i64>,
     queue_inspection: SessionQueueInspection,
 }
 
@@ -841,6 +829,7 @@ impl ApprovalMenuChoice {
 
 #[derive(Debug)]
 struct PendingMessageSubmission {
+    branch_id: BranchId,
     preview: String,
     handle: JoinHandle<std::result::Result<SendMessageResponse, String>>,
 }

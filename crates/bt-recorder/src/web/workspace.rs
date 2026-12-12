@@ -9,7 +9,7 @@ use axum::{
     response::Response,
     routing::get,
 };
-use bt_core::{EventPayload, SessionId, SessionUsageSummary};
+
 use bt_session::{PortableSessionBundleImporter, SqliteSessionStore};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -20,7 +20,6 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const PAGE_SIZE: usize = 500;
 const FILE_LIMIT: u64 = 1024 * 1024;
 const ARCHIVE_LIMIT: u64 = 64 * FILE_LIMIT;
 
@@ -95,7 +94,8 @@ impl Workspace {
         // Legacy report links may point to a child bundle later in the manifest.
         let mut sessions = Vec::new();
         for (record, report) in imported {
-            let (events, usage) = conversation(&store, record.session_id)?;
+            let events = crate::native::conversation(&store, record.session_id)?;
+            let usage = store.exact_session_usage(record.session_id)?;
             let reports = crate::native::report_labels(&store, record.session_id)?;
             sessions.push(json!({
                 "session": record, "events": events, "usage": usage, "hash": report.bundle_hash,
@@ -157,42 +157,6 @@ fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn conversation(
-    store: &SqliteSessionStore,
-    session: SessionId,
-) -> Result<(Vec<bt_core::EventEnvelope>, SessionUsageSummary)> {
-    let mut events = Vec::new();
-    let usage = store.exact_session_usage(session)?;
-    let mut after = None;
-    loop {
-        let page = store.load_events_after(session, after, PAGE_SIZE)?;
-        let count = page.len();
-        after = page.last().and_then(|event| event.seq_id);
-        events.extend(page.into_iter().filter(|e| {
-            matches!(&e.payload, EventPayload::CompletionChunk { deltas, .. } if deltas.iter().any(|d| matches!(d, bt_core::CompletionDelta::Finished { .. } | bt_core::CompletionDelta::OpenToolCall { .. } | bt_core::CompletionDelta::AppendToolCallArguments { .. }))) || matches!(
-                e.payload,
-                EventPayload::SessionParticipantsRecorded { .. }
-                    | EventPayload::MessageAppended { .. }
-                    | EventPayload::TurnStarted { .. }
-                    | EventPayload::TurnFinished { .. }
-                    | EventPayload::ToolCallRequested { .. }
-                    | EventPayload::ToolExecutionFinished { .. }
-                    | EventPayload::ToolApprovalRequested { .. }
-                    | EventPayload::ToolApprovalResolved { .. }
-                    | EventPayload::SessionSpawned { .. }
-                    | EventPayload::SessionQueuedMessageEnqueued { .. }
-                    | EventPayload::SessionQueuedMessageResolved { .. }
-                    | EventPayload::CompletionFinished { .. }
-                    | EventPayload::SessionError { .. }
-                    | EventPayload::RelatedSessionMessageRecorded { .. }
-            )
-        }));
-        if count < PAGE_SIZE {
-            return Ok((events, usage));
-        }
-    }
-}
-
 async fn archive(State(workspace): State<Workspace>) -> Response {
     match workspace.archive {
         Some(bytes) => {
@@ -226,6 +190,7 @@ pub(super) fn router(manifest: &Path) -> Result<Router> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bt_core::SessionUsageSummary;
 
     #[test]
     fn recorded_workspace_exposes_usage_for_each_session() -> Result<()> {

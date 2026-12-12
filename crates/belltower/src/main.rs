@@ -9,17 +9,18 @@ use bt_client::{BelltowerClient, ClientError};
 use bt_core::{
     AuthMethodKind, BelltowerConfig, BelltowerError, BranchId, ConnectionDescriptor, ConnectionId,
     ConnectionModelInventory, ConnectionReadinessInspection, ConnectionSupportState, Message,
-    ModelBackendStatus, PortableHash, Result, Role, SessionBundleArtifactMode, SessionId,
-    StartupTrace, config_dir, config_path, persist_connection_default_model,
-    persist_default_connection, persist_web_search_backend,
+    ModelBackendDescriptor, ModelBackendStatus, PortableHash, Result, Role,
+    SessionBundleArtifactMode, SessionId, StartupTrace, config_dir, config_path,
+    persist_connection_default_model, persist_default_connection, persist_web_search_backend,
 };
 use bt_models::LocalModelManager;
 use bt_protocol::{CreateSessionRequest, SendMessageOutcome, SendMessageRequest};
 use bt_providers::connection_supported;
 use bt_readiness::{
-    WebBackendCredentialState, WebBackendInspection, backend_models_detail, format_backend_status,
-    inspect_connection_model_inventory, inspect_connection_model_status, inspect_connection_models,
-    inspect_connection_status, inspect_status, inspect_web_status,
+    StatusWithModels, WebBackendCredentialState, WebBackendInspection, backend_models_detail,
+    format_backend_status, inspect_connection_model_inventory, inspect_connection_model_status,
+    inspect_connection_status, inspect_local_connection_model_status, inspect_status,
+    inspect_status_with_models, inspect_web_status,
 };
 use bt_session::{
     PortableSessionBundleExporter, PortableSessionBundleImporter, SessionBundleArtifactInput,
@@ -1327,16 +1328,29 @@ async fn run_setup(args: SetupArgs) -> Result<()> {
             }
         }
     }
-    let model = resolve_model_selection(
-        &config,
-        &selected,
-        args.model.clone(),
-        args.non_interactive,
-        None,
-    )
-    .await?;
-    let selected_connection =
-        inspect_connection_model_status(&config, &selected, Some(&model), None).await?;
+    let (model, selected_connection) = if selected == ConnectionId::new("local") {
+        let (model, backend) = resolve_local_model_selection(
+            &config,
+            selected_connection,
+            args.model,
+            args.non_interactive,
+        )
+        .await?;
+        let inspection =
+            inspect_local_connection_model_status(&config, &model, backend.as_ref()).await?;
+        (model, inspection)
+    } else {
+        let inventory = inspect_connection_model_inventory(&config, &selected).await?;
+        let model = resolve_remote_model_selection(
+            selected_connection,
+            args.model,
+            args.non_interactive,
+            &inventory,
+        )?;
+        let inspection =
+            inspect_connection_model_status(&config, &selected, Some(&model), None).await?;
+        (model, inspection)
+    };
     if setup_menu::in_chat() && !selected_connection.is_ready() {
         return Err(BelltowerError::Config(format!(
             "Cannot use {model} on {selected} ({}). Check the connection or choose a different model with /setup. Your defaults are unchanged.",
@@ -1547,10 +1561,14 @@ async fn run_model(args: ModelArgs) -> Result<()> {
         }
         None => prompt_for_connection(&config, ConnectionPromptMode::Runnable).await?,
     };
-    ensure_connection_supported(find_connection(&config, &selected)?)?;
+    let connection = find_connection(&config, &selected)?;
+    ensure_connection_supported(connection)?;
 
-    let mut remote_inventory = None;
-    if selected != ConnectionId::new("local") {
+    let model = if selected == ConnectionId::new("local") {
+        resolve_local_model_selection(&config, connection, args.model, args.non_interactive)
+            .await?
+            .0
+    } else {
         let mut inventory = inspect_connection_model_inventory(&config, &selected).await?;
         if inventory_needs_auth_setup(&inventory) {
             println!("No credentials found for `{selected}`.");
@@ -1578,17 +1596,8 @@ async fn run_model(args: ModelArgs) -> Result<()> {
                 inventory.probe_status
             );
         }
-        remote_inventory = Some(inventory);
-    }
-
-    let model = resolve_model_selection(
-        &config,
-        &selected,
-        args.model,
-        args.non_interactive,
-        remote_inventory.as_ref(),
-    )
-    .await?;
+        resolve_remote_model_selection(connection, args.model, args.non_interactive, &inventory)?
+    };
     persist_default_connection(&selected)?;
     persist_connection_default_model(&selected, &model)?;
     println!("Default connection set to `{selected}`.");
@@ -1598,10 +1607,11 @@ async fn run_model(args: ModelArgs) -> Result<()> {
 
 async fn run_doctor() -> Result<()> {
     let config = BelltowerConfig::load(None)?;
-    let inspection = inspect_status(&config).await?;
-    let connection_models = inspect_connection_models(&config).await?;
-    let local_model_manager = LocalModelManager::from_config(&config)?;
-    let backends = local_model_manager.backends().await;
+    let StatusWithModels {
+        status: inspection,
+        connection_models,
+        local_backends,
+    } = inspect_status_with_models(&config).await?;
     let server_url = format!("http://{}:{}/", config.server.host, config.server.port);
     let server_running = server_healthy(&server_url).await;
 
@@ -1650,7 +1660,7 @@ async fn run_doctor() -> Result<()> {
 
     println!();
     println!("Local model backends:");
-    for backend in backends {
+    for backend in local_backends {
         let ready = matches!(backend.status, ModelBackendStatus::Ready);
         let status = format_backend_status(&backend.status);
         let models = backend_models_detail(&backend);
@@ -1682,10 +1692,11 @@ async fn run_doctor() -> Result<()> {
 
 async fn run_status(args: StatusArgs) -> Result<()> {
     let config = BelltowerConfig::load(None)?;
-    let inspection = inspect_status(&config).await?;
-    let connection_models = inspect_connection_models(&config).await?;
-    let model_manager = LocalModelManager::from_config(&config)?;
-    let model_backends = model_manager.backends().await;
+    let StatusWithModels {
+        status: inspection,
+        connection_models,
+        local_backends,
+    } = inspect_status_with_models(&config).await?;
 
     println!("Config dir: {}", config_dir());
     println!("Config file: {}", config_path());
@@ -1767,7 +1778,7 @@ async fn run_status(args: StatusArgs) -> Result<()> {
 
     println!();
     println!("Local model backends:");
-    for backend in model_backends {
+    for backend in local_backends {
         println!(
             "  {} {} {}",
             backend.label,
@@ -2175,73 +2186,84 @@ fn resolve_secret_input(
     Ok(None)
 }
 
-async fn resolve_model_selection(
+async fn resolve_local_model_selection(
     config: &BelltowerConfig,
-    connection_id: &ConnectionId,
+    connection: &ConnectionDescriptor,
     requested: Option<String>,
     non_interactive: bool,
-    preloaded_inventory: Option<&ConnectionModelInventory>,
-) -> Result<String> {
-    let connection = find_connection(config, connection_id)?;
-
-    if connection_id == &ConnectionId::new("local") {
-        let (backend_label, models) = LocalModelManager::from_config(config)?
-            .backend_for_endpoint(&connection.base_url)
-            .await
-            .map(|backend| (backend.label, backend.available_models))
-            .unwrap_or_else(|| ("configured local backend".to_owned(), Vec::new()));
-        if let Some(model) = requested {
-            let trimmed = model.trim();
-            if trimmed.is_empty() {
-                return Err(BelltowerError::Config("model cannot be empty".to_owned()));
-            }
-            if !models.is_empty() && !models.iter().any(|name| name == trimmed) {
-                return Err(BelltowerError::Config(format!(
-                    "model `{trimmed}` is not available on {backend_label}; choose one of: {}",
-                    models.join(", ")
-                )));
-            }
-            return Ok(trimmed.to_owned());
+) -> Result<(String, Option<ModelBackendDescriptor>)> {
+    let backend = LocalModelManager::from_config(config)?
+        .backend_for_endpoint(&connection.base_url)
+        .await;
+    let (backend_label, models) = backend
+        .as_ref()
+        .map(|backend| (backend.label.as_str(), backend.available_models.as_slice()))
+        .unwrap_or(("configured local backend", &[]));
+    let model = if let Some(model) = requested {
+        let trimmed = model.trim();
+        if trimmed.is_empty() {
+            return Err(BelltowerError::Config("model cannot be empty".to_owned()));
         }
-        if models.is_empty() {
-            println!(
-                "No local models were detected. Keeping `{}` as the default model.",
-                connection.default_model
-            );
-            return Ok(connection.default_model.clone());
+        if !models.is_empty() && !models.iter().any(|name| name == trimmed) {
+            return Err(BelltowerError::Config(format!(
+                "model `{trimmed}` is not available on {backend_label}; choose one of: {}",
+                models.join(", ")
+            )));
         }
-
+        trimmed.to_owned()
+    } else if models.is_empty() {
+        println!(
+            "No local models were detected. Keeping `{}` as the default model.",
+            connection.default_model
+        );
+        connection.default_model.clone()
+    } else {
         let recommended_index = models
             .iter()
             .position(|model| model == &connection.default_model)
             .unwrap_or(0);
         if non_interactive {
-            let selected = models[recommended_index].clone();
-            if selected != connection.default_model {
+            let selected = &models[recommended_index];
+            if selected != &connection.default_model {
                 println!(
                     "Configured local model `{}` is not available. Using `{selected}` instead.",
                     connection.default_model
                 );
             }
-            return Ok(selected);
+            selected.clone()
+        } else {
+            let mut labels = models.to_vec();
+            labels.push("Enter a model ID…".to_owned());
+            let index = setup_menu::choose(
+                "Choose a model",
+                backend_label,
+                &labels,
+                recommended_index,
+                true,
+            )?;
+            match models.get(index) {
+                Some(model) => model.clone(),
+                None => prompt_non_empty("Model ID: ")?,
+            }
         }
-        let mut labels = models.clone();
-        labels.push("Enter a model ID…".to_owned());
-        let index = setup_menu::choose(
-            "Choose a model",
-            &backend_label,
-            &labels,
-            recommended_index,
-            true,
-        )?;
-        return match models.get(index) {
-            Some(model) => Ok(model.clone()),
-            None => prompt_non_empty("Model ID: "),
-        };
-    }
+    };
+    Ok((model, backend))
+}
 
-    let discoverable_models =
-        discoverable_remote_model_choices(config, connection_id, preloaded_inventory).await?;
+fn resolve_remote_model_selection(
+    connection: &ConnectionDescriptor,
+    requested: Option<String>,
+    non_interactive: bool,
+    inventory: &ConnectionModelInventory,
+) -> Result<String> {
+    let connection_id = &connection.id;
+    let discoverable_models = inventory.discovered_source.is_some().then(|| {
+        inventory
+            .discoverable_models()
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect::<Vec<_>>()
+    });
 
     if let Some(model) = requested {
         let trimmed = model.trim();
@@ -2330,32 +2352,6 @@ async fn resolve_model_selection(
     } else {
         Ok(trimmed.to_owned())
     }
-}
-
-async fn discoverable_remote_model_choices(
-    config: &BelltowerConfig,
-    connection_id: &ConnectionId,
-    preloaded_inventory: Option<&ConnectionModelInventory>,
-) -> Result<Option<Vec<String>>> {
-    let inventory;
-    let inventory = if let Some(preloaded_inventory) = preloaded_inventory {
-        preloaded_inventory
-    } else {
-        inventory = inspect_connection_model_inventory(config, connection_id).await?;
-        &inventory
-    };
-
-    if inventory.discovered_source.is_none() {
-        return Ok(None);
-    }
-
-    Ok(Some(
-        inventory
-            .discoverable_models()
-            .into_iter()
-            .map(ToOwned::to_owned)
-            .collect(),
-    ))
 }
 
 fn prompt_for_secret(connection_id: &ConnectionId) -> Result<String> {

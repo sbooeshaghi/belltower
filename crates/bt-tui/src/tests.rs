@@ -1,6 +1,6 @@
 use super::{
     COMPOSER_BACKGROUND, ChatAction, ChatApp, CommandOutcome, ConnectionId, ESCAPE_PREFIX_TIMEOUT,
-    EventEnvelope, EventPayload, LoadedTranscriptPage, Message, MessagePart, PendingCommand,
+    EventEnvelope, EventPayload, LoadedTranscript, Message, MessagePart, PendingCommand,
     PendingSendCompletion, QUEUE_REFRESH_INTERVAL, Role, ScrollbackSeparator, SessionId,
     SessionToolMode, ToolCallId, ToolResultEnvelope, TranscriptDensity, TranscriptEntryKind,
     command_help_output, completion_for_input, composer_body_height, composer_text_area_rect,
@@ -56,11 +56,16 @@ fn test_client() -> BelltowerClient {
     BelltowerClient::try_from("http://127.0.0.1:7400/").expect("client")
 }
 
+// Test stream frames and the terminal must refer to the same branch.
+fn test_branch() -> BranchId {
+    BranchId(Default::default())
+}
+
 fn test_app() -> ChatApp {
     let mut app = ChatApp::new(
         test_client(),
         SessionId::new(),
-        BranchId::new(),
+        test_branch(),
         "/tmp/belltower".to_owned(),
         ConnectionId::new("local"),
     );
@@ -78,23 +83,26 @@ fn replay_reconciles_only_the_submitted_message() {
     let mut lin = Message::text(Role::User, "Run the analysis.");
     lin.participant = Some("Lin".to_owned().try_into().unwrap());
 
-    let pending = Some(ada.message_id);
-    let mut messages = Vec::new();
-    let mut sequences = Vec::new();
-    assert!(!super::merge_messages(
-        &mut messages,
-        &mut sequences,
-        vec![lin.clone()],
-        vec![Some(1)],
-        pending,
+    let mut app = test_app();
+    app.active_turn.pending_user_message_id = Some(ada.message_id);
+    app.apply_stream_event(event(
+        1,
+        EventPayload::MessageAppended {
+            message: lin.clone(),
+        },
     ));
-    assert!(super::merge_messages(
-        &mut messages,
-        &mut sequences,
-        vec![ada.clone()],
-        vec![Some(2)],
-        pending,
+    assert_eq!(
+        app.active_turn.pending_user_message_id,
+        Some(ada.message_id)
+    );
+    app.apply_stream_event(event(
+        2,
+        EventPayload::MessageAppended {
+            message: ada.clone(),
+        },
     ));
+    assert!(app.active_turn.pending_user_message_id.is_none());
+    let messages = app.messages;
     assert_eq!(messages, vec![lin, ada]);
 }
 
@@ -163,7 +171,7 @@ fn event(seq_id: i64, payload: EventPayload) -> EventEnvelope {
         seq_id: Some(seq_id),
         event_id: bt_core::EventId::new(),
         session_id: SessionId::new(),
-        branch_id: BranchId::new(),
+        branch_id: test_branch(),
         turn_id: None,
         span_id: SpanId::new(),
         parent_span_id: None,
@@ -915,7 +923,7 @@ fn canonical_tool_messages_do_not_duplicate_completed_live_tool() {
 }
 
 #[test]
-fn latest_transcript_page_tool_messages_reconcile_with_live_exploration() {
+fn replayed_tool_messages_reconcile_with_live_exploration() {
     let mut app = test_app();
     let call_id = ToolCallId::new("call_list");
     app.apply_stream_event(event(
@@ -928,24 +936,20 @@ fn latest_transcript_page_tool_messages_reconcile_with_live_exploration() {
     ));
     let _ = app.take_new_history_lines();
 
-    app.merge_latest_transcript_page(LoadedTranscriptPage {
-        messages: vec![
-            assistant_tool_call_message("list", &call_id.to_string(), json!({ "path": "." })),
-            assistant_tool_result_message(
-                "list",
-                &call_id.to_string(),
-                json!({ "entries": ["Cargo.toml", "src"] }),
-            ),
-        ],
-        message_seq_ids: vec![Some(2), Some(3)],
-        operator_commands: Vec::new(),
-        has_more_before: false,
-        last_event_id: Some(3),
-    });
+    for (seq_id, message) in (2..).zip([
+        assistant_tool_call_message("list", &call_id.to_string(), json!({ "path": "." })),
+        assistant_tool_result_message(
+            "list",
+            &call_id.to_string(),
+            json!({ "entries": ["Cargo.toml", "src"] }),
+        ),
+    ]) {
+        app.apply_stream_event(event(seq_id, EventPayload::MessageAppended { message }));
+    }
 
     assert!(
         app.take_new_history_lines().is_none(),
-        "transcript backfill must not print canonical tool messages while the live cell owns them"
+        "replay must not print canonical tool messages while the live cell owns them"
     );
     let live = lines_to_text(&app.active_view_lines(80));
     assert_eq!(live.matches("Explored").count(), 1);
@@ -971,7 +975,7 @@ fn latest_transcript_page_tool_messages_reconcile_with_live_exploration() {
 }
 
 #[test]
-fn latest_transcript_page_flushes_live_tool_before_loaded_assistant_text() {
+fn replay_flushes_live_tool_before_assistant_text() {
     let mut app = test_app();
     let call_id = ToolCallId::new("call_list");
     app.apply_stream_event(event(
@@ -984,25 +988,21 @@ fn latest_transcript_page_flushes_live_tool_before_loaded_assistant_text() {
     ));
     let _ = app.take_new_history_lines();
 
-    app.merge_latest_transcript_page(LoadedTranscriptPage {
-        messages: vec![
-            assistant_tool_call_message("list", &call_id.to_string(), json!({ "path": "." })),
-            assistant_tool_result_message(
-                "list",
-                &call_id.to_string(),
-                json!({ "entries": ["Cargo.toml", "src"] }),
-            ),
-            assistant_message("Done."),
-        ],
-        message_seq_ids: vec![Some(2), Some(3), Some(4)],
-        operator_commands: Vec::new(),
-        has_more_before: false,
-        last_event_id: Some(4),
-    });
+    for (seq_id, message) in (2..).zip([
+        assistant_tool_call_message("list", &call_id.to_string(), json!({ "path": "." })),
+        assistant_tool_result_message(
+            "list",
+            &call_id.to_string(),
+            json!({ "entries": ["Cargo.toml", "src"] }),
+        ),
+        assistant_message("Done."),
+    ]) {
+        app.apply_stream_event(event(seq_id, EventPayload::MessageAppended { message }));
+    }
 
     let committed = lines_to_text(
         &app.take_new_history_lines()
-            .expect("page merge should flush live work before loaded assistant text"),
+            .expect("replay should flush live work before assistant text"),
     );
     let explored = committed.find("Explored").expect("exploration block");
     let separator = committed.find("─").expect("work separator");
@@ -1011,39 +1011,6 @@ fn latest_transcript_page_flushes_live_tool_before_loaded_assistant_text() {
     assert!(separator < assistant);
     assert_eq!(committed.matches("Explored").count(), 1);
     assert_eq!(committed.matches("Done.").count(), 1);
-}
-
-#[test]
-fn transcript_page_loads_do_not_regress_stream_cursor() {
-    let mut app = test_app();
-    app.last_event_id = Some(10);
-
-    app.merge_latest_transcript_page(LoadedTranscriptPage {
-        messages: vec![assistant_message("Earlier answer.")],
-        message_seq_ids: vec![Some(4)],
-        operator_commands: Vec::new(),
-        has_more_before: true,
-        last_event_id: Some(4),
-    });
-    assert_eq!(app.last_event_id, Some(10));
-
-    app.prepend_older_transcript_page(LoadedTranscriptPage {
-        messages: vec![assistant_message("Oldest answer.")],
-        message_seq_ids: vec![Some(2)],
-        operator_commands: Vec::new(),
-        has_more_before: false,
-        last_event_id: Some(2),
-    });
-    assert_eq!(app.last_event_id, Some(10));
-
-    app.merge_latest_transcript_page(LoadedTranscriptPage {
-        messages: vec![assistant_message("Newer answer.")],
-        message_seq_ids: vec![Some(12)],
-        operator_commands: Vec::new(),
-        has_more_before: false,
-        last_event_id: Some(12),
-    });
-    assert_eq!(app.last_event_id, Some(12));
 }
 
 #[test]
@@ -1102,20 +1069,16 @@ fn late_canonical_tool_messages_do_not_reprint_flushed_live_history() {
     app.run_stream_commit_tick();
     let _ = app.take_new_history_lines();
 
-    app.merge_latest_transcript_page(LoadedTranscriptPage {
-        messages: vec![
-            assistant_tool_call_message("list", &call_id.to_string(), json!({ "path": "." })),
-            assistant_tool_result_message(
-                "list",
-                &call_id.to_string(),
-                json!({ "entries": ["Cargo.toml", "src"] }),
-            ),
-        ],
-        message_seq_ids: vec![Some(5), Some(6)],
-        operator_commands: Vec::new(),
-        has_more_before: false,
-        last_event_id: Some(6),
-    });
+    for (seq_id, message) in (5..).zip([
+        assistant_tool_call_message("list", &call_id.to_string(), json!({ "path": "." })),
+        assistant_tool_result_message(
+            "list",
+            &call_id.to_string(),
+            json!({ "entries": ["Cargo.toml", "src"] }),
+        ),
+    ]) {
+        app.apply_stream_event(event(seq_id, EventPayload::MessageAppended { message }));
+    }
 
     assert!(
         app.take_new_history_lines().is_none(),
@@ -3404,8 +3367,10 @@ async fn failed_session_load_keeps_the_current_draft_and_edits() {
     let original = app.session_id;
     app.last_event_id = Some(1);
     let (_sender, receiver) = tokio::sync::mpsc::channel(1);
-    app.stream_updates = Some(receiver);
-    app.stream_task = Some(tokio::spawn(std::future::pending()));
+    app.event_stream = Some(super::ChatStream {
+        task: tokio::spawn(std::future::pending()),
+        events: receiver,
+    });
     app.handle_paste("draft before");
 
     app.start_resume_session(draft_session_record(SessionId::new()), None)
@@ -4712,9 +4677,48 @@ async fn network_slash_command_enqueues_instead_of_blocking_dispatch() {
     }
 }
 
+async fn respond_json(socket: &mut tokio::net::TcpStream, response: &impl serde::Serialize) {
+    use tokio::io::AsyncWriteExt;
+
+    let response_body = serde_json::to_vec(&response).expect("serialize response");
+    let headers = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        response_body.len()
+    );
+    socket
+        .write_all(headers.as_bytes())
+        .await
+        .expect("write response headers");
+    socket
+        .write_all(&response_body)
+        .await
+        .expect("write response body");
+}
+
+async fn capture_request_body<T: serde::de::DeserializeOwned>(
+    socket: &mut tokio::net::TcpStream,
+) -> T {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    let mut reader = BufReader::new(socket);
+    let mut content_length = None;
+    loop {
+        let mut line = String::new();
+        assert!(reader.read_line(&mut line).await.unwrap() > 0);
+        if line.trim().is_empty() {
+            break;
+        }
+        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            content_length = Some(value.trim().parse::<usize>().unwrap());
+        }
+    }
+    let mut bytes = vec![0; content_length.expect("request body length")];
+    reader.read_exact(&mut bytes).await.unwrap();
+    serde_json::from_slice(&bytes).expect("request body")
+}
+
 #[tokio::test]
 async fn enqueued_slash_command_keeps_its_invocation_branch() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -4722,40 +4726,13 @@ async fn enqueued_slash_command_keeps_its_invocation_branch() {
     let address = listener.local_addr().expect("capture server address");
     let captured_request = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.expect("accept request");
-        let mut bytes = Vec::new();
-        let body_start;
-        let content_length;
-        loop {
-            let mut chunk = [0_u8; 4096];
-            let count = socket.read(&mut chunk).await.expect("read request");
-            assert!(count > 0, "request closed before headers completed");
-            bytes.extend_from_slice(&chunk[..count]);
-            if let Some(index) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-                body_start = index + 4;
-                let headers = String::from_utf8_lossy(&bytes[..index]).to_ascii_lowercase();
-                content_length = headers
-                    .lines()
-                    .find_map(|line| line.strip_prefix("content-length:"))
-                    .map(str::trim)
-                    .and_then(|value| value.parse::<usize>().ok())
-                    .expect("content length");
-                break;
-            }
-        }
-        while bytes.len() < body_start + content_length {
-            let mut chunk = [0_u8; 4096];
-            let count = socket.read(&mut chunk).await.expect("read request body");
-            assert!(count > 0, "request closed before body completed");
-            bytes.extend_from_slice(&chunk[..count]);
-        }
+        let request: bt_protocol::RecordOperatorCommandRequest =
+            capture_request_body(&mut socket).await;
         socket
             .write_all(b"HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
             .await
             .expect("write response");
-        serde_json::from_slice::<bt_protocol::RecordOperatorCommandRequest>(
-            &bytes[body_start..body_start + content_length],
-        )
-        .expect("operator command request")
+        request
     });
 
     let client = BelltowerClient::new_with_auth_token(
@@ -4787,8 +4764,6 @@ async fn enqueued_slash_command_keeps_its_invocation_branch() {
 
 #[tokio::test]
 async fn enqueued_settings_update_keeps_its_invocation_branch() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind capture server");
@@ -4797,36 +4772,7 @@ async fn enqueued_settings_update_keeps_its_invocation_branch() {
     let invocation_branch = BranchId::new();
     let captured_request = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.expect("accept request");
-        let mut bytes = Vec::new();
-        let body_start;
-        let content_length;
-        loop {
-            let mut chunk = [0_u8; 4096];
-            let count = socket.read(&mut chunk).await.expect("read request");
-            assert!(count > 0, "request closed before headers completed");
-            bytes.extend_from_slice(&chunk[..count]);
-            if let Some(index) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-                body_start = index + 4;
-                let headers = String::from_utf8_lossy(&bytes[..index]).to_ascii_lowercase();
-                content_length = headers
-                    .lines()
-                    .find_map(|line| line.strip_prefix("content-length:"))
-                    .map(str::trim)
-                    .and_then(|value| value.parse::<usize>().ok())
-                    .expect("content length");
-                break;
-            }
-        }
-        while bytes.len() < body_start + content_length {
-            let mut chunk = [0_u8; 4096];
-            let count = socket.read(&mut chunk).await.expect("read request body");
-            assert!(count > 0, "request closed before body completed");
-            bytes.extend_from_slice(&chunk[..count]);
-        }
-        let request = serde_json::from_slice::<bt_protocol::UpdateSessionRequest>(
-            &bytes[body_start..body_start + content_length],
-        )
-        .expect("settings request");
+        let request: bt_protocol::UpdateSessionRequest = capture_request_body(&mut socket).await;
         let now = OffsetDateTime::now_utc();
         let response = bt_protocol::CreateSessionResponse {
             session: SessionRecord {
@@ -4857,19 +4803,7 @@ async fn enqueued_settings_update_keeps_its_invocation_branch() {
                 is_default: true,
             },
         };
-        let response_body = serde_json::to_vec(&response).expect("serialize response");
-        let headers = format!(
-            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-            response_body.len()
-        );
-        socket
-            .write_all(headers.as_bytes())
-            .await
-            .expect("write response headers");
-        socket
-            .write_all(&response_body)
-            .await
-            .expect("write response body");
+        respond_json(&mut socket, &response).await;
         request
     });
 
@@ -4896,4 +4830,487 @@ async fn enqueued_settings_update_keeps_its_invocation_branch() {
         .expect("update settings");
     let request = captured_request.await.expect("capture task");
     assert_eq!(request.branch_id, invocation_branch);
+}
+
+#[tokio::test]
+async fn stream_retries_once_per_disconnect_and_replays_only_new_text() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut app = test_app();
+    app.client = BelltowerClient::new_with_auth_token(
+        format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap(),
+        "fixture-token",
+    )
+    .unwrap();
+    app.last_event_id = Some(10);
+    app.queue_refresh_requested = false;
+    let chunk = |seq_id, text: &str| {
+        let mut envelope = event(
+            seq_id,
+            EventPayload::CompletionChunk {
+                llm_call_ordinal: Some(1),
+                raw_chunk_index: None,
+                deltas: vec![CompletionDelta::AppendText {
+                    text: text.to_owned(),
+                }],
+            },
+        );
+        envelope.session_id = app.session_id;
+        envelope.branch_id = app.branch_id;
+        let frame = json!({
+            "id": seq_id, "event": "completion.chunk",
+            "protocol_version": bt_protocol::PROTOCOL_VERSION, "data": envelope,
+        });
+        format!("data: {frame}\n\n")
+    };
+    let first = chunk(11, "First.\n");
+    let second = chunk(12, "Second.\n");
+
+    // Let each response finish before the UI can poll. Even on a slow terminal
+    // the receiver must deliver its final buffered events before being replaced.
+    for (body, cursor, delay) in [
+        ("data: invalid\n\n", 10, 1),
+        ("", 10, 2),
+        ("", 10, 4),
+        ("", 10, 5),
+        ("", 10, 5),
+        (&first, 10, 1),
+        (&format!("{first}{second}"), 11, 1),
+    ] {
+        app.stream_retry_at = app.stream_retry_at.map(|_| Instant::now());
+        app.poll_background().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(&mut socket).lines();
+            let mut last_event_id = None;
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if line.is_empty() { break; }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("last-event-id: ") {
+                    last_event_id = Some(value.parse::<i64>().unwrap());
+                }
+            }
+            assert_eq!(last_event_id, Some(cursor));
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}");
+            socket.write_all(response.as_bytes()).await.unwrap();
+            drop(socket);
+            while !app.event_stream.as_ref().unwrap().task.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+
+        let before = Instant::now();
+        app.poll_background().await.unwrap();
+        let wait = Duration::from_secs(delay);
+        let deadline = app
+            .stream_retry_at
+            .expect("disconnect should schedule a retry");
+        assert!((before + wait..=Instant::now() + wait).contains(&deadline));
+        app.poll_background().await.unwrap();
+        assert!(app.event_stream.is_none(), "retried before the deadline");
+        assert!(lines_to_text(&shell_aux_lines(&app, 80)).contains("Reconnecting"));
+    }
+    assert_eq!(app.last_event_id, Some(12));
+    app.apply_stream_event(event(
+        13,
+        EventPayload::TurnFinished {
+            turn_id: bt_core::TurnId::new(),
+            provider: "fixture".to_owned(),
+            model: "fixture".to_owned(),
+            status: "completed".to_owned(),
+            finish_reason: Some("stop".to_owned()),
+            latency_ms: 10,
+        },
+    ));
+    let printed = lines_to_text(&app.take_new_history_lines().expect("committed output"));
+    assert_eq!(printed.matches("First.").count(), 1);
+    assert_eq!(printed.matches("Second.").count(), 1);
+    assert_eq!(
+        app.operator_commands.len(),
+        1,
+        "show the malformed frame error once"
+    );
+}
+
+#[tokio::test]
+async fn remote_activation_keeps_transcript_and_next_send_on_selected_branch() {
+    let mut app = test_app();
+    let selected = app.branch_id;
+    let other = BranchId::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    app.client = BelltowerClient::new_with_auth_token(
+        format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap(),
+        "fixture-token",
+    )
+    .unwrap();
+    let session_id = app.session_id;
+    let sibling = |seq, payload| EventEnvelope {
+        branch_id: other,
+        session_id,
+        ..event(seq, payload)
+    };
+    app.apply_stream_event(sibling(
+        1,
+        EventPayload::BranchActivated { branch_id: other },
+    ));
+    app.apply_stream_event(sibling(
+        2,
+        EventPayload::SessionSettingsUpdated {
+            settings_revision_id: 2,
+            connection_id: "alternate".into(),
+            model_id: Some("alternate-model".into()),
+            provider_endpoint: None,
+            tool_mode: "extended".into(),
+        },
+    ));
+    app.apply_stream_event(sibling(
+        3,
+        EventPayload::CompletionChunk {
+            llm_call_ordinal: Some(1),
+            raw_chunk_index: None,
+            deltas: vec![CompletionDelta::AppendText {
+                text: "Sibling output.\n".into(),
+            }],
+        },
+    ));
+    app.apply_stream_event(sibling(
+        4,
+        EventPayload::MessageAppended {
+            message: assistant_message("Sibling output."),
+        },
+    ));
+
+    // An ordinary send must still target the conversation the operator sees.
+    app.start_send_text("Run the analysis.".into());
+    let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let request: bt_protocol::SendMessageRequest = capture_request_body(&mut socket).await;
+    respond_json(
+        &mut socket,
+        &SendMessageResponse {
+            session_id,
+            branch_id: request.branch_id,
+            outcome: SendMessageOutcome::Dispatched,
+        },
+    )
+    .await;
+    app.pending_send.take().unwrap().await.unwrap().unwrap();
+    assert_eq!(request.branch_id, selected);
+    assert_eq!(app.branch_id, selected);
+    assert_eq!(app.effective_model(), "alternate-model");
+    assert_eq!(app.last_event_id, Some(4));
+    assert!(app.active_turn.completion_text.is_empty());
+    assert!(app.messages.is_empty());
+
+    let mut collaborator = Message::text(Role::User, "Same branch.");
+    collaborator.participant = Some("Ada".to_owned().try_into().unwrap());
+    app.apply_stream_event(event(
+        5,
+        EventPayload::MessageAppended {
+            message: collaborator.clone(),
+        },
+    ));
+    app.apply_stream_event(event(
+        6,
+        EventPayload::MessageAppended {
+            message: request.message.clone(),
+        },
+    ));
+    assert_eq!(app.messages, vec![collaborator, request.message]);
+    assert!(app.active_turn.pending_user_message_id.is_none());
+    let text = lines_to_text(&app.take_new_history_lines().unwrap());
+    assert!(text.contains("Same branch.") && text.contains("Run the analysis."));
+    assert!(!text.contains("Sibling output."));
+}
+
+#[test]
+fn sibling_queue_items_do_not_capture_the_composer_or_show_previews() {
+    let mut app = test_app();
+    let branch_id = BranchId::new();
+    let requested_at = OffsetDateTime::UNIX_EPOCH;
+    let turn_id = bt_core::TurnId::new();
+    let settings_revision_id = default_settings_revision_id();
+    app.apply_queue_inspection(SessionQueueInspection {
+        session_id: app.session_id,
+        runtime_state: SessionRuntimeState::WaitingOnInput,
+        cancel_requested: false,
+        pending_steer_count: 0,
+        queued_messages: vec![bt_core::QueuedMessageInspection {
+            branch_id,
+            settings_revision_id,
+            enqueued_at: requested_at,
+            message: Message::text(Role::User, "Sibling follow-up"),
+        }],
+        pending_approvals: vec![PendingApprovalInspection {
+            branch_id,
+            settings_revision_id,
+            requested_at,
+            turn_id,
+            tool_name: "shell".into(),
+            call_id: ToolCallId::new("sibling-shell"),
+            request_snapshot: None,
+        }],
+        pending_inputs: vec![PendingInputInspection {
+            branch_id,
+            settings_revision_id,
+            requested_at,
+            turn_id,
+            choices: Vec::new(),
+            prompt: "Sibling question".into(),
+            call_id: ToolCallId::new("sibling-ask"),
+        }],
+    });
+    assert!(app.runtime_busy_for_controls(), "session is still occupied");
+    assert!(app.pending_inputs.is_empty() && app.pending_approvals.is_empty());
+    let shell = lines_to_text(&shell_aux_lines(&app, 80));
+    assert!(shell.contains("another branch"));
+    assert!(!shell.contains("Sibling"));
+}
+
+#[tokio::test]
+async fn local_branch_selection_replaces_history_and_discards_a_late_refresh() {
+    let mut app = test_app();
+    let original = app.branch_id;
+    let selected = BranchId::new();
+    app.handle_paste("unsent draft");
+    let page = |seq, text: &str| LoadedTranscript {
+        messages: vec![Message::text(Role::User, text)],
+        message_seq_ids: vec![Some(seq)],
+        operator_commands: vec![],
+        last_event_id: Some(seq),
+    };
+    app.apply_loaded_transcript(page(9, "Original branch"));
+    app.pending_message_submissions
+        .push_back(super::PendingMessageSubmission {
+            branch_id: original,
+            preview: "Original follow-up".into(),
+            handle: tokio::spawn(std::future::pending()),
+        });
+    assert!(lines_to_text(&shell_aux_lines(&app, 80)).contains("Original follow-up"));
+    // The session advanced while the branch selection was loading. Catch up
+    // from the selected snapshot even if the previous cursor was newer.
+    for outcome in [
+        CommandOutcome::BranchSelected {
+            branch_id: selected,
+            transcript: page(8, "Selected branch"),
+            notice: "Switched".into(),
+        },
+        CommandOutcome::TranscriptRefreshed {
+            branch_id: original,
+            events: vec![event(
+                10,
+                EventPayload::MessageAppended {
+                    message: Message::text(Role::User, "Late original message"),
+                },
+            )],
+            notice: None,
+        },
+    ] {
+        app.pending_commands.push_back(queued_command(
+            "branch fixture",
+            None,
+            tokio::spawn(async move { Ok(outcome) }),
+        ));
+        wait_for_front_command(&app).await;
+        app.poll_command_completion().await.unwrap();
+    }
+    assert_eq!(app.branch_id, selected);
+    assert_eq!(app.last_event_id, Some(8));
+    assert!(!lines_to_text(&shell_aux_lines(&app, 80)).contains("Original follow-up"));
+    assert_eq!(app.composer.input, "unsent draft");
+    assert_eq!(app.messages.len(), 1);
+    let history = lines_to_text(&app.compose_scrollback_reset_lines());
+    assert!(history.contains("Selected branch"));
+    assert!(!history.contains("Original branch") && !history.contains("Late original message"));
+}
+
+#[tokio::test]
+async fn sparse_commands_do_not_truncate_a_multi_page_transcript() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut app = test_app();
+    app.client = BelltowerClient::new_with_auth_token(
+        format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap(),
+        "fixture-token",
+    )
+    .unwrap();
+    let session_id = app.session_id;
+    let branch_id = app.branch_id;
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(&mut socket).lines();
+            let request = lines.next_line().await.unwrap().unwrap();
+            while !lines.next_line().await.unwrap().unwrap().is_empty() {}
+            let path = request.split_whitespace().nth(1).unwrap();
+            let url = url::Url::parse(&format!("http://localhost{path}")).unwrap();
+            let param = |key| {
+                url.query_pairs()
+                    .find(|(name, _)| name == key)
+                    .map(|(_, v)| v.parse::<i64>().unwrap())
+            };
+            let before = param("before_seq").unwrap_or(252);
+            let start = (before - param("limit").unwrap()).max(2);
+            if url.path().ends_with("/messages/page") {
+                let messages = (start..before)
+                    .map(|seq_id| bt_protocol::SequencedMessageDto {
+                        seq_id,
+                        message: Message::text(Role::User, format!("Sample {seq_id}.")),
+                    })
+                    .collect();
+                respond_json(
+                    &mut socket,
+                    &bt_protocol::BranchMessagesPageResponse {
+                        session_id,
+                        branch_id,
+                        messages,
+                        oldest_seq_id: Some(start),
+                        newest_seq_id: Some(before - 1),
+                        has_more_before: start > 2,
+                        last_seq_id: Some(251),
+                    },
+                )
+                .await;
+            } else {
+                assert!(url.path().ends_with("/commands/page"));
+                let commands = vec![bt_protocol::RecordedOperatorCommandDto {
+                    seq_id: 1,
+                    occurred_at: OffsetDateTime::UNIX_EPOCH,
+                    command_type: "slash_command".into(),
+                    raw_input: "/help".into(),
+                    output: "Commands available.".into(),
+                    success: true,
+                }];
+                respond_json(
+                    &mut socket,
+                    &bt_protocol::BranchOperatorCommandsPageResponse {
+                        session_id,
+                        branch_id,
+                        commands,
+                        oldest_seq_id: Some(1),
+                        newest_seq_id: Some(1),
+                        has_more_before: false,
+                        last_seq_id: Some(251),
+                    },
+                )
+                .await;
+            }
+        }
+    });
+    let transcript = tokio::time::timeout(
+        Duration::from_secs(5),
+        super::load_full_transcript(app.client.clone(), session_id, branch_id),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    server.abort();
+    app.apply_loaded_transcript(transcript);
+    assert_eq!(app.messages.len(), 250);
+    assert_eq!(app.operator_commands.len(), 1);
+    let printed = lines_to_text(&app.compose_scrollback_reset_lines());
+    assert_eq!(printed.matches("Sample ").count(), 250);
+    assert!(printed.find("Sample 2.").unwrap() < printed.find("Sample 251.").unwrap());
+}
+
+#[tokio::test]
+async fn refresh_and_failed_send_replay_cannot_skip_buffered_chunks_or_terminal_events() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    for failed_send in [false, true] {
+        let mut app = test_app();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        app.client = BelltowerClient::new_with_auth_token(
+            format!("http://{}/", listener.local_addr().unwrap())
+                .parse()
+                .unwrap(),
+            "fixture-token",
+        )
+        .unwrap();
+        app.last_metadata_refresh = Instant::now();
+        let chunk = |seq, text: &str| {
+            event(
+                seq,
+                EventPayload::CompletionChunk {
+                    llm_call_ordinal: Some(1),
+                    raw_chunk_index: None,
+                    deltas: vec![CompletionDelta::AppendText { text: text.into() }],
+                },
+            )
+        };
+        app.apply_stream_event(event(
+            9,
+            EventPayload::MessageAppended {
+                message: Message::text(Role::User, "Question"),
+            },
+        ));
+        app.apply_stream_event(chunk(10, "Recovered "));
+        assert!(app.active_turn.live);
+        if failed_send {
+            // Failure of the HTTP acknowledgement can follow the first SSE chunk.
+            app.pending_send = Some(tokio::spawn(async { Err("lost acknowledgement".into()) }));
+            while !app.pending_send.as_ref().unwrap().is_finished() {
+                tokio::task::yield_now().await;
+            }
+            app.poll_send_completion().await.unwrap();
+        } else {
+            app.request_transcript_refresh(None);
+        }
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut lines = BufReader::new(&mut socket).lines();
+        let path = format!("GET /sessions/{}/events ", app.session_id);
+        assert!(lines.next_line().await.unwrap().unwrap().starts_with(&path));
+        let mut saw_cursor = false;
+        while let Some(line) = lines.next_line().await.unwrap() {
+            if line.is_empty() {
+                break;
+            }
+            saw_cursor |= line.eq_ignore_ascii_case("last-event-id: 10");
+        }
+        assert!(saw_cursor);
+        let next = chunk(11, "output.\n");
+        // The server's session head can already include turn.finished even
+        // though this page ends at the preceding chunk.
+        respond_json(
+            &mut socket,
+            &bt_protocol::SessionEventsResponse {
+                session_id: app.session_id,
+                events: vec![chunk(10, "Recovered "), next.clone()],
+                last_seq_id: Some(12),
+            },
+        )
+        .await;
+        wait_for_front_command(&app).await;
+        app.poll_command_completion().await.unwrap();
+        assert_eq!(app.last_event_id, Some(11));
+        app.apply_stream_event(next);
+        app.apply_stream_event(event(
+            12,
+            EventPayload::TurnFinished {
+                turn_id: bt_core::TurnId::new(),
+                provider: "fixture".into(),
+                model: "fixture".into(),
+                status: "completed".into(),
+                finish_reason: Some("stop".into()),
+                latency_ms: 20,
+            },
+        ));
+        assert!(!app.active_turn.live);
+        assert_eq!(app.last_event_id, Some(12));
+        let printed = lines_to_text(&app.take_new_history_lines().expect("flushed reply"));
+        assert_eq!(printed.matches("Recovered output.").count(), 1, "{printed}");
+        assert_eq!(printed.matches("Recovered").count(), 1);
+        assert_eq!(printed.matches("output.").count(), 1);
+    }
 }

@@ -124,6 +124,117 @@ fn archive_usage_replays_native_task_and_each_session_without_opening_the_cli_da
         .sum();
     assert_eq!(report["usage"]["total"]["calls"], calls);
     assert!(report["usage"]["total"]["cost"]["usd"].is_string());
+    assert_eq!(report["usage"]["total"]["cost"]["pending_calls"], 8);
+    for usage in sessions
+        .iter()
+        .map(|s| &s["usage"])
+        .chain([&report["usage"]["total"]])
+    {
+        assert_eq!(usage.get("cost_usd"), Some(&Value::Null));
+    }
+}
+
+#[test]
+fn inspect_archive_and_imported_sessions_show_the_same_approval_evidence() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/recording");
+    let temp = tempfile::tempdir().unwrap();
+    let db = temp.path().join("review.sqlite");
+    let run = |args: &[&str]| -> Value {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_bt-record"))
+            .current_dir(&examples)
+            .arg("--db")
+            .arg(&db)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let path = "multiplayer-plate-reader.bttrace";
+    let review = run(&["inspect", path, "--kind", "approval"]);
+    assert!(!db.exists());
+    let sessions = review["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2);
+    let root = &sessions[0];
+    let events = root["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    let request = &events[0]["payload"]["ToolApprovalRequested"];
+    let decision = &events[1]["payload"]["ToolApprovalResolved"];
+    assert_eq!(request["call_id"], decision["call_id"]);
+    assert_eq!(request["tool_name"], "spawn_agent");
+    let approved = &decision["decision"]["Approved"];
+    assert_eq!(approved["source"]["kind"], "human");
+    assert_eq!(approved["scope"], "Once");
+    assert_eq!(
+        root["participants"][approved["decided_by"].as_str().unwrap()],
+        "Lin"
+    );
+    assert_eq!(
+        events[1]["event_id"],
+        "58922571-6f26-4a38-bfb7-d19e5aebef8b"
+    );
+
+    let receipt = run(&["import", path]);
+    assert_eq!(review["verification"], receipt);
+    let listed = run(&["list"]);
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+    for session in sessions {
+        assert!(
+            listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row[0]["session_id"] == session["session_id"] && row[1].is_null())
+        );
+    }
+    let local = run(&[
+        "inspect",
+        receipt["session_id"].as_str().unwrap(),
+        "--kind",
+        "tool.approval.resolved",
+        "--search",
+        "SPAWN_AGENT",
+    ]);
+    assert_eq!(local["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        local["sessions"][0]["events"][0]["event_id"],
+        events[1]["event_id"]
+    );
+    assert_eq!(local["sessions"][0]["events"].as_array().unwrap().len(), 1);
+
+    let task = run(&[
+        "inspect",
+        receipt["session_id"].as_str().unwrap(),
+        "--children",
+        "--kind",
+        "tool_result",
+        "--search",
+        "plate.csv",
+    ]);
+    assert_eq!(
+        task["sessions"][1]["parent_session_id"],
+        receipt["session_id"]
+    );
+    for session in task["sessions"].as_array().unwrap() {
+        assert!(
+            session["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| event["payload"]["ToolExecutionFinished"]["tool_name"] == "read")
+        );
+    }
+
+    let policy = run(&["inspect", "plate-reader.bttrace", "--kind", "approval"]);
+    assert_eq!(
+        policy["sessions"][0]["events"][0]["payload"]["ToolApprovalResolved"]["decision"]["Approved"]
+            ["source"]["kind"],
+        "policy"
+    );
 }
 
 #[test]

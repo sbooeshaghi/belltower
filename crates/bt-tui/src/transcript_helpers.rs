@@ -1,50 +1,5 @@
 use super::*;
 
-pub(crate) fn merge_messages(
-    existing_messages: &mut Vec<Message>,
-    existing_seq_ids: &mut Vec<Option<i64>>,
-    incoming_messages: Vec<Message>,
-    incoming_seq_ids: Vec<Option<i64>>,
-    pending_user_message_id: Option<bt_core::MessageId>,
-) -> bool {
-    let drained_messages = std::mem::take(existing_messages);
-    let mut drained_seq_ids = std::mem::take(existing_seq_ids);
-    drained_seq_ids.resize(drained_messages.len(), None);
-    let mut entries = drained_messages
-        .into_iter()
-        .zip(drained_seq_ids)
-        .map(|(message, seq_id)| (seq_id, message))
-        .collect::<Vec<_>>();
-    let mut reconciled_optimistic_user = false;
-    for (message, seq_id) in incoming_messages.into_iter().zip(incoming_seq_ids) {
-        if !reconciled_optimistic_user
-            && seq_id.is_some()
-            && pending_user_message_id == Some(message.message_id)
-        {
-            reconciled_optimistic_user = true;
-        }
-        entries.push((seq_id, message));
-    }
-    entries.sort_by(|left, right| compare_transcript_seq_ids(left.0, right.0));
-    entries.dedup_by(|left, right| {
-        (left.0.is_some() && left.0 == right.0) || left.1.message_id == right.1.message_id
-    });
-    for (seq_id, message) in entries {
-        existing_seq_ids.push(seq_id);
-        existing_messages.push(message);
-    }
-    reconciled_optimistic_user
-}
-
-pub(crate) fn merge_operator_commands(
-    existing: &mut Vec<RecordedOperatorCommand>,
-    incoming: Vec<RecordedOperatorCommand>,
-) {
-    existing.extend(incoming);
-    existing.sort_by(|left, right| compare_transcript_seq_ids(left.seq_id, right.seq_id));
-    existing.dedup_by(|left, right| left.seq_id.is_some() && left.seq_id == right.seq_id);
-}
-
 pub(crate) fn operator_command_print_key(command: &RecordedOperatorCommand) -> String {
     format!(
         "command:{:?}:{}:{}:{}:{}",
