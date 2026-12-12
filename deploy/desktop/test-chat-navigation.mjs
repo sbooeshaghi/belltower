@@ -26,6 +26,8 @@ const plate = 'well,condition,count\nA01,Control,12\nA02,Control,14\nB01,Treated
 const audiences = new Map(), posts = [], roots = [], errors = [], invitations = [];
 let subject = owner, failFirstPost = true;
 const guestRequests = new Set();
+let modelKey = {kind:'model',id:'openrouter',label:'OpenRouter',configured:false,stored:false,writable:true};
+let catalogRequests = 0;
 let duplicateName = false, textOnly = false, pending = [], exactCall, readiness = 'ready', peerError, workspaceError;
 const index = await readFile(new URL('index.html', assets), 'utf8');
 const browser = await chromium.launch({
@@ -85,6 +87,17 @@ try {
       invitations.push({route,space:first});
       return json({url:site+route+'#invite='+'a'.repeat(43)+'&space='+first});
     }
+    if (path === '/api/admin/credentials') return json({credentials:[modelKey]});
+    if (path.startsWith('/api/admin/credentials/model/openrouter/')) {
+      const action = path.split('/').at(-1);
+      if (action !== 'test') {
+        const configured = action === 'set';
+        if (configured) assert.equal(req.postDataJSON().key,'fixture-model-key');
+        modelKey = {...modelKey,configured,stored:configured};
+        readiness = configured ? 'ready' : 'missing_auth';
+      }
+      return json({credential:modelKey,tested:action === 'test'});
+    }
     const [, w, space, part, id, action] = path.split('/');
     const chats = sessions[route][space];
     if (w !== 'w' || !chats) return intercept.fulfill({status:404});
@@ -99,9 +112,15 @@ try {
         members,incoming:{},direct_incoming:{},direct_updated:space === first ? {[lior]:'2026-12-02'} : {}});
     }
     if (part === 'connections') return json({connections:[{id:'openrouter',default_model:'lab/default'}]});
-    if (part === 'models') return path.endsWith('/endpoints') ? json({endpoints:[{provider:'Test provider',tag:'test-provider',supported_parameters:['reasoning']}]}) : json({
-      connections:[{provider:'openrouter',default_model:'lab/default',probe_ready:readiness==='ready',readiness_state:readiness,
+    if (part === 'models') {
+      if (path.endsWith('/endpoints')) {
+        if (readiness === 'missing_auth') return intercept.fulfill({status:403});
+        return json({endpoints:[{provider:'Test provider',tag:'test-provider',supported_parameters:['reasoning']}]});
+      }
+      catalogRequests++;
+      return json({connections:[{provider:'openrouter',default_model:'lab/default',probe_ready:readiness==='ready',readiness_state:readiness,
         models:[{model_id:'lab/default'}, {model_id:'lab/alternate'}]}]});
+    }
     if (part === 'projects') {
       if (route === clone) return intercept.fulfill({status:503,json:{message:'The workspace folder is unavailable.'}});
       const folder = url.searchParams.get('path');
@@ -298,7 +317,66 @@ try {
   await page.locator('#change-model').click();
   await page.locator('#model-readiness').getByText(/Configure credentials for this connection on the host/).waitFor();
   await page.locator('#close-model').click();
-  readiness = 'ready';
+  const keyCommands = page.locator('#model-key-commands');
+  async function openModelSettings() {
+    await page.locator('#settings').click();
+    await page.getByRole('link',{name:'Model providers',exact:true}).click();
+  }
+  async function saveFixtureKey(label) {
+    await openModelSettings();
+    await keyCommands.getByRole('button',{name:label,exact:true}).click();
+    await keyCommands.getByRole('textbox',{name:'API key for OpenRouter'}).fill('fixture-model-key');
+    await keyCommands.getByRole('button',{name:'Save on this host'}).click();
+    await keyCommands.getByText('Key saved.',{exact:true}).waitFor();
+    await page.locator('#leave-settings').click();
+  }
+  async function openReadyPicker() {
+    await page.locator('#change-model').click();
+    await page.locator('#model-list').getByText('lab/default',{exact:true}).waitFor();
+    assert.equal(await page.locator('#model-readiness').isVisible(),false);
+  }
+
+  const effort = page.locator('#chat-reasoning select');
+  assert.ok(await effort.isDisabled());
+  await saveFixtureKey('Add host key');
+  await page.locator('#chat-reasoning select:enabled').waitFor();
+  await openReadyPicker();
+  await page.locator('#close-model').click();
+  const warmCatalogRequests = catalogRequests;
+  await openModelSettings();
+  await keyCommands.getByRole('button',{name:'Test',exact:true}).click();
+  await keyCommands.getByText('Connection verified.',{exact:true}).waitFor();
+  await page.locator('#leave-settings').click();
+  await openReadyPicker();
+  assert.equal(catalogRequests,warmCatalogRequests,'Testing an existing key keeps ready discovery cached');
+  await page.locator('#close-model').click();
+
+  // Hold a successful route lookup across removal of the key that started it.
+  let lateRoute;
+  await page.route('**/endpoints?*', route => { lateRoute = route; }, {times:1});
+  await saveFixtureKey('Replace host key');
+  assert.equal(catalogRequests,warmCatalogRequests,'Saving settings leaves discovery lazy');
+  await openReadyPicker();
+  assert.equal(catalogRequests,warmCatalogRequests+1,'A replaced credential refreshes discovery');
+  await page.locator('#close-model').click();
+  await openModelSettings();
+  await keyCommands.getByRole('button',{name:'Remove',exact:true}).click();
+  await keyCommands.getByRole('button',{name:'Remove key',exact:true}).click();
+  await keyCommands.getByText('Stored key removed.',{exact:true}).waitFor();
+  await page.locator('#leave-settings').click();
+  await page.locator('#chat-reasoning select:disabled').waitFor();
+  await lateRoute.fulfill({json:{endpoints:[{supported_parameters:['reasoning']}]}});
+  await page.locator('#change-model').click();
+  await page.locator('#model-readiness').getByText(/Configure credentials for this connection on the host/).waitFor();
+  await page.locator('#close-model').click();
+  assert.ok(await effort.isDisabled(),'The old route must not re-enable reasoning after key removal');
+
+  await page.locator('#new-chat').click();
+  await page.locator('#draft-reasoning select:disabled').waitFor();
+  await saveFixtureKey('Add host key');
+  await page.locator('#draft-reasoning select:enabled').waitFor();
+  await page.goBack();
+  await page.locator('#chat-reasoning select:enabled').waitFor();
   await page.locator('#change-model').click();
   await page.locator('#model-list').getByText('lab/default',{exact:true}).waitFor();
   assert.equal(await page.locator('#model-readiness').isVisible(),false);

@@ -860,12 +860,18 @@ async function start() {
     const id = hosted?.connection_id || root?.session.connection_id;
     return live.connections?.find(connection => connection.id === id) || live.connections?.[0];
   }
+  let modelKeyRevision = 0;
+  function refreshReasoning() {
+    if (!modelKeyRevision || !hosted?.reasoning_levels || !$('settings-page').hidden) return;
+    if (location.hash === '#new-chat') draft?.update();
+    else if (!directContact) drawModel();
+  }
   // Model routes advertise reasoning independently. Leave older hosts at their provider default.
   function reasoningOptions(label, connection, model, endpoint, effort, choose, disabled) {
     if (!live || !connection || !model) { label.hidden = true; return; }
     label.hidden = false;
     const select = label.querySelector('select');
-    const key = JSON.stringify([connection,model,endpoint || null]);
+    const key = JSON.stringify([connection,model,endpoint || null,modelKeyRevision]);
     function paint() {
       const levels = label.reasoningLevels || [];
       const choices = [...new Set(['', ...levels, ...(effort ? [effort] : [])])];
@@ -1932,6 +1938,7 @@ async function start() {
     inbox.show(directContact);
     const composing = Boolean(draft && location.hash === '#new-chat');
     draft?.show(composing);
+    refreshReasoning();
     if (composing) $('workspace').hidden = true;
     const nextContext = directContact ? 'dm/'+directContact : composing ? 'draft' : 'chat';
     if (browsingContext !== nextContext) {
@@ -1983,7 +1990,12 @@ async function start() {
     render:(block,peer,readEvent) => messageRow(block, '', mentionOptions([...new Set([state.name,peer])]
       .map(subject => ({subject,name:display(subject)}))), readEvent && (event => readEvent(event.event_id)))});
   const {route:pageRoute, open:openSettings} = bindSettings({mode,showWorkspace:showWorkspacePage,
-    hideWorkspace:() => inbox?.show(null), loadApproval:loadApprovalSetting});
+    hideWorkspace:() => inbox?.show(null), loadApproval:loadApprovalSetting,
+    modelCredentialsChanged() {
+      live.invalidateModelCatalog();
+      ++modelKeyRevision;
+      refreshReasoning(); // The write may have completed after leaving Settings.
+    }});
   async function loadApprovalSetting() {
     const view = selected, setting = $('chat-approval-setting'), checkbox = $('chat-auto-approve');
     setting.hidden = true;

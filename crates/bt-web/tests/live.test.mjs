@@ -165,6 +165,32 @@ test('opening the model picker twice shares one inventory request', async t => {
   assert.equal(count,2);
 });
 
+test('model credential changes discard cached and in-flight discovery without fetching eagerly', async t => {
+  const requests = [];
+  t.mock.method(globalThis,'fetch',() => new Promise(resolve => requests.push(resolve)));
+  const client = liveClient('test');
+  const before = client.catalog('lab');
+  const oldRoutes = client.endpoints('lab','same-model');
+  client.invalidateModelCatalog();
+  assert.equal(requests.length,2);
+
+  const after = client.catalog('lab');
+  const newRoutes = client.endpoints('lab','same-model');
+  assert.equal(requests.length,4);
+  const current = {connections:[{probe_ready:true,default_model:'new-account-model'}]};
+  const routes = {endpoints:[{provider:'New route'}]};
+  requests[2](Response.json(current));
+  requests[3](Response.json(routes));
+  await Promise.all([after,newRoutes]);
+
+  requests[0](Response.json({connections:[{probe_ready:true,default_model:'old-account-model'}]}));
+  requests[1](Response.json({endpoints:[{provider:'Old route'}]}));
+  await Promise.all([before,oldRoutes]);
+  assert.deepEqual(await client.catalog('lab'),current);
+  assert.deepEqual(await client.endpoints('lab','same-model'),routes.endpoints);
+  assert.equal(requests.length,4);
+});
+
 test('a failed provider probe replaces stale readiness and is retried after setup', async t => {
   let now = 0, ready = true;
   t.mock.method(Date,'now',() => now);
