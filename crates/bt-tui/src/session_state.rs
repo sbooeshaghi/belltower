@@ -104,7 +104,7 @@ impl ChatApp {
     }
 
     pub(super) fn apply_queue_inspection(&mut self, inspection: SessionQueueInspection) {
-        let approval = self.pending_approvals.first().map(|p| p.request_seq);
+        let previous_prompt = self.prompt_seq();
         let question = self.pending_inputs.first().map(|p| p.request_seq);
         self.pending_approvals = inspection
             .pending_approvals
@@ -119,15 +119,14 @@ impl ChatApp {
             .cloned()
             .collect();
         self.queue_inspection = Some(inspection);
-        if approval != self.pending_approvals.first().map(|p| p.request_seq) {
-            self.bottom_shell.approval_menu_selection = 0;
+        let prompt = self.prompt_seq();
+        if previous_prompt != prompt {
+            // Enter intended for the old request must never choose a replacement.
+            self.bottom_shell.prompt_selection = previous_prompt.is_none().then_some(0);
         }
         if question != self.pending_inputs.first().map(|p| p.request_seq) {
-            self.bottom_shell.question_choice_selection = 0;
             self.change_question_draft(!self.pending_inputs.is_empty());
         }
-        self.clamp_approval_menu_selection();
-        self.clamp_question_choice_selection();
     }
 
     pub(super) fn merge_connection_model_inventories(

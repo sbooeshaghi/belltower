@@ -215,6 +215,10 @@ again. Approval scope lives in the decision. The optional boolean
 For an answer, supply `participant` alongside `call_id`, `request_seq`
 and `response`. The hosted gateway supplies the verified identity.
 
+Session inspection's `approval_count` sums committed decisions and current
+pending requests. `pending_approval_count` identifies the pending subset.
+Automatic decisions count after the journal commits them.
+
 A client that loses the response to `POST /sessions/{id}/message` retries the
 same message, including its ID and creation time. The journal uses that ID as
 the event ID for either the direct user message or its enqueue event. An exact

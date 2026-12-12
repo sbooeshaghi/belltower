@@ -4512,6 +4512,14 @@ impl SqliteSessionStore {
         Ok(())
     }
 
+    fn committed_tool_call_count(db: &Connection, session: SessionId) -> Result<u32> {
+        count_query(
+            db,
+            "SELECT COUNT(*) FROM events WHERE session_id = ?1 AND event_kind = 'tool.call.requested'",
+            session,
+        )
+    }
+
     pub fn load_session_inspection_metrics(
         &self,
         session_id: SessionId,
@@ -4521,21 +4529,15 @@ impl SqliteSessionStore {
             "SELECT COUNT(*) FROM message_projection WHERE session_id = ?1",
             session_id,
         )?;
-        let tool_call_count = count_query(
-            &self.connection,
-            "SELECT COUNT(*) FROM tool_run_projection WHERE session_id = ?1",
-            session_id,
-        )?;
-        let approval_count = count_query(
-            &self.connection,
-            "SELECT COUNT(*) FROM approval_projection WHERE session_id = ?1",
-            session_id,
-        )?;
-        let pending_approval_count = count_query(
-            &self.connection,
-            "SELECT COUNT(*) FROM controller_approvals WHERE session_id = ?1 AND status = 'pending'",
-            session_id,
-        )?;
+        let tool_call_count = Self::committed_tool_call_count(&self.connection, session_id)?;
+        let (decided, pending_approval_count): (u32, u32) = self.connection.query_row(
+            "SELECT
+             (SELECT COUNT(*) FROM events WHERE session_id = ?1 AND event_kind = 'tool.approval.resolved'),
+             (SELECT COUNT(*) FROM controller_approvals WHERE session_id = ?1 AND status = 'pending')",
+            [session_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).map_err(storage_error)?;
+        let approval_count = decided.saturating_add(pending_approval_count);
         let raw_chunk_count = count_query(
             &self.connection,
             "SELECT COUNT(*) FROM raw_chunks WHERE session_id = ?1",

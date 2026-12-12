@@ -17,6 +17,19 @@ pub(super) struct BottomSurfaceView {
     pub(super) kind: BottomSurfaceKind,
     pub(super) lines: Vec<Line<'static>>,
     pub(super) cursor: Option<(u16, u16)>,
+    selected_line: Option<usize>,
+}
+
+impl BottomSurfaceView {
+    pub(super) fn scroll_offset(&self, width: u16, height: u16) -> u16 {
+        // Menu selections need to stay visible without moving the editing cursor.
+        let row = match (self.cursor, self.selected_line) {
+            (Some((_, row)), _) => row,
+            (_, Some(line)) => measured_surface_height(&self.lines[..line], width, u16::MAX),
+            _ => return 0,
+        };
+        row.saturating_sub(height.saturating_sub(1))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,7 +42,7 @@ pub(super) struct FooterProps {
 pub(super) fn popup_or_footer_height(app: &ChatApp) -> u16 {
     let surface = render_bottom_surface_content(app);
     match surface.kind {
-        BottomSurfaceKind::Question => measured_surface_height(
+        BottomSurfaceKind::Question | BottomSurfaceKind::Approval => measured_surface_height(
             &surface.lines,
             app.bottom_panel_view_width(),
             BOTTOM_PANEL_ACTIVE_HEIGHT,
@@ -176,39 +189,38 @@ fn render_bottom_surface_content(app: &ChatApp) -> BottomSurfaceView {
         }
         .map(|detail| format!(" {detail}"))
         .unwrap_or_default();
-        let mut lines = vec![Line::from(format!(
+        let mut lines = Vec::new();
+        if app.bottom_shell.prompt_selection.is_none() {
+            lines.push(Line::from("Request changed. Use ↑/↓ to choose."));
+        }
+        lines.push(Line::from(format!(
             "approval: {} {}{}",
             pending.tool_name,
             short_id_string(&pending.call_id.to_string()),
             detail
-        ))];
-        lines.extend(
-            ApprovalMenuChoice::all()
-                .iter()
-                .enumerate()
-                .map(|(index, choice)| {
-                    let style = if index == app.bottom_shell.approval_menu_selection {
-                        Style::default().add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default()
-                    };
-                    Line::from(Span::styled(
-                        render_approval_menu_entry(
-                            *choice,
-                            index == app.bottom_shell.approval_menu_selection,
-                            usize::from(app.bottom_panel_view_width()),
-                        ),
-                        style,
-                    ))
-                })
-                .collect::<Vec<_>>(),
-        );
+        )));
+        let mut selected_line = None;
+        let width = usize::from(app.bottom_panel_view_width());
+        for (index, choice) in ApprovalMenuChoice::all().iter().enumerate() {
+            let selected = Some(index) == app.bottom_shell.prompt_selection;
+            let style = if selected {
+                selected_line = Some(lines.len());
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            lines.push(Line::styled(
+                render_approval_menu_entry(*choice, selected, width),
+                style,
+            ));
+        }
         BottomSurfaceView {
             #[cfg(test)]
             title: "Approval".to_owned(),
             kind: BottomSurfaceKind::Approval,
             lines,
             cursor: None,
+            selected_line,
         }
     } else if app.should_show_command_menu() {
         let base_title = slash_panel_title(&app.composer.input);
@@ -292,18 +304,12 @@ fn render_bottom_surface_content(app: &ChatApp) -> BottomSurfaceView {
             kind: BottomSurfaceKind::CommandMenu,
             lines,
             cursor: None,
+            selected_line: None,
         }
     } else if app.question_panel_is_active() {
         let pending = app.pending_inputs.first().expect("pending question");
         let width = app.bottom_panel_view_width();
-        let (lines, cursor) = render_question_surface(app, pending, width);
-        BottomSurfaceView {
-            #[cfg(test)]
-            title: "Question".to_owned(),
-            kind: BottomSurfaceKind::Question,
-            lines,
-            cursor,
-        }
+        render_question_surface(app, pending, width)
     } else if app.bottom_shell.shortcuts_open {
         let width = usize::from(app.bottom_panel_view_width());
         let rows = [
@@ -332,6 +338,7 @@ fn render_bottom_surface_content(app: &ChatApp) -> BottomSurfaceView {
                 })
                 .collect(),
             cursor: None,
+            selected_line: None,
         }
     } else {
         BottomSurfaceView {
@@ -340,6 +347,7 @@ fn render_bottom_surface_content(app: &ChatApp) -> BottomSurfaceView {
             kind: BottomSurfaceKind::Footer,
             lines: render_footer_lines(app),
             cursor: None,
+            selected_line: None,
         }
     }
 }
@@ -376,14 +384,26 @@ fn render_question_surface(
     app: &ChatApp,
     pending: &PendingInputInspection,
     width: u16,
-) -> (Vec<Line<'static>>, Option<(u16, u16)>) {
-    let mut lines = vec![Line::from(vec![
-        Span::styled("Question 1/1", Style::default().add_modifier(Modifier::DIM)),
-        Span::styled(
-            " (1 unanswered)",
-            Style::default().add_modifier(Modifier::DIM),
-        ),
-    ])];
+) -> BottomSurfaceView {
+    let selected = app.bottom_shell.prompt_selection;
+    let header =
+        if !pending.choices.is_empty() && selected.is_none() && app.composer.input.is_empty() {
+            Line::from("Question changed. Use ↑/↓ or type an answer.")
+        } else {
+            Line::styled(
+                "Question 1/1 (1 unanswered)",
+                Style::default().add_modifier(Modifier::DIM),
+            )
+        };
+    let mut surface = BottomSurfaceView {
+        #[cfg(test)]
+        title: "Question".to_owned(),
+        kind: BottomSurfaceKind::Question,
+        lines: vec![header],
+        cursor: None,
+        selected_line: None,
+    };
+    let lines = &mut surface.lines;
 
     for line in render_wrapped_prefixed_entry("", "", &pending.prompt, width).lines() {
         lines.push(Line::from(Span::styled(
@@ -395,12 +415,14 @@ fn render_question_surface(
     lines.push(Line::from(""));
 
     if !pending.choices.is_empty() {
-        let selected = app.bottom_shell.question_choice_selection;
         let label_width = question_choice_label_width(&pending.choices);
         for (index, choice) in pending.choices.iter().enumerate() {
+            if selected == Some(index) {
+                surface.selected_line = Some(lines.len());
+            }
             lines.push(Line::from(render_question_choice_line(
                 index,
-                selected == index,
+                selected == Some(index),
                 label_width,
                 choice,
                 usize::from(width),
@@ -408,12 +430,14 @@ fn render_question_surface(
         }
         lines.push(Line::from(""));
         if app.composer.input.is_empty() {
-            lines.push(question_hint_line(true));
-            return (lines, None);
+            if selected.is_some() {
+                lines.push(question_hint_line(true));
+            }
+            return surface;
         }
     }
 
-    let answer_start = measured_surface_height(&lines, width, u16::MAX);
+    let answer_start = measured_surface_height(lines, width, u16::MAX);
     let (answer, input_scroll_row) =
         render_input_text(app, INPUT_PANEL_MAX_HEIGHT, "Type your answer (optional)");
     lines.extend(answer.lines);
@@ -422,11 +446,11 @@ fn render_question_surface(
 
     let (cursor_col, cursor_row) = app.input_cursor_position();
     let prefix_width = display_width(COMPOSER_PREFIX).min(usize::from(u16::MAX)) as u16;
-    let cursor = Some((
+    surface.cursor = Some((
         prefix_width.saturating_add(cursor_col),
         answer_start.saturating_add(cursor_row.saturating_sub(input_scroll_row)),
     ));
-    (lines, cursor)
+    surface
 }
 
 fn render_question_choice_line(

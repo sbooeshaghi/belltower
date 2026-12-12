@@ -84,99 +84,41 @@ impl ChatApp {
         self.pending_approval.is_none() && !self.pending_approvals.is_empty()
     }
 
-    pub(super) fn clamp_approval_menu_selection(&mut self) {
-        let len = ApprovalMenuChoice::all().len();
-        if self.pending_approvals.is_empty() || len == 0 {
-            self.bottom_shell.approval_menu_selection = 0;
-        } else if self.bottom_shell.approval_menu_selection >= len {
-            self.bottom_shell.approval_menu_selection = len - 1;
-        }
+    // Only the foreground prompt can receive a keyboard choice.
+    pub(super) fn prompt_seq(&self) -> Option<i64> {
+        self.pending_approvals
+            .first()
+            .map(|p| p.request_seq)
+            .or_else(|| self.pending_inputs.first().map(|p| p.request_seq))
     }
 
-    pub(super) fn clamp_question_choice_selection(&mut self) {
-        let len = self
-            .pending_inputs
-            .first()
-            .map(|pending| pending.choices.len())
-            .unwrap_or(0);
-        if len == 0 {
-            self.bottom_shell.question_choice_selection = 0;
-        } else if self.bottom_shell.question_choice_selection >= len {
-            self.bottom_shell.question_choice_selection = len - 1;
-        }
-    }
-
-    pub(super) fn select_previous_question_choice(&mut self) {
-        if !self.question_panel_is_active() {
-            return;
-        }
-        let len = self
-            .pending_inputs
-            .first()
-            .map(|pending| pending.choices.len())
-            .unwrap_or(0);
-        if len == 0 {
-            return;
-        }
-        self.bottom_shell.question_choice_selection = self
-            .bottom_shell
-            .question_choice_selection
-            .saturating_sub(1);
-    }
-
-    pub(super) fn select_next_question_choice(&mut self) {
-        if !self.question_panel_is_active() {
-            return;
-        }
-        let len = self
-            .pending_inputs
-            .first()
-            .map(|pending| pending.choices.len())
-            .unwrap_or(0);
-        if len == 0 {
-            return;
-        }
-        self.bottom_shell.question_choice_selection =
-            (self.bottom_shell.question_choice_selection + 1).min(len - 1);
+    pub(super) fn move_prompt_selection(&mut self, step: isize) -> bool {
+        let len = if self.approval_menu_is_active() {
+            ApprovalMenuChoice::all().len()
+        } else if self.question_panel_is_active() && self.composer.input.is_empty() {
+            self.pending_inputs[0].choices.len()
+        } else {
+            return false;
+        };
+        let Some(last) = len.checked_sub(1) else {
+            return false;
+        };
+        self.bottom_shell.prompt_selection = Some(match self.bottom_shell.prompt_selection {
+            None if step < 0 => last,
+            None => 0,
+            Some(index) => index.saturating_add_signed(step).min(last),
+        });
+        true
     }
 
     pub(super) fn selected_question_choice(&self) -> Option<String> {
         if !self.question_panel_is_active() {
             return None;
         }
-        self.pending_inputs.first().and_then(|pending| {
-            pending
-                .choices
-                .get(self.bottom_shell.question_choice_selection)
-                .cloned()
-        })
-    }
-
-    pub(super) fn select_previous_approval_choice(&mut self) {
-        let len = ApprovalMenuChoice::all().len();
-        if !self.approval_menu_is_active() || len == 0 {
-            return;
-        }
-        self.bottom_shell.approval_menu_selection =
-            self.bottom_shell.approval_menu_selection.saturating_sub(1);
-    }
-
-    pub(super) fn select_next_approval_choice(&mut self) {
-        let len = ApprovalMenuChoice::all().len();
-        if !self.approval_menu_is_active() || len == 0 {
-            return;
-        }
-        self.bottom_shell.approval_menu_selection =
-            (self.bottom_shell.approval_menu_selection + 1).min(len - 1);
-    }
-
-    pub(super) fn selected_approval_choice(&self) -> Option<ApprovalMenuChoice> {
-        self.approval_menu_is_active()
-            .then(|| {
-                ApprovalMenuChoice::all()
-                    .get(self.bottom_shell.approval_menu_selection)
-                    .copied()
-            })
-            .flatten()
+        self.pending_inputs
+            .first()?
+            .choices
+            .get(self.bottom_shell.prompt_selection?)
+            .cloned()
     }
 }

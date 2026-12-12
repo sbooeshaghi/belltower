@@ -1,6 +1,6 @@
 //! One replay of model requests and their receipts, shared by live and offline readers.
 mod cache;
-use super::{SqliteSessionStore, count_query, storage_error, to_sql_conversion};
+use super::{SqliteSessionStore, storage_error, to_sql_conversion};
 use bt_core::{
     BILLING_CONNECTION_ATTRIBUTE, BILLING_RATE_ATTRIBUTE, BILLING_RATED_USD_ATTRIBUTE, BillingRate,
     BranchId, ConnectionId, Decimal, EventEnvelope, EventPayload, InspectionCallCharge, ModelCost,
@@ -345,7 +345,10 @@ impl SqliteSessionStore {
             params![sid,through_event,through_chunk], |row|row.get::<_,String>(0)).optional().map_err(storage_error)? {
             return Ok(serde_json::from_str(&cached)?);
         }
-        let mut summary = SessionUsageSummary::default();
+        let mut summary = SessionUsageSummary {
+            tool_calls: u64::from(Self::committed_tool_call_count(db, session)?),
+            ..Default::default()
+        };
         let mut evidence = Vec::new();
         let mut provider_reported = 0;
         let mut calls = BTreeMap::new();
@@ -394,11 +397,6 @@ impl SqliteSessionStore {
                 }
             }
         }
-        summary.tool_calls = u64::from(count_query(
-            db,
-            "SELECT COUNT(*) FROM tool_run_projection WHERE session_id=?1",
-            session,
-        )?);
         // Older clients consume these compatibility fields as JSON numbers.
         // Round once at that boundary. The native accounting object stays decimal.
         summary.reported_cost_calls = provider_reported;
