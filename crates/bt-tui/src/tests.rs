@@ -2756,7 +2756,7 @@ fn question_choice_selection_uses_arrow_keys() {
     assert!(text.contains("› 2.  safe"));
 }
 
-fn question_queue(app: &ChatApp) -> SessionQueueInspection {
+pub(super) fn question_queue(app: &ChatApp) -> SessionQueueInspection {
     SessionQueueInspection {
         session_id: app.session_id,
         runtime_state: SessionRuntimeState::WaitingOnInput,
@@ -2846,13 +2846,13 @@ fn question_panel_wraps_long_prompts_inside_bottom_surface() {
     app.set_input_view_width(composer_wrap_width(19));
     app.handle_paste("first\nsecond\nlast");
     let panel = render_bottom_panel(&app);
-    let (_, row) = panel.cursor.unwrap();
+    let scroll = panel.scroll_offset(19, 3);
     let mut frame = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 19, 3));
     use ratatui::text::Text;
     use ratatui::widgets::{Paragraph, Widget, Wrap};
     Paragraph::new(Text::from(panel.lines))
         .wrap(Wrap { trim: false })
-        .scroll((row.saturating_sub(2), 0))
+        .scroll((scroll, 0))
         .render(frame.area, &mut frame);
     let last: String = (0..19).map(|x| frame[(x, 2)].symbol()).collect();
     assert!(last.contains("last"), "{last}");
