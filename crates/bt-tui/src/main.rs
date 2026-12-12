@@ -64,8 +64,6 @@ use command_render::{
     render_tool_call_inspection_output, render_tree_output, render_turn_history_output,
     render_usage_output, render_workflow_output, turn_event_matches,
 };
-#[cfg(test)]
-use commands::session_readiness_summary;
 use commands::{
     CommandMenuItem, RawCommandMode, approval_scope_label, command_allowed_during_request,
     command_help_output, command_menu_items, completion_candidates_line, completion_for_input,

@@ -189,6 +189,8 @@ This behavior should explicitly match Codex-style interaction.
   recovery step when it is unavailable. The server health displayed by
   `/doctor` only describes the connection to Belltower. The provider probe
   checks its configured default, which can differ from the chat’s model.
+  If only the default is unavailable, the chat can use a model that the
+  host discovered on that provider. A fallback name alone is insufficient.
 - `/history [limit]` lists recent turns across the session, labeling each
   turn with its branch.
 - The terminal offers remote access setup on Linux. On macOS, use Sharing

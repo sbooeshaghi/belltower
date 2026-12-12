@@ -61,15 +61,18 @@ impl ChatApp {
             }
         };
         let ready = inventories.iter().any(|inventory| {
-            inventory.connection_id == self.connection_id
-                && (inventory.is_ready()
-                    || (inventory.probe_ready
-                        && inventory.readiness_state
-                            == bt_core::ConnectionReadinessState::ConfiguredModelUnavailable
-                        && inventory
-                            .models
-                            .iter()
-                            .any(|model| self.connection_model.as_ref() == Some(&model.model_id))))
+            if inventory.connection_id != self.connection_id {
+                return false;
+            }
+            // The host probes the configured default, including any provider alias.
+            // Only a missing default can be superseded by an observed alternative.
+            inventory.is_ready()
+                || (inventory.readiness_state
+                    == bt_core::ConnectionReadinessState::ConfiguredModelUnavailable
+                    && inventory.models.iter().any(|model| {
+                        model.source == ConnectionModelSource::Discovered
+                            && self.connection_model.as_ref() == Some(&model.model_id)
+                    }))
         });
         self.merge_connection_model_inventories(inventories);
         if ready {
