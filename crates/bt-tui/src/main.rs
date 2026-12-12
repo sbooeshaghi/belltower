@@ -637,6 +637,7 @@ struct ChatApp {
     detach_requested: bool,
     pending_send: Option<JoinHandle<std::result::Result<PendingSendCompletion, String>>>,
     pending_send_started_at: Option<Instant>,
+    pending_send_message_id: Option<bt_core::MessageId>,
     pending_message_submissions: VecDeque<PendingMessageSubmission>,
     unconfirmed_messages: BTreeMap<bt_core::MessageId, (SessionId, SendMessageRequest)>,
     /// Slash commands running off the event loop. Commands fired while
@@ -833,6 +834,7 @@ impl ApprovalMenuChoice {
 
 #[derive(Debug)]
 struct PendingMessageSubmission {
+    message_id: bt_core::MessageId,
     branch_id: BranchId,
     preview: String,
     handle: JoinHandle<message_submission::SubmissionResult>,

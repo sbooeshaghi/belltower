@@ -70,6 +70,7 @@ impl ChatApp {
             detach_requested: false,
             pending_send: None,
             pending_send_started_at: None,
+            pending_send_message_id: None,
             pending_message_submissions: VecDeque::new(),
             unconfirmed_messages: BTreeMap::new(),
             pending_commands: VecDeque::new(),
@@ -624,6 +625,7 @@ impl ChatApp {
             handle.abort();
         }
         self.pending_send_started_at = None;
+        self.pending_send_message_id = None;
         self.pending_shell_command = None;
         self.active_turn.live = false;
         self.clear_live_turn_boundary();

@@ -3,7 +3,7 @@ use super::*;
 
 #[derive(Debug)]
 pub(super) struct SubmissionResult {
-    pub(super) message_id: bt_core::MessageId,
+    message_id: bt_core::MessageId,
     response: Result<SendMessageResponse, bt_client::ClientError>,
 }
 
@@ -20,6 +20,20 @@ impl ChatApp {
                     && request.branch_id == branch_id
                     && request.message.text_parts().eq([text.as_str()])
             });
+        // Repeated Enter must not race another POST of this ID. A stream
+        // event can clear the optimistic ID before the HTTP task completes.
+        if let Some((_, request)) = retry {
+            let id = request.message.message_id;
+            if self.pending_send_message_id == Some(id)
+                || self
+                    .pending_message_submissions
+                    .iter()
+                    .any(|pending| pending.message_id == id)
+            {
+                self.show_notice("Waiting for confirmation of this message.");
+                return;
+            }
+        }
         // A receipt for work already dispatched need not produce another
         // stream event. Never start an optimistic turn for a retry.
         let background = retry.is_some()
@@ -51,6 +65,7 @@ impl ChatApp {
         if background {
             self.pending_message_submissions
                 .push_back(PendingMessageSubmission {
+                    message_id,
                     branch_id,
                     preview,
                     handle: tokio::spawn(send),
@@ -73,6 +88,7 @@ impl ChatApp {
             Ok(PendingSendCompletion::MessageSubmitted(send.await))
         }));
         self.pending_send_started_at = Some(Instant::now());
+        self.pending_send_message_id = Some(message_id);
     }
 
     pub(super) fn finish_submission(
@@ -80,8 +96,6 @@ impl ChatApp {
         result: SubmissionResult,
     ) -> Option<Result<SendMessageResponse, String>> {
         let id = result.message_id;
-        // A second identical Enter can race the original response. Once
-        // acknowledged, a late connection error can't revive that draft.
         let (session_id, request) = self.unconfirmed_messages.get(&id)?;
         let error = match result.response {
             Ok(response) => {
@@ -107,14 +121,16 @@ impl ChatApp {
             )));
         }
         if self.messages.iter().any(|message| message.message_id == id) {
+            self.unconfirmed_messages.remove(&id);
             return Some(Err("Message recorded. The host's reply was lost.".into()));
         }
         let draft = self
             .bottom_shell
-            .menu_draft
+            .chat_before_question
             .as_mut()
+            .or(self.bottom_shell.menu_draft.as_mut())
             .unwrap_or(&mut self.composer);
-        let restore = if draft.input.is_empty() && self.pending_inputs.is_empty() {
+        let restore = if draft.input.is_empty() {
             draft.input = text;
             draft.cursor = draft.input.len();
             "Draft restored."

@@ -93,6 +93,7 @@ impl ChatApp {
 
         let handle = self.pending_send.take().expect("pending send exists");
         self.pending_send_started_at = None;
+        self.pending_send_message_id = None;
         let was_shell_command = self.pending_shell_command.take().is_some();
 
         let outcome = match handle.await {
@@ -174,22 +175,14 @@ impl ChatApp {
                 preview, handle, ..
             } = pending;
             match handle.await {
-                Ok(result) => {
-                    let optimistic =
-                        self.active_turn.pending_user_message_id == Some(result.message_id);
-                    match self.finish_submission(result) {
-                        Some(Ok(response)) => {
-                            self.apply_message_submission_outcome(
-                                response,
-                                Some(&preview),
-                                optimistic,
-                            )
+                Ok(result) => match self.finish_submission(result) {
+                    Some(Ok(response)) => {
+                        self.apply_message_submission_outcome(response, Some(&preview), false)
                             .await?
-                        }
-                        Some(Err(message)) => self.show_error(message),
-                        None => {}
                     }
-                }
+                    Some(Err(message)) => self.show_error(message),
+                    None => {}
+                },
                 Err(error) => {
                     self.show_error(format!(
                         "message submission task failed for `{preview}`: {error}"
