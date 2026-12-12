@@ -3318,15 +3318,16 @@ fn clear_queued_messages_drains_session_control_queue() {
     assert!(inspection.queued_messages.is_empty());
 }
 
-#[test]
-fn queued_follow_up_keeps_enqueued_settings_revision_after_later_change() {
+#[tokio::test]
+async fn queued_follow_up_keeps_enqueued_settings_revision_and_image_after_restart() {
     let config = BelltowerConfig::from_embedded().expect("config");
-    let file = NamedTempFile::new().expect("tempfile");
-    let runtime = BelltowerRuntime::open(config, file.path()).expect("runtime");
-
+    let project = tempfile::tempdir().unwrap();
+    let db = project.path().join("session.sqlite");
+    std::fs::write(project.path().join("fixture.txt"), "small read").unwrap();
+    let runtime = BelltowerRuntime::open(config.clone(), &db).expect("runtime");
     let (session, branch) = runtime
         .create_session(
-            "/tmp/project".into(),
+            project.path().to_str().unwrap().into(),
             ConnectionId::new("openai"),
             Some("o4-mini".to_owned()),
             SessionToolMode::Extended,
@@ -3335,49 +3336,101 @@ fn queued_follow_up_keeps_enqueued_settings_revision_after_later_change() {
         )
         .expect("session creation");
 
+    let UserMessageAdmission::Started(active) = runtime
+        .admit_user_message(
+            &session,
+            &branch,
+            Message::text(Role::User, "Review the assay"),
+        )
+        .unwrap()
+    else {
+        panic!("expected an active turn");
+    };
+    let bytes = include_bytes!("../../../../fixtures/images/pixel.gif");
+    let mut follow_up = Message::text(Role::User, "Check this image");
+    follow_up.push_part(MessagePart::Image {
+        image: bt_core::ImageInput::from_bytes(bytes).unwrap(),
+    });
+    let message_id = follow_up.message_id;
+    assert_eq!(
+        runtime
+            .admit_user_message(&session, &branch, follow_up)
+            .unwrap(),
+        UserMessageAdmission::Queued { position: 1 }
+    );
     runtime
-        .queue_message(
+        .record_turn_finished(
             session.session_id,
             branch.branch_id,
-            Message::text(Role::User, "queued follow-up"),
+            active.turn_id(),
+            "openai-compatible".into(),
+            "o4-mini".into(),
+            "completed".into(),
+            Some("stop".into()),
+            1,
         )
-        .expect("queue message");
-
-    let updated = runtime
+        .unwrap();
+    runtime
         .update_session_settings(
             session.session_id,
             branch.branch_id,
             Some(ConnectionId::new("local")),
-            None,
+            Some(Some("local-model".into())),
             None,
             None,
         )
         .expect("update session");
+    drop(runtime);
+
+    let runtime = BelltowerRuntime::open(config, &db).expect("reopen runtime");
+    let updated = runtime.load_session(session.session_id).unwrap().unwrap();
     assert_eq!(
         updated.settings_revision_id,
         session.settings_revision_id + 1
     );
-
+    assert_eq!(updated.connection_id, ConnectionId::new("local"));
+    assert_eq!(updated.model_id.as_deref(), Some("local-model"));
+    let queued = runtime
+        .events_of_kind(
+            session.session_id,
+            "session.queued_message.enqueued",
+            Some(branch.branch_id),
+        )
+        .unwrap();
+    let [head] = queued.as_slice() else {
+        panic!("expected one enqueued message");
+    };
     let dispatch = runtime
-        .dispatch_next_queued_message(&updated)
+        .resume_queued_message(&updated, head.event_id)
         .expect("dispatch queued")
         .expect("queued dispatch");
-    assert_eq!(dispatch.settings_revision_id, session.settings_revision_id);
+    assert_eq!(
+        dispatch.settings_revision_id(),
+        session.settings_revision_id
+    );
 
-    let prepared = runtime
-        .prepare_turn_context(
-            &updated,
-            &branch,
-            None,
-            Vec::new(),
-            None,
-            None,
-            dispatch.settings_revision_id,
+    // Check the provider request after the runtime hydrates images from the journal.
+    let adapters = ReportCaptureAdapters(Arc::default());
+    runtime
+        .turn_orchestrator()
+        .run_session_turns(
+            &adapters,
+            TurnRunRequest::new(updated, branch, dispatch).unwrap(),
         )
-        .expect("prepare queued turn");
-    assert_eq!(prepared.settings_revision_id, session.settings_revision_id);
-    assert_eq!(prepared.connection.id, ConnectionId::new("openai"));
-    assert_eq!(prepared.model_id, "o4-mini");
+        .await
+        .expect("run queued turn");
+    let requests = adapters.0.requests.lock().unwrap();
+    let request = requests.first().expect("queued provider request");
+    assert_eq!(request.connection_id, ConnectionId::new("openai"));
+    assert_eq!(request.model, "o4-mini");
+    let sent = request
+        .messages
+        .iter()
+        .find(|m| m.message_id == message_id)
+        .expect("queued follow-up");
+    let mut images = sent.images();
+    assert_eq!(images.next().expect("attachment").decode().unwrap(), bytes);
+    assert!(images.next().is_none());
 }
 
 #[test]
