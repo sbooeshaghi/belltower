@@ -55,6 +55,7 @@ pub enum KeyError {
     Unknown,
     ReadOnly,
     Unavailable,
+    AccessDenied(u16),
     ProbeFailed,
     ProbeUnsupported,
     Missing,
@@ -70,7 +71,10 @@ impl fmt::Display for KeyError {
             Self::Unknown => "Unknown API-key connection.",
             Self::ReadOnly => "The installation credential store is read-only.",
             Self::Unavailable => "The installation credential store is unavailable.",
-            Self::ProbeFailed => "The provider test failed.",
+            Self::AccessDenied(status) => {
+                return write!(f, "The provider denied access (HTTP {status}). Check the API key and its permissions.");
+            }
+            Self::ProbeFailed => "The provider test failed. Check the endpoint and API key.",
             Self::ProbeUnsupported => "This endpoint has no supported authenticated key test.",
             Self::Missing => "No effective API key was found.",
         })
@@ -350,6 +354,9 @@ async fn test_model_key(connection: &ConnectionDescriptor, key: &str) -> Result<
         .send()
         .await
         .map_err(|_| KeyError::ProbeFailed)?;
+    if matches!(response.status().as_u16(), 401 | 403) {
+        return Err(KeyError::AccessDenied(response.status().as_u16()));
+    }
     if !response.status().is_success() {
         return Err(KeyError::ProbeFailed);
     }

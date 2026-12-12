@@ -36,7 +36,11 @@ fn invoke(mut command: Command, stdin: &str) -> Output {
     for stream in [&out.stdout, &out.stderr] {
         let text = String::from_utf8_lossy(stream);
         assert!(
-            !text.contains(MODEL_KEY) && !text.contains(SEARCH_KEY) && !text.contains(WRONG_KIND)
+            !text.contains(MODEL_KEY)
+                && !text.contains(SEARCH_KEY)
+                && !text.contains(WRONG_KIND)
+                && !text.contains("wrong-fixture")
+                && !text.contains("outage-fixture")
         );
     }
     out
@@ -209,14 +213,18 @@ async fn tests_selected_protected_providers_and_discards_provider_content() {
     };
     let app = Router::new()
         .route(
+            "/api/v1/models",
+            get(|| async { (StatusCode::UNAUTHORIZED, MODEL_KEY) }),
+        )
+        .route(
             "/api/v1/key",
             get(|headers: HeaderMap| async move {
-                if headers.get("authorization").and_then(|h| h.to_str().ok())
-                    == Some("Bearer fixture-model-key")
-                {
-                    (StatusCode::OK, r#"{"data":{"label":"fixture-model-key"}}"#)
-                } else {
-                    (StatusCode::UNAUTHORIZED, MODEL_KEY)
+                match headers.get("authorization").and_then(|h| h.to_str().ok()) {
+                    Some("Bearer fixture-model-key") => {
+                        (StatusCode::OK, r#"{"data":{"label":"fixture-model-key"}}"#)
+                    }
+                    Some("Bearer outage-fixture") => (StatusCode::SERVICE_UNAVAILABLE, MODEL_KEY),
+                    _ => (StatusCode::UNAUTHORIZED, MODEL_KEY),
                 }
             }),
         )
@@ -254,17 +262,60 @@ base_url = "http://{addr}"
         ),
     )
     .unwrap();
-    for (kind, id, key) in [
-        ("model", "openrouter", MODEL_KEY),
-        ("search", "exa", SEARCH_KEY),
+    let failure = |args: &[&str]| {
+        let output = invoke(cli(home, args), "");
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    for (kind, id, key, repair) in [
+        (
+            "model",
+            "openrouter",
+            MODEL_KEY,
+            "belltower login openrouter",
+        ),
+        ("search", "exa", SEARCH_KEY, "belltower web login exa"),
     ] {
-        reply(home, &["credentials", "set", kind, id], key);
-        let tested = reply(home, &["credentials", "test", kind, id], "");
-        assert_eq!(tested["tested"], true);
-        reply(home, &["credentials", "set", kind, id], "wrong-fixture");
-        let failure = invoke(cli(home, &["credentials", "test", kind, id]), "");
-        assert!(!failure.status.success());
-        assert!(String::from_utf8_lossy(&failure.stderr).contains("provider test failed"));
+        let test = ["credentials", "test", kind, id];
+        let set = ["credentials", "set", kind, id];
+        reply(home, &set, key);
+        assert_eq!(reply(home, &test, "")["tested"], true);
+        reply(home, &set, "wrong-fixture");
+        let error = failure(&test);
+        assert!(error.contains(repair), "{error}");
+        if kind == "model" {
+            assert!(error.contains("denied access (HTTP 401)"), "{error}");
+            let message = failure(&[
+                "run",
+                "--connection",
+                id,
+                "--no-setup",
+                "--json",
+                "--prompt",
+                "Hello",
+            ]);
+            assert!(
+                message.contains("belltower credentials test model openrouter"),
+                "{message}"
+            );
+            assert!(message.contains(repair), "{message}");
+            assert!(!message.contains("degraded: degraded") && !message.contains("auth.json"));
+
+            reply(home, &set, "outage-fixture");
+            let outage = failure(&test);
+            assert!(
+                outage.contains("provider test failed") && !outage.contains("denied access"),
+                "{outage}"
+            );
+        } else {
+            assert!(error.contains("provider test failed"), "{error}");
+        }
+        reply(home, &["credentials", "remove", kind, id], "");
+        let missing = failure(&test);
+        assert!(
+            missing.contains("No effective API key") && missing.contains(repair),
+            "{missing}"
+        );
     }
     server.abort();
 }

@@ -89,7 +89,24 @@ pub(crate) async fn run(args: Args) -> Result<()> {
             KeyAction::Set(t.kind.into(), &t.id, &key)
         }
     };
-    let reply = manage(&config, action).await.map_err(public_error)?;
+    let reply = manage(&config, action).await.map_err(|error| {
+        if let Action::Test(target) = &args.action
+            && matches!(
+                error,
+                KeyError::Missing | KeyError::AccessDenied(_) | KeyError::ProbeFailed
+            )
+        {
+            let login = match target.kind {
+                Kind::Model => "login",
+                Kind::Search => "web login",
+            };
+            return BelltowerError::Auth(format!(
+                "{error} To enter a key, run `belltower {login} {}`.",
+                target.id
+            ));
+        }
+        public_error(error)
+    })?;
     println!("{reply}");
     Ok(())
 }
