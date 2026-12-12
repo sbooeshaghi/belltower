@@ -1734,7 +1734,9 @@ pub struct SessionInspection {
     pub turn_count: u32,
     pub message_count: u32,
     pub tool_call_count: u32,
+    /// Committed approval decisions plus requests currently pending in the controller.
     pub approval_count: u32,
+    /// Requests currently pending in the controller.
     pub pending_approval_count: u32,
     pub pending_input_count: u32,
     pub raw_chunk_count: u32,
