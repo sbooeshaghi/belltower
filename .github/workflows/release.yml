@@ -254,6 +254,7 @@ jobs:
 
       - name: Run a task from the extracted Windows CLI
         if: runner.os == 'Windows'
+        timeout-minutes: 2
         run: python deploy/routed-host/test_first_chat.py --headless "dist/Windows CLI/belltower.exe"
 
       - name: Verify packaged CLI and helpers

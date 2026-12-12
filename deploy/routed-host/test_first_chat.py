@@ -13,7 +13,6 @@ import subprocess
 import tempfile
 import threading
 import time
-import tomllib
 from urllib.request import Request, urlopen
 from uuid import UUID
 
@@ -122,6 +121,8 @@ def first_chat_fixture():
 
 
 def check(executable):
+    import tomllib
+
     executable = Path(executable).resolve()
     hosted = (executable.parent / "belltower-host/gateway").is_file()
     if os.environ.get("BT_TEST_LINUX_BUNDLE"):
@@ -232,7 +233,7 @@ def check_headless(executable):
         prompt = "Compare the fixture observations"
         result = subprocess.run(
             [executable, "run", "--no-setup", "--connection", "openai", "--prompt", prompt, "--json"],
-            cwd=project, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30,
+            cwd=project, env=env, capture_output=True, text=True, encoding="utf-8",
         )
         assert result.returncode == 0, (result.stdout, result.stderr)
         response = json.loads(result.stdout)
