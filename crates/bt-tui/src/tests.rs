@@ -2750,6 +2750,51 @@ fn question_drafts_stay_with_the_displayed_prompt() {
 }
 
 #[test]
+fn question_drafts_stay_with_the_displayed_prompt() {
+    let mut app = test_app();
+    app.handle_paste("original chat draft");
+    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    assert!(app.bottom_shell.menu_draft.is_some());
+    let mut queue = SessionQueueInspection {
+        session_id: app.session_id,
+        runtime_state: SessionRuntimeState::WaitingOnInput,
+        cancel_requested: false,
+        pending_steer_count: 0,
+        queued_messages: Vec::new(),
+        pending_approvals: Vec::new(),
+        pending_inputs: vec![PendingInputInspection {
+            request_seq: 10,
+            call_id: ToolCallId::new("repeated"),
+            prompt: "Choose".into(),
+            choices: vec!["a".into(), "b".into()],
+            branch_id: app.branch_id,
+            turn_id: bt_core::TurnId::new(),
+            settings_revision_id: default_settings_revision_id(),
+            requested_at: OffsetDateTime::UNIX_EPOCH,
+        }],
+    };
+    app.apply_queue_inspection(queue.clone());
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    app.flush_pending_escape_prefix_if_expired(
+        Instant::now() + ESCAPE_PREFIX_TIMEOUT + Duration::from_millis(1),
+    );
+    app.select_next_question_choice();
+    app.handle_paste("my answer");
+    app.apply_queue_inspection(queue.clone());
+    assert_eq!(app.composer.input, "my answer");
+    assert_eq!(app.bottom_shell.question_choice_selection, 1);
+    queue.pending_inputs[0].request_seq += 1;
+    app.apply_queue_inspection(queue.clone());
+    assert_eq!(app.bottom_shell.question_choice_selection, 0);
+    assert!(app.composer.input.is_empty());
+    app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
+    assert_eq!(app.composer.input, "my answer");
+    app.reset_transcript_view_state();
+    assert_eq!(app.composer.input, "original chat draft");
+    assert_eq!(app.composer.kill_buffer, "my answer");
+}
+
+#[test]
 fn question_panel_wraps_long_prompts_inside_bottom_surface() {
     let mut app = test_app();
     app.set_bottom_panel_view_width(24);

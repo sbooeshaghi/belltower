@@ -40,7 +40,7 @@ case "$1" in
       exit 1
     fi
     read -r phase < "$STATE/phase"
-    echo "$LABEL|$phase|$VERSION|${STARTED:-2000-01-01T00:00:00Z}" ;;
+    echo "$LABEL|$phase|$VERSION" ;;
   context) case "$2" in inspect) [ "$DOCKER_CONTEXT" = keep ] && echo unix:///saved.sock || exit 1 ;; show) echo keep ;; esac ;;
   run) echo 998 ;;
   create)
@@ -65,8 +65,7 @@ case "$1" in
       echo 'Docker rejected gateway start.' >&2
       exit 1
     fi
-    echo running > "$STATE/phase"
-    printf '{"stage":"online"}' > "$STATE/headless-status.json" ;;
+    echo running > "$STATE/phase" ;;
   volume)
     [ "$2" = inspect ] && [ "$3" = --format ] && [ "$4" = '{{.Name}}' ] || exit 1
     [ -f "$STATE/volume" ] || exit 1
@@ -111,6 +110,10 @@ esac
         )
         .unwrap();
     }
+    fn desktop(&self, action: &str) -> Value {
+        serde_json::from_str(&self.run(action)).unwrap()
+    }
+
     fn run(&self, action: &str) -> String {
         let o = self.cmd(action).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
@@ -127,96 +130,113 @@ fn failure(out: Output, expected: &str) {
 #[test]
 fn device_free_guest_and_migrated_workspace_identity() {
     let f = Fixture::new();
-    let status = || serde_json::from_str::<Value>(&f.run("status")).unwrap();
-    assert_eq!(status()["stage"], "new");
+    assert_eq!(f.desktop("status")["stage"], "new");
     assert!(!f.state.exists());
     f.identity();
     let workspace = format!(
         "https://router.example/connect/{:x}/workspace",
         Sha256::digest(b"test")
     );
-    assert_eq!(
-        status(),
-        json!({"stage":"existing","managed":false,"workspace":workspace})
-    );
-    fs::write(f.state.join("desktop-context"), "keep").unwrap();
     let out = f
-        .cmd("headless-status")
-        .env_remove("DOCKER_HOST")
+        .cmd("status")
+        .env("PATH", f.state.join("no-docker"))
         .output()
         .unwrap();
     assert!(out.status.success());
+    let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        status,
+        json!({"stage":"existing","managed":false,"workspace":workspace})
+    );
 }
 
 #[test]
-fn first_start_orcid_receipts_restart_and_stop() {
+fn desktop_starts_and_stops_a_loopback_gateway() {
+    let f = Fixture::new();
+    let started = f.desktop("start");
+    assert_eq!(started, json!({"stage":"connecting","managed":true}));
+    let args = fs::read_to_string(f.state.join("create-args")).unwrap();
+    assert!(args.contains("--publish\n127.0.0.1::7427\n"));
+    assert!(args.contains("/host.py\ndesktop\n--device-port\n7427\n--device-container\n"));
+    fs::remove_file(f.state.join("create-args")).unwrap();
+    assert_eq!(f.desktop("start"), started);
+    assert!(!f.state.join("create-args").exists());
+    assert_eq!(f.desktop("stop")["stage"], "stopped");
+    assert_eq!(f.desktop("start"), started);
+    assert!(!f.state.join("create-args").exists());
+}
+
+#[test]
+fn linux_container_setup_uses_the_saved_engine_without_starting_a_gateway() {
     let f = Fixture::new();
     f.identity();
-    let online = f.run("headless-start");
-    assert!(
-        online.contains("Host is online.")
-            && online.contains("belltower://router.example/connect/")
-    );
-    let args = fs::read_to_string(f.state.join("create-args")).unwrap();
-    assert!(args.contains("--restart\nunless-stopped\n") && args.contains("/host.py\nheadless\n"));
-    assert!(!args.contains("--publish") && !args.contains("--device-port"));
-    assert_eq!(online, f.run("headless-start"));
-    fs::write(
-        f.state.join("headless-status.json"),
-        r#"{"stage":"approval","code":"12AB","approval":"https://router.example/approve"}"#,
-    )
-    .unwrap();
-    let approval = f.run("headless-status");
-    assert!(approval.contains("ORCID") && approval.contains("Approval code: 12AB"));
-    let stale = f
-        .cmd("headless-status")
-        .env("STARTED", "2099-01-01T00:00:00Z")
+    fs::write(f.state.join("desktop-context"), "keep").unwrap();
+    let out = f
+        .cmd("headless-containers")
+        .env_remove("DOCKER_HOST")
         .output()
         .unwrap();
-    assert_eq!(
-        String::from_utf8(stale.stdout).unwrap().trim(),
-        "Checking the workspace runtime…"
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(f.run("headless-stop").trim(), "Host is stopped.");
+    // Only the running service can confirm access to the selected engine.
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        fs::read_to_string(f.state.join("desktop-engine")).unwrap(),
+        "engine"
+    );
+    #[cfg(target_os = "macos")]
+    let socket = "/var/run/docker.sock";
+    #[cfg(not(target_os = "macos"))]
+    let socket = "/saved.sock";
+    assert_eq!(
+        fs::read_to_string(f.state.join("container-socket")).unwrap(),
+        socket
+    );
+    assert!(!f.state.join("phase").exists());
+    assert!(!f.state.join("create-args").exists());
 }
 
 #[test]
-fn permission_errors_precede_enrollment_and_state_creation() {
+fn permission_errors_precede_desktop_start_and_container_setup() {
     let f = Fixture::new();
     fs::write(
         f.tmp.path().join("docker"),
         "#!/bin/sh\necho 'permission denied' >&2\nexit 1\n",
     )
     .unwrap();
-    failure(
-        f.cmd("headless-start").output().unwrap(),
-        "docker info as this user",
-    );
-    failure(
-        f.cmd("headless-start")
-            .env("DOCKER_HOST", "ssh://remote")
-            .output()
-            .unwrap(),
-        "local Docker",
-    );
-    assert!(!f.state.exists());
+    for action in ["start", "headless-containers"] {
+        failure(f.cmd(action).output().unwrap(), "docker info as this user");
+        failure(
+            f.cmd(action)
+                .env("DOCKER_HOST", "ssh://remote")
+                .output()
+                .unwrap(),
+            "local Docker",
+        );
+        assert!(!f.state.join("create-args").exists());
+        assert!(!f.state.join("container-socket").exists());
+    }
 }
 
 #[test]
-fn keep_private_state_original_engine_and_serving_lock() {
+fn container_setup_requires_private_state_and_the_original_engine() {
     let f = Fixture::new();
     f.identity();
-    let lock = File::create(f.state.join("gateway.lock")).unwrap();
-    lock.lock().unwrap();
-    failure(
-        f.cmd("headless-start").output().unwrap(),
-        "original gateway is running",
-    );
-    drop(lock);
     fs::write(f.state.join("desktop-engine"), "other").unwrap();
-    failure(f.cmd("headless-start").output().unwrap(), "original Docker");
+    failure(
+        f.cmd("headless-containers").output().unwrap(),
+        "original Docker",
+    );
     fs::set_permissions(&f.state, fs::Permissions::from_mode(0o755)).unwrap();
-    failure(f.cmd("headless-start").output().unwrap(), "private");
+    failure(f.cmd("headless-containers").output().unwrap(), "private");
+    assert!(!f.state.join("container-socket").exists());
+    assert_eq!(
+        fs::read_to_string(f.state.join("desktop-engine")).unwrap(),
+        "other"
+    );
 }
 
 #[test]
@@ -225,7 +245,7 @@ fn verify_bundled_and_source_runtime_before_loading() {
     f.manifest(Some(&"0".repeat(64)));
     fs::write(f.tmp.path().join("runtime.tar.gz"), b"changed").unwrap();
     failure(
-        f.cmd("headless-start")
+        f.cmd("headless-containers")
             .env("MISSING_IMAGES", "1")
             .output()
             .unwrap(),
@@ -237,7 +257,7 @@ fn verify_bundled_and_source_runtime_before_loading() {
     gz.write_all(b"unexpected source").unwrap();
     gz.finish().unwrap();
     failure(
-        f.cmd("headless-start")
+        f.cmd("headless-containers")
             .env("MISSING_IMAGES", "1")
             .output()
             .unwrap(),
@@ -246,10 +266,10 @@ fn verify_bundled_and_source_runtime_before_loading() {
 }
 
 #[test]
-fn headless_status_reports_docker_errors_and_engine_mismatch() {
+fn desktop_start_and_stop_report_docker_errors_and_engine_mismatch() {
     let f = Fixture::new();
     failure(
-        f.cmd("headless-status")
+        f.cmd("start")
             .env("INSPECT_ERROR", "Docker could not read the container")
             .output()
             .unwrap(),
@@ -257,28 +277,12 @@ fn headless_status_reports_docker_errors_and_engine_mismatch() {
     );
     f.identity();
     fs::write(f.state.join("desktop-engine"), "engine").unwrap();
-    failure(
-        f.cmd("headless-status")
-            .env("ENGINE_ID", "other")
-            .output()
-            .unwrap(),
-        "original Docker engine",
-    );
-    failure(
-        f.cmd("headless-stop")
-            .env("ENGINE_ID", "other")
-            .output()
-            .unwrap(),
-        "original Docker engine",
-    );
-    let out = f
-        .cmd("status")
-        .env("PATH", f.state.join("no-docker"))
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    let status: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(status["stage"], "existing");
+    for action in ["start", "stop"] {
+        failure(
+            f.cmd(action).env("ENGINE_ID", "other").output().unwrap(),
+            "original Docker engine",
+        );
+    }
 }
 
 #[test]
@@ -290,16 +294,13 @@ fn large_docker_errors_reach_the_caller_and_failed_start_can_retry() {
     fs::write(folder.join("journal.sqlite"), "").unwrap();
     fs::write(f.state.join("volume"), "").unwrap();
     failure(
-        f.cmd("headless-start")
-            .env("LOUD_START", "1")
-            .output()
-            .unwrap(),
+        f.cmd("start").env("LOUD_START", "1").output().unwrap(),
         "Docker rejected gateway start.",
     );
     let engine = f.state.join("desktop-engine");
     assert_eq!(fs::read_to_string(&engine).unwrap(), "engine");
     assert_eq!(engine.metadata().unwrap().permissions().mode() & 0o077, 0);
-    assert!(f.run("headless-start").contains("Host is online."));
+    assert_eq!(f.desktop("start")["stage"], "connecting");
 }
 
 fn wait_for(path: &std::path::Path) {
@@ -315,7 +316,7 @@ fn stop_waits_for_an_in_progress_start() {
     let f = Fixture::new();
     f.identity();
     let mut start = f
-        .cmd("headless-start")
+        .cmd("start")
         .env("PAUSE_CREATE", "1")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -323,7 +324,7 @@ fn stop_waits_for_an_in_progress_start() {
         .unwrap();
     wait_for(&f.state.join("phase"));
     let mut stop = f
-        .cmd("headless-stop")
+        .cmd("stop")
         .env("STOP_READY", "1")
         .stdout(Stdio::piped())
         .spawn()
@@ -339,10 +340,8 @@ fn stop_waits_for_an_in_progress_start() {
         "stop returned before creation finished"
     );
     assert!(stopped.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&stopped.stdout).trim(),
-        "Host is stopped."
-    );
+    let status: Value = serde_json::from_slice(&stopped.stdout).unwrap();
+    assert_eq!(status["stage"], "stopped");
     assert_eq!(
         fs::read_to_string(f.state.join("phase")).unwrap().trim(),
         "exited"

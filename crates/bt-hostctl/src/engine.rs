@@ -5,20 +5,18 @@ use std::fs::{self, File};
 use std::io::{self, Error, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime};
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub struct Container {
     pub owner: String,
     pub phase: String,
     pub version: String,
-    pub started: Option<SystemTime>,
 }
 
 pub struct Engine {
     saved: Option<String>,
-    headless: bool,
+    container_setup: bool,
 }
 
 pub fn valid_context(name: &str) -> bool {
@@ -40,7 +38,7 @@ pub fn digest(mut reader: impl Read) -> io::Result<String> {
 }
 
 impl Engine {
-    pub fn load(state: &Path, headless: bool) -> Self {
+    pub fn load(state: &Path, container_setup: bool) -> Self {
         let saved = if env("DOCKER_HOST").is_none() && env("DOCKER_CONTEXT").is_none() {
             fs::read_to_string(state.join("desktop-context"))
                 .ok()
@@ -48,7 +46,10 @@ impl Engine {
         } else {
             None
         };
-        Self { saved, headless }
+        Self {
+            saved,
+            container_setup,
+        }
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -71,8 +72,8 @@ impl Engine {
             .spawn()
             .map_err(|e| {
                 if e.kind() == io::ErrorKind::NotFound {
-                    let message = if self.headless {
-                        "Install Docker Engine and its CLI on the server, then run belltower host."
+                    let message = if self.container_setup {
+                        "Install Docker Engine and its CLI on the server, then run belltower service containers."
                     } else {
                         "Open Docker Desktop or start your local Docker engine, then try again."
                     };
@@ -167,7 +168,7 @@ impl Engine {
             "container",
             "inspect",
             "--format",
-            r#"{{index .Config.Labels "org.belltower.desktop"}}|{{.State.Status}}|{{index .Config.Labels "org.belltower.runtime"}}|{{.State.StartedAt}}"#,
+            r#"{{index .Config.Labels "org.belltower.desktop"}}|{{.State.Status}}|{{index .Config.Labels "org.belltower.runtime"}}"#,
             name,
         ]) {
             Err(e) if e.to_string().lines().any(|line| {
@@ -178,13 +179,10 @@ impl Engine {
         };
         let fields: Vec<_> = info.split('|').collect();
         match fields.as_slice() {
-            [owner, phase, version, started] if !phase.is_empty() => Ok(Container {
+            [owner, phase, version] if !phase.is_empty() => Ok(Container {
                 owner: (*owner).into(),
                 phase: (*phase).into(),
                 version: (*version).into(),
-                started: OffsetDateTime::parse(started, &Rfc3339)
-                    .ok()
-                    .map(Into::into),
             }),
             _ => Err(Error::other("Cannot read the gateway container's status.")),
         }
@@ -236,7 +234,7 @@ impl Host {
         if ready() {
             return Ok(());
         }
-        if self.headless {
+        if self.container_setup {
             eprintln!(
                 "Preparing the workspace runtime. Build and load progress: {}",
                 self.log_path().display()

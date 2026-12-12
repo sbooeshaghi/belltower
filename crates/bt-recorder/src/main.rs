@@ -47,7 +47,7 @@ enum Command {
         #[arg(long)]
         view: Option<PathBuf>,
     },
-    /// List attached sessions as JSON.
+    /// List native Belltower sessions and attached Codex or Claude sessions as JSON.
     List,
     /// Write a searchable offline HTML timeline with original source download.
     View {
@@ -58,14 +58,16 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Inspect a derived timeline as JSON, optionally searching and filtering.
+    /// Inspect a verified .bttrace archive or a stored session as JSON.
     Inspect {
-        session: SessionId,
-        /// Inspect the captured task graph and missing-child warnings.
-        #[arg(long, conflicts_with_all = ["search", "kind"])]
+        #[arg(value_name = "SESSION_OR_ARCHIVE")]
+        target: PathBuf,
+        /// Include native descendants or inspect the attached task graph and missing-child warnings.
+        #[arg(long)]
         children: bool,
         #[arg(long)]
         search: Option<String>,
+        /// Filter entries, e.g. approval, tool_call, tool_result or a native event kind.
         #[arg(long)]
         kind: Option<String>,
     },
@@ -154,6 +156,23 @@ fn print(value: &impl serde::Serialize) -> Result<()> {
     std::io::stdout().flush()?;
     Ok(())
 }
+// Show the combined price only when every call is priced. Preserve exact
+// subtotals and call counts even when some charges are pending.
+fn usage_report(usage: &bt_recorder::ArchiveUsage) -> Result<serde_json::Value> {
+    let mut report = serde_json::to_value(usage)?;
+    if let bt_recorder::ArchiveUsage::Native(task) = usage {
+        if task.total.cost.pending_calls > 0 {
+            report["total"]["cost_usd"] = serde_json::Value::Null;
+        }
+        for (index, session) in task.sessions.iter().enumerate() {
+            if session.usage.cost.pending_calls > 0 {
+                report["sessions"][index]["usage"]["cost_usd"] = serde_json::Value::Null;
+            }
+        }
+    }
+    Ok(report)
+}
+
 fn run() -> Result<()> {
     let cli = Cli::parse();
     if let Command::Fork {
@@ -189,9 +208,26 @@ fn run() -> Result<()> {
     if let Command::Ingest { ref path } = cli.command {
         return print(&bt_recorder::ingest(path)?);
     }
+    if let Command::Inspect {
+        target,
+        children,
+        kind,
+        search,
+    } = cli.command
+    {
+        return print(&bt_recorder::inspect(
+            &cli.db,
+            &target,
+            children,
+            kind.as_deref(),
+            search.as_deref(),
+        )?);
+    }
     if let Command::Usage { ref path } = cli.command {
         let (verification, usage) = bt_recorder::archive_usage(path)?;
-        return print(&serde_json::json!({"verification":verification,"usage":usage}));
+        return print(
+            &serde_json::json!({"verification":verification,"usage":usage_report(&usage)?}),
+        );
     }
     if let Command::Schema { manifest } = cli.command {
         return print(&if manifest {
@@ -257,7 +293,7 @@ fn run() -> Result<()> {
     }
     let mut recorder = Recorder::open(&cli.db)?;
     match cli.command {
-        Command::List => print(&recorder.list()?),
+        Command::List => print(&recorder.list_sessions()?),
         Command::View {
             session,
             out,
@@ -268,26 +304,6 @@ fn run() -> Result<()> {
             }
             recorder.view(session, &out)?;
             print(&serde_json::json!({"view":out}))
-        }
-        Command::Inspect {
-            session,
-            children,
-            search,
-            kind,
-        } => {
-            if children {
-                return print(&recorder.task(session)?);
-            }
-            let mut timeline = bt_recorder::timeline(&recorder.load(session)?);
-            timeline.entries.retain(|e| {
-                kind.as_ref().is_none_or(|k| e.kind == *k)
-                    && search.as_ref().is_none_or(|q| {
-                        format!("{} {} {:?}", e.title, e.text, e.call_id)
-                            .to_lowercase()
-                            .contains(&q.to_lowercase())
-                    })
-            });
-            print(&timeline)
         }
         Command::Extract { session, out } => {
             recorder.extract(session, &out)?;
@@ -336,6 +352,7 @@ fn run() -> Result<()> {
         | Command::Pull { .. }
         | Command::Verify { .. }
         | Command::Ingest { .. }
+        | Command::Inspect { .. }
         | Command::Usage { .. }
         | Command::Schema { .. } => unreachable!(),
         Command::Serve { .. } => unreachable!(),
@@ -345,5 +362,31 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("bt-record: {error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_settled_zero_remains_a_price() {
+        let root = SessionId::new();
+        let mut task = bt_core::TaskUsage {
+            root_session_id: root,
+            total: Default::default(),
+            sessions: vec![bt_core::TaskSessionUsage {
+                session_id: root,
+                parent_session_id: None,
+                usage: Default::default(),
+                budget: None,
+            }],
+        };
+        task.sessions[0].usage.calls = 1;
+        task.sessions[0].usage.cost.settled_calls = 1;
+        task.total = task.sessions[0].usage.clone();
+        let report = usage_report(&bt_recorder::ArchiveUsage::Native(task)).unwrap();
+        assert_eq!(report["sessions"][0]["usage"]["cost_usd"], 0.0);
+        assert_eq!(report["total"]["cost_usd"], 0.0);
     }
 }
