@@ -81,7 +81,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     &ApproveToolRequest {
                         call_id: call_id.clone(),
                         tool_name: tool_name.clone(),
-                        scope: ApprovalScope::Once,
+                        request_seq: event.seq_id.ok_or("approval has no request sequence")?,
+                        automatic_for_chat: false,
                         decision,
                     },
                 )

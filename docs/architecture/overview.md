@@ -38,7 +38,7 @@ committed messages. The hosting database contains only the pair and root ID.
 
 A desktop host runs the gateway, worker and journal on the owner's machine. The Mac opens its own workspaces on a private, authenticated loopback connection and loads the workspace UI from that gateway. Sharing a workspace enables OpenSci to verify ORCID identities and relay encrypted connections to it. Guests load the same workspace client from OpenSci and pin the certificate from the invitation. The host manages membership, effective provider credentials, files and execution history. A person can separately save an encrypted model or search key in their OpenSci account and approve a copy for an installation they control. [Desktop setup](../../deploy/desktop/README.md) · [Routed workspace design](../planning/routed-workspaces.md)
 
-The Mac app and Linux CLI use `bt-hostctl` to manage the host runtime. The routed web client uses `bt-routed-client` (Rust compiled to WebAssembly) to carry the same workspace HTTP requests and event stream over a host-pinned TLS connection. The browser keeps the host session cookie inside that connection.
+The Mac app uses `bt-hostctl` for the desktop gateway. On Linux, `linux_service.py` supervises the private host and optional OpenSci connection. It calls `bt-hostctl` to prepare container images when the owner enables isolated workspaces. The routed web client uses `bt-routed-client` (Rust compiled to WebAssembly) to carry the same workspace HTTP requests and event stream over a host-pinned TLS connection. The browser keeps the host session cookie inside that connection.
 
 Reasoning is optional evidence. A completed answer or tool request can carry
 provider-disclosed text, a summary, opaque replay data, or no reasoning.
@@ -46,6 +46,16 @@ Record what arrived and keep summaries identifiable. Model and endpoint
 catalogs describe advertised capabilities. The session records what happened.
 A normal provider stop with only reasoning keeps the provider finish reason and
 its evidence. The turn fails because the researcher received no final output.
+
+### Human decisions
+
+A tool call ID comes from a provider and can be reused. An approval or answer
+addresses the request the person saw by session and journal sequence. Clients
+must carry that sequence from the pending event or queue inspection through
+submission. The host checks the displayed request and claims it atomically.
+A stale submission leaves the current prompt untouched. A routed host supplies
+the authenticated participant for both decisions and answers. Direct connections
+carry a self-declared participant. The journal records who decided or answered.
 
 ### Images in a conversation
 

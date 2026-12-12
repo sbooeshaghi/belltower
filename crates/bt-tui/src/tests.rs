@@ -2401,6 +2401,7 @@ fn slash_surface_takes_precedence_over_pending_question_prompt() {
         queued_messages: Vec::new(),
         pending_approvals: Vec::new(),
         pending_inputs: vec![PendingInputInspection {
+            request_seq: 10,
             call_id: ToolCallId::new("call_ask"),
             prompt: "Pick a mode".to_owned(),
             choices: vec!["fast".to_owned(), "safe".to_owned()],
@@ -2443,6 +2444,7 @@ fn approval_menu_uses_canonical_queue_inspection() {
         pending_steer_count: 0,
         queued_messages: Vec::new(),
         pending_approvals: vec![PendingApprovalInspection {
+            request_seq: 9,
             call_id: call_id.clone(),
             tool_name: "shell".to_owned(),
             branch_id: app.branch_id,
@@ -2459,6 +2461,23 @@ fn approval_menu_uses_canonical_queue_inspection() {
     let text = lines_to_text(&panel.lines);
     assert!(text.contains("approval: shell"));
     assert!(text.contains("cargo test"));
+    app.select_next_approval_choice();
+    let mut replacement = app.queue_inspection.clone().unwrap();
+    replacement.pending_approvals[0].request_seq += 1;
+    app.apply_queue_inspection(replacement);
+    assert_eq!(app.bottom_shell.approval_menu_selection, 0);
+}
+
+#[test]
+fn pending_details_use_the_new_request_when_a_call_id_is_reused() {
+    let messages = [
+        assistant_tool_call_message("shell", "same", serde_json::json!({"command":"old"})),
+        tool_result_message("shell", "same", serde_json::json!({})),
+        assistant_tool_call_message("shell", "same", serde_json::json!({"command":"new"})),
+    ];
+    let pending = super::pending_tool_calls(&messages);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].detail.as_deref(), Some("new"));
 }
 
 #[test]
@@ -2479,6 +2498,7 @@ fn approval_menu_surfaces_over_draft_input_and_slash_menu() {
         pending_steer_count: 0,
         queued_messages: Vec::new(),
         pending_approvals: vec![PendingApprovalInspection {
+            request_seq: 9,
             call_id: call_id.clone(),
             tool_name: "shell".to_owned(),
             branch_id: app.branch_id,
@@ -2525,6 +2545,7 @@ async fn approval_menu_resolves_while_send_is_in_flight() {
         pending_steer_count: 0,
         queued_messages: Vec::new(),
         pending_approvals: vec![PendingApprovalInspection {
+            request_seq: 9,
             call_id: call_id.clone(),
             tool_name: "shell".to_owned(),
             branch_id: app.branch_id,
@@ -2567,6 +2588,7 @@ fn question_panel_uses_canonical_queue_inspection() {
         queued_messages: Vec::new(),
         pending_approvals: Vec::new(),
         pending_inputs: vec![PendingInputInspection {
+            request_seq: 10,
             call_id: ToolCallId::new("call_ask"),
             prompt: "Pick a mode".to_owned(),
             choices: vec!["fast".to_owned(), "safe".to_owned()],
@@ -2599,6 +2621,7 @@ fn question_panel_stays_active_while_answer_is_typed() {
         queued_messages: Vec::new(),
         pending_approvals: Vec::new(),
         pending_inputs: vec![PendingInputInspection {
+            request_seq: 10,
             call_id: ToolCallId::new("call_ask"),
             prompt: "Where is the calendar?".to_owned(),
             choices: Vec::new(),
@@ -2632,6 +2655,7 @@ fn question_panel_owns_bottom_surface_without_duplicate_waiting_status() {
         queued_messages: Vec::new(),
         pending_approvals: Vec::new(),
         pending_inputs: vec![PendingInputInspection {
+            request_seq: 10,
             call_id: ToolCallId::new("call_ask"),
             prompt: "Where is the calendar?".to_owned(),
             choices: Vec::new(),
@@ -2657,6 +2681,7 @@ fn question_choice_selection_uses_arrow_keys() {
         queued_messages: Vec::new(),
         pending_approvals: Vec::new(),
         pending_inputs: vec![PendingInputInspection {
+            request_seq: 10,
             call_id: ToolCallId::new("call_ask"),
             prompt: "Pick a mode".to_owned(),
             choices: vec!["fast".to_owned(), "safe".to_owned()],
@@ -2676,6 +2701,51 @@ fn question_choice_selection_uses_arrow_keys() {
 }
 
 #[test]
+fn question_drafts_stay_with_the_displayed_prompt() {
+    let mut app = test_app();
+    app.handle_paste("original chat draft");
+    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    assert!(app.bottom_shell.menu_draft.is_some());
+    let mut queue = SessionQueueInspection {
+        session_id: app.session_id,
+        runtime_state: SessionRuntimeState::WaitingOnInput,
+        cancel_requested: false,
+        pending_steer_count: 0,
+        queued_messages: Vec::new(),
+        pending_approvals: Vec::new(),
+        pending_inputs: vec![PendingInputInspection {
+            request_seq: 10,
+            call_id: ToolCallId::new("repeated"),
+            prompt: "Choose".into(),
+            choices: vec!["a".into(), "b".into()],
+            branch_id: app.branch_id,
+            turn_id: bt_core::TurnId::new(),
+            settings_revision_id: default_settings_revision_id(),
+            requested_at: OffsetDateTime::UNIX_EPOCH,
+        }],
+    };
+    app.apply_queue_inspection(queue.clone());
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    app.flush_pending_escape_prefix_if_expired(
+        Instant::now() + ESCAPE_PREFIX_TIMEOUT + Duration::from_millis(1),
+    );
+    app.select_next_question_choice();
+    app.handle_paste("my answer");
+    app.apply_queue_inspection(queue.clone());
+    assert_eq!(app.composer.input, "my answer");
+    assert_eq!(app.bottom_shell.question_choice_selection, 1);
+    queue.pending_inputs[0].request_seq += 1;
+    app.apply_queue_inspection(queue.clone());
+    assert_eq!(app.bottom_shell.question_choice_selection, 0);
+    assert!(app.composer.input.is_empty());
+    app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
+    assert_eq!(app.composer.input, "my answer");
+    app.reset_transcript_view_state();
+    assert_eq!(app.composer.input, "original chat draft");
+    assert_eq!(app.composer.kill_buffer, "my answer");
+}
+
+#[test]
 fn question_panel_wraps_long_prompts_inside_bottom_surface() {
     let mut app = test_app();
     app.set_bottom_panel_view_width(24);
@@ -2687,6 +2757,7 @@ fn question_panel_wraps_long_prompts_inside_bottom_surface() {
         queued_messages: Vec::new(),
         pending_approvals: Vec::new(),
         pending_inputs: vec![PendingInputInspection {
+            request_seq: 10,
             call_id: ToolCallId::new("call_ask"),
             prompt: "Tell me which calendar file I should inspect and include the full path."
                 .to_owned(),
@@ -3848,6 +3919,7 @@ async fn pending_input_answer_does_not_replace_in_flight_send() {
         queued_messages: Vec::new(),
         pending_approvals: Vec::new(),
         pending_inputs: vec![PendingInputInspection {
+            request_seq: 10,
             call_id: ToolCallId::new("call_ask"),
             prompt: "Pick a mode".to_owned(),
             choices: Vec::new(),
@@ -4307,6 +4379,7 @@ fn operator_surface_approval_prompt_matches_fixture() {
         pending_steer_count: 0,
         queued_messages: Vec::new(),
         pending_approvals: vec![PendingApprovalInspection {
+            request_seq: 9,
             call_id,
             tool_name: "shell".to_owned(),
             branch_id: app.branch_id,
@@ -4925,6 +4998,7 @@ fn sibling_queue_items_do_not_capture_the_composer_or_show_previews() {
             message: Message::text(Role::User, "Sibling follow-up"),
         }],
         pending_approvals: vec![PendingApprovalInspection {
+            request_seq: 1,
             branch_id,
             settings_revision_id,
             requested_at,
@@ -4934,6 +5008,7 @@ fn sibling_queue_items_do_not_capture_the_composer_or_show_previews() {
             request_snapshot: None,
         }],
         pending_inputs: vec![PendingInputInspection {
+            request_seq: 2,
             branch_id,
             settings_revision_id,
             requested_at,

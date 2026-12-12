@@ -1086,17 +1086,9 @@ async fn set_chat_approval_mode(
     Ok(Json(request.automatic))
 }
 
-#[derive(Deserialize)]
-struct ApprovalOptions {
-    request_seq: Option<i64>,
-    #[serde(default)]
-    automatic_for_chat: bool,
-}
-
 async fn approve_tool(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
-    Query(options): Query<ApprovalOptions>,
     ApiJson(request): ApiJson<ApproveToolRequest>,
 ) -> Result<StatusCode, ApiError> {
     let session = require_session(&state, session_id)?;
@@ -1106,11 +1098,7 @@ async fn approve_tool(
     let resumable = state
         .runtime
         .resumable_approval_call(session.session_id, call_id.clone(), &tool_name)?
-        .filter(|pending| {
-            options
-                .request_seq
-                .is_none_or(|seq| pending.requested_seq_id == seq)
-        })
+        .filter(|pending| pending.requested_seq_id == request.request_seq)
         .ok_or_else(|| not_found_error("pending approval"))?;
     let branch = resumable.branch.clone();
 
@@ -1141,20 +1129,18 @@ async fn approve_tool(
             &resumable,
             &approval_request,
             request.decision,
-            options.automatic_for_chat,
+            request.automatic_for_chat,
         ) {
             Ok(turn) => turn,
             Err(error) => {
                 // Another client can win after this handler read the prompt.
-                if options.request_seq.is_some()
-                    && !state
-                        .runtime
-                        .task_pending_approvals(session_id)?
-                        .iter()
-                        .any(|e| {
-                            e.session_id == session_id
-                                && e.seq_id == Some(resumable.requested_seq_id)
-                        })
+                if !state
+                    .runtime
+                    .task_pending_approvals(session_id)?
+                    .iter()
+                    .any(|e| {
+                        e.session_id == session_id && e.seq_id == Some(resumable.requested_seq_id)
+                    })
                 {
                     return Err(ApiError(not_found_error("pending approval")));
                 }
@@ -1368,16 +1354,33 @@ async fn answer_tool(
     let session = require_session(&state, session_id)?;
     let resumable = state
         .runtime
-        .resumable_input_call(session.session_id, request.call_id.clone())?
+        .resumable_input_call(session.session_id, request.call_id)?
+        .filter(|pending| pending.requested_seq_id == request.request_seq)
         .ok_or_else(|| not_found_error("pending ask tool call"))?;
     let branch = resumable.branch.clone();
 
     let session_span = session_scope_span(&session, branch.branch_id);
     async move {
-        let tool_result = try_build_ask_response(&resumable.tool_call, request.response)?;
-        let resumed = state
+        let tool_result =
+            try_build_ask_response(&resumable.tool_call, request.response, request.participant)?;
+        let resumed = match state
             .runtime
-            .bootstrap_resumed_input_turn(&resumable, tool_result)?;
+            .bootstrap_resumed_input_turn(&resumable, tool_result)
+        {
+            Ok(turn) => turn,
+            Err(error) => {
+                // A collaborator may have answered after we loaded the question.
+                if !state
+                    .runtime
+                    .pending_inputs(session_id)?
+                    .iter()
+                    .any(|input| input.request_seq == request.request_seq)
+                {
+                    return Err(ApiError(not_found_error("pending ask tool call")));
+                }
+                return Err(error.into());
+            }
+        };
         detach_session_turn(&state, session.clone(), branch.clone(), resumed);
         Ok(StatusCode::ACCEPTED)
     }

@@ -16,7 +16,7 @@ pub struct Host {
     pub name: String,
     pub label: String,
     pub engine: Engine,
-    pub headless: bool,
+    pub container_setup: bool,
 }
 
 #[derive(Deserialize)]
@@ -73,7 +73,7 @@ fn private_file(path: &Path) -> io::Result<File> {
 }
 
 impl Host {
-    pub fn load(resources: &Path, dir: &Path, headless: bool) -> io::Result<Self> {
+    pub fn load(resources: &Path, dir: &Path, container_setup: bool) -> io::Result<Self> {
         let config: Settings = read_json(&resources.join("runtime.json"))?;
         let valid_origin = Url::parse(&config.origin).is_ok_and(|u| {
             u.scheme() == "https" && u.origin().ascii_serialization() == config.origin
@@ -89,7 +89,7 @@ impl Host {
         {
             return Err(Error::other("Invalid bundled runtime configuration."));
         }
-        let dir = if headless {
+        let dir = if container_setup {
             let mut clean = PathBuf::new();
             for c in std::path::absolute(dir)?.components() {
                 if c == Component::ParentDir {
@@ -103,9 +103,8 @@ impl Host {
             dir.to_owned()
         };
         let label = format!("{:x}", Sha256::digest(dir.as_os_str().as_encoded_bytes()));
-        let mode = if headless { "host" } else { "desktop" };
-        let name = format!("belltower-{mode}-{}", &label[..12]);
-        let engine = Engine::load(&dir, headless);
+        let name = format!("belltower-desktop-{}", &label[..12]);
+        let engine = Engine::load(&dir, container_setup);
         Ok(Self {
             dir,
             resources: resources.into(),
@@ -113,7 +112,7 @@ impl Host {
             label,
             name,
             engine,
-            headless,
+            container_setup,
         })
     }
 
@@ -134,32 +133,25 @@ impl Host {
         ))
     }
 
-    pub fn status(&self) -> io::Result<Status> {
-        let container = if self.headless {
-            self.engine.inspect(&self.name)?
-        } else {
-            // The Mac can still open an existing workspace without a local Docker engine.
-            self.engine
-                .socket()
-                .and_then(|_| self.engine.inspect(&self.name))
-                .unwrap_or_default()
-        };
-        Ok(self.container_status(&container))
+    pub fn status(&self) -> Status {
+        // The Mac can still open an existing workspace without a local Docker engine.
+        let container = self
+            .engine
+            .socket()
+            .and_then(|_| self.engine.inspect(&self.name))
+            .unwrap_or_default();
+        self.container_status(&container)
     }
 
     fn container_status(&self, container: &Container) -> Status {
         if !container.phase.is_empty() && container.owner != self.label {
             return Status::error("A different container already uses this host name.");
         }
-        if self.headless {
-            self.headless_status(container)
-        } else {
-            self.desktop_status(container)
-        }
+        self.desktop_status(container)
     }
 
     pub fn log_path(&self) -> PathBuf {
-        self.dir.join(if self.headless {
+        self.dir.join(if self.container_setup {
             "host-setup.log"
         } else {
             "desktop-setup.log"
@@ -222,16 +214,14 @@ impl Host {
     }
 
     pub fn start(&self) -> io::Result<Status> {
-        if !self.headless {
-            let st = self.status()?;
-            if !st.local.is_empty() {
-                return Ok(st);
-            }
-            if !st.managed && self.dir.join("access.sqlite").is_file() && self.external_online() {
-                return Err(Error::other(
-                    "The original gateway is running outside the app. Enable its desktop listener or stop it before starting this host.",
-                ));
-            }
+        let st = self.status();
+        if !st.local.is_empty() {
+            return Ok(st);
+        }
+        if !st.managed && self.dir.join("access.sqlite").is_file() && self.external_online() {
+            return Err(Error::other(
+                "The original gateway is running outside the app. Enable its desktop listener or stop it before starting this host.",
+            ));
         }
         let socket = self.engine.socket()?;
         let engine_id = self.engine.id()?;
@@ -252,15 +242,9 @@ impl Host {
         }
         let running = matches!(container.phase.as_str(), "running" | "restarting");
         if running && container.version != self.config.version {
-            let msg = if self.headless {
-                "The previous host runtime is running. Run belltower host stop and then belltower host to update it."
-            } else {
-                "Stop hosting in Belltower → Hosting, then reopen the workspace to use the updated runtime."
-            };
-            return Err(Error::other(msg));
-        }
-        if self.headless && !running {
-            self.check_gateway_lock()?;
+            return Err(Error::other(
+                "Stop hosting in Belltower → Hosting, then reopen the workspace to use the updated runtime.",
+            ));
         }
         self.verify_engine(&engine_id)?;
         if running {
@@ -297,11 +281,9 @@ impl Host {
         if let Some(context) = self.engine.current_context() {
             self.save_engine_setting("desktop-context", &context)?;
         }
-        if !self.headless {
-            match fs::remove_file(self.dir.join("desktop-status.json")) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
+        match fs::remove_file(self.dir.join("desktop-status.json")) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
         }
         self.engine.output(&["start", &self.name])?;
         Ok(Status {
@@ -352,7 +334,7 @@ impl Host {
         let runtime = format!("org.belltower.runtime={}", self.config.version);
         let state = format!("type=bind,src={},dst=/state", self.dir.display());
         let worker = self.tag("workspace");
-        let mut args = vec![
+        let args = [
             "create",
             "--name",
             &self.name,
@@ -382,23 +364,15 @@ impl Host {
             "HOME=/state",
             "-e",
             "BT_WORKSPACE_NETWORK=offline",
-        ];
-        if self.headless {
-            args.extend(["--restart", "unless-stopped"]);
-        } else {
-            args.extend(["--publish", "127.0.0.1::7427"]);
-        }
-        args.extend([
+            "--publish",
+            "127.0.0.1::7427",
             host.as_str(),
             "python3",
             "/opt/belltower/deploy/routed-host/host.py",
-        ]);
-        if self.headless {
-            args.push("headless");
-        } else {
-            args.extend(["desktop", "--device-port", "7427", "--device-container"]);
-        }
-        args.extend([
+            "desktop",
+            "--device-port",
+            "7427",
+            "--device-container",
             "--state",
             "/state",
             "--origin",
@@ -409,7 +383,7 @@ impl Host {
             "openrouter",
             "--image",
             &worker,
-        ]);
+        ];
         self.engine
             .logged(log, None, &args)
             .map_err(|_| Error::other("Could not create the gateway. See the setup log."))

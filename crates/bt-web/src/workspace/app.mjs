@@ -1606,22 +1606,37 @@ async function start() {
     try {
       const events = await live.json('/sessions/' + target.session.session_id + '/approvals');
       if (root === target) {
-        childRequests = events.filter(event => event.session_id !== target.session.session_id);
+        // Keep a loaded decision available while the inbox polls for new work.
+        childRequests = events.filter(event => event.session_id !== target.session.session_id)
+          .map(event => childRequests.find(item => item.event_id === event.event_id) ?? event);
         renderSessionButtons();
         renderLiveActions();
       }
     } catch (error) { if (root === target && error.status !== 401) setStatus(error.message); }
     finally { inboxBusy = false; }
   }
+  const missingCalls = new WeakMap();
+  function approvalCall(event) {
+    const approval = actionEvent(event);
+    const id = approval.attributes?.['tool.request_event_id'];
+    if (!id || textOnly) return;
+    const {call_id} = approval.payload.ToolApprovalRequested;
+    const call = sessions.get(event.session_id)?.tools.get(call_id);
+    // The child inbox can arrive before its stream, and provider call IDs
+    // can repeat even within a turn. Load only the immutable referenced event.
+    if (call?.event_id === id) return call;
+    if (!missingCalls.has(approval)) {
+      missingCalls.set(approval, {session_id:event.session_id, event_id:id, deferred:true});
+    }
+    return missingCalls.get(approval);
+  }
   function renderLiveActions() {
     const container = $('live-actions');
     const approvals = [...(selected?.approvals?.values() || [])].filter(event => event.branch_id === selected.branch);
     if (selected === root) approvals.push(...childRequests.filter(e => sessions.get(e.session_id)?.branch === e.branch_id));
     const ask = selected?.ask?.branch_id === selected?.branch ? selected?.ask : null;
-    const requestEvents = approvals.flatMap(event => [
-      event, sessions.get(event.session_id)?.tools.get(actionEvent(event).payload.ToolApprovalRequested.call_id)
-    ]).concat(ask || []);
-    const key = requestEvents.filter(Boolean).map(event =>
+    const requestEvents = approvals.flatMap(event => [event, approvalCall(event)]).concat(ask || []);
+    const key = selected?.session.session_id + ':' + requestEvents.filter(Boolean).map(event =>
       event.event_id + (event.deferred && !actionOriginals.has(event) ? ':deferred' : '')).join();
     if (actionsKey === key) return;
     actionsKey = key;
@@ -1637,20 +1652,18 @@ async function start() {
       const {call_id, tool_name} = request;
       const sessionPath = `/sessions/${event.session_id}`;
       const approvingView = sessions.get(event.session_id);
-      const call = approvingView.tools.get(call_id);
+      const call = approvalCall(event);
       const row = element('div', null, 'live-action');
       row.append(element('strong', `${approvingView === selected ? "Approval requested" : approvingView.name + " requests approval"} · ${tool_name}`));
       container.append(row);
       if (reviewAction([event, call], row, 'Review tool request')) continue;
-      const args = actionEvent(call)?.payload.ToolCallRequested.arguments || request.snapshot?.redacted_arguments_preview;
+      const args = actionEvent(call)?.payload.ToolCallRequested.arguments ?? request.snapshot?.redacted_arguments_preview;
       const actions = element('div', null, 'action-buttons');
       const resolve = async (approved, automatic = false) => {
         actions.querySelectorAll('button').forEach(item => { item.disabled = true; });
         try {
-          const options = new URLSearchParams();
-          if (event.seq_id != null) options.set('request_seq', event.seq_id);
-          if (automatic) options.set('automatic_for_chat', 'true');
-          await live.json(`${sessionPath}/approve?${options}`, {call_id, tool_name, scope:'Once',
+          await live.json(sessionPath+'/approve', {
+            call_id, tool_name, request_seq:event.seq_id, automatic_for_chat:automatic,
             decision:{[approved ? 'Approved' : 'Denied']:{decided_at:wireTime(),
               decided_by:state.name, scope:'Once', source:{kind:'human'}}}
           });
@@ -1681,7 +1694,7 @@ async function start() {
       form.onsubmit = event => {
         event.preventDefault();
         submit.disabled = true;
-        void operation(`/sessions/${ask.session_id}/answer`, {call_id, response:answer.value})
+        void operation(`/sessions/${ask.session_id}/answer`, {call_id, request_seq:ask.seq_id, participant:state.name, response:answer.value})
           .finally(() => { submit.disabled = false; });
       };
     }

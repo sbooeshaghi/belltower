@@ -6,7 +6,7 @@ Belltower uses the same workspace UI in the desktop app and the browser. A Mac c
 
 Choose **Apple silicon** or **Intel** on the [OpenSci download page](https://opensci.chat/download/). Both ZIPs include the workspace runtime. Open the ZIP, move **Belltower.app** to **Applications**, and open it. The preview supports macOS 13 or later. It has an ad-hoc signature and is awaiting Apple notarization. [Apple’s first-open guidance](https://support.apple.com/en-us/102445) · [Mac CLI](https://opensci.chat/download/#cli) · [Agent installation prompts](https://opensci.chat/download/#agent)
 
-The same v0.1.12 app ZIPs are available directly from GitHub Releases. [Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.12/Belltower-Apple-silicon.zip) · [Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.12/Belltower-Intel.zip)
+[GitHub Releases](https://github.com/sbooeshaghi/belltower/releases/latest) also publishes the Mac preview. OpenSci and GitHub can offer different versions. Use the `.zip.sha256` file beside the ZIP you downloaded.
 
 **To join**, follow an invitation and choose **Open in Belltower** or **Continue in browser**. Sign in with ORCID if prompted, then accept the invitation to open its workspace. You can also paste an invitation or chat link under **Workspace → Join via link…**. Guests can join without installing Docker or setting up provider keys.
 
@@ -37,7 +37,7 @@ The Mac stores its host identity, provider credentials, and workspace journals u
 
 The desktop launcher starts the team gateway and opens its `bt-web` UI on loopback with a device credential and pinned certificate. The gateway serves a separate TLS listener for OpenSci collaboration. Its access store records which workspaces the owner has shared. Both listeners use one worker manager, one set of files and one journal per workspace. A guest machine can open an invitation without setting up a runtime.
 
-The Mac shell and Linux CLI share the Rust host controller in `crates/bt-hostctl`. Both use the same Docker images, gateway and host-registration protocol.
+The Mac shell uses the bundled `desktop-host` helper for gateway start, status, and stop. On Linux, the bundled user service supervises the private native server and its optional OpenSci connection. Linux calls the shared Rust helper when preparing Docker workspace images and recording the selected engine. Both platforms use the same workspace image and OpenSci registration protocol. [Host controller](../../crates/bt-hostctl/src/main.rs) · [Linux service](../routed-host/linux_service.py)
 
 Local workspaces stay available to the Mac user while OpenSci checks the account, when the network is unavailable and after sign-out. After OpenSci verifies the current account, Home and the sidebar show its joined workspaces, conversations and remote hosts. The app can then reopen a joined workspace automatically unless you’ve started typing on Home. Signing in from Home opens the verified account’s directory.
 

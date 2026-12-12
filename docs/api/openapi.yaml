@@ -14,15 +14,24 @@
         "type": "object"
       },
       "AnswerToolRequest": {
-        "additionalProperties": false,
         "properties": {
           "call_id": {
             "type": "string"
           },
-          "response": {}
+          "participant": {
+            "$ref": "#/components/schemas/ParticipantName"
+          },
+          "request_seq": {
+            "description": "Sequence of the ask ToolCallRequested event the operator saw.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "response": true
         },
         "required": [
           "call_id",
+          "request_seq",
+          "participant",
           "response"
         ],
         "type": "object"
@@ -451,14 +460,21 @@
       },
       "ApproveToolRequest": {
         "properties": {
+          "automatic_for_chat": {
+            "default": false,
+            "description": "Enable automatic approval only when this human approval succeeds.",
+            "type": "boolean"
+          },
           "call_id": {
             "type": "string"
           },
           "decision": {
             "$ref": "#/components/schemas/ApprovalDecision"
           },
-          "scope": {
-            "$ref": "#/components/schemas/ApprovalScope"
+          "request_seq": {
+            "description": "Sequence of the ToolApprovalRequested event the operator saw.",
+            "format": "int64",
+            "type": "integer"
           },
           "tool_name": {
             "type": "string"
@@ -467,7 +483,7 @@
         "required": [
           "call_id",
           "tool_name",
-          "scope",
+          "request_seq",
           "decision"
         ],
         "type": "object"
@@ -890,7 +906,7 @@
         "properties": {
           "attributes": {
             "additionalProperties": true,
-            "description": "Display-only attribution carried by a recorded spawn.",
+            "description": "Selected evidence references and attribution for this display event.",
             "type": "object"
           },
           "branch_id": {
@@ -8138,24 +8154,6 @@
             "required": true,
             "schema": {
               "type": "string"
-            }
-          },
-          {
-            "description": "Sequence of the displayed approval request",
-            "in": "query",
-            "name": "request_seq",
-            "schema": {
-              "format": "int64",
-              "type": "integer"
-            }
-          },
-          {
-            "description": "Enable automatic approval in this chat if this human approval succeeds",
-            "in": "query",
-            "name": "automatic_for_chat",
-            "schema": {
-              "default": false,
-              "type": "boolean"
             }
           }
         ],

@@ -473,9 +473,18 @@ impl BelltowerClient {
         session_id: SessionId,
         request: &ApproveToolRequest,
     ) -> Result<Response> {
+        let mut request = request.clone();
+        if let Some(name) = &self.participant {
+            match &mut request.decision {
+                bt_core::ApprovalDecision::Approved { decided_by, .. }
+                | bt_core::ApprovalDecision::Denied { decided_by, .. } => {
+                    *decided_by = name.to_string()
+                }
+            }
+        }
         self.send_checked(
             self.request(Method::POST, &format!("sessions/{session_id}/approve"))?
-                .json(request),
+                .json(&request),
         )
         .await
     }
@@ -486,9 +495,13 @@ impl BelltowerClient {
         session_id: SessionId,
         request: &AnswerToolRequest,
     ) -> Result<Response> {
+        let mut request = request.clone();
+        if let Some(name) = &self.participant {
+            request.participant = name.clone();
+        }
         self.send_checked(
             self.request(Method::POST, &format!("sessions/{session_id}/answer"))?
-                .json(request),
+                .json(&request),
         )
         .await
     }

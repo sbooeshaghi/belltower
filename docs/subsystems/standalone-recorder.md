@@ -44,6 +44,37 @@ offline HTML to 64 MiB. Limits fail explicitly without silently dropping bytes.
 
 ## Review
 
+### Native Belltower evidence
+
+Inspect a downloaded task directly. The recorder verifies the archive in a
+temporary store before reporting evidence. It leaves the configured database
+untouched. The archived task document and its snapshot hash stay unchanged.
+
+```sh
+bt-record inspect examples/recording/multiplayer-plate-reader.bttrace --kind approval
+bt-record usage examples/recording/multiplayer-plate-reader.bttrace
+```
+
+Native inspection shows the recorded conversation for each session, including
+tool requests, approvals and results. Use `--kind approval` for both requests
+and decisions, or a dotted event kind such as `tool.approval.resolved`.
+`--search` matches recorded event content. Look up `decided_by` in the session's
+latest recorded `participants` directory. In the multiplayer example Lin
+(`p2`) approved `spawn_agent` once. The `source` in the decision distinguishes
+a human from a policy. Use event IDs to find the same evidence in the
+portable journal. Sequence numbers are local to the reading store.
+
+In the CLI usage report, `cost_usd` is null while any charges are pending.
+Read `cost.usd` and `cost.estimated_usd` as separate decimal subtotals alongside
+their call counts. The example has eight pending calls and no settled charges.
+A settled zero counts as a priced call.
+
+After `import`, `list` includes native sessions with a null attachment source.
+Use `inspect SESSION` for one native session or `inspect ROOT --children` for
+the conversation across the task. Use `ingest` for the versioned task document.
+
+### Attached Codex or Claude sessions
+
 Substitute the returned session UUID for SESSION:
 
 ```sh

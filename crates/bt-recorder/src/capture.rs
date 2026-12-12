@@ -111,14 +111,25 @@ impl Recorder {
             _lock: lock,
         })
     }
+    /// Include native sessions, which have no attached JSONL source.
+    pub fn list_sessions(&self) -> Result<Vec<(SessionRecord, Option<Source>)>> {
+        self.store
+            .list_sessions()?
+            .into_iter()
+            .map(|session| {
+                let source = self.source(session.session_id)?;
+                Ok((session, source))
+            })
+            .collect()
+    }
+
+    /// Only attachments participate in capture and external lineage discovery.
     pub fn list(&self) -> Result<Vec<(SessionRecord, Source)>> {
-        let mut result = Vec::new();
-        for session in self.store.list_sessions()? {
-            if let Some(source) = self.source(session.session_id)? {
-                result.push((session, source));
-            }
-        }
-        Ok(result)
+        Ok(self
+            .list_sessions()?
+            .into_iter()
+            .filter_map(|(session, source)| Some((session, source?)))
+            .collect())
     }
     pub(crate) fn source(&self, id: SessionId) -> Result<Option<Source>> {
         for event in self
