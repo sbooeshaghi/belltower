@@ -1,23 +1,21 @@
-"""Exercise first launch and retained drafts through the installed terminal entry point."""
+"""Exercise first launch and tasks using the installed CLI."""
+import argparse
+from contextlib import contextmanager
 import errno
-import fcntl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import pty
 import select
 import signal
 import socket
-import struct
 import subprocess
-import sys
 import tempfile
-import termios
 import threading
 import time
 import tomllib
 from urllib.request import Request, urlopen
+from uuid import UUID
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -48,6 +46,11 @@ class Provider(BaseHTTPRequestHandler):
 
 class Terminal:
     def __init__(self, executable, env, cwd):
+        import fcntl
+        import pty
+        import struct
+        import termios
+
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(cwd)
@@ -87,11 +90,8 @@ class Terminal:
         os.waitpid(self.pid, 0)
 
 
-def check(executable):
-    executable = Path(executable).resolve()
-    hosted = (executable.parent / "belltower-host/gateway").is_file()
-    if os.environ.get("BT_TEST_LINUX_BUNDLE"):
-        assert hosted, "Packaged Linux releases must exercise the host setup path"
+@contextmanager
+def first_chat_fixture():
     with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
         provider.requests = []
         threading.Thread(target=provider.serve_forever, daemon=True).start()
@@ -115,6 +115,20 @@ def check(executable):
         env.pop("OPENAI_API_KEY", None)
         for name in ("PYTHONHOME", "BELLTOWER_SERVICE_LAUNCHER"):
             env.pop(name, None)
+        try:
+            yield root, config, env, provider, port
+        finally:
+            provider.shutdown()
+
+
+def check(executable):
+    executable = Path(executable).resolve()
+    hosted = (executable.parent / "belltower-host/gateway").is_file()
+    if os.environ.get("BT_TEST_LINUX_BUNDLE"):
+        assert hosted, "Packaged Linux releases must exercise the host setup path"
+    with first_chat_fixture() as (root, config, env, provider, port):
+        tmp = str(root)
+
         def service(command):
             return subprocess.check_output([executable, "service", command], env=env, text=True, cwd=tmp)
         try:
@@ -203,9 +217,40 @@ def check(executable):
         finally:
             if hosted:
                 service("stop")
-            provider.shutdown()
     print("Direct chat, optional setup, retained draft, model reply, web setup and returning launch passed.")
 
 
+def check_headless(executable):
+    executable = Path(executable).resolve()
+    with first_chat_fixture() as (root, _, env, provider, _):
+        project = root / "Research project"
+        project.mkdir()
+        if os.name == "nt":
+            env.update(USERPROFILE=str(root), APPDATA=str(root / "appdata"),
+                       LOCALAPPDATA=str(root / "local-appdata"), TEMP=str(root), TMP=str(root))
+        env.update(OPENAI_API_KEY="fixture-model-key", NO_PROXY="127.0.0.1,localhost")
+        prompt = "Compare the fixture observations"
+        result = subprocess.run(
+            [executable, "run", "--no-setup", "--connection", "openai", "--prompt", prompt, "--json"],
+            cwd=project, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30,
+        )
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        response = json.loads(result.stdout)
+        assert UUID(response["session_id"]).int, response
+        assert response["connection_id"] == "openai", response
+        assert response["model_id"] == "gpt-5.4", response
+        assert response["outcome"] == "dispatched" and response["turn_status"] == "completed", response
+        assert response["assistant_text"] == "Fixture reply" and response["errors"] == [], response
+        assert len(provider.requests) == 1, len(provider.requests)
+        request, = provider.requests
+        assert request["model"] == "gpt-5.4", request["model"]
+        assert [message["content"] for message in request["messages"] if message["role"] == "user"] == [prompt]
+    print("Headless task passed in a project path containing spaces.")
+
+
 if __name__ == "__main__":
-    check(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--headless", action="store_true")
+    parser.add_argument("executable")
+    args = parser.parse_args()
+    (check_headless if args.headless else check)(args.executable)
