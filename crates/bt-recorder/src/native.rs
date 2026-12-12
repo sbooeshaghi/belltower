@@ -4,7 +4,7 @@ use crate::{
     TaskDocument, TaskFormat, TaskMember, TraceEvent, contract::evidence_path, digest,
     lineage::Identity,
 };
-use bt_core::{MessagePart, Role, SessionBundleManifest, SessionId};
+use bt_core::{EventPayload, MessagePart, Role, SessionBundleManifest, SessionId};
 use bt_session::{PortableEventPayload as P, SessionBundleEventRecord};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -345,4 +345,107 @@ pub(crate) fn document(
         },
         sessions,
     })
+}
+
+/// Shared conversation projection for offline CLI and workspace review.
+pub(crate) fn conversation(
+    store: &bt_session::SqliteSessionStore,
+    session: SessionId,
+) -> Result<Vec<bt_core::EventEnvelope>> {
+    let mut events = Vec::new();
+    const PAGE_SIZE: usize = 500;
+    let mut after = None;
+    loop {
+        let page = store.load_events_after(session, after, PAGE_SIZE)?;
+        let count = page.len();
+        after = page.last().and_then(|event| event.seq_id);
+        events.extend(page.into_iter().filter(|e| match &e.payload {
+            EventPayload::CompletionChunk { deltas, .. } => deltas.iter().any(|delta| {
+                matches!(
+                    delta,
+                    bt_core::CompletionDelta::Finished { .. }
+                        | bt_core::CompletionDelta::OpenToolCall { .. }
+                        | bt_core::CompletionDelta::AppendToolCallArguments { .. }
+                )
+            }),
+            payload => matches!(
+                payload,
+                EventPayload::SessionParticipantsRecorded { .. }
+                    | EventPayload::MessageAppended { .. }
+                    | EventPayload::TurnStarted { .. }
+                    | EventPayload::TurnFinished { .. }
+                    | EventPayload::ToolCallRequested { .. }
+                    | EventPayload::ToolExecutionFinished { .. }
+                    | EventPayload::ToolApprovalRequested { .. }
+                    | EventPayload::ToolApprovalResolved { .. }
+                    | EventPayload::SessionSpawned { .. }
+                    | EventPayload::SessionQueuedMessageEnqueued { .. }
+                    | EventPayload::SessionQueuedMessageResolved { .. }
+                    | EventPayload::CompletionFinished { .. }
+                    | EventPayload::SessionError { .. }
+                    | EventPayload::RelatedSessionMessageRecorded { .. }
+            ),
+        }));
+        if count < PAGE_SIZE {
+            return Ok(events);
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct SessionReview {
+    session_id: SessionId,
+    parent_session_id: Option<SessionId>,
+    display_name: Option<String>,
+    participants: Option<bt_core::ParticipantDirectory>,
+    events: Vec<bt_core::EventEnvelope>,
+}
+
+pub(crate) fn inspect(
+    store: &bt_session::SqliteSessionStore,
+    root: SessionId,
+    children: bool,
+    kind: Option<&str>,
+    search: Option<&str>,
+) -> Result<Vec<SessionReview>> {
+    let mut sessions = Vec::new();
+    let mut todo = vec![store.load_session(root)?.ok_or("session not found")?];
+    let mut seen = BTreeSet::new();
+    while let Some(session) = todo.pop() {
+        let id = session.session_id;
+        if !seen.insert(id) || seen.len() > crate::lineage::MAX_MEMBERS {
+            return Err("duplicate, cyclic or oversized native task".into());
+        }
+        if children {
+            todo.extend(store.load_child_sessions(id)?.into_iter().rev());
+        }
+        let mut events = conversation(store, id)?;
+        let participants = events.iter().rev().find_map(|event| match &event.payload {
+            EventPayload::SessionParticipantsRecorded { participants } => {
+                Some(participants.clone())
+            }
+            _ => None,
+        });
+        events.retain(|event| {
+            let matches_kind = match kind {
+                None => true,
+                Some("approval") => event.kind().starts_with("tool.approval."),
+                Some("tool_call") => event.kind() == "tool.call.requested",
+                Some("tool_result") => event.kind() == "tool.execution.finished",
+                Some(name) => event.kind() == name,
+            };
+            matches_kind
+                && search.is_none_or(|q| {
+                    serde_json::to_string(event).is_ok_and(|text| text.to_lowercase().contains(q))
+                })
+        });
+        sessions.push(SessionReview {
+            session_id: id,
+            parent_session_id: session.parent_session_id,
+            display_name: session.display_name,
+            participants,
+            events,
+        });
+    }
+    Ok(sessions)
 }

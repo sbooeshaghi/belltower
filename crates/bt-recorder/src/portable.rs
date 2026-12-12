@@ -265,6 +265,78 @@ fn prepare(
 pub fn ingest(path: &Path) -> Result<TaskDocument> {
     Ok(prepare(path, |_| {})?.document)
 }
+/// Inspect a stored session or open a verified archive without touching the operator's database.
+pub fn inspect(
+    db: &Path,
+    target: &Path,
+    children: bool,
+    kind: Option<&str>,
+    search: Option<&str>,
+) -> Result<impl Serialize> {
+    #[derive(Serialize)]
+    #[serde(untagged)]
+    enum Inspection {
+        Native {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            verification: Option<Verification>,
+            sessions: Vec<crate::native::SessionReview>,
+        },
+        Timeline(crate::Timeline),
+        Graph(crate::Task),
+    }
+
+    let prepared;
+    let local;
+    let (recorder, session, verification) =
+        match target.to_str().and_then(|id| id.parse::<SessionId>().ok()) {
+            Some(id) => {
+                local = Recorder::open(db)?;
+                (&local, id, None)
+            }
+            None => {
+                prepared = prepare(target, |_| {})?;
+                (
+                    &prepared.probe,
+                    prepared.report.session_id,
+                    Some(prepared.report),
+                )
+            }
+        };
+    let search = search.map(str::to_lowercase);
+    if recorder.source(session)?.is_none() {
+        let sessions = crate::native::inspect(
+            &recorder.store,
+            session,
+            children || verification.is_some(),
+            kind,
+            search.as_deref(),
+        )?;
+        return Ok(Inspection::Native {
+            verification,
+            sessions,
+        });
+    }
+    if children {
+        if kind.is_some() || search.is_some() {
+            return Err(
+                "Attached task graphs cannot be filtered. Inspect a member without --children."
+                    .into(),
+            );
+        }
+        return Ok(Inspection::Graph(recorder.task(session)?));
+    }
+    let mut timeline = crate::timeline(&recorder.load(session)?);
+    timeline.entries.retain(|e| {
+        kind.is_none_or(|k| e.kind == k)
+            && search.as_ref().is_none_or(|q| {
+                format!("{} {} {:?}", e.title, e.text, e.call_id)
+                    .to_lowercase()
+                    .contains(q)
+            })
+    });
+    Ok(Inspection::Timeline(timeline))
+}
+
 pub(crate) fn verify_archive(path: &Path) -> Result<Verification> {
     Ok(prepare(path, |_| {})?.report)
 }
