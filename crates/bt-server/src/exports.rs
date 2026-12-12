@@ -4,18 +4,18 @@
 //! external OTLP collector pushes. Session storage/export semantics remain owned
 //! by `bt-runtime`, `bt-session`, and `bt-otel`.
 
-use super::{ApiError, ApiJson, AppState, require_session};
+use super::{ApiError, ApiJson, AppState, error_response, require_session};
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use bt_core::{ErrorClass, SessionId};
 use bt_otel::{
     export_otlp_json, export_otlp_protobuf_with_charges, export_session as render_session_export,
 };
 use bt_protocol::{
-    ErrorEnvelope, ExportFormat, PROTOCOL_HEADER, PROTOCOL_VERSION, PushOtlpExportRequest,
-    PushOtlpExportResponse, SessionExportResponse,
+    ErrorEnvelope, ExportFormat, PushOtlpExportRequest, PushOtlpExportResponse,
+    SessionExportResponse,
 };
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceResponse;
 use prost::Message as _;
@@ -80,17 +80,15 @@ pub(super) async fn session_export(
     let format = match ExportFormat::parse(&format) {
         Ok(format) => format,
         Err(error) => {
-            return Ok((
+            return Ok(error_response(
                 StatusCode::BAD_REQUEST,
-                [(PROTOCOL_HEADER, HeaderValue::from_static(PROTOCOL_VERSION))],
-                Json(ErrorEnvelope::new(
+                ErrorEnvelope::new(
                     ErrorClass::Protocol,
                     "unsupported_export_format",
                     error.to_string(),
                     false,
-                )),
-            )
-                .into_response());
+                ),
+            ));
         }
     };
     let (content_type, content) = match format.clone() {
