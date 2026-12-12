@@ -2372,15 +2372,34 @@ fn spawn_command_args_reject_missing_model_value() {
 #[tokio::test]
 async fn export_without_path_prefills_editable_path_prompt() {
     let mut app = test_app();
-
-    app.handle_command("/export").await.expect("export prompt");
-
+    app.handle_command("/export").await.unwrap();
     assert_eq!(app.composer.input, "/export jsonl ");
-    assert_eq!(app.composer.cursor, app.composer.input.len());
-    assert!(
-        app.active_notice()
-            .is_some_and(|notice| notice.contains("export path"))
-    );
+    let help = command_help_output(true);
+    for name in bt_protocol::ExportFormat::NAMES {
+        let mut app = test_app();
+        app.handle_paste("/export ");
+        assert!(
+            app.current_command_menu_items()
+                .iter()
+                .any(|item| item.insert_text == name)
+        );
+        assert!(help.contains(name));
+        app.handle_paste(name);
+        app.send_input().await.unwrap();
+        assert_eq!(app.composer.input, format!("/export {name} "));
+        assert_eq!(app.composer.cursor, app.composer.input.len());
+        assert!(
+            app.active_notice()
+                .is_some_and(|notice| notice.contains("export path"))
+        );
+        if name == "otlp" {
+            assert!(
+                app.current_command_menu_items()
+                    .iter()
+                    .any(|item| item.label == "push")
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -2388,7 +2407,9 @@ async fn export_with_path_clears_the_path_prompt_notice() {
     let mut app = test_app();
     app.prompt_export_path("jsonl");
 
-    app.render_export_command("/export jsonl output.jsonl", "jsonl", "output.jsonl");
+    app.handle_command("/export jsonl output.jsonl")
+        .await
+        .unwrap();
 
     assert!(app.active_notice().is_none());
 }

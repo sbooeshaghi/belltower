@@ -12,10 +12,6 @@ mod session_control;
 use super::*;
 use std::{fs, path::PathBuf};
 
-fn export_usage_line() -> &'static str {
-    "Usage: /export [legacy-bundle|jsonl|html|sharegpt|otlp] <path>"
-}
-
 fn spawn_usage_line() -> &'static str {
     "Usage: /spawn [--connection <id>] [--model <model-id>] [--max-descendants <n>] <objective>"
 }
@@ -304,62 +300,33 @@ impl ChatApp {
                 self.render_workflow_command(trimmed);
             }
             "export" => {
-                let format = match parts.next() {
-                    Some(format @ ("legacy-bundle" | "jsonl" | "html" | "sharegpt" | "otlp")) => {
-                        format
+                let format = parts.next().unwrap_or("jsonl");
+                if bt_protocol::ExportFormat::parse(format).is_err() {
+                    self.enqueue_command_feedback(
+                        Some(trimmed),
+                        format!(
+                            "Unknown export format `{format}`. Use {}",
+                            crate::commands::command_usage(command)
+                        ),
+                        false,
+                    );
+                    return Ok(());
+                }
+                match parts.next() {
+                    None => self.prompt_export_path(format),
+                    Some("push") if format == "otlp" => {
+                        let endpoint = parts.next().map(str::to_owned);
+                        let project_name = parts.next().map(str::to_owned);
+                        self.render_otlp_push_command(trimmed, endpoint, project_name);
                     }
-                    Some(other) => {
-                        self.enqueue_command_feedback(
-                            Some(trimmed),
-                            format!(
-                                "unknown export format `{other}`. Use legacy-bundle, jsonl, html, sharegpt, or otlp."
-                            ),
-                            false,
-                        );
-                        return Ok(());
+                    Some(path) if parts.next().is_none() => {
+                        self.render_export_command(trimmed, format, path)
                     }
-                    None => {
-                        self.prompt_export_path("jsonl");
-                        return Ok(());
-                    }
-                };
-                if format == "otlp" {
-                    match parts.next() {
-                        Some("push") => {
-                            let endpoint = parts.next().map(str::to_owned);
-                            let project_name = parts.next().map(str::to_owned);
-                            self.render_otlp_push_command(trimmed, endpoint, project_name);
-                        }
-                        Some(output_path) => {
-                            if parts.next().is_some() {
-                                self.enqueue_command_feedback(
-                                    Some(trimmed),
-                                    export_usage_line(),
-                                    false,
-                                );
-                                return Ok(());
-                            }
-                            self.render_export_command(trimmed, format, output_path);
-                        }
-                        None => {
-                            self.prompt_export_path(format);
-                        }
-                    }
-                } else {
-                    match parts.next() {
-                        Some(output_path) => {
-                            if parts.next().is_some() {
-                                self.enqueue_command_feedback(
-                                    Some(trimmed),
-                                    export_usage_line(),
-                                    false,
-                                );
-                                return Ok(());
-                            }
-                            self.render_export_command(trimmed, format, output_path);
-                        }
-                        None => self.prompt_export_path(format),
-                    }
+                    Some(_) => self.enqueue_command_feedback(
+                        Some(trimmed),
+                        format!("Usage: {}", crate::commands::command_usage(command)),
+                        false,
+                    ),
                 }
             }
             "refresh" => {
@@ -1165,7 +1132,7 @@ impl ChatApp {
             fs::write(&path, &response.content).map_err(|error| error.to_string())?;
             let path_label = path.display().to_string();
             let output = render_export_output(
-                &format!("{:?}", response.format).to_ascii_lowercase(),
+                &format,
                 &response.content_type,
                 &response.content,
                 Some(&path_label),

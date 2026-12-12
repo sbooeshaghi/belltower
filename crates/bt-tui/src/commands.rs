@@ -364,16 +364,6 @@ fn approval_scope_candidates() -> Vec<String> {
     vec!["once".to_owned(), "session".to_owned(), "always".to_owned()]
 }
 
-fn export_format_candidates() -> Vec<String> {
-    vec![
-        "legacy-bundle".to_owned(),
-        "jsonl".to_owned(),
-        "html".to_owned(),
-        "sharegpt".to_owned(),
-        "otlp".to_owned(),
-    ]
-}
-
 fn queue_action_candidates() -> Vec<String> {
     vec!["clear".to_owned()]
 }
@@ -771,9 +761,10 @@ pub(super) fn completion_for_input(
                 .into_iter()
                 .filter(|candidate| candidate.starts_with(current_prefix))
                 .collect::<Vec<_>>(),
-            "export" if tokens.len() == 1 => export_format_candidates()
+            "export" if tokens.len() == 1 => bt_protocol::ExportFormat::NAMES
                 .into_iter()
                 .filter(|candidate| candidate.starts_with(current_prefix))
+                .map(str::to_owned)
                 .collect::<Vec<_>>(),
             "export" if tokens.len() == 2 && tokens[1] == "otlp" => ["push".to_owned()]
                 .into_iter()
@@ -1022,12 +1013,12 @@ pub(super) fn command_menu_items(app: &ChatApp) -> Vec<CommandMenuItem> {
                     },
                 })
                 .collect::<Vec<_>>(),
-            "export" if tokens.len() == 1 => export_format_candidates()
+            "export" if tokens.len() == 1 => bt_protocol::ExportFormat::NAMES
                 .into_iter()
                 .filter(|candidate| candidate.starts_with(current_prefix))
                 .map(|candidate| CommandMenuItem {
-                    insert_text: candidate.clone(),
-                    label: candidate,
+                    insert_text: candidate.to_owned(),
+                    label: candidate.to_owned(),
                     description: "Export format preview".to_owned(),
                 })
                 .collect::<Vec<_>>(),

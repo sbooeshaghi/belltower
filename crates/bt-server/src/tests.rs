@@ -3845,7 +3845,7 @@ async fn session_export_returns_legacy_bundle_jsonl_html_sharegpt_and_otlp() {
         2
     );
 
-    let sharegpt: SessionExportResponse = server
+    let raw_sharegpt: Value = server
         .request(
             &client,
             Method::GET,
@@ -3857,6 +3857,9 @@ async fn session_export_returns_legacy_bundle_jsonl_html_sharegpt_and_otlp() {
         .json()
         .await
         .expect("sharegpt body");
+    assert_eq!(raw_sharegpt["format"], "sharegpt");
+    let sharegpt: SessionExportResponse =
+        serde_json::from_value(raw_sharegpt).expect("typed ShareGPT response");
     assert_eq!(sharegpt.format, ExportFormat::ShareGpt);
     assert!(sharegpt.content.contains("\"conversations\""));
     assert!(sharegpt.content.contains("\"human\""));
