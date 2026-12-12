@@ -382,6 +382,15 @@ function reasoningDetails(event, text, query, recorded, summary, exact) {
 }
 
 const validName = name => /^[\p{L}\p{N} ._-]{1,64}$/u.test(name);
+const replyDraftPrefix = 'belltower.reply-draft.v1.';
+
+function clearStoredReplyDrafts() {
+  try {
+    for (const key of Object.keys(sessionStorage)) {
+      if (key.startsWith(replyDraftPrefix)) sessionStorage.removeItem(key);
+    }
+  } catch {}
+}
 
 async function connect(hosted) {
   const dialog = $('connect-dialog');
@@ -389,7 +398,10 @@ async function connect(hosted) {
   const submit = form.querySelector('button');
   const nameKey = 'belltower.workspace.participant';
   let connected = false;
-  const client = liveClient(null, () => { if (connected || hosted) location.reload(); }, hosted ? '/w/'+encodeURIComponent(hosted.space) : '', hosted?.account.subject);
+  const client = liveClient(null, () => {
+    if (hosted) clearStoredReplyDrafts();
+    if (connected || hosted) location.reload();
+  }, hosted ? '/w/'+encodeURIComponent(hosted.space) : '', hosted?.account.subject);
   async function enter(name) {
     const chatListPath = '/chats?' + new URLSearchParams({activity_for:name});
     const listing = await client.json(chatListPath);
@@ -479,8 +491,23 @@ async function start() {
 
   const sessionPositions = new Map();
   const drafts = new Map();
-  // Chat views are rebuilt on navigation. Keep unsent and unacknowledged replies with the session.
+  // Keep the live composer and its request in memory. Only unsent text accompanies a tab navigation.
   const replies = new Map();
+  const replyDraftKey = id => replyDraftPrefix+JSON.stringify([hostedScope,hosted.account.subject,id]);
+  function readReplyDraft(id) {
+    if (hosted) {
+      try { return sessionStorage.getItem(replyDraftKey(id)) || ''; } catch {}
+    }
+    return '';
+  }
+  function storeReplyDraft(id, text) {
+    if (!hosted) return;
+    try {
+      const key = replyDraftKey(id);
+      if (text.trim()) sessionStorage.setItem(key,text);
+      else sessionStorage.removeItem(key);
+    } catch {}
+  }
   if (preview && !root && !state.chats.length) {
     state.chats.push({id:messageId(), title:'New chat', messages:[]});
     save();
@@ -1116,7 +1143,7 @@ async function start() {
 
   function chatView(session, branch, toolCount) {
     const id = session.session_id;
-    if (!replies.has(id)) replies.set(id, {text:''});
+    if (!replies.has(id)) replies.set(id, {text:readReplyDraft(id)});
     return {session, branch, toolCount, reply:replies.get(id), name:session.display_name || (session.session_id !== activeChat ? 'Subagent ' + (sessions.size || 1) : 'Task agent'),
       chat:sessionChat(live, session.session_id), blocks:[], events:[], eventIds:new Set(), approvals:new Map(), tools:new Map()};
   }
@@ -1823,6 +1850,16 @@ async function start() {
     accountMenu.close(); openSettings(item.dataset.section,$('my-profile'));
   };
   $('profile-account').onclick = () => { $('profile-dialog').close(); openSettings('account',$('my-profile')); };
+  $('signout').addEventListener('submit', () => {
+    clearStoredReplyDrafts();
+    for (const reply of replies.values()) {
+      reply.text = '';
+      delete reply.attachment;
+      delete reply.pendingPost;
+    }
+    input.value = '';
+    updateComposer();
+  });
   $('account-edit').onclick = () => openProfile(state.name,true);
   $('profile-form').onsubmit = event => {
     event.preventDefault();
@@ -2278,7 +2315,7 @@ async function start() {
   $('show-search').onclick = async () => {
     if (chatMenu.visible()) {
       const id = menuId;
-      chatMenu.close(); leaveDirect();
+      chatMenu.close(); leaveConversationOverlay();
       if (activeChat !== id) {
         if (live) await openLiveTask(id); else openChat(id);
         if (activeChat !== id) return;
@@ -2349,7 +2386,15 @@ async function start() {
     if (selected?.reply) delete selected.reply.attachment;
     updateComposer(); input.focus();
   };
-  input.addEventListener('input', updateComposer);
+  function editReply() {
+    if (live && selected) {
+      const {reply,session} = selected;
+      reply.text = input.value;
+      storeReplyDraft(session.session_id, reply.submittedText === reply.text.trim() ? '' : reply.text);
+    }
+    updateComposer();
+  }
+  input.addEventListener('input', editReply);
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && state.enterToSend) {
       event.preventDefault();
@@ -2393,12 +2438,16 @@ async function start() {
       const view = selected;
       if (!view?.branch || view.reply.sending) return;
       const {reply} = view, submitted = input.value;
+      reply.submittedText = text;
+      // A lost acknowledgment must not turn submitted text into a fresh draft on reload.
+      storeReplyDraft(view.session.session_id,'');
       reply.sending = true;
       reply.error = '';
       setStatus('');
       updateComposer();
       try {
         await postLiveMessage(view, text, attachment, chatMentions(), reply);
+        delete reply.submittedText;
         if (reply.attachment === attachment) delete reply.attachment;
         if (reply.text === submitted) reply.text = '';
         if (selected?.reply === reply && input.value === submitted) input.value = '';
@@ -2953,7 +3002,7 @@ async function start() {
     warmCatalog();
     setInterval(warmCatalog, 300_000);
     $('mention-agent').hidden = false;
-    refreshMentionMenu = bindMentions(input, $('mention-agent'), $('mention-options'), chatMentions, updateComposer, !textOnly);
+    refreshMentionMenu = bindMentions(input, $('mention-agent'), $('mention-options'), chatMentions, editReply, !textOnly);
     if (hosted) {
       const refresh = () => {
         if (!document.hidden) void refreshDirectory().catch(() => {}); // Keep the cached roster while offline.

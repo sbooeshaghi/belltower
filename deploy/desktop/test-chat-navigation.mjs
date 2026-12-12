@@ -139,6 +139,14 @@ try {
     if (action === 'audience') return json({readers:audiences.get(id)?.map(subject => ({subject})) ?? null});
     if (action === 'directory') return json({entries:[selected?.project_root === '/workspace/Proofs' ? 'Proof.lean' : file(route,space)],more:false});
     if (action === 'file' && url.searchParams.get('path') === 'plate.csv') return intercept.fulfill({contentType:'text/csv',body:plate});
+    if (path.endsWith('/chat/search')) {
+      const query = url.searchParams.get('q');
+      const results = pending.flatMap(event => {
+        const text = event.payload.MessageAppended?.message.parts[0]?.Text?.text;
+        return text?.includes(query) ? [{event_id:event.event_id,seq_id:event.seq_id,snippet:text}] : [];
+      });
+      return json({results,older:null});
+    }
     if (path.endsWith('/chat/window')) return json({events:[],context:pending,older:null,cursor:pending.at(-1)?.seq_id ?? 0});
     if (path.endsWith('/events/stream')) {
       await new Promise(resolve => setTimeout(resolve,150));
@@ -308,8 +316,15 @@ try {
   await chatList.getByRole('button',{name:'Direct message with Lior · Assay',exact:true}).click();
   await page.waitForURL(site+workspace(host,first)+'#dm/'+lior);
   await page.locator('#direct-input').waitFor();
-  await chatList.locator('.chat-item').getByText('Lab notes',{exact:true}).click();
-  await page.locator('#title').waitFor();
+  await chatList.locator('[data-id="'+labChat+'"] .chat-more').click();
+  await page.getByRole('button',{name:'Search this session',exact:true}).click();
+  const sessionSearch = page.getByRole('searchbox',{name:'Search this session'});
+  await sessionSearch.fill('counts compare');
+  const searchHit = page.getByRole('button',{name:'How do the counts compare across the two conditions?',exact:true});
+  await searchHit.click();
+  await page.locator('#thread .current-match').waitFor();
+  await sessionSearch.press('Escape');
+  await page.locator('#title').getByText('Lab notes',{exact:true}).waitFor();
   const steps = page.locator('#thread .activity').filter({hasText:'Read 2 files'});
   await steps.locator(':scope > summary').click();
   const toolRows = steps.locator('.tool');
@@ -529,10 +544,10 @@ try {
     await page.waitForURL(site+workspace(host,second)+'&task='+id);
     await page.locator('#attach-image').waitFor();
   };
-  const sendReply = async (id = submittedId) => {
+  const sendReply = async (id = submittedId, space = second) => {
     let receive;
     const observed = new Promise(resolve => { receive = resolve; });
-    const target = site+'/w/'+second+'/sessions/'+id+'/{message,chat}';
+    const target = site+'/w/'+space+'/sessions/'+id+'/{message,chat}';
     await page.route(target, receive, {times:1});
     await Promise.all([page.waitForRequest(target),page.locator('#send-message').click()]);
     return observed;
@@ -657,6 +672,66 @@ try {
   await page.getByRole('button',{name:'Open link'}).click();
   await page.waitForURL(site+workspace(host,second)+'&task='+otherChat);
   await page.locator('#title').getByText('Lab notes').waitFor();
+
+  // Cross-workspace routes replace the document. Carry only unsent text for the verified destination.
+  subject = owner;
+  await resize(1280);
+  const draftReply = 'Unsent observations from this exact chat';
+  const replyPath = (route,space,id) => site+workspace(route,space)+'&task='+id;
+  const replyDrafts = () => page.evaluate(() => Object.entries(sessionStorage)
+    .filter(([key]) => key.startsWith('belltower.reply-draft.v1.')));
+  async function waitForReply(route,space,id) {
+    await page.waitForURL(replyPath(route,space,id));
+    await page.locator('#attach-image').waitFor();
+  }
+  await open(host,first,labChat);
+  await waitForReply(host,first,labChat);
+  await reply.fill(draftReply);
+  await page.locator('#image-file').setInputFiles({name:'draft-only.png',mimeType:'image/png',
+    buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jkWQAAAAASUVORK5CYII=','base64')});
+  await page.locator('#remove-image img').waitFor();
+  const stored = await replyDrafts();
+  assert.equal(stored.filter(([,text]) => text === draftReply).length,1);
+  assert.ok(stored.every(([,text]) => !text.includes('iVBORw0KG')));
+  await chatList.getByRole('button',{name:'Lab notes · Combinatorics',exact:true}).click();
+  await waitForReply(host,second,otherChat);
+  assert.notEqual(await reply.inputValue(),draftReply);
+  await chatList.getByRole('button',{name:/^Lab notes · Assay.*aaaaaaaa/}).click();
+  await waitForReply(host,first,labChat);
+  assert.equal(await reply.inputValue(),draftReply);
+  assert.equal(await page.locator('#remove-image img').count(),0);
+
+  // A cloned host and a different account can use the same chat identifier.
+  await open(clone,first,labChat);
+  await waitForReply(clone,first,labChat);
+  assert.notEqual(await reply.inputValue(),draftReply);
+  subject = lior;
+  await open(host,first,labChat);
+  await waitForReply(host,first,labChat);
+  assert.notEqual(await reply.inputValue(),draftReply);
+  subject = owner;
+  await open(host,first,labChat);
+  await waitForReply(host,first,labChat);
+  assert.equal(await reply.inputValue(),draftReply);
+
+  // Submission removes the stored copy before a response, while same-view retries still use the original ID.
+  const lostReply = await sendReply(labChat,first);
+  assert.equal((await replyDrafts()).some(([,text]) => text === draftReply),false);
+  await lostReply.fulfill({status:503,json:{message:'Response missing after submission'}});
+  await page.locator('#compose-status').getByText('Response missing after submission',{exact:false}).waitFor();
+  assert.equal(await reply.inputValue(),draftReply);
+  await page.reload();
+  await waitForReply(host,first,labChat);
+  assert.equal(await reply.inputValue(),'');
+  await reply.fill('Clear stored text on sign out');
+  await page.route(site+'/auth/logout',route => route.fulfill({contentType:'text/html',body:'<p>Signed out</p>'}),{times:1});
+  await page.locator('#my-profile').click();
+  await page.locator('#account-menu').getByRole('menuitem',{name:'Account',exact:true}).click();
+  await page.locator('#signout button').click();
+  await page.waitForURL(site+'/auth/logout');
+  assert.deepEqual(await replyDrafts(),[]);
+  await open(host,second,otherChat);
+  await waitForReply(host,second,otherChat);
 
   // Trusted keyboard navigation reaches a chat inside the Mac's private directory.
   await resize(814);
