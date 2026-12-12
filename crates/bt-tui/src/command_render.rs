@@ -84,6 +84,36 @@ pub(crate) fn render_tool_call_inspection_output(inspection: &SessionToolCallIns
     lines.join("\n")
 }
 
+fn provider_guidance(inspection: &bt_core::StatusInspection, id: &ConnectionId) -> String {
+    use bt_core::ConnectionReadinessState::*;
+    let state = inspection
+        .connections
+        .iter()
+        .find(|connection| &connection.connection_id == id)
+        .map(|connection| connection.readiness_state)
+        .unwrap_or_default();
+    let remedy = match state {
+        Ready => "",
+        ConfiguredModelUnavailable => {
+            "\nChoose a model with /model or change the default with /defaults."
+        }
+        MissingAuth | UnsupportedAuthMethod => {
+            "\nConnect the provider on the host with /setup model or switch with /use."
+        }
+        NoLocalModelsDetected => {
+            "\nLoad a model on the host, then check /models or switch with /use."
+        }
+        RuntimeUnsupported => "\nSwitch to a supported provider with /use.",
+        Degraded | Unreachable | ValidationFailed | UnknownState => {
+            "\nCheck the provider settings on the host, then retry /status or switch with /use."
+        }
+    };
+    format!(
+        "Current provider readiness={}{remedy}",
+        state.status_label()
+    )
+}
+
 pub(crate) fn render_status_output(
     inspection: &bt_core::StatusInspection,
     current_connection: &bt_core::ConnectionId,
@@ -99,6 +129,7 @@ pub(crate) fn render_status_output(
             inspection.default_connection,
             inspection.auth_storage
         ),
+        provider_guidance(inspection, current_connection),
         "Connections:".to_owned(),
     ];
     lines.extend(
@@ -320,7 +351,7 @@ pub(crate) fn render_doctor_output(
 ) -> String {
     let mut lines = vec![
         format!(
-            "Doctor status={} protocol={}",
+            "Doctor server={} protocol={}",
             health.status, health.protocol_version
         ),
         format!(
@@ -329,6 +360,7 @@ pub(crate) fn render_doctor_output(
             current_model,
             render_tool_mode(tool_mode)
         ),
+        provider_guidance(inspection, current_connection),
         format!(
             "Defaults default_connection={} auth_storage={}",
             inspection.default_connection, inspection.auth_storage
@@ -456,18 +488,13 @@ fn render_model_backend_line(backend: &ModelBackendDescriptor) -> String {
 }
 
 pub(crate) fn render_turn_history_output(turns: &[TurnInspection], limit: usize) -> String {
-    let mut lines = turns
-        .iter()
-        .map(render_turn_history_entry)
-        .collect::<Vec<_>>();
-    if lines.len() > limit {
-        lines = lines.split_off(lines.len() - limit);
+    if turns.is_empty() {
+        return "No turns recorded yet.".to_owned();
     }
-    if lines.is_empty() {
-        "No turns recorded yet.".to_owned()
-    } else {
-        lines.join("\n")
-    }
+    let recent = &turns[turns.len().saturating_sub(limit)..];
+    let mut lines = vec!["Recent session turns across all branches".to_owned()];
+    lines.extend(recent.iter().map(render_turn_history_entry));
+    lines.join("\n")
 }
 
 pub(crate) fn render_export_output(
@@ -1111,8 +1138,9 @@ fn render_turn_history_entry(turn: &TurnInspection) -> String {
     };
 
     format!(
-        "{} {} {} status={} finish={} events={} approvals_pending={} raw_chunks={} {}",
+        "{} branch={} {} {} status={} finish={} events={} approvals_pending={} raw_chunks={} {}",
         short_id_string(&turn.turn_id.to_string()),
+        short_id_string(&turn.branch_id.to_string()),
         turn.provider,
         turn.model,
         turn.status.as_deref().unwrap_or("in_progress"),

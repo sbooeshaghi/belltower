@@ -159,7 +159,7 @@ impl ChatApp {
                 (Some("model"), None) => self.request_setup("model"),
                 (Some("search"), None) => self.request_setup("search"),
                 (Some("access"), None) => self.request_setup("access"),
-                _ => self.show_notice("Use /setup, /setup model, /setup search or /setup access."),
+                _ => self.show_notice(format!("Use {}", crate::commands::command_usage(command))),
             },
             "doctor" => {
                 self.render_doctor_command(trimmed);

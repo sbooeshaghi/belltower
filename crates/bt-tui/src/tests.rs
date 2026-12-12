@@ -3676,6 +3676,20 @@ async fn setup_from_menu_preserves_a_draft_and_opens_in_one_enter() {
 }
 
 #[test]
+fn setup_menu_offers_host_access_only_on_linux() {
+    let mut app = test_app();
+    app.setup.local = true;
+    app.handle_paste("/setup ");
+    let items = app.current_command_menu_items();
+    assert!(items.iter().any(|item| item.label == "model"));
+    assert!(items.iter().any(|item| item.label == "search"));
+    assert_eq!(
+        items.iter().any(|item| item.label == "access"),
+        cfg!(target_os = "linux")
+    );
+}
+
+#[test]
 fn tab_completes_and_enter_selects_with_an_updated_filter() {
     let mut app = test_app();
     let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
@@ -4213,6 +4227,54 @@ fn composer_space_advances_cursor_before_next_word() {
 fn operator_surface_help_matches_fixture() {
     let actual = command_help_output(false);
     assert_operator_fixture("help.txt", &actual);
+}
+
+#[test]
+fn history_identifies_turns_from_different_branches_in_session_order() {
+    let response: bt_protocol::SessionTurnsResponse =
+        serde_json::from_value(inspection_fixture_root()["session_turns_response"].clone())
+            .unwrap();
+    let mut turns = response.turns;
+    let mut fork = turns[0].clone();
+    fork.branch_id = "facefeed-0000-0000-0000-000000000002".parse().unwrap();
+    fork.turn_id = "deadbeef-0000-0000-0000-000000000002".parse().unwrap();
+    turns.push(fork);
+    let history = super::render_turn_history_output(&turns, 2);
+    assert!(history.contains("all branches"));
+    assert!(history.contains("30000000 branch=20000000"));
+    assert!(history.contains("deadbeef branch=facefeed"));
+    let last = super::render_turn_history_output(&turns, 1);
+    assert!(!last.contains("branch=20000000"));
+    assert!(last.contains("branch=facefeed"));
+}
+
+#[test]
+fn diagnostics_separate_healthy_server_from_unreachable_provider() {
+    let (mut inspection, _, _, _, _, _) = sample_operator_surface_matrix();
+    let current = &mut inspection.connections[0];
+    current.readiness_state = ConnectionReadinessState::Unreachable;
+    current.probe_ready = false;
+    current.probe_status = "connection refused".into();
+    let id = &inspection.default_connection;
+    let model = "gpt-5.4-mini";
+    let mode = SessionToolMode::Extended;
+    let doctor = render_doctor_output(
+        &sample_health(),
+        &inspection,
+        &[],
+        &[],
+        &[],
+        &[],
+        id,
+        model,
+        mode,
+    );
+    assert!(doctor.contains("server=ok"));
+    for output in [doctor, render_status_output(&inspection, id, model, mode)] {
+        assert!(output.contains("Current provider readiness=unreachable"));
+        assert!(output.contains("/use"));
+        assert!(output.contains("connection refused"));
+    }
 }
 
 #[test]

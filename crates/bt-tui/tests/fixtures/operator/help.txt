@@ -2,7 +2,7 @@ Type a message to chat. Press / for the menu or ? for shortcuts.
 /new      Start a chat         /resume    Continue a chat
 /model    Choose a model       /use       Switch provider
 /setup    Connect services     /status    Check providers
-/history  Recent messages      /usage     Tokens and cost
+/history  Session turns        /usage     Tokens and cost
 /branch   Fork this chat       /compact   Summarize context
 /defaults Set chat defaults    /cancel    Stop a response
 /quit     Exit Belltower       /help all  All commands

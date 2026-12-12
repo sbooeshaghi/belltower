@@ -101,7 +101,11 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
     CommandDef {
         canonical: "setup",
         aliases: &[],
-        args_hint: "[model|search|access]",
+        args_hint: if cfg!(target_os = "linux") {
+            "[model|search|access]"
+        } else {
+            "[model|search]"
+        },
         description: "Connect providers and services",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: false,
@@ -142,7 +146,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "history",
         aliases: &[],
         args_hint: "[limit]",
-        description: "Show recent messages",
+        description: "Show recent turns across all branches",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: true,
     },
@@ -958,6 +962,7 @@ pub(super) fn command_menu_items(app: &ChatApp) -> Vec<CommandMenuItem> {
             "setup" if tokens.len() == 1 => [
                 ("model", "Connect a model provider or sign in with ORCID"),
                 ("search", "Set up web search"),
+                #[cfg(target_os = "linux")]
                 ("access", "Connect a Linux host to OpenSci"),
             ]
             .into_iter()
@@ -1260,7 +1265,7 @@ pub(super) fn command_help_output(show_all: bool) -> String {
             "/new      Start a chat         /resume    Continue a chat",
             "/model    Choose a model       /use       Switch provider",
             "/setup    Connect services     /status    Check providers",
-            "/history  Recent messages      /usage     Tokens and cost",
+            "/history  Session turns        /usage     Tokens and cost",
             "/branch   Fork this chat       /compact   Summarize context",
             "/defaults Set chat defaults    /cancel    Stop a response",
             "/quit     Exit Belltower       /help all  All commands",

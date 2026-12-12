@@ -185,6 +185,14 @@ This behavior should explicitly match Codex-style interaction.
 - The interactive check uses the selected connection when the user sends
   their first message. The model picker reuses its discovery results.
   Changing providers or models triggers a fresh check on the next send.
+- `/status` and `/doctor` report the current provider’s readiness and suggest a
+  recovery step when it is unavailable. The server health displayed by
+  `/doctor` only describes the connection to Belltower. The provider probe
+  checks its configured default, which can differ from the chat’s model.
+- `/history [limit]` lists recent turns across the session, labeling each
+  turn with its branch.
+- The terminal offers remote access setup on Linux. On macOS, use Sharing
+  in the desktop app.
 - Creating a fresh chat session should take the narrow creation path and avoid
   listing or hydrating unrelated historical sessions; resume and explicit
   session selection remain the paths that need session-list reads.

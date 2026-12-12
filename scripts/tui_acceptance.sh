@@ -248,7 +248,7 @@ EOF
     | python3 -c 'import json, sys; assert not json.load(sys.stdin)["sessions"], "Drafts created session activity"'
 
   send_line "$tmux_session" "/doctor"
-  wait_for_pane_text "$tmux_session" "Doctor status=ok"
+  wait_for_pane_text "$tmux_session" "Doctor server=ok"
   send_line "$tmux_session" "/use local bt-tui-mock"
   wait_for_pane_text "$tmux_session" "Using local (bt-tui-mock)"
 
