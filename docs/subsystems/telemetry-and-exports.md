@@ -99,6 +99,8 @@ The important modeling rule is:
   `compaction` attachment, giving telemetry and exports a direct join between
   the event that changed context and the provider call that consumed it
 - `tool.operation.recorded` is the durable policy/operation envelope for tool-like work; arguments and results remain in `tool.call.requested` and `tool.execution.finished`
+- session inspection and task usage count each committed `tool.call.requested`,
+  including repeated call IDs and requests that never complete
 
 The only pre- or non-commit work allowed in `tracing` is this instrumentation layer.
 If a user message, assistant result, approval, tool call, or canonical error shows up in `tracing` without a prior canonical commit, that should be treated as an architectural bug.

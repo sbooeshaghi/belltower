@@ -4512,6 +4512,14 @@ impl SqliteSessionStore {
         Ok(())
     }
 
+    fn committed_tool_call_count(db: &Connection, session: SessionId) -> Result<u32> {
+        count_query(
+            db,
+            "SELECT COUNT(*) FROM events WHERE session_id = ?1 AND event_kind = 'tool.call.requested'",
+            session,
+        )
+    }
+
     pub fn load_session_inspection_metrics(
         &self,
         session_id: SessionId,
@@ -4521,11 +4529,7 @@ impl SqliteSessionStore {
             "SELECT COUNT(*) FROM message_projection WHERE session_id = ?1",
             session_id,
         )?;
-        let tool_call_count = count_query(
-            &self.connection,
-            "SELECT COUNT(*) FROM tool_run_projection WHERE session_id = ?1",
-            session_id,
-        )?;
+        let tool_call_count = Self::committed_tool_call_count(&self.connection, session_id)?;
         let approval_count = count_query(
             &self.connection,
             "SELECT COUNT(*) FROM approval_projection WHERE session_id = ?1",

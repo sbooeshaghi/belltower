@@ -4251,6 +4251,46 @@ fn unpriced_completion_updates_counter_without_cost() {
 }
 
 #[test]
+fn usage_and_inspection_count_each_committed_tool_request() {
+    let tmp = tempdir().unwrap();
+    let mut store = SqliteSessionStore::open(tmp.path().join("usage.sqlite")).unwrap();
+    let (session, branch) = sample_session();
+    let sid = session.session_id;
+    store.create_session(&session, &branch).unwrap();
+    // The fixture records two requests with the same call ID and one result.
+    store
+        .append_events(&turn_projection_fixture(&session, &branch).events)
+        .unwrap();
+
+    assert_eq!(
+        store
+            .load_session_inspection_metrics(sid)
+            .unwrap()
+            .tool_call_count,
+        2
+    );
+    assert_eq!(store.task_usage(sid).unwrap().total.tool_calls, 2);
+
+    // An existing installation can have a valid cache cursor and an undercount.
+    assert_eq!(
+        store
+            .connection
+            .execute(
+                "UPDATE session_usage_cache SET usage = json_set(usage, '$.summary.tool_calls', 1)
+             WHERE session_id = ?1",
+                [sid.to_string()],
+            )
+            .unwrap(),
+        1
+    );
+    let reader = store.independent_reader().unwrap().unwrap();
+    let (usage, updates) = reader.task_usage_snapshot(sid).unwrap();
+    assert_eq!(usage.total.tool_calls, 2);
+    assert_eq!(usage.sessions[0].usage.tool_calls, 2);
+    assert!(updates.is_empty());
+}
+
+#[test]
 fn task_usage_keeps_each_generation_and_rejects_conflicting_attribution() {
     use serde_json::json;
     let tmp = tempfile::tempdir().unwrap();
