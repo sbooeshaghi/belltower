@@ -125,7 +125,7 @@ def application(config, assets, build, *, signin=None):
                 previous["ended"].set()
             sessions.discard(old)
         token = sessions.put({"sub": subject, "name": name if isinstance(name, str) else subject,
-                              "ended": asyncio.Event()}, 43200)
+                              "connection": secrets.token_urlsafe(16), "ended": asyncio.Event()}, 43200)
         path = "/connect/" + flow["pin"]
         if flow["pin"] not in ("account", "desktop", "keys"):
             path += "/workspace"

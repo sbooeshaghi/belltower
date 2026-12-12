@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
-from aiohttp import web
+from aiohttp import WSServerHandshakeError, web
 from aiohttp.test_utils import TestClient, TestServer
 
 import router
@@ -264,9 +264,13 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             if r.status == 200:
                 break
             await asyncio.sleep(.01)
-        self.assertEqual((await r.json())["certificate"], self.cert)
+        peer = await r.json()
+        self.assertEqual(peer["certificate"], self.cert)
+        route = "/connect/wire/" + self.pin
+        guest_peer = await (await self.client.get(path, headers=guest)).json()
+        connection = {"connection":guest_peer["connection"]}
         for body in [b"first TLS record", b"fresh TLS record"]:
-            wire = await self.client.ws_connect("/connect/wire/" + self.pin, headers=guest)
+            wire = await self.client.ws_connect(route, params=connection, headers=guest)
             ticket = (await control.receive_json(timeout=2))["connect"]
             attach = await self.client.ws_connect(f"/connect/attach/{self.pin}/{ticket}", headers=self.auth)
             await wire.send_bytes(body)
@@ -275,6 +279,10 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await wire.receive_bytes(timeout=2), b"reply")
             await wire.close()
             await attach.close()
+        switched = await self.login("first", previous=guest)
+        with self.assertRaises(WSServerHandshakeError) as rejected:
+            await self.client.ws_connect(route, params=connection, headers=switched)
+        self.assertEqual(rejected.exception.status, 401)
         await control.close()
 
     async def test_relay_serves_its_own_client_and_exact_enrollment(self):

@@ -77,7 +77,7 @@ async function start() {
   }
   page.textContent = 'Connecting securely to the workspace…';
   const {openWorkspaceSession} = await import('./transport.mjs');
-  const {request, account} = await openWorkspaceSession(pin, (await peer.json()).certificate);
+  const {request, account} = await openWorkspaceSession(pin, await peer.json());
   const share = JSON.parse(sessionStorage.getItem(shareKey) || 'null');
   if (share) {
     const [token, space] = share;

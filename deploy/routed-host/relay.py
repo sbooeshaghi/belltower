@@ -86,20 +86,24 @@ class Relay:
         return ws
 
     async def peer(self, request):
-        self.account(request)
+        authenticated = self.account(request)
         pin = request.match_info["pin"]
         if pin not in self.keys:
             raise web.HTTPNotFound(text="This workspace host is not enrolled.")
         host = self.hosts.get(pin)
         if not host:
             return web.json_response({"code": "host_offline"}, status=503)
-        return web.json_response({"certificate": host[1]})
+        return web.json_response({"certificate": host[1], "connection": authenticated["connection"]})
 
     async def wire(self, request):
         # Browsers supply Origin on this same-origin WebSocket handshake.
         if request.headers.get("Origin") != self.origin:
             raise web.HTTPForbidden()
         authenticated = self.account(request)
+        # A surviving tab retains its host cookies. Its public connection ID
+        # must still belong to the same router sign-in on every reconnect.
+        if request.query.get("connection") != authenticated["connection"]:
+            raise web.HTTPUnauthorized(text="Sign-in changed. Reopen the workspace.")
         host = self.hosts.get(request.match_info["pin"])
         if not host:
             raise web.HTTPServiceUnavailable(text="This workspace host is offline.")
