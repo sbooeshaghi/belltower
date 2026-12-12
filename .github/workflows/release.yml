@@ -212,7 +212,12 @@ jobs:
 
       - name: Exercise first launch and a retained draft in the packaged Mac CLI
         if: runner.os == 'macOS'
-        run: python3 deploy/routed-host/test_first_chat.py "dist/belltower-${{ needs.candidate.outputs.release_version }}-${{ matrix.target }}/belltower"
+        env:
+          NAME: belltower-${{ needs.candidate.outputs.release_version }}-${{ matrix.target }}
+        run: |
+          mkdir -p "dist/Mac CLI"
+          tar -xzf "dist/$NAME.tar.gz" -C "dist/Mac CLI"
+          python3 deploy/routed-host/test_first_chat.py "dist/Mac CLI/$NAME/belltower"
 
       - name: Resume a CLI chat and approve a collaborator's figure on Linux
         if: matrix.target == 'x86_64-unknown-linux-musl'
@@ -258,6 +263,8 @@ jobs:
           set -euo pipefail
           if [[ "$RUNNER_OS" == Windows ]]; then
             cd "dist/Windows CLI"
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            cd "dist/Mac CLI/belltower-$VERSION-$TARGET"
           else
             cd "dist/belltower-$VERSION-$TARGET"
           fi
