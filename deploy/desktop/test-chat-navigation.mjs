@@ -113,7 +113,10 @@ try {
     }
     if (part === 'connections') return json({connections:[{id:'openrouter',default_model:'lab/default'}]});
     if (part === 'models') {
-      if (path.endsWith('/endpoints')) return json({endpoints:[{provider:'Test provider',tag:'test-provider',supported_parameters:['reasoning']}]});
+      if (path.endsWith('/endpoints')) {
+        if (readiness === 'missing_auth') return intercept.fulfill({status:403});
+        return json({endpoints:[{provider:'Test provider',tag:'test-provider',supported_parameters:['reasoning']}]});
+      }
       catalogRequests++;
       return json({connections:[{provider:'openrouter',default_model:'lab/default',probe_ready:readiness==='ready',readiness_state:readiness,
         models:[{model_id:'lab/default'}, {model_id:'lab/alternate'}]}]});
@@ -333,7 +336,10 @@ try {
     assert.equal(await page.locator('#model-readiness').isVisible(),false);
   }
 
+  const effort = page.locator('#chat-reasoning select');
+  assert.ok(await effort.isDisabled());
   await saveFixtureKey('Add host key');
+  await page.locator('#chat-reasoning select:enabled').waitFor();
   await openReadyPicker();
   await page.locator('#close-model').click();
   const warmCatalogRequests = catalogRequests;
@@ -345,6 +351,9 @@ try {
   assert.equal(catalogRequests,warmCatalogRequests,'Testing an existing key keeps ready discovery cached');
   await page.locator('#close-model').click();
 
+  // Hold a successful route lookup across removal of the key that started it.
+  let lateRoute;
+  await page.route('**/endpoints?*', route => { lateRoute = route; }, {times:1});
   await saveFixtureKey('Replace host key');
   assert.equal(catalogRequests,warmCatalogRequests,'Saving settings leaves discovery lazy');
   await openReadyPicker();
@@ -355,11 +364,19 @@ try {
   await keyCommands.getByRole('button',{name:'Remove key',exact:true}).click();
   await keyCommands.getByText('Stored key removed.',{exact:true}).waitFor();
   await page.locator('#leave-settings').click();
+  await page.locator('#chat-reasoning select:disabled').waitFor();
+  await lateRoute.fulfill({json:{endpoints:[{supported_parameters:['reasoning']}]}});
   await page.locator('#change-model').click();
   await page.locator('#model-readiness').getByText(/Configure credentials for this connection on the host/).waitFor();
   await page.locator('#close-model').click();
+  assert.ok(await effort.isDisabled(),'The old route must not re-enable reasoning after key removal');
 
+  await page.locator('#new-chat').click();
+  await page.locator('#draft-reasoning select:disabled').waitFor();
   await saveFixtureKey('Add host key');
+  await page.locator('#draft-reasoning select:enabled').waitFor();
+  await page.goBack();
+  await page.locator('#chat-reasoning select:enabled').waitFor();
   await page.locator('#change-model').click();
   await page.locator('#model-list').getByText('lab/default',{exact:true}).waitFor();
   assert.equal(await page.locator('#model-readiness').isVisible(),false);
