@@ -257,7 +257,7 @@ This behavior should explicitly match Codex-style interaction.
   `/status`, `/models`, and `/doctor` are the explicit readiness/model
   inspection surfaces. The queued request snapshots the invocation branch, so
   a later UI branch change cannot misattribute `session.settings.updated`.
-- `/defaults` is the global-defaults surface for future sessions and writes `~/.config/belltower/config.toml`.
+- `/defaults` writes future local chat defaults to `~/.config/belltower/config.toml`. Opening a new local chat with `/new` or Ctrl+T reads the current default connection and its model. With an explicit `--server`, a new chat keeps the selected connection and uses the host's default model for it. `/defaults` directs the user to a local chat and keeps the client’s configuration out of the host journal.
 - persisted default models should be validated against the canonical discoverable model inventory for that connection when discovery is available, rather than accepting arbitrary catalog or typed model ids.
 - Approval resolution is contextual rather than slash-first:
   - approve/deny choices are driven from the approval chooser when a tool call pauses
