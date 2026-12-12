@@ -28,7 +28,7 @@ let subject = owner, failFirstPost = true;
 const guestRequests = new Set();
 let modelKey = {kind:'model',id:'openrouter',label:'OpenRouter',configured:false,stored:false,writable:true};
 let catalogRequests = 0;
-let textOnly = false, pending = [], exactCall, readiness = 'ready', peerError, workspaceError;
+let duplicateName = false, textOnly = false, pending = [], exactCall, readiness = 'ready', peerError, workspaceError;
 const index = await readFile(new URL('index.html', assets), 'utf8');
 const browser = await chromium.launch({
   executablePath:process.env.CHROME_EXECUTABLE || undefined, headless:true,
@@ -75,6 +75,7 @@ try {
     const route = req.headers()['x-fixture-host'];
     if (!sessions[route]) return intercept.fulfill({status:404});
     const members = [{subject:owner,name:'Sina'}, {subject:lior,name:'Lior'}];
+    if (duplicateName) members.push({subject:'other-lior',name:'Lior'});
     if (path === '/api/workspace') {
       const space = url.searchParams.get('space') || first;
       if (space === first && route === host) members.push({subject:'alice',name:'Alice'});
@@ -106,7 +107,6 @@ try {
     }
     if (part === 'chats' && workspaceError) return intercept.fulfill({status:503,contentType:'text/plain',body:workspaceError});
     if (part === 'chats') {
-      const members = [{subject:owner,name:'Sina'},{subject:lior,name:'Lior'}];
       if (space === first && route === host) members.push({subject:'alice',name:'Alice'});
       return json({sessions:chats.map(chat => ({updated_at:space === first ? '2026-12-01' : '2026-12-03',...chat})),
         members,incoming:{},direct_incoming:{},direct_updated:space === first ? {[lior]:'2026-12-02'} : {}});
@@ -155,6 +155,14 @@ try {
     if (action === 'audience') return json({readers:audiences.get(id)?.map(subject => ({subject})) ?? null});
     if (action === 'directory') return json({entries:[selected?.project_root === '/workspace/Proofs' ? 'Proof.lean' : file(route,space)],more:false});
     if (action === 'file' && url.searchParams.get('path') === 'plate.csv') return intercept.fulfill({contentType:'text/csv',body:plate});
+    if (path.endsWith('/chat/search')) {
+      const query = url.searchParams.get('q');
+      const results = pending.flatMap(event => {
+        const text = event.payload.MessageAppended?.message.parts[0]?.Text?.text;
+        return text?.includes(query) ? [{event_id:event.event_id,seq_id:event.seq_id,snippet:text}] : [];
+      });
+      return json({results,older:null});
+    }
     if (exactCall && path.endsWith('/chat/events/'+exactCall.event_id)) return json(exactCall);
     if (path.endsWith('/chat/window')) return json({events:[],context:pending,older:null,cursor:pending.at(-1)?.seq_id ?? 0});
     if (path.endsWith('/events/stream')) {
@@ -392,8 +400,15 @@ try {
   await chatList.getByRole('button',{name:'Direct message with Lior · Assay',exact:true}).click();
   await page.waitForURL(site+workspace(host,first)+'#dm/'+lior);
   await page.locator('#direct-input').waitFor();
-  await chatList.locator('.chat-item').getByText('Lab notes',{exact:true}).click();
-  await page.locator('#title').waitFor();
+  await chatList.locator('[data-id="'+labChat+'"] .chat-more').click();
+  await page.getByRole('button',{name:'Search this session',exact:true}).click();
+  const sessionSearch = page.getByRole('searchbox',{name:'Search this session'});
+  await sessionSearch.fill('counts compare');
+  const searchHit = page.getByRole('button',{name:'How do the counts compare across the two conditions?',exact:true});
+  await searchHit.click();
+  await page.locator('#thread .current-match').waitFor();
+  await sessionSearch.press('Escape');
+  await page.locator('#title').getByText('Lab notes',{exact:true}).waitFor();
   const steps = page.locator('#thread .activity').filter({hasText:'Read 2 files'});
   await steps.locator(':scope > summary').click();
   const toolRows = steps.locator('.tool');
@@ -613,10 +628,10 @@ try {
     await page.waitForURL(site+workspace(host,second)+'&task='+id);
     await page.locator('#attach-image').waitFor();
   };
-  const sendReply = async (id = submittedId) => {
+  const sendReply = async (id = submittedId, space = second) => {
     let receive;
     const observed = new Promise(resolve => { receive = resolve; });
-    const target = site+'/w/'+second+'/sessions/'+id+'/{message,chat}';
+    const target = site+'/w/'+space+'/sessions/'+id+'/{message,chat}';
     await page.route(target, receive, {times:1});
     await Promise.all([page.waitForRequest(target),page.locator('#send-message').click()]);
     return observed;
@@ -651,6 +666,12 @@ try {
   await dropped.fulfill({status:410,json:{code:'message_dropped',message:'Message was dropped. Send it again.'}});
   await page.locator('#compose-status').getByText('Message was dropped.',{exact:false}).waitFor();
   assert.equal(await reply.inputValue(),'Compare the means next');
+  await open(host,first,labChat);
+  await page.locator('#attach-image').waitFor();
+  assert.notEqual(await reply.inputValue(),'Compare the means next');
+  await open(host,second,submittedId);
+  await page.locator('#attach-image').waitFor();
+  assert.equal(await reply.inputValue(),'Compare the means next');
   const acknowledged = await sendReply();
   assert.notEqual(acknowledged.request().postDataJSON().message.message_id,dropped.request().postDataJSON().message.message_id);
   await acknowledged.fulfill({json:{outcome:'dispatched'}});
@@ -677,6 +698,40 @@ try {
   assert.deepEqual(noteRetry.request().postDataJSON(),note.request().postDataJSON());
   await noteRetry.fulfill({json:{outcome:'appended'}});
   await page.waitForFunction(() => document.getElementById('message-input').value === '');
+
+  // An unsent reply restored in a new document has no established route.
+  const restoredNote = '@Lior please check the restored measurements';
+  await reply.fill(restoredNote);
+  await open(host,first,labChat);
+  let audienceRequest;
+  const delayedAudience = new Promise(resolve => { audienceRequest = resolve; });
+  await page.route(audiencePath,audienceRequest,{times:1});
+  // Only one of two namesakes belongs to this chat. Its picker offered @Lior.
+  duplicateName = true;
+  await open(host,second,sharedId);
+  await page.locator('#attach-image').waitFor();
+  assert.equal(await reply.inputValue(),restoredNote);
+  const beforeRestoredSend = posts.length;
+  await reply.press('Enter');
+  await page.locator('#compose-status').getByText('Wait for the chat members to load, then send again.',{exact:false}).waitFor();
+  assert.equal(posts.length,beforeRestoredSend);
+  await (await delayedAudience).fulfill({status:503,json:{message:'Could not load the chat members'}});
+  await page.locator('#compose-status').getByText('Could not load the chat members',{exact:false}).waitFor();
+  let retryAudienceRequest;
+  const retryAudience = new Promise(resolve => { retryAudienceRequest = resolve; });
+  await page.route(audiencePath,retryAudienceRequest,{times:1});
+  await reply.press('Enter');
+  await page.locator('#compose-status').getByText('Wait for the chat members to load, then send again.',{exact:false}).waitFor();
+  assert.equal(await reply.inputValue(),restoredNote);
+  assert.equal(posts.length,beforeRestoredSend);
+  duplicateName = false;
+  await (await retryAudience).fallback();
+  await page.waitForFunction(() => document.getElementById('participants').textContent === 'Members (2)');
+  const restoredSend = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/'+sharedId+'/chat'));
+  await reply.press('Enter');
+  assert.equal((await restoredSend).postDataJSON().text,'@'+lior+' please check the restored measurements');
+  await page.waitForFunction(() => document.getElementById('message-input').value === '');
+  assert.equal(posts.length,beforeRestoredSend+1);
   await openRoot(submittedId);
 
   const group = page.getByRole('button',{name:'Group chats by workspace'});
@@ -741,6 +796,89 @@ try {
   await page.getByRole('button',{name:'Open link'}).click();
   await page.waitForURL(site+workspace(host,second)+'&task='+otherChat);
   await page.locator('#title').getByText('Lab notes').waitFor();
+
+  // Cross-workspace routes replace the document. Carry only unsent text for the verified destination.
+  subject = owner;
+  await resize(1280);
+  const draftReply = 'Unsent observations from this exact chat';
+  const replyPath = (route,space,id) => site+workspace(route,space)+'&task='+id;
+  const replyDrafts = () => page.evaluate(() => Object.entries(sessionStorage)
+    .filter(([key]) => key.startsWith('belltower.reply-draft.v1.')));
+  async function waitForReply(route,space,id) {
+    await page.waitForURL(replyPath(route,space,id));
+    await page.locator('#attach-image').waitFor();
+  }
+  await open(host,first,labChat);
+  await waitForReply(host,first,labChat);
+  await reply.fill(draftReply);
+  await page.locator('#image-file').setInputFiles({name:'draft-only.png',mimeType:'image/png',
+    buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jkWQAAAAASUVORK5CYII=','base64')});
+  await page.locator('#remove-image img').waitFor();
+  const stored = await replyDrafts();
+  assert.equal(stored.filter(([,text]) => text === draftReply).length,1);
+  assert.ok(stored.every(([,text]) => !text.includes('iVBORw0KG')));
+  await chatList.getByRole('button',{name:'Lab notes · Combinatorics',exact:true}).click();
+  await waitForReply(host,second,otherChat);
+  assert.notEqual(await reply.inputValue(),draftReply);
+  await chatList.getByRole('button',{name:/^Lab notes · Assay.*aaaaaaaa/}).click();
+  await waitForReply(host,first,labChat);
+  assert.equal(await reply.inputValue(),draftReply);
+  assert.equal(await page.locator('#remove-image img').count(),0);
+
+  // A cloned host and a different account can use the same chat identifier.
+  await open(clone,first,labChat);
+  await waitForReply(clone,first,labChat);
+  assert.notEqual(await reply.inputValue(),draftReply);
+  subject = lior;
+  await open(host,first,labChat);
+  await waitForReply(host,first,labChat);
+  assert.notEqual(await reply.inputValue(),draftReply);
+  subject = owner;
+  await open(host,first,labChat);
+  await waitForReply(host,first,labChat);
+  assert.equal(await reply.inputValue(),draftReply);
+
+  // Submission removes the stored copy before a response, while same-view retries still use the original ID.
+  const lostReply = await sendReply(labChat,first);
+  assert.equal((await replyDrafts()).some(([,text]) => text === draftReply),false);
+  await lostReply.fulfill({status:503,json:{message:'Response missing after submission'}});
+  await page.locator('#compose-status').getByText('Response missing after submission',{exact:false}).waitFor();
+  assert.equal(await reply.inputValue(),draftReply);
+  await page.reload();
+  await waitForReply(host,first,labChat);
+  assert.equal(await reply.inputValue(),'');
+  await reply.fill('Clear stored text on sign out');
+  await page.route(site+'/auth/logout',route => route.fulfill({contentType:'text/html',body:'<p>Signed out</p>'}),{times:1});
+  await page.locator('#my-profile').click();
+  await page.locator('#account-menu').getByRole('menuitem',{name:'Account',exact:true}).click();
+  await page.locator('#signout button').click();
+  await page.waitForURL(site+'/auth/logout');
+  assert.deepEqual(await replyDrafts(),[]);
+
+  // Text-only workspaces reject an explicit agent mention before dispatch.
+  textOnly = true;
+  const rejectedAgent = '@agent please inspect this';
+  const rejectedPosts = [];
+  const watchRejection = request => {
+    if (request.method() === 'POST' && request.url().includes('/sessions/'+labChat+'/')) rejectedPosts.push(request.url());
+  };
+  page.on('request',watchRejection);
+  await open(host,first,labChat);
+  await waitForReply(host,first,labChat);
+  await reply.fill(rejectedAgent);
+  await reply.press('Enter');
+  await page.locator('#compose-status').getByText('Use a containerized workspace to ask the agent.',{exact:false}).waitFor();
+  assert.deepEqual(rejectedPosts,[]);
+  page.off('request',watchRejection);
+  await open(host,second,otherChat);
+  await waitForReply(host,second,otherChat);
+  assert.notEqual(await reply.inputValue(),rejectedAgent);
+  await open(host,first,labChat);
+  await waitForReply(host,first,labChat);
+  assert.equal(await reply.inputValue(),rejectedAgent);
+  textOnly = false;
+  await open(host,second,otherChat);
+  await waitForReply(host,second,otherChat);
 
   // Trusted keyboard navigation reaches a chat inside the Mac's private directory.
   await resize(814);

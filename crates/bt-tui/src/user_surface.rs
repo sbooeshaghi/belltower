@@ -32,7 +32,8 @@ pub(crate) fn composer_text_area_rect(area: Rect) -> Rect {
         .max(1);
     Rect::new(
         area.x,
-        area.y.saturating_add(COMPOSER_TOP_PADDING),
+        area.y
+            .saturating_add(COMPOSER_TOP_PADDING.min(area.height.saturating_sub(1))),
         area.width.saturating_sub(COMPOSER_RIGHT_PADDING),
         height,
     )

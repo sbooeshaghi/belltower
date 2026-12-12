@@ -219,6 +219,15 @@ This behavior should explicitly match Codex-style interaction.
   cursor. A session with a local draft remains reachable before its first
   journal event. A failed session load leaves the current draft available.
   `Ctrl-Y` restores text cut within the current session's composer.
+- If a message acknowledgement is lost, the terminal keeps the request in memory
+  until the host confirms it, reports it dropped, or the terminal exits. The
+  user can retry by submitting identical text in the same session and branch.
+  This reuses the original message ID and timestamp. Reconnecting or repeating
+  Enter while the send is pending never resubmits it. A journaled message counts
+  as confirmation if its HTTP response fails. An unconfirmed draft returns to
+  the chat composer, even behind a pending question. If the user has begun
+  typing, `Ctrl-Y` can insert the previous message instead.
+  After a dropped queue entry, the next explicit send gets a fresh ID.
 - `/inspect tool <call-id>` drills into a specific tool call in detail without rerendering prior transcript output.
 - Humans and agents should share the same inspection concept and data model.
 

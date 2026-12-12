@@ -128,10 +128,10 @@ fn draw_chat_frame(
     app.set_input_view_width(composer_wrap_width(terminal_size.width));
     app.set_bottom_panel_view_width(terminal_size.width);
     stdout().sync_update(|_| {
-        process_terminal_actions(terminal, app)?;
         let draw_height =
             desired_inline_viewport_height(app, terminal_size.width, terminal_size.height);
         terminal.prepare_viewport(draw_height)?;
+        process_terminal_actions(terminal, app)?;
         sync_transcript_scrollback(terminal, app)?;
         terminal.draw(|frame| draw_chat(frame, app))
     })??;
