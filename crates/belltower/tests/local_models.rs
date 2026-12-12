@@ -1,6 +1,7 @@
 use axum::{Json, Router, extract::State, routing::get};
 use serde_json::{Value, json};
 use std::{
+    fs,
     path::Path,
     process::Command,
     sync::{
@@ -16,15 +17,17 @@ struct Requests {
     provider_models: AtomicUsize,
 }
 
-fn run_cli(home: &Path, args: &[&str]) -> String {
-    let child = Command::new(env!("CARGO_BIN_EXE_belltower"))
-        .env_clear()
+fn cli(home: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_belltower"));
+    cmd.env_clear()
         .env("HOME", home)
         .env("BELLTOWER_CONFIG_DIR", home)
-        .env("BELLTOWER_AUTH_STORE", "file")
-        .args(args)
-        .output()
-        .expect("run CLI");
+        .env("BELLTOWER_AUTH_STORE", "file");
+    cmd
+}
+
+fn run_cli(home: &Path, args: &[&str]) -> String {
+    let child = cli(home).args(args).output().expect("run CLI");
     assert!(
         child.status.success(),
         "{args:?}: {}",
@@ -64,7 +67,7 @@ async fn local_model_commands_observe_backends_once_per_invocation() {
     let addr = listener.local_addr().expect("addr");
     let server = tokio::spawn(async move { axum::serve(listener, app).await.expect("server") });
     let home = tempfile::tempdir().expect("temp config");
-    std::fs::write(
+    fs::write(
         home.path().join("config.toml"),
         format!(
             r#"
@@ -124,6 +127,21 @@ enabled = false
         assert!(diagnostic.contains("fresh (default), demo (discovered)"));
         assert!(diagnostic.contains("models=demo, fresh"));
     }
+
+    // Discovery returned only demo and fresh. An extra entry used to allow
+    // persisting any typed ID even though --model rejected the same value.
+    let config = home.path().join("config.toml");
+    let saved = fs::read(&config).unwrap();
+    let answers = home.path().join("answers");
+    fs::write(&answers, b"3\nmissing\n").unwrap();
+    let result = cli(home.path())
+        .args(["model", "--connection", "local"])
+        .stdin(fs::File::open(answers).unwrap())
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stdout).contains("fresh"));
+    assert_eq!(fs::read(config).unwrap(), saved);
 
     server.abort();
 }

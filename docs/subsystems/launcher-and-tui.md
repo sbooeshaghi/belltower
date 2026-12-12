@@ -271,7 +271,10 @@ This behavior should explicitly match Codex-style interaction.
   inspection surfaces. The queued request snapshots the invocation branch, so
   a later UI branch change cannot misattribute `session.settings.updated`.
 - `/defaults` writes future local chat defaults to `~/.config/belltower/config.toml`. Opening a new local chat with `/new` or Ctrl+T reads the current default connection and its model. With an explicit `--server`, a new chat keeps the selected connection and uses the host's default model for it. `/defaults` directs the user to a local chat and keeps the client’s configuration out of the host journal.
-- persisted default models should be validated against the canonical discoverable model inventory for that connection when discovery is available, rather than accepting arbitrary catalog or typed model ids.
+- When a local backend reports a nonempty inventory, the model picker and
+  explicit `--model` both require a listed model. Without a local inventory,
+  the launcher keeps the configured default or accepts an explicit ID.
+  Remote discovery also constrains the picker when available.
 - Approval resolution is contextual rather than slash-first:
   - approve/deny choices are driven from the approval chooser when a tool call pauses
 - Queue state is contextual rather than slash-first:
