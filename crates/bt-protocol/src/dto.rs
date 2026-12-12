@@ -68,7 +68,10 @@ impl ExportFormat {
 
     pub fn parse(value: &str) -> bt_core::Result<Self> {
         serde_json::from_value(value.into()).map_err(|_| {
-            BelltowerError::InvalidState(format!("unsupported export format `{value}`"))
+            BelltowerError::Protocol(format!(
+                "unsupported export format `{value}`. Choose one of {}.",
+                Self::NAMES.join(", ")
+            ))
         })
     }
 

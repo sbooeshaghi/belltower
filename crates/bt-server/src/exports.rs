@@ -7,12 +7,15 @@
 use super::{ApiError, ApiJson, AppState, require_session};
 use axum::Json;
 use axum::extract::{Path, State};
-use bt_core::SessionId;
+use axum::http::{HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use bt_core::{ErrorClass, SessionId};
 use bt_otel::{
     export_otlp_json, export_otlp_protobuf_with_charges, export_session as render_session_export,
 };
 use bt_protocol::{
-    ExportFormat, PushOtlpExportRequest, PushOtlpExportResponse, SessionExportResponse,
+    ErrorEnvelope, ExportFormat, PROTOCOL_HEADER, PROTOCOL_VERSION, PushOtlpExportRequest,
+    PushOtlpExportResponse, SessionExportResponse,
 };
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceResponse;
 use prost::Message as _;
@@ -72,9 +75,24 @@ pub(super) async fn task_archive(
 pub(super) async fn session_export(
     State(state): State<AppState>,
     Path((session_id, format)): Path<(SessionId, String)>,
-) -> Result<Json<SessionExportResponse>, ApiError> {
-    let _ = require_session(&state, session_id)?;
-    let format = ExportFormat::parse(&format)?;
+) -> Result<Response, ApiError> {
+    require_session(&state, session_id)?;
+    let format = match ExportFormat::parse(&format) {
+        Ok(format) => format,
+        Err(error) => {
+            return Ok((
+                StatusCode::BAD_REQUEST,
+                [(PROTOCOL_HEADER, HeaderValue::from_static(PROTOCOL_VERSION))],
+                Json(ErrorEnvelope::new(
+                    ErrorClass::Protocol,
+                    "unsupported_export_format",
+                    error.to_string(),
+                    false,
+                )),
+            )
+                .into_response());
+        }
+    };
     let (content_type, content) = match format.clone() {
         ExportFormat::LegacyBundle => {
             let bundle = state.runtime.export_legacy_bundle(session_id)?;
@@ -105,7 +123,8 @@ pub(super) async fn session_export(
         format,
         content_type,
         content,
-    }))
+    })
+    .into_response())
 }
 
 pub(super) async fn push_otlp_export(

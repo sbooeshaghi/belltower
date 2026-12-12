@@ -859,6 +859,7 @@ async fn missing_session_read_routes_return_not_found() {
         format!("sessions/{missing_session_id}/messages"),
         format!("sessions/{missing_session_id}/raw_chunks"),
         format!("sessions/{missing_session_id}/export/legacy-bundle"),
+        format!("sessions/{missing_session_id}/export/bundle"),
     ];
 
     for path in paths {
@@ -3711,6 +3712,21 @@ async fn session_export_returns_legacy_bundle_jsonl_html_sharegpt_and_otlp() {
         .map(|event| event.event_id)
         .collect::<Vec<_>>();
     assert!(!source_event_ids.is_empty());
+
+    let invalid = server
+        .request(
+            &client,
+            Method::GET,
+            &format!("sessions/{}/export/bundle", created.session.session_id),
+        )
+        .send()
+        .await
+        .expect("unknown export format");
+    let error = assert_error_response(invalid, StatusCode::BAD_REQUEST, ErrorClass::Protocol).await;
+    assert_eq!(error.code, "unsupported_export_format");
+    assert!(!error.retryable);
+    assert!(error.message.contains("unsupported export format `bundle`"));
+    assert!(error.message.contains("legacy-bundle"));
 
     let bundle: SessionExportResponse = server
         .request(
