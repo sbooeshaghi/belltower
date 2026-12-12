@@ -11,12 +11,7 @@ mod host;
 #[cfg(unix)]
 fn main() -> std::process::ExitCode {
     use host::{Host, Status};
-    use std::{
-        env,
-        io::{self, Write},
-        path::Path,
-        process::ExitCode,
-    };
+    use std::{env, io, path::Path, process::ExitCode};
     let args: Vec<_> = env::args_os().skip(1).collect();
     let [action, resources, state] = &args[..] else {
         eprintln!("Usage: hostctl start|status|stop|headless-containers RESOURCE_DIR STATE_DIR");
@@ -27,7 +22,6 @@ fn main() -> std::process::ExitCode {
     let host = Host::load(Path::new(resources), Path::new(state), container_setup);
     let result = if container_setup {
         host.and_then(|h| h.enable_containers())
-            .and_then(|()| writeln!(io::stdout().lock(), "Containerized workspaces are ready."))
     } else {
         let status = host.and_then(|h| match action.as_ref() {
             "status" => Ok(h.status()),

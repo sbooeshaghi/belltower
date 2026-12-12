@@ -181,10 +181,8 @@ fn linux_container_setup_uses_the_saved_engine_without_starting_a_gateway() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        "Containerized workspaces are ready."
-    );
+    // Only the running service can confirm access to the selected engine.
+    assert!(out.stdout.is_empty());
     assert_eq!(
         fs::read_to_string(f.state.join("desktop-engine")).unwrap(),
         "engine"

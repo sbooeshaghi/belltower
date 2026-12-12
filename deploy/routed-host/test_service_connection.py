@@ -168,7 +168,7 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                     if enable.returncode:
                         log = state / "host-setup.log"
                         self.fail(err.decode() + (log.read_text()[-1800:] if log.exists() else ""))
-                    self.assertIn(b"Containerized workspaces are ready", out)
+                    self.assertEqual(out.count(b"Containerized workspaces are ready."), 1)
                     await self.check_isolated_workspace(mine, theirs)
             off = await command("disconnect")
             await asyncio.wait_for(off.communicate(), 15)
