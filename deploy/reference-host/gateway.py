@@ -517,6 +517,12 @@ async def proxy(request):
                 del streams[key]
 
 
+def directory_rows(sessions):
+    return [dict(session_id=s["session_id"], display_name=s.get("display_name"),
+                 updated_at=s.get("updated_at"), folder=Path(s.get("project_root") or "").name)
+            for s in sessions]
+
+
 def chat_listing(request, space, sessions, *, activity, incoming=None):
     subject = identity(request)["subject"]
     store = request.app["store"]
@@ -560,7 +566,7 @@ async def proxy_workspace(request):
     directory = method == "GET" and path == "chats" and request.query.get("view") == "directory"
     if directory and not personal:
         sessions = await asyncio.to_thread(workers.conversation_rows, space)
-        return web.json_response(chat_listing(request, space, sessions, activity=True))
+        return web.json_response(chat_listing(request, space, directory_rows(sessions), activity=True))
     roots = store.visible(space, subject)
     backend, token = await request.app["workers"].get(space)
     http = request.app["http"]
@@ -589,8 +595,12 @@ async def proxy_workspace(request):
         if personal and not text_only:
             store.import_personal_chats(space, subject, listing["sessions"])
         sessions = listing["sessions"]
+        if text_only:
+            # Both the active chat list and background directory feed the same sidebar.
+            for session in sessions:
+                session.pop("project_root", None)
         if directory:
-            sessions = [{key: s.get(key) for key in ("session_id", "display_name", "updated_at")} for s in sessions]
+            sessions = directory_rows(sessions)
         return web.json_response(chat_listing(request, space, sessions, activity=directory or with_activity,
                                               incoming=listing.get("incoming")))
     body = None

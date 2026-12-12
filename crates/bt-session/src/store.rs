@@ -18,6 +18,22 @@ use time::OffsetDateTime;
 
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+// Match the web composer's 56-character title including the ellipsis.
+fn chat_title(text: &str) -> Option<String> {
+    let mut title = String::new();
+    for word in text.split_whitespace() {
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.extend(word.chars().take(57));
+        if title.chars().count() > 56 {
+            let prefix: String = title.chars().take(55).collect();
+            return Some(format!("{}…", prefix.trim_end()));
+        }
+    }
+    (!title.is_empty()).then_some(title)
+}
+
 fn parse_related_message_status(value: &str) -> Result<RelatedSessionMessageStatus> {
     match value {
         "delivered" => Ok(RelatedSessionMessageStatus::Delivered),
@@ -2680,15 +2696,33 @@ impl SqliteSessionStore {
     /// Named root chats are discoverable before the first message. Also include
     /// existing unnamed roots with activity, so TUI sessions can be joined.
     pub fn list_chats(&self) -> Result<Vec<SessionRecord>> {
-        let mut statement = self.connection.prepare(
-            "SELECT session_id, project_root, connection_id, model_id, tool_mode, settings_revision_id, created_at, updated_at, status, display_name, objective, parent_session_id, parent_branch_id, parent_turn_id, provider_endpoint
+        // Seek directly to the first user message of unnamed CLI roots. Expand
+        // only that message's parts, even in a long tool-heavy conversation.
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT session_id, project_root, connection_id, model_id, tool_mode, settings_revision_id, created_at, updated_at, status, display_name, objective, parent_session_id, parent_branch_id, parent_turn_id, provider_endpoint,
+                CASE WHEN display_name IS NULL THEN (
+                    SELECT json_extract(p.value, '$.Text.text')
+                    FROM json_each((
+                        SELECT event_json FROM events INDEXED BY idx_events_chat_role
+                        WHERE session_id=sessions.session_id AND {CHAT_MESSAGE_FILTER}
+                          AND json_extract(event_json,'$.payload.MessageAppended.message.role')='User'
+                        ORDER BY seq_id LIMIT 1
+                    ), '$.payload.MessageAppended.message.parts') p
+                    WHERE json_type(p.value,'$.Text.text')='text' LIMIT 1
+                ) END AS first_text
              FROM sessions
              WHERE parent_session_id IS NULL AND
                    (display_name IS NOT NULL OR EXISTS (SELECT 1 FROM events WHERE events.session_id = sessions.session_id))
              ORDER BY julianday(updated_at) DESC, updated_at DESC, session_id"
-        ).map_err(storage_error)?;
+        )).map_err(storage_error)?;
         let rows = statement
-            .query_map([], parse_session_record)
+            .query_map([], |row| {
+                let mut session = parse_session_record(row)?;
+                if let Some(text) = row.get::<_, Option<String>>("first_text")? {
+                    session.display_name = chat_title(&text);
+                }
+                Ok(session)
+            })
             .map_err(storage_error)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(storage_error)

@@ -87,6 +87,38 @@ try {
   await writeFile(join(tmp,'auth_token'),'existing-cli-token');
   await writeFile(config,'[connections.openai]\nbase_url="http://127.0.0.1:'+provider.address().port+'/v1"\ndefault_model="gpt-5.4"\n');
   browser = await chromium.launch({executablePath:process.env.CHROME_EXECUTABLE || undefined,headless:true});
+  // Model the macOS consent boundary without reading any developer credentials.
+  await launch(async page => {
+    const unlocks = [];
+    const credentials = [{kind:'model',id:'openai'},{kind:'search',id:'exa'}]
+      .map(row => ({...row,locked:true,stored:true,writable:true,configured:false}));
+    await page.route('**/api/admin/credentials', route => route.fulfill({json:{credentials}}));
+    await page.route('**/api/admin/credentials/*/*/unlock',route => {
+      unlocks.push(new URL(route.request().url()).pathname);
+      if (unlocks.length === 1) return route.fulfill({status:403,json:{}});
+      return route.fulfill({json:{credential:{...credentials[0],locked:false,configured:true}}});
+    });
+    await page.route('**/api/desktop/preference',route => route.fulfill({json:{}}));
+    const input = page.locator('#draft-input');
+    await input.fill('Keep my draft');
+    const unlock = page.getByRole('button',{name:'Unlock and connect'});
+    await page.evaluate(() => window.refreshPrivateChat());
+    await page.locator('#connect-search').click();
+    await unlock.waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('#connect-llm').click();
+    await unlock.waitFor();
+    assert.deepEqual(unlocks,[]);
+    await unlock.click();
+    await page.getByText(/Keychain access was not granted/).waitFor();
+    await page.evaluate(() => window.refreshPrivateChat());
+    assert.deepEqual(unlocks,['/api/admin/credentials/model/openai/unlock']);
+    await unlock.click();
+    await page.locator('.connect-provider').waitFor({state:'hidden'});
+    assert.deepEqual(unlocks,Array(2).fill('/api/admin/credentials/model/openai/unlock'));
+    assert.equal(await input.inputValue(),'Keep my draft');
+    assert.equal(calls.length,0);
+  });
   await launch(async (page,get) => {
     assert.equal(await page.locator('#draft-project').getAttribute('title'),project);
     assert.doesNotMatch(await page.locator('body').innerText(),/Docker|ORCID|Workspace name|Server token/);
@@ -139,6 +171,20 @@ try {
     assert.match(await page.locator('#connect-search').textContent(),/Exa/);
     assert.equal((await get('/chats')).sessions.length,2);
     assert.equal(await page.locator('#chats .chat-item').count(),2);
+    const order = () => page.locator('.line[data-label]').evaluateAll(rows => rows.map(row => row.dataset.label.split(' — ')[0]));
+    const titles = ['Use the other folder','Review the observations'];
+    assert.deepEqual(await order(),titles);
+    await page.locator('#chats .chat-item').filter({hasText:titles[1]}).click();
+    await page.locator('#chats .chat-item[aria-current]').filter({hasText:titles[1]}).waitFor();
+    await page.evaluate(() => window.refreshPrivateChat());
+    assert.deepEqual(await order(),titles);
+    const reply = page.locator('#message-input');
+    await reply.fill('What changed?');
+    await reply.press('Enter');
+    await page.getByText('Fixture reply',{exact:true}).nth(1).waitFor();
+    await page.evaluate(() => window.refreshPrivateChat());
+    assert.deepEqual(await order(),[titles[1],titles[0]], 'A real message advances the chat and keeps the original title');
+    await page.locator('#new-chat').click();
     await page.locator('#my-profile').click();
     await page.locator('#account-menu').getByText('Sign in with ORCID').click();
     assert.equal(await page.evaluate(() => window.nativeAction.action),'signin');
@@ -166,7 +212,7 @@ try {
   });
   assert.equal(await readFile(join(tmp,'auth_token'),'utf8'),'existing-cli-token');
   assert.doesNotMatch(await readFile(config,'utf8'),/fixture-.*-key/);
-  console.log('PASS private launch, isolation, draft, first reply, folder switch, independent search, restart and settings');
+  console.log('PASS private launch, explicit Keychain consent, isolation, draft, first reply, activity order, folder switch, independent search, restart and settings');
 } finally {
   await browser?.close();
   provider.close();

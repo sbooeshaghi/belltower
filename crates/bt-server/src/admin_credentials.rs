@@ -100,6 +100,8 @@ async fn change(
     let action = match (action.as_str(), body.len(), body.get("key")) {
         ("set", 1, Some(key)) => KeyAction::Set(kind, &id, key),
         ("test", 0, _) => KeyAction::Test(kind, &id),
+        #[cfg(target_os = "macos")]
+        ("unlock", 0, _) => KeyAction::Unlock(kind, &id),
         ("remove", 0, _) => KeyAction::Remove(kind, &id),
         _ => return StatusCode::BAD_REQUEST.into_response(),
     };

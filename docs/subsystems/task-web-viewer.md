@@ -261,7 +261,13 @@ models opens the installation's catalog, including in an empty workspace.
 Choosing a provider for a turn happens in the chat composer.
 
 Recent chats puts shared chats and individual DMs in one activity-ordered list.
-Group by workspace presents the same conversations under their workspace names.
+Opening a conversation never counts as activity. A host globe distinguishes
+machines. Hovering or focusing a row shows its title, folder, host and age.
+Group by host presents the same conversations under their host names.
+Unnamed root chats use the first user message, with whitespace collapsed and
+at most 56 characters including any ellipsis. Explicit names take precedence.
+New chat and an exact conversation are distinct destinations. A host switch
+must preserve that intent through authorization and connection reuse.
 The current host supplies the accessible chats, members and DM activity for each
 workspace. Other connected hosts can contribute their last known titles. Each
 selection carries its host, workspace, conversation kind and identifier.

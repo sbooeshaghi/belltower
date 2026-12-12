@@ -76,6 +76,43 @@ fn chat_list_follows_last_activity() {
 }
 
 #[test]
+fn unnamed_chat_uses_first_user_text_without_writing_on_read() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (mut session, branch) = sample_session();
+    session.display_name = None;
+    store.create_session(&session, &branch).unwrap();
+    let first = format!("  α   β\n{} ", "🧪".repeat(60));
+    for (role, text) in [
+        (Role::System, "instructions"),
+        (Role::User, &first[..]),
+        (Role::Assistant, "output"),
+        (Role::User, "second"),
+    ] {
+        store
+            .append_event(&EventEnvelope::new(
+                session.session_id,
+                branch.branch_id,
+                SpanKind::Agent,
+                EventPayload::MessageAppended {
+                    message: Message::text(role, text),
+                },
+            ))
+            .unwrap();
+    }
+    let listed = store.list_chats().unwrap();
+    assert_eq!(
+        listed[0].display_name,
+        Some(format!("α β {}…", "🧪".repeat(51)))
+    );
+    assert_eq!(
+        store.list_chats().unwrap()[0].updated_at,
+        listed[0].updated_at
+    );
+    assert!(store.list_sessions().unwrap()[0].display_name.is_none());
+    assert_eq!(super::chat_title(&"δ".repeat(56)), Some("δ".repeat(56)));
+}
+
+#[test]
 fn incoming_heads_use_committed_messages_from_other_speakers_and_visible_agent_replies() {
     let mut store = SqliteSessionStore::open_in_memory().unwrap();
     let (session, branch) = sample_session();

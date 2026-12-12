@@ -79,7 +79,7 @@ class Workers:
         with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
             db.row_factory = sqlite3.Row
             return [dict(row) for row in db.execute(
-                """SELECT session_id, display_name, updated_at FROM sessions
+                """SELECT session_id, display_name, updated_at, project_root FROM sessions
                    WHERE parent_session_id IS NULL AND (display_name IS NOT NULL OR EXISTS
                      (SELECT 1 FROM events WHERE events.session_id = sessions.session_id))"""
             )]

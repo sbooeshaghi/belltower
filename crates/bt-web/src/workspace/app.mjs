@@ -2,7 +2,7 @@ import {budgetScopes, budgetValues, durationText, formatUsd, imageInput, taskUsa
 import {renderProse, renderStreamingProse} from './prose.mjs';
 import {addressesPerson, bindMentions, mentionOptions, mentionParts} from './mentions.mjs';
 import {previewSpaces, bindSpaces, chooseAudience} from './preview.mjs';
-import {hostChatDirectory, newChatComposer} from './chat-start.mjs';
+import {chatSummary, hostChatDirectory, newChatComposer} from './chat-start.mjs';
 import './chat-directory.mjs';
 import {directMessages, recordedDirectActivity} from './direct-messages.mjs';
 import {markUnread, messageNotices} from './notifications.mjs';
@@ -752,7 +752,8 @@ async function start() {
   let menuId;
   const localDesign = !live || Boolean(mode.design_preview);
   function chatTitle(id) {
-    return state.chatLabels?.[id] || tasks.get(id)?.display_name || state.chats.find(chat => chat.id === id)?.title || sessions.get(id)?.name || 'Chat';
+    if (live && tasks.has(id)) return tasks.get(id).display_name || 'New chat';
+    return state.chatLabels?.[id] || state.chats.find(chat => chat.id === id)?.title || sessions.get(id)?.name || 'Chat';
   }
   function endRename() {
     $('rename-form').hidden = true;
@@ -2211,11 +2212,16 @@ async function start() {
     const focusId = $('chats').contains(focused) && focused.closest('.chat-row')?.dataset.id;
     $('chats').replaceChildren(...list.map(id => {
       const name = chatTitle(id), row = element('div',null,'chat-row'); row.dataset.id = id;
-      const updated = live ? tasks.get(id)?.updated_at : id === workspace.root ? state.replies.at(-1)?.occurred_at || root.session.updated_at : latest(state.chats.find(chat => chat.id === id));
-      row.dataset.updated = timestamp(updated).getTime() || 0;
+      if (live) {
+        const summary = chatSummary(tasks.get(id));
+        row.dataset.updated = summary.updated;
+        row.dataset.folder = summary.folder;
+      } else {
+        const updated = id === workspace.root ? state.replies.at(-1)?.occurred_at || root.session.updated_at : latest(state.chats.find(chat => chat.id === id));
+        row.dataset.updated = timestamp(updated).getTime() || 0;
+      }
       row.slot = 'chat-'+id;
       const item = button(name, () => { leaveConversationOverlay(); if (live) void openLiveTask(id); else openChat(id); renderChats(); }, 'sidebar-item chat-item');
-      item.title = name;
       markUnread(item, notices?.isUnread('chat/'+id));
       if (id === activeChat && !directContact && location.hash !== '#new-chat') item.setAttribute('aria-current','page');
       const more = button(null,event => showChatMenu(id,event.currentTarget),'icon-control chat-more');
@@ -3128,7 +3134,7 @@ async function start() {
       }
     };
     const requested = new URL(location.href).searchParams.get('task');
-    const first = requested || (location.hash !== '#new-chat' && tasks.keys().next().value);
+    const first = location.hash !== '#new-chat' && (requested || tasks.keys().next().value);
     if (draft && !first && !location.hash) history.replaceState(null,'',location.pathname+location.search+'#new-chat');
     notices.update(live.listing, visiblePosition());
     if (first) void openLiveTask(first);
@@ -3143,7 +3149,8 @@ async function start() {
         if (startVersion !== switchingTask) return;
         const previous = [...tasks.values()];
         const changed = previous.length !== sessions.length || sessions.some((task, index) =>
-          previous[index]?.session_id !== task.session_id || previous[index]?.display_name !== task.display_name);
+          previous[index]?.session_id !== task.session_id || previous[index]?.display_name !== task.display_name ||
+          chatSummary(previous[index]).updated !== chatSummary(task).updated || previous[index].project_root !== task.project_root);
         if (changed) {
           tasks.clear();
           for (const task of sessions) tasks.set(task.session_id, task);

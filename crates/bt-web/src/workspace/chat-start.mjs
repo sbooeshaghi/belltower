@@ -12,12 +12,19 @@ function saveList(key, items) {
   try { localStorage.setItem(key,JSON.stringify(items)); } catch {}
 }
 
+export function chatSummary(s) {
+  // Only the leaf goes into a cross-host directory.
+  const folder = s.folder || s.project_root?.split(/[\\/]/).filter(Boolean).at(-1) || '';
+  return {kind:'chat',id:s.session_id,title:s.display_name || 'New chat',folder,
+    updated:timestamp(s.updated_at ?? s.created_at).getTime() || 0};
+}
+
 function conversationItems(listing,members,account) {
   const people = members.map(({subject,name}) => {
     const label = name && members.some(p => p.subject !== subject && p.name === name) ? name+' · '+subject : name || subject;
     return {kind:'dm',id:subject,title:label+(subject === account ? ' (you)' : ''),updated:timestamp(listing.direct_updated?.[subject]).getTime() || 0};
   });
-  return [...listing.sessions.map(s => ({kind:'chat',id:s.session_id,title:s.display_name || 'New chat',updated:timestamp(s.updated_at).getTime() || 0})),...people];
+  return [...listing.sessions.map(chatSummary),...people];
 }
 
 // Collect only conversation names and activity from each workspace on this authenticated host.

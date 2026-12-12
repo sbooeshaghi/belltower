@@ -123,8 +123,16 @@ class PersonalWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             guest = (await info.json())["hosted"]
             self.assertTrue(guest["text_only"])
             self.assertFalse(guest["project_folders"])
-            listing = await self.client.get(self.base + "/chats", headers=self.guest)
-            self.assertEqual([s["session_id"] for s in (await listing.json())["sessions"]], [root])
+            for suffix in ("", "?view=directory"):
+                listing = await self.client.get(self.base + "/chats" + suffix, headers=self.guest)
+                visible = (await listing.json())["sessions"]
+                self.assertEqual([s["session_id"] for s in visible], [root])
+                self.assertNotIn("project_root", visible[0])
+                self.assertFalse(visible[0].get("folder"))
+            directory = await self.client.get(self.base + "/chats?view=directory", headers=self.owner)
+            chat = next(s for s in (await directory.json())["sessions"] if s["session_id"] == root)
+            self.assertEqual(chat["folder"], "Paper")
+            self.assertNotIn("project_root", chat)
             forbidden = await self.client.get(self.base + "/sessions/" + private + "/chat/window", headers=self.guest)
             self.assertIn(forbidden.status, (403,404))
             path = self.base + "/sessions/" + root

@@ -220,7 +220,8 @@ def app(out, arch, runtime, identity):
         sign = ["codesign", "--force", "--sign", identity, "--options", "runtime"]
         sign += ["--timestamp"] if identity != "-" else []
         run(*sign, str(resources / "desktop-host"))
-        run(*sign, str(macos / "bt-server"))
+        # Keep the helper's designated requirement stable across Developer ID builds.
+        run(*sign, "--identifier", "org.belltower.desktop.server", str(macos / "bt-server"))
         run(*sign, str(bundle))
         run("codesign", "--verify", "--deep", "--strict", str(bundle))
         dest = out / "Belltower.app"

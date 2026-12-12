@@ -28,6 +28,7 @@
 @property(nonatomic, strong) WKWebViewConfiguration *deviceConfiguration;
 @property(nonatomic, strong) NSMutableArray<WorkspaceWebView *> *recentViews;
 @property(nonatomic, copy) NSString *openingKey;
+@property(nonatomic, strong) NSURL *openingDestination;
 @property(nonatomic, strong) NSButton *back, *browser;
 @property(nonatomic, strong) NSStackView *bar;
 @property(nonatomic, strong) NSURL *resources, *state, *homeFile, *pendingURL;
@@ -353,6 +354,7 @@ static NSString *directPeer(NSURL *url) {
 }
 - (void)markOpening:(NSString *)key {
     self.openingKey = key;
+    if (!key) self.openingDestination = nil;
     NSDictionary *args = @{@"key" : key ?: @""};
     [self.home callAsyncJavaScript:@"window.setOpening?.(key)" arguments:args inFrame:nil
                    inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
@@ -766,6 +768,7 @@ static NSString *directPeer(NSURL *url) {
     self.readingDirectory = YES;
     NSUInteger revision = self.documentRevision;
     BOOL readyAtStart = self.web.shellReady;
+    BOOL reusing = self.web.workspaceKey != nil;
     NSString *restore = self.restoreTask;
     [self.web
         callAsyncJavaScript:self.workspaceScript
@@ -792,7 +795,7 @@ static NSString *directPeer(NSURL *url) {
                   self.synced = YES;
                   if (self.openingKey && self.web.workspaceKey) {
                       // A suspended page may have lost its host session. Reconnect once.
-                      NSURL *target = [self.directory entryURL:self.openingKey];
+                      NSURL *target = self.openingDestination ?: [self.directory entryURL:self.openingKey];
                       self.web.workspaceKey = self.web.subject = nil;
                       if (target)
                           [self loadWorkspaceTarget:target];
@@ -890,6 +893,13 @@ static NSString *directPeer(NSURL *url) {
                                  inContentWorld:WKContentWorld.pageWorld
                               completionHandler:nil];
               [self drawDirectory];
+              if (reusing && self.openingKey && self.openingDestination &&
+                  (restore || [fragmentOf(self.openingDestination) isEqual:@"new-chat"]) &&
+                  (![fragmentOf(self.web.URL) isEqual:fragmentOf(self.openingDestination)] ||
+                   (restore && ![restore isEqual:parameter(self.web.URL,@"task")]))) {
+                  [self selectVerifiedDestination:self.openingDestination];
+                  return;
+              }
               if (self.openingKey)
                   [self revealWorkspace];
               else if (!self.onHome && self.activeKey) {
@@ -898,6 +908,31 @@ static NSString *directPeer(NSURL *url) {
               }
               [self restoreInitialDraft];
           }];
+}
+// Reuse the authenticated page only after checking the account, membership and
+// requested chat. A suspended page may not have the new row in its DOM yet.
+- (void)selectVerifiedDestination:(NSURL *)destination {
+    NSString *task = parameter(destination, @"task");
+    NSUInteger revision = self.documentRevision;
+    [self.web callAsyncJavaScript:
+        @"const settings = document.getElementById('settings-page');"
+         "if (settings && !settings.hidden) document.getElementById('leave-settings')?.click();"
+         "if (!task) document.getElementById('new-chat')?.click();"
+         "else [...document.querySelectorAll('#chats [data-id]')].find(r => r.dataset.id === task)?.querySelector('.chat-item')?.click();"
+         "const url = new URL(location.href);"
+         "return task ? !url.hash && url.searchParams.get('task') === task : url.hash === '#new-chat' && !url.searchParams.has('task');"
+                    arguments:@{@"task":task ?: @""} inFrame:nil inContentWorld:WKContentWorld.pageWorld
+            completionHandler:^(id selected, NSError *error) {
+                if (revision != self.documentRevision || self.openingDestination != destination) return;
+                if ([selected boolValue]) {
+                    [self revealWorkspace];
+                    return;
+                }
+                self.restoreTask = task;
+                self.explicitConversation = task != nil;
+                self.web.workspaceKey = nil;
+                [self loadWorkspaceTarget:destination];
+            }];
 }
 - (void)switchWorkspace:(NSString *)key {
     [self switchWorkspace:key destination:nil];
@@ -918,6 +953,7 @@ static NSString *directPeer(NSURL *url) {
     self.restoreTask = parameter(url, @"task");
     self.restorePeer = directPeer(url);
     [self markOpening:key];
+    self.openingDestination = destination ?: (self.restoreTask ? url : nil);
     NSArray *pages = [(self.recentViews ?: @[]) arrayByAddingObject:self.web];
     BOOL connectedHost = NO;
     for (WorkspaceWebView *view in pages.reverseObjectEnumerator) {
@@ -927,11 +963,13 @@ static NSString *directPeer(NSURL *url) {
             continue;
         connectedHost = YES;
         NSString *space = parameter(view.URL, @"space");
+        BOOL exact = (!self.restoreTask || [self.restoreTask isEqual:parameter(view.URL, @"task")]) &&
+                     [fragmentOf(view.URL) isEqual:fragmentOf(url)];
+        BOOL canSelect = self.restoreTask || (destination && [fragmentOf(url) isEqual:@"new-chat"]);
         if ([view.workspaceKey isEqual:key] && (!space || [[self.directory keyAt:view.URL space:space] isEqual:key]) &&
-            (!self.restoreTask || [self.restoreTask isEqual:parameter(view.URL, @"task")]) &&
-            [fragmentOf(view.URL) isEqual:fragmentOf(url)]) {
+            (exact || canSelect)) {
             [self useWorkspaceView:view];
-            if (!self.restoreTask && !self.restorePeer)
+            if (!destination && !self.restoreTask && !self.restorePeer)
                 self.restoreTask = parameter(view.URL, @"task");
             [self readDirectory];
             return;

@@ -170,7 +170,9 @@ static BOOL isChatItem(NSDictionary *item) {
         for (NSDictionary *item in items) {
             if (!isChatItem(item) || ![item[@"updated"] isKindOfClass:NSNumber.class]) return NO;
             NSString *title = item[@"title"];
+            NSString *folder = [item[@"folder"] isKindOfClass:NSString.class] ? [item[@"folder"] lastPathComponent] : @"";
             [catalog addObject:@{@"kind":item[@"kind"], @"id":item[@"id"],
+                                 @"folder":[folder substringToIndex:MIN(folder.length,256)],
                                  @"title":[title substringToIndex:MIN(title.length,256)], @"updated":item[@"updated"]}];
         }
         if ([catalog isEqual:entries[i][@"catalog"]]) return NO;

@@ -14,7 +14,18 @@
     .group{width:25px;height:25px;border-radius:5px;display:grid;place-items:center;color:inherit}
     .group:hover,.group[aria-pressed=true]{background:var(--tint,#e9ebe7);color:var(--ink,#292b28)}
     .group svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round}
-    .line{position:relative;min-width:0;border-radius:6px}
+    .line{position:relative;min-width:0;border-radius:7px;padding-right:23px}
+    .line:hover,.line.current{background:var(--tint,#e9ebe7)}
+    .line>.globe{position:absolute;right:7px;top:8px;cursor:pointer}
+    .globe,.folder{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round}
+    .preview{position:fixed;inset:auto;margin:0;box-sizing:border-box;width:min(304px,calc(100vw - 16px));padding:10px 12px;
+      border:1px solid var(--line,#dededb);border-radius:13px;background:var(--paper,Canvas);color:var(--ink,CanvasText);
+      box-shadow:0 5px 20px #0001,0 1px 3px #00000008;font:inherit;font-size:13px;line-height:19px;pointer-events:none;z-index:100}
+    .preview>div{display:flex;align-items:center;gap:8px;min-width:0}
+    .preview>div+div{margin-top:5px;color:var(--muted,#60625e)}
+    .preview span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .preview .caption{font-weight:550;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;white-space:normal;overflow-wrap:anywhere}
+    .preview time{margin-left:auto;color:var(--muted,#60625e);font-size:12px;align-self:flex-start;flex:none}
     .entry{display:flex;align-items:center;gap:8px;width:100%;min-height:30px;padding:5px 8px;border-radius:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .entry:hover,summary:hover{background:var(--tint,#e9ebe7)}
     .origin{display:block;margin:-3px 18px 2px 8px;padding-bottom:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--muted,#676a65);cursor:pointer}
@@ -49,6 +60,38 @@
     if (text !== undefined) el.textContent = text;
     if (cls) el.className = cls;
     return el;
+  }
+  function icon(kind, color) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+    svg.setAttribute('viewBox','0 0 24 24');
+    svg.setAttribute('class',kind); svg.setAttribute('aria-hidden','true');
+    if (color) svg.style.color = color;
+    svg.innerHTML = kind === 'globe'
+      ? '<circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M2.5 12h19"/>'
+      : '<path d="M2.5 7V6a2 2 0 0 1 2-2h5l2.5 3h7.5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V7h19"/>';
+    return svg;
+  }
+  const machine = entry => entry.device ? 'local' : entry.route?.match(/\/connect\/([a-f0-9]{64})/)?.[1] || entry.route || entry.key;
+  function hostColors(entries) {
+    const hues = new Map([['local',158]]);
+    for (const id of [...new Set(entries.map(machine))].sort()) {
+      if (hues.has(id)) continue;
+      let hash = 0;
+      for (const c of id) hash = Math.imul(hash ^ c.charCodeAt(0),16777619);
+      let hue = (hash >>> 0) % 360;
+      for (let i = 0; i < 24 && [...hues.values()].some(h => Math.abs((hue-h+540)%360-180) < 30); ++i)
+        hue = (hue+137)%360;
+      hues.set(id,hue);
+    }
+    return entry => 'hsl('+hues.get(machine(entry))+' 62% 45%)';
+  }
+  function age(date) {
+    const minutes = Math.floor((Date.now()-date)/60000);
+    if (minutes < 1) return 'now';
+    if (minutes < 60) return minutes+'m';
+    if (minutes < 1440) return Math.floor(minutes/60)+'h';
+    if (minutes < 10080) return Math.floor(minutes/1440)+'d';
+    return new Date(date).toLocaleDateString(undefined,{month:'short',day:'numeric'});
   }
   function panel(host, isolated) {
     const root = host.attachShadow({mode:isolated ? 'closed' : 'open'});
@@ -106,6 +149,42 @@
     group.setAttribute('aria-label',group.title);
     group.innerHTML = '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2.5 4.5h12m-9 4.5h9m-9 4.5h9"/></svg>';
     nav.append(heading,find,group); list.append(nav,search,results);
+    const preview = node('div',undefined,'preview');
+    preview.setAttribute('role','tooltip');
+    preview.hidden = true;
+    if (preview.showPopover) preview.popover = 'manual';
+    list.append(preview);
+    let previewTimer;
+    function dismissPreview() {
+      clearTimeout(previewTimer);
+      if (!preview.hidden) preview.hidePopover?.();
+      preview.hidden = true;
+    }
+    function showPreview(row, title, folder, host, color, date) {
+      dismissPreview();
+      previewTimer = setTimeout(() => {
+        if (!row.isConnected || !row.getClientRects().length) return;
+        const header = node('div');
+        header.append(node('span',title,'caption'));
+        if (date) header.append(node('time',age(date)));
+        preview.replaceChildren(header);
+        for (const [kind,text] of [['folder',folder],['globe',host]]) {
+          if (!text) continue;
+          const line = node('div');
+          line.append(icon(kind,kind === 'globe' && color),node('span',text));
+          preview.append(line);
+        }
+        preview.hidden = false;
+        preview.showPopover?.();
+        const rect = row.getBoundingClientRect();
+        const left = Math.min(innerWidth-preview.offsetWidth-8,rect.right+6);
+        const top = left < rect.right ? (rect.bottom+preview.offsetHeight+8 < innerHeight ? rect.bottom+4 : rect.top-preview.offsetHeight-4) : rect.top;
+        preview.style.left = Math.max(8,left)+'px';
+        preview.style.top = Math.max(8,Math.min(innerHeight-preview.offsetHeight-8,top))+'px';
+      },320);
+    }
+    for (const event of ['scroll','resize','blur','pointerdown']) window.addEventListener(event,dismissPreview,true);
+    document.addEventListener('keydown',event => { if (event.key === 'Escape') dismissPreview(); },true);
     function setSearch(open) {
       search.hidden = !open; find.setAttribute('aria-expanded',String(open));
       if (open) { search.focus(); search.select(); }
@@ -236,7 +315,8 @@
       workspaceSettings(current);
       const rows = new Map([...chats.children].filter(el => el.dataset.id).map(el => [el.dataset.id,el]));
       const peers = new Map([...(contacts?.children || [])].map(el => [el.dataset.peer,el]));
-      const local = [...rows].map(([id,row]) => ({kind:'chat',id,title:row.querySelector('.chat-item').textContent,updated:Number(row.dataset.updated) || 0}));
+      const local = [...rows].map(([id,row]) => ({kind:'chat',id,title:row.querySelector('.chat-item').textContent,
+        folder:row.dataset.folder || '',updated:Number(row.dataset.updated) || 0}));
       if (publish) {
         const json = JSON.stringify(local);
         if (json !== published) { published = json; publish(local); }
@@ -257,11 +337,10 @@
       const words = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
       const matches = [];
       for (const e of entries) {
-        const recent = new Map((e.recent || []).map(item => [itemKey(item),item.opened]));
         const activity = e === current ? new Map((e.catalog || []).map(x => [itemKey(x),x.updated])) : null;
         for (const item of (e === current ? local : e.catalog || e.recent || [])) {
           const key = itemKey(item);
-          const date = Math.max(item.updated || 0,activity?.get(key) || 0) || recent.get(key) || 0;
+          const date = Math.max(item.updated || 0,activity?.get(key) || 0);
           const unread = e === current && (item.kind === 'dm' ? peers.get(item.id) : rows.get(item.id)?.querySelector('.chat-item'))?.hasAttribute('data-unread');
           if (words.every(word => [item.title,e.name,e.ownerName].join(' ').toLowerCase().includes(word)))
             matches.push({...item,e,date,unread});
@@ -274,19 +353,21 @@
         if (item.kind !== 'dm') continue;
         const key = JSON.stringify([item.e.route || '',item.id]);
         const prior = people.get(key);
-        if (!prior || item.date > prior.date || (!prior.date && item.e === current)) people.set(key,item);
+        if (!prior || item.date > prior.date || (!prior.date && item.e.key < prior.e.key)) people.set(key,item);
       }
       const items = grouped || words.length ? matches : matches.filter(item => item.kind !== 'dm' || item.date ||
         people.get(JSON.stringify([item.e.route || '',item.id])) === item);
       items.sort((a,b) => b.date-a.date || a.title.localeCompare(b.title) || a.e.key.localeCompare(b.e.key) || a.id.localeCompare(b.id));
       for (const item of local.filter(i => i.kind === 'chat')) {
         const button = rows.get(item.id).querySelector('.chat-item');
-        button.title = item.title+' — '+current.name;
-        button.setAttribute('aria-description',[button.hasAttribute('data-unread') && 'Unread messages',current.name].filter(Boolean).join(' · '));
+        button.removeAttribute('title');
+        button.setAttribute('aria-description',[button.hasAttribute('data-unread') && 'Unread messages',current.name,item.folder].filter(Boolean).join(' · '));
       }
-      const signatureNext = JSON.stringify([active,grouped,words,selected,items.map(i => [i.e.key,i.e.name,i.e.ownerName,i.kind,i.id,i.title,i.date,i.unread])]);
+      const signatureNext = JSON.stringify([active,grouped,words,selected,items.map(i => [i.e.key,i.e.name,i.e.ownerName,i.kind,i.id,i.title,i.folder,i.date,i.unread])]);
       if (signature === signatureNext) return;
+      dismissPreview();
       signature = signatureNext;
+      const colorOf = hostColors(entries);
       group.setAttribute('aria-pressed',String(grouped));
       heading.textContent = grouped ? 'By host' : 'Recent chats';
       const caption = e => entries.some(other => other.key !== e.key && other.name === e.name)
@@ -298,15 +379,21 @@
         origins.get(title).add(item.e.key);
       }
       const focused = list.getRootNode().activeElement?.closest('.line')?.dataset.key;
-      function itemNode({e,kind,id,title,unread}) {
+      function itemNode({e,kind,id,title,folder,date,unread}) {
         const wrap = node('div',undefined,'line'), description = caption(e);
         wrap.dataset.key = JSON.stringify([e.key,kind,id]);
+        if (e === current && selected?.[0] === kind && selected[1] === id) wrap.classList.add('current');
         const label = kind === 'dm' ? 'Direct message with '+title : title;
-        wrap.title = label+' — '+description;
+        const color = colorOf(e);
+        wrap.dataset.label = label+' — '+description;
+        const show = () => showPreview(wrap,label,folder,description,color,date);
+        wrap.onpointerenter = event => { if (event.pointerType !== 'touch') show(); };
+        wrap.onpointerleave = dismissPreview;
+        wrap.addEventListener('focusin',event => { if (event.target.matches(':focus-visible')) show(); });
+        wrap.addEventListener('focusout',dismissPreview);
         if (e === current && kind === 'chat') {
           const slot = node('slot'); slot.name = 'chat-'+id;
-          const button = rows.get(id).querySelector('.chat-item');
-          openMatch.set(wrap,() => button.click());
+          openMatch.set(wrap,() => slot.assignedElements()[0]?.querySelector('.chat-item')?.click());
           wrap.append(slot);
         } else {
           const activate = () => e === current ? peers.get(id)?.click() : open(e.key,kind,id);
@@ -319,10 +406,14 @@
             avatar.setAttribute('aria-hidden','true'); button.append(avatar);
           }
           button.append(node('span',title,'name'));
-          if (unread) { button.dataset.unread = ''; button.setAttribute('aria-description','Unread messages'); }
+          if (unread) button.dataset.unread = '';
+          if (unread || folder) button.setAttribute('aria-description',[unread && 'Unread messages',folder].filter(Boolean).join(' · '));
           if (e === current && selected?.[0] === kind && selected[1] === id) button.setAttribute('aria-current','page');
           wrap.append(button);
         }
+        const globe = icon('globe',color);
+        globe.addEventListener('click',event => { if (!isolated || event.isTrusted) openMatch.get(wrap)(); });
+        wrap.append(globe);
         if ((!grouped || words.length) && origins.get(title.toLowerCase()).size > 1) {
           const origin = node('span',description,'origin'); origin.setAttribute('aria-hidden','true');
           origin.onclick = event => { if (!isolated || event.isTrusted) openMatch.get(wrap)(); };

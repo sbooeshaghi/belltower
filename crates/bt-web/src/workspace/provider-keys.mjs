@@ -44,7 +44,7 @@ function providerRow(initial, client, signal, route, modelCredentialsChanged, de
 
   function draw() {
     const state = row.source === 'external' ? 'Managed externally' : row.account ? 'OpenSci account · ' + row.account.split('/').pop() :
-      row.configured ? 'Configured' : 'No key';
+      row.configured ? 'Configured' : row.locked ? 'Locked in Keychain' : 'No key';
     identity.replaceChildren(element('strong', row.label), element('small', state));
     editor.replaceChildren();
     actions.replaceChildren();
@@ -65,6 +65,7 @@ function providerRow(initial, client, signal, route, modelCredentialsChanged, de
         editor.querySelector('input').focus();
       }));
     }
+    if (desktop && row.locked) actions.append(control('Unlock', () => act('unlock')));
     if (row.configured) actions.append(control('Test', () => act('test')));
     if (row.stored && row.writable) actions.append(control('Remove', () => {
       status.textContent = '';
@@ -80,7 +81,7 @@ function providerRow(initial, client, signal, route, modelCredentialsChanged, de
   async function act(action, body = {}) {
     editor.replaceChildren();
     for (const node of actions.children) node.disabled = true;
-    status.textContent = ({test:'Testing…', set:'Saving…', remove:'Removing…'})[action];
+    status.textContent = ({test:'Testing…', set:'Saving…', remove:'Removing…', unlock:'Waiting for Keychain…'})[action];
     try {
       const changesKeys = action !== 'test' && (desktop || row.kind === 'model');
       // Let a model key write update readiness even if its settings panel closes.
@@ -91,12 +92,13 @@ function providerRow(initial, client, signal, route, modelCredentialsChanged, de
       row = result.credential;
       if (action === 'test') status.textContent = result.tested ? 'Connection verified.' : 'Key verification unavailable.';
       else {
-        status.textContent = action === 'remove' ? 'Stored key removed.' : 'Key saved.';
+        status.textContent = action === 'remove' ? 'Stored key removed.' : action === 'unlock' ? 'Key unlocked.' : 'Key saved.';
         if (row.source === 'external') status.textContent += ' The external key is in use.';
       }
     } catch {
       if (signal.aborted) return;
-      status.textContent = action === 'test' ? 'Could not verify this key with the provider.' : 'Could not update this key.';
+      status.textContent = action === 'test' ? 'Could not verify this key with the provider.' :
+        action === 'unlock' ? 'Keychain access was not granted. Try again to unlock the key.' : 'Could not update this key.';
     }
     draw();
     actions.querySelector('button')?.focus({preventScroll:true});
@@ -176,7 +178,10 @@ export function desktopProviders(mode, live, loadConnections, changed) {
       const noKey = model && local(row.id);
       feedback.textContent = '';
       footer.replaceChildren(cancel);
-      if (noKey || row.configured) {
+      if (row.locked) {
+        fields.replaceChildren(element('p', 'Your saved key needs permission from macOS. Allow access to use it for this session.'));
+        footer.append(control('Unlock and connect', () => save(row)));
+      } else if (noKey || row.configured) {
         fields.replaceChildren(element('p', noKey ? 'Start the model server on this Mac. No key needed.' : 'A key is already available on this Mac.'));
         footer.append(control('Connect', () => save(row)));
       } else if (row.writable) {
@@ -195,7 +200,10 @@ export function desktopProviders(mode, live, loadConnections, changed) {
       for (const input of dialog.querySelectorAll('input,button')) input.disabled = true;
       feedback.textContent = 'Connecting…';
       try {
-        if (key) {
+        if (row.locked) {
+          const result = await live.json(base+'/'+kind+'/'+encodeURIComponent(row.id)+'/unlock',{}).catch(() => null);
+          if (!result?.credential.configured) throw new Error('Keychain access was not granted. Try again or replace the key in Settings.');
+        } else if (key) {
           const result = await live.json(base+'/'+kind+'/'+encodeURIComponent(row.id)+'/set',{key});
           if (!result.credential.configured) throw new Error('Could not save this key.');
         }

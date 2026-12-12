@@ -227,9 +227,23 @@ static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString 
         "document.querySelector('#chats').shadowRoot.textContent.includes('Lab notes') && "
         "document.getElementById('connect-search').textContent.includes('Exa')",page) boolValue]; },
           @"switching back restores both catalogs, draft and provider selection");
+    NSString *atlasKey = app.directory.entries.firstObject[@"key"];
+    NSUInteger loads = documentLoads;
+    [app directoryAction:@{@"action":@"conversation",@"value":atlasKey,@"kind":@"chat",@"id":T2}];
+    until(^BOOL { return app.web.superview && !app.openingKey && [parameter(app.web.URL, @"task") isEqual:T2]; },
+          @"the requested Atlas row opens even when another chat comes first");
+    [app showPersonal:nil];
     js(app.personal, @"pickAtlas()",page);
-    until(^BOOL { return app.web.superview && app.activeKey && [app.web.URL.fragment isEqual:@"new-chat"]; },
+    until(^BOOL { return app.web.superview && app.activeKey && [app.web.URL.fragment isEqual:@"new-chat"] &&
+        !parameter(app.web.URL,@"task"); },
           @"a second new chat can select the same remote host");
+    check(documentLoads == loads, @"switching between a chat and a draft reuses the authenticated Atlas page");
+    js(app.web, @"openChat('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1');sessionStorage.failDirectoryOnce='1'", page);
+    [app showPersonal:nil];
+    js(app.personal, @"pickAtlas()",page);
+    until(^BOOL { return !app.openingKey && app.web.superview && [app.web.URL.fragment isEqual:@"new-chat"] &&
+        !parameter(app.web.URL,@"task"); }, @"after a suspended connection a new chat stays a draft");
+    check(documentLoads == loads + 1, @"a suspended connection retries once");
     js(app.web,[NSString stringWithFormat:@"void webkit.messageHandlers.workspaceNavigation.postMessage({action:'conversation',"
         "value:'private',kind:'chat',id:'%@'})",app.privateCatalog[0][@"id"]], app.navigationWorld);
     until(^BOOL { return app.personal.superview && [js(app.personal,@"location.search.includes('task=')",page) boolValue]; },

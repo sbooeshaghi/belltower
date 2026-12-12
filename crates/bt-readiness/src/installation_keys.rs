@@ -43,6 +43,8 @@ pub struct AccountCopy {
 pub enum KeyAction<'a> {
     List,
     Status(KeyKind, &'a str),
+    #[cfg(target_os = "macos")]
+    Unlock(KeyKind, &'a str),
     Set(KeyKind, &'a str, &'a str),
     Remove(KeyKind, &'a str),
     Test(KeyKind, &'a str),
@@ -242,11 +244,18 @@ pub async fn manage(config: &BelltowerConfig, action: KeyAction<'_>) -> Result<V
             .as_ref()
             .filter(|(c, _)| c.metadata.api_key_target.is_some())
             .and_then(|(c, _)| c.metadata.account_id.as_ref());
-        Ok(
-            json!({ "kind": target.kind, "id": target.id, "label": target.id,
+        let row = json!({ "kind": target.kind, "id": target.id, "label": target.id,
             "stored": ids.contains(&target.descriptor.id.0), "writable": writable,
-            "configured": source.is_some(), "source": source, "account_target": target.account_target(), "account": account }),
-        )
+            "configured": source.is_some(), "source": source, "account_target": target.account_target(), "account": account });
+        #[cfg(target_os = "macos")]
+        if source.is_none()
+            && bt_auth::KeychainStore::default().needs_unlock(&target.descriptor.id.0)
+        {
+            let mut row = row;
+            row["locked"] = true.into();
+            return Ok(row);
+        }
+        Ok(row)
     };
 
     let (kind, id) = match action {
@@ -257,6 +266,8 @@ pub async fn manage(config: &BelltowerConfig, action: KeyAction<'_>) -> Result<V
                 .collect::<Result<Vec<_>, _>>()?;
             return Ok(json!({ "credentials": rows }));
         }
+        #[cfg(target_os = "macos")]
+        KeyAction::Unlock(kind, id) => (kind, id),
         KeyAction::Status(kind, id)
         | KeyAction::Set(kind, id, _)
         | KeyAction::Remove(kind, id)
@@ -267,6 +278,12 @@ pub async fn manage(config: &BelltowerConfig, action: KeyAction<'_>) -> Result<V
         .ok_or(KeyError::Unknown)?;
     let store_id = &target.descriptor.id.0;
     match action {
+        #[cfg(target_os = "macos")]
+        KeyAction::Unlock(_, _) => {
+            bt_auth::KeychainStore::default()
+                .unlock(store_id)
+                .map_err(|_| KeyError::Unavailable)?;
+        }
         KeyAction::Set(_, _, _) | KeyAction::Remove(_, _) if !writable => {
             return Err(KeyError::ReadOnly);
         }

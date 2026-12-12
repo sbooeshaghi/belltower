@@ -418,11 +418,22 @@ try {
   const sibling = chatList.getByRole('button',{name:'Lab notes · Combinatorics',exact:true});
   await sibling.waitFor();
   assert.equal(await chatList.getByRole('button',{name:/^(Unpin|Pin) /}).count(),0);
-  const leading = await chatList.locator('.line').evaluateAll(rows => rows.slice(0,3).map(row => row.title));
+  const leading = await chatList.locator('.line').evaluateAll(rows => rows.slice(0,3).map(row => row.dataset.label));
   assert.deepEqual(leading,['Lab notes — Combinatorics','Direct message with Lior — Assay','Lab notes — Assay']);
+  await chatList.locator('.chat-item[aria-current]').hover();
+  const preview = chatList.getByRole('tooltip');
+  await preview.waitFor();
+  assert.deepEqual(await preview.locator('span').allTextContents(), ['Lab notes','workspace','Assay']);
+  assert.ok(await preview.locator('time').innerText());
+  assert.equal(await chatList.locator('.line>.globe').evaluateAll(icons => new Set(icons.map(i=>i.style.color)).size),1);
+  if (process.env.BT_HOVER_SCREENSHOT) await page.screenshot({path:process.env.BT_HOVER_SCREENSHOT});
+  await page.keyboard.press('Escape');
+  await preview.waitFor({state:'hidden'});
   await sibling.click();
   await page.waitForURL(site+workspace(host,second)+'&task='+otherChat);
   await checkFiles('coefficients.txt');
+  assert.deepEqual(await chatList.locator('.line').evaluateAll(rows => rows.slice(0,3).map(row => row.dataset.label)), leading,
+    'Opening another conversation does not constitute activity');
   await chatList.getByRole('button',{name:'Direct message with Lior · Assay',exact:true}).click();
   await page.waitForURL(site+workspace(host,first)+'#dm/'+lior);
   await page.locator('#direct-input').waitFor();
@@ -763,7 +774,7 @@ try {
   const group = page.getByRole('button',{name:'Group chats by host'});
   assert.equal(await group.getAttribute('aria-pressed'),'false');
   assert.equal(await page.locator('#chats .dot').count(),0);
-  assert.deepEqual((await chatList.locator('.line[title^="Lab notes —"] .origin').allTextContents()).sort(),['Assay','Combinatorics'],
+  assert.deepEqual((await chatList.locator('.line[data-label^="Lab notes —"] .origin').allTextContents()).sort(),['Assay','Combinatorics'],
     'Same-named chats identify their workspace directly in Recents');
   await group.click();
   assert.equal(await page.locator('#chats .origin').count(),0,'Grouped chats already have a workspace heading');
@@ -794,9 +805,20 @@ try {
   await choose(clone,first);
   assert.equal(await page.getByRole('textbox',{name:'First message',exact:true}).inputValue(),'');
   const otherHostChat = chatList.getByRole('button',{name:/^Lab notes · Assay.*aaaaaaaa/});
+  const globeColors = () => chatList.locator('.line[data-label^="Lab notes — Assay"]>.globe')
+    .evaluateAll(icons => Object.fromEntries(icons.map(icon => [icon.parentElement.dataset.label,icon.style.color])));
+  const colors = await globeColors();
+  assert.equal(new Set(Object.values(colors)).size,2,'Two machines with cloned chats have different globe colors');
+  await otherHostChat.hover();
+  await preview.waitFor();
+  assert.match(await preview.innerText(),/aaaaaaaa/);
+  assert.equal(await preview.locator('.globe').evaluate(icon=>icon.style.color),
+    Object.entries(colors).find(([label])=>label.includes('aaaaaaaa'))[1]);
+  if (process.env.BT_HOST_SCREENSHOT) await page.screenshot({path:process.env.BT_HOST_SCREENSHOT});
   await otherHostChat.click();
   await page.waitForURL(site+workspace(host,first)+'&task='+labChat);
   await checkFiles('plate.csv');
+  assert.deepEqual(await globeColors(),colors,'The globe follows the host across selection changes');
   await chatList.getByRole('button',{name:/^Lab notes · Assay.*bbbbbbbb/}).click();
   await page.waitForURL(site+workspace(clone,first)+'&task='+labChat);
   await checkFiles('clone.csv');

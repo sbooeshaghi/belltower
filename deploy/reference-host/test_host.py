@@ -242,14 +242,16 @@ class HostedTests(HostedCase):
             self.assertFalse(folder.exists())
             folder.mkdir()
             with sqlite3.connect(folder / "journal.sqlite") as db:
-                db.executescript("CREATE TABLE sessions(session_id,display_name,updated_at,parent_session_id);"
+                db.executescript("CREATE TABLE sessions(session_id,display_name,updated_at,parent_session_id,project_root);"
                                  "CREATE TABLE events(session_id);")
-                db.executemany("INSERT INTO sessions VALUES (?,?,?,NULL)", [
+                db.executemany("INSERT INTO sessions VALUES (?,?,?,NULL,'/workspace/parent/Plots')", [
                     (shared, "Shared", "2026-02-03"), (private, "Private", "2026-02-02"),
                     (direct, "Pair", "2026-02-04"), (other_dm, "Personal", "2026-02-05"),
                 ])
             visible = await (await self.client.get(path, headers=guest)).json()
             self.assertEqual([s["session_id"] for s in visible["sessions"]], [shared])
+            self.assertEqual(visible["sessions"][0]["folder"], "Plots")
+            self.assertNotIn("/workspace/parent", json.dumps(visible))
             self.assertEqual({p["subject"] for p in visible["members"]}, {"owner", "guest"})
             self.assertEqual(visible["direct_updated"], {"owner": "2026-02-04"})
             mine = await (await self.client.get(path, headers=owner)).json()

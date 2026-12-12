@@ -186,6 +186,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.server.port = port;
     }
     if args.desktop {
+        #[cfg(target_os = "macos")]
+        bt_auth::KeychainStore::begin_desktop_session();
         config.server.host = "127.0.0.1".into();
         config.server.port = 0;
     }

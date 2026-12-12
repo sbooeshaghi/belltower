@@ -168,6 +168,13 @@ Credential Manager when available, with the Belltower credential file as its
 fallback. Use `belltower login openrouter --storage file` to choose the file
 explicitly.
 
+The Mac app's private server lists Keychain accounts using attributes.
+Background provider checks, host switches and sign-in cannot ask for
+Keychain consent. When an existing item needs consent, choose **Unlock and
+connect** for that provider. A one-time grant lasts only for that item in
+the current private server process. Replacing or removing it invalidates
+the grant. The CLI retains its normal interactive access.
+
 ## Provider Validation
 
 Every implemented provider should support:

@@ -1,5 +1,6 @@
 <!doctype html><meta charset="utf-8"><title>Workspace fixture</title>
 <p id="loading" hidden>Connecting</p>
+<button id="new-chat">New chat</button>
 <div id="app"><button id="show-sidebar">Chats</button><main id="workspace"><textarea id="draft"></textarea></main></div>
 <span id="chat-workspace-label">Personal</span><div id="host-conversations" hidden></div><nav id="chats"></nav><nav id="contacts"></nav><div id="draft-destination"></div><textarea id="draft-input"></textarea>
 <script>
@@ -23,6 +24,10 @@ for (const entry of spaces.filter(item => item.id !== localStorage.revokedSpace 
 }
 window.fetch = async () => new Response(JSON.stringify({subject:localStorage.account || 'person-a'}));
 window.fixtureAPI = {async json(path,body) {
+  if (sessionStorage.failDirectoryOnce && path.startsWith('/api/workspace')) {
+    sessionStorage.removeItem('failDirectoryOnce');
+    throw new Error('Suspended connection');
+  }
   if (localStorage.revokedSpace && path === '/api/workspace?space='+localStorage.revokedSpace)
     throw Object.assign(new Error('Workspace unavailable'), {status:404});
   if (path === '/api/spaces/'+first+'/name' && body) {
@@ -56,16 +61,23 @@ if (device && localStorage.brokenChatModule) {
 function openChat(task) {
   if (task) {
     const url=new URL(location.href); url.searchParams.set('space',space); url.searchParams.set('task',task);
+    url.hash = '';
     history.replaceState(null,'',url);
   }
   const rows = (space === first ? [a1,a2] : [b1]).map(id => {
     const row = document.createElement('div'), button = document.createElement('button');
     row.dataset.id = id; row.slot = 'chat-'+id;
     button.className = 'chat-item'; button.textContent = button.title = 'Lab notes';
+    button.onclick = () => openChat(id);
     if (id === task) button.setAttribute('aria-current','page');
     row.append(button); return row;
   });
   document.getElementById('chats').replaceChildren(...rows);
 }
+document.getElementById('new-chat').onclick = () => {
+  const url = new URL(location.href);
+  url.searchParams.delete('task'); url.hash = 'new-chat';
+  history.pushState(null,'',url); openChat(null);
+};
 if (space!==created) openChat(location.hash==='#new-chat' ? null : new URL(location.href).searchParams.get('task') || (space===first ? a1 : b1));
 </script>
