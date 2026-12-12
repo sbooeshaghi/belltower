@@ -149,10 +149,9 @@ async fn two_clients_resume_weather_batch_after_restart_and_export_both_results(
     }
     let seq = original[0].seq_id.unwrap();
     let decide = |client: &Client, name: &str, request_seq: i64, choice: &str| {
-        let path =
-            format!("sessions/{id}/approve?request_seq={request_seq}&automatic_for_chat=true");
+        let path = format!("sessions/{id}/approve");
         let body = json!({
-            "call_id": "fetch", "tool_name": "web_fetch", "scope": "Once",
+            "call_id": "fetch", "tool_name": "web_fetch", "request_seq":request_seq,"automatic_for_chat":true,
             "decision": { (choice): {
                 "decided_at": time::OffsetDateTime::now_utc(), "decided_by": name,
                 "scope": "Once", "source": {"kind": "human"}

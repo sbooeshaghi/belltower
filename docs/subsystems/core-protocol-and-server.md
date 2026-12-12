@@ -203,6 +203,16 @@ terminalizes turns interrupted by a crash. Clients that need the outcome
 synchronously (headless runs, tests) use
 `BelltowerClient::wait_for_session_settle`.
 
+Approvals and clarifications must include `request_seq` in the JSON body.
+Take it from the displayed queue item or the `seq_id` of the corresponding
+`ToolApprovalRequested` or ask `ToolCallRequested` event. The session and
+sequence identify the exact request even when a provider reuses a call ID.
+A superseded prompt returns 404. Refresh pending actions before deciding
+again. Approval scope lives in the decision. The optional boolean
+`automatic_for_chat` takes effect only with an accepted human approval.
+For an answer, supply `participant` alongside `call_id`, `request_seq`
+and `response`. The hosted gateway supplies the verified identity.
+
 The paginated event endpoint returns at most 500 records. Its `last_seq_id` is
 the session head, not the page cursor. `BelltowerClient::all_session_events` follows
 each delivered page's final sequence through the initially observed head; it

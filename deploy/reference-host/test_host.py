@@ -684,7 +684,7 @@ class HostedTests(HostedCase):
                 self.assertEqual(allowed.status, 200)
                 self.assertEqual(updates, [body])
 
-    async def test_private_chat_approval_uses_verified_participant(self):
+    async def test_private_chat_decisions_use_verified_participant(self):
         owner = self.store.login("owner", "Mira")
         teammate = self.store.login("other", "Lin")
         space = self.store.create("owner", "Fixture")
@@ -710,7 +710,8 @@ class HostedTests(HostedCase):
 
         native = web.Application()
         native.router.add_get("/sessions/" + root + "/location", location)
-        native.router.add_route("*", "/sessions/" + root + "/approval-mode", mode)
+        for action in ("approval-mode", "approve", "answer"):
+            native.router.add_route("*", "/sessions/" + root + "/" + action, mode)
         async with TestServer(native) as upstream:
             endpoint = str(upstream.make_url("/")).rstrip("/")
             with patch.object(
@@ -732,6 +733,25 @@ class HostedTests(HostedCase):
                 )
                 self.assertEqual(allowed.status, 200)
                 self.assertEqual(updates, [{**body, "participant": "owner"}])
+
+                # The participant is derived from the authenticated connection.
+                root_path = path.removesuffix("/approval-mode")
+                answer = {"request_seq": 27, "call_id": "question", "response": "A1", "participant": "claimed"}
+                decision = {"request_seq": 30, "call_id": "write-1", "tool_name": "write",
+                            "decision": {"Approved": {"decided_by": "claimed", "scope": "Session"}}}
+                for action, payload in (("answer", answer), ("approve", decision)):
+                    url = root_path + "/" + action
+                    count = len(updates)
+                    denied = await self.client.post(url, json=payload, headers=headers(teammate))
+                    self.assertEqual(denied.status, 404)
+                    self.assertEqual(len(updates), count)
+                    allowed = await self.client.post(url, json=payload, headers=headers(owner))
+                    self.assertEqual(allowed.status, 200)
+                self.assertEqual(updates[1], {**answer, "participant": "owner"})
+                self.assertEqual(updates[2]["request_seq"], 30)
+                self.assertEqual(updates[2]["decision"]["Approved"], {
+                    "decided_by": "owner", "scope": "Once", "source": {"kind": "human"},
+                })
                 directory = (
                     self.base
                     / space

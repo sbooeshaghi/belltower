@@ -512,6 +512,7 @@
       ],
       "pending_approvals": [
         {
+          "request_seq": 9,
           "call_id": "call-approval-1",
           "tool_name": "shell",
           "branch_id": "20000000-0000-0000-0000-000000000001",
@@ -532,6 +533,7 @@
       ],
       "pending_inputs": [
         {
+          "request_seq": 10,
           "call_id": "call-input-1",
           "prompt": "Choose the deployment target",
           "choices": [

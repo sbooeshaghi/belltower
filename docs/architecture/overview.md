@@ -47,6 +47,16 @@ catalogs describe advertised capabilities. The session records what happened.
 A normal provider stop with only reasoning keeps the provider finish reason and
 its evidence. The turn fails because the researcher received no final output.
 
+### Human decisions
+
+A tool call ID comes from a provider and can be reused. An approval or answer
+addresses the request the person saw by session and journal sequence. Clients
+must carry that sequence from the pending event or queue inspection through
+submission. The host checks the displayed request and claims it atomically.
+A stale submission leaves the current prompt untouched. A routed host supplies
+the authenticated participant for both decisions and answers. Direct connections
+carry a self-declared participant. The journal records who decided or answered.
+
 ### Images in a conversation
 
 A user attachment and an image returned by a workspace tool identify the exact raster bytes by SHA-256 and media type. The journal commits the original bytes and the first accepted event that references them in one transaction. A rejected message or turn contributes no attachment to the session. Matching bytes share storage, while each occurrence retains its own message and branch identity. The workspace path describes where a tool found them and may change later. The context manifest identifies the images selected for each model call. Provider adapters translate those images into their API’s input format, and the raw HTTP request records what was sent. Export and offline review use the journal. PDF rendering remains a workspace operation, so any vision-capable model can inspect the same rendered page.

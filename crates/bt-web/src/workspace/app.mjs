@@ -1578,14 +1578,24 @@ async function start() {
     } catch (error) { if (root === target && error.status !== 401) setStatus(error.message); }
     finally { inboxBusy = false; }
   }
+  function approvalCall(event) {
+    const request = actionEvent(event).payload.ToolApprovalRequested;
+    // The snapshot belongs to this decision even if a later model call
+    // reused an ID within the same turn. A child inbox may outrun its stream.
+    if (request.snapshot?.redacted_arguments_preview != null ||
+        event.session_id !== selected?.session.session_id) return;
+    const call = selected.tools.get(request.call_id);
+    if (!call || !event.turn_id || call.turn_id !== event.turn_id ||
+        call.branch_id !== event.branch_id || !(call.seq_id < event.seq_id) ||
+        actionEvent(call).payload.ToolCallRequested.tool_name !== request.tool_name) return;
+    return call;
+  }
   function renderLiveActions() {
     const container = $('live-actions');
     const approvals = [...(selected?.approvals?.values() || [])].filter(event => event.branch_id === selected.branch);
     if (selected === root) approvals.push(...childRequests.filter(e => sessions.get(e.session_id)?.branch === e.branch_id));
     const ask = selected?.ask?.branch_id === selected?.branch ? selected?.ask : null;
-    const requestEvents = approvals.flatMap(event => [
-      event, sessions.get(event.session_id)?.tools.get(actionEvent(event).payload.ToolApprovalRequested.call_id)
-    ]).concat(ask || []);
+    const requestEvents = approvals.flatMap(event => [event, approvalCall(event)]).concat(ask || []);
     const key = requestEvents.filter(Boolean).map(event =>
       event.event_id + (event.deferred && !actionOriginals.has(event) ? ':deferred' : '')).join();
     if (actionsKey === key) return;
@@ -1602,20 +1612,18 @@ async function start() {
       const {call_id, tool_name} = request;
       const sessionPath = `/sessions/${event.session_id}`;
       const approvingView = sessions.get(event.session_id);
-      const call = approvingView.tools.get(call_id);
+      const call = approvalCall(event);
       const row = element('div', null, 'live-action');
       row.append(element('strong', `${approvingView === selected ? "Approval requested" : approvingView.name + " requests approval"} · ${tool_name}`));
       container.append(row);
       if (reviewAction([event, call], row, 'Review tool request')) continue;
-      const args = actionEvent(call)?.payload.ToolCallRequested.arguments || request.snapshot?.redacted_arguments_preview;
+      const args = request.snapshot?.redacted_arguments_preview ?? actionEvent(call)?.payload.ToolCallRequested.arguments;
       const actions = element('div', null, 'action-buttons');
       const resolve = async (approved, automatic = false) => {
         actions.querySelectorAll('button').forEach(item => { item.disabled = true; });
         try {
-          const options = new URLSearchParams();
-          if (event.seq_id != null) options.set('request_seq', event.seq_id);
-          if (automatic) options.set('automatic_for_chat', 'true');
-          await live.json(`${sessionPath}/approve?${options}`, {call_id, tool_name, scope:'Once',
+          await live.json(sessionPath+'/approve', {
+            call_id, tool_name, request_seq:event.seq_id, automatic_for_chat:automatic,
             decision:{[approved ? 'Approved' : 'Denied']:{decided_at:wireTime(),
               decided_by:state.name, scope:'Once', source:{kind:'human'}}}
           });
@@ -1646,7 +1654,7 @@ async function start() {
       form.onsubmit = event => {
         event.preventDefault();
         submit.disabled = true;
-        void operation(`/sessions/${ask.session_id}/answer`, {call_id, response:answer.value})
+        void operation(`/sessions/${ask.session_id}/answer`, {call_id, request_seq:ask.seq_id, participant:state.name, response:answer.value})
           .finally(() => { submit.disabled = false; });
       };
     }

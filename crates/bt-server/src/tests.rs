@@ -72,6 +72,18 @@ struct TestServer {
 }
 
 impl TestServer {
+    fn approval_seq(&self, session_id: SessionId) -> i64 {
+        let pending = self.runtime.pending_approvals(session_id).unwrap();
+        assert_eq!(pending.len(), 1);
+        pending[0].request_seq
+    }
+
+    fn input_seq(&self, session_id: SessionId) -> i64 {
+        let pending = self.runtime.pending_inputs(session_id).unwrap();
+        assert_eq!(pending.len(), 1);
+        pending[0].request_seq
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.base_url, path)
     }
@@ -895,7 +907,8 @@ async fn approve_missing_tool_call_returns_not_found() {
         .json(&ApproveToolRequest {
             call_id: ToolCallId::new("missing-call"),
             tool_name: "shell".to_owned(),
-            scope: bt_core::ApprovalScope::Once,
+            request_seq: 1,
+            automatic_for_chat: false,
             decision: bt_core::ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::UNIX_EPOCH,
                 decided_by: "tester".to_owned(),
@@ -966,7 +979,8 @@ async fn approve_with_wrong_tool_name_returns_not_found_and_keeps_pending_approv
         .json(&ApproveToolRequest {
             call_id: ToolCallId::new("call-approval"),
             tool_name: "read".to_owned(),
-            scope: bt_core::ApprovalScope::Once,
+            request_seq: server.approval_seq(created.session.session_id),
+            automatic_for_chat: false,
             decision: bt_core::ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::UNIX_EPOCH,
                 decided_by: "tester".to_owned(),
@@ -7550,7 +7564,8 @@ async fn inspection_contract_min_reconstructs_canonical_session_truth() {
             &ApproveToolRequest {
                 call_id: ToolCallId::new("call-shell-approval"),
                 tool_name: "shell".to_owned(),
-                scope: ApprovalScope::Once,
+                request_seq: initial_queue.inspection.pending_approvals[0].request_seq,
+                automatic_for_chat: false,
                 decision: ApprovalDecision::Approved {
                     decided_at: time::OffsetDateTime::now_utc(),
                     decided_by: "test".to_owned(),
@@ -7587,7 +7602,8 @@ async fn inspection_contract_min_reconstructs_canonical_session_truth() {
             &ApproveToolRequest {
                 call_id: ToolCallId::new("call-mcp-approval"),
                 tool_name: "mcp_fixture_echo_remote".to_owned(),
-                scope: ApprovalScope::Once,
+                request_seq: mcp_queue.inspection.pending_approvals[0].request_seq,
+                automatic_for_chat: false,
                 decision: ApprovalDecision::Approved {
                     decided_at: time::OffsetDateTime::now_utc(),
                     decided_by: "test".to_owned(),
@@ -8416,7 +8432,8 @@ async fn approval_round_trip_executes_tool_and_continues_turn() {
         .json(&ApproveToolRequest {
             call_id: bt_core::ToolCallId::new("call-approval"),
             tool_name: "shell".to_owned(),
-            scope: bt_core::ApprovalScope::Once,
+            request_seq: server.approval_seq(created.session.session_id),
+            automatic_for_chat: false,
             decision: bt_core::ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::now_utc(),
                 decided_by: "test".to_owned(),
@@ -8674,26 +8691,29 @@ async fn repeated_approval(automatic: bool) {
         );
     }
     let call_id = ToolCallId::new("call-approval-repeat");
-    let approval = server
-        .request(
-            &client,
-            Method::POST,
-            &format!("sessions/{}/approve", created.session.session_id),
-        )
-        .json(&ApproveToolRequest {
-            call_id: call_id.clone(),
-            tool_name: "shell".to_owned(),
+    let decision = ApproveToolRequest {
+        call_id: call_id.clone(),
+        tool_name: "shell".to_owned(),
+        request_seq: server.approval_seq(created.session.session_id),
+        automatic_for_chat: false,
+        decision: ApprovalDecision::Approved {
+            decided_at: time::OffsetDateTime::now_utc(),
+            decided_by: "test".to_owned(),
             scope: ApprovalScope::Once,
-            decision: ApprovalDecision::Approved {
-                decided_at: time::OffsetDateTime::now_utc(),
-                decided_by: "test".to_owned(),
-                scope: ApprovalScope::Once,
-                source: ApprovalDecisionSource::Human,
-            },
-        })
-        .send()
-        .await
-        .expect("approve tool");
+            source: ApprovalDecisionSource::Human,
+        },
+    };
+    let resolve = || {
+        server
+            .request(
+                &client,
+                Method::POST,
+                &format!("sessions/{}/approve", created.session.session_id),
+            )
+            .json(&decision)
+            .send()
+    };
+    let approval = resolve().await.expect("approve tool");
     assert_eq!(approval.status(), StatusCode::ACCEPTED);
     if automatic {
         assert_eq!(
@@ -8729,6 +8749,23 @@ async fn repeated_approval(automatic: bool) {
     assert_eq!(
         settle(&api, created.session.session_id).await,
         SessionRuntimeState::WaitingOnApproval
+    );
+
+    // The next call has identical arguments and the same provider call ID.
+    // Replaying the decision the first client saw must leave the new prompt pending.
+    let pending = server
+        .runtime
+        .pending_approvals(created.session.session_id)
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_ne!(pending[0].request_seq, decision.request_seq);
+    assert_eq!(resolve().await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        server
+            .runtime
+            .pending_approvals(created.session.session_id)
+            .unwrap(),
+        pending
     );
 
     let events = server
@@ -8861,7 +8898,8 @@ async fn approval_resume_suspends_sibling_tool_calls_from_same_response() {
         .json(&ApproveToolRequest {
             call_id: bt_core::ToolCallId::new("call-approval-one"),
             tool_name: "shell".to_owned(),
-            scope: bt_core::ApprovalScope::Once,
+            request_seq: server.approval_seq(created.session.session_id),
+            automatic_for_chat: false,
             decision: bt_core::ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::now_utc(),
                 decided_by: "test".to_owned(),
@@ -8896,7 +8934,8 @@ async fn approval_resume_suspends_sibling_tool_calls_from_same_response() {
         .json(&ApproveToolRequest {
             call_id: bt_core::ToolCallId::new("call-approval-two"),
             tool_name: "shell".into(),
-            scope: bt_core::ApprovalScope::Once,
+            request_seq: server.approval_seq(created.session.session_id),
+            automatic_for_chat: false,
             decision: bt_core::ApprovalDecision::Denied {
                 decided_at: time::OffsetDateTime::now_utc(),
                 decided_by: "Fil".into(),
@@ -9074,7 +9113,8 @@ async fn approval_round_trip_resumes_pending_call_on_original_branch() {
         .json(&ApproveToolRequest {
             call_id: bt_core::ToolCallId::new("call-approval"),
             tool_name: "shell".to_owned(),
-            scope: bt_core::ApprovalScope::Once,
+            request_seq: server.approval_seq(created.session.session_id),
+            automatic_for_chat: false,
             decision: bt_core::ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::now_utc(),
                 decided_by: "test".to_owned(),
@@ -9231,7 +9271,8 @@ async fn approval_resume_keeps_paused_settings_revision_after_session_model_chan
         .json(&ApproveToolRequest {
             call_id: bt_core::ToolCallId::new("call-approval"),
             tool_name: "shell".to_owned(),
-            scope: bt_core::ApprovalScope::Once,
+            request_seq: server.approval_seq(created.session.session_id),
+            automatic_for_chat: false,
             decision: bt_core::ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::now_utc(),
                 decided_by: "test".to_owned(),
@@ -9410,7 +9451,8 @@ async fn failed_approved_tool_resume_records_one_terminal_transition() {
         .json(&ApproveToolRequest {
             call_id: call_id.clone(),
             tool_name: tool_name.clone(),
-            scope: ApprovalScope::Once,
+            request_seq: server.approval_seq(session.session_id),
+            automatic_for_chat: false,
             decision: ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::now_utc(),
                 decided_by: "test".to_owned(),
@@ -9658,7 +9700,8 @@ async fn approved_tool_resume_closes_turn_when_initial_terminal_append_fails() {
         .json(&ApproveToolRequest {
             call_id: call_id.clone(),
             tool_name: "shell".to_owned(),
-            scope: ApprovalScope::Once,
+            request_seq: server.approval_seq(session.session_id),
+            automatic_for_chat: false,
             decision: ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::now_utc(),
                 decided_by: "test".to_owned(),
@@ -9850,7 +9893,8 @@ async fn cancellation_interrupts_approval_resumed_shell_and_records_one_terminal
         .json(&ApproveToolRequest {
             call_id: call_id.clone(),
             tool_name: "shell".to_owned(),
-            scope: ApprovalScope::Once,
+            request_seq: server.approval_seq(session.session_id),
+            automatic_for_chat: false,
             decision: ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::now_utc(),
                 decided_by: "test".to_owned(),
@@ -10223,20 +10267,39 @@ async fn answer_round_trip_starts_resumed_turn_before_result_events() {
         )
         .expect("finish paused turn");
 
-    let answer = server
-        .request(
-            &client,
-            Method::POST,
-            &format!("sessions/{}/answer", created.session.session_id),
-        )
-        .json(&AnswerToolRequest {
-            call_id: ToolCallId::new("call-ask"),
-            response: Value::String("yes".to_owned()),
-        })
+    let id = created.session.session_id;
+    let pending = server.runtime.pending_inputs(id).unwrap();
+    let path = format!("sessions/{id}/answer");
+    let mut request = AnswerToolRequest {
+        call_id: ToolCallId::new("call-ask"),
+        request_seq: pending[0].request_seq - 1,
+        participant: "Local".to_owned().try_into().unwrap(),
+        response: Value::String("yes".to_owned()),
+    };
+    let stale = server
+        .request(&client, Method::POST, &path)
+        .json(&request)
         .send()
         .await
-        .expect("answer tool");
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::NOT_FOUND);
+    assert_eq!(server.runtime.pending_inputs(id).unwrap(), pending);
+    request.request_seq = pending[0].request_seq;
+    let api = api_client(&server).with_participant("Lin".to_owned().try_into().unwrap());
+    let (left, right) = tokio::join!(api.answer_tool(id, &request), api.answer_tool(id, &request));
+    let (answer, stale) = match (left, right) {
+        (Ok(answer), Err(error)) | (Err(error), Ok(answer)) => (answer, error),
+        pair => panic!("one answer should win the claim, got {pair:?}"),
+    };
     assert_eq!(answer.status(), StatusCode::ACCEPTED);
+    assert!(matches!(
+        stale,
+        bt_client::ClientError::Api {
+            status: StatusCode::NOT_FOUND,
+            retryable: false,
+            ..
+        }
+    ));
 
     let events: SessionEventsResponse = server
         .request(
@@ -10287,8 +10350,9 @@ async fn answer_round_trip_starts_resumed_turn_before_result_events() {
         .find(|event| {
             matches!(
                 &event.payload,
-                EventPayload::ToolExecutionFinished { call_id, .. }
+                EventPayload::ToolExecutionFinished { call_id, result, .. }
                     if *call_id == ToolCallId::new("call-ask")
+                        && result.output["answered_by"] == "Lin"
                         && event.turn_id == Some(resumed_turn_id)
             )
         })
@@ -10426,6 +10490,8 @@ async fn answer_round_trip_resumes_pending_call_on_original_branch() {
         )
         .json(&AnswerToolRequest {
             call_id: ToolCallId::new("call-ask"),
+            request_seq: server.input_seq(created.session.session_id),
+            participant: "Lin".to_owned().try_into().unwrap(),
             response: Value::String("yes".to_owned()),
         })
         .send()
@@ -10606,6 +10672,8 @@ async fn answer_resume_keeps_paused_settings_revision_after_session_model_change
         )
         .json(&AnswerToolRequest {
             call_id: ToolCallId::new("call-ask"),
+            request_seq: server.input_seq(created.session.session_id),
+            participant: "Lin".to_owned().try_into().unwrap(),
             response: Value::String("yes".to_owned()),
         })
         .send()
@@ -10993,7 +11061,8 @@ async fn root_inbox_shows_child_approval_and_the_child_owns_the_human_decision()
     let decision = ApproveToolRequest {
         call_id: ToolCallId::new("call-approval"),
         tool_name: "shell".into(),
-        scope: bt_core::ApprovalScope::Once,
+        request_seq: pending[0].seq_id.unwrap(),
+        automatic_for_chat: false,
         decision: bt_core::ApprovalDecision::Approved {
             decided_at: time::OffsetDateTime::UNIX_EPOCH,
             decided_by: "Lin".into(),

@@ -540,6 +540,7 @@ struct SessionDraft {
 struct BottomShellState {
     shortcuts_open: bool,
     menu_draft: Option<ComposerState>,
+    chat_before_question: Option<ComposerState>,
     command_menu_selection: usize,
     command_menu_scroll_top: usize,
     approval_menu_selection: usize,
@@ -552,6 +553,7 @@ impl Default for BottomShellState {
         Self {
             shortcuts_open: false,
             menu_draft: None,
+            chat_before_question: None,
             command_menu_selection: 0,
             command_menu_scroll_top: 0,
             approval_menu_selection: 0,
@@ -824,7 +826,7 @@ impl ApprovalMenuChoice {
         match self {
             Self::ApproveOnce => "Run this tool call and ask again next time",
             Self::ApproveSession => "Allow matching calls for the rest of this session",
-            Self::ApproveAlways => "Allow matching calls for the current server runtime",
+            Self::ApproveAlways => "Allow matching calls across chats and restarts",
             Self::Deny => "Reject this tool call",
         }
     }

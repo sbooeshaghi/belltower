@@ -196,7 +196,12 @@ try {
     textOnly = guest;
     subject = 'alice';
     sessions[host][first][0].model_id = 'lab/default';
-    pending = history({TurnStarted:{turn_id:turn}},approve);
+    // The old tool event can remain cached when a child leaves the active view.
+    // A newer approval for the same ID must display its own argument preview.
+    pending = history({TurnStarted:{turn_id:turn}},
+      {ToolCallRequested:{call_id:'observe',tool_name:'read',arguments:{path:'old.csv'}}},
+      {ToolApprovalRequested:{...approve.ToolApprovalRequested,snapshot:{redacted_arguments_preview:{path:'current.csv'}}}});
+    assert.equal(pending[1].turn_id, pending[2].turn_id);
     await open(host,first,labChat);
     const actions = page.locator('#live-actions');
     await actions.waitFor();
@@ -234,7 +239,15 @@ try {
       const sent = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/'+labChat+'/chat'));
       await compose.press('Enter'); await sent;
     } else {
-      await actions.getByRole('button',{name:'Approve once'}).waitFor();
+      await actions.getByRole('button',{name:'Tool request',exact:true}).click();
+      assert.match(await page.locator('#inspector-body').innerText(),/current\.csv/);
+      await page.keyboard.press('Escape');
+      const approval = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/'+labChat+'/approve'));
+      await actions.getByRole('button',{name:'Approve once'}).click();
+      const decision = (await approval).postDataJSON();
+      assert.equal(decision.request_seq,pending[2].seq_id);
+      assert.equal(decision.decision.Approved.decided_by,subject);
+      assert.equal(decision.automatic_for_chat,false);
       await actions.getByRole('button',{name:'Deny',exact:true}).waitFor();
       await page.locator('#stop-turn').waitFor();
       await page.locator('#edit-budget').waitFor();
@@ -257,7 +270,10 @@ try {
         ['GET audience','GET chat/window','GET chats','GET events/stream','GET location','GET task-usage','GET workflow','POST chat','POST direct'].sort());
 
     } else {
-      await actions.getByRole('textbox',{name:'Which sample?'}).waitFor();
+      await actions.getByRole('textbox',{name:'Which sample?'}).fill('C7');
+      const answer = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/'+labChat+'/answer'));
+      await actions.getByRole('button',{name:'Answer',exact:true}).click();
+      assert.deepEqual((await answer).postDataJSON(),{call_id:'question',request_seq:pending[0].seq_id,participant:subject,response:'C7'});
     }
   }
   pending = [];

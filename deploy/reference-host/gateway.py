@@ -711,7 +711,7 @@ async def proxy_workspace(request):
             for field in ("branch_id", "parent_branch_id"):
                 if field in body and body[field] != location["active_branch_id"]:
                     raise PermissionError()
-            if action in ("chat", "spawn", "approval-mode", "terminal") or action.startswith("terminal/"):
+            if action in ("chat", "spawn", "approval-mode", "answer", "terminal") or action.startswith("terminal/"):
                 body["participant"] = subject
             if action == "cancel":
                 body["reason"] = "Stopped by " + subject
@@ -746,7 +746,6 @@ async def proxy_workspace(request):
                 detail.update(
                     decided_by=subject, source={"kind": "human"}, scope="Once"
                 )
-                body["scope"] = "Once"
             if "connection_id" in body and body["connection_id"] not in (
                 None,
                 connection,

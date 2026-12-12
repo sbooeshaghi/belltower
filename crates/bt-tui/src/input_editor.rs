@@ -601,7 +601,45 @@ impl ChatApp {
         self.composer.history_browse_index = None;
     }
 
+    // The question temporarily owns the composer, including behind a slash
+    // menu. Keep chat input separate from the most recent unsent answer.
+    pub(super) fn change_question_draft(&mut self, active: bool) {
+        let draft = self
+            .bottom_shell
+            .menu_draft
+            .as_mut()
+            .unwrap_or(&mut self.composer);
+        let width = draft.view_width;
+        let Some(chat) = self.bottom_shell.chat_before_question.take() else {
+            if active {
+                self.bottom_shell.chat_before_question = Some(std::mem::take(draft));
+                draft.view_width = width;
+            }
+            return;
+        };
+        let interrupted = !draft.input.is_empty();
+        let answer = if interrupted {
+            std::mem::take(&mut draft.input)
+        } else {
+            std::mem::take(&mut draft.kill_buffer)
+        };
+        *draft = if active {
+            self.bottom_shell.chat_before_question = Some(chat);
+            ComposerState::default()
+        } else {
+            chat
+        };
+        draft.view_width = width;
+        if !answer.is_empty() {
+            draft.kill_buffer = answer;
+        }
+        if interrupted {
+            self.show_notice("Question changed. Ctrl+Y to restore your answer.");
+        }
+    }
+
     pub(super) fn switch_session_draft(&mut self, session_id: SessionId) {
+        self.change_question_draft(false);
         if self.bottom_shell.menu_draft.is_some() {
             self.close_menu();
         }
@@ -1323,6 +1361,9 @@ impl ChatApp {
         self.clear_composer_preferred_column();
         self.clear_input_history_browse();
         if !self.pending_inputs.is_empty() {
+            // Like Ctrl+C, keep the last answer available via Ctrl+Y if
+            // another participant wins the claim while this POST is pending.
+            self.composer.kill_buffer.clone_from(&text);
             self.start_answer_pending_input(serde_json::Value::String(text));
             return Ok(());
         }
@@ -1367,6 +1408,8 @@ impl ChatApp {
                     session_id,
                     &AnswerToolRequest {
                         call_id: pending.call_id,
+                        request_seq: pending.request_seq,
+                        participant: "bt-tui".to_owned().try_into().expect("valid operator name"),
                         response,
                     },
                 )

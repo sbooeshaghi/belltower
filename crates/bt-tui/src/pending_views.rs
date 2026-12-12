@@ -8,30 +8,26 @@ pub(crate) struct PendingToolView {
 }
 
 pub(crate) fn pending_tool_calls(messages: &[Message]) -> Vec<PendingToolView> {
-    let mut completed = std::collections::BTreeSet::new();
-    for message in messages {
-        if let Some(result) = message.tool_result() {
-            completed.insert(result.call_id.to_string());
-        }
-    }
-
-    let mut pending = messages
+    // The latest occurrence wins. Providers can reuse an ID in a later turn.
+    let mut seen = std::collections::BTreeSet::new();
+    messages
         .iter()
         .rev()
         .filter_map(|message| {
-            message.tool_call().and_then(|call| {
-                (call.tool_name != "ask" && !completed.contains(&call.call_id)).then(|| {
-                    PendingToolView {
-                        call_id: bt_core::ToolCallId::new(call.call_id.clone()),
-                        tool_name: call.tool_name.clone(),
-                        detail: summarize_tool_detail(&call.tool_name, &call.arguments),
-                    }
-                })
+            if let Some(result) = message.tool_result() {
+                seen.insert(result.call_id.to_string());
+                return None;
+            }
+            let call = message.tool_call()?;
+            (seen.insert(call.call_id.clone()) && call.tool_name != "ask").then(|| {
+                PendingToolView {
+                    call_id: ToolCallId::new(call.call_id.clone()),
+                    tool_name: call.tool_name.clone(),
+                    detail: summarize_tool_detail(&call.tool_name, &call.arguments),
+                }
             })
         })
-        .collect::<Vec<_>>();
-    pending.dedup_by(|left, right| left.call_id == right.call_id);
-    pending
+        .collect()
 }
 
 pub(crate) fn summarize_tool_detail(
