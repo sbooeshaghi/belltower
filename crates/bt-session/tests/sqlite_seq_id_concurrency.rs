@@ -3,7 +3,7 @@ use bt_core::{
     SessionStatus, SessionToolMode, SpanKind, TurnId, TurnStartSource,
     default_settings_revision_id,
 };
-use bt_session::{SessionTurnAdmission, SqliteSessionStore};
+use bt_session::{SessionTurnAdmission, SqliteSessionStore, UserMessageReceipt};
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::Duration;
@@ -75,7 +75,12 @@ fn concurrent_turn_admission_starts_once_and_queues_once() {
         .create_session(&session, &branch)
         .expect("create session");
 
-    let writer_count = 2;
+    // Two distinct IDs with identical text, each submitted by two connections.
+    let inputs = [
+        Message::text(Role::User, "again"),
+        Message::text(Role::User, "again"),
+    ];
+    let writer_count = inputs.len() * 2;
     let stores = (0..writer_count)
         .map(|_| SqliteSessionStore::open(&database_path).expect("open writer store"))
         .collect::<Vec<_>>();
@@ -86,28 +91,17 @@ fn concurrent_turn_admission_starts_once_and_queues_once() {
         .map(|(writer_index, mut writer_store)| {
             let barrier = Arc::clone(&barrier);
             let turn_id = TurnId::new();
-            let message = format!("writer-{writer_index}");
+            let message = inputs[writer_index % inputs.len()].clone();
             let started_events = vec![
                 EventEnvelope::new(
                     session.session_id,
                     branch.branch_id,
                     SpanKind::Agent,
-                    EventPayload::MessageAppended {
-                        message: Message::text(Role::User, message.clone()),
-                    },
+                    EventPayload::MessageAppended { message },
                 )
                 .with_turn_id(turn_id),
                 turn_started_event(&session, &branch, turn_id),
             ];
-            let queued_events = vec![EventEnvelope::new(
-                session.session_id,
-                branch.branch_id,
-                SpanKind::Agent,
-                EventPayload::SessionQueuedMessageEnqueued {
-                    message: Message::text(Role::User, message),
-                    settings_revision_id: session.settings_revision_id,
-                },
-            )];
             let cancel_clear_event = EventEnvelope::new(
                 session.session_id,
                 branch.branch_id,
@@ -124,7 +118,8 @@ fn concurrent_turn_admission_starts_once_and_queues_once() {
                         session.settings_revision_id,
                         &cancel_clear_event,
                         &started_events,
-                        &queued_events,
+                        None,
+                        None,
                     )
                     .expect("admit turn or queue")
             })
@@ -151,6 +146,13 @@ fn concurrent_turn_admission_starts_once_and_queues_once() {
             .count(),
         1
     );
+
+    assert!(admissions.contains(&SessionTurnAdmission::Existing(
+        UserMessageReceipt::Dispatched
+    )));
+    assert!(admissions.contains(&SessionTurnAdmission::Existing(
+        UserMessageReceipt::Queued { position: 1 }
+    )));
 
     let events = store
         .load_session_event_log(session.session_id)
@@ -275,15 +277,6 @@ fn turn_admission_waits_for_a_short_lived_sqlite_writer() {
             .with_turn_id(turn_id),
             turn_started_event(&session, &branch, turn_id),
         ];
-        let queued_events = vec![EventEnvelope::new(
-            session.session_id,
-            branch.branch_id,
-            SpanKind::Agent,
-            EventPayload::SessionQueuedMessageEnqueued {
-                message: Message::text(Role::User, "wait for lock"),
-                settings_revision_id: session.settings_revision_id,
-            },
-        )];
         let cancel_clear_event = EventEnvelope::new(
             session.session_id,
             branch.branch_id,
@@ -298,7 +291,8 @@ fn turn_admission_waits_for_a_short_lived_sqlite_writer() {
                 session.settings_revision_id,
                 &cancel_clear_event,
                 &started_events,
-                &queued_events,
+                None,
+                None,
             )
             .expect("admission waits for writer")
     });

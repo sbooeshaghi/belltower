@@ -1,6 +1,6 @@
 use bt_core::{
-    ApprovalDecision, ApprovalScope, BelltowerError, BranchId, BranchInspection, BranchRecord,
-    BudgetConfig, CompactionId, ConnectionDescriptor, ConnectionId, ConnectionModelInventory,
+    ApprovalDecision, BelltowerError, BranchId, BranchInspection, BranchRecord, BudgetConfig,
+    CompactionId, ConnectionDescriptor, ConnectionId, ConnectionModelInventory,
     ContextCompactionPhase, ContextCompactionStatus, ContextCompactionTrigger, ErrorClass,
     EventEnvelope, EventId, McpServerDescriptor, McpToolDescriptor, Message, MessageId,
     ModelBackendDescriptor, ModelRecommendationsReport, QueuedMessageInspection,
@@ -366,13 +366,20 @@ pub struct ChatApprovalModeRequest {
 pub struct ApproveToolRequest {
     pub call_id: ToolCallId,
     pub tool_name: String,
-    pub scope: ApprovalScope,
+    /// Sequence of the ToolApprovalRequested event the operator saw.
+    pub request_seq: i64,
     pub decision: ApprovalDecision,
+    /// Enable automatic approval only when this human approval succeeds.
+    #[serde(default)]
+    pub automatic_for_chat: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AnswerToolRequest {
     pub call_id: ToolCallId,
+    /// Sequence of the ask ToolCallRequested event the operator saw.
+    pub request_seq: i64,
+    pub participant: bt_core::ParticipantName,
     pub response: Value,
 }
 

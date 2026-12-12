@@ -115,6 +115,7 @@ struct RuntimeToolLifecycleObserver<'runtime> {
     turn_id: TurnId,
     settings_revision_id: u64,
     initial_context_seq: i64,
+    tool_request: Option<(bt_core::ToolCallId, bt_core::EventId)>,
     checkpoint_boundary: Option<i64>,
     session: &'runtime SessionRecord,
     branch: &'runtime BranchRecord,
@@ -347,7 +348,9 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
             request.batch_span,
             request.new_proposals,
         )?;
-        Ok(if recorded {
+        // The loop consults policy immediately after each admitted call.
+        self.tool_request = recorded.map(|id| (request.call_id.clone(), id));
+        Ok(if recorded.is_some() {
             ToolCallRequestDisposition::Recorded
         } else {
             ToolCallRequestDisposition::Cancelled
@@ -355,11 +358,19 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
     }
 
     fn tool_approval_requested(&mut self, request: &TurnApprovalRequest) -> Result<()> {
+        let (_, event_id) = self
+            .tool_request
+            .take()
+            .filter(|(id, _)| id == &request.request.call_id)
+            .ok_or_else(|| {
+                bt_core::BelltowerError::InvalidState("missing tool call for approval".into())
+            })?;
         self.runtime.record_approval_requested_for_request(
             self.session_id,
             self.branch_id,
             &request.request,
             Some(self.turn_id),
+            Some(event_id),
         )?;
         Ok(())
     }
@@ -1033,6 +1044,7 @@ impl TurnOrchestrator<'_> {
                         turn_id,
                         settings_revision_id: prepared_settings_revision_id,
                         initial_context_seq,
+                        tool_request: None,
                         checkpoint_boundary: Some(initial_context_seq).filter(|seq| *seq > 0),
                         session: &turn_session,
                         branch: &current_branch,

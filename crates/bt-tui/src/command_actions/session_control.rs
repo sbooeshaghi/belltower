@@ -471,7 +471,8 @@ impl ChatApp {
         let request = ApproveToolRequest {
             call_id: pending.call_id.clone(),
             tool_name: pending.tool_name.clone(),
-            scope,
+            request_seq: pending.request_seq,
+            automatic_for_chat: false,
             decision,
         };
         self.pending_approval = Some(tokio::spawn(async move {
@@ -783,6 +784,7 @@ impl ChatApp {
         self.pending_scrollback_reset_text = None;
         self.pending_scrollback_reset_lines = None;
         self.pending_approvals.clear();
+        self.change_question_draft(false);
         self.pending_inputs.clear();
         self.queue_inspection = None;
         self.queue_refresh_requested = true;

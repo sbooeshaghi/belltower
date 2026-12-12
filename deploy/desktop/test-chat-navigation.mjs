@@ -26,7 +26,7 @@ const plate = 'well,condition,count\nA01,Control,12\nA02,Control,14\nB01,Treated
 const audiences = new Map(), posts = [], roots = [], errors = [], invitations = [];
 let subject = owner, failFirstPost = true;
 const guestRequests = new Set();
-let textOnly = false, pending = [], readiness = 'ready', peerError, workspaceError;
+let textOnly = false, pending = [], exactCall, readiness = 'ready', peerError, workspaceError;
 const index = await readFile(new URL('index.html', assets), 'utf8');
 const browser = await chromium.launch({
   executablePath:process.env.CHROME_EXECUTABLE || undefined, headless:true,
@@ -139,6 +139,7 @@ try {
     if (action === 'audience') return json({readers:audiences.get(id)?.map(subject => ({subject})) ?? null});
     if (action === 'directory') return json({entries:[selected?.project_root === '/workspace/Proofs' ? 'Proof.lean' : file(route,space)],more:false});
     if (action === 'file' && url.searchParams.get('path') === 'plate.csv') return intercept.fulfill({contentType:'text/csv',body:plate});
+    if (exactCall && path.endsWith('/chat/events/'+exactCall.event_id)) return json(exactCall);
     if (path.endsWith('/chat/window')) return json({events:[],context:pending,older:null,cursor:pending.at(-1)?.seq_id ?? 0});
     if (path.endsWith('/events/stream')) {
       await new Promise(resolve => setTimeout(resolve,150));
@@ -196,7 +197,17 @@ try {
     textOnly = guest;
     subject = 'alice';
     sessions[host][first][0].model_id = 'lab/default';
-    pending = history({TurnStarted:{turn_id:turn}},approve);
+    // The old tool event can remain cached when a child leaves the active view.
+    // A newer approval must allow inspection beyond the truncated preview.
+    const prefix = 'subdir/'.repeat(40);
+    [exactCall] = history({ToolCallRequested:{call_id:'observe',tool_name:'read',arguments:{path:prefix+'current.csv'}}});
+    exactCall.seq_id = 3;
+    pending = history({TurnStarted:{turn_id:turn}},
+      {ToolCallRequested:{call_id:'observe',tool_name:'read',arguments:{path:'old.csv'}}},
+      {ToolApprovalRequested:{...approve.ToolApprovalRequested,snapshot:{redacted_arguments_preview:{path:prefix.slice(0,240)+'...'}}}});
+    pending[2].seq_id = 4;
+    pending[2].attributes = {'tool.request_event_id':exactCall.event_id};
+    assert.equal(pending[1].turn_id, pending[2].turn_id);
     await open(host,first,labChat);
     const actions = page.locator('#live-actions');
     await actions.waitFor();
@@ -234,7 +245,16 @@ try {
       const sent = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/'+labChat+'/chat'));
       await compose.press('Enter'); await sent;
     } else {
-      await actions.getByRole('button',{name:'Approve once'}).waitFor();
+      await actions.getByRole('button',{name:'Review tool request',exact:true}).click();
+      await actions.getByRole('button',{name:'Tool request',exact:true}).click();
+      assert.match(await page.locator('#inspector-body').innerText(),/current\.csv/);
+      await page.keyboard.press('Escape');
+      const approval = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/'+labChat+'/approve'));
+      await actions.getByRole('button',{name:'Approve once'}).click();
+      const decision = (await approval).postDataJSON();
+      assert.equal(decision.request_seq,pending[2].seq_id);
+      assert.equal(decision.decision.Approved.decided_by,subject);
+      assert.equal(decision.automatic_for_chat,false);
       await actions.getByRole('button',{name:'Deny',exact:true}).waitFor();
       await page.locator('#stop-turn').waitFor();
       await page.locator('#edit-budget').waitFor();
@@ -257,7 +277,10 @@ try {
         ['GET audience','GET chat/window','GET chats','GET events/stream','GET location','GET task-usage','GET workflow','POST chat','POST direct'].sort());
 
     } else {
-      await actions.getByRole('textbox',{name:'Which sample?'}).waitFor();
+      await actions.getByRole('textbox',{name:'Which sample?'}).fill('C7');
+      const answer = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/'+labChat+'/answer'));
+      await actions.getByRole('button',{name:'Answer',exact:true}).click();
+      assert.deepEqual((await answer).postDataJSON(),{call_id:'question',request_seq:pending[0].seq_id,participant:subject,response:'C7'});
     }
   }
   pending = [];
@@ -522,6 +545,79 @@ try {
   assert.equal(posts.at(-1).space,second);
   assert.deepEqual(roots.at(-1).data.audience,[],'A fresh draft is private by default');
 
+  // Hold acknowledgments while the author moves between roots in the same workspace.
+  const submittedId = roots.at(-1).root.session_id;
+  const openRoot = async id => {
+    await chatList.locator('[data-id="'+id+'"] .chat-item').click();
+    await page.waitForURL(site+workspace(host,second)+'&task='+id);
+    await page.locator('#attach-image').waitFor();
+  };
+  const sendReply = async (id = submittedId) => {
+    let receive;
+    const observed = new Promise(resolve => { receive = resolve; });
+    const target = site+'/w/'+second+'/sessions/'+id+'/{message,chat}';
+    await page.route(target, receive, {times:1});
+    await Promise.all([page.waitForRequest(target),page.locator('#send-message').click()]);
+    return observed;
+  };
+  await reply.fill('Check the row count');
+  const firstTry = await sendReply();
+  await firstTry.fulfill({status:503,json:{message:'Response lost'}});
+  await page.locator('#compose-status').getByText('Response lost',{exact:false}).waitFor();
+  await openRoot(otherChat);
+  await reply.fill('My other project');
+  await openRoot(submittedId);
+  assert.equal(await reply.inputValue(),'Check the row count');
+  const retry = await sendReply();
+  assert.deepEqual(retry.request().postDataJSON(),firstTry.request().postDataJSON(),
+    'Retry after a switch must keep the original request identity');
+  await reply.fill('Compare the means next');
+  await openRoot(otherChat);
+  assert.equal(await reply.inputValue(),'My other project');
+  assert.ok(await page.locator('#send-message').isEnabled(),'A delayed send only locks its own chat');
+  await retry.fulfill({json:{outcome:'dispatched'}});
+  await openRoot(submittedId);
+  await page.locator('#send-message:enabled').waitFor();
+  assert.equal(await reply.inputValue(),'Compare the means next','Late success preserves the next edit');
+  const delayed = await sendReply();
+  await openRoot(otherChat);
+  await delayed.fulfill({status:503,json:{message:'Cannot reach the first chat'}});
+  await openRoot(submittedId);
+  await page.locator('#compose-status').getByText('Cannot reach the first chat',{exact:false}).waitFor();
+  assert.equal(await reply.inputValue(),'Compare the means next');
+  const dropped = await sendReply();
+  assert.deepEqual(dropped.request().postDataJSON(),delayed.request().postDataJSON());
+  await dropped.fulfill({status:410,json:{code:'message_dropped',message:'Message was dropped. Send it again.'}});
+  await page.locator('#compose-status').getByText('Message was dropped.',{exact:false}).waitFor();
+  assert.equal(await reply.inputValue(),'Compare the means next');
+  const acknowledged = await sendReply();
+  assert.notEqual(acknowledged.request().postDataJSON().message.message_id,dropped.request().postDataJSON().message.message_id);
+  await acknowledged.fulfill({json:{outcome:'dispatched'}});
+  await page.waitForFunction(() => document.getElementById('message-input').value === '');
+
+  // A delayed directory refresh must not turn an addressed note into an agent request.
+  const sharedId = roots[0].root.session_id;
+  await openRoot(sharedId);
+  await page.waitForFunction(() => document.getElementById('participants').textContent === 'Members (2)');
+  await reply.fill('@Lior can you check this?');
+  const note = await sendReply(sharedId);
+  assert.ok(note.request().url().endsWith('/chat'));
+  await note.fulfill({status:503,json:{message:'Please retry the note'}});
+  await page.locator('#compose-status').getByText('Please retry the note',{exact:false}).waitFor();
+  await openRoot(otherChat);
+  const audiencePath = site+'/w/'+second+'/sessions/'+sharedId+'/audience';
+  let releaseAudience;
+  const heldAudience = new Promise(resolve => { releaseAudience = resolve; });
+  await page.route(audiencePath,route => heldAudience.then(() => route.fallback()),{times:1});
+  await Promise.all([page.waitForRequest(audiencePath),openRoot(sharedId)]);
+  const noteRetry = await sendReply(sharedId);
+  releaseAudience();
+  assert.equal(noteRetry.request().url(),note.request().url());
+  assert.deepEqual(noteRetry.request().postDataJSON(),note.request().postDataJSON());
+  await noteRetry.fulfill({json:{outcome:'appended'}});
+  await page.waitForFunction(() => document.getElementById('message-input').value === '');
+  await openRoot(submittedId);
+
   const group = page.getByRole('button',{name:'Group chats by workspace'});
   assert.equal(await group.getAttribute('aria-pressed'),'false');
   assert.equal(await page.locator('#chats .dot').count(),0);
@@ -635,6 +731,7 @@ try {
   await page.route(site+'/sessions',route => route.fulfill({status:400,json:{message:'The selected directory is unavailable.'}}));
   await page.goto(site+host);
   await page.locator('#new-chat').click();
+  assert.equal(await page.locator('#chat-workspace-label').textContent(),new URL(site).host);
   const nativeFolder = page.locator('#setup-directory');
   await nativeFolder.waitFor();
   assert.equal(await nativeFolder.inputValue(),'/workspace');

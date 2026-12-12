@@ -7,6 +7,7 @@ use bt_core::{
     ToolRiskClass, ToolSpec,
     traits::{ToolExecutor, ToolFuture},
 };
+use futures_util::future::join_all;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client as HttpClient, Url};
 use serde::Deserialize;
@@ -15,12 +16,14 @@ use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
+use tokio::time::{Instant as TokioInstant, timeout, timeout_at};
 
-const MCP_TOOL_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+const MCP_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
+const MCP_TOOL_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone)]
 pub struct McpRegisteredTool {
@@ -64,21 +67,14 @@ impl McpRegistry {
     }
 
     pub async fn tools(&self) -> Result<Vec<McpToolDescriptor>> {
-        let mut tools = Vec::new();
-        for server in self.servers.values() {
-            if let Ok(registered) = server.registered_tools().await {
-                for tool in registered {
-                    tools.push(tool.descriptor);
-                }
-            }
-        }
-        Ok(tools)
+        Ok(self.inventory().await?.tools)
     }
 
     pub async fn inventory(&self) -> Result<McpInventorySnapshot> {
         let mut snapshot = McpInventorySnapshot::default();
-        for server in self.servers.values() {
-            let (descriptor, mut tools) = server.inventory().await;
+        for (descriptor, mut tools) in
+            join_all(self.servers.values().map(|server| server.inventory())).await
+        {
             snapshot.servers.push(descriptor);
             snapshot.tools.append(&mut tools);
         }
@@ -86,13 +82,16 @@ impl McpRegistry {
     }
 
     pub async fn registered_tools(&self) -> Result<Vec<McpRegisteredTool>> {
-        let mut tools = Vec::new();
-        for server in self.servers.values() {
-            if let Ok(registered) = server.registered_tools().await {
-                tools.extend(registered);
-            }
-        }
-        Ok(tools)
+        Ok(join_all(
+            self.servers
+                .values()
+                .map(|server| server.registered_tools()),
+        )
+        .await
+        .into_iter()
+        .filter_map(std::result::Result::ok)
+        .flatten()
+        .collect())
     }
 
     pub async fn reload(&self) -> Result<()> {
@@ -105,11 +104,11 @@ impl McpRegistry {
 
 struct McpServerHandle {
     config: McpServerConfig,
-    session: Mutex<Option<StdioSession>>,
-    http_session: Mutex<Option<HttpSession>>,
+    session: Mutex<Option<McpSession>>,
     cached_tools: Mutex<Option<Vec<DiscoveredTool>>>,
     last_error: Mutex<Option<String>>,
-    tool_call_timeout: std::time::Duration,
+    discovery_timeout: Duration,
+    tool_call_timeout: Duration,
 }
 
 impl McpServerHandle {
@@ -117,9 +116,9 @@ impl McpServerHandle {
         Self {
             config,
             session: Mutex::new(None),
-            http_session: Mutex::new(None),
             cached_tools: Mutex::new(None),
             last_error: Mutex::new(None),
+            discovery_timeout: MCP_DISCOVERY_TIMEOUT,
             tool_call_timeout: MCP_TOOL_CALL_TIMEOUT,
         }
     }
@@ -136,10 +135,10 @@ impl McpServerHandle {
             );
         }
 
-        let status = self.current_status().await;
-        if let Some(cached) = self.cached_tools.lock().await.clone() {
+        let cached_tools = self.cached_tools.lock().await.clone();
+        if let Some(cached) = cached_tools {
             return (
-                self.base_descriptor(status),
+                self.descriptor().await,
                 cached.into_iter().map(|tool| tool.descriptor).collect(),
             );
         }
@@ -159,22 +158,20 @@ impl McpServerHandle {
     }
 
     async fn current_status(&self) -> McpServerStatus {
-        let last_error = self.last_error.lock().await.clone();
-        let has_cached_tools = self.cached_tools.lock().await.is_some();
-        let has_live_session = self.session.lock().await.is_some()
-            || self
-                .http_session
-                .lock()
-                .await
-                .as_ref()
-                .is_some_and(|session| session.initialized);
         if !self.config.enabled {
-            McpServerStatus::Configured
-        } else if let Some(error) = last_error {
-            McpServerStatus::Degraded { reason: error }
-        } else if has_cached_tools {
-            McpServerStatus::Ready
-        } else if has_live_session {
+            return McpServerStatus::Configured;
+        }
+        if let Some(reason) = self.last_error.lock().await.clone() {
+            return McpServerStatus::Degraded { reason };
+        }
+        if self.cached_tools.lock().await.is_some() {
+            return McpServerStatus::Ready;
+        }
+        if self
+            .session
+            .try_lock()
+            .is_ok_and(|session| session.is_some())
+        {
             McpServerStatus::Discovered
         } else {
             McpServerStatus::Configured
@@ -217,70 +214,49 @@ impl McpServerHandle {
             return Ok(cached);
         }
 
-        let discovered = match &self.config.transport {
-            McpTransportConfig::Stdio { .. } => {
-                let mut session_guard = self.session.lock().await;
-                let session = match ensure_stdio_session(&self.config, &mut session_guard).await {
-                    Ok(session) => session,
-                    Err(error) => {
-                        self.set_error(error.to_string()).await;
-                        return Err(error);
-                    }
-                };
-                match session.list_tools().await {
-                    Ok(tools) => tools
-                        .into_iter()
-                        .map(|tool| DiscoveredTool {
-                            original_name: tool.name.clone(),
-                            descriptor: McpToolDescriptor {
-                                server_name: self.config.name.clone(),
-                                tool_name: tool.name.clone(),
-                                qualified_name: qualify_tool_name(&self.config.name, &tool.name),
-                                description: format!(
-                                    "[MCP:{}] {}",
-                                    self.config.name,
-                                    tool.description.unwrap_or_else(|| tool.name.clone())
-                                ),
-                                parameters_schema: tool.input_schema,
-                            },
-                        })
-                        .collect::<Vec<_>>(),
-                    Err(error) => {
-                        *session_guard = None;
-                        self.set_error(error.to_string()).await;
-                        return Err(error);
-                    }
-                }
-            }
-            McpTransportConfig::StreamableHttp { .. } => {
-                let mut session_guard = self.http_session.lock().await;
-                let session = ensure_http_session(&self.config, &mut session_guard)?;
-                match session.list_tools().await {
-                    Ok(tools) => tools
-                        .into_iter()
-                        .map(|tool| DiscoveredTool {
-                            original_name: tool.name.clone(),
-                            descriptor: McpToolDescriptor {
-                                server_name: self.config.name.clone(),
-                                tool_name: tool.name.clone(),
-                                qualified_name: qualify_tool_name(&self.config.name, &tool.name),
-                                description: format!(
-                                    "[MCP:{}] {}",
-                                    self.config.name,
-                                    tool.description.unwrap_or_else(|| tool.name.clone())
-                                ),
-                                parameters_schema: tool.input_schema,
-                            },
-                        })
-                        .collect::<Vec<_>>(),
-                    Err(error) => {
-                        *session_guard = None;
-                        self.set_error(error.to_string()).await;
-                        return Err(error);
-                    }
-                }
+        let deadline = TokioInstant::now() + self.discovery_timeout;
+        let mut slot = timeout_at(deadline, self.session.lock())
+            .await
+            .map_err(|_| self.timeout_error("discovery", self.discovery_timeout))?;
+        if let Some(cached) = self.cached_tools.lock().await.clone() {
+            return Ok(cached);
+        }
+
+        // Only put the session back after a complete exchange. Dropping an
+        // interrupted stdio exchange closes its pipes and kills the child.
+        let result = timeout_at(deadline, async {
+            let mut session = McpSession::get_or_connect(&self.config, slot.take()).await?;
+            let tools = session.list_tools().await?;
+            *slot = Some(session);
+            Ok(tools)
+        })
+        .await
+        .unwrap_or_else(|_| Err(self.timeout_error("discovery", self.discovery_timeout)));
+        let tools = match result {
+            Ok(tools) => tools,
+            Err(error) => {
+                self.set_error(error.to_string()).await;
+                return Err(error);
             }
         };
+
+        let discovered = tools
+            .into_iter()
+            .map(|tool| DiscoveredTool {
+                original_name: tool.name.clone(),
+                descriptor: McpToolDescriptor {
+                    server_name: self.config.name.clone(),
+                    tool_name: tool.name.clone(),
+                    qualified_name: qualify_tool_name(&self.config.name, &tool.name),
+                    description: format!(
+                        "[MCP:{}] {}",
+                        self.config.name,
+                        tool.description.unwrap_or(tool.name)
+                    ),
+                    parameters_schema: tool.input_schema,
+                },
+            })
+            .collect::<Vec<_>>();
 
         self.clear_error().await;
         *self.cached_tools.lock().await = Some(discovered.clone());
@@ -295,89 +271,37 @@ impl McpServerHandle {
             )));
         }
 
-        match &self.config.transport {
-            McpTransportConfig::Stdio { .. } => {
-                let mut session_guard = self.session.lock().await;
-                let session = match ensure_stdio_session(&self.config, &mut session_guard).await {
-                    Ok(session) => session,
-                    Err(error) => {
-                        self.set_error(error.to_string()).await;
-                        return Err(error);
-                    }
-                };
-                match tokio::time::timeout(
-                    self.tool_call_timeout,
-                    session.call_tool(original_name, arguments),
-                )
-                .await
-                {
-                    Ok(Ok(result)) => {
-                        self.clear_error().await;
-                        Ok(result)
-                    }
-                    Ok(Err(error)) => {
-                        *session_guard = None;
-                        self.set_error(error.to_string()).await;
-                        Err(error)
-                    }
-                    Err(_) => {
-                        *session_guard = None;
-                        let error = BelltowerError::Protocol(format!(
-                            "MCP server `{}` tool call timed out after {} seconds",
-                            self.config.name,
-                            self.tool_call_timeout.as_secs_f64()
-                        ));
-                        self.set_error(error.to_string()).await;
-                        Err(error)
-                    }
-                }
-            }
-            McpTransportConfig::StreamableHttp { .. } => {
-                let mut session_guard = self.http_session.lock().await;
-                let session = match ensure_http_session(&self.config, &mut session_guard) {
-                    Ok(session) => session,
-                    Err(error) => {
-                        self.set_error(error.to_string()).await;
-                        return Err(error);
-                    }
-                };
-                match tokio::time::timeout(
-                    self.tool_call_timeout,
-                    session.call_tool(original_name, arguments),
-                )
-                .await
-                {
-                    Ok(Ok(result)) => {
-                        self.clear_error().await;
-                        Ok(result)
-                    }
-                    Ok(Err(error)) => {
-                        *session_guard = None;
-                        self.set_error(error.to_string()).await;
-                        Err(error)
-                    }
-                    Err(_) => {
-                        *session_guard = None;
-                        let error = BelltowerError::Protocol(format!(
-                            "MCP server `{}` tool call timed out after {} seconds",
-                            self.config.name,
-                            self.tool_call_timeout.as_secs_f64()
-                        ));
-                        self.set_error(error.to_string()).await;
-                        Err(error)
-                    }
-                }
-            }
+        let mut slot = self.session.lock().await;
+        let result = timeout(self.tool_call_timeout, async {
+            let mut session = McpSession::get_or_connect(&self.config, slot.take()).await?;
+            let result = session.call_tool(original_name, arguments).await?;
+            *slot = Some(session);
+            Ok(result)
+        })
+        .await
+        .unwrap_or_else(|_| Err(self.timeout_error("tool call", self.tool_call_timeout)));
+        match &result {
+            Ok(_) => self.clear_error().await,
+            Err(error) => self.set_error(error.to_string()).await,
         }
+        result
+    }
+
+    fn timeout_error(&self, operation: &str, duration: Duration) -> BelltowerError {
+        BelltowerError::Protocol(format!(
+            "MCP server `{}` {operation} timed out after {} seconds",
+            self.config.name,
+            duration.as_secs_f64()
+        ))
     }
 
     async fn reload(&self) -> Result<()> {
+        let mut slot = self.session.lock().await;
         *self.cached_tools.lock().await = None;
         self.clear_error().await;
-        if let Some(mut session) = self.session.lock().await.take() {
+        if let Some(McpSession::Stdio(mut session)) = slot.take() {
             session.shutdown().await?;
         }
-        *self.http_session.lock().await = None;
         Ok(())
     }
 
@@ -474,26 +398,39 @@ fn split_call_id(arguments: Value, fallback_name: &str) -> (ToolCallId, Value) {
     }
 }
 
-async fn ensure_stdio_session<'a>(
-    config: &McpServerConfig,
-    slot: &'a mut Option<StdioSession>,
-) -> Result<&'a mut StdioSession> {
-    if slot.is_none() {
-        *slot = Some(StdioSession::spawn(config).await?);
-    }
-    slot.as_mut()
-        .ok_or_else(|| BelltowerError::InvalidState("stdio MCP session is missing".to_owned()))
+enum McpSession {
+    Stdio(StdioSession),
+    Http(HttpSession),
 }
 
-fn ensure_http_session<'a>(
-    config: &McpServerConfig,
-    slot: &'a mut Option<HttpSession>,
-) -> Result<&'a mut HttpSession> {
-    if slot.is_none() {
-        *slot = Some(HttpSession::new(config)?);
+impl McpSession {
+    async fn get_or_connect(config: &McpServerConfig, session: Option<Self>) -> Result<Self> {
+        if let Some(session) = session {
+            return Ok(session);
+        }
+        match config.transport {
+            McpTransportConfig::Stdio { .. } => StdioSession::spawn(config).await.map(Self::Stdio),
+            McpTransportConfig::StreamableHttp { .. } => {
+                let mut session = HttpSession::new(config)?;
+                session.initialize().await?;
+                Ok(Self::Http(session))
+            }
+        }
     }
-    slot.as_mut()
-        .ok_or_else(|| BelltowerError::InvalidState("http MCP session is missing".to_owned()))
+
+    async fn list_tools(&mut self) -> Result<Vec<McpTool>> {
+        match self {
+            Self::Stdio(session) => session.list_tools().await,
+            Self::Http(session) => session.list_tools().await,
+        }
+    }
+
+    async fn call_tool(&mut self, name: &str, arguments: Value) -> Result<McpCallOutcome> {
+        match self {
+            Self::Stdio(session) => session.call_tool(name, arguments).await,
+            Self::Http(session) => session.call_tool(name, arguments).await,
+        }
+    }
 }
 
 struct StdioSession {
@@ -508,7 +445,6 @@ struct HttpSession {
     base_url: Url,
     headers: HeaderMap,
     next_id: u64,
-    initialized: bool,
 }
 
 impl HttpSession {
@@ -524,12 +460,10 @@ impl HttpSession {
             base_url: base_url.clone(),
             headers: build_header_map(headers)?,
             next_id: 1,
-            initialized: false,
         })
     }
 
     async fn list_tools(&mut self) -> Result<Vec<McpTool>> {
-        self.ensure_initialized().await?;
         let response = self.request("tools/list", json!({})).await?;
         let tools = response
             .get("tools")
@@ -539,7 +473,6 @@ impl HttpSession {
     }
 
     async fn call_tool(&mut self, name: &str, arguments: Value) -> Result<McpCallOutcome> {
-        self.ensure_initialized().await?;
         let response = self
             .request(
                 "tools/call",
@@ -560,10 +493,7 @@ impl HttpSession {
         Ok(McpCallOutcome { is_error, output })
     }
 
-    async fn ensure_initialized(&mut self) -> Result<()> {
-        if self.initialized {
-            return Ok(());
-        }
+    async fn initialize(&mut self) -> Result<()> {
         let _ = self
             .request(
                 "initialize",
@@ -577,9 +507,7 @@ impl HttpSession {
                 }),
             )
             .await?;
-        self.notify("notifications/initialized", json!({})).await?;
-        self.initialized = true;
-        Ok(())
+        self.notify("notifications/initialized", json!({})).await
     }
 
     async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
@@ -684,6 +612,7 @@ impl StdioSession {
         child.stdin(std::process::Stdio::piped());
         child.stdout(std::process::Stdio::piped());
         child.stderr(std::process::Stdio::null());
+        child.kill_on_drop(true);
         if let Some(cwd) = cwd {
             child.current_dir(cwd.as_std_path());
         }
@@ -918,6 +847,7 @@ fn build_header_map(headers: &BTreeMap<String, String>) -> Result<HeaderMap> {
 #[cfg(test)]
 mod tests {
     use super::{McpCallOutcome, McpServerHandle, normalize_tool_component, qualify_tool_name};
+    use axum::extract::State;
     use axum::http::header;
     use axum::response::IntoResponse;
     use axum::{Json, Router, routing::post};
@@ -1060,13 +990,16 @@ mod tests {
         Url::parse(&format!("http://{addr}/")).expect("url")
     }
 
-    async fn spawn_stalled_call_http_mcp_server() -> Url {
-        async fn handle(Json(payload): Json<Value>) -> Json<Value> {
+    async fn spawn_stalled_http_mcp_server(stalled_method: &'static str) -> Url {
+        async fn handle(
+            State(stalled_method): State<&'static str>,
+            Json(payload): Json<Value>,
+        ) -> Json<Value> {
             let method = payload
                 .get("method")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            if method == "tools/call" {
+            if method == stalled_method {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             }
             let id = payload.get("id").cloned().unwrap_or(Value::Null);
@@ -1084,9 +1017,14 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         tokio::spawn(async move {
-            axum::serve(listener, Router::new().route("/", post(handle)))
-                .await
-                .expect("serve");
+            axum::serve(
+                listener,
+                Router::new()
+                    .route("/", post(handle))
+                    .with_state(stalled_method),
+            )
+            .await
+            .expect("serve");
         });
         Url::parse(&format!("http://{addr}/")).expect("url")
     }
@@ -1176,8 +1114,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stalled_http_discovery_is_bounded_resets_session_and_marks_server_degraded() {
+        let base_url = spawn_stalled_http_mcp_server("tools/list").await;
+        let mut handle = McpServerHandle::new(http_server_config(base_url));
+        handle.discovery_timeout = std::time::Duration::from_millis(100);
+
+        let (descriptor, tools) = handle.inventory().await;
+        assert!(tools.is_empty());
+        assert!(handle.session.lock().await.is_none());
+        assert!(matches!(
+            descriptor.status,
+            McpServerStatus::Degraded { ref reason } if reason.contains("discovery timed out")
+        ));
+    }
+
+    #[tokio::test]
     async fn stalled_tool_call_is_bounded_resets_session_and_marks_server_degraded() {
-        let base_url = spawn_stalled_call_http_mcp_server().await;
+        let base_url = spawn_stalled_http_mcp_server("tools/call").await;
         let mut handle = McpServerHandle::new(http_server_config(base_url));
         handle.tool_call_timeout = std::time::Duration::from_millis(30);
 
@@ -1186,7 +1139,7 @@ mod tests {
             .await
             .expect_err("stalled call must time out");
         assert!(error.to_string().contains("timed out"));
-        assert!(handle.http_session.lock().await.is_none());
+        assert!(handle.session.lock().await.is_none());
         let descriptor = handle.descriptor().await;
         assert!(matches!(
             descriptor.status,

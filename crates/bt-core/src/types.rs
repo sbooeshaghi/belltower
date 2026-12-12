@@ -1761,6 +1761,7 @@ pub struct QueuedMessageInspection {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PendingApprovalInspection {
+    pub request_seq: i64,
     pub call_id: ToolCallId,
     pub tool_name: String,
     pub branch_id: BranchId,
@@ -1774,6 +1775,7 @@ pub struct PendingApprovalInspection {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PendingInputInspection {
+    pub request_seq: i64,
     pub call_id: ToolCallId,
     pub prompt: String,
     pub choices: Vec<String>,

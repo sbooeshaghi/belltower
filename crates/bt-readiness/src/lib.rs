@@ -15,7 +15,7 @@ use bt_core::{
     ConnectionSupportState, CredentialKind, ModelBackendDescriptor, ModelBackendStatus, Result,
     StatusInspection,
 };
-use bt_models::LocalModelManager;
+use bt_models::{LocalModelManager, observed_backend_for_endpoint};
 use bt_providers::{connection_supported, provider_for_connection};
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -31,6 +31,53 @@ pub async fn inspect_status(config: &BelltowerConfig) -> Result<StatusInspection
         auth_storage: auth_storage_summary(None)?,
         default_connection: config.defaults.default_connection.clone(),
         connections,
+    })
+}
+
+pub struct StatusWithModels {
+    pub status: StatusInspection,
+    pub connection_models: Vec<ConnectionModelInventory>,
+    pub local_backends: Vec<ModelBackendDescriptor>,
+}
+
+/// Inspect all three diagnostic views, sharing a single local backend discovery pass.
+pub async fn inspect_status_with_models(config: &BelltowerConfig) -> Result<StatusWithModels> {
+    let resolver = CredentialResolver::new()?;
+    let local_backends = LocalModelManager::from_config(config)?.backends().await;
+    let mut connections = Vec::with_capacity(config.connections.len());
+    let mut connection_models = Vec::with_capacity(config.connections.len());
+    for connection in &config.connections {
+        if connection.id == bt_core::ConnectionId::new("local") {
+            let credential = resolve_credential_for_readiness(&resolver, connection).await;
+            let base_probe = connection_base_probe(config, connection, &credential).await?;
+            let backend = if can_discover_local_backend(connection, &credential) {
+                observed_backend_for_endpoint(&local_backends, &connection.base_url)
+            } else {
+                None
+            };
+            let inspection =
+                local_connection_inspection(connection, &credential, base_probe, backend);
+            connection_models.push(build_local_model_inventory(
+                connection,
+                inspection.clone(),
+                backend,
+            ));
+            connections.push(inspection);
+        } else {
+            connections.push(inspect_connection(config, connection, &resolver).await?);
+            connection_models.push(
+                inspect_connection_model_inventory_inner(config, connection, &resolver).await?,
+            );
+        }
+    }
+    Ok(StatusWithModels {
+        status: StatusInspection {
+            auth_storage: auth_storage_summary(None)?,
+            default_connection: config.defaults.default_connection.clone(),
+            connections,
+        },
+        connection_models,
+        local_backends,
     })
 }
 
@@ -69,6 +116,25 @@ pub async fn inspect_connection_model_status(
         Ok(inspection) => inspection,
         Err(_) => Ok(connection_timeout_inspection(&connection, timeout)),
     }
+}
+
+/// Validate the selected local model against a backend already observed for this connection.
+pub async fn inspect_local_connection_model_status(
+    config: &BelltowerConfig,
+    model: &str,
+    backend: Option<&ModelBackendDescriptor>,
+) -> Result<ConnectionReadinessInspection> {
+    let mut connection = find_connection(config, &bt_core::ConnectionId::new("local"))?.clone();
+    model.clone_into(&mut connection.default_model);
+    let resolver = CredentialResolver::new()?;
+    let credential = resolve_credential_for_readiness(&resolver, &connection).await;
+    let base_probe = connection_base_probe(config, &connection, &credential).await?;
+    Ok(local_connection_inspection(
+        &connection,
+        &credential,
+        base_probe,
+        backend,
+    ))
 }
 
 pub async fn inspect_connection_models(
@@ -148,7 +214,7 @@ async fn inspect_local_connection_model_inventory(
     credential: ReadinessCredential,
 ) -> Result<ConnectionModelInventory> {
     let base_probe = connection_base_probe(config, connection, &credential).await?;
-    let backend = if credential.error.is_none() && connection_supported(connection) {
+    let backend = if can_discover_local_backend(connection, &credential) {
         // A backend can expose models even when the configured inference endpoint is down.
         match discover_local_backend(config, &connection.base_url).await {
             Ok(backend) => backend,
@@ -158,26 +224,54 @@ async fn inspect_local_connection_model_inventory(
     } else {
         None
     };
-    let probe = augment_local_probe(connection, base_probe, backend.as_ref());
-    let inspection = connection_inspection_from_probe(connection, &credential, probe);
+    let inspection =
+        local_connection_inspection(connection, &credential, base_probe, backend.as_ref());
+    Ok(build_local_model_inventory(
+        connection,
+        inspection,
+        backend.as_ref(),
+    ))
+}
+
+fn can_discover_local_backend(
+    connection: &ConnectionDescriptor,
+    credential: &ReadinessCredential,
+) -> bool {
+    credential.error.is_none() && connection_supported(connection)
+}
+
+fn local_connection_inspection(
+    connection: &ConnectionDescriptor,
+    credential: &ReadinessCredential,
+    base_probe: ConnectionProbe,
+    backend: Option<&ModelBackendDescriptor>,
+) -> ConnectionReadinessInspection {
+    connection_inspection_from_probe(
+        connection,
+        credential,
+        augment_local_probe(connection, base_probe, backend),
+    )
+}
+
+fn build_local_model_inventory(
+    connection: &ConnectionDescriptor,
+    inspection: ConnectionReadinessInspection,
+    backend: Option<&ModelBackendDescriptor>,
+) -> ConnectionModelInventory {
     let (discovered_source, discovered_models) = backend
         .map(|backend| {
             (
-                Some(backend.label),
+                Some(backend.label.clone()),
                 backend
                     .available_models
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(ConnectionModelOption::discovered)
                     .collect(),
             )
         })
         .unwrap_or_default();
-    Ok(build_connection_model_inventory(
-        connection,
-        inspection,
-        discovered_source,
-        discovered_models,
-    ))
+    build_connection_model_inventory(connection, inspection, discovered_source, discovered_models)
 }
 
 fn should_probe_remote_models_once(

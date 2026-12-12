@@ -147,12 +147,49 @@ async fn two_clients_resume_weather_batch_after_restart_and_export_both_results(
             .unwrap();
         assert_eq!(current, original);
     }
+    let window: bt_core::ChatWindowResponse = server
+        .request(&sina, Method::GET, &format!("sessions/{id}/chat/window"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let visible = window
+        .events
+        .iter()
+        .chain(&window.context)
+        .find(|event| event.event_id == original[0].event_id)
+        .unwrap();
+    let call_id = &visible.attributes["tool.request_event_id"];
+    assert_eq!(call_id, &original[0].attributes["tool.request_event_id"]);
+    let call: bt_core::EventEnvelope = server
+        .request(
+            &sina,
+            Method::GET,
+            &format!("sessions/{id}/chat/events/{}", call_id.as_str().unwrap()),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(json!(call.event_id), *call_id);
+    assert!(
+        matches!(&call.payload, bt_core::EventPayload::ToolCallRequested { tool_name, .. } if tool_name == "web_fetch")
+    );
+    assert_eq!(call.turn_id, original[0].turn_id);
+    assert!(call.seq_id < original[0].seq_id);
     let seq = original[0].seq_id.unwrap();
     let decide = |client: &Client, name: &str, request_seq: i64, choice: &str| {
-        let path =
-            format!("sessions/{id}/approve?request_seq={request_seq}&automatic_for_chat=true");
+        let path = format!("sessions/{id}/approve");
         let body = json!({
-            "call_id": "fetch", "tool_name": "web_fetch", "scope": "Once",
+            "call_id": "fetch", "tool_name": "web_fetch", "request_seq":request_seq,"automatic_for_chat":true,
             "decision": { (choice): {
                 "decided_at": time::OffsetDateTime::now_utc(), "decided_by": name,
                 "scope": "Once", "source": {"kind": "human"}

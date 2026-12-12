@@ -356,6 +356,7 @@ impl BelltowerRuntime {
         branch_id: bt_core::BranchId,
         request: &ApprovalRequest,
         turn_id: Option<TurnId>,
+        request_event_id: Option<bt_core::EventId>,
     ) -> Result<i64> {
         let event = EventEnvelope::new(
             session_id,
@@ -372,7 +373,11 @@ impl BelltowerRuntime {
                 )),
             },
         );
-        let event = apply_turn_id(event, turn_id);
+        let mut event = apply_turn_id(event, turn_id);
+        if let Some(id) = request_event_id {
+            event =
+                event.with_attribute(bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE, serde_json::json!(id));
+        }
         match turn_id {
             Some(turn_id) => Ok(self
                 .append_active_turn_events(session_id, branch_id, turn_id, vec![event])?
@@ -907,9 +912,10 @@ impl BelltowerRuntime {
         expected_settings_revision_id: u64,
         cancel_clear_event: EventEnvelope,
         started_events: Vec<EventEnvelope>,
-        queued_events: Vec<EventEnvelope>,
+        queued_audit: EventEnvelope,
     ) -> Result<SessionTurnAdmission> {
-        if let Some(event) = started_events.first().or_else(|| queued_events.first()) {
+        let participants = self.participant_directory(session_id)?;
+        if let Some(event) = started_events.first() {
             self.ensure_session_started(event)?;
         }
         self.take_store_append_fault_for_test()?;
@@ -922,7 +928,8 @@ impl BelltowerRuntime {
             expected_settings_revision_id,
             &cancel_clear_event,
             &started_events,
-            &queued_events,
+            Some(&queued_audit),
+            participants,
         )?;
         match &mut outcome {
             SessionTurnAdmission::Started { commit }
@@ -931,7 +938,8 @@ impl BelltowerRuntime {
                     self.publish_committed_event(&store, event, seq);
                 }
             }
-            SessionTurnAdmission::RetryWithSettings { .. }
+            SessionTurnAdmission::Existing(_)
+            | SessionTurnAdmission::RetryWithSettings { .. }
             | SessionTurnAdmission::BudgetExhausted => {}
         }
         Ok(outcome)

@@ -72,6 +72,18 @@ struct TestServer {
 }
 
 impl TestServer {
+    fn approval_seq(&self, session_id: SessionId) -> i64 {
+        let pending = self.runtime.pending_approvals(session_id).unwrap();
+        assert_eq!(pending.len(), 1);
+        pending[0].request_seq
+    }
+
+    fn input_seq(&self, session_id: SessionId) -> i64 {
+        let pending = self.runtime.pending_inputs(session_id).unwrap();
+        assert_eq!(pending.len(), 1);
+        pending[0].request_seq
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.base_url, path)
     }
@@ -895,7 +907,8 @@ async fn approve_missing_tool_call_returns_not_found() {
         .json(&ApproveToolRequest {
             call_id: ToolCallId::new("missing-call"),
             tool_name: "shell".to_owned(),
-            scope: bt_core::ApprovalScope::Once,
+            request_seq: 1,
+            automatic_for_chat: false,
             decision: bt_core::ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::UNIX_EPOCH,
                 decided_by: "tester".to_owned(),
@@ -966,7 +979,8 @@ async fn approve_with_wrong_tool_name_returns_not_found_and_keeps_pending_approv
         .json(&ApproveToolRequest {
             call_id: ToolCallId::new("call-approval"),
             tool_name: "read".to_owned(),
-            scope: bt_core::ApprovalScope::Once,
+            request_seq: server.approval_seq(created.session.session_id),
+            automatic_for_chat: false,
             decision: bt_core::ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::UNIX_EPOCH,
                 decided_by: "tester".to_owned(),
@@ -7550,7 +7564,8 @@ async fn inspection_contract_min_reconstructs_canonical_session_truth() {
             &ApproveToolRequest {
                 call_id: ToolCallId::new("call-shell-approval"),
                 tool_name: "shell".to_owned(),
-                scope: ApprovalScope::Once,
+                request_seq: initial_queue.inspection.pending_approvals[0].request_seq,
+                automatic_for_chat: false,
                 decision: ApprovalDecision::Approved {
                     decided_at: time::OffsetDateTime::now_utc(),
                     decided_by: "test".to_owned(),
@@ -7587,7 +7602,8 @@ async fn inspection_contract_min_reconstructs_canonical_session_truth() {
             &ApproveToolRequest {
                 call_id: ToolCallId::new("call-mcp-approval"),
                 tool_name: "mcp_fixture_echo_remote".to_owned(),
-                scope: ApprovalScope::Once,
+                request_seq: mcp_queue.inspection.pending_approvals[0].request_seq,
+                automatic_for_chat: false,
                 decision: ApprovalDecision::Approved {
                     decided_at: time::OffsetDateTime::now_utc(),
                     decided_by: "test".to_owned(),
@@ -8416,7 +8432,8 @@ async fn approval_round_trip_executes_tool_and_continues_turn() {
         .json(&ApproveToolRequest {
             call_id: bt_core::ToolCallId::new("call-approval"),
             tool_name: "shell".to_owned(),
-            scope: bt_core::ApprovalScope::Once,
+            request_seq: server.approval_seq(created.session.session_id),
+            automatic_for_chat: false,
             decision: bt_core::ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::now_utc(),
                 decided_by: "test".to_owned(),
@@ -8674,26 +8691,29 @@ async fn repeated_approval(automatic: bool) {
         );
     }
     let call_id = ToolCallId::new("call-approval-repeat");
-    let approval = server
-        .request(
-            &client,
-            Method::POST,
-            &format!("sessions/{}/approve", created.session.session_id),
-        )
-        .json(&ApproveToolRequest {
-            call_id: call_id.clone(),
-            tool_name: "shell".to_owned(),
+    let decision = ApproveToolRequest {
+        call_id: call_id.clone(),
+        tool_name: "shell".to_owned(),
+        request_seq: server.approval_seq(created.session.session_id),
+        automatic_for_chat: false,
+        decision: ApprovalDecision::Approved {
+            decided_at: time::OffsetDateTime::now_utc(),
+            decided_by: "test".to_owned(),
             scope: ApprovalScope::Once,
-            decision: ApprovalDecision::Approved {
-                decided_at: time::OffsetDateTime::now_utc(),
-                decided_by: "test".to_owned(),
-                scope: ApprovalScope::Once,
-                source: ApprovalDecisionSource::Human,
-            },
-        })
-        .send()
-        .await
-        .expect("approve tool");
+            source: ApprovalDecisionSource::Human,
+        },
+    };
+    let resolve = || {
+        server
+            .request(
+                &client,
+                Method::POST,
+                &format!("sessions/{}/approve", created.session.session_id),
+            )
+            .json(&decision)
+            .send()
+    };
+    let approval = resolve().await.expect("approve tool");
     assert_eq!(approval.status(), StatusCode::ACCEPTED);
     if automatic {
         assert_eq!(
@@ -8729,6 +8749,23 @@ async fn repeated_approval(automatic: bool) {
     assert_eq!(
         settle(&api, created.session.session_id).await,
         SessionRuntimeState::WaitingOnApproval
+    );
+
+    // The next call has identical arguments and the same provider call ID.
+    // Replaying the decision the first client saw must leave the new prompt pending.
+    let pending = server
+        .runtime
+        .pending_approvals(created.session.session_id)
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_ne!(pending[0].request_seq, decision.request_seq);
+    assert_eq!(resolve().await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        server
+            .runtime
+            .pending_approvals(created.session.session_id)
+            .unwrap(),
+        pending
     );
 
     let events = server
@@ -8861,7 +8898,8 @@ async fn approval_resume_suspends_sibling_tool_calls_from_same_response() {
         .json(&ApproveToolRequest {
             call_id: bt_core::ToolCallId::new("call-approval-one"),
             tool_name: "shell".to_owned(),
-            scope: bt_core::ApprovalScope::Once,
+            request_seq: server.approval_seq(created.session.session_id),
+            automatic_for_chat: false,
             decision: bt_core::ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::now_utc(),
                 decided_by: "test".to_owned(),
@@ -8896,7 +8934,8 @@ async fn approval_resume_suspends_sibling_tool_calls_from_same_response() {
         .json(&ApproveToolRequest {
             call_id: bt_core::ToolCallId::new("call-approval-two"),
             tool_name: "shell".into(),
-            scope: bt_core::ApprovalScope::Once,
+            request_seq: server.approval_seq(created.session.session_id),
+            automatic_for_chat: false,
             decision: bt_core::ApprovalDecision::Denied {
                 decided_at: time::OffsetDateTime::now_utc(),
                 decided_by: "Fil".into(),
@@ -9074,7 +9113,8 @@ async fn approval_round_trip_resumes_pending_call_on_original_branch() {
         .json(&ApproveToolRequest {
             call_id: bt_core::ToolCallId::new("call-approval"),
             tool_name: "shell".to_owned(),
-            scope: bt_core::ApprovalScope::Once,
+            request_seq: server.approval_seq(created.session.session_id),
+            automatic_for_chat: false,
             decision: bt_core::ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::now_utc(),
                 decided_by: "test".to_owned(),
@@ -9231,7 +9271,8 @@ async fn approval_resume_keeps_paused_settings_revision_after_session_model_chan
         .json(&ApproveToolRequest {
             call_id: bt_core::ToolCallId::new("call-approval"),
             tool_name: "shell".to_owned(),
-            scope: bt_core::ApprovalScope::Once,
+            request_seq: server.approval_seq(created.session.session_id),
+            automatic_for_chat: false,
             decision: bt_core::ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::now_utc(),
                 decided_by: "test".to_owned(),
@@ -9385,6 +9426,7 @@ async fn failed_approved_tool_resume_records_one_terminal_transition() {
             branch.branch_id,
             &approval_request,
             Some(paused_turn_id),
+            None,
         )
         .expect("record approval request");
     server
@@ -9410,7 +9452,8 @@ async fn failed_approved_tool_resume_records_one_terminal_transition() {
         .json(&ApproveToolRequest {
             call_id: call_id.clone(),
             tool_name: tool_name.clone(),
-            scope: ApprovalScope::Once,
+            request_seq: server.approval_seq(session.session_id),
+            automatic_for_chat: false,
             decision: ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::now_utc(),
                 decided_by: "test".to_owned(),
@@ -9633,6 +9676,7 @@ async fn approved_tool_resume_closes_turn_when_initial_terminal_append_fails() {
             branch.branch_id,
             &approval_request,
             Some(paused_turn_id),
+            None,
         )
         .expect("record approval request");
     server
@@ -9658,7 +9702,8 @@ async fn approved_tool_resume_closes_turn_when_initial_terminal_append_fails() {
         .json(&ApproveToolRequest {
             call_id: call_id.clone(),
             tool_name: "shell".to_owned(),
-            scope: ApprovalScope::Once,
+            request_seq: server.approval_seq(session.session_id),
+            automatic_for_chat: false,
             decision: ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::now_utc(),
                 decided_by: "test".to_owned(),
@@ -9825,6 +9870,7 @@ async fn cancellation_interrupts_approval_resumed_shell_and_records_one_terminal
             branch.branch_id,
             &approval_request,
             Some(paused_turn_id),
+            None,
         )
         .expect("approval request");
     server
@@ -9850,7 +9896,8 @@ async fn cancellation_interrupts_approval_resumed_shell_and_records_one_terminal
         .json(&ApproveToolRequest {
             call_id: call_id.clone(),
             tool_name: "shell".to_owned(),
-            scope: ApprovalScope::Once,
+            request_seq: server.approval_seq(session.session_id),
+            automatic_for_chat: false,
             decision: ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::now_utc(),
                 decided_by: "test".to_owned(),
@@ -10023,6 +10070,7 @@ async fn cancellation_before_approval_worker_start_never_executes_the_side_effec
             branch.branch_id,
             &approval_request,
             Some(paused_turn_id),
+            None,
         )
         .expect("approval request");
     server
@@ -10223,20 +10271,39 @@ async fn answer_round_trip_starts_resumed_turn_before_result_events() {
         )
         .expect("finish paused turn");
 
-    let answer = server
-        .request(
-            &client,
-            Method::POST,
-            &format!("sessions/{}/answer", created.session.session_id),
-        )
-        .json(&AnswerToolRequest {
-            call_id: ToolCallId::new("call-ask"),
-            response: Value::String("yes".to_owned()),
-        })
+    let id = created.session.session_id;
+    let pending = server.runtime.pending_inputs(id).unwrap();
+    let path = format!("sessions/{id}/answer");
+    let mut request = AnswerToolRequest {
+        call_id: ToolCallId::new("call-ask"),
+        request_seq: pending[0].request_seq - 1,
+        participant: "Local".to_owned().try_into().unwrap(),
+        response: Value::String("yes".to_owned()),
+    };
+    let stale = server
+        .request(&client, Method::POST, &path)
+        .json(&request)
         .send()
         .await
-        .expect("answer tool");
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::NOT_FOUND);
+    assert_eq!(server.runtime.pending_inputs(id).unwrap(), pending);
+    request.request_seq = pending[0].request_seq;
+    let api = api_client(&server).with_participant("Lin".to_owned().try_into().unwrap());
+    let (left, right) = tokio::join!(api.answer_tool(id, &request), api.answer_tool(id, &request));
+    let (answer, stale) = match (left, right) {
+        (Ok(answer), Err(error)) | (Err(error), Ok(answer)) => (answer, error),
+        pair => panic!("one answer should win the claim, got {pair:?}"),
+    };
     assert_eq!(answer.status(), StatusCode::ACCEPTED);
+    assert!(matches!(
+        stale,
+        bt_client::ClientError::Api {
+            status: StatusCode::NOT_FOUND,
+            retryable: false,
+            ..
+        }
+    ));
 
     let events: SessionEventsResponse = server
         .request(
@@ -10287,8 +10354,9 @@ async fn answer_round_trip_starts_resumed_turn_before_result_events() {
         .find(|event| {
             matches!(
                 &event.payload,
-                EventPayload::ToolExecutionFinished { call_id, .. }
+                EventPayload::ToolExecutionFinished { call_id, result, .. }
                     if *call_id == ToolCallId::new("call-ask")
+                        && result.output["answered_by"] == "Lin"
                         && event.turn_id == Some(resumed_turn_id)
             )
         })
@@ -10426,6 +10494,8 @@ async fn answer_round_trip_resumes_pending_call_on_original_branch() {
         )
         .json(&AnswerToolRequest {
             call_id: ToolCallId::new("call-ask"),
+            request_seq: server.input_seq(created.session.session_id),
+            participant: "Lin".to_owned().try_into().unwrap(),
             response: Value::String("yes".to_owned()),
         })
         .send()
@@ -10606,6 +10676,8 @@ async fn answer_resume_keeps_paused_settings_revision_after_session_model_change
         )
         .json(&AnswerToolRequest {
             call_id: ToolCallId::new("call-ask"),
+            request_seq: server.input_seq(created.session.session_id),
+            participant: "Lin".to_owned().try_into().unwrap(),
             response: Value::String("yes".to_owned()),
         })
         .send()
@@ -10705,13 +10777,15 @@ async fn a_model_switch_names_both_models_in_the_next_provider_request() {
 async fn followup_reaches_the_next_provider_call_in_the_same_turn() {
     let gate = Arc::new(tokio::sync::Notify::new());
     let provider = spawn_mock_safe_tool_provider(Some(gate.clone())).await;
-    let server = spawn_server(config_for_mock_provider(&provider.base_url)).await;
-    let api = api_client(&server);
     let project = TempDir::new().unwrap();
+    let database = project.path().join("journal.sqlite");
+    let config = config_for_mock_provider(&provider.base_url);
+    let server = spawn_server_with_database_path(config.clone(), &database).await;
+    let api = api_client(&server);
     let created = api
         .create_session(
             &serde_json::from_value(json!({
-                "project_root":project.path(), "connection_id":"local", "model_id":"fixture-model"
+                "project_root":server.project_root, "connection_id":"local", "model_id":"fixture-model"
             }))
             .unwrap(),
         )
@@ -10725,23 +10799,51 @@ async fn followup_reaches_the_next_provider_call_in_the_same_turn() {
             message,
         }
     };
-    api.send_message(
-        id,
-        &send(Message::text(Role::User, "list the files"), "Ada"),
-    )
-    .await
-    .unwrap();
-    let queued = api
-        .send_message(
-            id,
-            &send(Message::text(Role::User, "check the CSV too"), "Lin"),
-        )
-        .await
-        .unwrap();
-    assert!(matches!(queued.outcome, SendMessageOutcome::Queued { .. }));
+    let first = send(Message::text(Role::User, "list the files"), "Ada");
+    let next = send(Message::text(Role::User, "check the CSV too"), "Lin");
+    // A lost HTTP response can race the original request or arrive after a restart.
+    let (one, two) = tokio::join!(api.send_message(id, &first), api.send_message(id, &first));
+    let dispatched = one.unwrap();
+    assert_eq!(dispatched.outcome, SendMessageOutcome::Dispatched);
+    assert_eq!(two.unwrap(), dispatched);
+    let queued = api.send_message(id, &next).await.unwrap();
+    assert_eq!(queued.outcome, SendMessageOutcome::Queued { position: 1 });
+    assert_eq!(api.send_message(id, &next).await.unwrap(), queued);
     gate.notify_one();
     settle(&api, id).await;
     assert_eq!(api.session_turns(id).await.unwrap().turns.len(), 1);
+    let journal = api.session_events(id, None).await.unwrap();
+    assert_eq!(
+        journal
+            .events
+            .iter()
+            .filter(|e| matches!(e.payload, EventPayload::ToolExecutionFinished { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        journal
+            .events
+            .iter()
+            .filter(|e| matches!(e.payload, EventPayload::SessionQueuedMessageEnqueued { .. }))
+            .count(),
+        1
+    );
+    drop(server);
+
+    // An acknowledgment must not require the original provider to still exist.
+    let mut offline = config;
+    offline
+        .connections
+        .retain(|c| c.id != ConnectionId::new("local"));
+    let server = spawn_server_with_database_path(offline, &database).await;
+    let api = api_client(&server);
+    let stream = server.runtime.subscribe();
+    for request in [&first, &next] {
+        assert_eq!(api.send_message(id, request).await.unwrap(), dispatched);
+    }
+    assert_eq!(api.session_events(id, None).await.unwrap(), journal);
+    assert!(stream.is_empty());
     let requests = provider.requests.as_ref().unwrap().lock().unwrap();
     assert_eq!(requests.len(), 2);
     let continuation = requests[1]["messages"].as_array().unwrap();
@@ -10753,6 +10855,136 @@ async fn followup_reaches_the_next_provider_call_in_the_same_turn() {
             .contains("[Lin] check the CSV too")
     );
     assert!(continuation.iter().any(|message| message["role"] == "tool"));
+}
+
+#[tokio::test]
+async fn message_retries_check_scope_content_images_and_queue_clears() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let provider = spawn_mock_safe_tool_provider(Some(gate.clone())).await;
+    let server = spawn_server(config_for_mock_provider(&provider.base_url)).await;
+    let api = api_client(&server);
+    let create = serde_json::from_value(json!({
+        "project_root":server.project_root, "connection_id":"local", "model_id":"fixture-model"
+    }))
+    .unwrap();
+    let created = api.create_session(&create).await.unwrap();
+    let other = api.create_session(&create).await.unwrap();
+    let id = created.session.session_id;
+    let branch_id = created.branch.branch_id;
+    let branch = api
+        .create_branch(
+            id,
+            &CreateBranchRequest {
+                from_branch_id: branch_id,
+                from_event_id: None,
+                activate: false,
+                carry_summary: false,
+            },
+        )
+        .await
+        .unwrap()
+        .branch;
+    let mut message = Message::text(Role::User, "list the files");
+    let ada: bt_core::ParticipantName = "Ada".to_owned().try_into().unwrap();
+    message.participant = Some(ada.clone());
+    let first = SendMessageRequest { branch_id, message };
+    let mut chat = bt_protocol::PostChatRequest {
+        branch_id,
+        message_id: bt_core::MessageId::new(),
+        participant: ada,
+        text: "list the files".into(),
+        images: vec![],
+    };
+    api.post_chat(id, &chat).await.unwrap();
+    let mut as_agent = first.clone();
+    as_agent.message.message_id = chat.message_id;
+    assert_eq!(
+        api.send_message(id, &as_agent).await.unwrap_err().class(),
+        Some(ErrorClass::Protocol)
+    );
+    api.send_message(id, &first).await.unwrap();
+    chat.message_id = first.message.message_id;
+    assert_eq!(
+        api.post_chat(id, &chat).await.unwrap_err().class(),
+        Some(ErrorClass::Protocol)
+    );
+    let mut changed = first.clone();
+    changed.message.parts = vec![MessagePart::Text {
+        text: "delete a file".into(),
+    }];
+    let mut later = first.clone();
+    later.message.created_at += time::Duration::seconds(1);
+    let mut impersonated = first.clone();
+    impersonated.message.participant = Some("Lin".to_owned().try_into().unwrap());
+    for request in [
+        changed,
+        later,
+        impersonated,
+        SendMessageRequest {
+            branch_id: branch.branch_id,
+            ..first.clone()
+        },
+    ] {
+        assert_eq!(
+            api.send_message(id, &request).await.unwrap_err().class(),
+            Some(ErrorClass::Protocol)
+        );
+    }
+    let elsewhere = SendMessageRequest {
+        branch_id: other.branch.branch_id,
+        ..first
+    };
+    assert_eq!(
+        api.send_message(other.session.session_id, &elsewhere)
+            .await
+            .unwrap_err()
+            .class(),
+        Some(ErrorClass::Protocol)
+    );
+
+    let image =
+        bt_core::ImageInput::from_bytes(include_bytes!("../../../fixtures/images/pixel.gif"))
+            .unwrap();
+    let mut queued = SendMessageRequest {
+        branch_id,
+        message: Message::from_part(Role::User, MessagePart::Image { image }),
+    };
+    let receipt = api.send_message(id, &queued).await.unwrap();
+    assert_eq!(receipt.outcome, SendMessageOutcome::Queued { position: 1 });
+    let next = SendMessageRequest {
+        branch_id,
+        message: Message::text(Role::User, "more work"),
+    };
+    assert_eq!(
+        api.send_message(id, &next).await.unwrap().outcome,
+        SendMessageOutcome::Queued { position: 2 }
+    );
+    assert_eq!(api.send_message(id, &queued).await.unwrap(), receipt);
+    queued.message.images_mut().next().unwrap().data = Some("invalid".into());
+    assert_eq!(
+        api.send_message(id, &queued).await.unwrap_err().class(),
+        Some(ErrorClass::Protocol)
+    );
+    queued.message.images_mut().next().unwrap().data = None;
+    assert_eq!(api.send_message(id, &queued).await.unwrap(), receipt);
+    assert_eq!(
+        api.clear_session_queue(id)
+            .await
+            .unwrap()
+            .cleared_messages
+            .len(),
+        2
+    );
+    assert!(matches!(
+        api.send_message(id, &queued).await,
+        Err(ClientError::Api {
+            status: StatusCode::GONE, class: ErrorClass::Protocol,
+            code: Some(code), retryable: false, ..
+        }) if code == "message_dropped"
+    ));
+    gate.notify_one();
+    settle(&api, id).await;
+    assert_eq!(api.session_turns(id).await.unwrap().turns.len(), 1);
 }
 
 #[tokio::test]
@@ -10993,7 +11225,8 @@ async fn root_inbox_shows_child_approval_and_the_child_owns_the_human_decision()
     let decision = ApproveToolRequest {
         call_id: ToolCallId::new("call-approval"),
         tool_name: "shell".into(),
-        scope: bt_core::ApprovalScope::Once,
+        request_seq: pending[0].seq_id.unwrap(),
+        automatic_for_chat: false,
         decision: bt_core::ApprovalDecision::Approved {
             decided_at: time::OffsetDateTime::UNIX_EPOCH,
             decided_by: "Lin".into(),

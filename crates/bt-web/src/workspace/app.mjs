@@ -479,7 +479,8 @@ async function start() {
 
   const sessionPositions = new Map();
   const drafts = new Map();
-  const imageDrafts = new Map();
+  // Chat views are rebuilt on navigation. Keep unsent and unacknowledged replies with the session.
+  const replies = new Map();
   if (preview && !root && !state.chats.length) {
     state.chats.push({id:messageId(), title:'New chat', messages:[]});
     save();
@@ -565,7 +566,6 @@ async function start() {
     });
   }
 
-  let sending = false;
   let syncChatNames = () => {};
   let fileTimer;
   let fileVersion = 0;
@@ -1115,7 +1115,9 @@ async function start() {
   }
 
   function chatView(session, branch, toolCount) {
-    return {session, branch, toolCount, name:session.display_name || (session.session_id !== activeChat ? 'Subagent ' + (sessions.size || 1) : 'Task agent'),
+    const id = session.session_id;
+    if (!replies.has(id)) replies.set(id, {text:''});
+    return {session, branch, toolCount, reply:replies.get(id), name:session.display_name || (session.session_id !== activeChat ? 'Subagent ' + (sessions.size || 1) : 'Task agent'),
       chat:sessionChat(live, session.session_id), blocks:[], events:[], eventIds:new Set(), approvals:new Map(), tools:new Map()};
   }
 
@@ -1173,7 +1175,7 @@ async function start() {
       readers = hosted ? [] : null;
       for (const stream of streams.values()) stream.abort();
       streams.clear();
-      if (selected) drafts.set(selected.session.session_id, input.value);
+      if (selected) selected.reply.text = input.value;
       childRequests = [];
       sessions.clear();
       sessionPositions.clear();
@@ -1194,12 +1196,12 @@ async function start() {
       lastDirectoryRoot = directory;
       endRename();
       jumpTurn = null;
-      setStatus('');
+      setStatus(selected.reply.error || '');
       const link = new URL(window.location.href);
       link.searchParams.set('task', activeChat);
       if (hosted) link.searchParams.set('space',hosted.space);
       history.replaceState(null, '', link);
-      input.value = drafts.get(selected.session.session_id) || '';
+      input.value = selected.reply.text;
       setSearch(false);
 
       drawTaskSummary();
@@ -1353,10 +1355,6 @@ async function start() {
           const primaryRequest = activeBranch && type === 'CompletionRequested' && !isContextMaintenance(payload.llm_call_ordinal);
           if (primaryRequest) {
             view.liveCall = {turn:event.turn_id, ordinal:payload.llm_call_ordinal, model:callModel(payload)};
-          }
-          if (type === 'MessageAppended' && payload.message.message_id === view.queuedMessage) {
-            view.queuedMessage = null;
-            if (view === selected) setStatus('');
           }
           if (!historical && type === 'SessionSpawned' && !sessions.has(payload.child_session_id)) void refreshWorkflow();
           if (activeBranch && (type === 'TurnStarted' || type === 'TurnFinished' || primaryRequest || type === 'SessionError'
@@ -1571,22 +1569,37 @@ async function start() {
     try {
       const events = await live.json('/sessions/' + target.session.session_id + '/approvals');
       if (root === target) {
-        childRequests = events.filter(event => event.session_id !== target.session.session_id);
+        // Keep a loaded decision available while the inbox polls for new work.
+        childRequests = events.filter(event => event.session_id !== target.session.session_id)
+          .map(event => childRequests.find(item => item.event_id === event.event_id) ?? event);
         renderSessionButtons();
         renderLiveActions();
       }
     } catch (error) { if (root === target && error.status !== 401) setStatus(error.message); }
     finally { inboxBusy = false; }
   }
+  const missingCalls = new WeakMap();
+  function approvalCall(event) {
+    const approval = actionEvent(event);
+    const id = approval.attributes?.['tool.request_event_id'];
+    if (!id || textOnly) return;
+    const {call_id} = approval.payload.ToolApprovalRequested;
+    const call = sessions.get(event.session_id)?.tools.get(call_id);
+    // The child inbox can arrive before its stream, and provider call IDs
+    // can repeat even within a turn. Load only the immutable referenced event.
+    if (call?.event_id === id) return call;
+    if (!missingCalls.has(approval)) {
+      missingCalls.set(approval, {session_id:event.session_id, event_id:id, deferred:true});
+    }
+    return missingCalls.get(approval);
+  }
   function renderLiveActions() {
     const container = $('live-actions');
     const approvals = [...(selected?.approvals?.values() || [])].filter(event => event.branch_id === selected.branch);
     if (selected === root) approvals.push(...childRequests.filter(e => sessions.get(e.session_id)?.branch === e.branch_id));
     const ask = selected?.ask?.branch_id === selected?.branch ? selected?.ask : null;
-    const requestEvents = approvals.flatMap(event => [
-      event, sessions.get(event.session_id)?.tools.get(actionEvent(event).payload.ToolApprovalRequested.call_id)
-    ]).concat(ask || []);
-    const key = requestEvents.filter(Boolean).map(event =>
+    const requestEvents = approvals.flatMap(event => [event, approvalCall(event)]).concat(ask || []);
+    const key = selected?.session.session_id + ':' + requestEvents.filter(Boolean).map(event =>
       event.event_id + (event.deferred && !actionOriginals.has(event) ? ':deferred' : '')).join();
     if (actionsKey === key) return;
     actionsKey = key;
@@ -1602,20 +1615,18 @@ async function start() {
       const {call_id, tool_name} = request;
       const sessionPath = `/sessions/${event.session_id}`;
       const approvingView = sessions.get(event.session_id);
-      const call = approvingView.tools.get(call_id);
+      const call = approvalCall(event);
       const row = element('div', null, 'live-action');
       row.append(element('strong', `${approvingView === selected ? "Approval requested" : approvingView.name + " requests approval"} · ${tool_name}`));
       container.append(row);
       if (reviewAction([event, call], row, 'Review tool request')) continue;
-      const args = actionEvent(call)?.payload.ToolCallRequested.arguments || request.snapshot?.redacted_arguments_preview;
+      const args = actionEvent(call)?.payload.ToolCallRequested.arguments ?? request.snapshot?.redacted_arguments_preview;
       const actions = element('div', null, 'action-buttons');
       const resolve = async (approved, automatic = false) => {
         actions.querySelectorAll('button').forEach(item => { item.disabled = true; });
         try {
-          const options = new URLSearchParams();
-          if (event.seq_id != null) options.set('request_seq', event.seq_id);
-          if (automatic) options.set('automatic_for_chat', 'true');
-          await live.json(`${sessionPath}/approve?${options}`, {call_id, tool_name, scope:'Once',
+          await live.json(sessionPath+'/approve', {
+            call_id, tool_name, request_seq:event.seq_id, automatic_for_chat:automatic,
             decision:{[approved ? 'Approved' : 'Denied']:{decided_at:wireTime(),
               decided_by:state.name, scope:'Once', source:{kind:'human'}}}
           });
@@ -1646,7 +1657,7 @@ async function start() {
       form.onsubmit = event => {
         event.preventDefault();
         submit.disabled = true;
-        void operation(`/sessions/${ask.session_id}/answer`, {call_id, response:answer.value})
+        void operation(`/sessions/${ask.session_id}/answer`, {call_id, request_seq:ask.seq_id, participant:state.name, response:answer.value})
           .finally(() => { submit.disabled = false; });
       };
     }
@@ -1727,7 +1738,7 @@ async function start() {
 
   function renderPeople() {
     const current = hosted?.spaces.find(space => space.id === hosted.space);
-    const label = current?.name || preview?.current.name || 'This computer';
+    const label = current?.name || preview?.current.name || location.host;
     $('chat-workspace-label').textContent = $('dm-workspace-label').textContent = label;
     $('account-menu-workspace').textContent = $('account-space').textContent = label;
     const path = selected?.session.project_root || root?.session.project_root || mode.project_root;
@@ -2330,24 +2341,26 @@ async function start() {
   }
 
   function updateComposer() {
-    const attachment = imageDrafts.get(selected?.session.session_id);
+    const attachment = selected?.reply?.attachment;
     $('attach-image').hidden = !live || !selected?.branch;
     attachmentPreview($('remove-image'),attachment);
-    $('send-message').disabled = (!input.value.trim() && !attachment) || (live && (!selected?.branch || sending));
+    $('send-message').disabled = (!input.value.trim() && !attachment) || (live && (!selected?.branch || selected.reply.sending));
   }
   $('attach-image').onclick = () => $('image-file').click();
   $('image-file').onchange = async event => {
-    const file = event.target.files[0], id = selected?.session.session_id;
+    const file = event.target.files[0], reply = selected?.reply;
     event.target.value = '';
-    if (!file || !id) return;
+    if (!file || !reply) return;
     try {
-      const image = await imageInput(file);
-      imageDrafts.set(id,{name:file.name,image});
-      if (id === selected?.session.session_id) updateComposer();
-    } catch (error) { setStatus(error.message); }
+      reply.attachment = {name:file.name,image:await imageInput(file)};
+      if (reply === selected?.reply) updateComposer();
+    } catch (error) {
+      if (reply === selected?.reply) setStatus(error.message);
+    }
   };
   $('remove-image').onclick = () => {
-    imageDrafts.delete(selected?.session.session_id); updateComposer(); input.focus();
+    if (selected?.reply) delete selected.reply.attachment;
+    updateComposer(); input.focus();
   };
   input.addEventListener('input', updateComposer);
   input.addEventListener('keydown', event => {
@@ -2356,48 +2369,58 @@ async function start() {
       $('composer').requestSubmit();
     }
   });
-  async function postLiveMessage(view, text, attachment, people) {
-    const parts = mentionParts(text, people);
-    const outgoing = parts.map(part => part.target?.token ?? part.text).join('');
-    if (textOnly && mentionsAgent(outgoing)) throw new Error('Use a containerized workspace to ask the agent.');
-    const chat = textOnly || (!mentionsAgent(outgoing) && addressesPerson(parts));
+  async function postLiveMessage(view, text, attachment, people, submission = view) {
     const participant = state.name, branch = view.branch;
-    const pending = view.pendingPost;
+    const pending = submission.pendingPost;
     if (!pending || pending.text !== text || pending.attachment !== attachment ||
-        pending.participant !== participant || pending.branch !== branch)
-      view.pendingPost = {text, attachment, participant, branch, id:messageId(), at:wireTime()};
-    const {id, at} = view.pendingPost;
+        pending.participant !== participant || pending.branch !== branch) {
+      // Resolve mentions once. A directory refresh must never redirect a human note to the agent.
+      const parts = mentionParts(text, people);
+      const outgoing = parts.map(part => part.target?.token ?? part.text).join('');
+      const agent = mentionsAgent(outgoing);
+      if (textOnly && agent) throw new Error('Use a containerized workspace to ask the agent.');
+      const chat = textOnly || (!agent && addressesPerson(parts));
+      submission.pendingPost = {text, attachment, participant, branch, chat, outgoing, id:messageId(), at:wireTime()};
+    }
+    const {id, at, chat, outgoing} = submission.pendingPost;
+    if (!chat && textOnly) throw new Error('This workspace only permits messages to people.');
     const path = '/sessions/'+view.session.session_id;
-    const result = chat
-      ? await live.json(path+'/chat', {branch_id:branch, message_id:id, participant, text:outgoing, ...(attachment ? {images:[attachment.image]} : {})})
-      : await live.json(path+'/message', {branch_id:branch, message:{role:'User', message_id:id, created_at:at, participant,
-        parts:[...(outgoing ? [{Text:{text:outgoing}}] : []), ...(attachment ? [{Image:{image:attachment.image}}] : [])]}});
-    view.pendingPost = null;
-    const queued = result.outcome === 'queued' && !view.events.some(event => event.payload.MessageAppended?.message.message_id === id);
-    if (queued) view.queuedMessage = id;
-    return queued;
+    if (chat) {
+      await live.json(path+'/chat', {branch_id:branch, message_id:id, participant, text:outgoing, ...(attachment ? {images:[attachment.image]} : {})});
+    } else {
+      await live.json(path+'/message', {branch_id:branch, message:{role:'User', message_id:id, created_at:at, participant,
+        parts:[...(outgoing ? [{Text:{text:outgoing}}] : []), ...(attachment ? [{Image:{image:attachment.image}}] : [])]}})
+        .catch(error => {
+          if (error.code === 'message_dropped') submission.pendingPost = null;
+          throw error;
+        });
+    }
+    submission.pendingPost = null;
   }
   $('composer').onsubmit = async event => {
     event.preventDefault();
     const text = input.value.trim();
-    const attachment = imageDrafts.get(selected?.session.session_id);
+    const attachment = selected?.reply?.attachment;
     if (!text && !attachment) return;
     if (live) {
       const view = selected;
-      if (!view?.branch || sending) return;
-      sending = true;
+      if (!view?.branch || view.reply.sending) return;
+      const {reply} = view, submitted = input.value;
+      reply.sending = true;
+      reply.error = '';
+      setStatus('');
       updateComposer();
       try {
-        const queued = await postLiveMessage(view, text, attachment, chatMentions());
-        if (imageDrafts.get(view.session.session_id) === attachment) imageDrafts.delete(view.session.session_id);
-        drafts.delete(view.session.session_id);
-        if (selected === view && input.value.trim() === text) input.value = '';
-        if (selected === view) setStatus(queued ? 'Queued for the next model call' : '');
+        await postLiveMessage(view, text, attachment, chatMentions(), reply);
+        if (reply.attachment === attachment) delete reply.attachment;
+        if (reply.text === submitted) reply.text = '';
+        if (selected?.reply === reply && input.value === submitted) input.value = '';
       } catch (error) {
-        setStatus(error.message);
+        reply.error = error.message;
+        if (selected?.reply === reply) setStatus(reply.error);
       } finally {
-        sending = false;
-        updateComposer();
+        reply.sending = false;
+        if (selected?.reply === reply) updateComposer();
       }
       return;
     }
@@ -2430,15 +2453,15 @@ async function start() {
     const next = sessions.get(id);
     if (!next) return;
     navigation.reveal(id);
-    if (live && selected) drafts.set(selected.session.session_id, input.value);
+    if (live && selected) selected.reply.text = input.value;
     selected = next;
     if (next.dirty) {
       next.blocks = chatBlocks(next);
       next.dirty = false;
     }
     if (live) {
-      input.value = drafts.get(id) || '';
-      setStatus('');
+      input.value = selected.reply.text;
+      setStatus(selected.reply.error || '');
     }
     jumpTurn = turn;
     if (turn) { next.searchContext = null; next.searchFocus = null; }
