@@ -2122,6 +2122,15 @@ fn configured_connection_charges_survive_restart_and_catalog_reprojection() {
                 ),
             )
             .unwrap();
+        if ordinal == 2 {
+            let execution = runtime.session_execution(sid).unwrap().unwrap();
+            let usage = execution.turns[0].usage.as_ref().unwrap();
+            assert_eq!(usage.total_tokens, 3_000_000);
+            assert_eq!(usage.reported, Some(false));
+            let task = runtime.task_usage(sid).unwrap();
+            assert_eq!(task.total.tokens, usage.total_tokens);
+            assert_eq!(task.total.calls_without_usage, 1);
+        }
         runtime
             .record_completion_finished(
                 sid,
@@ -2189,6 +2198,9 @@ fn configured_connection_charges_survive_restart_and_catalog_reprojection() {
     );
     let execution = runtime.session_execution(sid).unwrap().unwrap();
     let turn = &execution.turns[0];
+    let tokens = turn.usage.as_ref().unwrap();
+    assert_eq!(tokens.total_tokens, 9_000_000);
+    assert_eq!(tokens.reported, Some(true));
     assert_eq!(turn.reported_cost_usd, Some(0.0));
     assert_cost_close(turn.configured_cost_usd.unwrap(), 0.443_456_789);
     assert_cost_close(turn.known_cost_usd().unwrap(), 0.633_456_789);

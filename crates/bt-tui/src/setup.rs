@@ -101,7 +101,7 @@ impl ChatApp {
             }
             Ok(None) => {
                 if !self.composer.input.is_empty() {
-                    self.show_notice("Draft kept. Press Enter to try again.");
+                    self.show_notice("Setup closed. Draft kept.");
                 }
                 return;
             }
