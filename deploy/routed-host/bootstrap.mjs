@@ -3,6 +3,8 @@ import {chatReturnPath, openInvitation, prepareWorkspaceLink} from './invitation
 
 const pin = location.pathname.split('/')[2];
 const page = document.getElementById('loading');
+const peerPath = '/connect/hosts/' + pin;
+const accountPath = '/connect/desktop/account';
 const inviteKey = 'opensci.invite.' + pin;
 const returnKey = 'opensci.return.' + pin;
 const shareKey = 'opensci.share.' + pin;
@@ -45,10 +47,70 @@ function chooseClient(desktopURL) {
   }, {once:true}));
 }
 
+// A closed wire alone cannot distinguish an expired router login from an outage.
+// Re-enter through this tab's URL only on a confirmed change. Never replay the request.
+function sessionRequest(request, connection, routerSubject) {
+  let pending, focused, leaving = false;
+  function conceal() {
+    focused ??= document.activeElement;
+    document.documentElement.hidden = true;
+  }
+  async function changed(response, key, previous) {
+    if (!response.ok) return response.status === 401;
+    const current = (await response.json())[key];
+    return typeof current === 'string' && current.length > 0 && current !== previous;
+  }
+  async function check() {
+    if (pending || leaving) return;
+    const options = {cache:'no-store', redirect:'error', signal:AbortSignal.timeout(3000)};
+    pending = options;
+    let expired = false;
+    try {
+      const peer = await fetch(peerPath, options);
+      // An offline host has no peer record. Compare router identities, never a host alias.
+      expired = peer.status === 503 && routerSubject
+        ? await changed(await fetch(accountPath, options), 'subject', routerSubject)
+        : await changed(peer, 'connection', connection);
+    } catch { /* Keep the existing workspace during an outage. */ }
+    if (pending !== options || leaving) return;
+    pending = null;
+    document.documentElement.hidden = expired;
+    if (expired) {
+      leaving = true;
+      location.reload();
+    } else {
+      focused?.focus({preventScroll:true});
+      focused = null;
+    }
+  }
+  function resume() {
+    // A check started before the tab was parked cannot vouch for the current login.
+    pending = null;
+    conceal();
+    check();
+  }
+  window.addEventListener('focus', () => { if (!pending && !document.hidden) resume(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) resume(); });
+  window.addEventListener('pagehide', event => {
+    leaving = true;
+    if (event.persisted) conceal();
+  });
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) { leaving = false; resume(); }
+  });
+  return async (path, options) => {
+    try { return await request(path,options); }
+    catch (error) {
+      if (!options?.signal?.aborted) check();
+      throw error;
+    }
+  };
+}
+
 async function start() {
   const entry = await prepareWorkspaceLink(window, {inviteKey, returnKey, shareKey}, chooseClient);
   if (entry === 'invalid') return invalidInvitation();
-  const peer = await fetch('/connect/hosts/' + pin, {cache:'no-store'}).catch(() => null);
+  const peer = await fetch(peerPath, {cache:'no-store'}).catch(() => null);
   if (peer?.status === 401) {
     const signIn = async () => {
       sessionStorage.setItem(returnKey, chatReturnPath(location.search,location.hash));
@@ -66,7 +128,7 @@ async function start() {
   }
   // Only the router can identify whose cross-host navigation history to open.
   const directoryAccount = /BelltowerDesktop\/2\b/.test(navigator.userAgent) ? null :
-    fetch('/connect/desktop/account',{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(3000)})
+    fetch(accountPath,{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(3000)})
       .then(response => response.ok ? response.json() : null).catch(() => null);
   const saved = sessionStorage.getItem(returnKey);
   sessionStorage.removeItem(returnKey);
@@ -77,7 +139,8 @@ async function start() {
   }
   page.textContent = 'Connecting securely to the workspace…';
   const {openWorkspaceSession} = await import('./transport.mjs');
-  const {request, account} = await openWorkspaceSession(pin, await peer.json());
+  const host = await peer.json();
+  const {request, account} = await openWorkspaceSession(pin, host);
   const share = JSON.parse(sessionStorage.getItem(shareKey) || 'null');
   if (share) {
     const [token, space] = share;
@@ -104,7 +167,8 @@ async function start() {
     return;
   }
   async function open() {
-    configureWorkspaceTransport(request, location.pathname, (await directoryAccount)?.subject);
+    const subject = (await directoryAccount)?.subject;
+    configureWorkspaceTransport(sessionRequest(request,host.connection,subject), location.pathname, subject);
     await import('./assets/app.mjs');
   }
   // Only this signed-in account can resume a deferred invitation on this host in this tab.
