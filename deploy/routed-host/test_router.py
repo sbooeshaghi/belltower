@@ -66,14 +66,17 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 200)
             self.assertEqual(await response.read(), name.encode())
 
-    async def login(self, person, destination=None):
+    async def login(self, person, destination=None, *, previous=None):
         first = await self.client.get("/connect/login/" + (destination or self.pin), allow_redirects=False)
         state = parse_qs(urlparse(first.headers["Location"]).query)["state"][0]
         params = {"state": state, "code": person}
         path = "/auth/callback"
         self.assertEqual((await self.client.get(path, params=params)).status, 401)
+        cookie = router.FLOW + "=" + first.cookies[router.FLOW].value
+        if previous:
+            cookie += "; " + previous["Cookie"]
         response = await self.client.get(path, params=params,
-            headers={"Cookie": router.FLOW + "=" + first.cookies[router.FLOW].value}, allow_redirects=False)
+            headers={"Cookie": cookie}, allow_redirects=False)
         self.assertEqual(response.status, 303)
         if destination in ("desktop", "account", "keys"):
             self.assertEqual(response.headers["Location"], "/connect/" + destination)
@@ -179,6 +182,28 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((signed["sub"],signed["name"]), PEOPLE[person])
             self.assertEqual((signed["iss"],signed["aud"]), (ORIGIN,self.pin))
             self.assertEqual((await self.client.post(path, data=fields, headers=self.auth)).status, 401)
+
+    async def test_pending_signin_ends_with_its_browser_session(self):
+        for reason in ("logout", "switch", "expiry"):
+            with self.subTest(reason=reason):
+                browser = await self.login("first")
+                verifier = secrets.token_urlsafe(32)
+                challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+                now = router.time.monotonic()
+                # Issue a fresh code just before the browser session expires.
+                issued = now + 43190 if reason == "expiry" else now
+                with patch.object(router, "time", SimpleNamespace(monotonic=lambda: issued)):
+                    response = await self.client.post("/connect/grant/" + self.pin, headers=browser,
+                                                      data={"challenge":challenge})
+                    code = (await response.json())["code"]
+                if reason == "logout":
+                    self.assertEqual((await self.client.post("/connect/logout", headers=browser)).status, 200)
+                elif reason == "switch":
+                    await self.login("second", previous=browser)
+                with patch.object(router, "time", SimpleNamespace(monotonic=lambda: issued + 15)):
+                    response = await self.client.post("/connect/redeem/" + self.pin, headers=self.auth,
+                                                      data={"code":code, "verifier":verifier})
+                    self.assertEqual(response.status, 401)
 
     async def test_desktop_registers_two_hosts_and_keeps_their_owners_separate(self):
         from desktop_host import pairing
