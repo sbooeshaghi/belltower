@@ -394,8 +394,10 @@ Owns slash-command result rendering:
 
 The terminal reads task and individual session totals for /usage from the
 host's task usage snapshot. Its decimal charges separate settled, estimated
-and pending calls. The selected session's execution history supplies per-model
-and recent turn details. A missing charge or token report remains visible.
+and pending calls. The selected session's execution history groups turns by
+the model selected for that turn. Turn totals include context maintenance,
+which may use another model. Recent turns show provider charges, configured
+rates and estimates separately. A missing charge or token report remains visible.
 
 ### `command_actions.rs`
 

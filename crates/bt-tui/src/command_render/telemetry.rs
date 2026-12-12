@@ -82,6 +82,9 @@ pub(crate) fn render_usage_output(
         short_id_string(&execution.session_id.to_string()),
         execution.turns.len()
     ));
+    if !by_model.is_empty() {
+        lines.push("Turns by selected model · totals include context maintenance".to_owned());
+    }
     for ((provider, model), turns) in by_model {
         let mut input = 0;
         let mut output = 0;
@@ -94,7 +97,7 @@ pub(crate) fn render_usage_output(
                 input += usage.prompt_tokens;
                 output += usage.completion_tokens;
                 total += usage.total_tokens;
-                missing |= usage.reported == Some(false);
+                missing |= !usage.is_reported();
             } else {
                 missing |= turn.llm_call_count > 0;
             }
@@ -109,13 +112,9 @@ pub(crate) fn render_usage_output(
         let avg = latency
             .checked_div(timed)
             .map_or_else(|| "na".into(), |ms| format!("{ms}ms"));
-        let subtotal = turns
-            .iter()
-            .filter_map(|turn| turn.known_cost_usd())
-            .reduce(|a, b| a + b);
         lines.push(format!(
-            "- {provider} {model} turns={} llm_calls={calls} raw_chunks={chunks} prompt={input} completion={output} tokens={total}{incomplete} known_subtotal={} avg_latency={avg}",
-            turns.len(), format_cost_or_na(subtotal),
+            "- {provider} {model} turns={} llm_calls={calls} raw_chunks={chunks} prompt={input} completion={output} tokens={total}{incomplete} avg_latency={avg}",
+            turns.len(),
         ));
     }
     lines.push("Recent executed turns".to_owned());
@@ -124,15 +123,27 @@ pub(crate) fn render_usage_output(
         let tokens = turn
             .usage
             .as_ref()
-            .filter(|u| u.reported != Some(false))
+            .filter(|u| u.is_reported())
             .map_or_else(|| "na".into(), |u| u.total_tokens.to_string());
+        let charges = [
+            ("reported", turn.reported_cost_usd),
+            ("configured", turn.configured_cost_usd),
+            ("estimated", turn.cost.as_ref().map(|cost| cost.total_usd)),
+        ]
+        .into_iter()
+        .filter_map(|(label, cost)| cost.map(|usd| format!("${usd} {label}")))
+        .collect::<Vec<_>>();
         lines.push(format!(
-            "- {} {} {} llm_calls={} tokens={tokens} known_subtotal={} latency={} finish={}",
+            "- {} {} {} llm_calls={} tokens={tokens} {} latency={} finish={}",
             short_id_string(&turn.turn_id.to_string()),
             turn.provider,
             turn.model,
             turn.llm_call_count,
-            format_cost_or_na(turn.known_cost_usd()),
+            if charges.is_empty() {
+                "Charges unavailable".into()
+            } else {
+                charges.join(" · ")
+            },
             turn.latency_ms
                 .map_or_else(|| "na".into(), |value| format!("{value}ms")),
             turn.finish_reason.as_deref().unwrap_or("none"),

@@ -2064,6 +2064,11 @@ pub fn combine_usage_reporting(left: Option<bool>, right: Option<bool>) -> Optio
 }
 
 impl TokenUsage {
+    /// A measured zero requires explicit provider evidence.
+    pub fn is_reported(&self) -> bool {
+        self.reported.unwrap_or(self.total_tokens > 0)
+    }
+
     pub fn unavailable() -> Self {
         Self {
             reported: Some(false),

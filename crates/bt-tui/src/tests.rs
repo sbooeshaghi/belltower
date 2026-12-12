@@ -4016,11 +4016,10 @@ fn usage_distinguishes_task_charges_from_a_single_session() {
     );
 }
 
-#[test]
-fn execution_output_renders_canonical_turn_provenance() {
+fn sample_execution() -> SessionExecutionInspection {
     let turn_id = bt_core::TurnId::new();
     let branch_id = BranchId::new();
-    let execution = SessionExecutionInspection {
+    SessionExecutionInspection {
         session_id: SessionId::new(),
         total_events: 3,
         event_counts: TraceEventCounts::default(),
@@ -4085,8 +4084,59 @@ fn execution_output_renders_canonical_turn_provenance() {
             }],
             tool_calls: Vec::new(),
         }],
-    };
+    }
+}
 
+#[test]
+fn usage_separates_charges_for_turns_with_multiple_models_and_missing_usage() {
+    let mut execution = sample_execution();
+    let turn = &mut execution.turns[0];
+    turn.llm_call_count = 2;
+    let mut summarizer = turn.context_manifests[0].clone();
+    summarizer.model = "summary".to_owned();
+    summarizer.llm_call_ordinal = 2;
+    turn.context_manifests.push(summarizer);
+    turn.usage = Some(bt_core::TokenUsage {
+        reported: None,
+        ..bt_core::TokenUsage::unavailable()
+    });
+    turn.reported_cost_usd = Some(0.02);
+    turn.cost = Some(bt_core::CostBreakdown {
+        prompt_usd: 0.000000123,
+        completion_usd: 0.0,
+        total_usd: 0.000000123,
+        cache_read_usd: None,
+        cache_write_usd: None,
+        reasoning_usd: None,
+    });
+    let task = bt_core::TaskUsage {
+        root_session_id: execution.session_id,
+        total: bt_core::SessionUsageSummary {
+            calls: 2,
+            calls_without_usage: 2,
+            cost: bt_core::ModelCost {
+                settled_calls: 1,
+                usd: "0.02".parse().unwrap(),
+                estimated_calls: 1,
+                estimated_usd: "0.000000123".parse().unwrap(),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        sessions: Vec::new(),
+    };
+    let output = super::render_usage_output(&task, &execution, 5);
+    assert!(output.contains("Turns by selected model · totals include context maintenance"));
+    assert!(output.contains("tokens=0 (incomplete)"));
+    assert!(output.contains("tokens=na $0.02 reported · $0.000000123 estimated"));
+    execution.turns[0].usage.as_mut().unwrap().reported = Some(true);
+    let output = super::render_usage_output(&task, &execution, 5);
+    assert!(output.contains("tokens=0 $0.02 reported"));
+}
+
+#[test]
+fn execution_output_renders_canonical_turn_provenance() {
+    let execution = sample_execution();
     let output = render_execution_output(&execution, 5);
     assert!(output.contains("source=approval_resume"));
     assert!(output.contains("resumed_from=call-res"));

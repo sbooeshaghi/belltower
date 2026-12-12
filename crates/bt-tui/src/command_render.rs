@@ -612,11 +612,6 @@ fn preview_export_content(content: &str, limit: usize) -> String {
     }
 }
 
-fn format_cost_or_na(cost: Option<f64>) -> String {
-    cost.map(|usd| format!("${usd:.6}"))
-        .unwrap_or_else(|| "na".into())
-}
-
 pub(crate) fn render_queue_output(inspection: &SessionQueueInspection) -> String {
     let mut lines = vec![format!(
         "Queue session={} runtime={} pending_approvals={} queued_messages={} cancel_requested={} pending_steer={}",
