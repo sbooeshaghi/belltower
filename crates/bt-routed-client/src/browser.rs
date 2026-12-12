@@ -216,7 +216,11 @@ pub struct WorkspaceTransport {
 #[wasm_bindgen]
 impl WorkspaceTransport {
     #[wasm_bindgen(constructor)]
-    pub fn new(pin: &str, certificate: &str) -> Result<WorkspaceTransport, JsValue> {
+    pub fn new(
+        pin: &str,
+        certificate: &str,
+        connection: &str,
+    ) -> Result<WorkspaceTransport, JsValue> {
         let certificate = pinned_certificate(pin, certificate).map_err(error)?;
         let mut roots = RootCertStore::empty();
         roots.add(certificate.clone()).map_err(error)?;
@@ -236,6 +240,7 @@ impl WorkspaceTransport {
         wire.set_scheme("wss")
             .map_err(|_| error("Invalid workspace origin."))?;
         wire.set_path(&format!("/connect/wire/{pin}"));
+        wire.query_pairs_mut().append_pair("connection", connection);
         Ok(Self {
             client: Rc::new(Client {
                 tls: TlsConnector::from(Arc::new(config)),
