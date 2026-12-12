@@ -213,6 +213,24 @@ again. Approval scope lives in the decision. The optional boolean
 For an answer, supply `participant` alongside `call_id`, `request_seq`
 and `response`. The hosted gateway supplies the verified identity.
 
+A client that loses the response to `POST /sessions/{id}/message` retries the
+same message, including its ID and creation time. The journal uses that ID as
+the event ID for either the direct user message or its enqueue event. An exact
+retry acknowledges the existing admission without publishing events, queueing
+another message or running another turn, including after restart. A pending
+message returns its current queue position. After dispatch, the response is
+`dispatched`. Clearing the queue and consuming cancellation both select and
+drop only still-pending entries in the same transaction as their audit records.
+A retry of a dropped message returns HTTP 410 with code `message_dropped`.
+The client keeps the draft and waits for an explicit new send with a fresh ID.
+Queue entries from before a workspace copy are historical. Retrying those IDs
+in the copy returns a protocol conflict.
+
+The ID is shared with human-only `/chat` posts. Reuse across endpoints,
+sessions, branches, participants or message contents fails. The server assigns
+the timestamp for `/chat` only. It verifies supplied image bytes before
+comparing their durable references on either route.
+
 The paginated event endpoint returns at most 500 records. Its `last_seq_id` is
 the session head, not the page cursor. `BelltowerClient::all_session_events` follows
 each delivered page's final sequence through the initially observed head; it

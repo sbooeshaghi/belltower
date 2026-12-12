@@ -329,20 +329,9 @@ If `bt-runtime` starts accumulating provider-specific branches beyond trait disp
 
 ## Auth And Local Security
 
-Local API access is not anonymous.
+The native server loads the configured join token or generates one at startup and writes the preferred endpoint-scoped record under `~/.config/belltower/server-auth/`. The native client supplies a bearer token on protected requests, including SSE. A static token stays fixed. A token file is read per request. Loopback discovery consults the endpoint-specific record before the shared path. Other hosts require explicit credentials.
 
-- `bt-server` generates a random startup token.
-- the token is written to an endpoint-scoped record under `~/.config/belltower/server-auth/` with owner-only permissions
-- every HTTP and SSE request except `GET /health` requires `Authorization: Bearer <token>`
-- `bt-client` owns token discovery and request authentication
-
-This keeps the zero-config local UX while avoiding an unauthenticated canonical API.
-
-The auth material is scoped to the server instance the client is talking to:
-
-- the endpoint URL determines the preferred local auth record
-- `bt-client` and the launcher both resolve that endpoint-scoped record before falling back to the legacy shared token path for compatibility
-- long-lived clients cache the resolved token so another server startup cannot silently rotate auth out from under an already-running client
+Health and enabled browser assets are public. Native web join exchanges the bearer for a bounded, signed HTTP-only cookie. Authenticated browser requests include the workspace header. A native participant label is self-asserted. In a hosted workspace the gateway verifies membership and stamps the speaker before forwarding to the private server. Installation-key operations require separate administrative authority. See [the system map](system-map.md), [client authentication](../../crates/bt-client/src/lib.rs) and [browser session](../../crates/bt-server/src/browser_session.rs).
 
 ## Catalog And Config
 
