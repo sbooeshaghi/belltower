@@ -3409,6 +3409,7 @@ async fn queued_follow_up_keeps_enqueued_settings_revision_and_image_after_resta
         session.settings_revision_id
     );
 
+    let turn_id = dispatch.turn_id();
     // Check the provider request after the runtime hydrates images from the journal.
     let adapters = ReportCaptureAdapters(Arc::default());
     runtime
@@ -3419,6 +3420,26 @@ async fn queued_follow_up_keeps_enqueued_settings_revision_and_image_after_resta
         )
         .await
         .expect("run queued turn");
+    let instructions = runtime
+        .events_of_kind(session.session_id, "turn.instructions.recorded", None)
+        .unwrap();
+    let revisions: Vec<_> = instructions
+        .iter()
+        .filter_map(|event| match &event.payload {
+            EventPayload::TurnInstructionProvenanceRecorded { provenance }
+                if provenance.turn_id == turn_id =>
+            {
+                Some(provenance.settings_revision_id)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!revisions.is_empty());
+    assert!(
+        revisions
+            .iter()
+            .all(|id| *id == session.settings_revision_id)
+    );
     let requests = adapters.0.requests.lock().unwrap();
     let request = requests.first().expect("queued provider request");
     assert_eq!(request.connection_id, ConnectionId::new("openai"));
