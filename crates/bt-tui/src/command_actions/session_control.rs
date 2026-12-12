@@ -639,21 +639,28 @@ impl ChatApp {
             return;
         }
         let client = self.client.clone();
-        let request = CreateSessionRequest {
-            execution: None,
-            project_root: self.project_root.clone(),
-            connection_id: self.connection_id.clone(),
-            model_id: None,
-            tool_mode: None,
-            display_name: None,
-            objective: None,
-            budget: None,
-            approval_mode: None,
-        };
+        let project_root = self.project_root.clone();
+        let local_defaults = self.local_defaults;
+        // On an explicit server, keep the selected connection and let that host resolve its model.
+        let selected = (!local_defaults).then(|| self.connection_id.clone());
         let label = raw_input.map_or_else(|| "session creation".to_owned(), command_label);
         self.enqueue_pending_command(label, raw_input.map(str::to_owned), async move {
+            let (connection_id, model_id) =
+                resolve_new_session_model(&client, selected, local_defaults)
+                    .await
+                    .map_err(|error| error.to_string())?;
             let created = client
-                .create_session(&request)
+                .create_session(&CreateSessionRequest {
+                    execution: None,
+                    project_root,
+                    connection_id,
+                    model_id,
+                    tool_mode: None,
+                    display_name: None,
+                    objective: None,
+                    budget: None,
+                    approval_mode: None,
+                })
                 .await
                 .map_err(|error| error.to_string())?;
             Ok(CommandOutcome::SessionCreated {

@@ -19,6 +19,7 @@ impl ChatApp {
     ) -> Self {
         Self {
             setup: Default::default(),
+            local_defaults: false,
             client,
             session_id,
             branch_id,

@@ -11,7 +11,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
-MODEL_ID = "bt-tui-mock"
+MODEL_IDS = ("bt-tui-mock", "bt-tui-mock-alt")
 
 
 def _json_response(handler: BaseHTTPRequestHandler, payload: object) -> None:
@@ -105,7 +105,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         if self.path.rstrip("/") == "/v1/models":
-            _json_response(self, {"data": [{"id": MODEL_ID, "object": "model"}]})
+            _json_response(self, {"data": [{"id": model_id, "object": "model"} for model_id in MODEL_IDS]})
+            return
+        if self.path.rstrip("/") == "/api/tags":
+            _json_response(self, {"models": [{"name": model_id} for model_id in MODEL_IDS]})
             return
         self.send_error(404, "not found")
 
@@ -134,6 +137,8 @@ class Handler(BaseHTTPRequestHandler):
             chunks = _text_chunks("Initial steer turn completed.\n")
         elif "steer-follow-up-token" in last_user:
             chunks = _text_chunks("Steered follow-up completed.\n")
+        elif last_user.startswith("model-selection-"):
+            chunks = _text_chunks(f"Model {payload.get('model')} received {last_user.strip()}.\n")
         elif "long-session-turn" in last_user:
             chunks = _text_chunks(f"Mock response for {last_user.strip()}.\n")
         else:

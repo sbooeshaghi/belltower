@@ -4288,6 +4288,27 @@ fn compaction_noop_output_does_not_claim_an_unnecessary_attempt() {
     );
 }
 
+#[tokio::test]
+async fn explicit_host_defaults_do_not_read_write_or_publish_local_settings() {
+    for input in [
+        "/defaults",
+        "/defaults connection local",
+        "/defaults model private",
+        "/defaults use local private",
+    ] {
+        let mut app = test_app();
+        assert!(!app.local_defaults);
+        app.handle_command(input).await.unwrap();
+        assert!(app.pending_commands.is_empty(), "{input}");
+        assert!(
+            app.transient_status
+                .as_deref()
+                .is_some_and(|s| s.contains("local chat")),
+            "{input}"
+        );
+    }
+}
+
 #[test]
 fn help_output_mentions_defaults_command() {
     let output = command_help_output(false);
