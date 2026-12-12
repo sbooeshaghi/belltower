@@ -159,6 +159,8 @@ belltower workspace --port 7400
 ```
 
 Choose **openrouter** when creating a chat. For OpenAI search, use `openai` in the two web commands.
+Saving a key does not test it. Use `belltower credentials test model openrouter` to check model access. The search check, `belltower credentials test search exa`, runs a one-result search and may incur a charge. If the provider denies access, check the key’s permissions, repeat the corresponding login command above and test again.
+
 To manage keys from the local browser, start `belltower workspace --manage-keys`
 on loopback. In Settings, choose **Model providers** or **Web search** and
 enter the administrator token from the separate file named at startup.

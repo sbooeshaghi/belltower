@@ -1989,11 +1989,34 @@ fn connection_not_ready_error(
     connection_id: &ConnectionId,
     connection: &ConnectionReadinessInspection,
 ) -> BelltowerError {
-    BelltowerError::Config(format!(
-        "connection `{connection_id}` is {}: {}",
-        connection.readiness_label(),
-        connection.probe_status
-    ))
+    use bt_core::ConnectionReadinessState;
+    // A failed provider check need not be an authentication failure. The
+    // protected key test can distinguish access denial without echoing probe details.
+    let message = match connection.readiness_state {
+        ConnectionReadinessState::Degraded
+            if connection.auth_kind == Some(bt_core::CredentialKind::ApiKey)
+                && !auth_methods_support_device_code_login(&connection.auth_methods) =>
+        {
+            format!(
+                "The provider check failed for `{connection_id}`. Run `belltower credentials test model {connection_id}` to check the key or `belltower login {connection_id}` to replace it."
+            )
+        }
+        ConnectionReadinessState::MissingAuth => {
+            format!("Sign in to `{connection_id}` with `belltower login {connection_id}`.")
+        }
+        ConnectionReadinessState::Degraded
+        | ConnectionReadinessState::ValidationFailed
+        | ConnectionReadinessState::Unreachable => format!(
+            "Connection `{connection_id}` failed its readiness check ({}). Run `belltower doctor` to check your settings.",
+            connection.readiness_label()
+        ),
+        _ => format!(
+            "connection `{connection_id}` is {}: {}",
+            connection.readiness_label(),
+            connection.probe_status
+        ),
+    };
+    BelltowerError::Config(message)
 }
 
 fn find_connection<'a>(
