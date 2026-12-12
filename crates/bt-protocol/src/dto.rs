@@ -58,22 +58,21 @@ pub enum ExportFormat {
     LegacyBundle,
     Jsonl,
     Html,
+    #[serde(rename = "sharegpt")]
     ShareGpt,
     Otlp,
 }
 
 impl ExportFormat {
+    pub const NAMES: [&'static str; 5] = ["legacy-bundle", "jsonl", "html", "sharegpt", "otlp"];
+
     pub fn parse(value: &str) -> bt_core::Result<Self> {
-        match value {
-            "legacy-bundle" => Ok(Self::LegacyBundle),
-            "jsonl" => Ok(Self::Jsonl),
-            "html" => Ok(Self::Html),
-            "sharegpt" => Ok(Self::ShareGpt),
-            "otlp" => Ok(Self::Otlp),
-            other => Err(BelltowerError::InvalidState(format!(
-                "unsupported export format `{other}`"
-            ))),
-        }
+        serde_json::from_value(value.into()).map_err(|_| {
+            BelltowerError::Protocol(format!(
+                "unsupported export format `{value}`. Choose one of {}.",
+                Self::NAMES.join(", ")
+            ))
+        })
     }
 
     #[must_use]

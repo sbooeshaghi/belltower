@@ -112,6 +112,11 @@ fn operator_surface_fixtures_round_trip() {
 #[test]
 fn export_fixtures_round_trip() {
     assert_fixture("export.json", &export_fixtures());
+    for name in ExportFormat::NAMES {
+        let format = ExportFormat::parse(name).expect("advertised export route");
+        assert_eq!(serde_json::to_value(format).unwrap(), name);
+    }
+    assert!(ExportFormat::parse("share_gpt").is_err());
 }
 
 #[test]

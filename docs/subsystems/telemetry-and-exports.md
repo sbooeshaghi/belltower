@@ -317,6 +317,7 @@ Standalone completeness should include:
 
 Current implemented state:
 
+- `GET /sessions/{session_id}/export/{format}` accepts `legacy-bundle`, `jsonl`, `html`, `sharegpt` and `otlp`. A missing session returns HTTP 404. For an existing session, an unknown format returns HTTP 400 with code `unsupported_export_format` and `retryable: false`.
 - legacy JSON bundle export now exists as `/export legacy-bundle <path>`, carrying the session record, branch records, canonical events, default-branch message projection, and raw chunks in one typed JSON artifact
 - JSONL, HTML, and ShareGPT exports exist through `/export <format> <path>`; running `/export` or `/export <format>` pre-fills the command through the format and leaves the cursor at the path position so the operator explicitly chooses the destination
 - OTLP export now exists in two forms through `bt-otel`:

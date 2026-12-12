@@ -951,17 +951,15 @@ async fn send_message(
         }
         UserMessageAdmission::AlreadyDispatched => SendMessageOutcome::Dispatched,
         UserMessageAdmission::Dropped => {
-            return Ok((
+            return Ok(error_response(
                 StatusCode::GONE,
-                [(PROTOCOL_HEADER, HeaderValue::from_static(PROTOCOL_VERSION))],
-                Json(ErrorEnvelope::new(
+                ErrorEnvelope::new(
                     ErrorClass::Protocol,
                     "message_dropped",
                     "This queued message was dropped. Send it again as a new message.",
                     false,
-                )),
-            )
-                .into_response());
+                ),
+            ));
         }
         UserMessageAdmission::Queued { position } => SendMessageOutcome::Queued { position },
     };
@@ -2120,35 +2118,25 @@ async fn require_bearer_token(
     let auth_ok = browser_session::bearer(&headers, &state.token)
         || browser_session::authenticated(&headers, &state.token);
     if !auth_ok {
-        return (
+        return error_response(
             StatusCode::UNAUTHORIZED,
-            [(PROTOCOL_HEADER, HeaderValue::from_static(PROTOCOL_VERSION))],
-            Json(ErrorEnvelope::new(
-                ErrorClass::Auth,
-                "unauthorized",
-                "unauthorized",
-                false,
-            )),
-        )
-            .into_response();
+            ErrorEnvelope::new(ErrorClass::Auth, "unauthorized", "unauthorized", false),
+        );
     }
 
     let requested_version = headers
         .get(PROTOCOL_HEADER)
         .and_then(|value| value.to_str().ok());
     if let Err(error) = negotiate_protocol_version(requested_version) {
-        return (
+        return error_response(
             StatusCode::BAD_REQUEST,
-            [(PROTOCOL_HEADER, HeaderValue::from_static(PROTOCOL_VERSION))],
-            Json(ErrorEnvelope {
-                class: ErrorClass::Protocol,
-                code: "unsupported_protocol_version".to_owned(),
-                message: error.to_string(),
-                retryable: false,
-                details: None,
-            }),
-        )
-            .into_response();
+            ErrorEnvelope::new(
+                ErrorClass::Protocol,
+                "unsupported_protocol_version",
+                error.to_string(),
+                false,
+            ),
+        );
     }
 
     next.run(request).await
@@ -2373,14 +2361,17 @@ where
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = status_for_error(&self.0);
-        let envelope = ErrorEnvelope::from_core(&self.0);
-        (
-            status,
-            [(PROTOCOL_HEADER, HeaderValue::from_static(PROTOCOL_VERSION))],
-            Json(envelope),
-        )
-            .into_response()
+        error_response(status, ErrorEnvelope::from_core(&self.0))
     }
+}
+
+fn error_response(status: StatusCode, envelope: ErrorEnvelope) -> Response {
+    (
+        status,
+        [(PROTOCOL_HEADER, HeaderValue::from_static(PROTOCOL_VERSION))],
+        Json(envelope),
+    )
+        .into_response()
 }
 
 fn status_for_error(error: &bt_core::BelltowerError) -> StatusCode {

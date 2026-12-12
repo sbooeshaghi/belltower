@@ -72,7 +72,7 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
 
     schemas.insert(
         "ExportFormat".to_owned(),
-        string_enum_schema(["legacy-bundle", "jsonl", "html", "sharegpt", "otlp"]),
+        json!({"type": "string", "enum": crate::ExportFormat::NAMES}),
     );
     schemas.insert(
         "ListSessionsResponse".to_owned(),
@@ -565,13 +565,6 @@ fn external_schema(name: &str) -> Value {
     json!({
         "type": "object",
         "description": format!("{name} is defined in bt-core or bt-protocol and serialized through bt-protocol.")
-    })
-}
-
-fn string_enum_schema<const N: usize>(values: [&str; N]) -> Value {
-    json!({
-        "type": "string",
-        "enum": values.into_iter().collect::<Vec<_>>(),
     })
 }
 
