@@ -4097,6 +4097,18 @@ fn usage_separates_charges_for_turns_with_multiple_models_and_missing_usage() {
     execution.turns[0].usage.as_mut().unwrap().reported = Some(true);
     let output = super::render_usage_output(&task, &execution, 5);
     assert!(output.contains("tokens=0 $0.02 reported"));
+
+    let turn = &mut execution.turns[0];
+    let usage = turn.usage.as_mut().unwrap();
+    usage.reported = Some(false);
+    usage.total_tokens = 24;
+    usage.prompt_tokens = 24;
+    turn.reported_cost_usd = Some(0.1 + 0.2);
+    let output = super::render_usage_output(&task, &execution, 5);
+    assert!(output.contains("prompt=24 completion=0 tokens=24 (incomplete)"));
+    let details = "tokens=24+ $0.3 reported · $0.000000123 estimated";
+    assert!(output.contains(details));
+    assert!(render_execution_output(&execution, 5).contains(details));
 }
 
 #[test]

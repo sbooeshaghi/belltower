@@ -120,30 +120,13 @@ pub(crate) fn render_usage_output(
     lines.push("Recent executed turns".to_owned());
     let start = execution.turns.len().saturating_sub(limit);
     for turn in &execution.turns[start..] {
-        let tokens = turn
-            .usage
-            .as_ref()
-            .filter(|u| u.is_reported())
-            .map_or_else(|| "na".into(), |u| u.total_tokens.to_string());
-        let charges = [
-            ("reported", turn.reported_cost_usd),
-            ("configured", turn.configured_cost_usd),
-            ("estimated", turn.cost.as_ref().map(|cost| cost.total_usd)),
-        ]
-        .into_iter()
-        .filter_map(|(label, cost)| cost.map(|usd| format!("${usd} {label}")))
-        .collect::<Vec<_>>();
         lines.push(format!(
-            "- {} {} {} llm_calls={} tokens={tokens} {} latency={} finish={}",
+            "- {} {} {} llm_calls={} {} latency={} finish={}",
             short_id_string(&turn.turn_id.to_string()),
             turn.provider,
             turn.model,
             turn.llm_call_count,
-            if charges.is_empty() {
-                "Charges unavailable".into()
-            } else {
-                charges.join(" · ")
-            },
+            render_turn_usage(turn),
             turn.latency_ms
                 .map_or_else(|| "na".into(), |value| format!("{value}ms")),
             turn.finish_reason.as_deref().unwrap_or("none"),
