@@ -424,7 +424,8 @@ pub(super) fn draw_chat(frame: &mut custom_terminal::Frame<'_>, app: &mut ChatAp
         let input_text_area = composer_text_area_rect(input_area);
         let input_background = Paragraph::new(Text::default()).style(user_surface_style());
         frame.render_widget(input_background, input_area);
-        let (text, input_scroll_row) = render_input_text(app, input_text_area.height);
+        let (text, input_scroll_row) =
+            crate::bottom_pane::render_input_text(app, input_text_area.height, INPUT_PLACEHOLDER);
         let input = Paragraph::new(text)
             .wrap(Wrap { trim: false })
             .style(user_surface_style());
@@ -460,33 +461,6 @@ pub(super) fn draw_chat(frame: &mut custom_terminal::Frame<'_>, app: &mut ChatAp
             bottom_area.y + cursor_row.saturating_sub(scroll),
         ));
     }
-}
-
-pub(super) fn render_input_text(app: &ChatApp, height: u16) -> (Text<'static>, u16) {
-    let (visible_input_lines, scroll_row) = app.visible_input_lines(height);
-    let lines = if app.composer.input.is_empty() {
-        vec![Line::from(vec![
-            Span::raw(COMPOSER_PREFIX),
-            Span::styled(
-                INPUT_PLACEHOLDER.to_owned(),
-                Style::default().add_modifier(Modifier::DIM),
-            ),
-        ])]
-    } else {
-        visible_input_lines
-            .into_iter()
-            .enumerate()
-            .map(|(index, line)| {
-                let prefix = if scroll_row == 0 && index == 0 {
-                    COMPOSER_PREFIX
-                } else {
-                    COMPOSER_CONTINUATION_PREFIX
-                };
-                Line::from(vec![Span::raw(prefix), Span::raw(line)])
-            })
-            .collect::<Vec<_>>()
-    };
-    (Text::from(lines), scroll_row)
 }
 
 pub(super) fn chat_layout_chunks(
@@ -699,15 +673,16 @@ mod tests {
     fn resize_keeps_the_end_of_a_long_draft_at_the_cursor() {
         let mut app = crate::tests::test_app();
         app.handle_paste(&format!("{}DRAFT-END", "sample αβ 研究 🧬\n".repeat(20)));
+        let backend = TestWriteBackend::new(100, 24);
+        let mut terminal = custom_terminal::Terminal::with_inline_viewport(backend, 13).unwrap();
         for (width, height) in [(80, 10), (35, 8), (19, 5), (100, 30)] {
             if width == 19 {
                 app.mark_live_turn_start();
                 app.active_turn.live = true;
             }
             app.prepare_scrollback_reflow_for_resize(width);
-            let backend = TestWriteBackend::new(width, height);
-            let mut terminal =
-                custom_terminal::Terminal::with_inline_viewport(backend, height).unwrap();
+            terminal.backend_mut().inner.resize(width, height);
+            terminal.backend_mut().writes.clear();
             app.pending_scrollback_reset_lines = Some(vec![Line::from("prior reply")]);
             let viewport = desired_inline_viewport_height(&mut app, width, height);
             terminal.prepare_viewport(viewport).unwrap();

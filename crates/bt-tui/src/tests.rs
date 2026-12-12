@@ -39,9 +39,9 @@ use std::{
 use time::OffsetDateTime;
 
 use crate::bottom_pane::BottomSurfaceKind;
+use crate::bottom_pane::render_input_text;
 use crate::command_actions::parse_spawn_command_args;
 use crate::command_render::render_turn_start_source;
-use crate::inline_terminal::render_input_text;
 
 #[test]
 fn resume_matches_host_folder_spelling() {
@@ -2745,6 +2745,21 @@ fn question_panel_wraps_long_prompts_inside_bottom_surface() {
     assert!(text.contains("Tell me which"));
     assert!(text.contains("Type your answer"));
     assert!(text.contains("enter to submit"));
+
+    app.set_bottom_panel_view_width(19);
+    app.set_input_view_width(composer_wrap_width(19));
+    app.handle_paste("first\nsecond\nlast");
+    let panel = render_bottom_panel(&app);
+    let (_, row) = panel.cursor.unwrap();
+    let mut frame = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 19, 3));
+    use ratatui::text::Text;
+    use ratatui::widgets::{Paragraph, Widget, Wrap};
+    Paragraph::new(Text::from(panel.lines))
+        .wrap(Wrap { trim: false })
+        .scroll((row.saturating_sub(2), 0))
+        .render(frame.area, &mut frame);
+    let last: String = (0..19).map(|x| frame[(x, 2)].symbol()).collect();
+    assert!(last.contains("last"), "{last}");
 }
 
 #[test]
@@ -4150,7 +4165,8 @@ fn double_shift_enter_keeps_composer_blank_lines_visible() {
         vec!["".to_owned(), "".to_owned(), "hi".to_owned()]
     );
 
-    let (rendered_text, _) = render_input_text(&app, app.input_panel_height());
+    let (rendered_text, _) =
+        render_input_text(&app, app.input_panel_height(), super::INPUT_PLACEHOLDER);
     let rendered = lines_to_text(&rendered_text.lines);
     assert!(rendered.contains("› "));
     assert!(rendered.contains("  hi"));
