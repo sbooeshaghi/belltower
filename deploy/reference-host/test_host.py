@@ -927,18 +927,19 @@ class HostedTests(HostedCase):
                 return await res.json()
             return data
 
-        async def create(audience):
+        async def create_at_root(audience):
             return await request(
                 a,
                 "sessions",
                 "POST",
-                json={"display_name": "Test", "audience": audience},
+                json={"display_name": "Test", "audience": audience, "project": ""},
             )
 
         try:
-            group = await create(None)
+            # Chat visibility and choice of working folder are independent.
+            group = await create_at_root(None)
             self.assertEqual(group["session"]["connection_id"], "local")
-            solo = await create([])
+            solo = await create_at_root([])
             route = "sessions/" + group["session"]["session_id"]
             private = "sessions/" + solo["session"]["session_id"]
             branch = group["branch"]["branch_id"]
@@ -1013,8 +1014,12 @@ class HostedTests(HostedCase):
             self.assertIn(
                 "observations.csv", str(await request(a, private + "/directory"))
             )
+            fresh = await request(a, "sessions", "POST", json={"audience": []})
+            self.assertNotEqual(fresh["session"]["project_root"], group["session"]["project_root"])
+            folder = "sessions/" + fresh["session"]["session_id"] + "/directory"
+            self.assertNotIn("observations.csv", (await request(a, folder))["entries"])
             second = await request(
-                b, "sessions", "POST", space_id=other, json={"display_name": "Separate"}
+                b, "sessions", "POST", space_id=other, json={"display_name": "Separate", "project": ""}
             )
             secondpath = "sessions/" + second["session"]["session_id"]
             self.assertNotIn(
