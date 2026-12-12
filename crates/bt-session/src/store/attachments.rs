@@ -164,34 +164,16 @@ impl SqliteSessionStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage_error)?;
-        let previous: Option<String> = tx
-            .query_row(
-                "SELECT event_json FROM events WHERE event_id=?1",
-                [event.event_id.to_string()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(storage_error)?;
-        if let Some(previous) = previous {
-            let previous: EventEnvelope = serde_json::from_str(&previous)?;
-            let mut reference = message.clone();
-            for image in reference.images_mut() {
-                if image.data.is_some() {
-                    image.decode()?;
-                    image.data = None;
-                }
-            }
-            if previous.session_id == event.session_id
-                && previous.branch_id == event.branch_id
-                && previous.turn_id.is_none()
-                && matches!(previous.payload, EventPayload::MessageAppended { message: old }
-                    if old.message_id == reference.message_id && old.role == reference.role && old.participant == reference.participant && old.parts == reference.parts)
-            {
-                return Ok(JournalCommit::default());
-            }
-            return Err(BelltowerError::Protocol(
-                "chat message ID already used".into(),
-            ));
+        if Self::previous_post(
+            &tx,
+            event.session_id,
+            event.branch_id,
+            message,
+            PostTarget::Chat,
+        )?
+        .is_some()
+        {
+            return Ok(JournalCommit::default());
         }
         let mut commit = JournalCommit::default();
         if let Some(names) = participants
@@ -204,4 +186,106 @@ impl SqliteSessionStore {
         tx.commit().map_err(storage_error)?;
         Ok(commit)
     }
+
+    /// Read an existing receipt without depending on today's provider settings.
+    /// A miss never authorizes work. Admission repeats the lookup under its writer lock.
+    pub fn user_message_receipt(
+        &self,
+        session: SessionId,
+        branch: BranchId,
+        message: &Message,
+    ) -> Result<Option<UserMessageReceipt>> {
+        Self::user_message_receipt_in(&self.connection, session, branch, message)
+    }
+
+    pub(super) fn user_message_receipt_in(
+        connection: &Connection,
+        session: SessionId,
+        branch: BranchId,
+        message: &Message,
+    ) -> Result<Option<UserMessageReceipt>> {
+        let Some(previous) =
+            Self::previous_post(connection, session, branch, message, PostTarget::Agent)?
+        else {
+            return Ok(None);
+        };
+        if matches!(previous.payload, EventPayload::MessageAppended { .. }) {
+            return Ok(Some(UserMessageReceipt::Dispatched));
+        }
+        let (status, position): (String, usize) = connection
+            .query_row(
+                "SELECT q.status, (SELECT COUNT(*) FROM controller_queue p
+                    WHERE p.session_id=q.session_id AND p.status='pending' AND p.source_seq<=q.source_seq)
+                 FROM controller_queue q WHERE q.queue_event_id=?1",
+                [previous.event_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(storage_error)?
+            .ok_or_else(|| BelltowerError::Protocol("message ID belongs to an earlier workspace".into()))?;
+        match status.as_str() {
+            "pending" => Ok(Some(UserMessageReceipt::Queued { position })),
+            "dispatched" => Ok(Some(UserMessageReceipt::Dispatched)),
+            "dropped" => Ok(Some(UserMessageReceipt::Dropped)),
+            _ => Err(BelltowerError::Storage("invalid queue status".into())),
+        }
+    }
+
+    // Chat and agent posts share the event ID namespace. Compare the same
+    // references JournalCommit stores, verifying any resubmitted bytes first.
+    fn previous_post(
+        connection: &Connection,
+        session: SessionId,
+        branch: BranchId,
+        message: &Message,
+        target: PostTarget,
+    ) -> Result<Option<EventEnvelope>> {
+        let previous: Option<String> = connection
+            .query_row(
+                "SELECT event_json FROM events WHERE event_id=?1",
+                [message.message_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        let Some(previous) = previous else {
+            return Ok(None);
+        };
+        let previous: EventEnvelope = serde_json::from_str(&previous)?;
+        let conflict = || BelltowerError::Protocol("message ID already used".into());
+        if previous.session_id != session || previous.branch_id != branch {
+            return Err(conflict());
+        }
+        let original = match (&previous.payload, previous.turn_id, target) {
+            (EventPayload::MessageAppended { message }, None, PostTarget::Chat)
+            | (EventPayload::MessageAppended { message }, Some(_), PostTarget::Agent)
+            | (
+                EventPayload::SessionQueuedMessageEnqueued { message, .. },
+                None,
+                PostTarget::Agent,
+            ) => message,
+            _ => return Err(conflict()),
+        };
+        let mut reference = message.clone();
+        if matches!(target, PostTarget::Chat) {
+            // /chat generates this timestamp on the server for every request.
+            reference.created_at = original.created_at;
+        }
+        for image in reference.images_mut() {
+            if image.data.is_some() {
+                image.decode()?;
+                image.data = None;
+            }
+        }
+        if original != &reference {
+            return Err(conflict());
+        }
+        Ok(Some(previous))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PostTarget {
+    Chat,
+    Agent,
 }

@@ -698,17 +698,26 @@ impl SqliteSessionStore {
                 outcome,
                 ..
             } => {
-                tx.execute(
-                    "UPDATE queued_message_projection
+                let changed = tx
+                    .execute(
+                        "UPDATE queued_message_projection
                      SET status = ?1, resolved_at = ?2
-                     WHERE queue_event_id = ?3",
-                    params![
-                        queued_message_resolution_status(outcome),
-                        format_time(event.occurred_at)?,
-                        queue_event_id.to_string(),
-                    ],
-                )
-                .map_err(storage_error)?;
+                     WHERE queue_event_id = ?3 AND session_id = ?4 AND branch_id = ?5
+                       AND status = 'pending'",
+                        params![
+                            queued_message_resolution_status(outcome),
+                            format_time(event.occurred_at)?,
+                            queue_event_id.to_string(),
+                            event.session_id.to_string(),
+                            event.branch_id.to_string(),
+                        ],
+                    )
+                    .map_err(storage_error)?;
+                if changed != 1 {
+                    return Err(BelltowerError::InvalidState(
+                        "queue resolution requires a pending message on this branch".into(),
+                    ));
+                }
             }
             EventPayload::CompletionFinished { usage, .. } => {
                 Self::refresh_cost_summary_projection(

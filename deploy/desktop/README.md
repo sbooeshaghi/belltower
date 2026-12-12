@@ -39,7 +39,9 @@ The desktop launcher starts the team gateway and opens its `bt-web` UI on loopba
 
 The Mac shell uses the bundled `desktop-host` helper for gateway start, status, and stop. On Linux, the bundled user service supervises the private native server and its optional OpenSci connection. Linux calls the shared Rust helper when preparing Docker workspace images and recording the selected engine. Both platforms use the same workspace image and OpenSci registration protocol. [Host controller](../../crates/bt-hostctl/src/main.rs) · [Linux service](../routed-host/linux_service.py)
 
-The desktop directory keeps local workspaces under the OS user and joined workspaces under the signed-in OpenSci account. Each host supplies its own membership list. The app identifies a workspace by the host fingerprint and workspace ID and remembers its last chat locally. The routed page has an isolated navigation control. Only the bundled home can start or stop a host.
+Local workspaces stay available to the Mac user while OpenSci checks the account, when the network is unavailable and after sign-out. After OpenSci verifies the current account, Home and the sidebar show its joined workspaces, conversations and remote hosts. The app can then reopen a joined workspace automatically unless you’ve started typing on Home. Signing in from Home opens the verified account’s directory.
+
+Each host supplies its own membership list. The app identifies a workspace by the host fingerprint and workspace ID and remembers its last chat locally. The routed page has an isolated navigation control. Only the bundled home can start or stop a host.
 
 ## Build from source
 
