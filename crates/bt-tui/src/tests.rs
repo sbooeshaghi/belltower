@@ -61,7 +61,7 @@ fn test_branch() -> BranchId {
     BranchId(Default::default())
 }
 
-fn test_app() -> ChatApp {
+pub(super) fn test_app() -> ChatApp {
     let mut app = ChatApp::new(
         test_client(),
         SessionId::new(),
@@ -2017,6 +2017,45 @@ fn session_resume_reset_repaints_loaded_transcript_without_duplicate_append() {
         app.take_new_history_lines().is_none(),
         "resume reset paints committed history directly; it must not also append it"
     );
+}
+
+#[test]
+fn resize_during_stream_keeps_flushed_and_pending_lines_once() {
+    let mut app = test_app();
+    let chunk = |seq, text: &str| {
+        event(
+            seq,
+            EventPayload::CompletionChunk {
+                llm_call_ordinal: Some(1),
+                raw_chunk_index: None,
+                deltas: vec![CompletionDelta::AppendText { text: text.into() }],
+            },
+        )
+    };
+    app.apply_stream_event(chunk(1, "First α\n"));
+    app.run_stream_commit_tick();
+    assert!(lines_to_text(&app.take_new_history_lines().unwrap()).contains("First α"));
+    app.apply_stream_event(chunk(2, "Next β\n"));
+    app.run_stream_commit_tick();
+
+    for width in [35, 100] {
+        app.prepare_scrollback_reflow_for_resize(width);
+        let reset = lines_to_text(&app.pending_scrollback_reset_lines.take().unwrap());
+        assert_eq!(reset.matches("First α").count(), 1);
+        assert_eq!(reset.matches("Next β").count(), 1);
+        assert!(app.take_new_history_lines().is_none());
+    }
+
+    app.apply_stream_event(chunk(3, "Last γ\n"));
+    app.run_stream_commit_tick();
+    app.apply_stream_event(event(
+        4,
+        EventPayload::MessageAppended {
+            message: assistant_message("First α\nNext β\nLast γ\n"),
+        },
+    ));
+    let tail = lines_to_text(&app.take_new_history_lines().unwrap());
+    assert_eq!(tail.trim(), "Last γ");
 }
 
 #[test]
@@ -4111,7 +4150,7 @@ fn double_shift_enter_keeps_composer_blank_lines_visible() {
         vec!["".to_owned(), "".to_owned(), "hi".to_owned()]
     );
 
-    let rendered_text = render_input_text(&app);
+    let (rendered_text, _) = render_input_text(&app, app.input_panel_height());
     let rendered = lines_to_text(&rendered_text.lines);
     assert!(rendered.contains("› "));
     assert!(rendered.contains("  hi"));

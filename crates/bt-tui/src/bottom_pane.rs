@@ -376,7 +376,8 @@ fn render_question_surface(
         if !app.composer.input.is_empty() {
             lines.push(Line::from(""));
             let answer_start = lines.len().min(usize::from(u16::MAX)) as u16;
-            let (visible_input_lines, input_scroll_row, _) = app.visible_input_lines();
+            let (visible_input_lines, input_scroll_row) =
+                app.visible_input_lines(INPUT_PANEL_MAX_HEIGHT);
             lines.extend(
                 visible_input_lines
                     .into_iter()
@@ -406,7 +407,7 @@ fn render_question_surface(
     }
 
     let answer_start = lines.len().min(usize::from(u16::MAX)) as u16;
-    let (visible_input_lines, input_scroll_row, _) = app.visible_input_lines();
+    let (visible_input_lines, input_scroll_row) = app.visible_input_lines(INPUT_PANEL_MAX_HEIGHT);
     if app.composer.input.is_empty() {
         lines.push(Line::from(vec![
             Span::raw(COMPOSER_PREFIX),

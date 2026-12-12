@@ -343,9 +343,15 @@ pub(super) fn draw_chat(frame: &mut custom_terminal::Frame<'_>, app: &mut ChatAp
     app.set_bottom_panel_view_width(area.width);
     let bottom_surface = render_bottom_surface(app);
     let shell_aux_lines = shell_aux_lines(app, area.width);
-    let shell_aux_height = shell_aux_height(app, area.width);
     let composer_height = composer_body_height(app);
     let popup_height = popup_or_footer_height(app);
+    // A short terminal may have room for the draft or the activity
+    // indicator, but not both. Keep the active editing row visible.
+    let shell_aux_height = shell_aux_height(app, area.width).min(
+        area.height
+            .saturating_sub(popup_height)
+            .saturating_sub(composer_height.min(MIN_COMPOSER_BODY_HEIGHT)),
+    );
     let shell_gap_height = shell_top_gap_height();
     let shell_height = shell_gap_height
         .saturating_add(shell_aux_height)
@@ -413,11 +419,11 @@ pub(super) fn draw_chat(frame: &mut custom_terminal::Frame<'_>, app: &mut ChatAp
     }
 
     if input_area.height > 0 {
-        let (_, input_scroll_row, _) = app.visible_input_lines();
         let input_text_area = composer_text_area_rect(input_area);
         let input_background = Paragraph::new(Text::default()).style(user_surface_style());
         frame.render_widget(input_background, input_area);
-        let input = Paragraph::new(render_input_text(app))
+        let (text, input_scroll_row) = render_input_text(app, input_text_area.height);
+        let input = Paragraph::new(text)
             .wrap(Wrap { trim: false })
             .style(user_surface_style());
         frame.render_widget(input, input_text_area);
@@ -450,8 +456,8 @@ pub(super) fn draw_chat(frame: &mut custom_terminal::Frame<'_>, app: &mut ChatAp
     }
 }
 
-pub(super) fn render_input_text(app: &ChatApp) -> Text<'static> {
-    let (visible_input_lines, scroll_row, _) = app.visible_input_lines();
+pub(super) fn render_input_text(app: &ChatApp, height: u16) -> (Text<'static>, u16) {
+    let (visible_input_lines, scroll_row) = app.visible_input_lines(height);
     let lines = if app.composer.input.is_empty() {
         vec![Line::from(vec![
             Span::raw(COMPOSER_PREFIX),
@@ -474,7 +480,7 @@ pub(super) fn render_input_text(app: &ChatApp) -> Text<'static> {
             })
             .collect::<Vec<_>>()
     };
-    Text::from(lines)
+    (Text::from(lines), scroll_row)
 }
 
 pub(super) fn chat_layout_chunks(
@@ -681,6 +687,31 @@ mod tests {
         );
         assert!(output.contains("first"));
         assert!(output.contains("second"));
+    }
+
+    #[test]
+    fn resize_keeps_the_end_of_a_long_draft_at_the_cursor() {
+        let mut app = crate::tests::test_app();
+        app.handle_paste(&format!("{}DRAFT-END", "sample αβ 研究 🧬\n".repeat(20)));
+        for (width, height) in [(80, 10), (35, 8), (19, 5), (100, 30)] {
+            if width == 19 {
+                app.mark_live_turn_start();
+                app.active_turn.live = true;
+            }
+            app.prepare_scrollback_reflow_for_resize(width);
+            let backend = TestWriteBackend::new(width, height);
+            let mut terminal =
+                custom_terminal::Terminal::with_inline_viewport(backend, height).unwrap();
+            terminal.draw(|frame| draw_chat(frame, &mut app)).unwrap();
+            let backend = terminal.backend_mut();
+            assert!(
+                backend.ansi_output().contains("DRAFT-END"),
+                "{width}x{height}"
+            );
+            let cursor = backend.get_cursor_position().unwrap();
+            assert_eq!(cursor.x, 11);
+            assert!(cursor.y < height);
+        }
     }
 
     #[test]
