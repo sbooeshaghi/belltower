@@ -332,6 +332,7 @@ pub(super) fn build_trace_turns(
 ) -> (Vec<TraceTurnInspection>, TraceEventCounts) {
     let mut turns: Vec<TraceTurnInspection> = Vec::new();
     let mut event_counts = TraceEventCounts::default();
+    let mut pending_calls = std::collections::BTreeSet::new();
 
     for event in events {
         increment_trace_event_counts(&mut event_counts, event.span_kind.clone());
@@ -368,7 +369,7 @@ pub(super) fn build_trace_turns(
                 turn.event_seq_start = event.seq_id;
             }
             EventPayload::CompletionRequested {
-                llm_call_ordinal: _,
+                llm_call_ordinal,
                 provider,
                 model,
                 message_count: _,
@@ -379,6 +380,7 @@ pub(super) fn build_trace_turns(
                 if turn.model.is_empty() {
                     turn.model = model.clone();
                 }
+                pending_calls.insert((turn_id, *llm_call_ordinal));
                 turn.llm_call_count += 1;
             }
             EventPayload::CompletionFinished {
@@ -397,6 +399,7 @@ pub(super) fn build_trace_turns(
                 if turn.model.is_empty() {
                     turn.model = model.clone();
                 }
+                pending_calls.remove(&(turn_id, *llm_call_ordinal));
                 turn.usage = Some(sum_optional_token_usage(turn.usage.as_ref(), usage));
                 if let Some(charge) = charges.get(&(turn_id, *llm_call_ordinal)) {
                     if !charge.replaces_estimate {
@@ -481,6 +484,15 @@ pub(super) fn build_trace_turns(
                 });
             }
             _ => {}
+        }
+    }
+
+    // Finished calls still supply a lower bound while another request is open.
+    for (turn_id, _) in pending_calls {
+        if let Some(turn) = turns.iter_mut().find(|turn| turn.turn_id == turn_id)
+            && let Some(usage) = &mut turn.usage
+        {
+            usage.reported = Some(false);
         }
     }
 

@@ -85,7 +85,7 @@ async function use() {
   const peer = await fetch('/connect/hosts/' + pin, {cache:'no-store', redirect:'error'});
   if (!peer.ok) throw Error('Could not reach this host. Reconnect it and try again.');
   const {openWorkspaceSession} = await import('./transport.mjs');
-  const {request, account} = await openWorkspaceSession(pin, (await peer.json()).certificate);
+  const {request, account} = await openWorkspaceSession(pin, await peer.json());
   const {code} = await change('host-grant', {pin});
   const target = selected();
   const result = await request('/api/admin/credentials/' + target.kind + '/' + encodeURIComponent(target.id) + '/use-account',

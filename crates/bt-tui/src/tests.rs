@@ -3958,11 +3958,83 @@ async fn shell_ack_clears_stale_working_status() {
     assert!(shell_aux_lines(&app, 80).is_empty());
 }
 
+#[tokio::test]
+async fn cancelling_setup_keeps_an_unsent_draft_without_a_retry_prompt() {
+    let mut app = test_app();
+    app.handle_paste("Unsent analysis");
+    app.finish_setup(Ok(None)).await;
+    assert_eq!(app.composer.input, "Unsent analysis");
+    assert_eq!(app.active_notice(), Some("Setup closed. Draft kept."));
+}
+
 #[test]
-fn execution_output_renders_canonical_turn_provenance() {
+fn usage_distinguishes_task_charges_from_a_single_session() {
+    let root = SessionId::new();
+    let child = SessionId::new();
+    let mut usage = bt_core::SessionUsageSummary {
+        tokens: 24,
+        calls: 1,
+        cost: bt_core::ModelCost {
+            settled_calls: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut task = bt_core::TaskUsage {
+        root_session_id: root,
+        total: usage.clone(),
+        sessions: vec![bt_core::TaskSessionUsage {
+            session_id: root,
+            parent_session_id: None,
+            usage: usage.clone(),
+            budget: None,
+        }],
+    };
+    usage.calls = 2;
+    usage.calls_without_usage = 1;
+    usage.cost = bt_core::ModelCost {
+        estimated_usd: "0.000000123".parse().unwrap(),
+        estimated_calls: 1,
+        pending_calls: 1,
+        ..Default::default()
+    };
+    task.total.add_session(&usage).unwrap();
+    task.sessions.push(bt_core::TaskSessionUsage {
+        session_id: child,
+        parent_session_id: Some(root),
+        usage,
+        budget: None,
+    });
+    let execution = SessionExecutionInspection {
+        session_id: root,
+        total_events: 0,
+        event_counts: TraceEventCounts::default(),
+        related_sessions: vec![],
+        turns: vec![],
+    };
+    let output = super::render_usage_output(&task, &execution, 5);
+    let mut lines = output.lines();
+    let summary = lines.next().unwrap();
+    assert!(summary.contains("48+ tokens"));
+    assert!(summary.contains("$0 settled · $0.000000123 estimated · 1 pending"));
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .ends_with("24 tokens · Model calls 1 · Tools 0 · $0 settled")
+    );
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .ends_with("$0.000000123 estimated · 1 pending")
+    );
+}
+
+fn sample_execution() -> SessionExecutionInspection {
     let turn_id = bt_core::TurnId::new();
     let branch_id = BranchId::new();
-    let execution = SessionExecutionInspection {
+    SessionExecutionInspection {
         session_id: SessionId::new(),
         total_events: 3,
         event_counts: TraceEventCounts::default(),
@@ -4027,8 +4099,71 @@ fn execution_output_renders_canonical_turn_provenance() {
             }],
             tool_calls: Vec::new(),
         }],
-    };
+    }
+}
 
+#[test]
+fn usage_separates_charges_for_turns_with_multiple_models_and_missing_usage() {
+    let mut execution = sample_execution();
+    let turn = &mut execution.turns[0];
+    turn.llm_call_count = 2;
+    let mut summarizer = turn.context_manifests[0].clone();
+    summarizer.model = "summary".to_owned();
+    summarizer.llm_call_ordinal = 2;
+    turn.context_manifests.push(summarizer);
+    turn.usage = Some(bt_core::TokenUsage {
+        reported: None,
+        ..bt_core::TokenUsage::unavailable()
+    });
+    turn.reported_cost_usd = Some(0.02);
+    turn.cost = Some(bt_core::CostBreakdown {
+        prompt_usd: 0.000000123,
+        completion_usd: 0.0,
+        total_usd: 0.000000123,
+        cache_read_usd: None,
+        cache_write_usd: None,
+        reasoning_usd: None,
+    });
+    let task = bt_core::TaskUsage {
+        root_session_id: execution.session_id,
+        total: bt_core::SessionUsageSummary {
+            calls: 2,
+            calls_without_usage: 2,
+            cost: bt_core::ModelCost {
+                settled_calls: 1,
+                usd: "0.02".parse().unwrap(),
+                estimated_calls: 1,
+                estimated_usd: "0.000000123".parse().unwrap(),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        sessions: Vec::new(),
+    };
+    let output = super::render_usage_output(&task, &execution, 5);
+    assert!(output.contains("Turns by selected model · totals include context maintenance"));
+    assert!(output.contains("tokens=0 (incomplete)"));
+    assert!(output.contains("tokens=na $0.02 reported · $0.000000123 estimated"));
+    execution.turns[0].usage.as_mut().unwrap().reported = Some(true);
+    let output = super::render_usage_output(&task, &execution, 5);
+    assert!(output.contains("tokens=0 $0.02 reported"));
+
+    let turn = &mut execution.turns[0];
+    let usage = turn.usage.as_mut().unwrap();
+    usage.reported = Some(false);
+    usage.total_tokens = 24;
+    usage.prompt_tokens = 24;
+    turn.reported_cost_usd = Some(0.1 + 0.2);
+    let output = super::render_usage_output(&task, &execution, 5);
+    assert!(output.contains("prompt=24 completion=0 tokens=24 (incomplete)"));
+    let details = "tokens=24+ $0.3 reported · $0.000000123 estimated";
+    assert!(output.contains(details));
+    assert!(render_execution_output(&execution, 5).contains(details));
+}
+
+#[test]
+fn execution_output_renders_canonical_turn_provenance() {
+    let execution = sample_execution();
     let output = render_execution_output(&execution, 5);
     assert!(output.contains("source=approval_resume"));
     assert!(output.contains("resumed_from=call-res"));

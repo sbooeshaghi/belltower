@@ -1020,11 +1020,12 @@ impl ChatApp {
         let branch_id = self.branch_id;
         let raw = raw_input.to_owned();
         self.enqueue_pending_command(command_label(raw_input), Some(raw.clone()), async move {
-            let response = client
-                .session_execution(session_id)
-                .await
-                .map_err(|error| error.to_string())?;
-            let output = render_usage_output(&response.inspection, limit);
+            let (task, response) = tokio::try_join!(
+                client.task_usage(session_id),
+                client.session_execution(session_id),
+            )
+            .map_err(|error| error.to_string())?;
+            let output = render_usage_output(&task, &response.inspection, limit);
             record_slash_command(&client, session_id, branch_id, &raw, output, true).await?;
             Ok(CommandOutcome::Quiet)
         });

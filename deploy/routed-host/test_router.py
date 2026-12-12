@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
-from aiohttp import web
+from aiohttp import WSServerHandshakeError, web
 from aiohttp.test_utils import TestClient, TestServer
 
 import router
@@ -66,14 +66,17 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 200)
             self.assertEqual(await response.read(), name.encode())
 
-    async def login(self, person, destination=None):
+    async def login(self, person, destination=None, *, previous=None):
         first = await self.client.get("/connect/login/" + (destination or self.pin), allow_redirects=False)
         state = parse_qs(urlparse(first.headers["Location"]).query)["state"][0]
         params = {"state": state, "code": person}
         path = "/auth/callback"
         self.assertEqual((await self.client.get(path, params=params)).status, 401)
+        cookie = router.FLOW + "=" + first.cookies[router.FLOW].value
+        if previous:
+            cookie += "; " + previous["Cookie"]
         response = await self.client.get(path, params=params,
-            headers={"Cookie": router.FLOW + "=" + first.cookies[router.FLOW].value}, allow_redirects=False)
+            headers={"Cookie": cookie}, allow_redirects=False)
         self.assertEqual(response.status, 303)
         if destination in ("desktop", "account", "keys"):
             self.assertEqual(response.headers["Location"], "/connect/" + destination)
@@ -180,6 +183,28 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((signed["iss"],signed["aud"]), (ORIGIN,self.pin))
             self.assertEqual((await self.client.post(path, data=fields, headers=self.auth)).status, 401)
 
+    async def test_pending_signin_ends_with_its_browser_session(self):
+        for reason in ("logout", "switch", "expiry"):
+            with self.subTest(reason=reason):
+                browser = await self.login("first")
+                verifier = secrets.token_urlsafe(32)
+                challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+                now = router.time.monotonic()
+                # Issue a fresh code just before the browser session expires.
+                issued = now + 43190 if reason == "expiry" else now
+                with patch.object(router, "time", SimpleNamespace(monotonic=lambda: issued)):
+                    response = await self.client.post("/connect/grant/" + self.pin, headers=browser,
+                                                      data={"challenge":challenge})
+                    code = (await response.json())["code"]
+                if reason == "logout":
+                    self.assertEqual((await self.client.post("/connect/logout", headers=browser)).status, 200)
+                elif reason == "switch":
+                    await self.login("second", previous=browser)
+                with patch.object(router, "time", SimpleNamespace(monotonic=lambda: issued + 15)):
+                    response = await self.client.post("/connect/redeem/" + self.pin, headers=self.auth,
+                                                      data={"code":code, "verifier":verifier})
+                    self.assertEqual(response.status, 401)
+
     async def test_desktop_registers_two_hosts_and_keeps_their_owners_separate(self):
         from desktop_host import pairing
         import sqlite3
@@ -239,9 +264,13 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             if r.status == 200:
                 break
             await asyncio.sleep(.01)
-        self.assertEqual((await r.json())["certificate"], self.cert)
+        peer = await r.json()
+        self.assertEqual(peer["certificate"], self.cert)
+        route = "/connect/wire/" + self.pin
+        guest_peer = await (await self.client.get(path, headers=guest)).json()
+        connection = {"connection":guest_peer["connection"]}
         for body in [b"first TLS record", b"fresh TLS record"]:
-            wire = await self.client.ws_connect("/connect/wire/" + self.pin, headers=guest)
+            wire = await self.client.ws_connect(route, params=connection, headers=guest)
             ticket = (await control.receive_json(timeout=2))["connect"]
             attach = await self.client.ws_connect(f"/connect/attach/{self.pin}/{ticket}", headers=self.auth)
             await wire.send_bytes(body)
@@ -250,6 +279,10 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await wire.receive_bytes(timeout=2), b"reply")
             await wire.close()
             await attach.close()
+        switched = await self.login("first", previous=guest)
+        with self.assertRaises(WSServerHandshakeError) as rejected:
+            await self.client.ws_connect(route, params=connection, headers=switched)
+        self.assertEqual(rejected.exception.status, 401)
         await control.close()
 
     async def test_relay_serves_its_own_client_and_exact_enrollment(self):

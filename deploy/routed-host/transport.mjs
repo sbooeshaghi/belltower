@@ -4,8 +4,8 @@ function base64url(bytes) {
   return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
 
-export async function openWorkspaceSession(pin, certificate) {
-  const request = await workspaceFetch(pin, certificate);
+export async function openWorkspaceSession(pin, peer) {
+  const request = await workspaceFetch(pin, peer);
   const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const challenge = base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
   const grant = await fetch('/connect/grant/' + pin, {method:'POST', body:new URLSearchParams({challenge}), redirect:'error'});
@@ -18,9 +18,9 @@ export async function openWorkspaceSession(pin, certificate) {
 }
 
 // Adapt the host's encrypted HTTP stream to the same fetch interface used locally.
-export async function workspaceFetch(pin, certificate) {
+export async function workspaceFetch(pin, {certificate, connection}) {
   await initialize();
-  const transport = new WorkspaceTransport(pin, certificate);
+  const transport = new WorkspaceTransport(pin, certificate, connection);
   return async (path, options = {}) => {
     const signal = options.signal ?? new AbortController().signal;
     signal.throwIfAborted();

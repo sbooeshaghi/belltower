@@ -639,11 +639,6 @@ fn preview_export_content(content: &str, limit: usize) -> String {
     }
 }
 
-fn format_cost_or_na(cost: Option<f64>) -> String {
-    cost.map(|usd| format!("${usd:.6}"))
-        .unwrap_or_else(|| "na".into())
-}
-
 pub(crate) fn render_queue_output(inspection: &SessionQueueInspection) -> String {
     let mut lines = vec![format!(
         "Queue session={} runtime={} pending_approvals={} queued_messages={} cancel_requested={} pending_steer={}",
@@ -1007,17 +1002,37 @@ fn render_tree_branch_entry(branch: &BranchInspection) -> String {
     )
 }
 
+fn render_turn_usage(turn: &TraceTurnInspection) -> String {
+    let tokens = match &turn.usage {
+        Some(usage) if usage.is_reported() => usage.total_tokens.to_string(),
+        Some(usage) if usage.total_tokens > 0 => format!("{}+", usage.total_tokens),
+        _ => "na".to_owned(),
+    };
+    let charges = [
+        ("reported", turn.reported_cost_usd),
+        ("configured", turn.configured_cost_usd),
+        ("estimated", turn.cost.as_ref().map(|cost| cost.total_usd)),
+    ]
+    .into_iter()
+    .filter_map(|(label, cost)| {
+        let usd = cost?;
+        // Turn inspection sums floats. Suppress binary rounding noise without
+        // displaying a small nonzero estimate as a free call.
+        let amount = match bt_core::Decimal::try_from(usd) {
+            Ok(value) if !value.is_zero() || usd == 0.0 => value.to_string(),
+            _ => usd.to_string(),
+        };
+        Some(format!("${amount} {label}"))
+    })
+    .collect::<Vec<_>>();
+    if charges.is_empty() {
+        format!("tokens={tokens} Charges unavailable")
+    } else {
+        format!("tokens={tokens} {}", charges.join(" · "))
+    }
+}
+
 fn render_trace_turn_entry(turn: &TraceTurnInspection) -> String {
-    let usage = turn
-        .usage
-        .as_ref()
-        .map(|usage| format!("tokens={}", usage.total_tokens))
-        .unwrap_or_else(|| "tokens=na".to_owned());
-    let cost = turn
-        .cost
-        .as_ref()
-        .map(|cost| format!("cost=${:.6}", cost.total_usd))
-        .unwrap_or_else(|| "cost=na".to_owned());
     let latency = turn
         .latency_ms
         .map(|latency| format!("latency={}ms", latency))
@@ -1054,7 +1069,7 @@ fn render_trace_turn_entry(turn: &TraceTurnInspection) -> String {
     let context = render_context_manifest_summary(turn);
 
     format!(
-        "{} branch={} {} {} source={} resumed_from={} status={} finish={} llm_calls={} approvals={} resumed_after_approval={} raw_chunks={} {} {} {} {} event_spans={} {}",
+        "{} branch={} {} {} source={} resumed_from={} status={} finish={} llm_calls={} approvals={} resumed_after_approval={} raw_chunks={} {} {} {} event_spans={} {}",
         short_id_string(&turn.turn_id.to_string()),
         short_id_string(&turn.branch_id.to_string()),
         turn.provider,
@@ -1072,8 +1087,7 @@ fn render_trace_turn_entry(turn: &TraceTurnInspection) -> String {
         },
         turn.raw_chunk_count,
         latency,
-        usage,
-        cost,
+        render_turn_usage(turn),
         context,
         render_trace_event_counts(&turn.event_counts),
         tools,
