@@ -2739,13 +2739,8 @@ fn question_choice_selection_uses_arrow_keys() {
     assert!(text.contains("› 2.  safe"));
 }
 
-#[test]
-fn question_drafts_stay_with_the_displayed_prompt() {
-    let mut app = test_app();
-    app.handle_paste("original chat draft");
-    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
-    assert!(app.bottom_shell.menu_draft.is_some());
-    let mut queue = SessionQueueInspection {
+fn question_queue(app: &ChatApp) -> SessionQueueInspection {
+    SessionQueueInspection {
         session_id: app.session_id,
         runtime_state: SessionRuntimeState::WaitingOnInput,
         cancel_requested: false,
@@ -2762,7 +2757,16 @@ fn question_drafts_stay_with_the_displayed_prompt() {
             settings_revision_id: default_settings_revision_id(),
             requested_at: OffsetDateTime::UNIX_EPOCH,
         }],
-    };
+    }
+}
+
+#[test]
+fn question_drafts_stay_with_the_displayed_prompt() {
+    let mut app = test_app();
+    app.handle_paste("original chat draft");
+    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    assert!(app.bottom_shell.menu_draft.is_some());
+    let mut queue = question_queue(&app);
     app.apply_queue_inspection(queue.clone());
     app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     app.flush_pending_escape_prefix_if_expired(
@@ -5230,6 +5234,7 @@ async fn local_branch_selection_replaces_history_and_discards_a_late_refresh() {
     app.apply_loaded_transcript(page(9, "Original branch"));
     app.pending_message_submissions
         .push_back(super::PendingMessageSubmission {
+            message_id: MessageId::new(),
             branch_id: original,
             preview: "Original follow-up".into(),
             handle: tokio::spawn(std::future::pending()),
@@ -5454,5 +5459,341 @@ async fn refresh_and_failed_send_replay_cannot_skip_buffered_chunks_or_terminal_
         assert_eq!(printed.matches("Recovered output.").count(), 1, "{printed}");
         assert_eq!(printed.matches("Recovered").count(), 1);
         assert_eq!(printed.matches("output.").count(), 1);
+    }
+}
+
+async fn submission_fixture() -> (ChatApp, tokio::net::TcpListener) {
+    let mut app = test_app();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    app.client = BelltowerClient::new_with_auth_token(
+        format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap(),
+        "fixture-token",
+    )
+    .unwrap();
+    app.last_metadata_refresh = Instant::now();
+    (app, listener)
+}
+
+async fn capture_submission(
+    listener: &tokio::net::TcpListener,
+) -> (tokio::net::TcpStream, bt_protocol::SendMessageRequest) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let request = capture_request_body(&mut socket).await;
+        (socket, request)
+    })
+    .await
+    .unwrap()
+}
+
+async fn answer_empty_refresh(app: &mut ChatApp, listener: &tokio::net::TcpListener) {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let session_id = app.session_id;
+    let (mut refresh, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut reader = BufReader::new(&mut refresh).lines();
+    assert!(
+        reader
+            .next_line()
+            .await
+            .unwrap()
+            .unwrap()
+            .starts_with("GET ")
+    );
+    while !reader.next_line().await.unwrap().unwrap().is_empty() {}
+    respond_json(
+        &mut refresh,
+        &bt_protocol::SessionEventsResponse {
+            session_id,
+            events: vec![],
+            last_seq_id: None,
+        },
+    )
+    .await;
+    wait_for_front_command(app).await;
+    app.poll_command_completion().await.unwrap();
+}
+
+#[tokio::test]
+async fn retry_lost_message_response_reuses_exact_receipt_until_dropped() {
+    use tokio::io::AsyncWriteExt;
+    let (mut app, listener) = submission_fixture().await;
+    let session_id = app.session_id;
+    let original = app.branch_id;
+    let body = "Measure ΔT\nfor all wells.";
+    app.handle_paste(body);
+    app.send_input().await.unwrap();
+    let (socket, first) = capture_submission(&listener).await;
+    // The server accepted this exact request but the reply never arrived.
+    drop(socket);
+    finish_foreground_submission(&mut app).await;
+    assert_eq!(app.composer.input, body);
+    assert_eq!(app.composer.cursor, body.len());
+    assert!(!app.active_turn.live);
+    // Only a read may follow a lost acknowledgement without a new Enter.
+    answer_empty_refresh(&mut app, &listener).await;
+
+    app.active_turn.live = true;
+    app.send_input().await.unwrap();
+    let (socket, retry) = capture_submission(&listener).await;
+    assert_eq!(retry, first);
+    app.handle_paste("new edit");
+    drop(socket);
+    finish_background_submission(&mut app).await;
+    assert_eq!(app.composer.input, "new edit");
+    assert_eq!(app.composer.kill_buffer, body);
+
+    app.composer.input.clear();
+    app.composer.cursor = 0;
+    app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
+    app.send_input().await.unwrap();
+    let (mut socket, again) = capture_submission(&listener).await;
+    assert_eq!(again, first);
+    let error = serde_json::to_string(&bt_protocol::ErrorEnvelope::new(
+        ErrorClass::Protocol,
+        "message_dropped",
+        "Queue cleared.",
+        false,
+    ))
+    .unwrap();
+    socket
+        .write_all(
+            format!(
+                "HTTP/1.1 410 Gone\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{error}",
+                error.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    finish_background_submission(&mut app).await;
+    assert_eq!(app.composer.input, body);
+    app.send_input().await.unwrap();
+    let (mut socket, fresh) = capture_submission(&listener).await;
+    assert_ne!(fresh.message.message_id, first.message.message_id);
+    assert_eq!(fresh.branch_id, original);
+    respond_json(
+        &mut socket,
+        &SendMessageResponse {
+            session_id,
+            branch_id: original,
+            outcome: SendMessageOutcome::Queued { position: 1 },
+        },
+    )
+    .await;
+    finish_background_submission(&mut app).await;
+    assert!(app.composer.input.is_empty());
+}
+
+async fn finish_background_submission(app: &mut ChatApp) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !app
+            .pending_message_submissions
+            .front()
+            .unwrap()
+            .handle
+            .is_finished()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    app.poll_message_submission_completion().await.unwrap();
+}
+
+#[tokio::test]
+async fn retry_receipt_requires_same_chat_branch_and_text_and_retires_on_ack() {
+    let (mut app, listener) = submission_fixture().await;
+    let session = app.session_id;
+    let branch = app.branch_id;
+    let other = BranchId::new();
+    let text = "Plot all wells";
+    app.active_turn.live = true;
+    app.start_send_text(text.into());
+    let (socket, first) = capture_submission(&listener).await;
+    app.branch_id = other;
+    drop(socket);
+    finish_background_submission(&mut app).await;
+    assert!(app.composer.input.is_empty());
+    assert!(app.composer.kill_buffer.is_empty());
+
+    for (session_id, branch_id, input, retry) in [
+        (session, other, text, false),
+        (SessionId::new(), branch, text, false),
+        (session, branch, "Plot one well", false),
+        (session, branch, text, true),
+        (session, branch, text, false),
+    ] {
+        app.session_id = session_id;
+        app.branch_id = branch_id;
+        app.active_turn.live = !retry;
+        app.handle_paste(input);
+        app.send_input().await.unwrap();
+        let (mut socket, request) = capture_submission(&listener).await;
+        assert_eq!(request.branch_id, branch_id);
+        assert_eq!(request.message.text_parts().next(), Some(input));
+        if retry {
+            assert_eq!(request, first);
+        } else {
+            assert_ne!(request.message.message_id, first.message.message_id);
+        }
+        respond_json(
+            &mut socket,
+            &SendMessageResponse {
+                session_id,
+                branch_id,
+                outcome: SendMessageOutcome::Dispatched,
+            },
+        )
+        .await;
+        finish_background_submission(&mut app).await;
+        // Re-acknowledging a completed turn won't trigger a new stream event.
+        assert_eq!(app.active_turn.live, !retry);
+        assert!(app.active_turn.pending_user_message_id.is_none());
+        assert!(app.composer.input.is_empty());
+    }
+}
+
+async fn finish_foreground_submission(app: &mut ChatApp) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !app.pending_send.as_ref().unwrap().is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    app.poll_send_completion().await.unwrap();
+}
+
+#[tokio::test]
+async fn retry_during_submission_posts_once_until_ack_or_failure() {
+    for accepted in [true, false] {
+        let (mut app, listener) = submission_fixture().await;
+        let text = "Plot all wells";
+        app.handle_paste(text);
+        app.send_input().await.unwrap();
+        let (mut original, first) = capture_submission(&listener).await;
+        app.handle_paste(text);
+        app.send_input().await.unwrap();
+        // Neither response order can restore a stale draft if the second
+        // Enter cannot start a second POST while the first is unconfirmed.
+        assert!(app.pending_message_submissions.is_empty());
+        let ack = SendMessageResponse {
+            session_id: app.session_id,
+            branch_id: app.branch_id,
+            outcome: SendMessageOutcome::Queued { position: 1 },
+        };
+        if accepted {
+            respond_json(&mut original, &ack).await;
+        }
+        drop(original);
+        finish_foreground_submission(&mut app).await;
+        assert!(!app.active_turn.live);
+        assert!(app.active_turn.pending_user_message_id.is_none());
+        if !accepted {
+            assert_eq!(app.composer.input, text);
+            // The failure schedules a read. Complete it before the explicit retry.
+            answer_empty_refresh(&mut app, &listener).await;
+            app.send_input().await.unwrap();
+            let (mut retry, second) = capture_submission(&listener).await;
+            assert_eq!(first, second);
+            app.handle_paste(text);
+            app.send_input().await.unwrap();
+            assert_eq!(app.pending_message_submissions.len(), 1);
+            respond_json(&mut retry, &ack).await;
+            finish_background_submission(&mut app).await;
+        }
+        assert!(app.composer.input.is_empty());
+        assert!(app.composer.kill_buffer.is_empty());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn retry_after_journal_confirmation_is_an_intentional_new_message() {
+    let (mut app, listener) = submission_fixture().await;
+    app.active_turn.live = true;
+    let text = "Plot all wells";
+    app.start_send_text(text.into());
+    let (socket, first) = capture_submission(&listener).await;
+    app.apply_stream_event(event(
+        7,
+        EventPayload::MessageAppended {
+            message: first.message.clone(),
+        },
+    ));
+    drop(socket);
+    finish_background_submission(&mut app).await;
+    assert!(app.composer.input.is_empty());
+    app.start_send_text(text.into());
+    let (mut socket, next) = capture_submission(&listener).await;
+    assert_ne!(first.message.message_id, next.message.message_id);
+    respond_json(
+        &mut socket,
+        &SendMessageResponse {
+            session_id: app.session_id,
+            branch_id: app.branch_id,
+            outcome: SendMessageOutcome::Queued { position: 1 },
+        },
+    )
+    .await;
+    finish_background_submission(&mut app).await;
+}
+
+#[tokio::test]
+async fn retry_restores_chat_behind_question_and_menu_without_inserting_an_answer() {
+    for menu in [false, true] {
+        let (mut app, listener) = submission_fixture().await;
+        app.active_turn.live = true;
+        let text = "Plot all wells";
+        app.start_send_text(text.into());
+        let (socket, _) = capture_submission(&listener).await;
+        // A question may arrive behind an already-open command menu.
+        if menu {
+            app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+            assert!(app.bottom_shell.menu_draft.is_some());
+        }
+        let mut queue = question_queue(&app);
+        app.apply_queue_inspection(queue.clone());
+        if !menu {
+            app.handle_paste("my answer");
+            app.composer.kill_buffer = "answer fragment".into();
+        }
+        drop(socket);
+        finish_background_submission(&mut app).await;
+        let answer = app
+            .bottom_shell
+            .menu_draft
+            .as_ref()
+            .unwrap_or(&app.composer);
+        assert_eq!(answer.input, if menu { "" } else { "my answer" });
+        assert_eq!(
+            answer.kill_buffer,
+            if menu { "" } else { "answer fragment" }
+        );
+        queue.pending_inputs.clear();
+        queue.runtime_state = SessionRuntimeState::Working;
+        app.apply_queue_inspection(queue);
+        if menu {
+            app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            app.flush_pending_escape_prefix_if_expired(
+                Instant::now() + ESCAPE_PREFIX_TIMEOUT + Duration::from_millis(1),
+            );
+        }
+        assert_eq!(app.composer.input, text);
+        assert_eq!(app.composer.cursor, text.len());
+        assert_eq!(
+            app.composer.kill_buffer,
+            if menu { "" } else { "my answer" }
+        );
     }
 }

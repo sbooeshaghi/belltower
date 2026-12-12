@@ -1263,13 +1263,6 @@ impl ChatApp {
         }
         if is_operator_shell_input(&text) {
             self.start_shell_command(text);
-        } else if self.pending_send.is_some()
-            || self.pending_approval.is_some()
-            || self.turn_is_busy()
-            || self.active_turn.live
-            || self.cancel_requested
-        {
-            self.start_background_message_submission(text);
         } else {
             self.start_send_text(text);
         }
@@ -1312,57 +1305,6 @@ impl ChatApp {
                 .map_err(|error| error.to_string())
         }));
         self.pending_send_started_at = Some(Instant::now());
-    }
-
-    pub(super) fn start_send_text(&mut self, text: String) {
-        self.pending_shell_command = None;
-        self.mark_live_turn_start();
-        self.active_turn.live = true;
-        let message = Message::text(Role::User, text);
-        self.active_turn.pending_user_message_id = Some(message.message_id);
-        self.set_task_status(
-            "Working",
-            Some(format!(
-                "{} ({})",
-                self.connection_id,
-                self.effective_model()
-            )),
-        );
-        let client = self.client.clone();
-        let session_id = self.session_id;
-        let branch_id = self.branch_id;
-        self.pending_send = Some(tokio::spawn(async move {
-            client
-                .send_message(session_id, &SendMessageRequest { branch_id, message })
-                .await
-                .map(PendingSendCompletion::MessageSubmitted)
-                .map_err(|error| error.to_string())
-        }));
-        self.pending_send_started_at = Some(Instant::now());
-    }
-
-    pub(super) fn start_background_message_submission(&mut self, text: String) {
-        let preview = truncate_detail(&text);
-        let client = self.client.clone();
-        let session_id = self.session_id;
-        let branch_id = self.branch_id;
-        self.pending_message_submissions
-            .push_back(PendingMessageSubmission {
-                branch_id,
-                preview,
-                handle: tokio::spawn(async move {
-                    client
-                        .send_message(
-                            session_id,
-                            &SendMessageRequest {
-                                branch_id,
-                                message: Message::text(Role::User, text),
-                            },
-                        )
-                        .await
-                        .map_err(|error| error.to_string())
-                }),
-            });
     }
 
     pub(super) fn start_shell_command(&mut self, raw_input: String) {
