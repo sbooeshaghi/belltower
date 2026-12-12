@@ -28,7 +28,7 @@ let subject = owner, failFirstPost = true;
 const guestRequests = new Set();
 let modelKey = {kind:'model',id:'openrouter',label:'OpenRouter',configured:false,stored:false,writable:true};
 let catalogRequests = 0;
-let duplicateName = false, textOnly = false, pending = [], exactCall, readiness = 'ready', peerError, workspaceError;
+let duplicateName = false, textOnly = false, pending = [], exactCall, readiness = 'ready', peer, workspaceError;
 const index = await readFile(new URL('index.html', assets), 'utf8');
 const browser = await chromium.launch({
   executablePath:process.env.CHROME_EXECUTABLE || undefined, headless:true,
@@ -41,10 +41,18 @@ try {
     const req = intercept.request(), url = new URL(req.url());
     if (url.origin !== site) return intercept.abort();
     const path = url.pathname, json = value => intercept.fulfill({json:value});
-    if (peerError) {
+    if (peer && path.startsWith('/connect/')) {
       if (path === host) return intercept.fulfill({contentType:'text/html',
-        body:'<p id="loading"></p><script type="module" src="/connect/bootstrap.mjs"></script>'});
-      if (path === '/connect/hosts/'+host.split('/')[2]) return peerError === 'network' ? intercept.abort() : intercept.fulfill(peerError);
+        body:index.replace('/workspace/app.mjs','/connect/bootstrap.mjs')});
+      if (path === '/connect/hosts/'+host.split('/')[2]) return peer === 'network' ? intercept.abort() : intercept.fulfill(peer);
+      if (path === '/connect/desktop/account') return intercept.abort();
+      if (path === '/connect/login/'+host.split('/')[2]) return intercept.fulfill({
+        contentType:'text/html',body:`<script>location.replace('${host}')</script>`});
+      if (path === '/connect/transport.mjs') return intercept.fulfill({contentType:'text/javascript',body:`
+        export async function openWorkspaceSession() {
+          const request = (path, init) => fetch(path, {...init, headers:{...init?.headers, 'X-Fixture-Host':location.pathname}});
+          return {request, account:{subject:${JSON.stringify(subject)}}};
+        }`});
       const name = path.split('/').at(-1);
       const source = path.startsWith('/connect/assets/') ? new URL(name,assets) : new URL('../routed-host/'+name,import.meta.url);
       return intercept.fulfill({contentType:'text/javascript',body:await readFile(source)});
@@ -169,6 +177,7 @@ try {
     if (exactCall && path.endsWith('/chat/events/'+exactCall.event_id)) return json(exactCall);
     if (path.endsWith('/chat/window')) return json({events:[],context:pending,older:null,cursor:pending.at(-1)?.seq_id ?? 0});
     if (path.endsWith('/events/stream')) {
+      if (peer?.status === 401) return intercept.abort();
       await new Promise(resolve => setTimeout(resolve,150));
       return intercept.fulfill({contentType:'text/event-stream',body:': heartbeat\n\n'}).catch(() => {});
     }
@@ -203,11 +212,11 @@ try {
     [{status:404}, 'This host is not enrolled.'],
     [{status:401}, 'Sign in to open this workspace.'],
   ]) {
-    peerError = failure;
+    peer = failure;
     await page.goto(site+host);
     await page.locator('#loading').getByText(message,{exact:false}).waitFor();
   }
-  peerError = null;
+  peer = null;
   workspaceError = 'The host is online, but the workspace could not start. Ask the host operator to check Docker.';
   await open(host,first,labChat);
   await page.locator('#loading').getByText(workspaceError,{exact:true}).waitFor();
@@ -846,11 +855,64 @@ try {
   await open(clone,first,labChat);
   await waitForReply(clone,first,labChat);
   assert.notEqual(await reply.inputValue(),draftReply);
-  subject = lior;
+
+  // Exercise a failed wire, then a tab returning before its next stream request.
+  const postsBeforeExpiry = posts.length;
+  peer = {json:{connection:'original'}};
   await open(host,first,labChat);
   await waitForReply(host,first,labChat);
+  const restore = () => page.evaluate(() => dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+  await reply.focus();
+  peer = {status:503,json:{code:'host_offline', connection:'original'}};
+  const offline = page.waitForResponse(response => response.url().includes('/connect/hosts/') && response.status() === 503);
+  await restore();
+  await offline;
+  await reply.waitFor();
+  assert.equal(await reply.evaluate(field => field === document.activeElement),true);
+  assert.equal(await reply.inputValue(),draftReply);
+  peer = {status:401};
+  await page.getByRole('button',{name:'Sign in with ORCID'}).waitFor();
+  assert.equal(page.url(),replyPath(host,first,labChat));
+  assert.equal(await reply.isVisible(),false);
+  peer = {json:{connection:'renewed'}};
+  await page.getByRole('button',{name:'Sign in with ORCID'}).click();
+  await waitForReply(host,first,labChat);
+  assert.equal(await reply.inputValue(),draftReply);
+  subject = lior;
+  peer = {json:{connection:'other'}};
+  const reopened = page.waitForEvent('load');
+  await restore();
+  await reopened;
+  await waitForReply(host,first,labChat);
   assert.notEqual(await reply.inputValue(),draftReply);
+
+  // Two visible windows can change focus without visibilitychange. A delayed
+  // check for the old account must not reveal its draft after the next focus.
+  await reply.fill('Private to the second account');
+  const peerURL = site+'/connect/hosts/'+host.split('/')[2];
+  const focus = () => page.evaluate(() => dispatchEvent(new Event('focus')));
+  async function holdProbe() {
+    let receive;
+    const held = new Promise(resolve => { receive = resolve; });
+    await page.route(peerURL, receive, {times:1});
+    await Promise.all([page.waitForRequest(peerURL),focus()]);
+    return held;
+  }
+  const stale = await holdProbe();
   subject = owner;
+  const fresh = await holdProbe();
+  const staleResponse = page.waitForResponse(peerURL);
+  await stale.fulfill(peer);
+  await staleResponse;
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.equal(await reply.isVisible(),false);
+  // Both the directory and host are unavailable. The relay still knows the sign-in.
+  peer = {status:503,json:{code:'host_offline',connection:'replaced'}};
+  await fresh.fulfill(peer);
+  await page.locator('#loading').getByText('This host is offline.',{exact:false}).waitFor();
+  assert.equal(await reply.isVisible(),false);
+  assert.equal(posts.length,postsBeforeExpiry);
+  peer = null;
   await open(host,first,labChat);
   await waitForReply(host,first,labChat);
   assert.equal(await reply.inputValue(),draftReply);
