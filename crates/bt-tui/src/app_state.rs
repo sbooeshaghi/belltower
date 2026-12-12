@@ -70,7 +70,9 @@ impl ChatApp {
             detach_requested: false,
             pending_send: None,
             pending_send_started_at: None,
+            pending_send_message_id: None,
             pending_message_submissions: VecDeque::new(),
+            unconfirmed_messages: BTreeMap::new(),
             pending_commands: VecDeque::new(),
             command_chain_tail: None,
             command_task_detail: None,
@@ -623,6 +625,7 @@ impl ChatApp {
             handle.abort();
         }
         self.pending_send_started_at = None;
+        self.pending_send_message_id = None;
         self.pending_shell_command = None;
         self.active_turn.live = false;
         self.clear_live_turn_boundary();
@@ -801,7 +804,14 @@ impl ChatApp {
         self.set_transcript_output_width(width);
         self.set_input_view_width(composer_wrap_width(width));
         self.set_bottom_panel_view_width(width);
-        self.rebuild_committed_history_for_scrollback_reset();
+        // Until the turn finishes, the message list can lag behind lines
+        // already emitted by the stream. Repaint those cells in their original
+        // order, including pending appends, without resetting the stream cursor.
+        if self.active_turn.message_start.is_some() {
+            self.pending_history_entries.clear();
+        } else {
+            self.rebuild_committed_history_for_scrollback_reset();
+        }
         self.request_scrollback_reset(true);
     }
 

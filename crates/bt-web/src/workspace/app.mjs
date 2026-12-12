@@ -382,6 +382,15 @@ function reasoningDetails(event, text, query, recorded, summary, exact) {
 }
 
 const validName = name => /^[\p{L}\p{N} ._-]{1,64}$/u.test(name);
+const replyDraftPrefix = 'belltower.reply-draft.v1.';
+
+function clearStoredReplyDrafts() {
+  try {
+    for (const key of Object.keys(sessionStorage)) {
+      if (key.startsWith(replyDraftPrefix)) sessionStorage.removeItem(key);
+    }
+  } catch {}
+}
 
 async function connect(hosted) {
   const dialog = $('connect-dialog');
@@ -389,7 +398,10 @@ async function connect(hosted) {
   const submit = form.querySelector('button');
   const nameKey = 'belltower.workspace.participant';
   let connected = false;
-  const client = liveClient(null, () => { if (connected || hosted) location.reload(); }, hosted ? '/w/'+encodeURIComponent(hosted.space) : '', hosted?.account.subject);
+  const client = liveClient(null, () => {
+    if (hosted) clearStoredReplyDrafts();
+    if (connected || hosted) location.reload();
+  }, hosted ? '/w/'+encodeURIComponent(hosted.space) : '', hosted?.account.subject);
   async function enter(name) {
     const chatListPath = '/chats?' + new URLSearchParams({activity_for:name});
     const listing = await client.json(chatListPath);
@@ -479,8 +491,23 @@ async function start() {
 
   const sessionPositions = new Map();
   const drafts = new Map();
-  // Chat views are rebuilt on navigation. Keep unsent and unacknowledged replies with the session.
+  // Keep the live composer and its request in memory. Only unsent text accompanies a tab navigation.
   const replies = new Map();
+  const replyDraftKey = id => replyDraftPrefix+JSON.stringify([hostedScope,hosted.account.subject,id]);
+  function readReplyDraft(id) {
+    if (hosted) {
+      try { return sessionStorage.getItem(replyDraftKey(id)) || ''; } catch {}
+    }
+    return '';
+  }
+  function storeReplyDraft(id, text) {
+    if (!hosted) return;
+    try {
+      const key = replyDraftKey(id);
+      if (text.trim()) sessionStorage.setItem(key,text);
+      else sessionStorage.removeItem(key);
+    } catch {}
+  }
   if (preview && !root && !state.chats.length) {
     state.chats.push({id:messageId(), title:'New chat', messages:[]});
     save();
@@ -1116,7 +1143,7 @@ async function start() {
 
   function chatView(session, branch, toolCount) {
     const id = session.session_id;
-    if (!replies.has(id)) replies.set(id, {text:''});
+    if (!replies.has(id)) replies.set(id, {text:readReplyDraft(id)});
     return {session, branch, toolCount, reply:replies.get(id), name:session.display_name || (session.session_id !== activeChat ? 'Subagent ' + (sessions.size || 1) : 'Task agent'),
       chat:sessionChat(live, session.session_id), blocks:[], events:[], eventIds:new Set(), approvals:new Map(), tools:new Map()};
   }
@@ -1239,14 +1266,24 @@ async function start() {
       void refreshWorkflow(task);
       refreshUsage(task);
       void loadFiles();
-      if (hosted) live.json('/sessions/'+task.session.session_id+'/audience').then(access => {
-        if (task !== root) return;
-        readers = access?.readers?.map(row => row.subject).filter(id => id !== state.name) ?? null;
-        renderPeople();
-        restoreAnchor(renderThread);
-        refreshMentionMenu?.();
-      }).catch(error => { if (task === root) setStatus(error.message); });
+      if (hosted) void loadAudience(task);
     }, 0));
+  }
+
+  function loadAudience(task) {
+    if (task.audiencePending) return task.audiencePending;
+    task.audiencePending = live.json('/sessions/'+task.session.session_id+'/audience').then(access => {
+      if (task !== root) return;
+      if (access.readers !== null && !Array.isArray(access.readers)) throw new Error('Could not read the chat members.');
+      readers = access.readers?.map(row => row.subject).filter(id => id !== state.name) ?? null;
+      task.audienceReady = true;
+      renderPeople();
+      restoreAnchor(renderThread);
+      refreshMentionMenu?.();
+    }).catch(error => {
+      if (task === root) setStatus(error.message);
+    }).finally(() => { task.audiencePending = null; });
+    return task.audiencePending;
   }
 
   function refreshWorkflow(task = root) {
@@ -1836,6 +1873,16 @@ async function start() {
     accountMenu.close(); openSettings(item.dataset.section,$('my-profile'));
   };
   $('profile-account').onclick = () => { $('profile-dialog').close(); openSettings('account',$('my-profile')); };
+  $('signout').addEventListener('submit', () => {
+    clearStoredReplyDrafts();
+    for (const reply of replies.values()) {
+      reply.text = '';
+      delete reply.attachment;
+      delete reply.pendingPost;
+    }
+    input.value = '';
+    updateComposer();
+  });
   $('account-edit').onclick = () => openProfile(state.name,true);
   $('profile-form').onsubmit = event => {
     event.preventDefault();
@@ -2291,7 +2338,7 @@ async function start() {
   $('show-search').onclick = async () => {
     if (chatMenu.visible()) {
       const id = menuId;
-      chatMenu.close(); leaveDirect();
+      chatMenu.close(); leaveConversationOverlay();
       if (activeChat !== id) {
         if (live) await openLiveTask(id); else openChat(id);
         if (activeChat !== id) return;
@@ -2362,14 +2409,22 @@ async function start() {
     if (selected?.reply) delete selected.reply.attachment;
     updateComposer(); input.focus();
   };
-  input.addEventListener('input', updateComposer);
+  function editReply() {
+    if (live && selected) {
+      const {reply,session} = selected;
+      reply.text = input.value;
+      storeReplyDraft(session.session_id, reply.submittedText === reply.text.trim() ? '' : reply.text);
+    }
+    updateComposer();
+  }
+  input.addEventListener('input', editReply);
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && state.enterToSend) {
       event.preventDefault();
       $('composer').requestSubmit();
     }
   });
-  async function postLiveMessage(view, text, attachment, people, submission = view) {
+  async function postLiveMessage(view, text, attachment, people, submission = view, {audienceRoot,beforeDispatch} = {}) {
     const participant = state.name, branch = view.branch;
     const pending = submission.pendingPost;
     if (!pending || pending.text !== text || pending.attachment !== attachment ||
@@ -2380,10 +2435,20 @@ async function start() {
       const agent = mentionsAgent(outgoing);
       if (textOnly && agent) throw new Error('Use a containerized workspace to ask the agent.');
       const chat = textOnly || (!agent && addressesPerson(parts));
+      if (audienceRoot && hosted && !agent && !chat && text.trimStart().startsWith('@')) {
+        // A name may be unique in this chat even when it is ambiguous in the workspace.
+        if (!audienceRoot.audienceReady) {
+          void loadAudience(audienceRoot);
+          throw new Error('Wait for the chat members to load, then send again.');
+        }
+        const aliases = hosted.members.flatMap(member => mentionOptions([member]));
+        if (addressesPerson(mentionParts(text,aliases))) throw new Error('Choose a person from the chat’s mention menu.');
+      }
       submission.pendingPost = {text, attachment, participant, branch, chat, outgoing, id:messageId(), at:wireTime()};
     }
     const {id, at, chat, outgoing} = submission.pendingPost;
     if (!chat && textOnly) throw new Error('This workspace only permits messages to people.');
+    beforeDispatch?.();
     const path = '/sessions/'+view.session.session_id;
     if (chat) {
       await live.json(path+'/chat', {branch_id:branch, message_id:id, participant, text:outgoing, ...(attachment ? {images:[attachment.image]} : {})});
@@ -2405,17 +2470,29 @@ async function start() {
     if (live) {
       const view = selected;
       if (!view?.branch || view.reply.sending) return;
-      const {reply} = view, submitted = input.value;
+      const {reply} = view, submitted = input.value, id = view.session.session_id;
       reply.sending = true;
       reply.error = '';
       setStatus('');
       updateComposer();
       try {
-        await postLiveMessage(view, text, attachment, chatMentions(), reply);
+        await postLiveMessage(view, text, attachment, chatMentions(), reply, {
+          audienceRoot:root,
+          beforeDispatch() {
+            reply.submittedText = text;
+            // A lost acknowledgment must not turn submitted text into a fresh draft on reload.
+            storeReplyDraft(id,'');
+          },
+        });
+        delete reply.submittedText;
         if (reply.attachment === attachment) delete reply.attachment;
         if (reply.text === submitted) reply.text = '';
         if (selected?.reply === reply && input.value === submitted) input.value = '';
       } catch (error) {
+        if (error.code === 'message_dropped') {
+          delete reply.submittedText;
+          if (reply.text === submitted) storeReplyDraft(id,submitted);
+        }
         reply.error = error.message;
         if (selected?.reply === reply) setStatus(reply.error);
       } finally {
@@ -2966,7 +3043,7 @@ async function start() {
     warmCatalog();
     setInterval(warmCatalog, 300_000);
     $('mention-agent').hidden = false;
-    refreshMentionMenu = bindMentions(input, $('mention-agent'), $('mention-options'), chatMentions, updateComposer, !textOnly);
+    refreshMentionMenu = bindMentions(input, $('mention-agent'), $('mention-options'), chatMentions, editReply, !textOnly);
     if (hosted) {
       const refresh = () => {
         if (!document.hidden) void refreshDirectory().catch(() => {}); // Keep the cached roster while offline.

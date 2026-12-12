@@ -903,13 +903,13 @@ impl ChatApp {
         )
     }
 
-    pub(super) fn visible_input_lines(&self) -> (Vec<String>, u16, u16) {
+    pub(super) fn visible_input_lines(&self, height: u16) -> (Vec<String>, u16) {
         let mut lines = self.input_visual_lines();
         let (_, cursor_row) = self.input_cursor_position();
         while lines.len() <= usize::from(cursor_row) {
             lines.push(String::new());
         }
-        let content_height = self.input_panel_height().max(1);
+        let content_height = height.max(1);
         let scroll_row = cursor_row.saturating_sub(content_height.saturating_sub(1));
         let start = usize::from(scroll_row);
         let end = (start + usize::from(content_height)).min(lines.len());
@@ -918,7 +918,7 @@ impl ChatApp {
         } else {
             vec![String::new()]
         };
-        (visible, scroll_row, content_height)
+        (visible, scroll_row)
     }
 
     pub(super) fn current_command_menu_items(&self) -> Vec<CommandMenuItem> {
@@ -1263,13 +1263,6 @@ impl ChatApp {
         }
         if is_operator_shell_input(&text) {
             self.start_shell_command(text);
-        } else if self.pending_send.is_some()
-            || self.pending_approval.is_some()
-            || self.turn_is_busy()
-            || self.active_turn.live
-            || self.cancel_requested
-        {
-            self.start_background_message_submission(text);
         } else {
             self.start_send_text(text);
         }
@@ -1312,57 +1305,6 @@ impl ChatApp {
                 .map_err(|error| error.to_string())
         }));
         self.pending_send_started_at = Some(Instant::now());
-    }
-
-    pub(super) fn start_send_text(&mut self, text: String) {
-        self.pending_shell_command = None;
-        self.mark_live_turn_start();
-        self.active_turn.live = true;
-        let message = Message::text(Role::User, text);
-        self.active_turn.pending_user_message_id = Some(message.message_id);
-        self.set_task_status(
-            "Working",
-            Some(format!(
-                "{} ({})",
-                self.connection_id,
-                self.effective_model()
-            )),
-        );
-        let client = self.client.clone();
-        let session_id = self.session_id;
-        let branch_id = self.branch_id;
-        self.pending_send = Some(tokio::spawn(async move {
-            client
-                .send_message(session_id, &SendMessageRequest { branch_id, message })
-                .await
-                .map(PendingSendCompletion::MessageSubmitted)
-                .map_err(|error| error.to_string())
-        }));
-        self.pending_send_started_at = Some(Instant::now());
-    }
-
-    pub(super) fn start_background_message_submission(&mut self, text: String) {
-        let preview = truncate_detail(&text);
-        let client = self.client.clone();
-        let session_id = self.session_id;
-        let branch_id = self.branch_id;
-        self.pending_message_submissions
-            .push_back(PendingMessageSubmission {
-                branch_id,
-                preview,
-                handle: tokio::spawn(async move {
-                    client
-                        .send_message(
-                            session_id,
-                            &SendMessageRequest {
-                                branch_id,
-                                message: Message::text(Role::User, text),
-                            },
-                        )
-                        .await
-                        .map_err(|error| error.to_string())
-                }),
-            });
     }
 
     pub(super) fn start_shell_command(&mut self, raw_input: String) {

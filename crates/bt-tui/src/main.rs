@@ -15,6 +15,7 @@ mod markdown;
 mod markdown_render;
 mod markdown_stream;
 mod message_render;
+mod message_submission;
 mod pending_views;
 mod runtime_loop;
 mod session_loader;
@@ -636,7 +637,9 @@ struct ChatApp {
     detach_requested: bool,
     pending_send: Option<JoinHandle<std::result::Result<PendingSendCompletion, String>>>,
     pending_send_started_at: Option<Instant>,
+    pending_send_message_id: Option<bt_core::MessageId>,
     pending_message_submissions: VecDeque<PendingMessageSubmission>,
+    unconfirmed_messages: BTreeMap<bt_core::MessageId, (SessionId, SendMessageRequest)>,
     /// Slash commands running off the event loop. Commands fired while
     /// another is pending queue up here: the VecDeque preserves submission
     /// order, tasks are chained so they execute serially against the server,
@@ -831,14 +834,15 @@ impl ApprovalMenuChoice {
 
 #[derive(Debug)]
 struct PendingMessageSubmission {
+    message_id: bt_core::MessageId,
     branch_id: BranchId,
     preview: String,
-    handle: JoinHandle<std::result::Result<SendMessageResponse, String>>,
+    handle: JoinHandle<message_submission::SubmissionResult>,
 }
 
 #[derive(Debug)]
 enum PendingSendCompletion {
-    MessageSubmitted(SendMessageResponse),
+    MessageSubmitted(message_submission::SubmissionResult),
     Ack,
 }
 
