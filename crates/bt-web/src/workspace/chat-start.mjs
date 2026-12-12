@@ -248,7 +248,15 @@ export function newChatComposer({hosted, personal, projectBase = '/workspace', w
     const search = button('Add web search', () => personal.open('search'), 'control');
     search.id = 'connect-search';
     for (const action of [connect,search]) action.setAttribute('aria-haspopup','dialog');
-    actions.append(connect,search);
+    const enable = button('Enable', async () => {
+      if (busy) return;
+      busy = true; update(); status.textContent = 'Waiting for Keychain…';
+      try { await personal.enableSearch(); status.textContent = ''; }
+      catch (error) { status.textContent = error.message; }
+      finally { busy = false; update(); }
+    }, 'control');
+    enable.id = 'enable-search';
+    actions.append(connect,search,enable);
     const hint = element('p','Connect a model to start chatting. Web search is optional.');
     hint.id = 'connect-hint';
     panel.querySelector('.draft-welcome').append(hint,actions);
@@ -298,13 +306,22 @@ export function newChatComposer({hosted, personal, projectBase = '/workspace', w
         model = effort = creation = null;
         save();
       }
-      panel.classList.toggle('needs-model',!conn);
-      find('connect-hint').hidden = Boolean(conn);
-      find('connect-llm').textContent = conn ? personal.modelName+' ⌄' : 'Connect to LLM';
+      const hint = find('connect-hint');
+      panel.classList.toggle('needs-model',!conn && !personal.checking && !personal.failed);
+      hint.hidden = Boolean(conn || personal.checking) && !personal.modelLocked && !personal.failed;
+      hint.textContent = personal.failed ? 'Could not check saved keys. Try again or send to retry.'
+        : personal.modelLocked ? 'macOS may ask to use your saved key when you send.'
+        : 'Connect a model to start chatting. Web search is optional.';
+      const actions = panel.querySelector('.welcome-actions');
+      actions.hidden = personal.checking;
+      find('connect-llm').textContent = conn ? personal.modelName+' ⌄' : personal.failed ? 'Retry' : 'Connect to LLM';
       find('connect-llm').title = conn ? 'Change model provider' : 'Connect to LLM';
       find('connect-llm').disabled = busy || Boolean(created);
       find('connect-search').disabled = busy;
       find('connect-search').textContent = personal.search ? 'Web search · '+personal.search : 'Add web search';
+      find('enable-search').hidden = !personal.searchLocked;
+      find('enable-search').disabled = busy;
+      find('enable-search').setAttribute('aria-label','Enable '+personal.search+' search');
       panel.querySelector('.draft-usage').hidden = !conn;
     }
     const id = model?.model_id || conn?.default_model;
@@ -374,9 +391,16 @@ export function newChatComposer({hosted, personal, projectBase = '/workspace', w
     event.preventDefault();
     const text = field.value.trim();
     if (busy || (!text && !attachment)) return;
-    if (personal && !connection() && !created) return personal.open('model');
     busy = true; update(); status.textContent = 'Sending…';
     try {
+      if (personal && !created) {
+        if (personal.modelLocked) status.textContent = 'Waiting for Keychain…';
+        if (!await personal.prepare()) {
+          status.textContent = '';
+          return personal.open('model');
+        }
+        status.textContent = 'Sending…';
+      }
       if (!created) {
         const words = Array.from((text || attachment.name).replace(/\s+/gu,' '));
         const title = words.length > 56 ? words.slice(0,55).join('').trimEnd()+'…' : words.join('');

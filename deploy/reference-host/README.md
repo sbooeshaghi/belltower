@@ -30,7 +30,7 @@ For unattended setup, set `BT_PUBLIC_ORIGIN`, `BT_INITIAL_OWNER`, `BT_ORCID_CLIE
 
 ## Provider keys
 
-Sign in as the installation owner designated by `BT_INITIAL_OWNER`. Open **Settings → Model providers** for OpenRouter or **Settings → Web search** for Exa. Use **Add key**, then **Test** to make an authenticated request. From the same row you can replace or remove a stored key. Environment-managed keys stay under the operator's control. The installation owner manages keys across all workspaces. Workspace invitations grant access to the configured services.
+Sign in as the installation owner designated by `BT_INITIAL_OWNER`. Open **Settings → API keys** for both OpenRouter and Exa. Use **Add host key**, then **Test** to make an authenticated request. From the same row you can replace or remove a stored key. Environment-managed keys stay under the operator's control. The installation owner manages keys across all workspaces. Workspace invitations grant access to the configured services.
 
 The site CLI uses the same store. For example, to provision OpenRouter and Exa from the terminal and select Exa as the search backend, run
 

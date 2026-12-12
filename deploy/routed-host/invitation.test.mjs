@@ -88,7 +88,7 @@ test('an invitation delivered to an open sharing screen replaces it and keeps th
   const reloads = [];
   page.location.reload = () => reloads.push(page.location.href);
   assert.equal(await prepareWorkspaceLink(page, state, assert.fail), 'share');
-  for (const hash of ['#dm/teammate', '#settings/models', '']) {
+  for (const hash of ['#dm/teammate', '#settings/keys', '']) {
     page.location.hash = hash;
     page.dispatchEvent(new Event('hashchange'));
   }

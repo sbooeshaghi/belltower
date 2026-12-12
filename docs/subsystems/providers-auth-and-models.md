@@ -170,10 +170,20 @@ explicitly.
 
 The Mac app's private server lists Keychain accounts using attributes.
 Background provider checks, host switches and sign-in cannot ask for
-Keychain consent. When an existing item needs consent, choose **Unlock and
-connect** for that provider. A one-time grant lasts only for that item in
+Keychain consent. A locked key keeps its provider selected. Sending a message
+requests model access before creating the chat or dispatching a reply.
+Denying access leaves the draft intact. Search is optional and has its own
+**Enable** control. A one-time grant lasts only for that item in
 the current private server process. Replacing or removing it invalidates
 the grant. The CLI retains its normal interactive access.
+
+**Settings → API keys** lists both model and search credentials. Account
+inventory is metadata only and loads independently of installation status.
+The owner chooses whether to copy a matching key. The router matches kind,
+ID, provider and endpoint. A routed host redeems a one-time host grant.
+For a private chat, the signed-in Mac app approves an installation challenge
+and its private server redeems the verifier, checks the ORCID and rechecks
+the configured target before storage. The browser receives status only.
 
 ## Provider Validation
 

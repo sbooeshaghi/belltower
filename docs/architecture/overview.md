@@ -12,6 +12,18 @@ The Mac app opens a private chat with a bundled native `bt-server`. The first se
 
 The user picks a host, a folder and, when sharing, a chat audience. Workspaces remain internal scopes for membership, execution and storage. The Mac combines local and verified host catalogs in its own navigation layer. Only chat labels and routing metadata need to cross views, never credentials, messages or filesystem access. Each host resolves its own saved providers. Authorizing a new host to use a personal key is a separate decision.
 
+The desktop may prepare a bounded number of known hosts for a verified
+account. Preparation opens a blank draft. It cannot join a space, send a
+message, change history, or publish a catalog. Switching still verifies the
+account, membership and destination before showing any cached page.
+
+API Keys combines installation status and the signed-in owner's matching
+account inventory. Account discovery returns only provider metadata. A local
+key takes precedence until the owner approves a change for this installation.
+On the Mac the private server redeems a one-time account grant against the
+configured target. A locked Keychain item is a saved choice. Background
+checks stay silent, and the composer can request access before dispatch.
+
 Choosing a remote host or starting isolated hosting is explicit. Neither action publishes the private chat or its folder. Docker provides isolation for group work. Linux native chat and personal remote access run independently of the Docker image download.
 
 The `bt-workspace` crate owns the local and container execution adapters and the worker binary. It uses the tool registry and project discovery code. The agent loop depends on the tool registry independently of workspace placement.

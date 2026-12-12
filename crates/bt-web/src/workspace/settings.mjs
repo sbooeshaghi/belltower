@@ -2,7 +2,7 @@ import {$} from './dom.mjs';
 import {providerKeySettings} from './provider-keys.mjs';
 
 export function bindSettings({mode, showWorkspace, hideWorkspace, loadApproval, modelCredentialsChanged}) {
-  const showKeys = providerKeySettings(mode,modelCredentialsChanged);
+  const {show:showKeys, accountChanged} = providerKeySettings(mode,modelCredentialsChanged);
   const links = [...$('settings-page').querySelectorAll('.settings-nav a')];
   const locationPath = () => location.pathname+location.search;
   const filter = $('settings-filter');
@@ -24,7 +24,7 @@ export function bindSettings({mode, showWorkspace, hideWorkspace, loadApproval, 
     }
   };
   function route() {
-    const match = /^#settings(?:\/(account|general|models|search|workspaces|connections))?$/.exec(location.hash);
+    const match = /^#settings(?:\/(account|general|keys|workspaces|connections))?$/.exec(location.hash);
     const open = Boolean(match);
     $('settings-page').hidden = !open;
     $('app').classList.toggle('in-settings',open);
@@ -38,7 +38,7 @@ export function bindSettings({mode, showWorkspace, hideWorkspace, loadApproval, 
     }
     hideWorkspace();
     const section = match[1] === 'connections' ? 'workspaces' : match[1] || 'general';
-    showKeys(({models:'model', search:'search'})[section]);
+    showKeys(section === 'keys');
     for (const link of links) {
       const name = link.hash.split('/')[1];
       $('settings-'+name).hidden = name !== section;
@@ -48,6 +48,7 @@ export function bindSettings({mode, showWorkspace, hideWorkspace, loadApproval, 
     if (section === 'general') void loadApproval();
 
   }
+  $('personal-provider-keys').onclick = event => { event.preventDefault(); open('keys'); };
   for (const link of links) link.onclick = event => {
     event.preventDefault();
     history.replaceState(history.state,'',locationPath()+link.hash);
@@ -72,5 +73,5 @@ export function bindSettings({mode, showWorkspace, hideWorkspace, loadApproval, 
   window.addEventListener('hashchange',route);
   // A history entry that changes both the query and the fragment may only emit popstate.
   window.addEventListener('popstate',route);
-  return {route,open};
+  return {route,open,accountChanged};
 }

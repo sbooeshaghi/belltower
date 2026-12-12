@@ -128,7 +128,7 @@ Expected result:
 
 ### Reuse a personal key
 
-You can approve a key for a standalone CLI without enabling remote access. To save a key in advance, sign in with ORCID at [Personal provider keys](https://opensci.chat/connect/keys) or open **Settings → Account → Manage personal keys**.
+You can approve a key for a standalone CLI without enabling remote access. To save a key in advance, sign in with ORCID at [Personal provider keys](https://opensci.chat/connect/keys) or open **Settings → API keys → Manage OpenSci keys**.
 
 **On a local machine or over SSH**
 
@@ -141,7 +141,11 @@ Repeat these steps for a second installation. To check a copy later, run `bellto
 
 **On a shared host**
 
-As the host owner, open **Settings → Model providers** or **Web search** in the browser or Mac app. Choose **Use account key**, check the named online host, then choose **Use saved key on host**. Both clients use the host’s copy. Invited participants sign in with their own ORCID. Shared chats can incur charges on the host’s key. Participants can use the configured provider without receiving the key or supplying their own.
+Open **Settings → API keys** to see model and search keys together. Signing in keeps your existing keys in place. The private Mac app and online hosts you own show matching OpenSci keys next to the installed keys. Choose **Copy to this Mac** or **Copy to this host** and confirm the provider endpoint before saving or replacing a key. Both clients use the host’s copy.
+
+When you return to a private chat, just send a message. If macOS needs permission to use the saved model key, it asks at that point. Denying access keeps the draft. If the search key needs separate permission, choose **Enable** next to web search in a new chat or **Enable web search** in the reply box.
+
+Invited participants sign in with their own ORCID. Shared chats can incur charges on the host’s key. Participants can use the configured provider without receiving the key or supplying their own.
 
 Each installation keeps its copy across chats, restarts and sign-ins. Changing the account copy affects future imports. Repeat approval to replace an installed copy, or remove it in host settings or with `belltower credentials remove model openrouter` for OpenRouter. To invalidate a key everywhere, revoke it with the provider.
 
@@ -162,7 +166,7 @@ Choose **openrouter** when creating a chat. For OpenAI search, use `openai` in t
 Saving a key does not test it. Use `belltower credentials test model openrouter` to check model access. The search check, `belltower credentials test search exa`, runs a one-result search and may incur a charge. If the provider denies access, check the key’s permissions, repeat the corresponding login command above and test again.
 
 To manage keys from the local browser, start `belltower workspace --manage-keys`
-on loopback. In Settings, choose **Model providers** or **Web search** and
+on loopback. Open **Settings → API keys** and
 enter the administrator token from the separate file named at startup.
 Keep that file private when sharing the workspace join token. A local shell
 runs with the permissions of the OS user who launched it. Use the team install

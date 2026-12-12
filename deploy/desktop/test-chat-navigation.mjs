@@ -26,7 +26,9 @@ const plate = 'well,condition,count\nA01,Control,12\nA02,Control,14\nB01,Treated
 const audiences = new Map(), posts = [], roots = [], errors = [], invitations = [];
 let subject = owner, failFirstPost = true;
 const guestRequests = new Set();
-let modelKey = {kind:'model',id:'openrouter',label:'OpenRouter',configured:false,stored:false,writable:true};
+const keyTarget = {kind:'model',id:'openrouter',provider:'openrouter',endpoint:'https://openrouter.ai/api/v1'};
+let modelKey = {kind:'model',id:'openrouter',label:'OpenRouter',configured:false,stored:false,writable:true,account_target:keyTarget};
+let grants = 0;
 let catalogRequests = 0;
 let duplicateName = false, textOnly = false, pending = [], exactCall, readiness = 'ready', peer, workspaceError;
 const index = await readFile(new URL('index.html', assets), 'utf8');
@@ -41,6 +43,17 @@ try {
     const req = intercept.request(), url = new URL(req.url());
     if (url.origin !== site) return intercept.abort();
     const path = url.pathname, json = value => intercept.fulfill({json:value});
+    if (path === '/connect/keys/list') {
+      assert.equal(subject,owner,'Guests never load owner inventory');
+      assert.equal(req.headers()['x-fixture-host'],undefined);
+      return json({subject:owner,keys:[keyTarget],hosts:[{pin:host.split('/')[2],online:true}]});
+    }
+    if (path === '/connect/keys/host-grant') {
+      assert.equal(req.headers()['x-fixture-host'],undefined);
+      assert.deepEqual(req.postDataJSON(),{subject:owner,pin:host.split('/')[2],target:keyTarget});
+      grants++;
+      return json({code:'one-time-host-grant'});
+    }
     if (peer && path.startsWith('/connect/')) {
       if (path === host) return intercept.fulfill({contentType:'text/html',
         body:index.replace('/workspace/app.mjs','/connect/bootstrap.mjs')});
@@ -99,9 +112,10 @@ try {
     if (path.startsWith('/api/admin/credentials/model/openrouter/')) {
       const action = path.split('/').at(-1);
       if (action !== 'test') {
-        const configured = action === 'set';
-        if (configured) assert.equal(req.postDataJSON().key,'fixture-model-key');
-        modelKey = {...modelKey,configured,stored:configured};
+        const configured = action === 'set' || action === 'use-account';
+        if (action === 'use-account') assert.deepEqual(req.postDataJSON(),{code:'one-time-host-grant'});
+        if (action === 'set') assert.equal(req.postDataJSON().key,'fixture-model-key');
+        modelKey = {...modelKey,configured,stored:configured,account:action === 'use-account' ? 'https://orcid.org/'+owner : null};
         readiness = configured ? 'ready' : 'missing_auth';
       }
       return json({credential:modelKey,tested:action === 'test'});
@@ -329,7 +343,7 @@ try {
   const keyCommands = page.locator('#model-key-commands');
   async function openModelSettings() {
     await page.locator('#settings').click();
-    await page.getByRole('link',{name:'Model providers',exact:true}).click();
+    await page.getByRole('link',{name:'API keys',exact:true}).click();
   }
   async function saveFixtureKey(label) {
     await openModelSettings();
@@ -382,7 +396,15 @@ try {
 
   await page.locator('#new-chat').click();
   await page.locator('#draft-reasoning select:disabled').waitFor();
-  await saveFixtureKey('Add host key');
+  assert.equal(grants,0,'A working local provider wins until the owner explicitly chooses a copy');
+  await openModelSettings();
+  await keyCommands.getByText('Copy to this host').click();
+  await keyCommands.getByText(/Shared chats can use it too/).waitFor();
+  assert.equal(grants,0);
+  await keyCommands.getByText('Save copy').click();
+  await keyCommands.getByText('OpenSci copy · '+owner).waitFor();
+  assert.equal(grants,1);
+  await page.locator('#leave-settings').click();
   await page.locator('#draft-reasoning select:enabled').waitFor();
   await page.goBack();
   await page.locator('#chat-reasoning select:enabled').waitFor();
@@ -494,7 +516,7 @@ try {
   await page.getByText('No matching settings').waitFor();
   await settingsSearch.fill('model key');
   await settingsSearch.press('Enter');
-  await page.locator('#settings-models').waitFor();
+  await page.locator('#settings-keys').waitFor();
   await page.locator('#leave-settings').click();
   await fileCell.waitFor();
   assert.equal(await reply.inputValue(),'Keep this draft');

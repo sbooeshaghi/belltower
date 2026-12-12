@@ -134,6 +134,16 @@
     const nav = node('div',undefined,'head'), heading = node('span');
     const results = node('div'), search = node('input');
     const openMatch = new WeakMap();
+    const localRows = new Map();
+    let currentRow;
+    function highlight(row) {
+      if (currentRow === row) return;
+      currentRow?.classList.remove('current');
+      currentRow?.querySelector('.entry')?.removeAttribute('aria-current');
+      currentRow = row;
+      row?.classList.add('current');
+      row?.querySelector('.entry')?.setAttribute('aria-current','page');
+    }
     search.type = 'search'; search.placeholder = 'Find a chat'; search.hidden = true;
     search.setAttribute('aria-label','Find a chat');
     const find = press('',() => setSearch(search.hidden),'group');
@@ -363,8 +373,11 @@
         button.removeAttribute('title');
         button.setAttribute('aria-description',[button.hasAttribute('data-unread') && 'Unread messages',current.name,item.folder].filter(Boolean).join(' · '));
       }
-      const signatureNext = JSON.stringify([active,grouped,words,selected,items.map(i => [i.e.key,i.e.name,i.e.ownerName,i.kind,i.id,i.title,i.folder,i.date,i.unread])]);
-      if (signature === signatureNext) return;
+      const signatureNext = JSON.stringify([active,grouped,words,items.map(i => [i.e.key,i.e.name,i.e.ownerName,i.kind,i.id,i.title,i.folder,i.date,i.unread])]);
+      // A new selection should not rebuild the list, move focus, or close a group.
+      const selection = selected && JSON.stringify(selected);
+      if (signature === signatureNext) return highlight(localRows.get(selection));
+      localRows.clear();
       dismissPreview();
       signature = signatureNext;
       const colorOf = hostColors(entries);
@@ -382,7 +395,7 @@
       function itemNode({e,kind,id,title,folder,date,unread}) {
         const wrap = node('div',undefined,'line'), description = caption(e);
         wrap.dataset.key = JSON.stringify([e.key,kind,id]);
-        if (e === current && selected?.[0] === kind && selected[1] === id) wrap.classList.add('current');
+        if (e === current) localRows.set(JSON.stringify([kind,id]),wrap);
         const label = kind === 'dm' ? 'Direct message with '+title : title;
         const color = colorOf(e);
         wrap.dataset.label = label+' — '+description;
@@ -396,7 +409,8 @@
           openMatch.set(wrap,() => slot.assignedElements()[0]?.querySelector('.chat-item')?.click());
           wrap.append(slot);
         } else {
-          const activate = () => e === current ? peers.get(id)?.click() : open(e.key,kind,id);
+          const activate = () => e === current
+            ? [...contacts.children].find(el => el.dataset.peer === id)?.click() : open(e.key,kind,id);
           const button = press('',activate,'entry');
           openMatch.set(wrap,activate);
           button.setAttribute('aria-label',label+' · '+description);
@@ -408,7 +422,6 @@
           button.append(node('span',title,'name'));
           if (unread) button.dataset.unread = '';
           if (unread || folder) button.setAttribute('aria-description',[unread && 'Unread messages',folder].filter(Boolean).join(' · '));
-          if (e === current && selected?.[0] === kind && selected[1] === id) button.setAttribute('aria-current','page');
           wrap.append(button);
         }
         const globe = icon('globe',color);
@@ -435,6 +448,7 @@
         empty.setAttribute('role','status'); sections.push(empty);
       }
       results.replaceChildren(...sections);
+      highlight(localRows.get(selection));
       if (focused) [...results.querySelectorAll('.line')].find(row => row.dataset.key === focused)?.querySelector('.entry')?.focus({preventScroll:true});
     }
     const observer = new MutationObserver(render);

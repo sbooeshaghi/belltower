@@ -123,6 +123,7 @@
             <div class="compose-actions">
               <button type="button" id="attach-image" class="compose-control" aria-label="Attach image" title="Attach image" hidden>＋</button>
               <button type="button" id="mention-agent" class="compose-control" aria-label="Mention someone" title="Mention someone" hidden>@</button>
+              <button type="button" id="reply-enable-search" class="compose-control" hidden>Enable web search</button>
               <span id="compose-status" role="status">Only in this browser</span>
               <label id="chat-reasoning" class="effort-choice" hidden><select aria-label="Reasoning level"></select></label>
               <button type="button" id="change-model" class="compose-control" aria-haspopup="dialog" hidden></button>
@@ -360,8 +361,7 @@
       <input id="settings-filter" type="search" aria-label="Find a setting" placeholder="Find a setting" autocomplete="off">
       <a href="#settings/account" data-keywords="profile display name identity member sign out">Account</a>
       <a href="#settings/general" data-keywords="enter send timestamps approval tools">General</a>
-      <a href="#settings/models" data-keywords="keys providers models credentials">Model providers</a>
-      <a href="#settings/search" data-keywords="providers keys fetch">Web search</a>
+      <a href="#settings/keys" data-keywords="providers models credentials web search fetch OpenSci Keychain">API keys</a>
       <a href="#settings/workspaces" data-keywords="connections host directory join create">Hosts</a>
       <small id="settings-no-match" role="status" hidden>No matching settings</small>
     </nav>
@@ -371,7 +371,7 @@
           <div><dt>Display name</dt><dd><span id="account-name"></span> <button class="text-button" id="account-edit" type="button" hidden>Edit</button></dd></div>
           <div id="account-id-row" hidden><dt>Participant ID</dt><dd id="account-id"></dd></div>
           <div><dt>Host</dt><dd id="account-space"></dd></div>
-          <div><dt>Provider keys</dt><dd><a id="personal-provider-keys" href="https://opensci.chat/connect/keys" target="_blank" rel="noopener noreferrer">Manage personal keys</a></dd></div>
+          <div><dt>Provider keys</dt><dd><a id="personal-provider-keys" href="#settings/keys">Manage API keys</a></dd></div>
         </dl>
         <form id="signout" action="/auth/logout" method="post" hidden><button class="control">Sign out</button></form>
       </section>
@@ -383,8 +383,21 @@
       <section id="settings-workspaces" hidden><h2 tabindex="-1">Hosts</h2>
         <div id="workspace-directory"><a id="connections-directory" href="https://opensci.chat/connect/account">Open host directory</a></div>
       </section>
-      <section id="settings-models" hidden><h2 tabindex="-1">Model providers</h2><p id="model-key-location"></p><div id="model-key-commands"></div><button type="button" class="control" id="browse-models" hidden>Browse models</button></section>
-      <section id="settings-search" hidden><h2 tabindex="-1">Web search</h2><p id="search-key-location"></p><div id="search-key-commands"></div><p>Direct HTTP fetch works without an API key.</p></section>
+      <section id="settings-keys" hidden>
+        <h2 tabindex="-1">API keys</h2>
+        <p id="key-location" role="status"></p>
+        <div id="key-access"></div>
+        <div id="key-groups" hidden>
+          <h3>Models<button type="button" class="home-link" id="browse-models" hidden>Browse models</button></h3>
+          <div id="model-key-commands"></div>
+          <h3>Web search</h3>
+          <div id="search-key-commands"></div>
+          <p>Testing a search key runs one search. Direct web fetch needs no key.</p>
+          <div id="other-account-keys"></div>
+        </div>
+        <p id="account-key-status" role="status"></p>
+        <a id="account-key-link" href="https://opensci.chat/connect/keys" target="_blank" rel="noopener noreferrer">Manage OpenSci keys ↗</a>
+      </section>
     </div>
   </section>
   <dialog id="inspector" aria-labelledby="inspector-title">

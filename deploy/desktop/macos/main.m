@@ -6,6 +6,7 @@
 @interface WorkspaceWebView : WKWebView
 @property(nonatomic, copy) NSString *workspaceKey, *subject;
 @property(nonatomic) BOOL shellReady;
+@property(nonatomic, strong) WKNavigation *preparation;
 @property(nonatomic) BOOL device;
 @end
 @implementation WorkspaceWebView
@@ -13,7 +14,7 @@
 
 // Host controls belong to the bundled home. A separate WebKit world handles conversation navigation.
 @interface Desktop : NSObject <NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler,
-                               WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandlerWithReply>
+                               WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandlerWithReply, NSURLSessionTaskDelegate>
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, strong) NSView *content;
 @property(nonatomic, strong) WKWebView *home;
@@ -291,6 +292,10 @@ static NSString *directPeer(NSURL *url) {
     }
     if ([message.body isKindOfClass:NSDictionary.class]) {
         NSDictionary *body = message.body;
+        if ([body[@"action"] isEqual:@"accountKeys"] || [body[@"action"] isEqual:@"approveKey"]) {
+            [self privateKeys:body reply:reply];
+            return;
+        }
         reply(@YES, nil);
         if (catalog && [body[@"items"] isKindOfClass:NSArray.class]) {
             self.privateCatalog = body[@"items"];
@@ -328,6 +333,8 @@ static NSString *directPeer(NSURL *url) {
     if (!self.recentViews)
         self.recentViews = [NSMutableArray new];
     [self.recentViews removeObject:next];
+    WKNavigation *preparation = next.preparation;
+    next.preparation = nil;
     if (next != self.web) {
         WorkspaceWebView *old = self.web;
         [old removeObserver:self forKeyPath:@"URL"];
@@ -346,11 +353,12 @@ static NSString *directPeer(NSURL *url) {
         [next addObserver:self forKeyPath:@"URL" options:NSKeyValueObservingOptionNew context:NULL];
     }
     self.documentRevision++;
-    self.currentNavigation = self.requestedNavigation = nil;
+    self.requestedNavigation = nil;
+    self.currentNavigation = preparation;
     self.activeKey = nil;
     self.members = nil;
     self.synced = self.readingDirectory = self.checkedAccount = NO;
-    self.documentReady = next.workspaceKey != nil;
+    self.documentReady = next.workspaceKey && next.URL && !next.loading;
 }
 - (void)markOpening:(NSString *)key {
     self.openingKey = key;
@@ -442,13 +450,53 @@ static NSString *directPeer(NSURL *url) {
         if (check != self.accountCheck || (!self.onHome && !self.web.device && !self.personal.superview)) return;
         [self updateHostDirectory:body status:status];
         [self drawDirectory];
+        if (self.personal.superview && status == 200) [self prepareConnections];
     }];
 }
 - (void)fetchJoinedAccount:(void (^)(NSDictionary *, NSInteger))reply {
     [self accountRequest:NO reply:reply];
 }
 - (void)accountRequest:(BOOL)logout reply:(void (^)(NSDictionary *, NSInteger))reply {
-    NSURL *url = [NSURL URLWithString:[self.origin stringByAppendingString:logout ? @"/connect/logout" : @"/connect/desktop/account"]];
+    [self accountPath:logout ? @"/connect/logout" : @"/connect/desktop/account" post:nil reply:reply];
+}
+- (void)privateKeys:(NSDictionary *)body reply:(void (^)(id, NSString *))reply {
+    NSString *subject = self.directory.accountSubject;
+    BOOL approve = [body[@"action"] isEqual:@"approveKey"];
+    if (![subject isEqual:body[@"subject"]] || ![self.origin isEqual:@"https://opensci.chat"] ||
+        (approve && (![body[@"target"] isKindOfClass:NSDictionary.class] ||
+                     ![body[@"challenge"] isKindOfClass:NSString.class]))) {
+        reply(nil, @"Check your OpenSci sign-in.");
+        return;
+    }
+    // The private page has no router cookies. Only allow inventory reads and
+    // target-bound approval, never key contents, arbitrary paths or redirects.
+    NSDictionary *post = approve ? @{@"subject":subject, @"target":body[@"target"], @"challenge":body[@"challenge"]} : nil;
+    [self accountPath:approve ? @"/connect/keys/cli-grant" : @"/connect/keys/list" post:post
+                reply:^(NSDictionary *result, NSInteger status) {
+        if (status != 200 || ![result isKindOfClass:NSDictionary.class] || !self.personal.superview ||
+            ![subject isEqual:self.directory.accountSubject]) {
+            reply(nil, @"Could not verify your OpenSci account.");
+        } else if (approve && [result[@"ok"] isEqual:@YES]) {
+            reply(@YES, nil);
+        } else if (!approve && [subject isEqual:result[@"subject"]] && [result[@"keys"] isKindOfClass:NSArray.class]) {
+            NSMutableArray *targets = [NSMutableArray new];
+            for (id key in result[@"keys"]) {
+                if (![key isKindOfClass:NSDictionary.class]) continue;
+                NSDictionary *target = [key dictionaryWithValuesForKeys:@[@"kind",@"id",@"provider",@"endpoint"]];
+                [targets addObject:target];
+            }
+            reply(@{@"keys":targets, @"subject":subject}, nil);
+        } else reply(nil, @"Check your OpenSci sign-in.");
+    }];
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+    willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
+    completionHandler:(void (^)(NSURLRequest *))completionHandler {
+    completionHandler(nil);
+}
+- (void)accountPath:(NSString *)path post:(NSDictionary *)post reply:(void (^)(NSDictionary *, NSInteger))reply {
+    BOOL logout = [path isEqual:@"/connect/logout"];
+    NSURL *url = [NSURL URLWithString:[self.origin stringByAppendingString:path]];
     [self.remoteConfiguration.websiteDataStore.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
         NSHTTPCookie *login = nil;
         for (NSHTTPCookie *cookie in cookies)
@@ -458,9 +506,18 @@ static NSString *directPeer(NSURL *url) {
         NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
         [config.HTTPCookieStorage setCookie:login];
         config.timeoutIntervalForRequest = 5;
-        NSURLSession *session = [NSURLSession sessionWithConfiguration:config];
+        NSURLSession *session = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:nil];
         NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
-        if (logout) {
+        if (post) {
+            if (![post[@"subject"] isEqual:self.directory.accountSubject] || ![NSJSONSerialization isValidJSONObject:post]) {
+                [session invalidateAndCancel];
+                reply(nil, 403);
+                return;
+            }
+            request.HTTPBody = [NSJSONSerialization dataWithJSONObject:post options:0 error:NULL];
+            [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        }
+        if (logout || post) {
             request.HTTPMethod = @"POST";
             [request setValue:self.origin forHTTPHeaderField:@"Origin"];
         }
@@ -476,6 +533,36 @@ static NSString *directPeer(NSURL *url) {
             [session finishTasksAndInvalidate];
         }] resume];
     }];
+}
+// Fill unused cache slots only. Do not visit a chat, accept invitations or
+// displace a draft. A prepared page still goes through readDirectory on use.
+- (void)prepareConnections {
+    NSString *subject = self.directory.accountSubject;
+    if (!subject || ![subject isEqual:self.ownedHostSubject] || self.openingKey) return;
+    NSMutableSet *available = [NSMutableSet set];
+    for (NSDictionary *host in self.ownedHosts)
+        if ([host[@"online"] boolValue]) [available addObject:host[@"route"]];
+    for (WorkspaceWebView *view in self.recentViews.copy) {
+        NSString *route = [self.directory route:[NSURL URLWithString:view.workspaceKey]].absoluteString;
+        if (view.preparation && ![available containsObject:route]) {
+            [view stopLoading];
+            [self.recentViews removeObject:view];
+        }
+        if (route) [available removeObject:route];
+    }
+    for (NSDictionary *entry in self.directory.entries) {
+        if (!available.count || self.recentViews.count >= 2) break;
+        if ([entry[@"device"] boolValue] || ![available containsObject:entry[@"route"]]) continue;
+        NSURL *url = [self.directory destination:entry[@"key"] kind:@"new" identifier:nil];
+        if (!url || ![[self.directory route:url].absoluteString isEqual:entry[@"route"]]) continue;
+        [available removeObject:entry[@"route"]];
+        WorkspaceWebView *view = [self makeWorkspaceView];
+        view.navigationDelegate = self;
+        view.workspaceKey = entry[@"key"];
+        view.subject = subject;
+        view.preparation = [view loadRequest:[NSURLRequest requestWithURL:url]];
+        if (view.preparation) [self.recentViews insertObject:view atIndex:0];
+    }
 }
 - (void)pruneRecentViews {
     for (WorkspaceWebView *view in self.recentViews.copy) {
@@ -763,7 +850,7 @@ static NSString *directPeer(NSURL *url) {
 }
 - (void)readDirectory {
     NSURL *route = [self.directory route:self.web.URL];
-    if (!route || !self.documentReady || self.readingDirectory || self.synced)
+    if (!route || !self.documentReady || self.readingDirectory || self.synced || (self.web.workspaceKey && !self.web.shellReady))
         return;
     self.readingDirectory = YES;
     NSUInteger revision = self.documentRevision;
@@ -957,6 +1044,14 @@ static NSString *directPeer(NSURL *url) {
     NSArray *pages = [(self.recentViews ?: @[]) arrayByAddingObject:self.web];
     BOOL connectedHost = NO;
     for (WorkspaceWebView *view in pages.reverseObjectEnumerator) {
+        // If the click races preparation, adopt that navigation and let its
+        // normal completion verify the destination instead of reconnecting.
+        if (view.preparation && [view.workspaceKey isEqual:key] && [view.subject isEqual:self.directory.accountSubject] &&
+            [self.directory entryURL:key] && (self.restoreTask || [fragmentOf(url) isEqual:@"new-chat"])) {
+            [self useWorkspaceView:view];
+            [self readDirectory];
+            return;
+        }
         if (view.device != [self.directory isDeviceURL:url] || !view.workspaceKey || !view.shellReady || view.loading ||
             (!view.device && ![view.subject isEqual:self.directory.accountSubject]) ||
             ![[self.directory route:view.URL] isEqual:[self.directory route:url]])
@@ -1097,6 +1192,14 @@ static NSString *directPeer(NSURL *url) {
         [[self.directory route:m.frameInfo.request.URL] isEqual:[self.directory route:m.webView.URL]] &&
         [m.body isKindOfClass:NSDictionary.class]) {
         NSString *action = m.body[@"action"];
+        WorkspaceWebView *source = (WorkspaceWebView *)m.webView;
+        if (source.preparation) {
+            if ([action isEqual:@"attention"]) [self.recentViews removeObject:source];
+            if ([action isEqual:@"ready"] && [self.recentViews containsObject:source] &&
+                [[self.directory route:source.URL] isEqual:[self.directory route:[NSURL URLWithString:source.workspaceKey]]])
+                source.shellReady = YES;
+            return;
+        }
         if ([action isEqual:@"ready"] && m.webView == self.web) {
             self.web.shellReady = YES;
             // A fast local host can return its directory before WebKit installs navigation.
@@ -1112,7 +1215,6 @@ static NSString *directPeer(NSURL *url) {
             [self markOpening:nil];
             [self display:self.web];
         } else if ([action isEqual:@"catalog"]) {
-            WorkspaceWebView *source = (WorkspaceWebView *)m.webView;
             BOOL verified = source == self.web ? self.synced && [source.workspaceKey isEqual:self.activeKey] :
                 [self.recentViews containsObject:source] && source.workspaceKey && !source.loading && source.shellReady &&
                 [[self.directory route:source.URL] isEqual:[self.directory route:[NSURL URLWithString:source.workspaceKey]]];
@@ -1262,6 +1364,14 @@ static NSString *directPeer(NSURL *url) {
     decidePolicyForNavigationAction:(WKNavigationAction *)action
                     decisionHandler:(void (^)(WKNavigationActionPolicy))answer {
     NSURL *u = action.request.URL;
+    if ([v isKindOfClass:WorkspaceWebView.class] && ((WorkspaceWebView *)v).preparation) {
+        WorkspaceWebView *source = (WorkspaceWebView *)v;
+        NSURL *expected = [self.directory destination:source.workspaceKey kind:@"new" identifier:nil];
+        BOOL allowed = [source.subject isEqual:self.directory.accountSubject] && [u isEqual:expected] &&
+            action.targetFrame.mainFrame && !action.shouldPerformDownload;
+        answer(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+        return;
+    }
     if (v == self.personal && ![u.scheme isEqual:@"blob"]) {
         BOOL local = [self personalURL:u];
         answer(local ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
@@ -1316,11 +1426,13 @@ static NSString *directPeer(NSURL *url) {
 }
 - (void)webView:(WKWebView *)v didStartProvisionalNavigation:(WKNavigation *)nav {
     if (v != self.web && [v isKindOfClass:WorkspaceWebView.class]) {
+        if (nav && nav == ((WorkspaceWebView *)v).preparation) return;
         [self.recentViews removeObject:(WorkspaceWebView *)v];
         ((WorkspaceWebView *)v).workspaceKey = nil;
     }
     if (v != self.web)
         return;
+    if (nav && nav == self.currentNavigation && self.web.workspaceKey) return;
     if (self.requestedNavigation && nav != self.requestedNavigation)
         return;
     self.requestedNavigation = nil;
@@ -1357,6 +1469,10 @@ static NSString *directPeer(NSURL *url) {
     [self readDirectory];
 }
 - (void)webView:(WKWebView *)v didFailProvisionalNavigation:(WKNavigation *)nav withError:(NSError *)e {
+    if ([v isKindOfClass:WorkspaceWebView.class] && ((WorkspaceWebView *)v).preparation) {
+        [self.recentViews removeObject:(WorkspaceWebView *)v];
+        return;
+    }
     if (v == self.personal && e.code != NSURLErrorCancelled) {
         [self personalFailure:e.localizedDescription];
         return;

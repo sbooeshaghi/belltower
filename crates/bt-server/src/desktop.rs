@@ -8,6 +8,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use bt_readiness::installation_keys::{
+    AccountCopy, AccountTarget, KeyAction, KeyKind, account_target, install_account_copy, manage,
+};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -115,6 +118,78 @@ async fn select_provider(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyGrant {
+    subject: String,
+    verifier: String,
+    kind: KeyKind,
+    id: String,
+}
+
+// Only the private server redeems an approved installation grant. The WebView
+// gets the same status row as a manual save, never the account's API key.
+async fn copy_key(Json(grant): Json<KeyGrant>) -> Result<Json<serde_json::Value>, StatusCode> {
+    let KeyGrant {
+        subject,
+        verifier,
+        kind,
+        id,
+    } = grant;
+    if verifier.len() != 43
+        || !verifier
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        || subject.is_empty()
+        || subject.len() > 128
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let config =
+        || bt_core::BelltowerConfig::load(None).map_err(|_| StatusCode::SERVICE_UNAVAILABLE);
+    let target = account_target(&config()?, kind, &id).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let copy = redeem_key(
+        "https://opensci.chat/connect/keys/redeem",
+        &subject,
+        &verifier,
+        &target,
+    )
+    .await?;
+    // Re-read the destination in case the endpoint changed during the request.
+    let config = config()?;
+    install_account_copy(&config, kind, &id, copy, None).map_err(|_| StatusCode::CONFLICT)?;
+    manage(&config, KeyAction::Status(kind, &id))
+        .await
+        .map(Json)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
+async fn redeem_key(
+    url: &str,
+    subject: &str,
+    verifier: &str,
+    target: &AccountTarget,
+) -> Result<AccountCopy, StatusCode> {
+    let response = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .post(url)
+        .json(&json!({ "verifier": verifier, "target": target }))
+        .send()
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+    if response.status() != StatusCode::OK {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let copy: AccountCopy = response.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+    if copy.account != format!("https://orcid.org/{subject}") || &copy.target != target {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(copy)
+}
+
 pub(super) async fn serve(
     listener: tokio::net::TcpListener,
     app: Router,
@@ -132,6 +207,7 @@ pub(super) async fn serve(
     let app = app.merge(bt_web::router())
         .merge(admin_credentials::router(access.admin.clone(), port))
         .route("/api/desktop/preference", post(select_provider))
+        .route("/api/desktop/account-key", post(copy_key))
         .route("/api/workspace", get(move || async move {
             let config = state.provider_settings()?;
             Ok::<_, ApiError>(Json(json!({"live":true, "desktop":true, "project_root":root,
@@ -157,4 +233,48 @@ pub(super) async fn serve(
         _ = closed => (),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn private_grant_requires_current_account_target_and_completed_approval() {
+        let target = AccountTarget {
+            kind: KeyKind::Search,
+            id: "exa".into(),
+            provider: "exa".into(),
+            endpoint: "https://api.exa.ai".into(),
+        };
+        let service = Router::new().route(
+            "/redeem",
+            post(|Json(request): Json<serde_json::Value>| async move {
+                let mut target = request["target"].clone();
+                match request["verifier"].as_str() {
+                    Some("pending") => return StatusCode::ACCEPTED.into_response(),
+                    Some("changed") => target["endpoint"] = json!("https://other.example"),
+                    _ => {}
+                }
+                Json(json!({"target":target, "account":"https://orcid.org/user", "key":"fixture"}))
+                    .into_response()
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/redeem", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        for (subject, verifier) in [
+            ("other", "approved"),
+            ("user", "changed"),
+            ("user", "pending"),
+        ] {
+            assert_eq!(
+                redeem_key(&url, subject, verifier, &target).await.err(),
+                Some(StatusCode::FORBIDDEN)
+            );
+        }
+        let copy = redeem_key(&url, "user", "approved", &target).await.unwrap();
+        assert!(copy.key == "fixture");
+        server.abort();
+    }
 }

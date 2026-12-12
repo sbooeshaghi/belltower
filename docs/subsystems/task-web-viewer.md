@@ -254,7 +254,7 @@ The toolbar toggles the chat list. Profile, notifications and settings sit in it
 on narrow windows. Drag either divider to resize its tray or drag it to the outer
 edge to close. A focused divider also accepts arrow keys to resize and Home to
 close. Reopening restores the width for that desktop or drawer layout.
-Settings includes searchable sections for account details, chat preferences, model keys, search keys, and workspaces and their hosts.
+Settings includes searchable sections for account details, chat preferences, API keys and hosts. Model and web search keys share one page.
 Saving, replacing, or removing a model key in Settings refreshes provider discovery the next time the workspace needs it. Returning to a chat or draft rechecks reasoning options even when the selected model stays the same.
 The provider pages show the operator commands for the installation. Browse
 models opens the installation's catalog, including in an empty workspace.

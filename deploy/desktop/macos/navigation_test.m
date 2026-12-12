@@ -67,6 +67,7 @@ static NSUInteger documentLoads;
 @property(nonatomic, copy) NSString *account;
 @property(nonatomic, copy) NSArray *hosts;
 @property(nonatomic, copy) void (^pendingAccount)(NSDictionary *, NSInteger);
+@property(nonatomic, copy) void (^pendingKeys)(NSDictionary *, NSInteger);
 @end
 @implementation TestDesktop
 - (WorkspaceWebView *)makeWorkspaceView {
@@ -92,6 +93,10 @@ static NSUInteger documentLoads;
     if (!self.account) self.pendingAccount = reply;
     else if (!self.account.length) reply(nil, 401);
     else reply(@{@"subject":self.account, @"hosts":self.hosts ?: @[]}, 200);
+}
+- (void)accountPath:(NSString *)path post:(NSDictionary *)post reply:(void (^)(NSDictionary *, NSInteger))reply {
+    check([path isEqual:@"/connect/keys/list"] && !post, @"inventory is a read-only account request");
+    self.pendingKeys = reply;
 }
 - (void)accountRequest:(BOOL)logout reply:(void (^)(NSDictionary *, NSInteger))reply {
     check(logout, @"Only the sign-out fixture can end this session");
@@ -260,6 +265,69 @@ static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString 
     NSLog(@"PASS private first launch and provider setup in WebKit");
 }
 
+static void checkPreparation(NSString *base, NSUserDefaults *prefs) {
+    TestDesktop *app = launch(base, prefs, @"");
+    NSString *pin = [@"" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
+    NSURL *route = [NSURL URLWithString:[NSString stringWithFormat:@"%@/connect/%@/workspace",app.origin,pin]];
+    [app.directory reconcile:@{@"subject":@"person-a", @"spaces":@[
+        @{@"id":A, @"owner":@"person-a", @"name":@"Prior lab"},
+        @{@"id":B, @"owner":@"person-a", @"name":@"Same host"}]} at:route];
+    NSString *key = [app.directory keyAt:route space:A];
+    [app.directory visit:key task:T2 peer:nil];
+    app.personal = [[WKWebView alloc] initWithFrame:app.content.bounds configuration:app.home.configuration];
+    [app display:app.personal];
+    NSUInteger before = documentLoads;
+    app.account = @"person-a";
+    app.hosts = @[@{@"pin":pin,@"name":@"atlas",@"online":@NO}];
+    [app checkJoinedAccount];
+    check(documentLoads == before, @"an offline host stays cold");
+    app.hosts = @[@{@"pin":pin,@"name":@"atlas",@"online":@YES}];
+    [app checkJoinedAccount];
+    until(^BOOL { return app.recentViews.firstObject.shellReady && !app.recentViews.firstObject.loading; },
+        @"verified host is ready before switching");
+    [app checkJoinedAccount];
+    check(app.personal.superview && !app.activeKey && documentLoads == before+1 && app.recentViews.count == 1 &&
+          !parameter(app.recentViews.firstObject.URL, @"task") &&
+          [parameter([app.directory entryURL:key], @"task") isEqual:T2],
+          @"one background connection per host leaves the current screen and history alone");
+    [app switchWorkspace:key destination:[app.directory entryURL:key]];
+    until(^BOOL { return app.web.superview && app.synced && !app.openingKey && [parameter(app.web.URL,@"task") isEqual:T2]; },
+        @"recheck the requested chat before revealing a prepared connection");
+    check(documentLoads == before+1, @"opening the chat reuses the prepared document");
+    [app showPersonal:nil];
+    app.account = @"person-b";
+    [app checkJoinedAccount];
+    check(!app.recentViews.count && documentLoads == before+1, @"another account cannot reuse the previous page");
+    app.account = @"person-a";
+    [app checkJoinedAccount];
+    [app switchWorkspace:key destination:[app.directory destination:key kind:@"new" identifier:nil]];
+    until(^BOOL { return app.web.superview && app.synced && !app.openingKey && [app.web.URL.fragment isEqual:@"new-chat"]; },
+        @"an immediate click takes over the in-flight navigation");
+    check(documentLoads == before+2, @"a click during preparation does not connect twice");
+    [app showPersonal:nil];
+    app.origin = @"https://opensci.chat";
+    NSDictionary *request = @{@"action":@"accountKeys", @"subject":@"person-a"};
+    NSDictionary *target = @{@"kind":@"search", @"id":@"exa", @"provider":@"exa", @"endpoint":@"https://api.exa.ai"};
+    NSMutableDictionary *extra = [target mutableCopy];
+    extra[@"key"] = @"must-never-cross-the-bridge";
+    NSDictionary *inventory = @{@"subject":@"person-a", @"keys":@[extra]};
+    __block NSInteger replies = 0;
+    [app privateKeys:request reply:^(id result, NSString *error) {
+        check(!error && [result[@"keys"] isEqual:@[target]], @"only provider metadata reaches the private page");
+        replies++;
+    }];
+    app.pendingKeys(inventory, 200);
+    [app privateKeys:request reply:^(id result, NSString *error) {
+        check(!result && error.length, @"a late inventory response cannot cross an account switch");
+        replies++;
+    }];
+    [app.directory useAccount:@"person-b"];
+    app.pendingKeys(inventory, 200);
+    app.pendingKeys = nil;
+    check(replies == 2, @"both inventory reads finished");
+    [app.window orderOut:nil];
+}
+
 static void checkColdLaunch(NSString *base, NSUserDefaults *prefs) {
     NSString *origin = @"https://router.example";
     NSString *pin = [@"" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
@@ -323,6 +391,8 @@ int main(int argc, const char **argv) {
         if (argc > 2) checkPersonalLaunch(base, prefs, [NSString stringWithUTF8String:argv[2]]);
         NSString *coldSuite = [suite stringByAppendingString:@".cold"];
         NSUserDefaults *prior = [[NSUserDefaults alloc] initWithSuiteName:coldSuite];
+        checkPreparation(base, prior);
+        [prior removePersistentDomainForName:coldSuite];
         checkColdLaunch(base, prior);
         [prior removePersistentDomainForName:coldSuite];
         TestDesktop *app = launch(base, prefs, @"person-a");

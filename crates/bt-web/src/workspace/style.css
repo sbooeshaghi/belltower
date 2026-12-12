@@ -1108,6 +1108,7 @@ dialog pre {
 .personal.needs-model #connect-llm:hover, .connect-provider .control:hover { background:#224936; }
 .personal:not(.needs-model) .welcome-actions button { border-color:transparent; background:transparent; color:var(--muted); padding:4px 8px; }
 .personal:not(.needs-model) .welcome-actions button:hover { background:var(--tint); color:var(--ink); }
+.personal .welcome-actions #enable-search { color:var(--ink); border:1px solid var(--line); padding:4px 9px; }
 .personal.needs-model #draft-send { margin-left:auto; }
 .personal.needs-model #draft-send:enabled { background:#285640; }
 .connect-provider label { display:grid; gap:5px; font-weight:500; }
@@ -1176,8 +1177,16 @@ dialog pre {
 .settings-content label, .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 0; border-bottom: 1px solid var(--line); }
 .settings-row code { font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
 .settings-content input { accent-color: var(--brand); }
+#settings-keys h3 { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 14px; margin: 28px 0 0; padding: 0 0 10px; border-bottom: 1px solid var(--line); }
+#settings-keys a { color: var(--brand); font-size: 13px; }
+#browse-models { padding: 0; font-size: 13px; }
+.key-alternative:not(:empty) { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--muted); font-size: 13px; margin-top: 8px; overflow-wrap: anywhere; }
+#account-key-status:empty { display: none; }
 .provider-key-row { border-bottom: 1px solid var(--line); padding: 14px 0; }
 .provider-key-row .settings-row { padding: 0; border: 0; }
+.provider-key-row .key-alternative { justify-content: space-between; }
+.provider-key-row:has(.key-editor:not(:empty)) :is(.key-actions,.key-alternative) { display: none; }
+#other-account-keys p, .key-editor span { overflow-wrap: anywhere; }
 .key-identity { display: grid; gap: 3px; }
 .key-identity small, .key-feedback { color: var(--muted); font-size: 12px; }
 .key-actions, .key-editor:not(:empty), .key-form { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }

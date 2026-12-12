@@ -10,6 +10,8 @@ On [GitHub Releases](https://github.com/sbooeshaghi/belltower/releases/latest), 
 
 **Start locally** with **Connect to LLM** and enter a provider key or select a running local model. Sending before setup keeps your draft for review. **Add web search** is optional. Each new chat gets its own folder under `~/Belltower` on first send unless you choose a folder under the composer. The CLI uses the directory where you run `belltower`. Tools run with your account’s filesystem permissions.
 
+**Return to a chat** and send your message. If macOS asks to use a saved model key, grant access to continue. Declining keeps your draft. Choose **Enable** beside web search if it needs its own permission.
+
 **Switch hosts** from the selector under the new chat composer. Choose **This Mac** for private work. To connect to another machine, sign in with ORCID from the profile menu or **Settings → Account**, then choose the host by name. You can sign out in either place. Each machine uses its saved providers. Approve an account key separately for each installation.
 
 **To join**, follow an invitation and choose **Open in Belltower** or **Continue in browser**, or choose **Join via link** under the composer. Sign in if prompted and accept the invitation. Guests can join without installing Docker or supplying provider keys.
@@ -26,7 +28,7 @@ Search settings by name, then use **Back to chat** to return to the same convers
 
 The Mac app keeps the private chat view and up to two recently visited hosted pages in memory alongside the current page. Switching back restores the open chat and its unsent draft after the host confirms access. On a first visit, the current screen stays visible while the host connects.
 
-1. Open **Settings** on the selected host to manage model and search keys.
+1. Open **Settings → API keys** on the selected host to manage model and search keys. OpenSci keys appear alongside matching providers. Copying one to a host requires your approval.
 2. Choose **Share via OpenSci** from the container menu. For a new host, compare the code and approve your Mac with ORCID. Sign in as the host owner and choose **Create invite link**. Send the link to your collaborator. Each person signs in with their own ORCID. **Stop sharing** closes remote access. Existing members can reconnect when you share that container again.
 3. Keep the Mac awake, Docker running, and the host online while collaborating. Closing the window leaves hosting active. Use **Belltower → Hosting…** to stop or reconnect the host.
 4. Use **Download trace (.bttrace)** from a chat's menu to review the session offline.
@@ -43,7 +45,7 @@ The Mac shell uses the bundled `desktop-host` helper for gateway start, status, 
 
 Local workspaces stay available to the Mac user while OpenSci checks the account, when the network is unavailable and after sign-out. After OpenSci verifies the current account, Home and the sidebar show its joined workspaces, conversations and remote hosts. The app can then reopen a joined workspace automatically unless you’ve started typing on Home. Signing in from Home opens the verified account’s directory.
 
-Each host supplies its own membership list. The app identifies a workspace by the host fingerprint and workspace ID and remembers its last chat locally. The routed page has an isolated navigation control. Only the bundled home can start or stop a host.
+While you work locally, the app can prepare up to two previously visited online hosts you own after verifying your identity. Opening a chat checks the account and permissions again. Each host supplies its own membership list. The app identifies a workspace by the host fingerprint and workspace ID and remembers its last chat locally. The routed page has an isolated navigation control. Only the bundled home can start or stop a host.
 
 ## Build from source
 

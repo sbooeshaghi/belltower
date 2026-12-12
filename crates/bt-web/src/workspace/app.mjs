@@ -924,7 +924,10 @@ async function start() {
     if (!session.parent_session_id) tasks.set(session.session_id,session);
     if (selected === view) drawModel();
   }
-  const personal = mode.desktop ? desktopProviders(mode, live, loadConnections, () => draft.update()) : null;
+  const personal = mode.desktop ? desktopProviders(mode, live, loadConnections, () => {
+    draft.update();
+    $('reply-enable-search').hidden = !personal.searchLocked;
+  }) : null;
   const draft = (hosted || personal) && newChatComposer({
     personal,
     hosted, projectBase:mode.project_root, workspaceActions, storageKey, name:memberLabel, refresh:refreshDirectory, enterToSend:() => state.enterToSend,
@@ -2000,7 +2003,7 @@ async function start() {
     name:memberLabel,avatar,enterToSend:() => state.enterToSend,onSelect:enterDirect,download:textOnly ? null : saveBlob,notices,onView:markVisible,
     render:(block,peer,readEvent) => messageRow(block, '', mentionOptions([...new Set([state.name,peer])]
       .map(subject => ({subject,name:display(subject)}))), readEvent && (event => readEvent(event.event_id)))});
-  const {route:pageRoute, open:openSettings} = bindSettings({mode,showWorkspace:showWorkspacePage,
+  const {route:pageRoute, open:openSettings, accountChanged} = bindSettings({mode,showWorkspace:showWorkspacePage,
     hideWorkspace:() => inbox?.show(null), loadApproval:loadApprovalSetting,
     modelCredentialsChanged() {
       live.invalidateModelCatalog();
@@ -2422,6 +2425,14 @@ async function start() {
     attachmentPreview($('remove-image'),attachment);
     $('send-message').disabled = (!input.value.trim() && !attachment) || (live && (!selected?.branch || selected.reply.sending));
   }
+  $('reply-enable-search').onclick = async event => {
+    const control = event.currentTarget;
+    control.disabled = true;
+    const view = selected;
+    try { await personal.enableSearch(); }
+    catch (error) { if (selected === view) setStatus(error.message); }
+    finally { control.disabled = false; }
+  };
   $('attach-image').onclick = () => $('image-file').click();
   $('image-file').onchange = async event => {
     const file = event.target.files[0], reply = selected?.reply;
@@ -2505,8 +2516,10 @@ async function start() {
       setStatus('');
       updateComposer();
       try {
-        await postLiveMessage(view, text, attachment, chatMentions(), reply, {
-          audienceRoot:root,
+        const audienceRoot = root, mentions = chatMentions();
+        if (personal && !reply.pendingPost) await personal.prepare(view.session.connection_id);
+        await postLiveMessage(view, text, attachment, mentions, reply, {
+          audienceRoot,
           beforeDispatch() {
             reply.submittedText = text;
             // A lost acknowledgment must not turn submitted text into a fresh draft on reload.
@@ -3173,7 +3186,7 @@ async function start() {
         refreshing = false;
       }
     }
-    void loadConnections().then(() => personal ? personal.refresh() : warmCatalog())
+    void (personal ? personal.refresh() : loadConnections().then(() => warmCatalog()))
       .catch(error => { if (personal) $('draft-status').textContent = error.message; else setStatus(error.message); });
     setInterval(syncChatNames, 5000);
     document.addEventListener('visibilitychange', syncChatNames);
@@ -3187,16 +3200,17 @@ async function start() {
     const send = body => bridge?.postMessage(body).catch(error => { $('draft-status').textContent = error.message; });
     window.refreshPrivateChat = async () => {
       try {
-        const preferences = await live.json('/api/workspace');
-        mode.default_connection = preferences.default_connection;
-        mode.search_backend = preferences.search_backend;
-        await personal.refresh();
-        await syncChatNames();
+        await Promise.all([syncChatNames(),personal.refresh({preferences:true})]);
       } catch (error) { setStatus(error.message); }
     };
     const showDirectory = window.mountDesktopDirectory(send,false);
     window.renderConversationDirectory = (entries,key,hosts,signedOut,subject) => {
       desktopAccount = signedOut ? '' : subject || '';
+      if (desktopAccount !== mode.desktopAccount) {
+        mode.desktopAccount = desktopAccount;
+        personal.accountChanged();
+        accountChanged();
+      }
       refreshProfile();
       showDirectory(entries,key,hosts,signedOut);
     };
