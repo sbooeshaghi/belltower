@@ -239,14 +239,23 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(next(row for row in offline if row["pin"] == pin)["online"])
             peer = "/connect/hosts/" + pin
             self.assertEqual((await self.client.get(peer)).status, 401)
-            self.assertEqual((await self.client.get("/connect/hosts/" + "0"*64, headers=browser)).status, 404)
+            unknown = "/connect/hosts/" + "0"*64
+            self.assertEqual((await self.client.get(unknown)).status, 401)
+            missing = await self.client.get(unknown, headers=browser)
+            self.assertEqual(missing.status, 404)
             unavailable = await self.client.get(peer, headers=browser)
             self.assertEqual(unavailable.status, 503)
-            self.assertEqual(await unavailable.json(), {"code":"host_offline"})
+            connection = (await unavailable.json())["connection"]
+            self.assertEqual(await unavailable.json(), {"code":"host_offline", "connection":connection})
+            self.assertEqual(await missing.json(), {"code":"host_unenrolled", "connection":connection})
+            other_peer = await self.client.get(peer, headers=other)
+            self.assertNotEqual((await other_peer.json())["connection"], connection)
             ws = await self.client.ws_connect("/connect/control/"+pin, headers=auth | {"X-Belltower-Control":"ack-v1", "X-Belltower-Host-Name":"evolution"})
             await ws.send_str(base64.b64encode(cert).decode())
             self.assertTrue((await ws.receive_json(timeout=2))["ready"])
             self.assertTrue((await (await self.client.get(path, headers=auth)).json())["online"])
+            active = await (await self.client.get(peer, headers=browser)).json()
+            self.assertEqual(active["connection"], connection)
             online = (await (await self.client.get(directory, headers=browser)).json())["hosts"]
             self.assertIn({"pin":pin, "name":"evolution", "online":True}, online)
             await ws.close()

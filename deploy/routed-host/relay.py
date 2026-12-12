@@ -86,14 +86,14 @@ class Relay:
         return ws
 
     async def peer(self, request):
-        authenticated = self.account(request)
+        connection = self.account(request)["connection"]
         pin = request.match_info["pin"]
         if pin not in self.keys:
-            raise web.HTTPNotFound(text="This workspace host is not enrolled.")
+            return web.json_response({"code": "host_unenrolled", "connection": connection}, status=404)
         host = self.hosts.get(pin)
         if not host:
-            return web.json_response({"code": "host_offline"}, status=503)
-        return web.json_response({"certificate": host[1], "connection": authenticated["connection"]})
+            return web.json_response({"code": "host_offline", "connection": connection}, status=503)
+        return web.json_response({"certificate": host[1], "connection": connection})
 
     async def wire(self, request):
         # Browsers supply Origin on this same-origin WebSocket handshake.

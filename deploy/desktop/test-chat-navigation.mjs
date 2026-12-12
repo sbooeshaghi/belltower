@@ -45,7 +45,7 @@ try {
       if (path === host) return intercept.fulfill({contentType:'text/html',
         body:index.replace('/workspace/app.mjs','/connect/bootstrap.mjs')});
       if (path === '/connect/hosts/'+host.split('/')[2]) return peer === 'network' ? intercept.abort() : intercept.fulfill(peer);
-      if (path === '/connect/desktop/account') return json({subject});
+      if (path === '/connect/desktop/account') return intercept.abort();
       if (path === '/connect/login/'+host.split('/')[2]) return intercept.fulfill({
         contentType:'text/html',body:`<script>location.replace('${host}')</script>`});
       if (path === '/connect/transport.mjs') return intercept.fulfill({contentType:'text/javascript',body:`
@@ -863,7 +863,7 @@ try {
   await waitForReply(host,first,labChat);
   const restore = () => page.evaluate(() => dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
   await reply.focus();
-  peer = {status:503};
+  peer = {status:503,json:{code:'host_offline', connection:'original'}};
   const offline = page.waitForResponse(response => response.url().includes('/connect/hosts/') && response.status() === 503);
   await restore();
   await offline;
@@ -886,11 +886,29 @@ try {
   await waitForReply(host,first,labChat);
   assert.notEqual(await reply.inputValue(),draftReply);
 
-  // Even when the host is offline, the router can confirm a different account.
+  // Two visible windows can change focus without visibilitychange. A delayed
+  // check for the old account must not reveal its draft after the next focus.
   await reply.fill('Private to the second account');
+  const peerURL = site+'/connect/hosts/'+host.split('/')[2];
+  const focus = () => page.evaluate(() => dispatchEvent(new Event('focus')));
+  async function holdProbe() {
+    let receive;
+    const held = new Promise(resolve => { receive = resolve; });
+    await page.route(peerURL, receive, {times:1});
+    await Promise.all([page.waitForRequest(peerURL),focus()]);
+    return held;
+  }
+  const stale = await holdProbe();
   subject = owner;
-  peer = {status:503,json:{code:'host_offline'}};
-  await page.evaluate(() => dispatchEvent(new Event('focus')));
+  const fresh = await holdProbe();
+  const staleResponse = page.waitForResponse(peerURL);
+  await stale.fulfill(peer);
+  await staleResponse;
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.equal(await reply.isVisible(),false);
+  // Both the directory and host are unavailable. The relay still knows the sign-in.
+  peer = {status:503,json:{code:'host_offline',connection:'replaced'}};
+  await fresh.fulfill(peer);
   await page.locator('#loading').getByText('This host is offline.',{exact:false}).waitFor();
   assert.equal(await reply.isVisible(),false);
   assert.equal(posts.length,postsBeforeExpiry);

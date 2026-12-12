@@ -100,6 +100,7 @@ async def guest_tunnel(http, origin, pin, browser):
     """A loopback TCP adapter for a test client making ordinary HTTPS requests over the wire."""
 
     async with http.get(origin + "/connect/hosts/" + pin, headers=browser) as peer:
+        peer.raise_for_status()
         connection = (await peer.json())["connection"]
 
     async def bridge(reader, writer):

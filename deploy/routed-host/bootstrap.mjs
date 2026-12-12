@@ -4,7 +4,6 @@ import {chatReturnPath, openInvitation, prepareWorkspaceLink} from './invitation
 const pin = location.pathname.split('/')[2];
 const page = document.getElementById('loading');
 const peerPath = '/connect/hosts/' + pin;
-const accountPath = '/connect/desktop/account';
 const inviteKey = 'opensci.invite.' + pin;
 const returnKey = 'opensci.return.' + pin;
 const shareKey = 'opensci.share.' + pin;
@@ -49,28 +48,26 @@ function chooseClient(desktopURL) {
 
 // A closed wire alone cannot distinguish an expired router login from an outage.
 // Re-enter through this tab's URL only on a confirmed change. Never replay the request.
-function sessionRequest(request, connection, routerSubject) {
+function sessionRequest(request, connection) {
   let pending, focused, leaving = false;
   function conceal() {
     focused ??= document.activeElement;
     document.documentElement.hidden = true;
   }
-  async function changed(response, key, previous) {
-    if (!response.ok) return response.status === 401;
-    const current = (await response.json())[key];
-    return typeof current === 'string' && current.length > 0 && current !== previous;
-  }
-  async function check() {
-    if (pending || leaving) return;
+  async function check(foreground = false) {
+    if (leaving || (pending && !foreground)) return;
+    // Another window may have changed the sign-in since the previous check began.
+    if (foreground) conceal();
     const options = {cache:'no-store', redirect:'error', signal:AbortSignal.timeout(3000)};
     pending = options;
     let expired = false;
     try {
       const peer = await fetch(peerPath, options);
-      // An offline host has no peer record. Compare router identities, never a host alias.
-      expired = peer.status === 503 && routerSubject
-        ? await changed(await fetch(accountPath, options), 'subject', routerSubject)
-        : await changed(peer, 'connection', connection);
+      if (peer.status === 401) expired = true;
+      else if ([200,404,503].includes(peer.status)) {
+        const current = (await peer.json()).connection;
+        expired = typeof current === 'string' && current.length > 0 && current !== connection;
+      }
     } catch { /* Keep the existing workspace during an outage. */ }
     if (pending !== options || leaving) return;
     pending = null;
@@ -84,13 +81,10 @@ function sessionRequest(request, connection, routerSubject) {
     }
   }
   function resume() {
-    // A check started before the tab was parked cannot vouch for the current login.
-    pending = null;
-    conceal();
-    check();
+    if (!document.hidden) check(true);
   }
-  window.addEventListener('focus', () => { if (!pending && !document.hidden) resume(); });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) resume(); });
+  window.addEventListener('focus', resume);
+  document.addEventListener('visibilitychange', resume);
   window.addEventListener('pagehide', event => {
     leaving = true;
     if (event.persisted) conceal();
@@ -128,7 +122,7 @@ async function start() {
   }
   // Only the router can identify whose cross-host navigation history to open.
   const directoryAccount = /BelltowerDesktop\/2\b/.test(navigator.userAgent) ? null :
-    fetch(accountPath,{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(3000)})
+    fetch('/connect/desktop/account',{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(3000)})
       .then(response => response.ok ? response.json() : null).catch(() => null);
   const saved = sessionStorage.getItem(returnKey);
   sessionStorage.removeItem(returnKey);
@@ -167,8 +161,7 @@ async function start() {
     return;
   }
   async function open() {
-    const subject = (await directoryAccount)?.subject;
-    configureWorkspaceTransport(sessionRequest(request,host.connection,subject), location.pathname, subject);
+    configureWorkspaceTransport(sessionRequest(request,host.connection), location.pathname, (await directoryAccount)?.subject);
     await import('./assets/app.mjs');
   }
   // Only this signed-in account can resume a deferred invitation on this host in this tab.
