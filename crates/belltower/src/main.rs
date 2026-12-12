@@ -2255,19 +2255,14 @@ async fn resolve_local_model_selection(
             }
             selected.clone()
         } else {
-            let mut labels = models.to_vec();
-            labels.push("Enter a model ID…".to_owned());
             let index = setup_menu::choose(
                 "Choose a model",
                 backend_label,
-                &labels,
+                models,
                 recommended_index,
                 true,
             )?;
-            match models.get(index) {
-                Some(model) => model.clone(),
-                None => prompt_non_empty("Model ID: ")?,
-            }
+            models[index].clone()
         }
     };
     Ok((model, backend))
