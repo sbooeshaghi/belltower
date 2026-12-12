@@ -39,9 +39,9 @@ use std::{
 use time::OffsetDateTime;
 
 use crate::bottom_pane::BottomSurfaceKind;
+use crate::bottom_pane::render_input_text;
 use crate::command_actions::parse_spawn_command_args;
 use crate::command_render::render_turn_start_source;
-use crate::inline_terminal::render_input_text;
 
 #[test]
 fn resume_matches_host_folder_spelling() {
@@ -61,7 +61,7 @@ fn test_branch() -> BranchId {
     BranchId(Default::default())
 }
 
-fn test_app() -> ChatApp {
+pub(super) fn test_app() -> ChatApp {
     let mut app = ChatApp::new(
         test_client(),
         SessionId::new(),
@@ -2020,6 +2020,45 @@ fn session_resume_reset_repaints_loaded_transcript_without_duplicate_append() {
 }
 
 #[test]
+fn resize_during_stream_keeps_flushed_and_pending_lines_once() {
+    let mut app = test_app();
+    let chunk = |seq, text: &str| {
+        event(
+            seq,
+            EventPayload::CompletionChunk {
+                llm_call_ordinal: Some(1),
+                raw_chunk_index: None,
+                deltas: vec![CompletionDelta::AppendText { text: text.into() }],
+            },
+        )
+    };
+    app.apply_stream_event(chunk(1, "First α\n"));
+    app.run_stream_commit_tick();
+    assert!(lines_to_text(&app.take_new_history_lines().unwrap()).contains("First α"));
+    app.apply_stream_event(chunk(2, "Next β\n"));
+    app.run_stream_commit_tick();
+
+    for width in [35, 100] {
+        app.prepare_scrollback_reflow_for_resize(width);
+        let reset = lines_to_text(&app.pending_scrollback_reset_lines.take().unwrap());
+        assert_eq!(reset.matches("First α").count(), 1);
+        assert_eq!(reset.matches("Next β").count(), 1);
+        assert!(app.take_new_history_lines().is_none());
+    }
+
+    app.apply_stream_event(chunk(3, "Last γ\n"));
+    app.run_stream_commit_tick();
+    app.apply_stream_event(event(
+        4,
+        EventPayload::MessageAppended {
+            message: assistant_message("First α\nNext β\nLast γ\n"),
+        },
+    ));
+    let tail = lines_to_text(&app.take_new_history_lines().unwrap());
+    assert_eq!(tail.trim(), "Last γ");
+}
+
+#[test]
 fn terminal_resize_reflow_schedules_hard_clear_and_source_backed_repaint() {
     let mut app = test_app();
     app.apply_stream_event(event(
@@ -2777,6 +2816,21 @@ fn question_panel_wraps_long_prompts_inside_bottom_surface() {
     assert!(text.contains("Tell me which"));
     assert!(text.contains("Type your answer"));
     assert!(text.contains("enter to submit"));
+
+    app.set_bottom_panel_view_width(19);
+    app.set_input_view_width(composer_wrap_width(19));
+    app.handle_paste("first\nsecond\nlast");
+    let panel = render_bottom_panel(&app);
+    let (_, row) = panel.cursor.unwrap();
+    let mut frame = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 19, 3));
+    use ratatui::text::Text;
+    use ratatui::widgets::{Paragraph, Widget, Wrap};
+    Paragraph::new(Text::from(panel.lines))
+        .wrap(Wrap { trim: false })
+        .scroll((row.saturating_sub(2), 0))
+        .render(frame.area, &mut frame);
+    let last: String = (0..19).map(|x| frame[(x, 2)].symbol()).collect();
+    assert!(last.contains("last"), "{last}");
 }
 
 #[test]
@@ -4318,7 +4372,8 @@ fn double_shift_enter_keeps_composer_blank_lines_visible() {
         vec!["".to_owned(), "".to_owned(), "hi".to_owned()]
     );
 
-    let rendered_text = render_input_text(&app);
+    let (rendered_text, _) =
+        render_input_text(&app, app.input_panel_height(), super::INPUT_PLACEHOLDER);
     let rendered = lines_to_text(&rendered_text.lines);
     assert!(rendered.contains("› "));
     assert!(rendered.contains("  hi"));
