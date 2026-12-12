@@ -375,7 +375,8 @@ impl BelltowerRuntime {
         );
         let mut event = apply_turn_id(event, turn_id);
         if let Some(id) = request_event_id {
-            event = event.with_attribute("tool.request_event_id", serde_json::json!(id));
+            event =
+                event.with_attribute(bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE, serde_json::json!(id));
         }
         match turn_id {
             Some(turn_id) => Ok(self

@@ -1599,7 +1599,7 @@ async function start() {
     if (selected === root) approvals.push(...childRequests.filter(e => sessions.get(e.session_id)?.branch === e.branch_id));
     const ask = selected?.ask?.branch_id === selected?.branch ? selected?.ask : null;
     const requestEvents = approvals.flatMap(event => [event, approvalCall(event)]).concat(ask || []);
-    const key = requestEvents.filter(Boolean).map(event =>
+    const key = selected?.session.session_id + ':' + requestEvents.filter(Boolean).map(event =>
       event.event_id + (event.deferred && !actionOriginals.has(event) ? ':deferred' : '')).join();
     if (actionsKey === key) return;
     actionsKey = key;

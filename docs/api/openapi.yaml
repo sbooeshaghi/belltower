@@ -906,7 +906,7 @@
         "properties": {
           "attributes": {
             "additionalProperties": true,
-            "description": "Display-only attribution carried by a recorded spawn.",
+            "description": "Selected evidence references and attribution for this display event.",
             "type": "object"
           },
           "branch_id": {

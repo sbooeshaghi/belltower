@@ -147,12 +147,39 @@ async fn two_clients_resume_weather_batch_after_restart_and_export_both_results(
             .unwrap();
         assert_eq!(current, original);
     }
-    let call_id = &original[0].attributes["tool.request_event_id"];
-    let events = server.runtime.all_events(id).unwrap();
-    let call = events
-        .iter()
-        .find(|event| json!(event.event_id) == *call_id)
+    let window: bt_core::ChatWindowResponse = server
+        .request(&sina, Method::GET, &format!("sessions/{id}/chat/window"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
         .unwrap();
+    let visible = window
+        .events
+        .iter()
+        .chain(&window.context)
+        .find(|event| event.event_id == original[0].event_id)
+        .unwrap();
+    let call_id = &visible.attributes["tool.request_event_id"];
+    assert_eq!(call_id, &original[0].attributes["tool.request_event_id"]);
+    let call: bt_core::EventEnvelope = server
+        .request(
+            &sina,
+            Method::GET,
+            &format!("sessions/{id}/chat/events/{}", call_id.as_str().unwrap()),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(json!(call.event_id), *call_id);
     assert!(
         matches!(&call.payload, bt_core::EventPayload::ToolCallRequested { tool_name, .. } if tool_name == "web_fetch")
     );
