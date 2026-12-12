@@ -447,9 +447,7 @@ pub(super) fn draw_chat(frame: &mut custom_terminal::Frame<'_>, app: &mut ChatAp
         return;
     }
 
-    let scroll = bottom_surface.cursor.map_or(0, |(_, row)| {
-        row.saturating_sub(bottom_area.height.saturating_sub(1))
-    });
+    let scroll = bottom_surface.scroll_offset(bottom_area.width, bottom_area.height);
     let widget = Paragraph::new(Text::from(bottom_surface.lines))
         .scroll((scroll, 0))
         .wrap(Wrap { trim: false })
@@ -667,6 +665,77 @@ mod tests {
         );
         assert!(output.contains("first"));
         assert!(output.contains("second"));
+    }
+
+    fn prompt_frame(app: &mut ChatApp, width: u16) -> String {
+        app.set_bottom_panel_view_width(width);
+        app.set_input_view_width(composer_wrap_width(width));
+        let backend = TestWriteBackend::new(width, 20);
+        let height = desired_inline_viewport_height(app, width, 20);
+        let mut terminal =
+            custom_terminal::Terminal::with_inline_viewport(backend, height).unwrap();
+        terminal.draw(|frame| draw_chat(frame, app)).unwrap();
+        terminal.backend_mut().ansi_output()
+    }
+
+    #[test]
+    fn replaced_question_reveals_the_hint_and_the_selected_answer() {
+        let mut app = crate::tests::test_app();
+        let mut queue = crate::tests::question_queue(&app);
+        app.apply_queue_inspection(queue.clone());
+        let question = &mut queue.pending_inputs[0];
+        question.request_seq += 1;
+        question.prompt = "Which batch of samples should I use for the reference?".into();
+        question.choices = (1..=5).map(|n| format!("batch-{n}")).collect();
+        app.apply_queue_inspection(queue);
+        let changed = prompt_frame(&mut app, 28);
+        app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        let last = prompt_frame(&mut app, 28);
+        assert!(
+            changed.contains("Use ↑/↓") && last.contains("batch-5"),
+            "{changed:?} {last:?}"
+        );
+        app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        assert!(prompt_frame(&mut app, 28).contains("batch-4"));
+        assert_eq!(app.selected_question_choice().as_deref(), Some("batch-4"));
+        app.handle_paste("custom-answer");
+        assert!(prompt_frame(&mut app, 28).contains("custom-answer"));
+    }
+
+    #[test]
+    fn replaced_approval_reveals_the_hint_and_deny_below_a_wrapped_request() {
+        let mut app = crate::tests::test_app();
+        let mut queue = crate::tests::question_queue(&app);
+        app.apply_queue_inspection(queue.clone());
+        let previous = queue.pending_inputs.pop().unwrap();
+        app.upsert_pending_tool(
+            previous.call_id.clone(),
+            "shell".into(),
+            Some("python analysis.py --input samples.csv --output results.csv".into()),
+        );
+        queue.runtime_state = SessionRuntimeState::WaitingOnApproval;
+        queue.pending_approvals.push(PendingApprovalInspection {
+            request_seq: previous.request_seq + 1,
+            tool_name: "shell".into(),
+            call_id: previous.call_id,
+            branch_id: previous.branch_id,
+            turn_id: previous.turn_id,
+            settings_revision_id: previous.settings_revision_id,
+            requested_at: previous.requested_at,
+            request_snapshot: None,
+        });
+        app.apply_queue_inspection(queue);
+        let changed = prompt_frame(&mut app, 18);
+        app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        let last = prompt_frame(&mut app, 18);
+        assert!(
+            changed.contains("Use ↑/↓") && last.contains("Deny"),
+            "{changed:?} {last:?}"
+        );
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Some(ChatAction::DenyLastPending)
+        );
     }
 
     #[test]
