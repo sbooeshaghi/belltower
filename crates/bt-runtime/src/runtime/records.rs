@@ -356,6 +356,7 @@ impl BelltowerRuntime {
         branch_id: bt_core::BranchId,
         request: &ApprovalRequest,
         turn_id: Option<TurnId>,
+        request_event_id: Option<bt_core::EventId>,
     ) -> Result<i64> {
         let event = EventEnvelope::new(
             session_id,
@@ -372,7 +373,11 @@ impl BelltowerRuntime {
                 )),
             },
         );
-        let event = apply_turn_id(event, turn_id);
+        let mut event = apply_turn_id(event, turn_id);
+        if let Some(id) = request_event_id {
+            event =
+                event.with_attribute(bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE, serde_json::json!(id));
+        }
         match turn_id {
             Some(turn_id) => Ok(self
                 .append_active_turn_events(session_id, branch_id, turn_id, vec![event])?

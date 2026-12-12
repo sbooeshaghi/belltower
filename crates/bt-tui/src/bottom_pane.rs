@@ -167,10 +167,15 @@ fn render_bottom_surface_content(app: &ChatApp) -> BottomSurfaceView {
             .pending_approvals
             .first()
             .expect("pending approval tool");
-        let detail = app
-            .pending_tool_detail(&pending.call_id)
-            .map(|detail| format!(" {detail}"))
-            .unwrap_or_default();
+        let detail = match &pending.request_snapshot {
+            Some(snapshot) => snapshot
+                .redacted_arguments_preview
+                .as_ref()
+                .and_then(|args| summarize_tool_detail(&pending.tool_name, args)),
+            None => app.pending_tool_detail(&pending.call_id),
+        }
+        .map(|detail| format!(" {detail}"))
+        .unwrap_or_default();
         let mut lines = vec![Line::from(format!(
             "approval: {} {}{}",
             pending.tool_name,

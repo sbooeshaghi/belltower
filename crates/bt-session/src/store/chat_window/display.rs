@@ -100,6 +100,12 @@ pub(super) fn display_event(
     {
         attributes.insert(FINAL_REPORT_ATTRIBUTE.to_owned(), json!(source));
     }
+    if payload.get("ToolApprovalRequested").is_some()
+        && let Some(id) = event.attributes.get(bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE)
+        && let Ok(id) = serde_json::from_value::<bt_core::EventId>(id.clone())
+    {
+        attributes.insert(bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE.to_owned(), json!(id));
+    }
     if payload.get("SessionSpawned").is_some()
         && let Some(actor) = event.attributes.get("belltower.spawn.actor")
         && actor.is_object()

@@ -10,6 +10,9 @@ use time::OffsetDateTime;
 /// Provider-reported model on a finished call. The payload retains the requested model.
 pub const RESPONSE_MODEL_ATTRIBUTE: &str = "gen_ai.response.model";
 
+/// Exact ToolCallRequested event an agent approval refers to.
+pub const TOOL_REQUEST_EVENT_ATTRIBUTE: &str = "tool.request_event_id";
+
 /// Selection-time retention evidence on a session.settings.updated event.
 pub const PICKER_RETENTION_ATTRIBUTE: &str = "belltower.picker.retention";
 
