@@ -167,6 +167,14 @@ jobs:
           rustup target add "${{ matrix.target }}"
           cargo build --release --locked --target "${{ matrix.target }}" -p belltower -p bt-server -p bt-tui -p bt-recorder --bins
 
+      - name: Round-trip a disposable key in the native credential store
+        if: runner.os == 'macOS' || runner.os == 'Windows'
+        timeout-minutes: 8
+        run: >-
+          cargo test --locked --release --target "${{ matrix.target }}"
+          -p bt-auth --test storage_backends --
+          --ignored --exact keychain_store_round_trips_credentials_when_enabled
+
       - name: Open a journal and start provider TLS on baseline x86-64
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: python3 deploy/routed-host/check-linux-cpu target/x86_64-unknown-linux-musl/release qemu-x86_64 -cpu qemu64
