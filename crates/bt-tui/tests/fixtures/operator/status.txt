@@ -1,4 +1,5 @@
 Status current_connection=openai current_model=gpt-5.4-mini tool_mode=extended default_connection=openai auth_storage=auto
+Current provider readiness=ready
 Connections:
 - openai readiness=ready model=gpt-5.4-mini auth=secret:keychain
   probe=ok

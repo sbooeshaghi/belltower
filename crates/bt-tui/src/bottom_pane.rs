@@ -615,7 +615,7 @@ pub(super) fn startup_lines(app: &ChatApp) -> Vec<Line<'static>> {
             "/ menu   ? shortcuts   /resume"
         }
     } else if app.setup.local {
-        "/ menu   ? shortcuts   /setup providers and access"
+        "/ menu   ? shortcuts   /setup providers"
     } else {
         "/ menu   ? shortcuts   /resume recent chats"
     };

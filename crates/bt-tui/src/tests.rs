@@ -8,8 +8,7 @@ use super::{
     render_compaction_output, render_doctor_output, render_execution_output, render_footer_lines,
     render_message_with_options, render_models_output, render_raw_diff_output,
     render_session_output, render_status_output, render_tool_block_entry,
-    render_tool_call_inspection_output, resolve_command, session_readiness_summary,
-    shell_aux_lines, shell_top_gap_height,
+    render_tool_call_inspection_output, resolve_command, shell_aux_lines, shell_top_gap_height,
 };
 use bt_client::BelltowerClient;
 use bt_core::{
@@ -1294,110 +1293,75 @@ fn write_tool_calls_render_live_and_commit_sequentially() {
     assert!(!committed_second.contains("a.txt"));
 }
 
-#[test]
-fn session_readiness_summary_uses_selected_discovered_model() {
-    let connection_id = ConnectionId::new("chatgpt");
-    let inspection = StatusInspection {
-        auth_storage: "auth store (/tmp/auth.json)".to_owned(),
-        default_connection: connection_id.clone(),
-        connections: vec![ConnectionReadinessInspection {
-            connection_id: connection_id.clone(),
-            provider: "openai-chatgpt".to_owned(),
-            default_model: "gpt-5.4".to_owned(),
-            auth_methods: Vec::new(),
-            auth_state: ConnectionAuthState::Configured,
-            auth_kind: Some(CredentialKind::OAuthToken),
-            auth_source: Some("auth store (/tmp/auth.json, literal)".to_owned()),
-            auth_tried_sources: Vec::new(),
-            support_state: ConnectionSupportState::RuntimeSupported,
-            readiness_state: ConnectionReadinessState::ConfiguredModelUnavailable,
-            probe_ready: false,
-            probe_status: "healthy via oauth token from auth store (/tmp/auth.json, literal), but configured model `gpt-5.4` is not available on openai-chatgpt".to_owned(),
-        }],
-    };
-    let inventories = vec![ConnectionModelInventory {
-        connection_id: connection_id.clone(),
-        provider: "openai-chatgpt".to_owned(),
-        default_model: "gpt-5.4".to_owned(),
-        auth_methods: Vec::new(),
-        auth_state: ConnectionAuthState::Configured,
-        auth_source: Some("auth store (/tmp/auth.json, literal)".to_owned()),
-        support_state: ConnectionSupportState::RuntimeSupported,
-        readiness_state: ConnectionReadinessState::ConfiguredModelUnavailable,
-        probe_ready: false,
-        probe_status: "healthy via oauth token from auth store (/tmp/auth.json, literal), but configured model `gpt-5.4` is not available on openai-chatgpt".to_owned(),
-        discovered_source: Some("openai-chatgpt".to_owned()),
-        models: vec![
-            ConnectionModelOption {
-                model_id: "gpt-5.4".to_owned(),
-                source: ConnectionModelSource::Default,
-                details: None,
-            },
-            ConnectionModelOption {
-                model_id: "gpt-5.4-pro".to_owned(),
-                source: ConnectionModelSource::Discovered,
-                details: None,
-            },
-        ],
-    }];
+#[tokio::test]
+async fn first_send_checks_the_selected_model_against_the_host_inventory() {
+    use ConnectionModelSource::{Discovered, Fallback};
+    use ConnectionReadinessState::*;
+    use tokio::io::{AsyncBufReadExt, BufReader};
 
-    assert_eq!(
-        session_readiness_summary(
-            Some(&inspection),
-            &inventories,
-            &connection_id,
-            "gpt-5.4-pro"
-        ),
-        "ready: healthy via oauth token from auth store (/tmp/auth.json, literal)"
-    );
-}
-
-#[test]
-fn session_readiness_summary_reports_selected_model_when_not_discovered() {
-    let connection_id = ConnectionId::new("chatgpt");
-    let inspection = StatusInspection {
-        auth_storage: "auth store (/tmp/auth.json)".to_owned(),
-        default_connection: connection_id.clone(),
-        connections: vec![ConnectionReadinessInspection {
-            connection_id: connection_id.clone(),
-            provider: "openai-chatgpt".to_owned(),
-            default_model: "gpt-5.4".to_owned(),
-            auth_methods: Vec::new(),
-            auth_state: ConnectionAuthState::Configured,
-            auth_kind: Some(CredentialKind::OAuthToken),
-            auth_source: Some("auth store (/tmp/auth.json, literal)".to_owned()),
-            auth_tried_sources: Vec::new(),
-            support_state: ConnectionSupportState::RuntimeSupported,
-            readiness_state: ConnectionReadinessState::Ready,
-            probe_ready: true,
-            probe_status: "healthy via oauth token from auth store (/tmp/auth.json, literal)"
-                .to_owned(),
-        }],
-    };
-    let inventories = vec![ConnectionModelInventory {
-        connection_id: connection_id.clone(),
-        provider: "openai-chatgpt".to_owned(),
-        default_model: "gpt-5.4".to_owned(),
-        auth_methods: Vec::new(),
-        auth_state: ConnectionAuthState::Configured,
-        auth_source: Some("auth store (/tmp/auth.json, literal)".to_owned()),
-        support_state: ConnectionSupportState::RuntimeSupported,
-        readiness_state: ConnectionReadinessState::Ready,
-        probe_ready: true,
-        probe_status: "healthy via oauth token from auth store (/tmp/auth.json, literal)"
-            .to_owned(),
-        discovered_source: Some("openai-chatgpt".to_owned()),
-        models: vec![ConnectionModelOption {
-            model_id: "gpt-5.4-pro".to_owned(),
-            source: ConnectionModelSource::Discovered,
-            details: None,
-        }],
-    }];
-
-    assert_eq!(
-        session_readiness_summary(Some(&inspection), &inventories, &connection_id, "gpt-5.4"),
-        "configured model unavailable: healthy via oauth token from auth store (/tmp/auth.json, literal), but current session model `gpt-5.4` is not available on openai-chatgpt"
-    );
+    let (_, inventories, ..) = sample_operator_surface_matrix();
+    let inventory = inventories
+        .into_iter()
+        .find(|entry| entry.connection_id == ConnectionId::new("chatgpt"))
+        .unwrap();
+    let alternative = "gpt-5.4-mini";
+    for (state, selected, source, ready) in [
+        (ConfiguredModelUnavailable, alternative, Discovered, true),
+        (ConfiguredModelUnavailable, "gpt-5.4", Discovered, false),
+        (ConfiguredModelUnavailable, alternative, Fallback, false),
+        (MissingAuth, alternative, Discovered, false),
+        (Unreachable, alternative, Discovered, false),
+        // The host can validate a default alias against a concrete model family.
+        (Ready, "gpt-5.4", Discovered, true),
+    ] {
+        let mut inventory = inventory.clone();
+        inventory.readiness_state = state;
+        inventory.probe_ready = state.is_ready();
+        inventory.models[0].source = source;
+        if state == MissingAuth {
+            inventory.auth_state = ConnectionAuthState::Missing;
+        }
+        let mut app = test_app();
+        app.connection_id = inventory.connection_id.clone();
+        app.connection_model = Some(selected.into());
+        app.setup.local = true;
+        app.setup.active = true;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        app.client = BelltowerClient::new_with_auth_token(
+            format!("http://{}/", listener.local_addr().unwrap())
+                .parse()
+                .unwrap(),
+            "fixture-token",
+        )
+        .unwrap();
+        let host = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(&mut socket).lines();
+            assert!(
+                lines
+                    .next_line()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .starts_with("GET /models/connections/chatgpt ")
+            );
+            while !lines.next_line().await.unwrap().unwrap().is_empty() {}
+            respond_json(
+                &mut socket,
+                &bt_protocol::ConnectionModelsResponse {
+                    connections: vec![inventory],
+                },
+            )
+            .await;
+        };
+        let (allowed, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(app.model_ready_to_send(), host)
+        })
+        .await
+        .unwrap();
+        assert_eq!(allowed, ready, "{state:?} {selected}");
+        assert_eq!(app.setup.requested, (!ready).then_some("model"));
+    }
 }
 
 #[test]
@@ -3734,6 +3698,20 @@ async fn setup_from_menu_preserves_a_draft_and_opens_in_one_enter() {
 }
 
 #[test]
+fn setup_menu_offers_host_access_only_on_linux() {
+    let mut app = test_app();
+    app.setup.local = true;
+    app.handle_paste("/setup ");
+    let items = app.current_command_menu_items();
+    assert!(items.iter().any(|item| item.label == "model"));
+    assert!(items.iter().any(|item| item.label == "search"));
+    assert_eq!(
+        items.iter().any(|item| item.label == "access"),
+        cfg!(target_os = "linux")
+    );
+}
+
+#[test]
 fn tab_completes_and_enter_selects_with_an_updated_filter() {
     let mut app = test_app();
     let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
@@ -4428,6 +4406,54 @@ fn composer_space_advances_cursor_before_next_word() {
 fn operator_surface_help_matches_fixture() {
     let actual = command_help_output(false);
     assert_operator_fixture("help.txt", &actual);
+}
+
+#[test]
+fn history_identifies_turns_from_different_branches_in_session_order() {
+    let response: bt_protocol::SessionTurnsResponse =
+        serde_json::from_value(inspection_fixture_root()["session_turns_response"].clone())
+            .unwrap();
+    let mut turns = response.turns;
+    let mut fork = turns[0].clone();
+    fork.branch_id = "facefeed-0000-0000-0000-000000000002".parse().unwrap();
+    fork.turn_id = "deadbeef-0000-0000-0000-000000000002".parse().unwrap();
+    turns.push(fork);
+    let history = super::render_turn_history_output(&turns, 2);
+    assert!(history.contains("all branches"));
+    assert!(history.contains("30000000 branch=20000000"));
+    assert!(history.contains("deadbeef branch=facefeed"));
+    let last = super::render_turn_history_output(&turns, 1);
+    assert!(!last.contains("branch=20000000"));
+    assert!(last.contains("branch=facefeed"));
+}
+
+#[test]
+fn diagnostics_separate_healthy_server_from_unreachable_provider() {
+    let (mut inspection, _, _, _, _, _) = sample_operator_surface_matrix();
+    let current = &mut inspection.connections[0];
+    current.readiness_state = ConnectionReadinessState::Unreachable;
+    current.probe_ready = false;
+    current.probe_status = "connection refused".into();
+    let id = &inspection.default_connection;
+    let model = "gpt-5.4-mini";
+    let mode = SessionToolMode::Extended;
+    let doctor = render_doctor_output(
+        &sample_health(),
+        &inspection,
+        &[],
+        &[],
+        &[],
+        &[],
+        id,
+        model,
+        mode,
+    );
+    assert!(doctor.contains("server=ok"));
+    for output in [doctor, render_status_output(&inspection, id, model, mode)] {
+        assert!(output.contains("Current provider readiness=unreachable"));
+        assert!(output.contains("/use"));
+        assert!(output.contains("connection refused"));
+    }
 }
 
 #[test]

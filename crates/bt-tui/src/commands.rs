@@ -101,7 +101,11 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
     CommandDef {
         canonical: "setup",
         aliases: &[],
-        args_hint: "[model|search|access]",
+        args_hint: if cfg!(target_os = "linux") {
+            "[model|search|access]"
+        } else {
+            "[model|search]"
+        },
         description: "Connect providers and services",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: false,
@@ -142,7 +146,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "history",
         aliases: &[],
         args_hint: "[limit]",
-        description: "Show recent messages",
+        description: "Show recent turns across all branches",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: true,
     },
@@ -440,72 +444,6 @@ fn find_connection_model_inventory<'a>(
     inventories
         .iter()
         .find(|inventory| &inventory.connection_id == connection_id)
-}
-
-#[cfg(test)]
-pub(super) fn session_readiness_summary(
-    inspection: Option<&StatusInspection>,
-    inventories: &[ConnectionModelInventory],
-    connection_id: &ConnectionId,
-    effective_model: &str,
-) -> String {
-    let Some(readiness) = find_connection_readiness(inspection, connection_id) else {
-        return "readiness unknown".to_owned();
-    };
-    let Some(inventory) = find_connection_model_inventory(inventories, connection_id) else {
-        return format!(
-            "{}: {}",
-            readiness.readiness_label(),
-            readiness.probe_status
-        );
-    };
-
-    let discovered_models = inventory
-        .models
-        .iter()
-        .filter(|model| model.source == ConnectionModelSource::Discovered)
-        .map(|model| model.model_id.as_str())
-        .collect::<Vec<_>>();
-    if discovered_models.is_empty() {
-        return format!(
-            "{}: {}",
-            readiness.readiness_label(),
-            readiness.probe_status
-        );
-    }
-
-    let model_is_discovered = discovered_models.contains(&effective_model);
-    let base_status = base_probe_status(&readiness.probe_status);
-    if model_is_discovered {
-        return format!("ready: {base_status}");
-    }
-
-    match readiness.readiness_state {
-        bt_core::ConnectionReadinessState::Ready
-        | bt_core::ConnectionReadinessState::ConfiguredModelUnavailable => {
-            let discovered_source = inventory
-                .discovered_source
-                .as_deref()
-                .unwrap_or(inventory.provider.as_str());
-            format!(
-                "configured model unavailable: {}, but current session model `{}` is not available on {}",
-                base_status, effective_model, discovered_source
-            )
-        }
-        _ => format!(
-            "{}: {}",
-            readiness.readiness_label(),
-            readiness.probe_status
-        ),
-    }
-}
-
-#[cfg(test)]
-fn base_probe_status(status: &str) -> &str {
-    status
-        .split(", but configured model `")
-        .next()
-        .unwrap_or(status)
 }
 
 fn connection_status_rank(readiness: Option<&ConnectionReadinessInspection>) -> u8 {
@@ -958,6 +896,7 @@ pub(super) fn command_menu_items(app: &ChatApp) -> Vec<CommandMenuItem> {
             "setup" if tokens.len() == 1 => [
                 ("model", "Connect a model provider or sign in with ORCID"),
                 ("search", "Set up web search"),
+                #[cfg(target_os = "linux")]
                 ("access", "Connect a Linux host to OpenSci"),
             ]
             .into_iter()
@@ -1260,7 +1199,7 @@ pub(super) fn command_help_output(show_all: bool) -> String {
             "/new      Start a chat         /resume    Continue a chat",
             "/model    Choose a model       /use       Switch provider",
             "/setup    Connect services     /status    Check providers",
-            "/history  Recent messages      /usage     Tokens and cost",
+            "/history  Session turns        /usage     Tokens and cost",
             "/branch   Fork this chat       /compact   Summarize context",
             "/defaults Set chat defaults    /cancel    Stop a response",
             "/quit     Exit Belltower       /help all  All commands",

@@ -1,5 +1,6 @@
-Doctor status=ok protocol=belltower.v1
+Doctor server=ok protocol=belltower.v1
 Current connection=openai model=gpt-5.4-mini tool_mode=extended
+Current provider readiness=ready
 Defaults default_connection=openai auth_storage=auto
 Connections:
 - openai (openai) readiness=ready
