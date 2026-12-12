@@ -10,23 +10,10 @@ fn ask_question_for_call_id(messages: &[Message], call_id: &str) -> Option<Strin
     })
 }
 
-pub(super) fn compare_transcript_seq_ids(
-    left: Option<i64>,
-    right: Option<i64>,
-) -> std::cmp::Ordering {
-    match (left, right) {
-        (Some(left), Some(right)) => left.cmp(&right),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => std::cmp::Ordering::Equal,
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RenderedTranscriptEntry {
     pub(super) key: Option<String>,
     pub(super) tool_call_id: Option<String>,
-    pub(super) seq_id: Option<i64>,
     pub(super) kind: TranscriptEntryKind,
     pub(super) rendered: String,
     pub(super) assistant_markdown_source: Option<String>,
@@ -93,7 +80,6 @@ pub(super) fn merged_rendered_transcript_entries(
                     entries.push(RenderedTranscriptEntry {
                         key: Some(message_print_key(message)),
                         tool_call_id: message_tool_call_id(message),
-                        seq_id: message_seq_id,
                         kind: transcript_entry_kind_for_message(message),
                         line_count: rendered_entry_line_count(&rendered, view_width),
                         assistant_markdown_source: assistant_markdown_source(message),
@@ -111,7 +97,6 @@ pub(super) fn merged_rendered_transcript_entries(
                 entries.push(RenderedTranscriptEntry {
                     key: Some(operator_command_print_key(command)),
                     tool_call_id: None,
-                    seq_id: command_seq_id,
                     kind: if command.command_type == "local_error" {
                         TranscriptEntryKind::LocalError
                     } else {
@@ -139,7 +124,6 @@ pub(super) fn merged_rendered_transcript_entries(
                     entries.push(RenderedTranscriptEntry {
                         key: Some(message_print_key(message)),
                         tool_call_id: message_tool_call_id(message),
-                        seq_id: message_seq_id,
                         kind: transcript_entry_kind_for_message(message),
                         line_count: rendered_entry_line_count(&rendered, view_width),
                         assistant_markdown_source: assistant_markdown_source(message),
@@ -157,7 +141,6 @@ pub(super) fn merged_rendered_transcript_entries(
                 entries.push(RenderedTranscriptEntry {
                     key: Some(operator_command_print_key(command)),
                     tool_call_id: None,
-                    seq_id: command_seq_id,
                     kind: if command.command_type == "local_error" {
                         TranscriptEntryKind::LocalError
                     } else {
