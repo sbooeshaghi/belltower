@@ -223,7 +223,7 @@ def check(executable):
 def check_headless(executable):
     executable = Path(executable).resolve()
     with first_chat_fixture() as (root, _, env, provider, _):
-        project = root / "Research project"
+        project = root / "Research project Ω"
         project.mkdir()
         if os.name == "nt":
             env.update(USERPROFILE=str(root), APPDATA=str(root / "appdata"),
@@ -245,7 +245,7 @@ def check_headless(executable):
         request, = provider.requests
         assert request["model"] == "gpt-5.4", request["model"]
         assert [message["content"] for message in request["messages"] if message["role"] == "user"] == [prompt]
-    print("Headless task passed in a project path containing spaces.")
+    print("Headless task passed in a project path containing spaces and Unicode.")
 
 
 if __name__ == "__main__":
