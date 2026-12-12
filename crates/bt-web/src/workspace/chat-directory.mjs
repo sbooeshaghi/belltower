@@ -58,7 +58,19 @@
     root.append(content);
     return content;
   }
-  window.mountChatDirectory = ({isolated = false, open, openHost, remember, manage, join, create, signIn}) => {
+  // Only the trusted local page and the isolated desktop world can invoke this adapter.
+  window.mountDesktopDirectory = (send, isolated) => window.mountChatDirectory({
+    isolated,
+    openHost:value => send({action:'ownedHost',value}),
+    open:(value,kind,id) => kind === 'workspace' ? send({action:'switch',value})
+      : send({action:'conversation',value,kind,id:id || ''}),
+    remember:isolated ? (value,items) => send({action:'recent',value,items}) : null,
+    publish:isolated ? null : items => send({action:'privateCatalog',items}),
+    manage:() => send({action:'directory'}), join:() => send({action:'joinPage'}),
+    create:() => send({action:'newPage'}), hosting:() => send({action:'hosting'}),
+    signIn:() => send({action:'signin'}), signOut:() => send({action:'signout'}),
+  });
+  window.mountChatDirectory = ({isolated = false, open, openHost, remember, publish, manage, join, create, hosting, signIn, signOut}) => {
     const chats = document.getElementById('chats'), contacts = document.getElementById('contacts');
     const destination = document.getElementById('draft-destination');
     if (!chats) return;
@@ -90,7 +102,7 @@
       try { localStorage.setItem('belltower.chats.grouped',String(grouped)); } catch {}
       render();
     },'group');
-    group.title = 'Group chats by workspace';
+    group.title = 'Group chats by host';
     group.setAttribute('aria-label',group.title);
     group.innerHTML = '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2.5 4.5h12m-9 4.5h9m-9 4.5h9"/></svg>';
     nav.append(heading,find,group); list.append(nav,search,results);
@@ -121,39 +133,54 @@
       if (document.getElementById('notification-list')?.hidden === false) document.getElementById('back-chats')?.click();
       setSearch(true);
     });
+    let accountAction, published;
+    function accountActions() {
+      const form = document.getElementById('signout');
+      const menu = document.getElementById('account-menu');
+      if (!menu || !form) return;
+      const useForm = !form.hidden;
+      const title = signedOut ? 'Sign in with ORCID' : 'Sign out';
+      const action = useForm ? () => form.requestSubmit() : signedOut ? signIn : signOut;
+      if (!action || accountAction === title) return;
+      accountAction = title;
+      for (const el of document.querySelectorAll('[data-account-action]')) el.remove();
+      const item = press(title,() => { menu.hidePopover(); action(); },'sidebar-item');
+      item.dataset.accountAction = ''; item.setAttribute('role','menuitem'); menu.append(item);
+      if (!useForm) {
+        const control = press(title,action,'control');
+        control.dataset.accountAction = ''; form.after(control);
+      }
+    }
     function picker(current) {
-      const key = JSON.stringify([active,owned,entries.map(e => [e.key,e.name,e.ownerName,e.device])]);
+      const key = JSON.stringify([active,signedOut,owned,entries.map(e => [e.key,e.name,e.ownerName,e.device])]);
       if (choices === key) return;
       choices = key;
       const select = node('select');
-      select.setAttribute('aria-label','Work in workspace');
-      const hosts = [...new Set([...entries.map(e => e.device ? 'local' : e.route),...owned.filter(h => !entries.some(e => e.device && e.route === h.route)).map(h => h.route)])];
-      const remotes = hosts.filter(key => key !== 'local');
-      for (const host of hosts) {
-        const machine = owned.find(h => h.route === host);
-        const group = node('optgroup'); group.label = machine ? machine.name : host === 'local' ? 'This computer' : 'Connected host'+
-          (remotes.length > 1 ? ' · '+host.match(/\/connect\/([a-f0-9]{8})/)?.[1] : '');
-        for (const e of entries.filter(e => (e.device ? 'local' : e.route) === host)) {
-          const option = node('option',e.name + (e.ownerName ? ' · '+e.ownerName : ''));
-          option.value = e.key; option.disabled = machine?.online === false; group.append(option);
-        }
-        if (machine && (!group.children.length || !machine.online)) {
-          const option = new Option(machine.online ? 'Open workspace' : 'Offline',host);
-          option.disabled = !machine.online; group.append(option);
-        }
-        if (group.children.length) select.append(group);
+      select.setAttribute('aria-label','Choose host');
+      for (const e of entries) {
+        const offline = owned.some(h => h.route === e.route && !h.online);
+        const option = new Option(e.name + (offline ? ' · Offline' : ''),e.key);
+        option.disabled = offline;
+        select.append(option);
       }
-      for (const [value,title,handler] of [['join','Join via link…',join],['create','New workspace…',create]]) {
+      for (const host of owned.filter(h => !entries.some(e => e.route === h.route))) {
+        const option = new Option(host.name + (host.online ? '' : ' · Offline'),host.route);
+        option.disabled = !host.online;
+        select.append(option);
+      }
+      if (signedOut && signIn) select.append(new Option('Sign in with ORCID…','signin'));
+      for (const [value,title,handler] of [['join','Join via link…',join],['create','New container…',create]]) {
         if (handler) select.append(new Option(title,value));
       }
       if (manage) {
-        const option = node('option','All workspaces…'); option.value = 'directory'; select.append(option);
+        const option = node('option','Manage hosts…'); option.value = 'directory'; select.append(option);
       }
       select.value = current.key;
       select.onchange = event => {
         const next = select.value; select.value = current.key;
         if (isolated && !event.isTrusted) return;
-        if (next === 'join' && join) join();
+        if (next === 'signin' && signIn) signIn();
+        else if (next === 'join' && join) join();
         else if (next === 'create' && create) create();
         else if (manage && next === 'directory') manage();
         else if (owned.some(h => h.route === next)) openHost?.(next);
@@ -169,10 +196,11 @@
       if (settingsKey === key) return;
       settingsKey = key;
       const parts = [], actions = node('div',undefined,'workspace-actions');
-      if (create) actions.append(press('New workspace',create,'control primary'));
-      if (join) actions.append(press('Join workspace',join,'control'));
+      if (hosting) actions.append(press('Manage hosting',hosting,'control primary'));
+      if (join) actions.append(press('Join via link',join,'control'));
+      if (create) actions.append(press('New container',create,'control'));
       if (actions.childElementCount) parts.push(actions);
-      for (const [local, title] of [[true,isolated ? 'On this Mac' : 'On this computer'],[false,'Connected workspaces']]) {
+      for (const [local, title] of [[true,hosting ? 'On this Mac' : 'On this computer'],[false,'Connected hosts']]) {
         const spaces = entries.filter(entry => Boolean(entry.device) === local);
         if (!spaces.length) continue;
         parts.push(node('h3',title));
@@ -180,12 +208,15 @@
           const row = press('',() => open(e.key,'workspace'),'setting');
           const name = node('span',e.name);
           if (e.device && typeof e.sharing === 'boolean') name.append(node('small',e.sharing ? 'Shared via OpenSci' : 'Sharing off'));
-          const detail = [e.ownerName && 'Owner · '+e.ownerName, e === current && 'Current'].filter(Boolean).join(' · ');
+          const offline = owned.some(h => h.route === e.route && !h.online);
+          row.disabled = offline;
+          const detail = [e.ownerName && 'Owner · '+e.ownerName, offline ? 'Offline' : e === current && 'Current'].filter(Boolean).join(' · ');
           row.append(name,node('span',detail,'detail')); parts.push(row);
         }
       }
-      if (owned.length || (signedOut && signIn)) parts.push(node('h3','Remote hosts'));
-      for (const host of owned) {
+      const otherHosts = owned.filter(h => !entries.some(e => e.route === h.route));
+      if (otherHosts.length || (signedOut && signIn)) parts.push(node('h3','Remote hosts'));
+      for (const host of otherHosts) {
         const row = press('',() => openHost?.(host.route),'setting');
         row.append(node('span',host.name),node('span',host.online ? 'Online' : 'Offline','detail'));
         row.disabled = !host.online; parts.push(row);
@@ -206,6 +237,10 @@
       const rows = new Map([...chats.children].filter(el => el.dataset.id).map(el => [el.dataset.id,el]));
       const peers = new Map([...(contacts?.children || [])].map(el => [el.dataset.peer,el]));
       const local = [...rows].map(([id,row]) => ({kind:'chat',id,title:row.querySelector('.chat-item').textContent,updated:Number(row.dataset.updated) || 0}));
+      if (publish) {
+        const json = JSON.stringify(local);
+        if (json !== published) { published = json; publish(local); }
+      }
       for (const [id,el] of peers) local.push({kind:'dm',id,title:el.querySelector('span:last-child')?.textContent || el.textContent,updated:Number(el.dataset.updated) || 0});
       const byId = new Map(local.map(item => [itemKey(item),item]));
       const selectedPeer = [...peers].find(([,el]) => el.hasAttribute('aria-current'));
@@ -253,7 +288,7 @@
       if (signature === signatureNext) return;
       signature = signatureNext;
       group.setAttribute('aria-pressed',String(grouped));
-      heading.textContent = grouped ? 'By workspace' : 'Recent chats';
+      heading.textContent = grouped ? 'By host' : 'Recent chats';
       const caption = e => entries.some(other => other.key !== e.key && other.name === e.name)
         ? [e.name,e.device ? 'This computer' : e.ownerName,e.route?.match(/\/connect\/([a-f0-9]{8})/)?.[1]].filter(Boolean).join(' · ') : e.name;
       const origins = new Map();
@@ -317,8 +352,31 @@
     const app = document.getElementById('app');
     if (app) observer.observe(app,{attributes:true,attributeFilter:['hidden']});
     document.addEventListener('visibilitychange',render);
+    // Older hosts still write "Personal" on each refresh of the participant list.
+    const labels = isolated ? ['chat-workspace-label','dm-workspace-label','account-menu-workspace','account-space']
+      .map(id => document.getElementById(id)).filter(Boolean) : [];
+    let hostLabel;
+    function showHostName() {
+      if (!hostLabel || hostLabel === 'Personal') return;
+      for (const label of labels) if (label.textContent === 'Personal') label.textContent = hostLabel;
+    }
+    const labelObserver = new MutationObserver(showHostName);
+    for (const label of labels) labelObserver.observe(label,{childList:true});
     return (next,key,hosts = [],needsSignIn = false) => {
-      entries = next; active = key; owned = hosts; signedOut = needsSignIn;
+      active = key; owned = hosts; signedOut = needsSignIn;
+      entries = next.map(e => {
+        if (e.key === 'private') return e;
+        const host = owned.find(h => h.route === e.route);
+        const native = e.name === 'Personal';
+        const machine = host?.name || (e.device ? 'This Mac' : '');
+        const name = native ? machine || 'Host ' + (e.route?.match(/\/connect\/([a-f0-9]{8})/)?.[1] || location.hostname)
+          : machine && machine !== e.name ? machine + ' · ' + e.name : e.name;
+        return {...e,name};
+      });
+      const current = entries.find(e => e.key === active);
+      hostLabel = next.find(e => e.key === active)?.name === 'Personal' ? current?.name : null;
+      showHostName();
+      accountActions();
       render();
     };
   };

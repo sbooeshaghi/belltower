@@ -146,7 +146,7 @@ async fn openai_uses_hosted_search_and_preserves_only_structured_sources() {
         assert_eq!(headers["authorization"], "Bearer test-openai");
         assert!(!headers.contains_key("x-api-key"));
         assert_eq!(body["input"], "paper");
-        assert_eq!(body["model"], "gpt-5-mini");
+        assert_eq!(body["model"], "gpt-5.4-mini");
         assert_eq!(body["store"], false);
         assert_eq!(body["tool_choice"], "required");
         assert_eq!(
@@ -214,6 +214,31 @@ async fn openai_uses_hosted_search_and_preserves_only_structured_sources() {
         {"source":"openai","url":"https://example.org/paper","title":"The paper"},
         {"source":"openai","url":"https://example.org/also-consulted"}]})
     );
+}
+
+#[tokio::test]
+async fn search_model_error_identifies_the_failing_model_without_echoing_secrets() {
+    let app = Router::new().route(
+        "/v1/responses",
+        post(|| async {
+            (
+                axum::http::StatusCode::NOT_FOUND,
+                Json(json!({"error":{
+                    "code":"model_not_found", "message":"secret user input"
+                }})),
+            )
+        }),
+    );
+    let tools = registry(app, "openai", "direct_http").await;
+    let result = call(&tools, "web_search", json!({"query":"paper","call_id":"s"})).await;
+    assert!(result.is_error);
+    let error = result.output["error"]["message"].as_str().unwrap();
+    assert!(
+        error.contains("model_not_found")
+            && error.contains("gpt-5.4-mini")
+            && error.contains("404")
+    );
+    assert!(!error.contains("secret user input"));
 }
 
 #[tokio::test]
@@ -294,7 +319,10 @@ async fn exa_renders_the_requested_format_from_the_same_provider_excerpt() {
     let tools = registry(app, "openai", "exa").await;
     let mut digests = Vec::new();
     for (format, expected) in [
-        ("text", "Results\nTable 1 shows three groups."),
+        (
+            "text",
+            "Results\nTable 1 (https://1.1.1.1/table) shows three groups.",
+        ),
         ("markdown", SOURCE),
     ] {
         let response = call(

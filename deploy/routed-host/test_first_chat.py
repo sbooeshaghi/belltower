@@ -144,21 +144,28 @@ def check(executable):
                     finally:
                         term.close()
                 service("start")
-            term = Terminal(executable, env, tmp)
+            project = root / "Private project Ω"
+            project.mkdir()
+            term = Terminal(executable, env, project)
             try:
                 before = term.expect(b"Ask a question")
                 assert b"Set up Belltower" not in before
                 term.send(b"/setup\r")
-                term.expect(b"Set up Belltower")
+                term.expect(b"Set up providers")
                 # Adjacent words can be separated by terminal cursor movement.
                 for word in (b"Model", b"provider", b"Web", b"search", b"provider"):
                     term.expect(word)
-                if hosted:
-                    term.expect(b"Remote")
-                    term.expect(b"access")
                 term.expect(b"Back")
                 term.send(b"\x1b")
                 term.expect(b"\x1b[?2004h")
+                if hosted:
+                    term.send(b"/host\r")
+                    term.expect(b"Check host status")
+                    term.send(b"\r")
+                    term.expect(b"Remote access: off")
+                    term.expect(b"Press Return")
+                    term.send(b"\r")
+                    term.expect(b"\x1b[?2004h")
                 draft = b"review the observations"
                 term.send(b"\x1b[200~" + draft + b"\x1b[201~")
                 term.expect(draft)
@@ -187,7 +194,9 @@ def check(executable):
                     request = Request(f"http://127.0.0.1:{port}" + path, headers={"Authorization": "Bearer " + token})
                     with urlopen(request, timeout=2) as response:
                         return json.load(response)
-                session = get("/chats")["sessions"][0]["session_id"]
+                chat = get("/chats")["sessions"][0]
+                assert Path(chat["project_root"]).samefile(project), "the CLI lost the launch directory"
+                session = chat["session_id"]
                 deadline = time.monotonic() + 15
                 while time.monotonic() < deadline:
                     window = get(f"/sessions/{session}/chat/window")

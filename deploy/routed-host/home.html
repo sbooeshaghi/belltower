@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>OpenSci · Join a workspace</title>
+  <title>OpenSci · Hosts</title>
   <style>
     :root { font: 16px/1.5 system-ui, sans-serif; color: #242824; background: #f7f7f3; }
     * { box-sizing: border-box; }
@@ -23,20 +23,20 @@
 <body>
   <main>
     <header>OpenSci</header>
-    <h1>Workspaces</h1>
+    <h1>Hosts</h1>
     <div id="hosts" aria-label="Your hosts"></div>
     <p><a id="account" href="/connect/login/account">Sign in to find your hosts</a></p>
     <p><a href="/connect/keys">Personal provider keys</a></p>
-    <h2>Join a workspace</h2>
+    <h2>Join via link</h2>
     <p>Open the link from your host and sign in with ORCID.</p>
     <form id="join">
-      <input id="link" aria-label="Workspace link" placeholder="Paste a workspace link" required type="url" autocomplete="off" spellcheck="false">
-      <button>Open workspace</button>
+      <input id="link" aria-label="Invitation or chat link" placeholder="Paste an invitation or chat link" required type="url" autocomplete="off" spellcheck="false">
+      <button>Open link</button>
     </form>
-    <p id="error" role="alert" hidden>Use a workspace link from this OpenSci site.</p>
+    <p id="error" role="alert" hidden>Use a host link from this OpenSci site.</p>
     <section>
       <h2>Install Belltower</h2>
-      <p><a href="https://opensci.chat/download/">Download Belltower for Mac</a> to start a local workspace or open an invitation. For terminal chat, <a href="https://opensci.chat/download/#cli">install the CLI on Mac, Windows or Linux</a>.</p>
+      <p><a href="https://opensci.chat/download/">Download Belltower for Mac</a> to start a local chat or open an invitation. For terminal chat, <a href="https://opensci.chat/download/#cli">install the CLI on Mac, Windows or Linux</a>.</p>
     </section>
   </main>
   <script type="module" src="/connect/home.mjs"></script>

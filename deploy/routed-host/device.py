@@ -108,7 +108,7 @@ class Device:
             authorized = hmac.compare_digest(bearer.encode(), ("Bearer " + self.token).encode())
             if not authorized and not hmac.compare_digest(
                     request.cookies.get("__Host-bt-device", "").encode(), self.token.encode()):
-                raise web.HTTPUnauthorized(text="Reopen this workspace in Belltower.")
+                raise web.HTTPUnauthorized(text="Reopen this host in Belltower.")
             if request.path.startswith(("/routed/", "/join/", "/auth/")):
                 raise web.HTTPNotFound()
             request["device_account"] = self.account

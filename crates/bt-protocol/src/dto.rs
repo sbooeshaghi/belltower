@@ -91,6 +91,7 @@ impl ExportFormat {
 pub struct CreateSessionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution: Option<bt_core::SessionExecutionConfig>,
+    /// An absolute directory, or empty to allocate a new chat folder on a host with a managed base.
     pub project_root: String,
     pub connection_id: ConnectionId,
     pub model_id: Option<String>,

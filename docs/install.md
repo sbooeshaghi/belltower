@@ -9,7 +9,7 @@
 
 Visit [Download Belltower](https://opensci.chat/download/) and choose **Apple silicon** or **Intel**. Apple menu → **About This Mac** identifies your chip. The app requires macOS 13 or later. Open the ZIP, move **Belltower.app** to **Applications**, and open it. Both downloads are signed with Developer ID and notarized by Apple.
 
-For an invitation, open the original link and choose **Open in Belltower**. For local work, choose **Open local chat** and start Docker if prompted. Belltower creates your first workspace and opens your draft. You can use it without an OpenSci account. [Desktop guide](../deploy/desktop/README.md) · [Copy an installation prompt for your agent](https://opensci.chat/download/#agent)
+For an invitation, open the original link and choose **Open in Belltower**. The v0.1.13 download uses Docker for **Open local chat**. The current source build opens a private chat without Docker or an account. On first send, each chat gets its own folder under `~/Belltower` unless you select a folder. Choose **Connect to LLM**, add a provider key or select a local model server, then send your message. Use the folder button to work elsewhere. **Add web search** is optional. [Desktop guide](../deploy/desktop/README.md) · [Copy an installation prompt for your agent](https://opensci.chat/download/#agent)
 
 ## Install the Mac CLI
 
@@ -47,7 +47,7 @@ curl -fsSL https://opensci.chat/install.sh | sh
 "$HOME/.local/bin/belltower"
 ```
 
-The installer verifies the release, starts a private server on loopback and offers **Enable containerized workspaces with Docker?** Press Return for native workspaces. Choose Docker for collaborators who need to run tools or edit files. An existing rootless engine also works. Installing system packages or granting Docker group access requires administrator authorization. For an unattended private installation use `sh -s -- --no-prompt` in place of `sh`.
+The installer verifies the release, starts a private server on loopback and offers Docker for shared tools and files. Press Return for private use. The current build downloads the container image only when you enable containers. Choose Docker for collaborators who need to run tools or edit files. An existing rootless engine also works. Installing system packages or granting Docker group access requires administrator authorization. For an unattended private installation use `sh -s -- --no-prompt` in place of `sh`.
 
 Run `belltower` and type a message. Press Return to send. If your model needs setup, Belltower keeps your draft while you connect a provider. Review the draft and press Return again to send it.
 
@@ -55,7 +55,7 @@ Run `belltower` and type a message. Press Return to send. If your model needs se
 - On the host, choose **/setup → Model provider**, then choose a provider. For supported providers, choose **Sign in with ORCID** to use an OpenSci account key. Web search and remote access are optional.
 - Choose **/resume** to find a recent chat or **/new** to start another. Press `?` at an empty prompt to see shortcuts. Esc stops a running reply. Use `/quit` to exit.
 
-For optional remote access, choose `/setup access` or run `belltower host` in your shell. Open the printed link on a trusted device, compare the eight-character code with your terminal, sign in with ORCID and choose **Approve server**. Wait for **Host online**. Sign in with the same account in the Mac app and select the host under **Workspace**, or open the printed workspace link in your browser. Other people join through a workspace invitation. Native guests can exchange messages. Containerized workspaces also give collaborators access to that workspace’s tools and files.
+Use `/login` on Linux to link your ORCID. Open the printed link on a trusted device, compare the eight-character code and approve. To allow remote connections, choose **Start remote access** in `/host`. From the shell, `belltower host` combines both steps. Sign in with the same account from the Mac app and choose the host under **New chat**, or open the printed host link in your browser. Use `/invite` to invite someone under their own account. Choose the chat audience separately. On a native host guests can exchange messages. Use a shared container for collaborative tools and files. The v0.1.13 CLI combines sign-in and remote access under `/setup access`.
 
 Use `belltower host status` to check the connection and `belltower host stop` to disconnect. Use `belltower service containers` to enable an accessible Docker engine. `belltower service stop` and `belltower service start` control the whole server. Host identity and workspace access live in `~/.belltower-host`. The personal chat journal and provider settings live in the owner's Belltower config directory.
 

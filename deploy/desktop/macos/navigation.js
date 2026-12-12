@@ -10,13 +10,7 @@
   };
   window.renderConversationDirectory = (entries,active,hosts,signedOut) => {
     if (document.getElementById('app')?.hidden || !document.getElementById('chats')) return;
-    directory ||= window.mountChatDirectory({isolated:true,
-      openHost:value => send({action:'ownedHost',value}),
-      open:(value,kind,id) => kind === 'workspace' ? send({action:'switch',value}) : send({action:'conversation',value,kind,id:id || ''}),
-      remember:(value,items) => send({action:'recent',value,items}),
-      manage:() => send({action:'directory'}), join:() => send({action:'joinPage'}), create:() => send({action:'newPage'}),
-      signIn:() => send({action:'signin'}),
-    });
+    directory ||= window.mountDesktopDirectory(send,true);
     directory(entries,active,hosts,signedOut);
     const snapshots = document.getElementById('host-conversations');
     if (snapshots && !snapshotObserver) {

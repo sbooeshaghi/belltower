@@ -5,7 +5,7 @@ import {$, button, dropdown, element, showPicker} from './dom.mjs';
 
 export function previewSpaces(recording) {
   const root = recording.sessions.find(v => v.session.session_id === recording.root);
-  const study = {id:recording.root, name:root?.session.display_name || 'Study workspace'};
+  const study = {id:recording.root, name:root?.session.display_name || 'Study'};
   const key = 'belltower.preview.spaces.' + study.id;
   function savedSpaces() {
     try { return JSON.parse(localStorage.getItem(key)) || []; } catch { return []; }
@@ -35,7 +35,7 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
   function label() {
     $('workspace-name').textContent = current.name;
     $('workspace-name').title = current.name;
-    trigger.setAttribute('aria-label','Workspace menu for '+current.name);
+    trigger.setAttribute('aria-label','Host menu for '+current.name);
   }
   function show(title) {
     $('spaces-title').textContent = title;
@@ -52,9 +52,9 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
     editing = isRename;
     list.hidden = true; form.hidden = false; form.reset();
     for (const el of form.querySelectorAll('[for=space-members], #space-members, small')) el.hidden = isRename || !defaultId;
-    form.querySelector('[type=submit]').textContent = isRename ? 'Save name' : 'Create workspace';
+    form.querySelector('[type=submit]').textContent = isRename ? 'Save name' : 'Create container';
     input.setCustomValidity(''); input.value = isRename ? current.name : '';
-    show(isRename ? 'Rename workspace' : 'New workspace');
+    show(isRename ? 'Rename container' : 'New container');
     input.select(); input.focus();
   }
   function showList(title,rows) {
@@ -67,8 +67,8 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
       if (space.id === current.id) row.setAttribute('aria-current','true');
       return row;
     });
-    rows.push(element('hr'), entry('New workspace',() => edit(false)));
-    if (invite) rows.push(entry('Invite to workspace',invitePeople));
+    rows.push(element('hr'), entry('New container',() => edit(false)));
+    if (invite) rows.push(entry('Invite to host',reviewInvite));
     if (deviceShare) {
       rows.push(entry(current.sharing ? 'Invite via OpenSci' : 'Share via OpenSci', shareFromDevice));
       if (current.sharing) rows.push(entry('Stop sharing…', async () => {
@@ -77,11 +77,11 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
         catch (error) { showList('Stop sharing',[element('p',error.message)]); }
       }));
     }
-    if (rename) rows.push(entry('Rename workspace',() => edit(true)));
-    if (remove) rows.push(entry('Delete workspace…',async () => {
+    if (rename) rows.push(entry('Rename container',() => edit(true)));
+    if (remove) rows.push(entry('Delete container…',async () => {
       if (!confirm('Delete “'+current.name+'” for everyone? Its chats, traces and shared files will be erased.')) return;
       try { await remove(); location.assign(workspacePath); }
-      catch (error) { showList('Workspace actions',[element('p',error.message)]); }
+      catch (error) { showList('Host actions',[element('p',error.message)]); }
     }));
     menu.replaceChildren(...rows); actions.open(trigger);
   }
@@ -106,11 +106,11 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
     } catch (error) { if (status.isConnected) status.textContent = error.message; }
   }
   async function invitePeople() {
-    showList('Invite to workspace',[element('p','Creating invitation…')]);
+    showList('Invite to host',[element('p','Creating invitation…')]);
     try {
       const {url} = await invite();
       const link = element('input'); link.readOnly = true; link.value = url;
-      link.setAttribute('aria-label','Single-use workspace invitation');
+      link.setAttribute('aria-label','Single-use host invitation');
       list.replaceChildren(link,button('Copy invitation',async event => {
         const trigger = event.currentTarget;
         try { await navigator.clipboard.writeText(url); trigger.textContent = 'Copied'; }
@@ -121,8 +121,10 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
   };
   function reviewInvite() {
     const sharing = deviceShare && !current.sharing;
-    const detail = sharing ? 'Turn on OpenSci sharing to invite someone to this workspace.' :
-      'An invitation gives one person access to this workspace and its shared files.';
+    const detail = current.native
+      ? 'Invite one person to message you and join shared chats. They cannot use tools or access files on this host.'
+      : (sharing ? 'Turn on OpenSci sharing first. ' : '') +
+        'This invitation gives one person access to shared chats, tools and all files in this container. Private chats stay private.';
     showList('Invite to '+current.name, [
       element('p',detail),
       button(sharing ? 'Share via OpenSci' : deviceShare ? 'Continue to OpenSci' : 'Create invite link',
@@ -134,8 +136,8 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
   input.oninput = () => input.setCustomValidity('');
   form.onsubmit = async event => {
     event.preventDefault();
-    const name = input.value.trim();
-    if (!name) { input.setCustomValidity('Enter a workspace name.'); input.reportValidity(); return; }
+    const name = input.value.trim() || (editing ? '' : 'Container '+(available().length + 1));
+    if (!name) { input.setCustomValidity('Enter a container name.'); input.reportValidity(); return; }
     const submit = form.querySelector('[type=submit]'); submit.disabled = true;
     try {
       if (editing) { await rename(name); current.name = name; label(); dialog.close(); }
@@ -161,7 +163,7 @@ export function chooseAudience(names, onApply, display = name => name, {readers 
   mode.value = readers === null ? 'everyone' : readers.length && names.length ? 'people' : 'solo';
   save.textContent = apply;
   let inviteButton = form.querySelector('.audience-invite');
-  if (!inviteButton) { inviteButton = button('Invite to workspace…',() => {},'text-button audience-invite'); form.append(inviteButton); }
+  if (!inviteButton) { inviteButton = button('Invite to host…',() => {},'text-button audience-invite'); form.append(inviteButton); }
   inviteButton.hidden = !invite;
   inviteButton.onclick = () => { dialog.close(); invite?.(); };
   function update() {

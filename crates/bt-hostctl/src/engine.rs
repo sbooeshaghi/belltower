@@ -209,6 +209,35 @@ impl Engine {
 }
 
 impl Host {
+    // The Linux CLI ships only the image digest. Fetch after checking Docker
+    // access and the exact image label, and keep the verified file descriptor.
+    fn runtime_archive(&self) -> io::Result<File> {
+        let path = self.resources.join("runtime.tar.gz");
+        if !self.container_setup || path.try_exists()? {
+            return File::open(path);
+        }
+        let version = env!("CARGO_PKG_VERSION");
+        let cpu = std::env::consts::ARCH;
+        let url = format!(
+            "https://github.com/sbooeshaghi/belltower/releases/download/v{version}/belltower-v{version}-{cpu}-unknown-linux-musl-runtime.tar.gz"
+        );
+        eprintln!("Downloading the Docker runtime for Belltower {version}…");
+        let mut file = tempfile::tempfile_in(&self.dir)?;
+        let mut response = reqwest::blocking::Client::builder()
+            .https_only(true)
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(1200))
+            .build().and_then(|client| client.get(url).send())
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .map_err(|e| Error::other(format!("Could not download the Docker runtime ({}). Retry with belltower service containers.", e.without_url())))?;
+        let limit = 2 * 1024 * 1024 * 1024_u64;
+        if io::copy(&mut response.by_ref().take(limit), &mut file)? == limit {
+            return Err(Error::other("Docker runtime exceeds the 2 GiB limit."));
+        }
+        file.rewind()?;
+        Ok(file)
+    }
+
     pub fn tag(&self, kind: &str) -> String {
         format!("belltower-desktop-{kind}:{}", &self.config.version[..16])
     }
@@ -241,7 +270,7 @@ impl Host {
             );
         }
         if let Some(sum) = &self.config.archive_sha256 {
-            let mut file = File::open(self.resources.join("runtime.tar.gz"))?;
+            let mut file = self.runtime_archive()?;
             if &digest(&mut file)? != sum {
                 return Err(Error::other(
                     "The bundled runtime failed its checksum. Reinstall Belltower and try again.",

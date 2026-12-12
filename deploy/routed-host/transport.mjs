@@ -13,7 +13,7 @@ export async function openWorkspaceSession(pin, peer) {
   const {code} = await grant.json();
   const session = await request('/routed/session', {method:'POST', headers:{'Content-Type':'application/json'},
     body:JSON.stringify({code, verifier})});
-  if (!session.ok) throw new Error('The workspace host could not verify this sign-in.');
+  if (!session.ok) throw new Error('The host could not verify this sign-in.');
   return {request, account:await session.json()};
 }
 
@@ -26,7 +26,7 @@ export async function workspaceFetch(pin, {certificate, connection}) {
     signal.throwIfAborted();
     const value = options.body;
     if (value instanceof Blob && value.size > 32 * 1024 * 1024) {
-      throw new RangeError('Workspace request exceeds 32 MiB.');
+      throw new RangeError('Host request exceeds 32 MiB.');
     }
     const body = value instanceof Blob ? new Uint8Array(await value.arrayBuffer())
       : value instanceof Uint8Array ? value : new TextEncoder().encode(value ?? '');

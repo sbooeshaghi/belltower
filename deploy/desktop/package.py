@@ -97,21 +97,21 @@ def bundle_runtime(resources, arch, runtime):
     (resources / "runtime.json").write_text(json.dumps(dict(manifest, origin=ORIGIN)) + "\n")
 
 
-def build_helper(dest, arch, platform_target):
+def build_helper(dest, arch, platform_target, package="bt-hostctl"):
     machine = {"amd64": "x86_64", "arm64": "aarch64"}[arch]
     target = f"{machine}-{platform_target}"
     # Cargo reports the executable path even with a custom target directory.
     result = subprocess.run(
-        ["cargo", "build", "--locked", "--release", "-p", "bt-hostctl",
+        ["cargo", "build", "--locked", "--release", "-p", package, "--bin", package,
          "--target", target, "--message-format=json-render-diagnostics"],
         cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True,
     )
     for line in result.stdout.splitlines():
         artifact = json.loads(line)
-        if artifact.get("executable") and artifact["target"]["name"] == "bt-hostctl":
+        if artifact.get("executable") and artifact["target"]["name"] == package:
             shutil.copy2(artifact["executable"], dest)
             return
-    raise RuntimeError(f"Cargo did not produce bt-hostctl for {target}")
+    raise RuntimeError(f"Cargo did not produce {package} for {target}")
 
 
 def linux(out, arch, runtime=None, libc="gnu"):
@@ -144,6 +144,8 @@ def app(out, arch, runtime, identity):
         macos.mkdir(parents=True)
         resources.mkdir()
         bundle_runtime(resources, arch, runtime)
+        for directory in ("prompts", "skills"):
+            shutil.copytree(ROOT / "data" / directory, resources / "data" / directory)
         shutil.copytree(HERE / "home", resources / "home")
         shutil.copy2(HERE / "macos/navigation.js", resources / "navigation.js")
         shutil.copy2(ROOT / "crates/bt-web/src/workspace/chat-directory.mjs", resources / "chat-directory.mjs")
@@ -155,11 +157,15 @@ def app(out, arch, runtime, identity):
         arches = ["arm64", "amd64"] if arch == "universal" else [arch]
         clang = []
         helpers = []
+        servers = []
         for a in arches:
             clang += ["-arch", "x86_64" if a == "amd64" else "arm64"]
             helper = stage / ("desktop-host-" + a)
             helpers.append(helper)
             build_helper(helper, a, "apple-darwin")
+            server = stage / ("bt-server-" + a)
+            servers.append(server)
+            build_helper(server, a, "apple-darwin", "bt-server")
         run(
             "xcrun",
             "clang",
@@ -187,6 +193,7 @@ def app(out, arch, runtime, identity):
             "-output",
             str(resources / "desktop-host"),
         )
+        run("lipo", "-create", *map(str, servers), "-output", str(macos / "bt-server"))
         icon = HERE / "macos/AppIcon.icns"
         if icon.exists():
             shutil.copy2(icon, resources / "AppIcon.icns")
@@ -213,6 +220,7 @@ def app(out, arch, runtime, identity):
         sign = ["codesign", "--force", "--sign", identity, "--options", "runtime"]
         sign += ["--timestamp"] if identity != "-" else []
         run(*sign, str(resources / "desktop-host"))
+        run(*sign, str(macos / "bt-server"))
         run(*sign, str(bundle))
         run("codesign", "--verify", "--deep", "--strict", str(bundle))
         dest = out / "Belltower.app"

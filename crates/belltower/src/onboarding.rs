@@ -86,9 +86,35 @@ pub(super) async fn search() -> Result<()> {
     setup_menu::report(bt_tui::SetupResult::Search(backend.id.clone()))
 }
 
-fn remote_access() -> Result<()> {
-    launcher::run_host("start", None)?;
-    setup_menu::report(bt_tui::SetupResult::RemoteAccess)
+pub(super) fn host(action: &str, state: Option<PathBuf>) -> Result<()> {
+    let action = if action == "manage" {
+        let actions = [
+            ("Check host status", "status"),
+            ("Start remote access", "start"),
+            ("Stop remote access", "stop"),
+            ("Enable isolated hosting with Docker", "containers"),
+            ("Back", ""),
+        ];
+        let labels = actions
+            .iter()
+            .map(|(title, _)| title.to_string())
+            .collect::<Vec<_>>();
+        match setup_menu::choose(
+            "Host",
+            "Use /login to link this machine and /invite to share access.",
+            &labels,
+            0,
+            false,
+        ) {
+            Ok(i) if !actions[i].1.is_empty() => actions[i].1,
+            Ok(_) => return Ok(()),
+            Err(e) if setup_menu::cancelled(&e) => return Ok(()),
+            Err(e) => return Err(e),
+        }
+    } else {
+        action
+    };
+    launcher::run_host(action, state)
 }
 
 pub(super) async fn setup(args: SetupArgs) -> Result<()> {
@@ -101,7 +127,6 @@ pub(super) async fn setup(args: SetupArgs) -> Result<()> {
     let result = match args.section.as_deref() {
         Some("model") => run_setup(args).await,
         Some("search") => search().await,
-        Some("access") => remote_access(),
         _ if explicit_model => run_setup(args).await,
         _ => welcome().await,
     };
@@ -117,13 +142,10 @@ pub(super) async fn setup(args: SetupArgs) -> Result<()> {
 }
 
 async fn welcome() -> Result<()> {
-    let mut steps = vec![
-        ("Model provider · API key, ORCID or local model", "model"),
+    let steps = [
+        ("Model provider · API key or local model", "model"),
         ("Web search provider", "search"),
     ];
-    if launcher::service_available() {
-        steps.push(("Remote access · Sign in to OpenSci", "access"));
-    }
     let mut options: Vec<_> = steps.iter().map(|(label, _)| (*label).to_owned()).collect();
     options.push(
         if setup_menu::in_chat() {
@@ -136,8 +158,8 @@ async fn welcome() -> Result<()> {
     let mut selected = 0;
     loop {
         let choice = match setup_menu::choose(
-            "Set up Belltower",
-            "Choose what to connect. These settings apply to this installation.",
+            "Set up providers",
+            "Choose a model to chat. Web search is optional.",
             &options,
             selected,
             false,
@@ -150,7 +172,6 @@ async fn welcome() -> Result<()> {
             break;
         };
         let result = match section {
-            "access" => remote_access(),
             "model" => run_setup(SetupArgs::default()).await,
             _ => search().await,
         };

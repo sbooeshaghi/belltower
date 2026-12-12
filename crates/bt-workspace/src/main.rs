@@ -42,6 +42,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     io::stdin().lock().read_line(&mut line)?;
     let request = serde_json::from_str(&line)?;
     let value = match request {
+        WorkspaceRequest::CreateChatFolder => {
+            serde_json::to_value(bt_workspace::allocate_chat_folder(root)?)?
+        }
         WorkspaceRequest::Validate => {
             serde_json::to_value(bt_context::validation_surfaces_for_project(root))?
         }

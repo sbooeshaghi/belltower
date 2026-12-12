@@ -16,6 +16,7 @@ import {agentActivity, mentionsAgent, liveClient, messageId, wireTime} from './l
 import {$, attachmentPreview, button, dropdown, element} from './dom.mjs';
 import {workspaceTerminals} from './terminal.mjs';
 import {bindSettings} from './settings.mjs';
+import {desktopProviders} from './provider-keys.mjs';
 import {bindModelPicker} from './model-picker.mjs';
 const timestampFormat = new Intl.DateTimeFormat(undefined, {hour:'2-digit', minute:'2-digit', second:'2-digit'});
 const pretty = value => JSON.stringify(value, null, 2);
@@ -392,7 +393,7 @@ function clearStoredReplyDrafts() {
   } catch {}
 }
 
-async function connect(hosted) {
+async function connect(hosted, desktop) {
   const dialog = $('connect-dialog');
   const form = $('connect-form');
   const submit = form.querySelector('button');
@@ -409,6 +410,7 @@ async function connect(hosted) {
     return {...client, listing, chatListPath, connections:[], name};
   }
   if (hosted) return enter(hosted.account.subject);
+  if (desktop) return enter('You');
   let saved;
   try { saved = sessionStorage.getItem(nameKey) || localStorage.getItem(nameKey); } catch {}
   if (saved && validName(saved)) {
@@ -431,7 +433,7 @@ async function connect(hosted) {
         dialog.close();
         resolve(workspace);
       } catch (error) {
-        $('connect-error').textContent = error.status === 401 ? 'The workspace invitation was rejected.' : error.message;
+        $('connect-error').textContent = error.status === 401 ? 'The host invitation was rejected.' : error.message;
       } finally { submit.disabled = false; }
     };
     dialog.showModal();
@@ -450,7 +452,7 @@ async function start() {
   const mode = await response.json();
   const hosted = mode.hosted;
   const textOnly = Boolean(hosted?.text_only);
-  const live = mode.live ? await connect(hosted) : null;
+  const live = mode.live ? await connect(hosted, mode.desktop) : null;
   const toolClient = textOnly ? null : live;
   const recordedRoster = view => view?.events.findLast(e => e.payload.SessionParticipantsRecorded)?.payload.SessionParticipantsRecorded.participants;
   const rootNames = recordedRoster(mode.sessions?.find(v => mode.root === v.session.session_id)) || {};
@@ -570,7 +572,7 @@ async function start() {
     const rows = [...unreadItems].map(key => button(key.startsWith('dm/') ? 'Message from '+memberLabel(key.slice(3)) :
       'New message in '+chatTitle(key.slice(5)),() => openNotice(key),'sidebar-item'));
     const pending = window.workspaceInvitation;
-    if (pending) rows.unshift(button('Workspace invitation',pending.review,'sidebar-item'));
+    if (pending) rows.unshift(button('Host invitation',pending.review,'sidebar-item'));
     if (!rows.length) rows.push(element('p','You’re all caught up.'));
     $('notification-items').replaceChildren(...rows);
     $('notifications').toggleAttribute('data-unread',Boolean(pending || unreadItems.size));
@@ -603,7 +605,7 @@ async function start() {
   async function showWorkspaceFolders(side, path, after = '') {
     const request = ++folderRequest;
     if (!after) {
-      side.replaceChildren(element('h3','Workspace folders'));
+      side.replaceChildren(element('h3','Project folders'));
       if (path) side.append(button('↑ Parent folder',() => browser.open(path.split('/').slice(0,-1).join('/')+'/'),'file-link'));
     }
     const status = element('p','Loading…'); status.setAttribute('role','status'); side.append(status);
@@ -764,7 +766,7 @@ async function start() {
     $('delete-chat').hidden = true;
     $('rename-chat').hidden = textOnly;
     $('export-session').hidden = textOnly || (!live && !(workspace.hasArchive && id === workspace.root));
-    $('copy-chat-link').hidden = !live || (hosted?.device && !hosted.spaces.find(s => s.id === hosted.space)?.sharing);
+    $('copy-chat-link').hidden = !live || mode.desktop || (hosted?.device && !hosted.spaces.find(s => s.id === hosted.space)?.sharing);
     if (!chatMenu.open(anchor)) return;
     if (hosted) {
       try {
@@ -817,12 +819,12 @@ async function start() {
       invite:owner && !hosted.device && !localDesign && (() => accountClient.json('/api/spaces/'+current.id+'/invite', {})),
       deviceShare:owner && hosted.device && ((action, body) =>
         accountClient.json('/device/spaces/'+current.id+'/'+action, body)),
-      rename:owner && (name => accountClient.json('/api/spaces/'+current.id+'/name', {name})),
-      remove:owner && !localDesign && (() => accountClient.json('/api/spaces/'+current.id+'/delete', {})),
+      rename:owner && !current.native && (name => accountClient.json('/api/spaces/'+current.id+'/name', {name})),
+      remove:owner && !current.native && !localDesign && (() => accountClient.json('/api/spaces/'+current.id+'/delete', {})),
     });
     $('delete-chat').onclick = async () => {
       const id = menuId;
-      if (!id || !confirm('Delete “'+chatTitle(id)+'” and its subagent chats for everyone? The shared files stay in this workspace.')) return;
+      if (!id || !confirm('Delete “'+chatTitle(id)+'” and its subagent chats for everyone? Shared files stay on the host.')) return;
       try {
         await accountClient.json('/api/spaces/'+current.id+'/chats/'+id+'/delete', {});
         chatMenu.close();
@@ -857,6 +859,7 @@ async function start() {
   }
 
   function draftConnection() {
+    if (personal) return personal.connection;
     const id = hosted?.connection_id || root?.session.connection_id;
     return live.connections?.find(connection => connection.id === id) || live.connections?.[0];
   }
@@ -920,7 +923,9 @@ async function start() {
     if (!session.parent_session_id) tasks.set(session.session_id,session);
     if (selected === view) drawModel();
   }
-  const draft = hosted && newChatComposer({
+  const personal = mode.desktop ? desktopProviders(mode, live, loadConnections, () => draft.update()) : null;
+  const draft = (hosted || personal) && newChatComposer({
+    personal,
     hosted, projectBase:mode.project_root, workspaceActions, storageKey, name:memberLabel, refresh:refreshDirectory, enterToSend:() => state.enterToSend,
     connection:draftConnection, reasoningOptions, setEffort,
     editLimits:(budget,save) => budgetEditor('Task limits','Applies to this chat and its subagents.',budget,[],save),
@@ -938,8 +943,11 @@ async function start() {
       view.session = session; view.draftModelApplied = true; tasks.set(session.session_id,session);
     },
     async create(display_name, audience, request_id, project, model, budget) {
-      const {session, branch} = await live.json('/sessions', {display_name, audience, request_id, ...(Object.keys(budget).length ? {budget} : {}),
-        ...(project ? {project} : {}), ...(model ? {model_id:model.model_id} : {})});
+      const destination = personal
+        ? {project_root:project ?? '', connection_id:draftConnection().id, approval_mode:'prompt'}
+        : {audience, request_id, ...(project != null ? {project} : {})};
+      const {session, branch} = await live.json('/sessions', {display_name, ...destination,
+        ...(Object.keys(budget).length ? {budget} : {}), ...(model ? {model_id:model.model_id} : {})});
       tasks.set(session.session_id, session);
       renderChats();
       return chatView(session, branch.branch_id);
@@ -1781,13 +1789,13 @@ async function start() {
 
   function renderPeople() {
     const current = hosted?.spaces.find(space => space.id === hosted.space);
-    const label = current?.name || preview?.current.name || location.host;
+    const label = personal ? 'This Mac' : current?.name || preview?.current.name || location.host;
     $('chat-workspace-label').textContent = $('dm-workspace-label').textContent = label;
     $('account-menu-workspace').textContent = $('account-space').textContent = label;
     const path = selected?.session.project_root || root?.session.project_root || mode.project_root;
     $('chat-folder').hidden = !path;
     $('chat-folder').disabled = textOnly;
-    $('chat-folder').querySelector('span').textContent = path || '';
+    $('chat-folder').querySelector('span').textContent = personal ? path.split('/').pop() || '/' : path || '';
     $('chat-folder').title = 'Folder · '+(path || '');
     $('folder-menu').querySelector('strong').textContent = path || '';
     $('invite-members').hidden = !workspaceActions?.invite;
@@ -1798,6 +1806,7 @@ async function start() {
         .filter(block => block.role === 'User' && block.author).map(block => block.author))])];
     if (live && !hosted && !names.includes(state.name)) names.push(state.name);
     const members = selected ? [...sessions.values()] : [];
+    $('task-people').hidden = Boolean(personal && members.length <= 1);
     const key = JSON.stringify([names.map(id => [id, display(id)]), members.map(v => [v.session.session_id,v.name,v.session.model_id])]);
     if (key !== agentsKey) {
       agentsKey = key;
@@ -1863,13 +1872,14 @@ async function start() {
     return node;
   }
 
+  let desktopAccount = '';
   function refreshProfile() {
     const name = display(state.name);
     $('my-profile').replaceChildren(avatar(state.name));
     $('my-profile').title = name + ' · Your account';
     $('account-menu-name').textContent = $('account-name').textContent = name;
-    $('account-id-row').hidden = !hosted;
-    $('account-id').textContent = hosted?.account.subject || '';
+    $('account-id-row').hidden = !hosted && !desktopAccount;
+    $('account-id').textContent = hosted?.account.subject || desktopAccount;
     $('account-edit').hidden = Boolean(hosted);
     $('signout').hidden = !hosted || hosted.device;
   }
@@ -1928,18 +1938,18 @@ async function start() {
     $('draft-status').textContent = 'This conversation is no longer available in this workspace.';
   }
   function showWorkspacePage() {
-    if (!inbox) return;
+    if (!inbox && !personal) return;
     let id;
     if (location.hash.startsWith('#dm/')) { try { id = decodeURIComponent(location.hash.slice(4)); } catch {} }
     if (draft && location.hash.startsWith('#dm/') && !roster().includes(id)) return unavailableConversation();
     directContact = roster().includes(id) ? id : null;
     $('task-people').open = false; folderMenu.close(); dmPeople.close();
     $('dm-members').querySelector('span').textContent = 'Members ('+new Set([state.name,directContact].filter(Boolean)).size+')';
-    inbox.show(directContact);
+    inbox?.show(directContact);
     const composing = Boolean(draft && location.hash === '#new-chat');
     draft?.show(composing);
     refreshReasoning();
-    if (composing) $('workspace').hidden = true;
+    if (composing || personal) $('workspace').hidden = composing;
     const nextContext = directContact ? 'dm/'+directContact : composing ? 'draft' : 'chat';
     if (browsingContext !== nextContext) {
       browserFocused = false;
@@ -1993,6 +2003,7 @@ async function start() {
     hideWorkspace:() => inbox?.show(null), loadApproval:loadApprovalSetting,
     modelCredentialsChanged() {
       live.invalidateModelCatalog();
+      if (personal) void personal.refresh().catch(error => setStatus(error.message));
       ++modelKeyRevision;
       refreshReasoning(); // The write may have completed after leaving Settings.
     }});
@@ -2023,7 +2034,7 @@ async function start() {
   const sidebarBySize = {wide: true, compact: false};
   const sidebarSize = () => compactTrays.matches ? 'compact' : 'wide';
   let sidebarOpen = !compactTrays.matches;
-  let detailsOpen = !matchMedia('(max-width: 960px)').matches;
+  let detailsOpen = !personal && !matchMedia('(max-width: 960px)').matches;
   let browserFocused = false;
   let chatDetailsOpen = detailsOpen;
 
@@ -2126,7 +2137,7 @@ async function start() {
     $('sidebar').hidden = !sidebarOpen;
     $('toolbar-new-chat').hidden = sidebarOpen;
     $('details').hidden = !rightVisible;
-    const focus = $('focus-browser'), focusLabel = browserFocused ? 'Back to chat' : 'Expand workspace browser';
+    const focus = $('focus-browser'), focusLabel = browserFocused ? 'Back to chat' : 'Expand file browser';
     focus.title = focusLabel; focus.setAttribute('aria-label',focusLabel);
     focus.setAttribute('aria-pressed',String(browserFocused));
     focus.querySelector('span').hidden = !browserFocused;
@@ -2135,8 +2146,8 @@ async function start() {
     $('show-sidebar').title = sidebarOpen ? 'Close chat list' : 'Open chat list';
     $('show-sidebar').setAttribute('aria-label',$('show-sidebar').title);
     $('show-sidebar').setAttribute('aria-expanded', String(sidebarOpen));
-    $('show-details').hidden = false;
-    $('show-details').title = rightVisible ? 'Close workspace browser' : 'Open workspace browser';
+    $('show-details').hidden = Boolean(personal && browsingContext === 'draft');
+    $('show-details').title = rightVisible ? 'Close file browser' : 'Open file browser';
     $('show-details').setAttribute('aria-label', $('show-details').title);
     $('show-details').setAttribute('aria-expanded', String(rightVisible));
   }
@@ -2273,7 +2284,7 @@ async function start() {
     if (draft) {
       if (location.hash !== '#new-chat') {
         const url = new URL(location.href);
-        url.searchParams.set('space',hosted.space);
+        if (hosted) url.searchParams.set('space',hosted.space);
         url.searchParams.delete('task'); url.hash = 'new-chat';
         history.pushState(null,'',url);
       }
@@ -2445,7 +2456,7 @@ async function start() {
       const parts = mentionParts(text, people);
       const outgoing = parts.map(part => part.target?.token ?? part.text).join('');
       const agent = mentionsAgent(outgoing);
-      if (textOnly && agent) throw new Error('Use a containerized workspace to ask the agent.');
+      if (textOnly && agent) throw new Error('Use a shared container to ask the agent.');
       const chat = textOnly || (!agent && addressesPerson(parts));
       if (audienceRoot && hosted && !agent && !chat && text.trimStart().startsWith('@')) {
         // A name may be unique in this chat even when it is ambiguous in the workspace.
@@ -2459,7 +2470,7 @@ async function start() {
       submission.pendingPost = {text, attachment, participant, branch, chat, outgoing, id:messageId(), at:wireTime()};
     }
     const {id, at, chat, outgoing} = submission.pendingPost;
-    if (!chat && textOnly) throw new Error('This workspace only permits messages to people.');
+    if (!chat && textOnly) throw new Error('This host only allows messages to people.');
     beforeDispatch?.();
     const path = '/sessions/'+view.session.session_id;
     if (chat) {
@@ -3043,19 +3054,19 @@ async function start() {
     setInterval(refreshVisibleUsage,3000);
     document.addEventListener('visibilitychange',refreshVisibleUsage);
     window.addEventListener('focus',refreshVisibleUsage);
-    $('shared-files-title').textContent = mode.project_root ? 'Files shared across chats' : 'Project files';
+    $('shared-files-title').textContent = mode.project_root && !personal ? 'Files shared across chats' : 'Project files';
     scope.querySelector('code').textContent = mode.project_root || '';
-    scope.title = mode.project_root ? 'Every chat can access everything in this directory. Open a folder to browse its files.' : 'Everyone here can access these chats.';
-    $('chats-title').textContent = hosted ? 'Chats' : 'Shared chats';
-    input.placeholder = textOnly ? 'Message a teammate…' : 'Ask the agent, or @mention a teammate…';
+    scope.title = personal ? 'Files in the chat folder' : mode.project_root ? 'Every chat can access everything in this directory. Open a folder to browse its files.' : 'Everyone here can access these chats.';
+    $('chats-title').textContent = hosted || personal ? 'Chats' : 'Shared chats';
+    input.placeholder = personal ? 'Message the agent…' : textOnly ? 'Message a teammate…' : 'Ask the agent, or @mention a teammate…';
     const warmCatalog = () => {
-      const connection = selected?.session.connection_id || live.connections[0]?.id;
+      const connection = selected?.session.connection_id || (personal ? personal.connection?.id : live.connections[0]?.id);
       if (!textOnly && connection && !document.hidden) Promise.resolve(live.catalog(connection)).catch(() => {});
     };
     warmCatalog();
     setInterval(warmCatalog, 300_000);
-    $('mention-agent').hidden = false;
-    refreshMentionMenu = bindMentions(input, $('mention-agent'), $('mention-options'), chatMentions, editReply, !textOnly);
+    $('mention-agent').hidden = Boolean(personal);
+    if (!personal) refreshMentionMenu = bindMentions(input, $('mention-agent'), $('mention-options'), chatMentions, editReply, !textOnly);
     if (hosted) {
       const refresh = () => {
         if (!document.hidden) void refreshDirectory().catch(() => {}); // Keep the cached roster while offline.
@@ -3155,7 +3166,8 @@ async function start() {
         refreshing = false;
       }
     }
-    void loadConnections().then(warmCatalog).catch(error => setStatus(error.message));
+    void loadConnections().then(() => personal ? personal.refresh() : warmCatalog())
+      .catch(error => { if (personal) $('draft-status').textContent = error.message; else setStatus(error.message); });
     setInterval(syncChatNames, 5000);
     document.addEventListener('visibilitychange', syncChatNames);
   }
@@ -3163,9 +3175,29 @@ async function start() {
   $('loading').hidden = true;
   pageRoute();
   const manage = () => openSettings('workspaces',$('my-profile'));
-  if (hosted) updateDirectory = hostChatDirectory(hosted,live.listing,manage);
+  if (personal) {
+    const bridge = window.webkit?.messageHandlers?.personal;
+    const send = body => bridge?.postMessage(body).catch(error => { $('draft-status').textContent = error.message; });
+    window.refreshPrivateChat = async () => {
+      try {
+        const preferences = await live.json('/api/workspace');
+        mode.default_connection = preferences.default_connection;
+        mode.search_backend = preferences.search_backend;
+        await personal.refresh();
+        await syncChatNames();
+      } catch (error) { setStatus(error.message); }
+    };
+    const showDirectory = window.mountDesktopDirectory(send,false);
+    window.renderConversationDirectory = (entries,key,hosts,signedOut,subject) => {
+      desktopAccount = signedOut ? '' : subject || '';
+      refreshProfile();
+      showDirectory(entries,key,hosts,signedOut);
+    };
+    window.renderConversationDirectory([{key:'private',name:'This Mac',device:true}],'private',[],true);
+    send({action:'ready'});
+  } else if (hosted) updateDirectory = hostChatDirectory(hosted,live.listing,manage);
   else {
-    const current = preview?.current || {id:'live',name:'Workspace'};
+    const current = preview?.current || {id:'live',name:'Local'};
     const entries = (preview?.available() || [current]).map(space => {
       const key = 'belltower.workspace.v1.'+space.id;
       let saved = {};

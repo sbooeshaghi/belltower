@@ -29,7 +29,7 @@ function invalidInvitation() {
 function chooseClient(desktopURL) {
   const entry = document.createElement('main');
   entry.className = 'hosting-entry';
-  entry.innerHTML = `<strong>Belltower</strong><h1>Workspace invitation</h1>
+  entry.innerHTML = `<strong>Belltower</strong><h1>Host invitation</h1>
     <div class="invitation-actions">
       <a class="control" data-open-app rel="noreferrer">Open in Belltower</a>
       <button type="button" class="control">Continue in browser</button>
@@ -111,11 +111,11 @@ async function start() {
       location.assign('/connect/login/' + pin);
     };
     if (entry === 'invitation' || entry === 'share' || sessionStorage.getItem(shareKey)) return signIn();
-    offer('Sign in to open this workspace.', 'Sign in with ORCID', signIn);
+    offer('Sign in to connect to this host.', 'Sign in with ORCID', signIn);
     return;
   }
   if (!peer?.ok) {
-    if (peer?.status === 404) throw new Error('This host is not enrolled. Open a current workspace link.');
+    if (peer?.status === 404) throw new Error('This host is not enrolled. Open a current host link.');
     if (peer?.status === 503 && (await peer.json().catch(() => null))?.code === 'host_offline')
       throw new Error('This host is offline. Ask the host owner to reconnect it to OpenSci, then retry.');
     throw new Error('OpenSci could not look up the host. Retry the connection.');
@@ -131,14 +131,14 @@ async function start() {
     const dest = chatReturnPath(split < 0 ? saved : saved.slice(0,split),split < 0 ? '' : saved.slice(split));
     history.replaceState(null,'',location.pathname+dest);
   }
-  page.textContent = 'Connecting securely to the workspace…';
+  page.textContent = 'Connecting securely to the host…';
   const {openWorkspaceSession} = await import('./transport.mjs');
   const host = await peer.json();
   const {request, account} = await openWorkspaceSession(pin, host);
   const share = JSON.parse(sessionStorage.getItem(shareKey) || 'null');
   if (share) {
     const [token, space] = share;
-    offer('Share this workspace as '+account.name+'?', 'Create invite link', async () => {
+    offer('Share this container as '+account.name+'?', 'Create invite link', async () => {
       const result = await request('/routed/share', {method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({space, token})});
       if (!result.ok) {
@@ -154,7 +154,7 @@ async function start() {
         try { await navigator.clipboard.writeText(url); copy.textContent = 'Copied'; }
         catch { input.focus(); input.select(); }
       };
-      const back = document.createElement('a'); back.className = 'control'; back.textContent = 'Open workspace';
+      const back = document.createElement('a'); back.className = 'control'; back.textContent = 'Open chats';
       back.href = location.pathname + '?space=' + encodeURIComponent(space);
       page.replaceChildren(input, copy, back);
     });
@@ -178,7 +178,7 @@ async function start() {
   if (!invite) { await open(); return; }
   await openInvitation(request, invite, {
     offer:accept => {
-      offer('Workspace invitation', 'Join workspace', accept);
+      offer('Host invitation', 'Accept invitation', accept);
       const later = document.createElement('button'); later.type = 'button'; later.className = 'text-button'; later.textContent = 'Later';
       later.onclick = async () => {
         later.disabled = true;

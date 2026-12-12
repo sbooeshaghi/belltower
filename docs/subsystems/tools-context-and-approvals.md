@@ -224,8 +224,11 @@ without sending a provider request. Use `belltower credentials test search
 prompts for an API key when the selected backend has an incompatible
 credential.
 
-OpenAI search uses `gpt-5-mini` by default. Set `model` under
-`[web.backends.openai]` to change the search model.
+OpenAI search uses `gpt-5.4-mini` by default. Set `model` under
+`[web.backends.openai]` to change the search model. A model access failure
+identifies the search model and preserves the provider error code without
+copying arbitrary provider error messages into the trace. Text fetches keep
+HTTP links alongside visible link text, resolved against the final page URL.
 
 Every tool result identifies its backend. An export contains that result and
 the recorded next model request, so a reviewer can compare what the tool

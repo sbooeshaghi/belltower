@@ -5,6 +5,7 @@ mod agent_tools;
 mod billing;
 mod browser_session;
 mod chat_read;
+mod desktop;
 mod exports;
 mod inspection_tools;
 mod metadata_routes;
@@ -102,6 +103,9 @@ struct Args {
     /// Enable installation Settings with a separate administrator token on loopback.
     #[arg(long, requires = "web")]
     manage_keys: bool,
+    /// App-owned private server. The parent supplies the project directory and a lifetime pipe.
+    #[arg(long, requires = "database", conflicts_with_all = ["host", "port", "workspace_container", "connection", "join_token_file", "web", "manage_keys"])]
+    desktop: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -181,6 +185,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(port) = args.port {
         config.server.port = port;
     }
+    if args.desktop {
+        config.server.host = "127.0.0.1".into();
+        config.server.port = 0;
+    }
     if let Some(id) = args.connection {
         config
             .connections
@@ -226,14 +234,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     .to_string();
     let endpoint_auth_token_path = server_auth_token_path_for_url(&server_url)?;
-    trace.mark("auth_token.write.start");
-    write_auth_token(endpoint_auth_token_path.as_std_path(), &token)?;
-    if runtime.workspace().container_id().is_none()
-        && config.server.auth_token_path != endpoint_auth_token_path
-    {
-        write_auth_token(&config.server.auth_token_path, &token)?;
+    if !args.desktop {
+        trace.mark("auth_token.write.start");
+        write_auth_token(endpoint_auth_token_path.as_std_path(), &token)?;
+        if runtime.workspace().container_id().is_none()
+            && config.server.auth_token_path != endpoint_auth_token_path
+        {
+            write_auth_token(&config.server.auth_token_path, &token)?;
+        }
+        trace.mark("auth_token.write.done");
     }
-    trace.mark("auth_token.write.done");
     let state = AppState {
         runtime,
         token: Arc::new(token),
@@ -251,6 +261,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     trace.mark("server.ready");
     let fixed_root = state.runtime.workspace().container_root();
     let mut app = build_app(state.clone(), model_catalog(&state));
+    if args.desktop {
+        return desktop::serve(listener, app, state).await;
+    }
     if args.web {
         eprintln!("Workspace: {}", server_url.join("workspace")?);
         eprintln!("Server token file: {endpoint_auth_token_path}");
@@ -551,17 +564,23 @@ fn require_branch(
 
 async fn create_session(
     State(state): State<AppState>,
+    desktop: Option<axum::Extension<camino::Utf8PathBuf>>,
     ApiJson(request): ApiJson<CreateSessionRequest>,
 ) -> Result<Json<CreateSessionResponse>, ApiError> {
     let approval_mode = parse_approval_mode(request.approval_mode.as_deref())?;
-    let project_root = state
-        .runtime
-        .workspace()
-        .resolve_project(camino::Utf8Path::new(&request.project_root))
-        .await
-        .map_err(|error| {
-            bt_core::BelltowerError::Protocol(format!("Cannot open project directory: {error}"))
-        })?;
+    let workspace = state.runtime.workspace();
+    let project_root = if request.project_root.is_empty() {
+        workspace
+            .create_chat_folder(desktop.map(|base| base.0))
+            .await
+    } else {
+        workspace
+            .resolve_project(camino::Utf8Path::new(&request.project_root))
+            .await
+    }
+    .map_err(|error| {
+        bt_core::BelltowerError::Protocol(format!("Cannot open project directory: {error}"))
+    })?;
     let model =
         if request.model_id.is_none() && std::env::var_os("BELLTOWER_SERVICE_CONFIG").is_some() {
             state

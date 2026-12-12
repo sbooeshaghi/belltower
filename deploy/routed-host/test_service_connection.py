@@ -113,7 +113,7 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                 result = await http.get(origin + "/connect/desktop/account", headers=account)
                 return (await result.json())["hosts"]
             self.assertEqual(await hosts(owner), [])
-            connect = await command("connect")
+            connect = await command("login")
             self.addAsyncCleanup(stop, connect)
             async with asyncio.timeout(25):
                 line = await connect.stdout.readline()
@@ -127,6 +127,12 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(approved.status, 200)
                 out, err = await connect.communicate()
                 self.assertEqual(connect.returncode, 0, err)
+                self.assertIn(b"Remote access is off", out)
+                self.assertFalse((state / "remote.json").exists())
+                connect = await command("connect")
+                self.addAsyncCleanup(stop, connect)
+                out, err = await connect.communicate()
+                self.assertEqual(connect.returncode, 0, err)
                 self.assertIn(b"Host online", out)
             pin = fields["pin"]
             visible = await hosts(owner)
@@ -136,6 +142,7 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
             async with signed_in(http, origin, pin, trust, owner) as mine, signed_in(http, origin, pin, trust, guest) as theirs:
                 info = (await (await mine("GET", "/api/workspace")).json())["hosted"]
                 space = info["space"]
+                self.assertEqual(next(row["name"] for row in info["spaces"] if row["id"] == space), "Lab Linux")
                 path = "/w/" + space
                 chats = (await (await mine("GET", path + "/chats")).json())["sessions"]
                 opened = next(chat for chat in chats if chat["session_id"] == private)
@@ -168,7 +175,7 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                     if enable.returncode:
                         log = state / "host-setup.log"
                         self.fail(err.decode() + (log.read_text()[-1800:] if log.exists() else ""))
-                    self.assertEqual(out.count(b"Containerized workspaces are ready."), 1)
+                    self.assertEqual(out.count(b"Shared containers are ready."), 1)
                     await self.check_isolated_workspace(mine, theirs)
             off = await command("disconnect")
             await asyncio.wait_for(off.communicate(), 15)
@@ -247,7 +254,9 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
         try:
             response = await mine("POST", f"/w/{space}/sessions", json={"display_name": "Lab notes"})
             self.assertEqual(response.status, 200, await response.text())
-            chat = (await response.json())["session"]["session_id"]
+            session = (await response.json())["session"]
+            self.assertRegex(session["project_root"], r"^/workspace/Chat-[^/]+$")
+            chat = session["session_id"]
             file = f"/w/{space}/sessions/{chat}/file?path=notes.txt"
             self.assertEqual((await mine("POST", file, data=b"Observation 1")).status, 201)
             invite = await (await mine("POST", f"/api/spaces/{space}/invite", json={})).json()

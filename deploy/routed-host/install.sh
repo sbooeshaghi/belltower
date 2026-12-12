@@ -17,12 +17,12 @@ payload_sums() (
     for exe in belltower bt-server bt-tui bt-record belltower-host/hostctl belltower-host/gateway; do
         [ -f "$exe" ] && [ -x "$exe" ] || exit 1
     done
-    [ -s belltower-host/runtime.json ] && [ -s belltower-host/runtime.tar.gz ] || exit 1
+    [ -s belltower-host/runtime.json ] || exit 1
     [ -x belltower-host/gateway-lib/bin/python ] &&
         [ -s belltower-host/gateway-lib/app/deploy/routed-host/linux_service.py ] || exit 1
     find belltower-host/gateway-lib -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum || exit 1
     sha256sum belltower bt-server bt-tui bt-record belltower-host/hostctl belltower-host/gateway \
-        belltower-host/runtime.json belltower-host/runtime.tar.gz
+        belltower-host/runtime.json
 )
 
 intact() {
@@ -75,7 +75,7 @@ enable_containers() (
     case "$distro" in
         ubuntu:*) manager=apt-get; source_name="Ubuntu's Docker Engine" ;;
         ol:9|ol:9.*) manager=dnf; source_name="Docker Engine from Docker's Oracle Linux repository" ;;
-        *) fail "Install a local Docker Engine to host on this distribution, then run belltower service containers. Local chat is ready." ;;
+        *) fail "Install a local Docker Engine to share tools on this distribution, then run belltower service containers. Local chat is ready." ;;
     esac
     if ! command -v "$manager" >/dev/null || ! systemctl show --property=Version --value >/dev/null 2>&1; then
         fail "Automatic Docker setup needs $manager and a running systemd. Ask an administrator to set up Docker for this account. Local chat is ready."
@@ -105,7 +105,7 @@ enable_containers() (
         *' docker '*) ;;
         *)
             if ! confirm "Grant $account Docker access? The docker group gives this account root-level control of this server."; then
-                printf 'Docker is installed. Ask an administrator for Docker access to enable containerized workspaces. The private server is ready.\n'
+                printf 'Docker is installed. Ask an administrator for Docker access to enable shared tools and files. The private server is ready.\n'
                 return 0
             fi
             as_admin usermod -aG docker "$account" || fail "Could not grant Docker access to $account. Check the administrator's error above."
@@ -116,7 +116,7 @@ enable_containers() (
     if command -v sg >/dev/null && sg docker -c 'docker info' </dev/null >/dev/null 2>&1; then
         BELLTOWER_HOST_LAUNCHER="$bin/belltower" sg docker -c 'exec "$BELLTOWER_HOST_LAUNCHER" service containers'
     else
-        printf 'Reconnect over SSH as %s, then run belltower service containers to enable containerized workspaces.\n' "$account"
+        printf 'Reconnect over SSH as %s, then run belltower service containers to enable shared tools and files.\n' "$account"
     fi
 )
 
@@ -179,8 +179,9 @@ install() {
         current=$(readlink "$store/current" || :)
         case "$current" in "$base"|"$base".*) dest="$current" ;; esac
         if ! intact "$dest"; then
-            printf 'Downloading Belltower %s and its workspace runtime…\n' "$tag"
+            printf 'Downloading Belltower %s…\n' "$tag"
             download "$releases/download/$tag/$name" "$stage/$name"
+            printf 'Verifying and installing the CLI and private server…\n'
             (cd "$stage" && printf '%s  %s\n' "$sum" "$name" | sha256sum -c --status -) || fail "The downloaded archive failed its checksum."
             tar --no-same-owner -xzf "$stage/$name" -C "$stage"
             payload_sums "$stage/$folder" >"$stage/$folder/.payload.sha256" || fail "The release payload is incomplete."
@@ -205,9 +206,9 @@ install() {
     "$bin/belltower" --version
     BELLTOWER_SERVICE_LAUNCHER="$bin/belltower" "$bin/belltower" service start
     if [ "$prompt" = yes ] && [ -t 2 ] && ( : </dev/tty ) 2>/dev/null; then
-        printf 'Docker is recommended for group or hosted workspaces.\n' >/dev/tty
-        if confirm "Enable containerized workspaces with Docker?"; then
-            enable_containers </dev/tty || printf 'Native workspaces are ready. Retry Docker setup with the installer.\n' >&2
+        printf 'Docker isolates shared tools and files. Private chats and remote access work without it.\n' >/dev/tty
+        if confirm "Enable shared tools and files with Docker?"; then
+            enable_containers </dev/tty || printf 'Private chat is ready. Retry Docker setup with the installer.\n' >&2
         fi
     fi
     if [ "$(command -v belltower || :)" != "$bin/belltower" ]; then

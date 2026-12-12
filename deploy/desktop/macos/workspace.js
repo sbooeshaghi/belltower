@@ -7,7 +7,7 @@ if (device && connected && document.getElementById("app")?.hidden &&
     document.querySelector('script[type="module"][src="/workspace/app.mjs"]')) {
   // A dependency can fail before the chat installs its ready/error handlers.
   try { await import("/workspace/app.mjs"); }
-  catch { throw new Error("Could not load the chat. Select the workspace to retry."); }
+  catch { throw new Error("Could not load the chat. Select the host to retry."); }
 }
 if (!connected && !checkAccount) return {waiting: true};
 const account = device ? null : fetch("/connect/desktop/account", {cache: "no-store", redirect: "error"});
@@ -43,7 +43,7 @@ try {
   }
 }
 if (device) {
-  if (!hosted?.device) throw new Error("Reopen this workspace on your Mac.");
+  if (!hosted?.device) throw new Error("Reopen this container on your Mac.");
   subject = hosted.account.subject;
 } else if (hosted && (hosted.account.orcid || hosted.account.subject) !== subject) {
   throw new Error("Reconnect to verify your account.");

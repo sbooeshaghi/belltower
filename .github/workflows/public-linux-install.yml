@@ -30,7 +30,7 @@ jobs:
           "$cli" service status | grep -F 'Private server: running'
           "$cli" host status | grep -F 'Remote access: off'
           "$cli" service containers
-          "$cli" service status | grep -F 'Containerized workspaces: enabled'
+          "$cli" service status | grep -F 'Shared containers: enabled'
           "$cli" service stop
           BT_TEST_CONTAINER_WORKSPACE=1 sh deploy/routed-host/run-bundle-check \
             "$BELLTOWER_INSTALL_PREFIX/share/belltower/cli/current" test_service_connection.py

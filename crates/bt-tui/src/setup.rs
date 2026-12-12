@@ -17,14 +17,24 @@ pub(super) fn run(section: &str) -> Result<Option<SetupResult>, Box<dyn Error>> 
     let launcher = std::env::current_exe()?
         .with_file_name(format!("belltower{}", std::env::consts::EXE_SUFFIX));
     let mut command = std::process::Command::new(launcher);
-    command
-        .arg("setup")
-        .env("BELLTOWER_CHAT_SETUP_RESULT", result.path());
-    if !section.is_empty() {
-        command.arg(section);
+    command.env("BELLTOWER_CHAT_SETUP_RESULT", result.path());
+    if matches!(section, "login" | "host" | "invite") {
+        command.args(["host", if section == "host" { "manage" } else { section }]);
+    } else {
+        command.arg("setup");
+        if !section.is_empty() {
+            command.arg(section);
+        }
     }
     let _dialog = bt_tui::Dialog::enter()?;
-    if !command.status()?.success() {
+    let success = command.status()?.success();
+    if matches!(section, "login" | "host" | "invite") {
+        eprintln!("Press Return to go back to chat.");
+        std::io::stdin().read_line(&mut String::new())?;
+        if !success {
+            return Err(format!("Use /{section} to retry.").into());
+        }
+    } else if !success {
         return Err("Use /setup to try again".into());
     }
     if result.as_file().metadata()?.len() == 0 {
@@ -39,7 +49,7 @@ impl ChatApp {
             self.setup.requested = Some(section);
         } else {
             self.show_notice(
-                "Open Settings on the workspace host to configure its providers and remote access.",
+                "Open Settings on the host to configure its providers and remote access.",
             );
         }
     }
@@ -96,10 +106,6 @@ impl ChatApp {
             Ok(Some(SetupResult::Model(connection, model))) => (connection, model),
             Ok(Some(SetupResult::Search(provider))) => {
                 self.show_notice(format!("Web search preference set to {provider}."));
-                return;
-            }
-            Ok(Some(SetupResult::RemoteAccess)) => {
-                self.show_notice("Remote access setup complete.");
                 return;
             }
             Ok(None) => {

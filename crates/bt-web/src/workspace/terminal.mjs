@@ -85,7 +85,7 @@ export function workspaceTerminals(live, currentRoot, participant) {
       if (!shell) {
         const root = currentRoot(), node = element('div',null,'workspace-terminal');
         const screen = element('div',null,'terminal-screen'), status = element('small','Opening terminal…','terminal-status');
-        screen.setAttribute('aria-label','Workspace terminal'); status.setAttribute('role','status');
+        screen.setAttribute('aria-label','Project terminal'); status.setAttribute('role','status');
         node.append(screen,status);
         shell = {node,screen,status,path:'/sessions/'+root.session.session_id+'/terminal',
           owner:{branch_id:root.branch,participant:participant()},stop:new AbortController()};

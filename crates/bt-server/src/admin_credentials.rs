@@ -23,7 +23,7 @@ pub(super) fn router(token: String, port: u16) -> Router {
         ))
 }
 
-fn local_origin(headers: &HeaderMap, method: &Method, port: u16) -> bool {
+pub(super) fn local_origin(headers: &HeaderMap, method: &Method, port: u16) -> bool {
     let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
         return false;
     };

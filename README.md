@@ -2,7 +2,7 @@
 
 An agent-generated figure can be hard to review when the question lives in one person's chat and the commands that produced it live in a terminal log.
 
-Belltower is an open-source Rust harness built around a **session trace**. It records who asked for what, which model answered, the reasoning it disclosed, and the tools it ran. That history powers live chat, offline review, and evaluations. A workspace holds the files people and agents share. Export the recorded activity from a chat and its subagents together as one `.bttrace`.
+Belltower is an open-source Rust harness built around a **session trace**. It records who asked for what, which model answered, the reasoning it disclosed, and the tools it ran. That history powers live chat, offline review, and evaluations. Each chat has a working folder on its host. Export the recorded activity from a chat and its subagents together as one `.bttrace`.
 
 **[Session trace specification](docs/session-trace.md)** · [Follow a multiplayer assay](docs/session-trace.md#a-multiplayer-assay) · [Download its trace](examples/recording/multiplayer-plate-reader.bttrace)
 
@@ -12,7 +12,7 @@ Belltower is an open-source Rust harness built around a **session trace**. It re
 
 Find your chip in **Apple menu → About This Mac**. Open the matching ZIP, drag **Belltower.app** into **Applications**, and open it. Both downloads are signed with Developer ID and notarized by Apple.
 
-Open an invitation to join someone’s workspace. To start on your Mac, choose **Open local chat** and start Docker if prompted. Belltower creates your first workspace automatically. Choose **Share via OpenSci** when you want to invite someone.
+The v0.1.13 download uses Docker for **Open local chat**. In [the current source build](deploy/desktop/README.md#build-from-source), the app opens a private chat directly. Choose **Connect to LLM**, add a key or choose a local server, and send a message. Change the folder under the composer if needed. Web search and remote access are optional.
 
 **Terminal chat** runs locally without Docker or an OpenSci account.
 
@@ -68,7 +68,7 @@ The trace records the provider request for every tool round. [Model connections]
 
 ## Host it for a team
 
-Install Belltower on Linux and run `belltower`. The installer starts a private server and offers Docker for isolated workspaces. To open that server from your Mac, enter `/setup access` in chat, approve the matching code with ORCID, then sign in to the app with the same account and choose the server under **Workspace**. [Linux setup and invitations](docs/agent-install.md)
+Install Belltower on Linux and run `belltower`. The installer starts a private server. Use `/setup` for providers, `/login` to link your ORCID, and `/host` to start remote access. In the Mac app, sign in with the same account and choose the host by name under **New chat**. Use `/invite` to invite another person. Docker is optional for private chat. [Linux setup and invitations](docs/agent-install.md)
 
 For a team site with its own domain and ORCID client, use the reference host installer. [Own-domain installation](deploy/reference-host/README.md)
 

@@ -64,6 +64,29 @@ class PersonalWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         self.space = self.store.workspaces(OWNER)[0]["id"]
         self.base = "/w/" + self.space
 
+    async def test_native_destination_is_named_for_the_host(self):
+        with patch.dict(os.environ, BELLTOWER_HOST_NAME="atlas"):
+            response = await self.client.get("/api/workspace", headers=self.owner)
+        hosted = (await response.json())["hosted"]
+        native = next(row for row in hosted["spaces"] if row["id"] == self.space)
+        self.assertTrue(native["native"])
+        self.assertEqual(native["name"], "atlas")
+
+    async def test_default_folders_are_per_chat_and_retries_keep_the_same_folder(self):
+        async def create(**body):
+            result = await self.client.post(self.base + "/sessions", headers=self.owner, json=body)
+            self.assertEqual(result.status, 200, await result.text())
+            return Path((await result.json())["session"]["project_root"])
+        request = dict(request_id=str(uuid.uuid4()), display_name="Same title", audience=[])
+        first = await create(**request)
+        self.assertEqual(await create(**request), first)
+        second = await create(**dict(request, request_id=str(uuid.uuid4())))
+        self.assertNotEqual(first, second)
+        for folder in (first, second):
+            self.assertTrue(folder.is_dir())
+            self.assertEqual(folder.parent, self.project.resolve())
+        self.assertEqual(await create(display_name="Chosen", audience=[], project=""), self.project.resolve())
+
     def headers(self, subject):
         token = self.store.login(subject, subject, initial_owner=OWNER)
         return {"Origin": ORIGIN, "Cookie": gateway.COOKIE + "=" + token, "X-Belltower-Workspace":"1"}

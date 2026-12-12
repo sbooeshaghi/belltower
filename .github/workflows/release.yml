@@ -212,7 +212,12 @@ jobs:
 
           Install guide: https://github.com/sbooeshaghi/belltower/blob/main/docs/install.md
           EOF
-          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            cp "dist/$name/belltower-host/runtime.tar.gz" "dist/$name-runtime.tar.gz"
+            tar --exclude="$name/belltower-host/runtime.tar.gz" -C dist -czf "dist/$name.tar.gz" "$name"
+          else
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+          fi
           if [[ "$RUNNER_OS" == "Linux" ]]; then
             sha256sum "dist/${name}.tar.gz" | sed 's|  dist/|  ./|' > dist/SHA256SUMS
             python3 deploy/routed-host/test_installer.py "dist/${name}.tar.gz"
@@ -293,7 +298,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: belltower-${{ needs.candidate.outputs.release_version }}-${{ matrix.target }}
-          path: dist/belltower-*-${{ matrix.target }}.${{ matrix.archive }}
+          path: dist/belltower-*-${{ matrix.target }}*.${{ matrix.archive }}
           if-no-files-found: error
           compression-level: 0
 
@@ -348,7 +353,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-          test "$(find dist -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | wc -l | tr -d ' ')" = "5"
+          test "$(find dist -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | wc -l | tr -d ' ')" = "7"
+          for cpu in x86_64 aarch64; do
+            test -s "dist/belltower-$RELEASE_TAG-$cpu-unknown-linux-musl-runtime.tar.gz"
+          done
           cd dist
           sed "s/^release_tag=''$/release_tag='$RELEASE_TAG'/" ../deploy/routed-host/install.sh > install.sh
           grep -Fxq "release_tag='$RELEASE_TAG'" install.sh

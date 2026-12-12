@@ -76,13 +76,13 @@ export async function openInvitation(request, [token, space], {enter, offer, inv
     if (response.status !== 303) throw hostError(response);
     const destination = response.headers.get('Location') || '';
     const joined = new URLSearchParams(destination.split('?')[1]).get('space');
-    if (!spaceId.test(joined)) throw new Error('The host did not confirm which workspace you joined.');
+    if (!spaceId.test(joined)) throw new Error('The host could not confirm your access.');
     return enter(joined);
   });
 }
 
 function hostError(response) {
   if (response.status === 401 || response.status === 200)
-    return new Error('Reconnect to sign in to this workspace again.');
-  return new Error('The workspace host could not confirm access (HTTP ' + response.status + ').');
+    return new Error('Reconnect to sign in to this host again.');
+  return new Error('The host could not confirm access (HTTP ' + response.status + ').');
 }

@@ -65,6 +65,7 @@ static NSUInteger documentLoads;
 @end
 @interface TestDesktop : Desktop
 @property(nonatomic, copy) NSString *account;
+@property(nonatomic, copy) NSArray *hosts;
 @property(nonatomic, copy) void (^pendingAccount)(NSDictionary *, NSInteger);
 @end
 @implementation TestDesktop
@@ -79,11 +80,23 @@ static NSUInteger documentLoads;
     return view;
 }
 - (void)command:(NSString *)action {
+    check(!self.personal.superview, @"private chat must not start or poll the Docker host");
 } // No Docker or host enrollment in the navigation test.
+- (void)startPersonalServer:(NSURL *)program project:(NSURL *)project data:(NSURL *)data {
+    check([project.lastPathComponent isEqual:@"Belltower"], @"a default project is supplied");
+    [super startPersonalServer:program
+                       project:[self.state URLByAppendingPathComponent:project.lastPathComponent]
+                          data:data];
+}
 - (void)fetchJoinedAccount:(void (^)(NSDictionary *, NSInteger))reply {
     if (!self.account) self.pendingAccount = reply;
     else if (!self.account.length) reply(nil, 401);
-    else reply(@{@"subject":self.account, @"hosts":@[]}, 200);
+    else reply(@{@"subject":self.account, @"hosts":self.hosts ?: @[]}, 200);
+}
+- (void)accountRequest:(BOOL)logout reply:(void (^)(NSDictionary *, NSInteger))reply {
+    check(logout, @"Only the sign-out fixture can end this session");
+    self.account = @"";
+    reply(nil, 200);
 }
 @end
 
@@ -115,7 +128,8 @@ static TestDesktop *launch(NSString *base, NSUserDefaults *prefs, NSString *acco
         // Inspect the picker inside its own isolated world without opening it to the page.
         NSString *observePicker = @"const attach=Element.prototype.attachShadow;"
             @"Element.prototype.attachShadow=function(init){const root=attach.call(this,init);"
-            @"if(this.id==='draft-destination')window.fixturePicker=root;return root}";
+            @"if(this.id==='draft-destination')window.fixturePicker=root;"
+            @"if(this.id==='chats')window.fixtureChats=root;return root}";
         [remote.userContentController addUserScript:[[WKUserScript alloc] initWithSource:observePicker
             injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES inContentWorld:app.navigationWorld]];
         [remote.userContentController
@@ -139,6 +153,97 @@ static TestDesktop *launch(NSString *base, NSUserDefaults *prefs, NSString *acco
             @"home load");
         return app;
     }
+}
+
+static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString *bundle) {
+    TestDesktop *app = launch(base, prefs, @"");
+    NSString *profile = NSProcessInfo.processInfo.environment[@"BELLTOWER_CONFIG_DIR"];
+    check(profile.length && [NSProcessInfo.processInfo.environment[@"BELLTOWER_AUTH_STORE"] isEqual:@"file"],
+          @"the private app check needs disposable settings");
+    app.resources = [[NSURL fileURLWithPath:bundle] URLByAppendingPathComponent:@"Contents/Resources"];
+    app.state = [[NSURL fileURLWithPath:profile] URLByAppendingPathComponent:@"WorkspaceHost"];
+    [app showPersonal:nil];
+    WKContentWorld *page = WKContentWorld.pageWorld;
+    until(^BOOL {
+        return app.personalPort && !app.personal.loading &&
+            [js(app.personal, @"!!document.getElementById('draft-input')?.getClientRects().length",page) boolValue];
+    }, @"the packaged server opens a private composer in WebKit");
+    check([js(app.personal, @"document.getElementById('draft-project').title.endsWith('/Belltower') && "
+         "!document.querySelector('dialog[open]') && document.cookie === '' && "
+         "!window.webkit.messageHandlers.desktop",page) boolValue], @"no invitation, setup gate or host bridge");
+    js(app.personal, @"const first=document.getElementById('draft-input'); first.value='Private draft';"
+        "first.dispatchEvent(new Event('input')); first.form.requestSubmit()",page);
+    until(^BOOL { return [js(app.personal, @"!!document.querySelector('.connect-provider[open] input')",page) boolValue]; },
+          @"first send offers a provider instead of hosting");
+    js(app.personal, @"document.querySelector('.connect-provider .home-link').click();"
+        "const picker=document.querySelector('#draft-destination').shadowRoot.querySelector('select');"
+        "picker.value='directory';picker.dispatchEvent(new Event('change'))",page);
+    until(^BOOL { return app.onHome && [js(app.home, @"!document.getElementById('directory-page').hidden",page) boolValue]; },
+          @"remote destinations are opt-in");
+    js(app.home, @"document.querySelector('#home-settings-nav .back').click()",page);
+    until(^BOOL { return app.personal.superview && [js(app.personal, @"first.value",page) isEqual:@"Private draft"]; },
+          @"return from remote options preserves the private draft");
+    js(app.personal, @"document.getElementById('connect-search').click()", page);
+    until(^BOOL { return [js(app.personal, @"!!document.querySelector('.connect-provider[open] input')",page) boolValue]; },
+          @"optional web search can be configured independently");
+    js(app.personal, @"const key=document.querySelector('.connect-provider input');"
+        "key.value='fixture-search-key'; key.form.requestSubmit()", page);
+    until(^BOOL { return [js(app.personal, @"!document.querySelector('dialog[open]') && "
+        "document.getElementById('connect-search').textContent.includes('Exa') && first.value==='Private draft'",page) boolValue]; },
+          @"WebKit can save a provider without opening a chat or dropping the draft");
+    // Use the real private page with simulated router responses and a separate host document.
+    app.resources = [NSURL fileURLWithPath:base isDirectory:YES];
+    NSString *pin = [@"" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
+    app.hosts = @[@{@"pin":pin, @"online":@YES, @"name":@"atlas"}];
+    // Model an existing Linux release whose default entry is named Personal.
+    [app.remoteConfiguration.userContentController addUserScript:[[WKUserScript alloc]
+        initWithSource:@"localStorage.freshHost='1';localStorage.firstName='Personal'"
+        injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
+    app.account = @"person-a";
+    js(app.personal, @"document.querySelector('#settings-account [data-account-action]').click()",page);
+    until(^BOOL { return app.personal.superview && [app.directory.accountSubject isEqual:@"person-a"]; },
+          @"account sign-in returns to the private chat");
+    js(app.personal, @"void fetch('/sessions',{method:'POST',headers:{'X-Belltower-Workspace':'1','Content-Type':'application/json'},"
+                     "body:JSON.stringify({project_root:'',display_name:'Local observations',connection_id:'openai'})})"
+                     ".then(()=>document.dispatchEvent(new Event('visibilitychange')))",page);
+    until(^BOOL { return app.privateCatalog.count == 1; }, @"a real private session enters the directory");
+    js(app.personal, @"const hostPicker=()=>document.querySelector('#draft-destination').shadowRoot.querySelector('select');"
+                      "const pickAtlas=()=>{const s=hostPicker();s.value=[...s.options].find(o=>o.text.startsWith('atlas')).value;"
+                      "s.dispatchEvent(new Event('change'))}; pickAtlas()",page);
+    until(^BOOL { return app.web.superview && app.activeKey && app.web.shellReady &&
+        [js(app.web, @"!!window.fixtureChats?.textContent.includes('Local observations') && "
+                      "!!window.fixturePicker?.querySelector('option[value=private]')",app.navigationWorld) boolValue]; },
+          @"a hosted chat keeps the local list and This Mac destination available");
+    js(app.web, @"document.getElementById('chat-workspace-label').textContent='Personal'",page);
+    until(^BOOL { return [js(app.web, @"document.getElementById('chat-workspace-label').textContent",page) isEqual:@"atlas"] &&
+        [js(app.web, @"window.fixturePicker.querySelector('select').selectedOptions[0].text", app.navigationWorld) isEqual:@"atlas"]; },
+          @"after a refresh the current chat and the picker both say atlas");
+    check([js(app.web, @"!document.body.textContent.includes('Local observations') && !document.getElementById('chats').shadowRoot && "
+                        "document.getElementById('draft-input').value===''",page) boolValue],
+          @"the host page cannot read local titles or drafts");
+    js(app.web, @"void webkit.messageHandlers.workspaceNavigation.postMessage({action:'conversation',value:'private',kind:'new'})",
+       app.navigationWorld);
+    until(^BOOL { return app.personal.superview && [js(app.personal, @"first.value==='Private draft' && "
+        "document.querySelector('#chats').shadowRoot.textContent.includes('Lab notes') && "
+        "document.getElementById('connect-search').textContent.includes('Exa')",page) boolValue]; },
+          @"switching back restores both catalogs, draft and provider selection");
+    js(app.personal, @"pickAtlas()",page);
+    until(^BOOL { return app.web.superview && app.activeKey && [app.web.URL.fragment isEqual:@"new-chat"]; },
+          @"a second new chat can select the same remote host");
+    js(app.web,[NSString stringWithFormat:@"void webkit.messageHandlers.workspaceNavigation.postMessage({action:'conversation',"
+        "value:'private',kind:'chat',id:'%@'})",app.privateCatalog[0][@"id"]], app.navigationWorld);
+    until(^BOOL { return app.personal.superview && [js(app.personal,@"location.search.includes('task=')",page) boolValue]; },
+          @"a local row from the remote sidebar opens the local chat");
+    js(app.personal, @"document.querySelector('#account-menu [data-account-action]').click()",page);
+    until(^BOOL { return !app.directory.accountSubject && [js(app.personal,
+        @"!document.querySelector('#chats').shadowRoot.textContent.includes('Lab notes') && "
+          "document.querySelector('#chats').shadowRoot.querySelector('slot')!==null",page) boolValue]; },
+          @"sign-out removes the remote list without losing private history");
+    NSTask *server = app.personalServer;
+    [app applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification object:NSApp]];
+    until(^BOOL { return !server.running; }, @"the private server exits with the app");
+    [app.window orderOut:nil];
+    NSLog(@"PASS private first launch and provider setup in WebKit");
 }
 
 static void checkColdLaunch(NSString *base, NSUserDefaults *prefs) {
@@ -201,6 +306,7 @@ int main(int argc, const char **argv) {
         NSString *base = [NSString stringWithUTF8String:argv[1]];
         NSString *suite = [@"org.belltower.navigation-test." stringByAppendingString:NSUUID.UUID.UUIDString];
         NSUserDefaults *prefs = [[NSUserDefaults alloc] initWithSuiteName:suite];
+        if (argc > 2) checkPersonalLaunch(base, prefs, [NSString stringWithUTF8String:argv[2]]);
         NSString *coldSuite = [suite stringByAppendingString:@".cold"];
         NSUserDefaults *prior = [[NSUserDefaults alloc] initWithSuiteName:coldSuite];
         checkColdLaunch(base, prior);
@@ -209,7 +315,7 @@ int main(int argc, const char **argv) {
         WKContentWorld *page = WKContentWorld.pageWorld;
         check([js(app.home, @"document.getElementById('home-destination').querySelector('option[value=new]') !== null",
                   page) boolValue],
-              @"New workspace is available in the home workspace picker");
+              @"New container is available in the host picker");
         js(app.home, @"const note=document.getElementById('home-note');note.value='First local note';"
             "note.dispatchEvent(new Event('input'))", page);
         check([js(app.home, @"!document.getElementById('home-page').hidden && document.getElementById('new-page').hidden",
@@ -372,10 +478,10 @@ int main(int argc, const char **argv) {
         js(app.home, @"document.getElementById('local-draft').requestSubmit()", page);
         until(
             ^BOOL {
-                return [app.directory.entries.firstObject[@"name"] isEqual:@"My workspace"] &&
+                return [app.directory.entries.firstObject[@"name"] isEqual:@"Shared container"] &&
                        [app.activeKey hasSuffix:@"33333333-3333-4333-8333-333333333333"];
             },
-            @"Open local chat creates the first local workspace directly");
+            @"Shared hosting creates the first container directly");
         check([js(app.web, @"localStorage.createCalls", page) isEqual:@"1"], @"one create request");
         until(^BOOL { return [js(app.web, @"document.getElementById('draft-input').value",page) isEqual:@"First local note"] &&
              [js(app.home, @"document.getElementById('home-note').value",page) isEqual:@""]; },
@@ -458,11 +564,15 @@ int main(int argc, const char **argv) {
             @{@"pin":freshPin, @"name":@"Lab Linux", @"online":@YES},
             @{@"pin":pin, @"name":@"Field laptop", @"online":@NO}]} status:200];
         [app drawDirectory];
-        until(^BOOL { return [js(app.home, @"[...document.querySelectorAll('#owned-hosts button:disabled')].some(row => "
-                                 "row.querySelector('span').textContent === 'Field laptop' && row.querySelector('small').textContent === 'Offline')",page) boolValue]; },
-              @"the router marks the offline host and disables its open action");
-        check([js(app.home, @"document.querySelector('#home-destination optgroup[label=\"Lab Linux\"]')!==null", page) boolValue],
-              @"a new host appears directly in the workspace picker");
+        until(^BOOL { return [js(app.home, @"[...document.querySelectorAll('#workspace-list button:disabled')].some(row => "
+                                 "row.querySelector('strong').textContent.includes('Field laptop') && row.querySelector('small').textContent === 'Offline')",page) boolValue]; },
+              @"a previously opened host is marked offline in the host list");
+        check([js(app.home, @"(() => { const options = [...document.querySelectorAll('#home-destination option')];"
+                             "const offline=options.filter(o=>o.text.includes('Field laptop'));"
+                             "return offline.length === 2 && offline.every(o=>o.disabled) && "
+                             "['Proof workshop','Combinatorics lab'].every(name=>offline.some(o=>o.text.includes(name))) && "
+                             "options.filter(o=>o.text==='Lab Linux' && !o.disabled).length===1; })()",page) boolValue],
+              @"the picker lists both offline containers without adding a duplicate host and offers the new host once");
         [app updateHostDirectory:@{@"subject":@"person-b", @"hosts":@[]} status:200];
         [app openOwnedHost:freshRoute];
         check(app.onHome && !app.ownedHosts.count, @"a different account cannot open a previous host choice");
@@ -482,7 +592,7 @@ int main(int argc, const char **argv) {
         [app showHome:nil];
         check(app.pendingAccount && ![app.directory entryURL:keyA], @"pending shortcuts cannot be opened");
         NSString *localOnly = @"document.querySelectorAll('#workspace-list .workspace-row').length === 1 && "
-             "document.querySelector('#workspace-list strong').textContent === 'My workspace' && "
+             "document.querySelector('#workspace-list strong').textContent === 'Shared container' && "
              "!document.querySelector('#owned-hosts button') && !document.querySelector('#home-destination optgroup') && "
              "![...document.querySelectorAll('#home-destination option')].some(o=>o.text.includes('Proof workshop'))";
         until(^BOOL { return [js(app.home, localOnly, page) boolValue]; },
@@ -525,8 +635,8 @@ int main(int argc, const char **argv) {
               [js(app.home, @"!document.getElementById('error').hidden",page) boolValue]; },
               @"a failed module load returns to Home with an error");
         NSString *loadError = js(app.home, @"document.getElementById('error').textContent",page);
-        check([loadError containsString:@"Select the workspace to retry"],
-              [@"workspace recovery instructions: " stringByAppendingString:loadError]);
+        check([loadError containsString:@"Select the host to retry"],
+              [@"host recovery instructions: " stringByAppendingString:loadError]);
         js(app.web, @"localStorage.removeItem('brokenChatModule')", page);
         [app switchWorkspace:localKey destination:localURL];
         until(^BOOL { return !app.onHome && app.web.shellReady && [app.activeKey isEqual:localKey]; },

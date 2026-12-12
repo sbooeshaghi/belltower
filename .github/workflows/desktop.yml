@@ -96,12 +96,13 @@ jobs:
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS
           archive="belltower-$TAG-$cpu-unknown-linux-musl.tar.gz"
           bundle=${archive%.tar.gz}
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$archive"
-          awk -v file="./$bundle.tar.gz" '$2 == file {print; found++} END {if (found != 1) exit 1}' SHA256SUMS | shasum -a 256 --check
-          tar -xzf "$bundle.tar.gz" "$bundle/belltower-host/runtime.json" "$bundle/belltower-host/runtime.tar.gz"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$archive" --pattern "$bundle-runtime.tar.gz"
+          for asset in "$archive" "$bundle-runtime.tar.gz"; do
+            awk -v file="./$asset" '$2 == file {print; found++} END {if (found != 1) exit 1}' SHA256SUMS | shasum -a 256 --check
+          done
+          tar -xzf "$bundle.tar.gz" "$bundle/belltower-host/runtime.json"
           mv "$bundle/belltower-host" runtime
-      - name: Test workspace navigation in WebKit
-        run: sh deploy/desktop/test-navigation
+          mv "$bundle-runtime.tar.gz" runtime/runtime.tar.gz
       - name: Package, sign and archive the app
         env:
           ARCH: ${{ matrix.arch }}
@@ -122,6 +123,7 @@ jobs:
           app="$extracted/Belltower.app"
           resources="$app/Contents/Resources"
           codesign --verify --deep --strict "$app"
+          sh deploy/desktop/test-navigation "$app"
           "$resources/desktop-host" status "$resources" "$extracted/new-workspace" | jq -e '.stage == "new"'
           xcrun swift - "$app" <<'SWIFT'
           import AppKit

@@ -54,7 +54,11 @@ impl FetchResult {
     }
 
     fn rendered(receipt: WebFetchResponse, document: Html, limit: usize) -> Self {
-        match html::render(document, receipt.format) {
+        let base = receipt
+            .final_url
+            .as_deref()
+            .unwrap_or(&receipt.requested_url);
+        match html::render(document, receipt.format, base) {
             Ok(body) if body.is_empty() && matches!(receipt.status, Some(200..=299)) => Self::Error(
                 receipt, "no_readable_content", "The inspected document contains no readable body text. Request raw to inspect its source.".into()
             ),
@@ -314,6 +318,12 @@ mod tests {
         );
         assert!(text["body"].as_str().unwrap().contains("Appendix B"));
         assert!(!text["body"].as_str().unwrap().contains("[Source]"));
+        assert!(
+            text["body"]
+                .as_str()
+                .unwrap()
+                .contains("Source (https://example.org/proof)")
+        );
         let raw = fetch(200, "text/html", source.as_bytes(), Raw).output;
         assert_eq!(raw["body"], source);
         assert_eq!(text["content_digest"], raw["content_digest"]);
@@ -331,7 +341,7 @@ mod tests {
         }
         assert_eq!(
             fetch(200, "text/markdown", source.as_bytes(), Text).output["body"],
-            "Title\nA strong result.\nNext line."
+            "Title\nA strong result (https://example.org/paper).\nNext line."
         );
         assert_eq!(
             fetch(200, "text/plain", source.as_bytes(), Text).output["body"],

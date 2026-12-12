@@ -66,7 +66,7 @@ def identity(request):
         raise web.HTTPUnauthorized(text="Sign in with ORCID.")
     expected = request.headers.get("X-Belltower-Participant")
     if expected is not None and unquote(expected) != account["subject"]:
-        raise web.HTTPUnauthorized(text="The signed-in account changed. Reload the workspace.")
+        raise web.HTTPUnauthorized(text="The signed-in account changed. Reload the chat.")
     return dict(account)
 
 
@@ -86,8 +86,8 @@ async def guard(request, handler):
         raise web.HTTPNotFound()
     except WorkspaceStartError as error:
         logging.getLogger(__name__).warning("Workspace startup failed", exc_info=True)
-        raise web.HTTPServiceUnavailable(text="The host is online, but the workspace could not start. "
-            "Ask the host operator to check Docker and the workspace controller log, then retry.") from error
+        raise web.HTTPServiceUnavailable(text="The host is online, but the chat service could not start. "
+            "Ask the host operator to check the controller log and Docker status, then retry.") from error
     except (ValueError, KeyError, TypeError):
         raise web.HTTPBadRequest(text="Invalid request.")
     except sqlite3.OperationalError as error:
@@ -97,9 +97,9 @@ async def guard(request, handler):
         }:
             raise
         logging.getLogger(__name__).warning("Workspace storage error: %s", error)
-        raise web.HTTPServiceUnavailable(text="Workspace storage is unavailable.") from error
+        raise web.HTTPServiceUnavailable(text="Host storage is unavailable.") from error
     except (asyncio.TimeoutError, OSError, RuntimeError, ClientError):
-        raise web.HTTPServiceUnavailable(text="Workspace temporarily unavailable.")
+        raise web.HTTPServiceUnavailable(text="Host temporarily unavailable.")
 
 
 async def headers(request, response):
@@ -176,7 +176,7 @@ async def callback(request):
 def welcome(request):
     href = "/auth/start?" + urlencode({"next": request.rel_url.path_qs})
     return page(
-        "Your workspaces",
+        "New container",
         f'<a class="control" href="{html.escape(href)}">{request.app["signin"].label}</a>',
     )
 
@@ -186,7 +186,7 @@ async def join(request):
         return welcome(request)
     if request.method == "GET":
         return page(
-            "Join workspace",
+            "Join host",
             '<form method="post"><button class="control">Accept invitation</button></form>',
         )
     space = request.app["store"].redeem(
@@ -202,12 +202,12 @@ async def home(request):
         return welcome(request)
     if not available_spaces(request, account):
         if "device_account" in request:
-            return page("On this Mac", "<p>Create a workspace from Belltower Home.</p>")
+            return page("On this Mac", "<p>Choose New container under Hosts in Belltower.</p>")
         if store.can_create(account["subject"]):
-            return page("Your workspaces", '<form method="post" action="/api/spaces"><label>Workspace name <input required maxlength="80" name="name"></label> <button class="control">Create workspace</button></form>')
+            return page("New container", '<form method="post" action="/api/spaces"><label>Container name (optional) <input maxlength="80" name="name"></label> <button class="control">Create container</button></form>')
         return page(
-            "Workspace invitation needed",
-            "<p>Ask a workspace owner for an invitation link, then open it while signed in.</p>",
+            "Invitation needed",
+            "<p>Ask the host owner for an invitation link, then open it while signed in.</p>",
         )
     return web.FileResponse(request.app["assets"] / "index.html")
 
@@ -226,7 +226,12 @@ async def workspace(request):
     if refresh := getattr(request.app["signin"], "refresh_names", None):
         refresh(request.app["http"], request.app["store"], members)
     workers = request.app["workers"]
-    personal = space and space == getattr(workers, "personal", None)
+    native = getattr(workers, "personal", None)
+    for row in spaces:
+        if row["id"] == native:
+            row["native"] = True
+            row["name"] = os.environ.get("BELLTOWER_HOST_NAME") or "Connected host"
+    personal = space and space == native
     text_only = bool(personal and account["subject"] != request.app["initial_owner"])
     return web.json_response(
         {
@@ -360,13 +365,13 @@ async def spaces(request):
     with store.connect() as db:
         n = db.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
     if n >= int(os.environ.get("BT_WORKSPACE_LIMIT", "12")):
-        raise web.HTTPConflict(text="Workspace limit reached.")
+        raise web.HTTPConflict(text="Container limit reached.")
     workers = request.app["workers"]
     if hasattr(workers, "check_containers"):
         await asyncio.to_thread(workers.check_containers)
     if request.content_type == "application/x-www-form-urlencoded":
         form = await request.post()
-        raise web.HTTPSeeOther("/workspace?space=" + store.create(user, form["name"], local=local))
+        raise web.HTTPSeeOther("/workspace?space=" + store.create(user, form["name"].strip() or "Shared", local=local))
     body = await request.json()
     return web.json_response({"id": store.create(user, body["name"], local=local)})
 
@@ -387,7 +392,7 @@ async def remove_space(request):
     space, subject = request.match_info["space"], identity(request)["subject"]
     store = request.app["store"]
     if space == getattr(request.app["workers"], "personal", None):
-        raise web.HTTPConflict(text="The personal workspace belongs to this server.")
+        raise web.HTTPConflict(text="The native host cannot be deleted.")
     store.delete_space(space, subject)
     disconnect(request.app, space)
     if space in store.pending_removals():
@@ -551,7 +556,7 @@ async def proxy_workspace(request):
                                 or re.fullmatch(CHAT_READ, session[2]))
         if not ((method == "GET" and (path == "chats" or readable))
                 or (method == "POST" and (path in ("sessions", "direct") or session and session[2] == "chat"))):
-            raise web.HTTPForbidden(text="Guest tools require a containerized workspace on this host.")
+            raise web.HTTPForbidden(text="Guest tools require a shared container on this host.")
     directory = method == "GET" and path == "chats" and request.query.get("view") == "directory"
     if directory and not personal:
         sessions = await asyncio.to_thread(workers.conversation_rows, space)
@@ -631,14 +636,15 @@ async def proxy_workspace(request):
         }
         project = data.get("project", "")
         if text_only and (project or set(body) - {"display_name"}):
-            raise web.HTTPForbidden(text="Guest tools require a containerized workspace.")
+            raise web.HTTPForbidden(text="Guest tools require a shared container.")
         if not isinstance(project, str) or len(project) > 4096 or (project and any(
             part in ("", ".", "..") or len(part) > 255 or not part.isprintable()
             or "\\" in part or ":" in part for part in project.split("/")
         )):
-            raise web.HTTPBadRequest(text="Choose a directory inside this workspace.")
+            raise web.HTTPBadRequest(text="Choose a folder under the selected host directory.")
         body.update(
-            project_root=project_base + ("/" + project if project else ""),
+            # Absence requests a new chat folder. An explicit empty relative path selects the base.
+            project_root=(project_base + ("/" + project if project else "")) if "project" in data or text_only else "",
             connection_id=connection,
             approval_mode="prompt",
         )
@@ -828,7 +834,7 @@ async def viewer_upload(request):
     space = request.query["space"]
     request.app["store"].members(space, subject)
     if space == getattr(request.app["workers"], "personal", None) and subject != request.app["initial_owner"]:
-        raise web.HTTPForbidden(text="Guest tools require a containerized workspace.")
+        raise web.HTTPForbidden(text="Guest tools require a shared container.")
     if request.method == "HEAD":
         return web.Response(status=204)
     if (

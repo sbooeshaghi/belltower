@@ -5,10 +5,10 @@ export function workspacePath(value) {
   const parts = [];
   for (const part of value.split('/')) {
     if (part === '..') {
-      if (!parts.length) throw new Error('Path is outside the workspace.');
+      if (!parts.length) throw new Error('Path is outside the project.');
       parts.pop();
     } else if (part && part !== '.') {
-      if (/[:\\\u0000-\u001f]/u.test(part)) throw new Error('Enter a workspace file or folder path.');
+      if (/[:\\\u0000-\u001f]/u.test(part)) throw new Error('Enter a project file or folder path.');
       parts.push(part);
     }
   }

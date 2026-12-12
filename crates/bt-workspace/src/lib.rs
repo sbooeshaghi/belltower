@@ -50,6 +50,7 @@ pub fn container_project(root: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum WorkspaceRequest {
+    CreateChatFolder,
     Validate,
     Instructions,
     Execute {
@@ -78,7 +79,61 @@ pub struct Container {
     mutations: Arc<Mutex<()>>,
 }
 
+/// Allocate atomically without using the (potentially private) chat title as a path.
+pub fn allocate_chat_folder(base: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
+    if !base.is_absolute() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let base = base.canonicalize_utf8()?;
+    let folder = tempfile::Builder::new().prefix("Chat-").tempdir_in(&base)?;
+    let path = Utf8Path::from_path(folder.path())
+        .ok_or(std::io::ErrorKind::InvalidData)?
+        .to_owned();
+    let _ = folder.keep();
+    Ok(path)
+}
+
 impl Workspace {
+    pub async fn create_chat_folder(
+        &self,
+        desktop_root: Option<Utf8PathBuf>,
+    ) -> std::io::Result<Utf8PathBuf> {
+        match self {
+            Self::Local => {
+                let root = desktop_root
+                    .or_else(|| {
+                        std::env::var("BELLTOWER_PROJECT_BASE")
+                            .ok()
+                            .map(Utf8PathBuf::from)
+                    })
+                    .ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "Choose an absolute project directory on this host.",
+                        )
+                    })?;
+                tokio::task::spawn_blocking(move || allocate_chat_folder(&root)).await?
+            }
+            Self::Container(c) => {
+                let path: Utf8PathBuf = c
+                    .request(
+                        Utf8Path::new(CONTAINER_ROOT),
+                        &WorkspaceRequest::CreateChatFolder,
+                        None,
+                    )
+                    .await
+                    .map_err(std::io::Error::other)?;
+                if path.parent() != Some(Utf8Path::new(CONTAINER_ROOT))
+                    || !path
+                        .file_name()
+                        .is_some_and(|name| name.starts_with("Chat-"))
+                {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                container_project(&path)
+            }
+        }
+    }
     pub async fn attach(name: &str) -> Result<Self> {
         if name.is_empty()
             || name.starts_with('-')

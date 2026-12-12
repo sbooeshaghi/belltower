@@ -1099,6 +1099,24 @@ dialog pre {
 .welcome-actions .home-link:hover { background:var(--tint); }
 .draft-form { width:min(100%,730px); margin:0 auto; min-width:0; }
 .draft-card { container-type:inline-size; }
+.new-conversation.personal { grid-template-rows:auto auto; align-content:safe center; }
+.personal .draft-welcome { padding:0 0 22px; }
+#connect-hint { margin:10px 0 18px; color:var(--muted); }
+.personal .welcome-actions { gap:8px; }
+.personal .welcome-actions button { padding:7px 13px; border-radius:8px; }
+.personal.needs-model #connect-llm, .connect-provider .control { background:#285640; color:white; border-color:transparent; }
+.personal.needs-model #connect-llm:hover, .connect-provider .control:hover { background:#224936; }
+.personal:not(.needs-model) .welcome-actions button { border-color:transparent; background:transparent; color:var(--muted); padding:4px 8px; }
+.personal:not(.needs-model) .welcome-actions button:hover { background:var(--tint); color:var(--ink); }
+.personal.needs-model #draft-send { margin-left:auto; }
+.personal.needs-model #draft-send:enabled { background:#285640; }
+.connect-provider label { display:grid; gap:5px; font-weight:500; }
+.connect-provider select { padding:7px 9px; font-weight:400; border:1px solid var(--line); border-radius:6px; background:var(--paper); }
+.connect-fields { margin:14px 0; }
+.connect-fields small { display:block; margin-top:10px; color:var(--muted); }
+.connect-fields .key-form { display:grid; }
+.connect-provider [role=status]:empty { display:none; }
+.connect-provider footer { margin-top:8px; }
 .chat-context { display:flex; align-items:center; flex-wrap:wrap; column-gap:8px; row-gap:2px; margin-top:4px; min-width:0; color:var(--muted); }
 .context-chip,.workspace-caption,#participants { display:inline-flex; align-items:center; gap:5px; min-width:0; max-width:100%; padding:5px 7px; border:0; border-radius:6px; background:transparent; color:inherit; font:inherit; font-size:12px; line-height:1.45; }
 .context-chip { cursor:pointer; }
@@ -1201,6 +1219,8 @@ dialog pre {
 /* Chat context belongs to the conversation. Both trays participate in the window layout. */
 #new-chat { color:#fff; background:#285640; padding-inline:12px; margin-block:4px 10px; }
 #new-chat:hover { background:#224936; }
+.app:has(.needs-model:not([hidden])) #new-chat { background:transparent; color:var(--ink); }
+.app:has(.needs-model:not([hidden])) #new-chat:hover { background:var(--tint); }
 #participants { max-width:none; }
 .roster { top:auto; bottom:calc(100% + 5px); }
 #folder-menu > strong { display:block; padding:5px 8px; font-size:12px; overflow-wrap:anywhere; }

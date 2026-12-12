@@ -3740,17 +3740,26 @@ async fn setup_from_menu_preserves_a_draft_and_opens_in_one_enter() {
 }
 
 #[test]
-fn setup_menu_offers_host_access_only_on_linux() {
+fn setup_is_only_providers_and_linux_host_actions_are_separate() {
     let mut app = test_app();
     app.setup.local = true;
     app.handle_paste("/setup ");
     let items = app.current_command_menu_items();
     assert!(items.iter().any(|item| item.label == "model"));
     assert!(items.iter().any(|item| item.label == "search"));
-    assert_eq!(
-        items.iter().any(|item| item.label == "access"),
-        cfg!(target_os = "linux")
-    );
+    assert_eq!(items.len(), 2);
+    let mut local = test_app();
+    local.setup.local = true;
+    local.handle_paste("/");
+    for name in ["/login", "/host", "/invite"] {
+        assert_eq!(
+            local
+                .current_command_menu_items()
+                .iter()
+                .any(|i| i.label == name),
+            cfg!(target_os = "linux")
+        );
+    }
 }
 
 #[test]

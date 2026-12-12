@@ -15,7 +15,7 @@ export async function ownedHosts() {
   const response = await fetch('/connect/desktop/account',{cache:'no-store',redirect:'error'});
   if (!response.ok) throw new Error('Sign in to OpenSci to see your hosts.');
   const account = await response.json();
-  if (account.subject !== routerSubject) throw new Error('Your OpenSci account changed. Reopen this workspace.');
+  if (account.subject !== routerSubject) throw new Error('Your OpenSci account changed. Reconnect to this host.');
   return (account.hosts || []).filter(host => /^[a-f0-9]{64}$/.test(host.pin) && typeof host.name === 'string')
     .map(host => ({name:host.name, route:'/connect/'+host.pin+'/workspace', online:host.online === true}));
 }

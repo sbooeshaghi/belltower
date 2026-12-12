@@ -191,6 +191,10 @@ async def serve(args, state, pin, cert, secret):
             raise
 
 
+def invitation_url(path, space, token):
+    return path + "#" + urlencode({"invite": token, "space": space})
+
+
 async def run_gateway(args, state, pin, cert, secret, report=None):
     origin = https_origin(args.origin)
     device = None
@@ -198,7 +202,7 @@ async def run_gateway(args, state, pin, cert, secret, report=None):
         from device import Device
         device = Device(state, origin, pin, cert, secret, owner=args.owner)
     elif not re.fullmatch(ORCID_ID, args.owner or ""):
-        raise ValueError("Set --owner to the workspace owner's ORCID iD.")
+        raise ValueError("Set --owner to the host owner's ORCID iD.")
     server = Path(args.server).resolve(strict=True)
     signin = RouterIdentity(origin, pin, secret)
     path = origin + "/connect/" + pin + "/workspace"
@@ -213,7 +217,7 @@ async def run_gateway(args, state, pin, cert, secret, report=None):
         origin=origin, signin=signin, initial_owner=device.subject if device else args.owner,
         connection=args.connection, desktop=device,
         credential_command=partial(gateway.run_credential_command, server.with_name("belltower"), state),
-        invite_url=lambda space, token: path + "#" + urlencode({"invite": token, "space": space}))
+        invite_url=partial(invitation_url, path))
     app.router.add_post("/routed/session", signin.session)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_3

@@ -195,7 +195,7 @@ try {
   const workspace = (route, space) => route+'?space='+space;
   const open = (route, space, id) => page.goto(site+workspace(route,space)+'&task='+id);
   const choose = async (route, space) => {
-    await page.getByLabel('Work in workspace').selectOption(workspace(route,space));
+    await page.getByLabel('Choose host').selectOption(workspace(route,space));
     await page.waitForURL(site+workspace(route,space)+'#new-chat');
   };
   async function checkFiles(name) {
@@ -210,7 +210,7 @@ try {
     [{status:503,json:{code:'host_offline'}}, 'This host is offline.'],
     [{status:503,contentType:'text/plain',body:'OpenSci unavailable'}, 'OpenSci could not look up the host.'],
     [{status:404}, 'This host is not enrolled.'],
-    [{status:401}, 'Sign in to open this workspace.'],
+    [{status:401}, 'Sign in to connect to this host.'],
   ]) {
     peer = failure;
     await page.goto(site+host);
@@ -468,14 +468,14 @@ try {
   await page.locator('#account-menu').getByRole('menuitem',{name:'Account',exact:true}).click();
   await page.locator('#account-name').getByText('Sina',{exact:true}).waitFor();
   assert.equal(await page.locator('#account-space').textContent(),'Assay');
-  await page.locator('.settings-nav').getByRole('link',{name:'Workspaces'}).click();
+  await page.locator('.settings-nav').getByRole('link',{name:'Hosts'}).click();
   const settingsWorkspaces = page.locator('#settings-workspaces');
   await settingsWorkspaces.getByRole('button',{name:/Combinatorics/}).waitFor();
   assert.equal(await settingsWorkspaces.getByRole('button',{name:/Sign in/}).count(),0);
-  await settingsWorkspaces.getByRole('button',{name:'New workspace'}).click();
+  await settingsWorkspaces.getByRole('button',{name:'New container'}).click();
   await page.locator('#space-name').waitFor();
   await page.keyboard.press('Escape');
-  await settingsWorkspaces.getByRole('button',{name:'Join workspace'}).click();
+  await settingsWorkspaces.getByRole('button',{name:'Join via link'}).click();
   await page.getByLabel('Invitation or chat link').waitFor();
   await page.keyboard.press('Escape');
   const settingsSearch = page.getByRole('searchbox',{name:'Find a setting'});
@@ -565,14 +565,14 @@ try {
   assert.ok(bounds.y + bounds.height > 750 && bounds.y + bounds.height <= 800, 'Composer docks at the bottom');
   assert.ok((await page.locator('.draft-welcome').boundingBox()).y < bounds.y - 70);
   await page.locator('#draft-audience').click();
-  await page.getByRole('button',{name:'Invite to workspace…'}).click();
+  await page.getByRole('button',{name:'Invite to host…'}).click();
   await page.getByRole('heading',{name:'Invite to Assay'}).waitFor();
   assert.equal(invitations.length,0,'Reviewing the destination does not create an invitation');
   await page.getByRole('button',{name:'Create invite link'}).click();
-  await page.getByLabel('Single-use workspace invitation').waitFor();
+  await page.getByLabel('Single-use host invitation').waitFor();
   assert.deepEqual(invitations,[{route:host,space:first}]);
   await page.locator('#spaces-dialog').getByRole('button',{name:'Close'}).click();
-  await page.getByLabel('Work in workspace').selectOption('join');
+  await page.getByLabel('Choose host').selectOption('join');
   await page.getByLabel('Invitation or chat link').fill('https://other.invalid/connect/'+'c'.repeat(64)+'/workspace');
   await page.getByRole('button',{name:'Open link'}).click();
   assert.equal(await page.locator('#draft-join-link').evaluate(el => el.validity.valid),false);
@@ -760,7 +760,7 @@ try {
   assert.equal(posts.length,beforeRestoredSend+1);
   await openRoot(submittedId);
 
-  const group = page.getByRole('button',{name:'Group chats by workspace'});
+  const group = page.getByRole('button',{name:'Group chats by host'});
   assert.equal(await group.getAttribute('aria-pressed'),'false');
   assert.equal(await page.locator('#chats .dot').count(),0);
   assert.deepEqual((await chatList.locator('.line[title^="Lab notes —"] .origin').allTextContents()).sort(),['Assay','Combinatorics'],
@@ -787,8 +787,8 @@ try {
   await open(clone,first,labChat);
   await checkFiles('clone.csv');
   await page.locator('#new-chat').click();
-  const picker = page.getByLabel('Work in workspace');
-  assert.equal(await picker.locator('optgroup').count(),2);
+  const picker = page.getByLabel('Choose host');
+  assert.ok(await picker.locator('option').evaluateAll((opts, destinations) => destinations.every(value => opts.some(o=>o.value===value)), [workspace(host,first),workspace(clone,first)]));
   await choose(host,first);
   assert.equal(await page.getByRole('textbox',{name:'First message',exact:true}).inputValue(),'Unsent in Assay');
   await choose(clone,first);
@@ -806,18 +806,18 @@ try {
   await folderDialog.getByText('The workspace folder is unavailable.').waitFor();
   assert.equal(await folderDialog.getByRole('button',{name:'Use this folder'}).isDisabled(),true);
   await folderDialog.getByRole('button',{name:'Close folder picker'}).click();
-  assert.equal(await page.locator('#draft-project strong').textContent(),'Folder');
+  assert.equal(await page.locator('#draft-project strong').textContent(),'New chat folder');
 
   subject = lior;
   await open(clone,first,labChat);
   await page.locator('#new-chat').click();
-  assert.equal(await picker.locator('optgroup').count(),1);
+  assert.equal(await picker.locator('option').evaluateAll((opts,path) => opts.some(o=>o.value.startsWith(path)), host),false);
   assert.equal(await page.locator('#chats').getByText('Count the coefficients').count(),0);
   await page.setViewportSize({width:390,height:740});
   await page.getByRole('textbox',{name:'First message',exact:true}).waitFor({state:'visible'});
   const fits = await page.locator('.draft-card').evaluate(card => card.scrollWidth <= card.clientWidth+2 && card.getBoundingClientRect().right <= innerWidth);
   assert.ok(fits,'The three selectors and model fit a narrow composer');
-  await page.getByLabel('Work in workspace').selectOption('join');
+  await page.getByLabel('Choose host').selectOption('join');
   await page.getByLabel('Invitation or chat link').fill(site+workspace(host,second)+'&task='+otherChat);
   await page.getByRole('button',{name:'Open link'}).click();
   await page.waitForURL(site+workspace(host,second)+'&task='+otherChat);
@@ -946,7 +946,7 @@ try {
   await waitForReply(host,first,labChat);
   await reply.fill(rejectedAgent);
   await reply.press('Enter');
-  await page.locator('#compose-status').getByText('Use a containerized workspace to ask the agent.',{exact:false}).waitFor();
+  await page.locator('#compose-status').getByText('Use a shared container to ask the agent.',{exact:false}).waitFor();
   assert.deepEqual(rejectedPosts,[]);
   page.off('request',watchRejection);
   await open(host,second,otherChat);
@@ -993,7 +993,7 @@ try {
   }
   await resize(1280);
   await page.locator('#settings').click();
-  await page.locator('.settings-nav').getByRole('link',{name:'Workspaces'}).click();
+  await page.locator('.settings-nav').getByRole('link',{name:'Hosts'}).click();
   const settingsTree = await desktop.send('Accessibility.getFullAXTree');
   const signIns = settingsTree.nodes.filter(n => !n.ignored && n.role.value === 'button' && /sign in/i.test(n.name.value));
   assert.equal(signIns.length,1,'The signed-out Mac Workspaces screen has one sign-in button');

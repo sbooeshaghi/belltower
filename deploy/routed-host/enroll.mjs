@@ -35,7 +35,7 @@ async function setup() {
         document.getElementById('desktop').href = 'belltower://' + location.host + path;
         document.getElementById('browser').href = path;
         document.getElementById('clients').hidden = false;
-        status.textContent = 'Your workspace is ready.';
+        status.textContent = 'Your host is ready.';
         sessionStorage.removeItem(key); return;
       }
       // Approval precedes the server's signed claim (404) and relay connection (503).
@@ -61,7 +61,7 @@ async function setup() {
         return await openHost();
       }
       sessionStorage.removeItem(key); button.hidden = true; code.hidden = true;
-      status.textContent = 'Approved. Your workspace will open in Belltower.';
+      status.textContent = 'Approved. Your host will open in Belltower.';
     } catch { button.disabled = false; status.textContent = 'Approval failed. Open the setup link again.'; }
   };
 }

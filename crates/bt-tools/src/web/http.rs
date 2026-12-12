@@ -32,9 +32,36 @@ pub(super) fn provider_post(base: &Url, action: &str) -> Result<reqwest::Request
 }
 
 pub(super) async fn provider_json(request: reqwest::RequestBuilder) -> Result<Value> {
+    provider_json_for_model(request, None).await
+}
+
+pub(super) async fn provider_json_for_model(
+    request: reqwest::RequestBuilder,
+    search_model: Option<&str>,
+) -> Result<Value> {
     let mut response = request.send().await.map_err(reqwest_error)?;
     let status = response.status();
     if !status.is_success() {
+        // Provider messages can echo a credential or prompt. Decode only known codes.
+        if let Some(model) = search_model {
+            let code = read_response_body_limited(&mut response, 16 * 1024)
+                .await
+                .ok()
+                .and_then(|(bytes, _)| serde_json::from_slice::<Value>(&bytes).ok());
+            let reason = match code.as_ref().and_then(|e| e["error"]["code"].as_str()) {
+                Some("model_not_found") => {
+                    "model_not_found. Check model access or set model in [web.backends.openai]"
+                }
+                Some("invalid_api_key") => "invalid_api_key. Check the web search API key",
+                Some("insufficient_quota") => {
+                    "insufficient_quota. Check the search provider's quota"
+                }
+                _ => "Check the web search provider settings",
+            };
+            return Err(BelltowerError::Tool(format!(
+                "OpenAI web search ({model}) returned HTTP {status}. {reason}"
+            )));
+        }
         return Err(BelltowerError::Tool(format!(
             "web provider returned HTTP {status}"
         )));

@@ -68,6 +68,11 @@ jobs:
           python -m unittest discover -v -s deploy/routed-host
       - name: Test browser clients
         run: node --test crates/bt-web/tests/*.mjs crates/bt-recorder/tests/*.mjs deploy/routed-host/*.test.mjs
+      - name: Test private first launch with the installed server
+        run: |
+          npm install --prefix "$RUNNER_TEMP/navigation" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/navigation/node_modules/playwright-core/index.mjs" \
+            CHROME_EXECUTABLE="$(command -v google-chrome)" node deploy/desktop/test-personal-chat.mjs "$BT_SERVER_BIN"
 
   browser:
     name: Routed workspace in Chromium

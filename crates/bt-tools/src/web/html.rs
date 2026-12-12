@@ -44,7 +44,11 @@ pub(super) fn title(document: &Html) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-pub(super) fn render(mut document: Html, format: WebFetchFormat) -> std::io::Result<String> {
+pub(super) fn render(
+    mut document: Html,
+    format: WebFetchFormat,
+    base: &str,
+) -> std::io::Result<String> {
     static BODY: LazyLock<Selector> = LazyLock::new(|| Selector::parse("body").unwrap());
     let Some(body) = document.select(&BODY).next().filter(|el| {
         !std::iter::once(*el)
@@ -92,7 +96,7 @@ pub(super) fn render(mut document: Html, format: WebFetchFormat) -> std::io::Res
             .build()
             .convert(body.inner_html().as_str())
     } else {
-        Ok(visible_text(body))
+        Ok(visible_text(body, reqwest::Url::parse(base).ok()))
     }
 }
 
@@ -113,11 +117,16 @@ fn line_break(out: &mut String) {
     }
 }
 
-fn visible_text(root: ElementRef<'_>) -> String {
+fn visible_text(root: ElementRef<'_>, base: Option<reqwest::Url>) -> String {
     let mut out = String::new();
-    let mut stack = vec![(root.children(), false, None)];
-    while let Some((children, pre, suffix)) = stack.last_mut() {
+    let mut stack = vec![(root.children(), false, None, None::<reqwest::Url>)];
+    while let Some((children, pre, suffix, href)) = stack.last_mut() {
         let Some(node) = children.next() else {
+            if let Some(url) = href.as_ref() {
+                out.push_str(" (");
+                out.push_str(url.as_str());
+                out.push(')');
+            }
             match suffix {
                 Some('\n') => line_break(&mut out),
                 Some(ch) => out.push(*ch),
@@ -193,8 +202,45 @@ fn visible_text(root: ElementRef<'_>) -> String {
                 None
             };
             let in_pre = *pre || name == "pre";
-            stack.push((el.children(), in_pre, suffix));
+            let href = (name == "a")
+                .then(|| el.attr("href"))
+                .flatten()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.starts_with('#'))
+                .and_then(|s| base.as_ref()?.join(s).ok())
+                .filter(|url| {
+                    matches!(url.scheme(), "http" | "https")
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.as_str().len() <= 2048
+                });
+            stack.push((el.children(), in_pre, suffix, href));
         }
     }
     out.trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_resolves_page_links_without_following_or_disclosing_unsafe_targets() {
+        let page = Html::parse_document(
+            r##"<p><a href="../download/"><b>Install</b></a> <a href="#more">Details</a></p>
+                <a href="javascript:void(0)">Action</a>
+                <a href="https://private:secret@site.example/">Account</a>
+                <a hidden href="/hidden">Hidden</a>"##,
+        );
+        let text = render(
+            page,
+            WebFetchFormat::Text,
+            "https://site.example/docs/start",
+        )
+        .unwrap();
+        assert!(text.contains("Install (https://site.example/download/)"));
+        for excluded in ["javascript:", "secret", "/hidden", "#more"] {
+            assert!(!text.contains(excluded));
+        }
+    }
 }

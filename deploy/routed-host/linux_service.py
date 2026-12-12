@@ -19,9 +19,10 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "reference-host")]
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 from desktop_host import save
-from headless import reporter
-from host import initialize, serve
+from headless import prepare, reporter
+from host import initialize, invitation_url, serve
 from linux_workers import check_containers
+from store import Store
 
 
 def read(path, default=None):
@@ -201,6 +202,62 @@ def start(args):
                          f"Check journalctl --user -u {unit_name(args.state)} or {args.state}/service.log.")
 
 
+def approval(stage, **details):
+    if stage == "approval":
+        print(f"Open {details['approval']} on any device.\nMatch code {details['code']} and approve this host.", flush=True)
+
+
+async def linked_owner(args):
+    os.environ.setdefault("BELLTOWER_HOST_NAME", socket.gethostname())
+    return await prepare(args.state, args.manifest["origin"], *initialize(args.state), None, approval)
+
+
+def login(args):
+    with locked(args.state / "start.lock", block=True):
+        if (args.state / "remote.json").exists() and not (args.state / "desktop-binding.json").exists():
+            raise ValueError("Remote access setup is pending. Run belltower host to resume it.")
+        owner = asyncio.run(linked_owner(args))
+    print(f"Linked this host to ORCID {owner}.")
+    if not (args.state / "remote.json").exists():
+        print("Remote access is off. Run belltower host to enable it.")
+
+
+def invite(args):
+    def online():
+        request = read(args.state / "remote.json")
+        status = read(args.state / "headless-status.json", {})
+        if not (request and running(args.state) and status.get("stage") == "online"
+                and status.get("request_id") == request and (args.state / "desktop-binding.json").is_file()):
+            raise ValueError("Start remote access with belltower host before inviting someone.")
+        return request
+
+    request = online()
+    owner = asyncio.run(linked_owner(args))
+    store = Store(args.state / "access.sqlite")
+    native = store.personal_workspace(owner)
+    choices = [s for s in store.workspaces(owner, shared_only=True) if s["owner"] == owner]
+    for i, space in enumerate(choices, 1):
+        label = ("Shared messages only · no tools or files on this host" if space["id"] == native
+                 else f"{space['name']} · includes tools and all files in this container")
+        print(f"{i}. {label}")
+    try:
+        choice = input("Choose access for a one-time invitation (Enter to cancel) ").strip()
+    except EOFError:
+        return
+    if not choice:
+        return
+    if choice not in {str(i + 1) for i in range(len(choices))}:
+        raise ValueError("No invitation created. Choose a listed number.")
+    space = choices[int(choice) - 1]["id"]
+    with locked(args.state / "start.lock", block=True):
+        if online() != request:
+            raise ValueError("The host connection changed. Try again.")
+        binding = read(args.state / "desktop-binding.json")
+        path = binding["origin"] + "/connect/" + binding["pin"] + "/workspace"
+        print("Share this link privately. It expires in 24 hours.")
+        print(invitation_url(path, space, store.invite(space, owner)))
+
+
 def remote(args):
     start(args)
     path = args.state / "remote.json"
@@ -217,9 +274,9 @@ def remote(args):
         if status.get("request_id") == key and status != last:
             stage = status["stage"]
             if stage == "approval":
-                print(f"Open {status['approval']} on any device.\nMatch code {status['code']} and approve this host.", flush=True)
+                approval(**status)
             elif stage == "online":
-                print("Host online. Sign in to Belltower on your Mac and select this host under Workspace.")
+                print("Host online. Sign in to Belltower and choose this host in New chat.")
                 binding = read(args.state / "desktop-binding.json")
                 if binding:
                     print(binding["origin"] + "/connect/" + binding["pin"] + "/workspace")
@@ -253,7 +310,7 @@ def main():
     # The interpreter has initialized. User tools must use their own Python installation.
     os.environ.pop("PYTHONHOME", None)
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("start", "ensure", "run", "stop", "status", "connect", "disconnect", "containers"))
+    parser.add_argument("action", choices=("start", "ensure", "run", "stop", "status", "connect", "disconnect", "containers", "login", "invite"))
     parser.add_argument("resources", type=Path)
     parser.add_argument("state", type=Path)
     parser.add_argument("config", type=Path)
@@ -284,6 +341,10 @@ def main():
             else:
                 raise ValueError("The private server is still stopping.")
         print("Private server stopped.")
+    elif args.action == "login":
+        login(args)
+    elif args.action == "invite":
+        invite(args)
     elif args.action == "connect":
         remote(args)
     elif args.action == "disconnect":
@@ -302,7 +363,7 @@ def main():
         failure = container_status(args)
         if failure:
             raise ValueError(failure + " If Docker group membership just changed, start a fresh user session and restart the Belltower service.")
-        print("Containerized workspaces are ready.")
+        print("Shared containers are ready.")
     else:
         ready = running(args.state) and asyncio.run(healthy(args.url, args.token))
         key = read(args.state / "remote.json")
@@ -313,7 +374,7 @@ def main():
         containers = "off"
         if (args.state / "container-socket").is_file():
             containers = (container_status(args) or "enabled") if ready else "configured (server stopped)"
-        print("Containerized workspaces:", containers)
+        print("Shared containers:", containers)
 
 
 if __name__ == "__main__":

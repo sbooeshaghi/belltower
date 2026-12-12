@@ -1,6 +1,6 @@
 import {chooseAudience} from './preview.mjs';
 import {bindMentions, mentionOptions} from './mentions.mjs';
-import {attachmentPreview, element, showPicker} from './dom.mjs';
+import {attachmentPreview, button, element, showPicker} from './dom.mjs';
 import {liveClient, ownedHosts, routerSubject, workspacePath, imageInput, messageId} from './live.mjs';
 
 import {timestamp} from './thread.mjs';
@@ -54,7 +54,7 @@ export function hostChatDirectory(hosted, listing, manage) {
   // Only this host's own snapshots enter its DOM. The Mac combines other hosts in an isolated world.
   const snapshots = desktop && document.getElementById('host-conversations');
   const show = !desktop && window.mountChatDirectory({
-    openHost(route) { if (hosts.some(h => h.route === route && h.online)) location.assign(route); },
+    openHost(route) { if (hosts.some(h => h.route === route && h.online)) location.assign(route+'#new-chat'); },
     open(key,kind,id) {
       const entry = directory.find(e => e.key === key);
       if (!entry) return;
@@ -159,7 +159,7 @@ function projectPicker(dialog, projectBase, listProjects, choose) {
 }
 
 // A draft belongs to one authenticated workspace. No user text goes in the route.
-export function newChatComposer({hosted, projectBase = '/workspace', workspaceActions, storageKey, name, refresh, create, resume, post, opened, enterToSend, listProjects, connection, pickModel, configure, editLimits, reasoningOptions, setEffort}) {
+export function newChatComposer({hosted, personal, projectBase = '/workspace', workspaceActions = {}, storageKey, name, refresh, create, resume, post, opened, enterToSend, listProjects, connection, pickModel, configure, editLimits, reasoningOptions, setEffort}) {
   const panel = element('main', null, 'workspace new-conversation');
   panel.id = 'chat-draft'; panel.hidden = true;
   panel.setAttribute('aria-labelledby', 'draft-title');
@@ -184,12 +184,12 @@ export function newChatComposer({hosted, projectBase = '/workspace', workspaceAc
     </div></div><p id="draft-status" role="status"></p>
   </form>
   <div hidden>
-    <button id="draft-new-workspace" type="button">New workspace</button>
-    <button id="draft-join" type="button">Join a workspace</button>
+    <button id="draft-new-workspace" type="button">New container</button>
+    <button id="draft-join" type="button">Join via link</button>
     <button id="draft-invite" type="button">Invite people</button>
   </div>
   <dialog id="draft-join-dialog" class="project-picker" aria-labelledby="draft-join-title">
-    <form><h2 id="draft-join-title">Join a workspace</h2>
+    <form><h2 id="draft-join-title">Join via link</h2>
       <label for="draft-join-link">Invitation or chat link</label>
       <input id="draft-join-link" required spellcheck="false" autocomplete="off" placeholder="Paste an OpenSci link">
       <footer><button type="button" class="home-link">Cancel</button><button class="control">Open link</button></footer>
@@ -204,14 +204,14 @@ export function newChatComposer({hosted, projectBase = '/workspace', workspaceAc
   </dialog>`;
   document.getElementById('workspace').after(panel);
   const find = id => panel.querySelector('#'+id);
-  const current = hosted.spaces.find(space => space.id === hosted.space);
+  const current = hosted?.spaces.find(space => space.id === hosted.space);
   find('draft-new-workspace').onclick = workspaceActions.create;
   const invite = find('draft-invite');
   invite.hidden = !workspaceActions.invite;
-  invite.title = 'Invite people to '+current.name;
+  if (current) invite.title = 'Invite people to '+current.name;
   invite.onclick = workspaceActions.invite;
   // A device workspace knows its public router. Routed workspaces use their own origin.
-  const route = new URL(hosted.public_route || workspacePath, location.origin);
+  const route = new URL(hosted?.public_route || workspacePath, location.origin);
   const routed = /^\/connect\/[a-f0-9]{64}\/workspace$/;
   const join = find('draft-join-dialog'), link = find('draft-join-link');
   document.body.append(join);
@@ -225,21 +225,36 @@ export function newChatComposer({hosted, projectBase = '/workspace', workspaceAc
     let target;
     try { target = new URL(link.value.trim().replace(/^belltower:\/\//i,'https://')); } catch {}
     if (!target || target.origin !== route.origin || target.username || target.password || !routed.test(target.pathname)) {
-      link.setCustomValidity('Enter a workspace invitation or chat link from '+route.host+'.');
+      link.setCustomValidity('Enter a host invitation or chat link from '+route.host+'.');
       link.reportValidity(); return;
     }
     join.close(); location.assign(target.href);
   };
   const field = find('draft-input'), audience = find('draft-audience'), status = find('draft-status');
   const form = panel.querySelector('form'), send = find('draft-send');
+  const textOnly = hosted?.text_only;
+  if (personal) {
+    panel.classList.add('personal');
+    const actions = element('div',null,'welcome-actions');
+    const connect = button('Connect to LLM', () => personal.open('model'), 'control');
+    connect.id = 'connect-llm';
+    const search = button('Add web search', () => personal.open('search'), 'control');
+    search.id = 'connect-search';
+    for (const action of [connect,search]) action.setAttribute('aria-haspopup','dialog');
+    actions.append(connect,search);
+    const hint = element('p','Connect a model to start chatting. Web search is optional.');
+    hint.id = 'connect-hint';
+    panel.querySelector('.draft-welcome').append(hint,actions);
+    find('draft-mention').hidden = audience.hidden = true;
+  }
   const key = storageKey + '.new-chat';
-  let readers = [], project = '', model = null, created, creation, attachment, budget = {}, effort = null, busy = false;
+  let readers = [], project = null, model = null, created, creation, attachment, budget = {}, effort = null, busy = false;
   try {
     const draft = JSON.parse(sessionStorage.getItem(key));
     if (draft && typeof draft.text === 'string') {
       field.value = draft.text;
       readers = Array.isArray(draft.readers) ? draft.readers : null;
-      project = typeof draft.project === 'string' ? draft.project : '';
+      project = typeof draft.project === 'string' ? draft.project : null;
       model = draft.model?.model_id ? draft.model : null;
       budget = draft.budget || {}; effort = draft.effort || null;
       creation = draft.creation;
@@ -252,25 +267,39 @@ export function newChatComposer({hosted, projectBase = '/workspace', workspaceAc
   } catch { /* Drafts also work in memory. */ }
   function save() {
     try {
-      if (field.value || readers === null || readers.length || project || model || effort || Object.keys(budget).length || created) sessionStorage.setItem(key, JSON.stringify({text:field.value,readers,project,model,budget,effort,
+      if (field.value || readers === null || readers.length || project != null || model || effort || Object.keys(budget).length || created) sessionStorage.setItem(key, JSON.stringify({text:field.value,readers,project,model,budget,effort,
         creation,session:created?.session.session_id,branch:created?.branch,modelApplied:created?.draftModelApplied,pending:!attachment ? created?.pendingPost : undefined}));
       else sessionStorage.removeItem(key);
     } catch {}
   }
   const canPickModel = () => !busy && (!created || (!created.draftModelApplied && !created.pendingPost));
   function update() {
-    const members = readers === null ? 'Everyone' : readers.length ? ['You', ...readers.map(name)].join(', ') : 'Only you';
-    const ids = new Set([hosted.account.subject,...(readers ?? hosted.members.map(person => person.subject))]);
-    audience.querySelector('strong').textContent = 'Members ('+ids.size+')';
-    audience.title = members;
-    audience.querySelector('strong').textContent += readers?.length === 0 ? ' · Only you' : '';
-    audience.disabled = busy || Boolean(created);
+    if (hosted) {
+      const ids = new Set([hosted.account.subject,...(readers ?? hosted.members.map(person => person.subject))]);
+      audience.querySelector('strong').textContent = 'Members ('+ids.size+')'+(readers?.length === 0 ? ' · Only you' : '');
+      audience.title = readers === null ? 'Everyone' : readers.length ? ['You', ...readers.map(name)].join(', ') : 'Only you';
+      audience.disabled = busy || Boolean(created);
+    }
     const folder = find('draft-project');
-    folder.querySelector('strong').textContent = project ? projectBase+'/'+project : 'Folder';
-    folder.title = project ? projectBase+'/'+project : projectBase;
-    folder.hidden = !hosted.project_folders;
+    folder.title = personal ? project || projectBase : project ? projectBase+'/'+project : projectBase;
+    folder.querySelector('strong').textContent = project == null ? 'New chat folder' : personal ? folder.title.split('/').pop() || '/' : folder.title;
+    folder.hidden = !personal && !hosted.project_folders;
     folder.disabled = busy || Boolean(created);
     const picker = find('draft-model'), conn = connection();
+    if (personal) {
+      if (!created && model && conn && model.connection_id !== conn.id) {
+        model = effort = creation = null;
+        save();
+      }
+      panel.classList.toggle('needs-model',!conn);
+      find('connect-hint').hidden = Boolean(conn);
+      find('connect-llm').textContent = conn ? personal.modelName+' ⌄' : 'Connect to LLM';
+      find('connect-llm').title = conn ? 'Change model provider' : 'Connect to LLM';
+      find('connect-llm').disabled = busy || Boolean(created);
+      find('connect-search').disabled = busy;
+      find('connect-search').textContent = personal.search ? 'Web search · '+personal.search : 'Add web search';
+      panel.querySelector('.draft-usage').hidden = !conn;
+    }
     const id = model?.model_id || conn?.default_model;
     picker.textContent = id ? id.split('/').at(-1) : 'Choose model';
     picker.title = ['Select model',id,model?.provider_endpoint].filter(Boolean).join(' · ');
@@ -280,8 +309,9 @@ export function newChatComposer({hosted, projectBase = '/workspace', workspaceAc
     find('draft-limits').disabled = busy || Boolean(created);
     reasoningOptions(find('draft-reasoning'),conn?.id,id,model?.provider_endpoint,effort,
       value => { effort = value; save(); update(); },busy || Boolean(created));
-    for (const name of ['draft-model','draft-limits']) find(name).hidden = Boolean(hosted.text_only);
-    if (hosted.text_only) find('draft-reasoning').hidden = true;
+    picker.hidden = Boolean(textOnly || (personal && !conn));
+    find('draft-limits').hidden = Boolean(textOnly);
+    if (textOnly) find('draft-reasoning').hidden = true;
     field.readOnly = busy;
     send.disabled = busy || (!field.value.trim() && !attachment);
     find('draft-attach').disabled = busy;
@@ -290,11 +320,18 @@ export function newChatComposer({hosted, projectBase = '/workspace', workspaceAc
     attachmentPreview(remove,attachment); remove.disabled = busy;
     find('draft-destination').inert = busy || Boolean(created);
   }
-  const people = () => mentionOptions(hosted.members.filter(person => readers === null ||
+  const people = () => personal ? [] : mentionOptions(hosted.members.filter(person => readers === null ||
     person.subject === hosted.account.subject || readers.includes(person.subject)));
-  bindMentions(field, find('draft-mention'), find('draft-mentions'), people, () => { save(); update(); }, !hosted.text_only);
+  if (hosted) bindMentions(field, find('draft-mention'), find('draft-mentions'), people, () => { save(); update(); }, !textOnly);
   const openProject = projectPicker(find('draft-project-dialog'), projectBase, listProjects, folder => { project = folder; save(); update(); });
-  find('draft-project').onclick = () => openProject(project,find('draft-project'));
+  find('draft-project').onclick = async () => {
+    if (!personal) return openProject(project || '',find('draft-project'));
+    try {
+      const path = await window.webkit.messageHandlers.personal.postMessage('folder');
+      if (path) { project = path; save(); update(); }
+      field.focus();
+    } catch (error) { status.textContent = error.message; }
+  };
   find('draft-limits').onclick = () => editLimits(budget,value => { budget=value; save(); update(); });
   find('draft-model').onclick = async () => {
     try {
@@ -330,25 +367,26 @@ export function newChatComposer({hosted, projectBase = '/workspace', workspaceAc
     event.preventDefault();
     const text = field.value.trim();
     if (busy || (!text && !attachment)) return;
+    if (personal && !connection() && !created) return personal.open('model');
     busy = true; update(); status.textContent = 'Sending…';
     try {
       if (!created) {
         const words = Array.from((text || attachment.name).replace(/\s+/gu,' '));
         const title = words.length > 56 ? words.slice(0,55).join('').trimEnd()+'…' : words.join('');
-        const signature = JSON.stringify([title,readers,project,model,budget,effort]);
+        const signature = JSON.stringify([title,readers,project,model,budget,effort,...(personal ? [connection().id] : [])]);
         if (creation?.signature !== signature) creation = {id:messageId(),signature,modelId:model?.model_id || connection()?.default_model};
         const firstModel = model || (creation.modelId ? {model_id:creation.modelId} : null);
         save();
-        created = hosted.text_only ? await create(title,readers,creation.id,'',null,{})
+        created = textOnly ? await create(title,readers,creation.id,'',null,{})
           : await create(title,readers,creation.id,project,firstModel,budget);
       }
-      if (model && !hosted.text_only) await configure(created,model);
-      if (effort && !hosted.text_only) await setEffort(created,effort);
+      if (model && !textOnly) await configure(created,model);
+      if (effort && !textOnly) await setEffort(created,effort);
       const receipt = post(created,text,attachment,people());
       save();
       await receipt;
       const id = created.session.session_id;
-      created = creation = attachment = null; field.value = ''; readers = []; project = ''; model = null; budget = {}; effort = null; save(); status.textContent = '';
+      created = creation = attachment = null; field.value = ''; readers = []; project = null; model = null; budget = {}; effort = null; save(); status.textContent = '';
       if (!panel.hidden && location.hash === '#new-chat') await opened(id);
     } catch (error) {
       save();

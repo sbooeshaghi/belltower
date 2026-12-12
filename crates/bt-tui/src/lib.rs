@@ -24,7 +24,6 @@ use std::time::Duration;
 pub enum SetupResult {
     Model(bt_core::ConnectionId, String),
     Search(String),
-    RemoteAccess,
 }
 
 pub fn interactive() -> bool {

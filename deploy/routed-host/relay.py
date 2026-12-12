@@ -106,7 +106,7 @@ class Relay:
             raise web.HTTPUnauthorized(text="Sign-in changed. Reopen the workspace.")
         host = self.hosts.get(request.match_info["pin"])
         if not host:
-            raise web.HTTPServiceUnavailable(text="This workspace host is offline.")
+            raise web.HTTPServiceUnavailable(text="This host is offline.")
         if len(self.streams) >= 256:
             raise web.HTTPServiceUnavailable(text="All relay connections are in use.")
         peer = socket()

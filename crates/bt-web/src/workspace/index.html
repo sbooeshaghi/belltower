@@ -36,7 +36,7 @@
   <span id="notice-announcement" class="sr-only" role="status"></span>
   <div id="host-conversations" hidden></div>
   <div class="app" id="app" hidden>
-    <div class="tray-controls" id="tray-controls" role="group" aria-label="Workspace toolbar">
+    <div class="tray-controls" id="tray-controls" role="group" aria-label="Chat toolbar">
       <button id="show-sidebar" class="icon-control" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="Open chat list" title="Open chat list"><svg class="glyph" aria-hidden="true"><use href="#i-panel-right"></use></svg></button>
       <button id="toolbar-new-chat" class="icon-control" type="button" aria-label="New chat" title="New chat" hidden><svg class="glyph" aria-hidden="true"><use href="#i-edit"></use></svg></button>
       <header class="task-header chat-header">
@@ -55,11 +55,11 @@
       <header class="task-header dm-header"><div class="task-heading"><h1 id="direct-title"></h1></div>
         <button type="button" id="direct-export" class="icon-control" aria-label="Download direct message trace" title="Download trace (.bttrace)" hidden><svg class="glyph" aria-hidden="true"><use href="#i-download"></use></svg></button>
       </header>
-      <button id="show-details" class="icon-control" type="button" aria-label="Open workspace browser" title="Open workspace browser" aria-controls="details" aria-expanded="false" hidden><svg class="glyph" aria-hidden="true"><use href="#i-panel-right"></use></svg></button>
+      <button id="show-details" class="icon-control" type="button" aria-label="Open file browser" title="Open file browser" aria-controls="details" aria-expanded="false" hidden><svg class="glyph" aria-hidden="true"><use href="#i-panel-right"></use></svg></button>
     </div>
-    <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
+    <aside class="sidebar" id="sidebar" aria-label="Chat navigation">
       <div class="tray-divider" id="chat-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Chat list width" aria-controls="sidebar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="30" title="Drag to resize · Use left and right arrow keys"></div>
-      <header class="sidebar-header"><span id="brand-name">Belltower</span><strong id="workspace-name" hidden></strong><button type="button" id="manage-space" class="icon-control" aria-label="Workspace menu" title="Workspace menu" aria-controls="workspace-menu" aria-expanded="false" hidden><svg class="glyph" aria-hidden="true"><use href="#i-more"></use></svg></button></header>
+      <header class="sidebar-header"><span id="brand-name">Belltower</span><strong id="workspace-name" hidden></strong><button type="button" id="manage-space" class="icon-control" aria-label="Host menu" title="Host menu" aria-controls="workspace-menu" aria-expanded="false" hidden><svg class="glyph" aria-hidden="true"><use href="#i-more"></use></svg></button></header>
       <button id="new-chat" class="new-chat" type="button"><svg class="glyph" aria-hidden="true"><use href="#i-edit"></use></svg>New chat</button>
       <div class="sidebar-content">
         <h2 id="chats-title">Chats</h2>
@@ -138,7 +138,7 @@
             <div class="roster">
               <h2>In this chat</h2>
               <div id="people"><div id="humans"></div><div id="agents"></div></div>
-              <button type="button" id="invite-members" class="sidebar-item" hidden>Invite to workspace…</button>
+              <button type="button" id="invite-members" class="sidebar-item" hidden>Invite to host…</button>
             </div>
           </details>
           </div>
@@ -157,24 +157,24 @@
         </div></form>
       </section>
     </main>
-    <aside class="details" id="details" aria-label="Workspace browser" hidden>
+    <aside class="details" id="details" aria-label="File browser" hidden>
       <div class="tray-divider" id="file-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="File browser width" aria-controls="details" aria-valuemin="0" aria-valuemax="100" aria-valuenow="30" title="Drag to resize · Use left and right arrow keys"></div>
       <header class="details-header">
         <nav id="file-tabs" aria-label="Browser tabs"></nav>
         <button type="button" id="new-tab" class="icon-control" aria-label="New tab" title="New tab" ><svg class="glyph" aria-hidden="true"><use href="#i-plus"></use></svg></button>
-        <button type="button" id="focus-browser" class="icon-control" aria-controls="details" aria-pressed="false" aria-label="Expand workspace browser" title="Expand workspace browser"><svg class="glyph" aria-hidden="true"><use href="#i-expand"></use></svg><span hidden>Back to chat</span></button>
+        <button type="button" id="focus-browser" class="icon-control" aria-controls="details" aria-pressed="false" aria-label="Expand file browser" title="Expand file browser"><svg class="glyph" aria-hidden="true"><use href="#i-expand"></use></svg><span hidden>Back to chat</span></button>
       </header>
-      <form id="file-location" aria-label="Workspace location">
+      <form id="file-location" aria-label="File location">
         <button type="button" class="icon-control" id="file-back" aria-label="Back" title="Back" disabled>←</button>
         <button type="button" class="icon-control" id="file-forward" aria-label="Forward" title="Forward" disabled>→</button>
-        <input id="file-address" list="file-paths" aria-label="Workspace path" placeholder="/folder/file" value="/" autocomplete="off" spellcheck="false">
+        <input id="file-address" list="file-paths" aria-label="File path" placeholder="/folder/file" value="/" autocomplete="off" spellcheck="false">
 
         <a id="file-download" class="icon-control" aria-label="Download original file" title="Download original file" hidden><svg class="glyph" aria-hidden="true"><use href="#i-download"></use></svg></a>
       </form>
       <datalist id="file-paths"></datalist>
       <section id="browser-home" aria-label="New tab">
-        <form id="launch-form"><svg class="glyph" aria-hidden="true"><use href="#i-search"></use></svg><input id="launch-address" aria-label="Search workspace files" placeholder="Search workspace files" list="file-paths" autocomplete="off" spellcheck="false"></form>
-        <nav class="launch-actions" aria-label="Open in workspace browser">
+        <form id="launch-form"><svg class="glyph" aria-hidden="true"><use href="#i-search"></use></svg><input id="launch-address" aria-label="Search project files" placeholder="Search project files" list="file-paths" autocomplete="off" spellcheck="false"></form>
+        <nav class="launch-actions" aria-label="Open in file browser">
           <button type="button" data-page="files"><svg class="glyph" aria-hidden="true"><use href="#i-folder"></use></svg>Files</button>
           <button type="button" data-page="terminal" hidden><svg class="glyph" aria-hidden="true"><use href="#i-terminal"></use></svg>Terminal</button>
           <button type="button" data-page="graph" hidden><svg class="glyph" aria-hidden="true"><use href="#i-graph"></use></svg>Agent graph</button>
@@ -212,14 +212,14 @@
       </div>
     </aside>
   </div>
-  <div id="workspace-menu" class="dropdown" popover="auto" aria-label="Workspace actions"></div>
+  <div id="workspace-menu" class="dropdown" popover="auto" aria-label="Host actions"></div>
   <div id="account-menu" class="dropdown" role="menu" popover="auto" aria-label="Your account">
     <div class="account-identity"><strong id="account-menu-name"></strong><small id="account-menu-workspace"></small></div>
     <p id="account-usage" hidden></p>
     <hr>
     <button class="sidebar-item" type="button" role="menuitem" data-section="account">Account</button>
     <button class="sidebar-item" type="button" role="menuitem" data-section="general">Settings</button>
-    <button class="sidebar-item" type="button" role="menuitem" data-section="workspaces">Workspaces</button>
+    <button class="sidebar-item" type="button" role="menuitem" data-section="workspaces">Hosts</button>
   </div>
   <div id="chat-menu" class="dropdown" popover="auto" aria-label="Chat actions">
     <div class="scope-options">
@@ -237,19 +237,19 @@
   </div>
   <div id="dm-people-menu" class="dropdown" popover="auto" aria-label="Direct message members"></div>
   <dialog id="spaces-dialog" class="scope-dialog" aria-labelledby="spaces-title">
-    <header class="dialog-header"><h2 id="spaces-title">Workspaces</h2><form method="dialog"><button class="control">Close</button></form></header>
+    <header class="dialog-header"><h2 id="spaces-title">Hosts</h2><form method="dialog"><button class="control">Close</button></form></header>
     <div class="scope-options" id="space-list"></div>
     <form id="space-form" class="preferences" hidden>
-      <label for="space-name">Workspace name</label><input id="space-name" maxlength="60" required>
+      <label for="space-name">Container name (optional)</label><input id="space-name" maxlength="60" placeholder="New container">
       <label for="space-members">People (optional)</label><input id="space-members" placeholder="Names separated by commas" maxlength="240">
       <small>Saved in this browser. No invitations are sent.</small>
-      <button class="control" type="submit">Create workspace</button>
+      <button class="control" type="submit">Create container</button>
     </form>
   </dialog>
   <dialog id="audience-dialog" class="scope-dialog" aria-labelledby="audience-title">
     <header class="dialog-header"><h2 id="audience-title">Chat audience</h2><form method="dialog"><button class="control">Close</button></form></header>
     <form id="audience-form" class="scope-options">
-      <label><input type="radio" name="audience" value="everyone">Everyone in this workspace</label>
+      <label><input type="radio" name="audience" value="everyone">All members</label>
       <label><input type="radio" name="audience" value="solo">Just me</label>
       <label><input type="radio" name="audience" value="people">Specific people</label>
       <div id="audience-people" hidden></div>
@@ -362,7 +362,7 @@
       <a href="#settings/general" data-keywords="enter send timestamps approval tools">General</a>
       <a href="#settings/models" data-keywords="keys providers models credentials">Model providers</a>
       <a href="#settings/search" data-keywords="providers keys fetch">Web search</a>
-      <a href="#settings/workspaces" data-keywords="connections host directory join create">Workspaces</a>
+      <a href="#settings/workspaces" data-keywords="connections host directory join create">Hosts</a>
       <small id="settings-no-match" role="status" hidden>No matching settings</small>
     </nav>
     <div class="settings-content">
@@ -370,7 +370,7 @@
         <dl class="account-info">
           <div><dt>Display name</dt><dd><span id="account-name"></span> <button class="text-button" id="account-edit" type="button" hidden>Edit</button></dd></div>
           <div id="account-id-row" hidden><dt>Participant ID</dt><dd id="account-id"></dd></div>
-          <div><dt>Workspace</dt><dd id="account-space"></dd></div>
+          <div><dt>Host</dt><dd id="account-space"></dd></div>
           <div><dt>Provider keys</dt><dd><a id="personal-provider-keys" href="https://opensci.chat/connect/keys" target="_blank" rel="noopener noreferrer">Manage personal keys</a></dd></div>
         </dl>
         <form id="signout" action="/auth/logout" method="post" hidden><button class="control">Sign out</button></form>
@@ -380,7 +380,7 @@
         <label><span>Show timestamps</span><input id="show-timestamps" type="checkbox"></label>
         <label id="chat-approval-setting" hidden><span>Automatically approve tools in this chat</span><input id="chat-auto-approve" type="checkbox"></label>
       </section>
-      <section id="settings-workspaces" hidden><h2 tabindex="-1">Workspaces</h2>
+      <section id="settings-workspaces" hidden><h2 tabindex="-1">Hosts</h2>
         <div id="workspace-directory"><a id="connections-directory" href="https://opensci.chat/connect/account">Open host directory</a></div>
       </section>
       <section id="settings-models" hidden><h2 tabindex="-1">Model providers</h2><p id="model-key-location"></p><div id="model-key-commands"></div><button type="button" class="control" id="browse-models" hidden>Browse models</button></section>

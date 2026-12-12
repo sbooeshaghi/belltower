@@ -58,7 +58,7 @@ impl CommandDef {
 
 // Keep the first menu short. The full registry remains searchable and powers /help.
 const MENU: &[&str] = &[
-    "model", "resume", "new", "setup", "use", "status", "help", "quit",
+    "model", "resume", "new", "setup", "use", "status", "login", "host", "invite", "help", "quit",
 ];
 const REMOTE_MENU: &[&str] = &[
     "model", "resume", "new", "use", "status", "usage", "help", "quit",
@@ -101,12 +101,35 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
     CommandDef {
         canonical: "setup",
         aliases: &[],
-        args_hint: if cfg!(target_os = "linux") {
-            "[model|search|access]"
-        } else {
-            "[model|search]"
-        },
-        description: "Connect providers and services",
+        args_hint: "[model|search]",
+        description: "Connect a model or web search provider",
+        surface: CommandSurface::SlashPrimary,
+        allow_during_request: false,
+    },
+    #[cfg(target_os = "linux")]
+    CommandDef {
+        canonical: "login",
+        aliases: &["authenticate"],
+        args_hint: "",
+        description: "Link this machine to OpenSci with ORCID",
+        surface: CommandSurface::SlashPrimary,
+        allow_during_request: false,
+    },
+    #[cfg(target_os = "linux")]
+    CommandDef {
+        canonical: "host",
+        aliases: &[],
+        args_hint: "",
+        description: "Manage remote access and isolated hosting",
+        surface: CommandSurface::SlashPrimary,
+        allow_during_request: false,
+    },
+    #[cfg(target_os = "linux")]
+    CommandDef {
+        canonical: "invite",
+        aliases: &[],
+        args_hint: "",
+        description: "Invite someone to this host",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: false,
     },
@@ -844,6 +867,8 @@ pub(super) fn command_menu_items(app: &ChatApp) -> Vec<CommandMenuItem> {
             .iter()
             .filter(|command| {
                 command.is_slash_enabled()
+                    && (app.setup.local
+                        || !matches!(command.canonical, "login" | "host" | "invite" | "setup"))
                     && if query.is_empty() {
                         menu.contains(&command.canonical)
                     } else {
@@ -885,10 +910,8 @@ pub(super) fn command_menu_items(app: &ChatApp) -> Vec<CommandMenuItem> {
         };
         match command.canonical {
             "setup" if tokens.len() == 1 => [
-                ("model", "Connect a model provider or sign in with ORCID"),
+                ("model", "Connect a model provider"),
                 ("search", "Set up web search"),
-                #[cfg(target_os = "linux")]
-                ("access", "Connect a Linux host to OpenSci"),
             ]
             .into_iter()
             .filter(|(name, _)| name.starts_with(current_prefix))
@@ -1189,7 +1212,7 @@ pub(super) fn command_help_output(show_all: bool) -> String {
             "Type a message to chat. Press / for the menu or ? for shortcuts.",
             "/new      Start a chat         /resume    Continue a chat",
             "/model    Choose a model       /use       Switch provider",
-            "/setup    Connect services     /status    Check providers",
+            "/setup    Connect providers    /status    Check providers",
             "/history  Session turns        /usage     Tokens and cost",
             "/branch   Fork this chat       /compact   Summarize context",
             "/defaults Set chat defaults    /cancel    Stop a response",

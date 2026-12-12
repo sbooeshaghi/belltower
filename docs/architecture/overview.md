@@ -8,6 +8,12 @@ Belltower is a standalone Rust agent harness. Its browser and terminal share a v
 
 ## Collaborative execution
 
+The Mac app opens a private chat with a bundled native `bt-server`. The first send creates a separate folder under `~/Belltower` unless the user chose an existing directory. The CLI starts in the caller's directory. The app uses a separate journal and the local provider configuration. A private process pipe bootstraps one ephemeral loopback session in a dedicated WebKit view. Closing the app closes the pipe. Only the owner view can administer providers and request a native folder picker. A hosted or joined page never inherits this access.
+
+The user picks a host, a folder and, when sharing, a chat audience. Workspaces remain internal scopes for membership, execution and storage. The Mac combines local and verified host catalogs in its own navigation layer. Only chat labels and routing metadata need to cross views, never credentials, messages or filesystem access. Each host resolves its own saved providers. Authorizing a new host to use a personal key is a separate decision.
+
+Choosing a remote host or starting isolated hosting is explicit. Neither action publishes the private chat or its folder. Docker provides isolation for group work. Linux native chat and personal remote access run independently of the Docker image download.
+
 The `bt-workspace` crate owns the local and container execution adapters and the worker binary. It uses the tool registry and project discovery code. The agent loop depends on the tool registry independently of workspace placement.
 
 The [workspace image](../../containers/workspace/Dockerfile) supplies common shell, data and build tools. Projects install their own scientific libraries and specialist toolchains in the writable workspace. The same agent tools also operate on a local directory using the programs installed there.

@@ -24,7 +24,7 @@ function openDefault() {
 window.showPage = (next, automatic = false, key = "") => {
   if (next === "new" || next === "join") {
     formOrigin = el("directory-page").hidden ? "home" : "directory";
-    el(next+"-page").querySelector(".back").textContent = formOrigin === "directory" ? "← Workspaces" : "← Home";
+    el(next+"-page").querySelector(".back").textContent = formOrigin === "directory" ? "← Hosts" : "← Home";
   }
   const settings = next === "directory" || next === "host";
   el("home-settings-nav").hidden = !settings;
@@ -39,7 +39,7 @@ window.showPage = (next, automatic = false, key = "") => {
   if (settings) el(next === "directory" ? "workspaces-title" : "host-title").focus({preventScroll:true});
   if (next === "new") {
     el("create-form").reset(); el("name").focus();
-    el("create").textContent = el("home-note").value ? "Create and review draft" : "Create workspace";
+    el("create").textContent = el("home-note").value ? "Create and review draft" : "Create container";
   }
   if (next === "join") { el("join-form").reset(); el("link").focus(); }
   if (next === "home") { el("home-note").focus({preventScroll:true}); openDefault(); }
@@ -49,29 +49,31 @@ window.showError = message => { el("error").textContent = message; el("error").h
 window.joinError = message => { window.showPage("join"); window.showError(message); };
 window.showDirectory = (next, signedOut = false, owned = []) => {
   hosts = owned;
-  entries = next.slice().sort((a, b) => (b.opened || 0) - (a.opened || 0));
+  entries = next.map(row => {
+    const machine = hosts.find(h => h.route === row.route);
+    const name = row.name === 'Personal' ? machine?.name || 'Connected host'
+      : machine && machine.name !== row.name ? machine.name + ' · ' + row.name : row.name;
+    return {...row,name,offline:machine?.online === false};
+  }).sort((a,b) => (b.opened || 0) - (a.opened || 0));
   const selector = el("home-destination");
   selector.replaceChildren(new Option("This Mac",""));
-  for (const row of entries.filter(row => row.device || !hosts.some(host => host.route === row.route)))
-    selector.append(new Option(row.name+" · "+row.ownerName,row.key));
-  for (const host of hosts.filter(h => !entries.some(e => e.device && e.route === h.route))) {
-    const group = document.createElement('optgroup'); group.label = host.name;
-    const known = entries.filter(row => row.route === host.route);
-    if (known.length && host.online) {
-      for (const row of known) group.append(new Option(row.name,row.key));
-    } else group.append(new Option(host.online ? 'Open workspace' : 'Offline',host.route));
-    selector.append(group);
+  const otherHosts = hosts.filter(h => !entries.some(row => row.route === h.route));
+  for (const row of [...entries,...otherHosts]) {
+    const offline = row.offline || row.online === false;
+    const option = new Option(row.name + (offline ? ' · Offline' : ''), row.key || row.route);
+    option.disabled = offline;
+    selector.append(option);
   }
   if (signedOut) selector.append(new Option('Sign in to find your hosts…','signin'));
-  selector.append(new Option("Join via link…","join"),new Option("New workspace…","new"),new Option("All workspaces…","directory"));
+  selector.append(new Option("Join via link…","join"),new Option("New container…","new"),new Option("Manage hosts…","directory"));
   el('remote-account').hidden = !signedOut;
   el('home-signin').hidden = !signedOut;
   const machines = el('owned-hosts');
   machines.replaceChildren();
-  if (hosts.length) {
+  if (otherHosts.length) {
     const heading = document.createElement('h2'); heading.textContent = 'Remote hosts'; machines.append(heading);
   }
-  for (const host of hosts) {
+  for (const host of otherHosts) {
     const button = document.createElement('button'); button.type = 'button';
     button.className = 'workspace-row host-row';
     const name = document.createElement('span'), state = document.createElement('small');
@@ -83,13 +85,17 @@ window.showDirectory = (next, signedOut = false, owned = []) => {
     const row = document.createElement("button");
     row.type = "button"; row.className = "workspace-row";
     row.dataset.key = entry.key;
+    row.disabled = entry.offline;
     row.setAttribute("aria-label", entry.name + ", owner " + entry.ownerName);
     row.onclick = () => send("switch", entry.key);
     const label = document.createElement("strong"); label.textContent = entry.name;
     const owner = document.createElement("span"); owner.className = "owner"; owner.textContent = entry.ownerName;
     const arrow = document.createElement("span"); arrow.className = "arrow"; arrow.textContent = "›"; arrow.setAttribute("aria-hidden", "true");
     const text = document.createElement("span"); text.append(label);
-    if (entry.device) {
+    if (entry.offline) {
+      const state = document.createElement("small");
+      state.textContent = "Offline"; text.append(state);
+    } else if (entry.device) {
       const state = document.createElement("small");
       state.textContent = entry.sharing ? "Shared via OpenSci" : "Sharing off";
       text.append(state);
@@ -98,7 +104,7 @@ window.showDirectory = (next, signedOut = false, owned = []) => {
     return row;
   };
   const list = el("workspace-list"); list.replaceChildren();
-  for (const [device, label] of [[true,"On this Mac"], [false,"Joined"]]) {
+  for (const [device, label] of [[true,"On this Mac"], [false,"Connected hosts"]]) {
     const group = entries.filter(entry => Boolean(entry.device) === device);
     if (!group.length) continue;
     const head = document.createElement("div"); head.className = "column-heads";
@@ -121,6 +127,7 @@ window.setOpening = key => {
   const entry = key && entries.find(item => item.key === key);
   el("opening-status").textContent = entry ? "Opening " + entry.name + "…" : "";
 };
+el("private-chat").onclick = () => send("private");
 el("new-workspace").onclick = () => window.showPage("new");
 el("directory-join").onclick = () => window.showPage("join");
 el("home-note").oninput = el("home-note").oncompositionstart = stayOnHome;
@@ -151,8 +158,7 @@ el("home-signin").onclick = el("account-signin").onclick = () => send("signin");
 el("create-form").onsubmit = event => {
   event.preventDefault();
   const name = el("name").value.trim();
-  if (name) send("create", name, {draft:el("home-note").value});
-  else { el("name").value = ""; el("name").reportValidity(); }
+  send("create", name || "Container "+(entries.filter(e => e.device).length + 1), {draft:el("home-note").value});
 };
 el("join-form").onsubmit = event => {
   event.preventDefault();
@@ -161,14 +167,14 @@ el("join-form").onsubmit = event => {
   send("join", link);
 };
 const stages = {
-  new: ["Start hosting", "Open Docker to host a workspace on this Mac."],
+  new: ["Start hosting", "Docker isolates shared work from your personal files. Private chats work without it."],
   existing: ["Start hosting", "Start or reconnect this Mac’s existing host."],
-  external: ["Open workspace", "This Mac’s host is online."],
-  local: ["Open workspace", "Workspaces are ready on this Mac."],
-  preparing: ["Preparing…", "Preparing the workspace runtime. The first start may take several minutes."],
-  connecting: ["Starting…", "Starting the workspace on this Mac."],
+  external: ["Open host", "This Mac’s host is online."],
+  local: ["Open host", "This Mac is ready."],
+  preparing: ["Preparing…", "Preparing the container. The first start may take several minutes."],
+  connecting: ["Starting…", "Starting the host on this Mac."],
   approval: ["Approve with ORCID", "Match this code when you approve this Mac."],
-  online: ["Open workspace", "This Mac’s host is online."],
+  online: ["Open host", "This Mac’s host is online."],
   stopped: ["Start hosting", "Hosting is stopped. Your files and chats are saved."],
   error: ["Try again", "Could not start hosting."]
 };

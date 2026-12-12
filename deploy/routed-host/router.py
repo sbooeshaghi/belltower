@@ -93,7 +93,7 @@ def application(config, assets, build, *, signin=None):
     def host_id(request):
         pin = request.match_info["pin"]
         if pin not in registry:
-            raise web.HTTPNotFound(text="This workspace host is not enrolled.")
+            raise web.HTTPNotFound(text="This host is not enrolled.")
         return pin
 
     async def login(request):
@@ -138,7 +138,7 @@ def application(config, assets, build, *, signin=None):
         same_origin(request)
         account(request)["ended"].set()
         sessions.discard(request.cookies[SESSION])
-        response = web.Response(text="Signed out of routed workspaces.")
+        response = web.Response(text="Signed out of OpenSci.")
         set_cookie(response, SESSION, "", 0)
         return response
 

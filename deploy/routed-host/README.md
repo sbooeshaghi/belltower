@@ -4,7 +4,7 @@ A guest signs in at the router's HTTPS address. The workspace owner's computer c
 
 ## Connect a host
 
-On Linux, installation starts a private server. Run `belltower` and enter `/setup access` in chat, or run `belltower host` later. Approve the matching code with ORCID and open the host from the same account on your Mac or in a browser. Docker enables isolated workspaces for shared tools and files. [Linux installation](../../docs/install.md#host-on-a-linux-server)
+On Linux, installation starts a private server. Use `/setup` for providers and `/login` to link your ORCID. From `/host`, choose **Start remote access**. Sign in with the same account to reach this host from a Mac or a browser. Use `/invite` to create a single-use link. Docker isolates shared tools and files. [Linux installation](../../docs/install.md#host-on-a-linux-server)
 
 The host directory reports whether the enrolled machine is connected. For an offline host, restore its OpenSci connection. If the host is online but a workspace fails to start, check its Docker engine and workspace controller log, then reload the workspace. The model picker shows the readiness reported by the native server. Missing model credentials belong on the host.
 
@@ -12,7 +12,7 @@ If your browser sign-in expires, choose **Sign in with ORCID** in the same tab. 
 
 In the Linux personal workspace, an invited chat reader can post human messages and see when an action needs the owner. The reader can follow the agent graph and usage, send messages and search chat history. The owner reviews tools and answers agent questions. To let other participants approve tools and work on shared files, invite them to a containerized workspace and include them in the chat audience.
 
-On a Mac, open the desktop app and choose **New workspace** to work locally. **Share via OpenSci** registers the computer through ORCID and connects it outbound. [Desktop app](../desktop/README.md)
+On a Mac, open the desktop app to work locally. Choose **Hosts → New container** for isolated work. **Share via OpenSci** registers the computer through ORCID and connects it outbound. [Desktop app](../desktop/README.md)
 
 ### Manual operator enrollment
 
@@ -32,7 +32,7 @@ python3 deploy/routed-host/host.py serve --state "$HOME/.belltower-host" \
   --server target/debug/bt-server --image belltower-workspace --connection openrouter
 ```
 
-Open the printed link and sign in as the owner. Use **Workspace → Invite** and give the resulting link to a collaborator privately. They open the link, choose **Open in Belltower** or **Continue in browser**, and sign in with their own ORCID if prompted. Accepting the invitation opens the workspace named by the host. After joining, they can bookmark their chat and reconnect with the same account. Model and search keys are managed on the host in Settings.
+Open the printed link and sign in as the owner. Use **Members → Invite to host** and give the resulting link to a collaborator privately. They open the link, choose **Open in Belltower** or **Continue in browser**, and sign in with their own ORCID if prompted. Accepting the invitation connects to the selected host or container. After joining, they can bookmark their chat and reconnect with the same account. Model and search keys are managed on the host in Settings.
 
 An existing manually enrolled Mac host can add `--device-port 0` to its usual `serve` command to enable direct desktop access. Keep the same state directory, owner, Docker engine and workspace image. The app verifies the loopback endpoint against the private host certificate before opening a workspace.
 

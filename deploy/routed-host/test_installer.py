@@ -111,7 +111,7 @@ echo 29.0
         archive = self.assets / f"{folder}.tar.gz"
         with tarfile.open(archive, "w:gz") as tar:
             for name in ("belltower", "bt-server", "bt-tui", "bt-record",
-                         "belltower-host/hostctl", "belltower-host/gateway", "belltower-host/gateway-lib/bin/python", "belltower-host/gateway-lib/app/deploy/routed-host/linux_service.py", "belltower-host/runtime.json", "belltower-host/runtime.tar.gz"):
+                         "belltower-host/hostctl", "belltower-host/gateway", "belltower-host/gateway-lib/bin/python", "belltower-host/gateway-lib/app/deploy/routed-host/linux_service.py", "belltower-host/runtime.json"):
                 data = (b'#!/bin/sh\nprintf "[%s]\\n" "$*" >> "$BT_TEST_LOG"\n'
                         b'umask > "$BT_TEST_LOG.umask"\n'
                         + f'if [ "$1" = --version ]; then echo "belltower {version[1:]}"; fi\n'.encode())
@@ -170,7 +170,7 @@ class InstallerTests(unittest.TestCase):
         executable(self.fixture.tools / "docker", "#!/bin/sh\nexit 0\n")
         for key, command in [(b"n", "[service start]"), (b"y", "[service containers]")]:
             output = self.fixture.choose(key)
-            self.assertIn(b"Enable containerized workspaces with Docker?", output)
+            self.assertIn(b"Enable shared tools and files with Docker?", output)
             self.assertNotIn(b"Start now?", output)
             self.assertEqual((self.fixture.root / "launches").read_text().splitlines()[-1], command)
             self.assertEqual(int((self.fixture.root / "launches.umask").read_text(), 8), 0o027)
@@ -183,7 +183,7 @@ class InstallerTests(unittest.TestCase):
         export = next(line.strip() for line in output.decode().splitlines() if "export PATH=" in line)
         resolved = subprocess.check_output(["sh", "-c", export + "\ncommand -v belltower"], text=True)
         self.assertEqual(resolved.strip(), str(prefix / "bin/belltower"))
-        self.assertNotIn(b"Enable containerized", output)
+        self.assertNotIn(b"Enable shared tools", output)
         self.assertFalse((self.fixture.root / "launches.admin").exists())
         self.assertIn("[service start]", (self.fixture.root / "launches").read_text())
 
@@ -240,7 +240,7 @@ class InstallerTests(unittest.TestCase):
     def test_only_portable_linux_archive_is_selected(self):
         manifest = self.fixture.assets / "SHA256SUMS"
         portable = manifest.read_text()
-        manifest.write_text(portable.replace("-musl", "-gnu") + portable)
+        manifest.write_text(portable.replace("-musl", "-gnu") + portable.replace(".tar.gz", "-runtime.tar.gz") + portable)
         result = self.fixture.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("-linux-musl-", str((self.fixture.prefix / "bin/belltower").resolve()))
@@ -311,7 +311,8 @@ BT_DOCKER_ERROR= exec /bin/sh -c "$3"
         second = binary.resolve().parent
         self.assertNotEqual(first, second)
         self.assertTrue((second / "bt-server").is_file())
-        runtime = Path("belltower-host/runtime.tar.gz")
+        self.assertFalse((second / "belltower-host/runtime.tar.gz").exists())
+        runtime = Path("belltower-host/runtime.json")
         expected = (second / runtime).read_bytes()
         (second / runtime).write_bytes(b"different runtime bytes")
         self.assertEqual(install.install().returncode, 0)

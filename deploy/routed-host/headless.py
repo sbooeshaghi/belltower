@@ -39,16 +39,16 @@ async def check_worker(image):
     except TimeoutError:
         probe.kill()
         await probe.wait()
-        raise ValueError("Docker timed out starting the workspace runtime.") from None
+        raise ValueError("Docker timed out starting the container runtime.") from None
     if probe.returncode:
         detail = errors.decode(errors="replace").strip()
-        raise ValueError("The gateway could not start the workspace runtime. " + detail[:500])
+        raise ValueError("The gateway could not start the container runtime. " + detail[:500])
     try:
         surfaces = json.loads(reply)
     except ValueError:
         surfaces = None
     if not isinstance(surfaces, list):
-        raise ValueError("The worker returned an invalid workspace validation response.")
+        raise ValueError("The worker returned an invalid container validation response.")
 
 
 async def prepare(state, origin, pin, cert, secret, image, update):

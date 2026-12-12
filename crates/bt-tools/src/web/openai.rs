@@ -1,5 +1,5 @@
 //! Source discovery using the hosted web search tool in OpenAI Responses.
-use super::http::{provider_json, provider_post};
+use super::http::{provider_json_for_model, provider_post};
 use super::{BackendFuture, WebSearchBackend, WebSearchCredential, domain_constraint, web_api_key};
 use bt_core::{
     BelltowerError, Result, WebBackendConfig, WebSearchRequest, WebSearchResponse, WebSearchResult,
@@ -40,8 +40,9 @@ impl WebSearchBackend for OpenAiSearchBackend {
                 tool["filters"] = json!({"allowed_domains": [domain_constraint(site)?]});
             }
             let limit = usize::from(request.max_results.unwrap_or(5).clamp(1, 10));
+            let model = self.config.model.as_deref().unwrap_or("gpt-5.4-mini");
             let payload = json!({
-                "model": self.config.model.as_deref().unwrap_or("gpt-5-mini"),
+                "model": model,
                 "tools": [tool],
                 "tool_choice": "required",
                 "include": ["web_search_call.action.sources"],
@@ -49,10 +50,11 @@ impl WebSearchBackend for OpenAiSearchBackend {
                 "instructions": format!("Search the public web. Cite up to {limit} relevant primary sources in order of relevance."),
                 "input": request.query,
             });
-            let value = provider_json(
+            let value = provider_json_for_model(
                 provider_post(&self.config.base_url, "responses")?
                     .bearer_auth(&self.api_key)
                     .json(&payload),
+                Some(model),
             )
             .await?;
             search_results(self.name(), &request.query, limit, &value)

@@ -14,7 +14,7 @@ from workers import Workers
 def check_containers(state):
     path = state / "container-socket"
     if not path.exists():
-        raise web.HTTPConflict(text="Enable containerized workspaces on this host with belltower service containers.")
+        raise web.HTTPConflict(text="Enable shared containers on this host with belltower service containers.")
     # All container subprocesses on this gateway must keep using the engine that owns the volumes.
     os.environ.pop("DOCKER_CONTEXT", None)
     os.environ["DOCKER_HOST"] = "unix://" + path.read_text()
@@ -24,7 +24,7 @@ def check_containers(state):
     except (OSError, subprocess.SubprocessError):
         raise web.HTTPServiceUnavailable(text="This host is online. Check that its Docker engine is running and accessible to the Belltower service account.") from None
     if engine != (state / "desktop-engine").read_text():
-        raise web.HTTPConflict(text="Select the Docker engine that owns this workspace.")
+        raise web.HTTPConflict(text="Select the Docker engine that owns these files.")
 
 
 class LinuxWorkspaces(Workers):
@@ -72,6 +72,6 @@ class LinuxWorkspaces(Workers):
 
     async def remove(self, space):
         if space == self.personal:
-            raise web.HTTPForbidden(text="The personal workspace belongs to this server.")
+            raise web.HTTPForbidden(text="The default host cannot be removed.")
         await asyncio.to_thread(self.check_containers)
         await super().remove(space)

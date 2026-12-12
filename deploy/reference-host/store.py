@@ -185,7 +185,7 @@ class Store:
     @staticmethod
     def workspace_name(name):
         if not isinstance(name, str) or not name.strip() or len(name) > 80:
-            raise ValueError("Enter a workspace name of up to 80 characters.")
+            raise ValueError("Enter a container name of up to 80 characters.")
         return name.strip()
 
     def create(self, subject, name, *, local=False):

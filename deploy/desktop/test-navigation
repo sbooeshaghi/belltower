@@ -2,7 +2,8 @@
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 out=$(mktemp -d)
-trap 'rm -f "$out/test"; rmdir "$out"' EXIT
+trap 'rm -rf "$out"' EXIT
 xcrun clang -fobjc-arc -mmacosx-version-min=13.0 -framework Cocoa -framework WebKit -framework Security \
   "$here/macos/navigation_test.m" "$here/macos/WorkspaceDirectory.m" -o "$out/test"
-"$out/test" "$here"
+env -i PATH="$PATH" HOME="$out" TMPDIR="$out" BELLTOWER_AUTH_STORE=file \
+  BELLTOWER_CONFIG_DIR="$out/profile" "$out/test" "$here" "$@"
