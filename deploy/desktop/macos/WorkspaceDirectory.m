@@ -14,6 +14,8 @@ static BOOL isChatItem(NSDictionary *item) {
 
 @implementation WorkspaceDirectory {
     NSString *_origin;
+    // Persist the shortcuts by subject. Only a fresh identity check selects a directory.
+    NSString *_accountSubject;
     NSUserDefaults *_defaults;
     NSURL *_deviceURL, *_deviceRoute;
 }
@@ -63,14 +65,6 @@ static BOOL isChatItem(NSDictionary *item) {
     dest.percentEncodedFragment = source.percentEncodedFragment;
     return dest.URL;
 }
-- (NSURL *)previousWorkspace {
-    return [self workspaceURL:[_defaults stringForKey:@"lastWorkspace"]];
-}
-- (void)rememberHost:(NSURL *)url {
-    NSURL *route = [self route:url];
-    if (route)
-        [_defaults setObject:route.absoluteString forKey:@"lastWorkspace"];
-}
 - (NSString *)keyAt:(NSURL *)url space:(NSString *)space {
     NSURL *route = [self route:url];
     return route && isID(space)
@@ -78,16 +72,11 @@ static BOOL isChatItem(NSDictionary *item) {
                : nil;
 }
 - (NSArray *)accountEntries {
-    NSString *subject = [_defaults stringForKey:@"workspaceAccount"];
+    NSString *subject = _accountSubject;
     return subject ? [_defaults dictionaryForKey:@"workspaceDirectory"][subject] ?: @[] : @[];
 }
 - (NSArray *)deviceEntries {
     return [_defaults arrayForKey:@"deviceWorkspaces"] ?: @[];
-}
-- (BOOL)hasJoinedHistory {
-    for (NSArray *rows in [_defaults dictionaryForKey:@"workspaceDirectory"].allValues)
-        if (rows.count) return YES;
-    return NO;
 }
 - (BOOL)isDeviceKey:(NSString *)key {
     return [[self.deviceEntries valueForKey:@"key"] containsObject:key];
@@ -104,7 +93,7 @@ static BOOL isChatItem(NSDictionary *item) {
         if (![entries isEqual:self.deviceEntries]) [_defaults setObject:entries forKey:@"deviceWorkspaces"];
         return;
     }
-    NSString *subject = [_defaults stringForKey:@"workspaceAccount"];
+    NSString *subject = _accountSubject;
     if (!subject || [entries isEqual:self.accountEntries])
         return;
     NSMutableDictionary *accounts =
@@ -113,12 +102,11 @@ static BOOL isChatItem(NSDictionary *item) {
     [_defaults setObject:accounts forKey:@"workspaceDirectory"];
 }
 - (void)signOut {
-    [_defaults removeObjectForKey:@"workspaceAccount"];
+    _accountSubject = nil;
 }
-- (NSString *)accountSubject { return [_defaults stringForKey:@"workspaceAccount"]; }
+- (NSString *)accountSubject { return _accountSubject; }
 - (void)useAccount:(NSString *)subject {
-    if (isText(subject))
-        [_defaults setObject:subject forKey:@"workspaceAccount"];
+    _accountSubject = isText(subject) ? [subject copy] : nil;
 }
 - (NSURL *)entryURL:(NSString *)key {
     for (NSDictionary *row in self.entries) {

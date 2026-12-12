@@ -43,9 +43,9 @@ export function liveClient(token, expired, prefix = '', participant) {
     if (!response.ok && !(response.status === 304 && headers?.['If-None-Match'])) {
       if (response.status === 401) expired?.();
       const contentType = response.headers.get('content-type') || '';
-      const detail = contentType.includes('json') ? (await response.json().catch(() => ({}))).message
-        : contentType.startsWith('text/plain') ? (await response.text()).slice(0, 400) : '';
-      throw Object.assign(new Error(detail || `Server returned ${response.status}.`), {status:response.status});
+      const error = contentType.includes('json') ? await response.json().catch(() => null) : null;
+      const detail = contentType.startsWith('text/plain') ? (await response.text()).slice(0, 400) : error?.message;
+      throw Object.assign(new Error(detail || `Server returned ${response.status}.`), {status:response.status, code:error?.code});
     }
     return response;
   }
