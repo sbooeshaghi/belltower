@@ -41,17 +41,6 @@ The Mac shell uses the bundled `desktop-host` helper for gateway start, status, 
 
 The desktop directory keeps local workspaces under the OS user and joined workspaces under the signed-in OpenSci account. Each host supplies its own membership list. The app identifies a workspace by the host fingerprint and workspace ID and remembers its last chat locally. The routed page has an isolated navigation control. Only the bundled home can start or stop a host.
 
-### Lifecycle verification
-
-The supported desktop operations and Linux container preparation replace the Rust tests for the former Linux Docker gateway commands.
-
-| Former check | Current coverage |
-| --- | --- |
-| Start, repeat start, and stop the Docker gateway | The desktop helper tests check loopback binding, restart, and reuse of the same container. The bundled runtime check verifies first launch and confirms the host identity survives restart. [Helper tests](../../crates/bt-hostctl/tests/lifecycle.rs) · [Bundled runtime](check-runtime.py) |
-| Docker errors, private state, the original engine, source and archive integrity, and concurrent start and stop | The helper tests exercise those guarantees through desktop start and stop or Linux container preparation. They also check that Linux container preparation writes engine and socket settings without creating a gateway. [Helper tests](../../crates/bt-hostctl/tests/lifecycle.rs) |
-| Ignore a receipt older than the Docker gateway | The former helper compared a status file with the container start time. The Linux service matches enrollment receipts to its request ID. [Linux service](../routed-host/linux_service.py) |
-| Headless enrollment and a duplicate gateway | The routed gateway tests verify ownership, enrollment, and its serving lock. The packaged Linux service test verifies the approval code, private CLI journal handoff, and disconnect with local service still running. [Gateway tests](../routed-host/test_headless.py) · [Packaged service](../routed-host/test_service_connection.py) |
-
 ## Build from source
 
 On a Mac with Xcode command-line tools, Rust via rustup, and Python 3.11+, run the following in the repository. The default universal build needs both Rust targets. Docker builds the images on the first **Start hosting**.
