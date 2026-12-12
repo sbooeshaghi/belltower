@@ -582,6 +582,12 @@ try {
   await dropped.fulfill({status:410,json:{code:'message_dropped',message:'Message was dropped. Send it again.'}});
   await page.locator('#compose-status').getByText('Message was dropped.',{exact:false}).waitFor();
   assert.equal(await reply.inputValue(),'Compare the means next');
+  await open(host,first,labChat);
+  await page.locator('#attach-image').waitFor();
+  assert.notEqual(await reply.inputValue(),'Compare the means next');
+  await open(host,second,submittedId);
+  await page.locator('#attach-image').waitFor();
+  assert.equal(await reply.inputValue(),'Compare the means next');
   const acknowledged = await sendReply();
   assert.notEqual(acknowledged.request().postDataJSON().message.message_id,dropped.request().postDataJSON().message.message_id);
   await acknowledged.fulfill({json:{outcome:'dispatched'}});
@@ -608,6 +614,37 @@ try {
   assert.deepEqual(noteRetry.request().postDataJSON(),note.request().postDataJSON());
   await noteRetry.fulfill({json:{outcome:'appended'}});
   await page.waitForFunction(() => document.getElementById('message-input').value === '');
+
+  // An unsent reply restored in a new document has no established route.
+  const restoredNote = '@Lior please check the restored measurements';
+  await reply.fill(restoredNote);
+  await open(host,first,labChat);
+  let audienceRequest;
+  const delayedAudience = new Promise(resolve => { audienceRequest = resolve; });
+  await page.route(audiencePath,audienceRequest,{times:1});
+  await open(host,second,sharedId);
+  await page.locator('#attach-image').waitFor();
+  assert.equal(await reply.inputValue(),restoredNote);
+  const beforeRestoredSend = posts.length;
+  await reply.press('Enter');
+  await page.locator('#compose-status').getByText('Wait for the chat members to load, then send again.',{exact:false}).waitFor();
+  assert.equal(posts.length,beforeRestoredSend);
+  await (await delayedAudience).fulfill({status:503,json:{message:'Could not load the chat members'}});
+  await page.locator('#compose-status').getByText('Could not load the chat members',{exact:false}).waitFor();
+  let retryAudienceRequest;
+  const retryAudience = new Promise(resolve => { retryAudienceRequest = resolve; });
+  await page.route(audiencePath,retryAudienceRequest,{times:1});
+  await reply.press('Enter');
+  await page.locator('#compose-status').getByText('Wait for the chat members to load, then send again.',{exact:false}).waitFor();
+  assert.equal(await reply.inputValue(),restoredNote);
+  assert.equal(posts.length,beforeRestoredSend);
+  await (await retryAudience).fallback();
+  await page.waitForFunction(() => document.getElementById('participants').textContent === 'Members (2)');
+  const restoredSend = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/'+sharedId+'/chat'));
+  await reply.press('Enter');
+  assert.equal((await restoredSend).postDataJSON().text,'@'+lior+' please check the restored measurements');
+  await page.waitForFunction(() => document.getElementById('message-input').value === '');
+  assert.equal(posts.length,beforeRestoredSend+1);
   await openRoot(submittedId);
 
   const group = page.getByRole('button',{name:'Group chats by workspace'});
@@ -730,6 +767,29 @@ try {
   await page.locator('#signout button').click();
   await page.waitForURL(site+'/auth/logout');
   assert.deepEqual(await replyDrafts(),[]);
+
+  // Text-only workspaces reject an explicit agent mention before dispatch.
+  textOnly = true;
+  const rejectedAgent = '@agent please inspect this';
+  const rejectedPosts = [];
+  const watchRejection = request => {
+    if (request.method() === 'POST' && request.url().includes('/sessions/'+labChat+'/')) rejectedPosts.push(request.url());
+  };
+  page.on('request',watchRejection);
+  await open(host,first,labChat);
+  await waitForReply(host,first,labChat);
+  await reply.fill(rejectedAgent);
+  await reply.press('Enter');
+  await page.locator('#compose-status').getByText('Use a containerized workspace to ask the agent.',{exact:false}).waitFor();
+  assert.deepEqual(rejectedPosts,[]);
+  page.off('request',watchRejection);
+  await open(host,second,otherChat);
+  await waitForReply(host,second,otherChat);
+  assert.notEqual(await reply.inputValue(),rejectedAgent);
+  await open(host,first,labChat);
+  await waitForReply(host,first,labChat);
+  assert.equal(await reply.inputValue(),rejectedAgent);
+  textOnly = false;
   await open(host,second,otherChat);
   await waitForReply(host,second,otherChat);
 

@@ -1266,14 +1266,24 @@ async function start() {
       void refreshWorkflow(task);
       refreshUsage(task);
       void loadFiles();
-      if (hosted) live.json('/sessions/'+task.session.session_id+'/audience').then(access => {
-        if (task !== root) return;
-        readers = access?.readers?.map(row => row.subject).filter(id => id !== state.name) ?? null;
-        renderPeople();
-        restoreAnchor(renderThread);
-        refreshMentionMenu?.();
-      }).catch(error => { if (task === root) setStatus(error.message); });
+      if (hosted) void loadAudience(task);
     }, 0));
+  }
+
+  function loadAudience(task) {
+    if (task.audiencePending) return task.audiencePending;
+    task.audiencePending = live.json('/sessions/'+task.session.session_id+'/audience').then(access => {
+      if (task !== root) return;
+      if (access.readers !== null && !Array.isArray(access.readers)) throw new Error('Could not read the chat members.');
+      readers = access.readers?.map(row => row.subject).filter(id => id !== state.name) ?? null;
+      task.audienceReady = true;
+      renderPeople();
+      restoreAnchor(renderThread);
+      refreshMentionMenu?.();
+    }).catch(error => {
+      if (task === root) setStatus(error.message);
+    }).finally(() => { task.audiencePending = null; });
+    return task.audiencePending;
   }
 
   function refreshWorkflow(task = root) {
@@ -2401,7 +2411,7 @@ async function start() {
       $('composer').requestSubmit();
     }
   });
-  async function postLiveMessage(view, text, attachment, people, submission = view) {
+  async function postLiveMessage(view, text, attachment, people, submission = view, {audienceRoot,beforeDispatch} = {}) {
     const participant = state.name, branch = view.branch;
     const pending = submission.pendingPost;
     if (!pending || pending.text !== text || pending.attachment !== attachment ||
@@ -2412,10 +2422,16 @@ async function start() {
       const agent = mentionsAgent(outgoing);
       if (textOnly && agent) throw new Error('Use a containerized workspace to ask the agent.');
       const chat = textOnly || (!agent && addressesPerson(parts));
+      if (audienceRoot && hosted && !agent && !chat && addressesPerson(mentionParts(text,mentionOptions(hosted.members)))) {
+        if (audienceRoot.audienceReady) throw new Error('The person you mentioned is not in this chat.');
+        void loadAudience(audienceRoot);
+        throw new Error('Wait for the chat members to load, then send again.');
+      }
       submission.pendingPost = {text, attachment, participant, branch, chat, outgoing, id:messageId(), at:wireTime()};
     }
     const {id, at, chat, outgoing} = submission.pendingPost;
     if (!chat && textOnly) throw new Error('This workspace only permits messages to people.');
+    beforeDispatch?.();
     const path = '/sessions/'+view.session.session_id;
     if (chat) {
       await live.json(path+'/chat', {branch_id:branch, message_id:id, participant, text:outgoing, ...(attachment ? {images:[attachment.image]} : {})});
@@ -2437,21 +2453,29 @@ async function start() {
     if (live) {
       const view = selected;
       if (!view?.branch || view.reply.sending) return;
-      const {reply} = view, submitted = input.value;
-      reply.submittedText = text;
-      // A lost acknowledgment must not turn submitted text into a fresh draft on reload.
-      storeReplyDraft(view.session.session_id,'');
+      const {reply} = view, submitted = input.value, id = view.session.session_id;
       reply.sending = true;
       reply.error = '';
       setStatus('');
       updateComposer();
       try {
-        await postLiveMessage(view, text, attachment, chatMentions(), reply);
+        await postLiveMessage(view, text, attachment, chatMentions(), reply, {
+          audienceRoot:root,
+          beforeDispatch() {
+            reply.submittedText = text;
+            // A lost acknowledgment must not turn submitted text into a fresh draft on reload.
+            storeReplyDraft(id,'');
+          },
+        });
         delete reply.submittedText;
         if (reply.attachment === attachment) delete reply.attachment;
         if (reply.text === submitted) reply.text = '';
         if (selected?.reply === reply && input.value === submitted) input.value = '';
       } catch (error) {
+        if (error.code === 'message_dropped') {
+          delete reply.submittedText;
+          if (reply.text === submitted) storeReplyDraft(id,submitted);
+        }
         reply.error = error.message;
         if (selected?.reply === reply) setStatus(reply.error);
       } finally {
