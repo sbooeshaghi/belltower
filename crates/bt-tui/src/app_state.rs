@@ -71,6 +71,7 @@ impl ChatApp {
             pending_send: None,
             pending_send_started_at: None,
             pending_message_submissions: VecDeque::new(),
+            unconfirmed_messages: BTreeMap::new(),
             pending_commands: VecDeque::new(),
             command_chain_tail: None,
             command_task_detail: None,
