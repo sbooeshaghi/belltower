@@ -5,10 +5,7 @@
 //! the parent module.
 
 use base64::Engine;
-use bt_core::{
-    EventEnvelope, EventPayload, SessionExecutionInspection, TraceTurnInspection, TurnId,
-    TurnInspection,
-};
+use bt_core::{EventEnvelope, EventPayload, SessionExecutionInspection, TurnId, TurnInspection};
 use bt_protocol::RawChunkDto;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,149 +15,124 @@ use crate::message_render::{
 
 use super::*;
 
-#[derive(Default)]
-struct UsageAggregate {
-    turns: u32,
-    llm_calls: u32,
-    raw_chunks: u32,
-    prompt_tokens: u64,
-    completion_tokens: u64,
-    total_tokens: u64,
-    total_cost_usd: Option<f64>,
-    latency_sum_ms: u64,
-    latency_count: u32,
-}
-
-pub(crate) fn render_usage_output(execution: &SessionExecutionInspection, limit: usize) -> String {
-    let mut totals = UsageAggregate::default();
-    let mut by_model: BTreeMap<(String, String), UsageAggregate> = BTreeMap::new();
-
-    for turn in &execution.turns {
-        totals.turns += 1;
-        totals.llm_calls += turn.llm_call_count;
-        totals.raw_chunks += turn.raw_chunk_count;
-        if let Some(usage) = &turn.usage {
-            totals.prompt_tokens += usage.prompt_tokens;
-            totals.completion_tokens += usage.completion_tokens;
-            totals.total_tokens += usage.total_tokens;
-        }
-        if let Some(cost) = turn.known_cost_usd() {
-            *totals.total_cost_usd.get_or_insert(0.0) += cost;
-        }
-        if let Some(latency_ms) = turn.latency_ms {
-            totals.latency_sum_ms += latency_ms;
-            totals.latency_count += 1;
-        }
-
-        let entry = by_model
-            .entry((turn.provider.clone(), turn.model.clone()))
-            .or_default();
-        entry.turns += 1;
-        entry.llm_calls += turn.llm_call_count;
-        entry.raw_chunks += turn.raw_chunk_count;
-        if let Some(usage) = &turn.usage {
-            entry.prompt_tokens += usage.prompt_tokens;
-            entry.completion_tokens += usage.completion_tokens;
-            entry.total_tokens += usage.total_tokens;
-        }
-        if let Some(cost) = turn.known_cost_usd() {
-            *entry.total_cost_usd.get_or_insert(0.0) += cost;
-        }
-        if let Some(latency_ms) = turn.latency_ms {
-            entry.latency_sum_ms += latency_ms;
-            entry.latency_count += 1;
-        }
+fn usage_summary(usage: &bt_core::SessionUsageSummary) -> String {
+    if usage.calls == 0 {
+        return format!("No model calls · Tools {}", usage.tool_calls);
     }
-
-    let avg_latency = if totals.latency_count > 0 {
-        Some(totals.latency_sum_ms / u64::from(totals.latency_count))
+    let tokens = if usage.calls_without_usage == usage.calls {
+        "Tokens unreported".to_owned()
+    } else if usage.calls_without_usage > 0 {
+        format!("{}+ tokens", usage.tokens)
     } else {
-        None
+        format!("{} tokens", usage.tokens)
     };
-
-    let mut lines = vec![
-        format!(
-            "Usage session={} executed_turns={} llm_calls={} raw_chunks={}",
-            short_id_string(&execution.session_id.to_string()),
-            totals.turns,
-            totals.llm_calls,
-            totals.raw_chunks,
-        ),
-        format!(
-            "Totals prompt={} completion={} total={} cost={} avg_latency={}",
-            totals.prompt_tokens,
-            totals.completion_tokens,
-            totals.total_tokens,
-            format_cost_or_na(totals.total_cost_usd),
-            avg_latency
-                .map(|value| format!("{value}ms"))
-                .unwrap_or_else(|| "na".to_owned()),
-        ),
-        "By model:".to_owned(),
-    ];
-
-    if by_model.is_empty() {
-        lines.push("- none".to_owned());
-    } else {
-        lines.extend(by_model.into_iter().map(|((provider, model), aggregate)| {
-            let avg_latency = if aggregate.latency_count > 0 {
-                Some(aggregate.latency_sum_ms / u64::from(aggregate.latency_count))
-            } else {
-                None
-            };
-            format!(
-                "- {} {} turns={} llm_calls={} tokens={} cost={} avg_latency={}",
-                provider,
-                model,
-                aggregate.turns,
-                aggregate.llm_calls,
-                aggregate.total_tokens,
-                format_cost_or_na(aggregate.total_cost_usd),
-                avg_latency
-                    .map(|value| format!("{value}ms"))
-                    .unwrap_or_else(|| "na".to_owned()),
-            )
-        }));
+    let cost = &usage.cost;
+    let mut charges = Vec::new();
+    if cost.settled_calls > 0 {
+        charges.push(format!("${} settled", cost.usd));
     }
-
-    lines.push("Recent executed turns:".to_owned());
-    let mut recent_turns = execution
-        .turns
-        .iter()
-        .map(render_usage_turn_entry)
-        .collect::<Vec<_>>();
-    if recent_turns.len() > limit {
-        recent_turns = recent_turns.split_off(recent_turns.len() - limit);
+    if cost.estimated_calls > 0 {
+        charges.push(format!("${} estimated", cost.estimated_usd));
     }
-    if recent_turns.is_empty() {
-        lines.push("- none".to_owned());
-    } else {
-        lines.extend(recent_turns);
+    if cost.pending_calls > 0 {
+        charges.push(format!("{} pending", cost.pending_calls));
     }
-
-    lines.join("\n")
+    if charges.is_empty() {
+        charges.push("Charges unavailable".to_owned());
+    }
+    format!(
+        "{tokens} · Model calls {} · Tools {} · {}",
+        usage.calls,
+        usage.tool_calls,
+        charges.join(" · ")
+    )
 }
 
-fn render_usage_turn_entry(turn: &TraceTurnInspection) -> String {
-    let total_tokens = turn.usage.as_ref().map(|usage| usage.total_tokens);
-    let total_cost = turn.known_cost_usd();
-    format!(
-        "- {} {} {} llm_calls={} tokens={} cost={} latency={} finish={}",
-        short_id_string(&turn.turn_id.to_string()),
-        turn.provider,
-        turn.model,
-        turn.llm_call_count,
-        total_tokens
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "na".to_owned()),
-        total_cost
-            .map(|value| format!("${value:.6}"))
-            .unwrap_or_else(|| "na".to_owned()),
-        turn.latency_ms
-            .map(|value| format!("{value}ms"))
-            .unwrap_or_else(|| "na".to_owned()),
-        turn.finish_reason.as_deref().unwrap_or("none"),
-    )
+pub(crate) fn render_usage_output(
+    task: &bt_core::TaskUsage,
+    execution: &SessionExecutionInspection,
+    limit: usize,
+) -> String {
+    let mut lines = vec![format!("Task · {}", usage_summary(&task.total))];
+    if task.sessions.len() > 1 {
+        for session in &task.sessions {
+            let label = if session.session_id == execution.session_id {
+                "Selected"
+            } else if session.parent_session_id.is_some() {
+                "Subagent"
+            } else {
+                "Parent"
+            };
+            lines.push(format!(
+                "{label} {} · {}",
+                short_id_string(&session.session_id.to_string()),
+                usage_summary(&session.usage)
+            ));
+        }
+    }
+    let mut by_model = BTreeMap::new();
+    for turn in &execution.turns {
+        by_model
+            .entry((&turn.provider, &turn.model))
+            .or_insert_with(Vec::new)
+            .push(turn);
+    }
+    lines.push(format!(
+        "Session {} · {} turns",
+        short_id_string(&execution.session_id.to_string()),
+        execution.turns.len()
+    ));
+    if !by_model.is_empty() {
+        lines.push("Turns by selected model · totals include context maintenance".to_owned());
+    }
+    for ((provider, model), turns) in by_model {
+        let mut input = 0;
+        let mut output = 0;
+        let mut total = 0;
+        let mut missing = false;
+        let mut latency = 0_u64;
+        let mut timed = 0;
+        for turn in &turns {
+            if let Some(usage) = &turn.usage {
+                input += usage.prompt_tokens;
+                output += usage.completion_tokens;
+                total += usage.total_tokens;
+                missing |= !usage.is_reported();
+            } else {
+                missing |= turn.llm_call_count > 0;
+            }
+            if let Some(ms) = turn.latency_ms {
+                latency += ms;
+                timed += 1;
+            }
+        }
+        let calls = turns.iter().map(|t| t.llm_call_count).sum::<u32>();
+        let chunks = turns.iter().map(|t| t.raw_chunk_count).sum::<u32>();
+        let incomplete = if missing { " (incomplete)" } else { "" };
+        let avg = latency
+            .checked_div(timed)
+            .map_or_else(|| "na".into(), |ms| format!("{ms}ms"));
+        lines.push(format!(
+            "- {provider} {model} turns={} llm_calls={calls} raw_chunks={chunks} prompt={input} completion={output} tokens={total}{incomplete} avg_latency={avg}",
+            turns.len(),
+        ));
+    }
+    lines.push("Recent executed turns".to_owned());
+    let start = execution.turns.len().saturating_sub(limit);
+    for turn in &execution.turns[start..] {
+        lines.push(format!(
+            "- {} {} {} llm_calls={} {} latency={} finish={}",
+            short_id_string(&turn.turn_id.to_string()),
+            turn.provider,
+            turn.model,
+            turn.llm_call_count,
+            render_turn_usage(turn),
+            turn.latency_ms
+                .map_or_else(|| "na".into(), |value| format!("{value}ms")),
+            turn.finish_reason.as_deref().unwrap_or("none"),
+        ));
+    }
+    lines.join("\n")
 }
 
 pub(crate) fn render_raw_output(

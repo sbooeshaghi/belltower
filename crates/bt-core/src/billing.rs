@@ -96,7 +96,7 @@ impl BillingRate {
     }
 
     pub fn charge(&self, usage: &TokenUsage) -> Option<Decimal> {
-        if !self.valid() || !usage.reported.unwrap_or(usage.total_tokens > 0) {
+        if !self.valid() || !usage.is_reported() {
             return None;
         }
         let read = usage.cache_read_tokens.unwrap_or(0);

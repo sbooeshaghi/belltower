@@ -70,7 +70,7 @@ impl SessionUsageSummary {
                 ..
             } => {
                 self.calls += 1;
-                if usage.reported.unwrap_or(usage.total_tokens > 0) {
+                if usage.is_reported() {
                     self.tokens += usage.total_tokens;
                 } else {
                     self.calls_without_usage += 1;

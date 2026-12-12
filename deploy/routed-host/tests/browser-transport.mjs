@@ -68,17 +68,17 @@ async function checkUploadTimeout(request) {
 
 async function run() {
   const {pin, other, marker} = await (await fetch('/fixture')).json();
-  async function certificate(id) {
+  async function hostInfo(id) {
     const peer = await fetch('/connect/hosts/' + id);
     check(peer.ok, 'The test workspace did not register');
-    return (await peer.json()).certificate;
+    return peer.json();
   }
-  const cert = await certificate(pin);
-  await rejects(() => workspaceFetch(other, cert), 'Accepted the wrong invitation fingerprint');
-  const wrongPeer = await workspaceFetch(other, await certificate(other));
+  const host = await hostInfo(pin);
+  await rejects(() => workspaceFetch(other, host), 'Accepted the wrong invitation fingerprint');
+  const wrongPeer = await workspaceFetch(other, await hostInfo(other));
   await rejects(() => wrongPeer('/identity'), 'Accepted a different TLS peer at the relay');
 
-  const request = await workspaceFetch(pin, cert);
+  const request = await workspaceFetch(pin, host);
   const response = await request('/stream', {
     method: 'POST', body: marker,
     headers: {'Content-Type': 'text/plain', Authorization: 'ignored', Cookie: 'ignored=yes'}
@@ -104,7 +104,7 @@ async function run() {
   check(text === 'data: first\n\ndata: ' + marker + '\n\n', 'Lost the final stream event');
   check(await (await request('/private/identity')).text() === 'yes', 'Lost the private session cookie');
   check(await (await request('/identity')).text() === 'no', 'Sent the cookie outside its path');
-  const independent = await workspaceFetch(pin, cert);
+  const independent = await workspaceFetch(pin, host);
   check(await (await independent('/private/identity')).text() === 'no', 'Shared cookies between clients');
   const preview = await request('/preview');
   const connection = await preview.text();

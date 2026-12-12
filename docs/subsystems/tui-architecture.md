@@ -416,7 +416,14 @@ Owns slash-command result rendering:
 - branch and workflow summaries
 - provider/model/MCP output
 
-This keeps structured slash-command output separate from transcript message rendering.
+The terminal reads task and individual session totals for /usage from the
+host's task usage snapshot. Its decimal charges separate settled, estimated
+and pending calls. The selected session's execution history groups turns by
+the model selected for that turn. Turn totals include context maintenance,
+which may use another model. Recent turns show provider charges, configured
+rates and estimates separately. A missing charge or token report remains visible.
+Both usage and execution views mark a partial token count with `+` when a
+request is still open or a provider omitted usage. A reported zero remains zero.
 
 ### `command_actions.rs`
 

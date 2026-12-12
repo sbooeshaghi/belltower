@@ -57,7 +57,10 @@ class Expiring:
         return token
 
     def get(self, token):
-        result = self.items.get(digest(token))
+        return self.get_by_digest(digest(token))
+
+    def get_by_digest(self, key):
+        result = self.items.get(key)
         if not result or result["until"] <= time.monotonic():
             raise web.HTTPUnauthorized(text="Sign in to continue.")
         return result
@@ -122,7 +125,7 @@ def application(config, assets, build, *, signin=None):
                 previous["ended"].set()
             sessions.discard(old)
         token = sessions.put({"sub": subject, "name": name if isinstance(name, str) else subject,
-                              "ended": asyncio.Event()}, 43200)
+                              "connection": secrets.token_urlsafe(16), "ended": asyncio.Event()}, 43200)
         path = "/connect/" + flow["pin"]
         if flow["pin"] not in ("account", "desktop", "keys"):
             path += "/workspace"
@@ -141,13 +144,13 @@ def application(config, assets, build, *, signin=None):
 
     async def grant(request):
         same_origin(request)
-        user = account(request)
+        account(request)
         pin = host_id(request)
         challenge = (await request.post()).get("challenge", "")
         if not isinstance(challenge, str) or not re.fullmatch(TOKEN, challenge):
             raise web.HTTPBadRequest()
         return web.json_response({"code": grants.put({"pin": pin, "challenge": challenge,
-            "sub": user["sub"], "name": user["name"]}, 90)})
+            "session": digest(request.cookies[SESSION])}, 90)})
 
     async def redeem(request):
         pin = host_id(request)
@@ -161,7 +164,9 @@ def application(config, assets, build, *, signin=None):
         if item["pin"] != pin or not hmac.compare_digest(item["challenge"], challenge):
             raise web.HTTPUnauthorized()
         grants.discard(code)
-        return web.json_response({"iss": origin, "aud": pin, "sub": item["sub"], "name": item["name"]})
+        # Resolve the identity only while the issuing browser session is active.
+        user = sessions.get_by_digest(item["session"])
+        return web.json_response({"iss": origin, "aud": pin, "sub": user["sub"], "name": user["name"]})
 
     # Only installation-owned code reaches the guest's browser. Workspace documents
     # and tool output stay data consumed by that code.

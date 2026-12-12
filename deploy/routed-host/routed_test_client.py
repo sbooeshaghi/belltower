@@ -99,10 +99,13 @@ async def router_fixture(root, *, hosts=None, build=None, routes=()):
 async def guest_tunnel(http, origin, pin, browser):
     """A loopback TCP adapter for a test client making ordinary HTTPS requests over the wire."""
 
+    async with http.get(origin + "/connect/hosts/" + pin, headers=browser) as peer:
+        connection = (await peer.json())["connection"]
+
     async def bridge(reader, writer):
         try:
             async with http.ws_connect(
-                origin + "/connect/wire/" + pin, headers=browser
+                origin + "/connect/wire/" + pin, params={"connection":connection}, headers=browser
             ) as ws:
 
                 async def outbound():
