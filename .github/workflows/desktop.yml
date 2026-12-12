@@ -102,17 +102,64 @@ jobs:
           mv "$bundle/belltower-host" runtime
       - name: Test workspace navigation in WebKit
         run: sh deploy/desktop/test-navigation
-      - name: Package, sign and check the app
+      - name: Package, sign and archive the app
         env:
           ARCH: ${{ matrix.arch }}
           MAC: ${{ matrix.name }}
         run: |
           python3 deploy/desktop/package.py mac --out "$RUNNER_TEMP/dist" --arch "$ARCH" --runtime "$RUNNER_TEMP/runtime"
           cd "$RUNNER_TEMP/dist"
-          codesign --verify --deep --strict Belltower.app
-          Belltower.app/Contents/Resources/desktop-host status Belltower.app/Contents/Resources "$RUNNER_TEMP/new-workspace" | jq -e '.stage == "new"'
           ditto -c -k --keepParent Belltower.app "Belltower-$MAC.zip"
           shasum -a 256 "Belltower-$MAC.zip" > "Belltower-$MAC.zip.sha256"
+      - name: Verify and launch the extracted app
+        env:
+          MAC: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          extracted=$(mktemp -d "$RUNNER_TEMP/preview.XXXXXX")
+          trap 'rm -rf "$extracted"' EXIT
+          ditto -x -k "$RUNNER_TEMP/dist/Belltower-$MAC.zip" "$extracted"
+          app="$extracted/Belltower.app"
+          resources="$app/Contents/Resources"
+          codesign --verify --deep --strict "$app"
+          "$resources/desktop-host" status "$resources" "$extracted/new-workspace" | jq -e '.stage == "new"'
+          xcrun swift - "$app" <<'SWIFT'
+          import AppKit
+
+          func fail(_ message: String) -> Never {
+              FileHandle.standardError.write(Data((message + "\n").utf8))
+              exit(EXIT_FAILURE)
+          }
+          let deadline = Date().addingTimeInterval(25)
+          func wait(_ ready: () -> Bool) -> Bool {
+              while !ready(), Date() < deadline {
+                  RunLoop.main.run(until: min(deadline, Date().addingTimeInterval(0.1)))
+              }
+              return ready()
+          }
+
+          let bundle = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+          guard let executable = Bundle(url: bundle)?.executableURL else { fail("Missing app executable.") }
+          let configuration = NSWorkspace.OpenConfiguration()
+          configuration.createsNewApplicationInstance = true
+          configuration.activates = false
+          var launch: (NSRunningApplication?, Error?)?
+          NSWorkspace.shared.openApplication(at: bundle, configuration: configuration) { app, error in
+              DispatchQueue.main.async { launch = (app, error) }
+          }
+          guard wait({ launch != nil }), let app = launch?.0 else {
+              fail("Could not open the extracted app: \(launch?.1?.localizedDescription ?? "timed out")")
+          }
+          guard app.executableURL?.resolvingSymlinksInPath() == executable.resolvingSymlinksInPath() else {
+              fail("AppKit opened a different executable: \(app.executableURL?.path ?? "unknown")")
+          }
+          guard wait({ app.isFinishedLaunching || app.isTerminated }), !app.isTerminated,
+                app.terminate(), wait({ app.isTerminated }) else {
+              if !app.isTerminated { _ = app.forceTerminate() }
+              fail("The extracted app did not finish launching and quit.")
+          }
+          print("The extracted app finished launching and quit: \(executable.path)")
+          SWIFT
       - uses: actions/upload-artifact@v4
         with:
           name: Belltower-Mac-${{ matrix.name }}
