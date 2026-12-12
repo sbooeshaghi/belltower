@@ -4251,6 +4251,120 @@ fn unpriced_completion_updates_counter_without_cost() {
 }
 
 #[test]
+fn usage_and_inspection_count_each_committed_tool_request() {
+    let tmp = tempdir().unwrap();
+    let mut store = SqliteSessionStore::open(tmp.path().join("usage.sqlite")).unwrap();
+    let (session, branch) = sample_session();
+    let sid = session.session_id;
+    store.create_session(&session, &branch).unwrap();
+    // The fixture records two requests with the same call ID and one result.
+    store
+        .append_events(&turn_projection_fixture(&session, &branch).events)
+        .unwrap();
+
+    assert_eq!(
+        store
+            .load_session_inspection_metrics(sid)
+            .unwrap()
+            .tool_call_count,
+        2
+    );
+    assert_eq!(store.task_usage(sid).unwrap().total.tool_calls, 2);
+
+    let reader = store.independent_reader().unwrap().unwrap();
+    let (usage, updates) = reader.task_usage_snapshot(sid).unwrap();
+    assert_eq!(usage.total.tool_calls, 2);
+    assert_eq!(usage.sessions[0].usage.tool_calls, 2);
+    assert!(updates.is_empty());
+}
+
+#[test]
+fn inspection_counts_repeated_approval_decisions_and_current_pending_requests() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+    let (sid, bid) = (session.session_id, branch.branch_id);
+    let call_id = ToolCallId::new("reused");
+    let tool = || EventPayload::ToolCallRequested {
+        call_id: call_id.clone(),
+        tool_name: "read".into(),
+        arguments: serde_json::json!({"path":"data.csv"}),
+    };
+    let request = || EventPayload::ToolApprovalRequested {
+        call_id: call_id.clone(),
+        tool_name: "read".into(),
+        snapshot: None,
+    };
+    let resolution = |decision| EventPayload::ToolApprovalResolved {
+        call_id: call_id.clone(),
+        tool_name: "read".into(),
+        request_fingerprint: None,
+        resolution: None,
+        decision,
+    };
+    let decided_at = OffsetDateTime::now_utc();
+    let denied = ApprovalDecision::Denied {
+        decided_at,
+        decided_by: "scientist".into(),
+        reason: None,
+        scope: ApprovalScope::Once,
+        source: ApprovalDecisionSource::Human,
+    };
+    let automatic = ApprovalDecision::Approved {
+        decided_at,
+        decided_by: "policy".into(),
+        scope: ApprovalScope::Once,
+        source: ApprovalDecisionSource::Policy {
+            rule: "fixture".into(),
+        },
+    };
+    let events = [
+        tool(),
+        request(),
+        resolution(denied),
+        tool(),
+        resolution(automatic),
+        tool(),
+        request(),
+    ]
+    .map(|payload| EventEnvelope::new(sid, bid, SpanKind::Tool, payload));
+    store.append_events(&events).unwrap();
+
+    let metrics = store.load_session_inspection_metrics(sid).unwrap();
+    assert_eq!(metrics.approval_count, 3);
+    assert_eq!(metrics.pending_approval_count, 1);
+
+    let parent_event_id = events.last().map(|event| event.event_id);
+    let copied = BranchRecord {
+        branch_id: bt_core::BranchId::new(),
+        parent_branch_id: Some(bid),
+        parent_event_id,
+        is_default: false,
+        ..branch
+    };
+    let fork = EventEnvelope::new(
+        sid,
+        copied.branch_id,
+        SpanKind::Chain,
+        EventPayload::BranchCreated {
+            parent_branch_id: Some(bid),
+            parent_event_id,
+        },
+    )
+    .with_attribute(
+        crate::SESSION_BT_FORK_WORKSPACE_ATTR,
+        serde_json::json!({"project_root":"/tmp/copy","files":[]}),
+    );
+    store
+        .create_branch_with_event_and_default(&copied, &fork)
+        .unwrap();
+
+    let metrics = store.load_session_inspection_metrics(sid).unwrap();
+    assert_eq!(metrics.approval_count, 2);
+    assert_eq!(metrics.pending_approval_count, 0);
+}
+
+#[test]
 fn task_usage_keeps_each_generation_and_rejects_conflicting_attribution() {
     use serde_json::json;
     let tmp = tempfile::tempdir().unwrap();
