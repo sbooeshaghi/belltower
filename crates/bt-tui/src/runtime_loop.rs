@@ -27,9 +27,8 @@ pub(super) async fn run_chat(
     let mut trace = StartupTrace::from_env("bt-tui");
     trace.mark("tui.start");
     trace.mark("session.open.start");
-    let Some(selection) =
-        open_chat_session(&client, &args, mode, colocated || args.local_setup).await?
-    else {
+    let local_defaults = colocated || args.local_setup;
+    let Some(selection) = open_chat_session(&client, &args, mode, local_defaults).await? else {
         return Ok(ChatExit::Quit);
     };
     trace.mark("session.open.done");
@@ -43,6 +42,7 @@ pub(super) async fn run_chat(
         selection.session.connection_id.clone(),
     );
     app.apply_session_metadata(selection.session);
+    app.local_defaults = local_defaults;
     app.setup.active = true;
     app.setup.local = args.local_setup;
     app.setup.no_prompt = args.no_setup;

@@ -479,6 +479,10 @@ impl ChatApp {
                     Some(trimmed),
                 );
             }
+            "defaults" if !self.local_defaults => {
+                // Local configuration and its path must never enter a remote journal.
+                self.show_notice("This host sets its own defaults. Use /defaults in a local chat.");
+            }
             "defaults" => match parts.next() {
                 None => {
                     self.render_defaults_command(trimmed)?;

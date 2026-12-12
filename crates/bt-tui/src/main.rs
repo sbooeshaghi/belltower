@@ -107,7 +107,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 use runtime_loop::{ChatExit, ChatOpenMode, run_chat};
 use session_loader::{
     load_full_transcript, load_session_state, matching_sessions, open_chat_session,
-    resolve_connection, resume_candidates, session_title, sorted_sessions,
+    resolve_new_session_model, resume_candidates, session_title, sorted_sessions,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
@@ -366,15 +366,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 display_name,
                 objective,
             } => {
-                let connection = resolve_connection(&client, connection, colocated).await?;
+                let (connection_id, model_id) =
+                    resolve_new_session_model(&client, connection, colocated).await?;
                 let response = client
                     .create_session(&CreateSessionRequest {
                         execution: None,
                         project_root: client
                             .resolve_project_root(Some(&project_root), colocated)
                             .await?,
-                        connection_id: connection,
-                        model_id: None,
+                        connection_id,
+                        model_id,
                         tool_mode: None,
                         display_name,
                         objective,
@@ -589,6 +590,7 @@ struct TaskStatusState {
 
 struct ChatApp {
     setup: setup::ChatSetup,
+    local_defaults: bool,
     client: BelltowerClient,
     session_id: SessionId,
     branch_id: BranchId,
