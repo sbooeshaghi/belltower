@@ -16,20 +16,20 @@
       <h1 id="app-title">Belltower for Mac</h1>
       <p class="intro">Start a local chat or open an invitation from a teammate.</p>
       <p><a href="#cli">Use the CLI on Mac, Windows or Linux</a></p>
-      <p class="release">v0.1.13 · macOS 13 or later · Signed with Developer ID and notarized by Apple</p>
+      <p class="release">v0.1.15 · macOS 13 or later · Signed with Developer ID and notarized by Apple</p>
       <div class="actions">
-        <a class="button primary" href="v0.1.13-notarized/Belltower-Apple-silicon-notarized.zip" download>Download for Apple silicon</a>
-        <a class="button" href="v0.1.13-notarized/Belltower-Intel-notarized.zip" download>Download for Intel</a>
+        <a class="button primary" href="v0.1.15-notarized/Belltower-Apple-silicon-notarized.zip" download>Download for Apple silicon</a>
+        <a class="button" href="v0.1.15-notarized/Belltower-Intel-notarized.zip" download>Download for Intel</a>
       </div>
       <p class="hint">Check Apple menu → About This Mac. An Apple M-series chip uses the Apple silicon download.</p>
       <ol>
         <li>Open the ZIP and drag <strong>Belltower.app</strong> into <strong>Applications</strong>.</li>
         <li>Open <strong>Belltower</strong> from Applications.</li>
       </ol>
-      <p>Joining someone? Reopen their invitation and choose <strong>Open in Belltower</strong>. To start on your Mac, choose <strong>Open local chat</strong> and start Docker if prompted. Local work needs no OpenSci account.</p>
+      <p>Joining someone? Reopen their invitation and choose <strong>Open in Belltower</strong>. To start on your Mac, choose <strong>Connect to LLM</strong> and add a model key or select a local server. Private chats work without Docker or an OpenSci account.</p>
       <details><summary>Verify your download</summary>
         <p>Compare <code>shasum -a 256</code> of your ZIP with its published checksum.</p>
-        <p><a href="v0.1.13-notarized/Belltower-Apple-silicon-notarized.zip.sha256">Apple silicon SHA-256</a> · <a href="v0.1.13-notarized/Belltower-Intel-notarized.zip.sha256">Intel SHA-256</a></p>
+        <p><a href="v0.1.15-notarized/Belltower-Apple-silicon-notarized.zip.sha256">Apple silicon SHA-256</a> · <a href="v0.1.15-notarized/Belltower-Intel-notarized.zip.sha256">Intel SHA-256</a></p>
       </details>
     </section>
 
@@ -42,7 +42,7 @@
       <h3>Windows x64</h3>
       <p>Choose the ZIP ending in <code>x86_64-pc-windows-msvc.zip</code>. In PowerShell, open the extracted folder and run <code>.\belltower.exe</code>. <a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/install.md#install-the-windows-cli">Windows CLI setup</a></p>
       <h3>Linux x86-64 or arm64</h3>
-      <p>Run these commands as your Linux user. The installer starts a private server and offers Docker for shared tools and files.</p>
+      <p>Run these commands as your Linux user. The installer starts a private server. Use <code>/setup</code> for providers. For remote access, use <code>/login</code> and then <code>/host</code>. Docker is optional for private chats.</p>
       <pre><code>curl -fsSL https://opensci.chat/install.sh | sh
 "$HOME/.local/bin/belltower"</code></pre>
       <p><a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/agent-install.md">Linux host setup and optional remote access</a></p>

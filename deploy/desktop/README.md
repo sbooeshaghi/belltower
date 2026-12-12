@@ -14,7 +14,7 @@ On [GitHub Releases](https://github.com/sbooeshaghi/belltower/releases/latest), 
 
 **To join**, follow an invitation and choose **Open in Belltower** or **Continue in browser**, or choose **Join via link** under the composer. Sign in if prompted and accept the invitation. Guests can join without installing Docker or supplying provider keys.
 
-**For shared tools and files on this Mac**, choose **Hosts → New container**. The app loads its bundled Docker runtime the first time you host. Developer builds without that runtime build it locally. Sharing starts off. The older v0.1.13 download uses Docker for **Open local chat** as well.
+**For shared tools and files on this Mac**, choose **Hosts → New container**. The app loads its bundled Docker runtime the first time you host. Developer builds without that runtime build it locally. Sharing starts off.
 
 **To return**, choose a chat or person in **Recent chats**. Conversations appear newest first across hosts. Choose **Group chats by host** to organize the same list. Press **⌘K** (**Ctrl+K** on Linux) to search by conversation, person or host. Duplicate names include their host. Profile, notifications and settings are below the chat list.
 

@@ -8,11 +8,11 @@ Belltower is an open-source Rust harness built around a **session trace**. It re
 
 ## Install Belltower
 
-**Mac app v0.1.13** · macOS 13 or later · [Download for Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.13/Belltower-Apple-silicon-notarized.zip) · [Download for Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.13/Belltower-Intel-notarized.zip) · [GitHub release and checksums](https://github.com/sbooeshaghi/belltower/releases/tag/v0.1.13)
+**Mac app v0.1.15** · macOS 13 or later · [Download for Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.15/Belltower-Apple-silicon-notarized.zip) · [Download for Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.15/Belltower-Intel-notarized.zip) · [GitHub release and checksums](https://github.com/sbooeshaghi/belltower/releases/tag/v0.1.15)
 
 Find your chip in **Apple menu → About This Mac**. Open the matching ZIP, drag **Belltower.app** into **Applications**, and open it. Both downloads are signed with Developer ID and notarized by Apple.
 
-The v0.1.13 download uses Docker for **Open local chat**. In [the current source build](deploy/desktop/README.md#build-from-source), the app opens a private chat directly. Choose **Connect to LLM**, add a key or choose a local server, and send a message. Change the folder under the composer if needed. Web search and remote access are optional.
+The app opens a private chat on your Mac. You can start without Docker or an OpenSci account. Choose **Connect to LLM**, add a key or choose a local server, and send a message. Change the folder under the composer if needed. Web search and remote access are optional.
 
 **Terminal chat** runs locally without Docker or an OpenSci account.
 
