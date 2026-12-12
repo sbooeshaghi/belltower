@@ -1,6 +1,6 @@
 use bt_core::{
     ApprovalDecision, ApprovalDecisionSource, BelltowerError, BranchId, EventEnvelope,
-    EventPayload, Result, Role, SessionId, ToolCallId, TurnId, TurnStartSource,
+    EventPayload, Message, Result, Role, SessionId, ToolCallId, TurnStartSource,
 };
 
 use super::types::ResumedContinuationKind;
@@ -29,8 +29,8 @@ fn validate_message_and_turn_start(
     events: &[EventEnvelope],
     expected_revision_id: Option<u64>,
     expected_source: TurnStartSource,
-) -> Result<(BranchId, TurnId)> {
-    let mut message_turn_id = None;
+) -> Result<(BranchId, &Message)> {
+    let mut input = None;
     let mut started = None;
     for event in events {
         match &event.payload {
@@ -40,7 +40,7 @@ fn validate_message_and_turn_start(
                         "turn transition may contain only its user input message",
                     ));
                 }
-                if message_turn_id.replace(event.turn_id).is_some() || event.turn_id.is_none() {
+                if input.replace((event.turn_id, message)).is_some() || event.turn_id.is_none() {
                     return Err(invalid_transition(
                         "turn transition must contain exactly one turn-bound user message",
                     ));
@@ -65,7 +65,7 @@ fn validate_message_and_turn_start(
             _ => {}
         }
     }
-    let Some(message_turn_id) = message_turn_id.flatten() else {
+    let Some((Some(message_turn_id), message)) = input else {
         return Err(invalid_transition(
             "turn transition is missing its turn-bound user message",
         ));
@@ -90,23 +90,28 @@ fn validate_message_and_turn_start(
             "turn transition uses an unexpected settings revision",
         ));
     }
-    Ok((branch_id, turn_id))
+    Ok((branch_id, message))
 }
 
-pub(super) fn validate_turn_admission_events(
+pub(super) fn validate_turn_admission_events<'a>(
     session_id: SessionId,
     expected_settings_revision_id: u64,
     cancel_clear_event: &EventEnvelope,
-    started_events: &[EventEnvelope],
-    queued_events: &[EventEnvelope],
-) -> Result<()> {
-    let (branch_id, _) = validate_message_and_turn_start(
+    started_events: &'a [EventEnvelope],
+    queued_audit: Option<&EventEnvelope>,
+) -> Result<(BranchId, &'a Message)> {
+    let (branch_id, message) = validate_message_and_turn_start(
         started_events,
         Some(expected_settings_revision_id),
         TurnStartSource::UserMessage,
     )?;
     validate_event_scope(session_id, branch_id, started_events)?;
-    validate_event_scope(session_id, branch_id, queued_events)?;
+    if let Some(audit) = queued_audit {
+        validate_event_scope(session_id, branch_id, std::slice::from_ref(audit))?;
+        if !matches!(audit.payload, EventPayload::OperatorCommandRecorded { .. }) {
+            return Err(invalid_transition("expected queue operator audit event"));
+        }
+    }
     validate_event_scope(
         session_id,
         branch_id,
@@ -120,33 +125,6 @@ pub(super) fn validate_turn_admission_events(
             "turn admission cancel event must be session.cancel.cleared",
         ));
     }
-    let mut queued_count = 0;
-    for event in queued_events {
-        match &event.payload {
-            EventPayload::SessionQueuedMessageEnqueued {
-                settings_revision_id,
-                ..
-            } => {
-                queued_count += 1;
-                if *settings_revision_id != expected_settings_revision_id {
-                    return Err(invalid_transition(
-                        "queued admission uses an unexpected settings revision",
-                    ));
-                }
-            }
-            EventPayload::OperatorCommandRecorded { .. } => {}
-            _ => {
-                return Err(invalid_transition(
-                    "queued admission contains an unexpected event",
-                ));
-            }
-        }
-    }
-    if queued_count != 1 {
-        return Err(invalid_transition(
-            "queued admission must contain one queued message and optional operator audit events",
-        ));
-    }
     if started_events.iter().any(|event| {
         !matches!(
             event.payload,
@@ -157,7 +135,7 @@ pub(super) fn validate_turn_admission_events(
             "started admission may contain only its user message and turn.started event",
         ));
     }
-    Ok(())
+    Ok((branch_id, message))
 }
 
 pub(super) fn validate_queued_continuation_events(

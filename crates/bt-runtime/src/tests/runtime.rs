@@ -715,7 +715,7 @@ fn cancellation_race_never_appends_assistant_output_after_cancel_and_wins_termin
         .expect("turn admission")
     {
         UserMessageAdmission::Started(admitted) => admitted,
-        UserMessageAdmission::Queued { .. } => panic!("idle session must start"),
+        _ => panic!("idle session must start"),
     };
     let cancellation = runtime
         .begin_active_turn_cancellation(session.session_id, branch.branch_id, admitted.turn_id())
@@ -830,7 +830,7 @@ fn canonical_cancel_wins_before_tool_request_and_prevents_execution_admission() 
         .expect("turn admission")
     {
         UserMessageAdmission::Started(admitted) => admitted,
-        UserMessageAdmission::Queued { .. } => panic!("idle session must start"),
+        _ => panic!("idle session must start"),
     };
     let _cancellation = runtime
         .begin_active_turn_cancellation(session.session_id, branch.branch_id, admitted.turn_id())
@@ -934,7 +934,7 @@ async fn canonical_cancel_wins_a_provider_error_race_and_clears_control_state() 
         .expect("turn admission")
     {
         UserMessageAdmission::Started(admitted) => admitted,
-        UserMessageAdmission::Queued { .. } => panic!("idle session must start"),
+        _ => panic!("idle session must start"),
     };
     let adapters = CancelThenErrorAdapters {
         provider: Arc::new(CancelThenErrorProvider {
@@ -2435,7 +2435,7 @@ fn cost_budget_keeps_work_eligible_when_completion_cost_is_unknown() {
         .expect("admit work")
     {
         UserMessageAdmission::Started(admitted) => admitted,
-        UserMessageAdmission::Queued { .. } => panic!("fresh cost budget must admit work"),
+        _ => panic!("fresh cost budget must admit work"),
     };
     runtime
         .record_completion_finished(
@@ -2826,7 +2826,7 @@ async fn turn_preflight_builds_provider_before_recording_context_compaction() {
         .expect("admit latest request")
     {
         UserMessageAdmission::Started(admitted_turn) => admitted_turn,
-        UserMessageAdmission::Queued { .. } => panic!("idle session should admit the turn"),
+        _ => panic!("idle session should admit the turn"),
     };
 
     let result = runtime
@@ -2921,14 +2921,14 @@ fn admitted_turn_cannot_be_rebound_to_another_session_or_branch() {
         .expect("admit a")
     {
         UserMessageAdmission::Started(admitted) => admitted,
-        UserMessageAdmission::Queued { .. } => panic!("idle session should admit task a"),
+        _ => panic!("idle session should admit task a"),
     };
     let admitted_b = match runtime
         .admit_user_message(&session_b, &branch_b, Message::text(Role::User, "task b"))
         .expect("admit b")
     {
         UserMessageAdmission::Started(admitted) => admitted,
-        UserMessageAdmission::Queued { .. } => panic!("idle session should admit task b"),
+        _ => panic!("idle session should admit task b"),
     };
 
     let mut wrong_branch = branch_a.clone();
@@ -7220,7 +7220,7 @@ fn observed_provider_usage_triggers_proactive_compaction_with_window_chain() {
         .expect("admit latest request")
     {
         UserMessageAdmission::Started(admitted) => admitted,
-        UserMessageAdmission::Queued { .. } => panic!("idle session should start the turn"),
+        _ => panic!("idle session should start the turn"),
     };
     // Provider-observed usage from the last real completion: well over the
     // 0.9 * 32768 threshold for qwen3, while the local estimate is tiny.
@@ -7488,7 +7488,7 @@ fn compaction_trigger_fraction_accounts_for_changed_schemas_on_reopen() {
         .expect("admit latest request")
     {
         UserMessageAdmission::Started(admitted) => admitted,
-        UserMessageAdmission::Queued { .. } => panic!("idle session should start the turn"),
+        _ => panic!("idle session should start the turn"),
     };
     let mut tool = BuiltInToolRegistry::new().specs().remove(0);
     tool.parameters_schema = json!({"type":"object","description":"x".repeat(9_000)});
@@ -7605,7 +7605,7 @@ fn model_downshift_triggers_pre_turn_compaction_under_new_window() {
         .expect("admit latest request")
     {
         UserMessageAdmission::Started(admitted) => admitted,
-        UserMessageAdmission::Queued { .. } => panic!("idle session should start the turn"),
+        _ => panic!("idle session should start the turn"),
     };
     // 100k observed tokens: comfortable inside o4-mini's 200k window.
     runtime

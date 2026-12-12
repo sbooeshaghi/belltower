@@ -907,9 +907,10 @@ impl BelltowerRuntime {
         expected_settings_revision_id: u64,
         cancel_clear_event: EventEnvelope,
         started_events: Vec<EventEnvelope>,
-        queued_events: Vec<EventEnvelope>,
+        queued_audit: EventEnvelope,
     ) -> Result<SessionTurnAdmission> {
-        if let Some(event) = started_events.first().or_else(|| queued_events.first()) {
+        let participants = self.participant_directory(session_id)?;
+        if let Some(event) = started_events.first() {
             self.ensure_session_started(event)?;
         }
         self.take_store_append_fault_for_test()?;
@@ -922,7 +923,8 @@ impl BelltowerRuntime {
             expected_settings_revision_id,
             &cancel_clear_event,
             &started_events,
-            &queued_events,
+            Some(&queued_audit),
+            participants,
         )?;
         match &mut outcome {
             SessionTurnAdmission::Started { commit }
@@ -931,7 +933,8 @@ impl BelltowerRuntime {
                     self.publish_committed_event(&store, event, seq);
                 }
             }
-            SessionTurnAdmission::RetryWithSettings { .. }
+            SessionTurnAdmission::Existing(_)
+            | SessionTurnAdmission::RetryWithSettings { .. }
             | SessionTurnAdmission::BudgetExhausted => {}
         }
         Ok(outcome)
