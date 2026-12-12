@@ -903,13 +903,13 @@ impl ChatApp {
         )
     }
 
-    pub(super) fn visible_input_lines(&self) -> (Vec<String>, u16, u16) {
+    pub(super) fn visible_input_lines(&self, height: u16) -> (Vec<String>, u16) {
         let mut lines = self.input_visual_lines();
         let (_, cursor_row) = self.input_cursor_position();
         while lines.len() <= usize::from(cursor_row) {
             lines.push(String::new());
         }
-        let content_height = self.input_panel_height().max(1);
+        let content_height = height.max(1);
         let scroll_row = cursor_row.saturating_sub(content_height.saturating_sub(1));
         let start = usize::from(scroll_row);
         let end = (start + usize::from(content_height)).min(lines.len());
@@ -918,7 +918,7 @@ impl ChatApp {
         } else {
             vec![String::new()]
         };
-        (visible, scroll_row, content_height)
+        (visible, scroll_row)
     }
 
     pub(super) fn current_command_menu_items(&self) -> Vec<CommandMenuItem> {

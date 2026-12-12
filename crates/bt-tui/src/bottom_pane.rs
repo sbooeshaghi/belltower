@@ -344,6 +344,34 @@ fn render_bottom_surface_content(app: &ChatApp) -> BottomSurfaceView {
     }
 }
 
+pub(super) fn render_input_text(
+    app: &ChatApp,
+    height: u16,
+    placeholder: &'static str,
+) -> (Text<'static>, u16) {
+    let (visible_input_lines, scroll_row) = app.visible_input_lines(height);
+    let lines = if app.composer.input.is_empty() {
+        vec![Line::from(vec![
+            Span::raw(COMPOSER_PREFIX),
+            Span::styled(placeholder, Style::default().add_modifier(Modifier::DIM)),
+        ])]
+    } else {
+        visible_input_lines
+            .into_iter()
+            .enumerate()
+            .map(|(index, line)| {
+                let prefix = if scroll_row == 0 && index == 0 {
+                    COMPOSER_PREFIX
+                } else {
+                    COMPOSER_CONTINUATION_PREFIX
+                };
+                Line::from(vec![Span::raw(prefix), Span::raw(line)])
+            })
+            .collect::<Vec<_>>()
+    };
+    (Text::from(lines), scroll_row)
+}
+
 fn render_question_surface(
     app: &ChatApp,
     pending: &PendingInputInspection,
@@ -378,65 +406,19 @@ fn render_question_surface(
                 usize::from(width),
             )));
         }
-        if !app.composer.input.is_empty() {
-            lines.push(Line::from(""));
-            let answer_start = lines.len().min(usize::from(u16::MAX)) as u16;
-            let (visible_input_lines, input_scroll_row, _) = app.visible_input_lines();
-            lines.extend(
-                visible_input_lines
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, line)| {
-                        let prefix = if input_scroll_row == 0 && index == 0 {
-                            COMPOSER_PREFIX
-                        } else {
-                            COMPOSER_CONTINUATION_PREFIX
-                        };
-                        Line::from(vec![Span::raw(prefix), Span::raw(line)])
-                    }),
-            );
-            lines.push(Line::from(""));
-            lines.push(question_hint_line(true));
-            let (cursor_col, cursor_row) = app.input_cursor_position();
-            let prefix_width = display_width(COMPOSER_PREFIX).min(usize::from(u16::MAX)) as u16;
-            let cursor = Some((
-                prefix_width.saturating_add(cursor_col),
-                answer_start.saturating_add(cursor_row.saturating_sub(input_scroll_row)),
-            ));
-            return (lines, cursor);
-        }
         lines.push(Line::from(""));
-        lines.push(question_hint_line(true));
-        return (lines, None);
+        if app.composer.input.is_empty() {
+            lines.push(question_hint_line(true));
+            return (lines, None);
+        }
     }
 
-    let answer_start = lines.len().min(usize::from(u16::MAX)) as u16;
-    let (visible_input_lines, input_scroll_row, _) = app.visible_input_lines();
-    if app.composer.input.is_empty() {
-        lines.push(Line::from(vec![
-            Span::raw(COMPOSER_PREFIX),
-            Span::styled(
-                "Type your answer (optional)".to_owned(),
-                Style::default().add_modifier(Modifier::DIM),
-            ),
-        ]));
-    } else {
-        lines.extend(
-            visible_input_lines
-                .into_iter()
-                .enumerate()
-                .map(|(index, line)| {
-                    let prefix = if input_scroll_row == 0 && index == 0 {
-                        COMPOSER_PREFIX
-                    } else {
-                        COMPOSER_CONTINUATION_PREFIX
-                    };
-                    Line::from(vec![Span::raw(prefix), Span::raw(line)])
-                }),
-        );
-    }
+    let answer_start = measured_surface_height(&lines, width, u16::MAX);
+    let (answer, input_scroll_row) =
+        render_input_text(app, INPUT_PANEL_MAX_HEIGHT, "Type your answer (optional)");
+    lines.extend(answer.lines);
     lines.push(Line::from(""));
-    lines.push(question_hint_line(false));
+    lines.push(question_hint_line(!pending.choices.is_empty()));
 
     let (cursor_col, cursor_row) = app.input_cursor_position();
     let prefix_width = display_width(COMPOSER_PREFIX).min(usize::from(u16::MAX)) as u16;
