@@ -71,7 +71,9 @@ pub(super) fn desired_inline_viewport_height(
     screen_height: u16,
 ) -> u16 {
     let shell_height = bottom_shell_height(app, view_width.max(1));
-    let hard_max = screen_height.max(1);
+    // ANSI scrolling needs two distinct margins above the editor. With a
+    // full-height viewport a reset would silently discard committed lines.
+    let hard_max = screen_height.saturating_sub(2).max(1);
     let preferred_max = screen_height.saturating_sub(MIN_SCROLLBACK_HISTORY_HEIGHT);
     let min_live_height = u16::from(app.active_turn_is_live());
     let max_viewport_height = preferred_max
@@ -444,14 +446,18 @@ pub(super) fn draw_chat(frame: &mut custom_terminal::Frame<'_>, app: &mut ChatAp
         return;
     }
 
+    let scroll = bottom_surface.cursor.map_or(0, |(_, row)| {
+        row.saturating_sub(bottom_area.height.saturating_sub(1))
+    });
     let widget = Paragraph::new(Text::from(bottom_surface.lines))
+        .scroll((scroll, 0))
         .wrap(Wrap { trim: false })
         .style(Style::default().bg(BOTTOM_SURFACE_BACKGROUND));
     frame.render_widget(widget, bottom_area);
     if let Some((cursor_col, cursor_row)) = bottom_surface.cursor {
         frame.set_cursor_position((
             bottom_area.x + cursor_col.min(bottom_area.width.saturating_sub(1)),
-            bottom_area.y + cursor_row.min(bottom_area.height.saturating_sub(1)),
+            bottom_area.y + cursor_row.saturating_sub(scroll),
         ));
     }
 }
@@ -702,8 +708,16 @@ mod tests {
             let backend = TestWriteBackend::new(width, height);
             let mut terminal =
                 custom_terminal::Terminal::with_inline_viewport(backend, height).unwrap();
+            app.pending_scrollback_reset_lines = Some(vec![Line::from("prior reply")]);
+            let viewport = desired_inline_viewport_height(&mut app, width, height);
+            terminal.prepare_viewport(viewport).unwrap();
+            process_terminal_actions(&mut terminal, &mut app).unwrap();
             terminal.draw(|frame| draw_chat(frame, &mut app)).unwrap();
             let backend = terminal.backend_mut();
+            assert!(
+                backend.ansi_output().contains("prior reply"),
+                "{width}x{height}"
+            );
             assert!(
                 backend.ansi_output().contains("DRAFT-END"),
                 "{width}x{height}"
