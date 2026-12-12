@@ -4,12 +4,13 @@ use tokio::sync::mpsc::error::TryRecvError;
 impl ChatApp {
     pub(super) async fn poll_background(&mut self) -> Result<(), Box<dyn Error>> {
         self.poll_event_stream_background().await;
+        self.poll_send_completion().await?;
+        self.poll_message_submission_completion().await?;
+        // A failed queue read must not strand a draft on disconnect.
         if self.pending_session_load.is_none() {
             self.refresh_queue_cache(false).await?;
         }
         self.poll_session_load_completion().await?;
-        self.poll_send_completion().await?;
-        self.poll_message_submission_completion().await?;
         self.poll_command_completion().await?;
         self.poll_approval_completion().await?;
         Ok(())
@@ -92,14 +93,27 @@ impl ChatApp {
 
         let handle = self.pending_send.take().expect("pending send exists");
         self.pending_send_started_at = None;
+        self.pending_send_message_id = None;
         let was_shell_command = self.pending_shell_command.take().is_some();
 
         let outcome = match handle.await {
-            Ok(result) => result.map_err(|error| format!("send failed: {error}")),
+            Ok(Ok(PendingSendCompletion::MessageSubmitted(result))) => {
+                match self.finish_submission(result) {
+                    None => return Ok(()),
+                    Some(Ok(response)) => {
+                        return self
+                            .apply_message_submission_outcome(response, None, true)
+                            .await;
+                    }
+                    Some(Err(message)) => Err(message),
+                }
+            }
+            Ok(Ok(PendingSendCompletion::Ack)) => Ok(()),
+            Ok(Err(error)) => Err(format!("send failed: {error}")),
             Err(error) => Err(format!("send task failed: {error}")),
         };
         match outcome {
-            Ok(PendingSendCompletion::Ack) => {
+            Ok(()) => {
                 self.status = format!("Ready. {} messages loaded.", self.messages.len());
                 if self.last_metadata_refresh.elapsed() >= METADATA_REFRESH_INTERVAL {
                     self.refresh_metadata().await?;
@@ -126,10 +140,6 @@ impl ChatApp {
                     self.clear_task_status();
                 }
             }
-            Ok(PendingSendCompletion::MessageSubmitted(response)) => {
-                self.apply_message_submission_outcome(response, None, true)
-                    .await?;
-            }
             Err(message) => {
                 // An acknowledgement can fail after the journal already
                 // delivered the user's message and part of the model reply.
@@ -151,7 +161,9 @@ impl ChatApp {
         Ok(())
     }
 
-    async fn poll_message_submission_completion(&mut self) -> Result<(), Box<dyn Error>> {
+    pub(super) async fn poll_message_submission_completion(
+        &mut self,
+    ) -> Result<(), Box<dyn Error>> {
         let mut remaining = VecDeque::new();
         while let Some(pending) = self.pending_message_submissions.pop_front() {
             if !pending.handle.is_finished() {
@@ -163,15 +175,14 @@ impl ChatApp {
                 preview, handle, ..
             } = pending;
             match handle.await {
-                Ok(Ok(response)) => {
-                    self.apply_message_submission_outcome(response, Some(&preview), false)
-                        .await?;
-                }
-                Ok(Err(error)) => {
-                    self.show_error(format!(
-                        "message submission failed for `{preview}`: {error}"
-                    ));
-                }
+                Ok(result) => match self.finish_submission(result) {
+                    Some(Ok(response)) => {
+                        self.apply_message_submission_outcome(response, Some(&preview), false)
+                            .await?
+                    }
+                    Some(Err(message)) => self.show_error(message),
+                    None => {}
+                },
                 Err(error) => {
                     self.show_error(format!(
                         "message submission task failed for `{preview}`: {error}"
@@ -204,9 +215,7 @@ impl ChatApp {
                     self.cancel_requested = false;
                     self.show_notice("Turn cancelled.");
                 } else if let Some(preview) = preview {
-                    self.show_notice(format!(
-                        "Submitted `{preview}` and the server started it immediately."
-                    ));
+                    self.show_notice(format!("Submitted `{preview}`."));
                 }
             }
             SendMessageOutcome::Queued { position } => {

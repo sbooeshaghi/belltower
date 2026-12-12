@@ -15,6 +15,7 @@ mod markdown;
 mod markdown_render;
 mod markdown_stream;
 mod message_render;
+mod message_submission;
 mod pending_views;
 mod runtime_loop;
 mod session_loader;
@@ -64,8 +65,6 @@ use command_render::{
     render_tool_call_inspection_output, render_tree_output, render_turn_history_output,
     render_usage_output, render_workflow_output, turn_event_matches,
 };
-#[cfg(test)]
-use commands::session_readiness_summary;
 use commands::{
     CommandMenuItem, RawCommandMode, approval_scope_label, command_allowed_during_request,
     command_help_output, command_menu_items, completion_candidates_line, completion_for_input,
@@ -106,7 +105,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 use runtime_loop::{ChatExit, ChatOpenMode, run_chat};
 use session_loader::{
     load_full_transcript, load_session_state, matching_sessions, open_chat_session,
-    resolve_connection, resume_candidates, session_title, sorted_sessions,
+    resolve_new_session_model, resume_candidates, session_title, sorted_sessions,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
@@ -365,15 +364,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 display_name,
                 objective,
             } => {
-                let connection = resolve_connection(&client, connection, colocated).await?;
+                let (connection_id, model_id) =
+                    resolve_new_session_model(&client, connection, colocated).await?;
                 let response = client
                     .create_session(&CreateSessionRequest {
                         execution: None,
                         project_root: client
                             .resolve_project_root(Some(&project_root), colocated)
                             .await?,
-                        connection_id: connection,
-                        model_id: None,
+                        connection_id,
+                        model_id,
                         tool_mode: None,
                         display_name,
                         objective,
@@ -588,6 +588,7 @@ struct TaskStatusState {
 
 struct ChatApp {
     setup: setup::ChatSetup,
+    local_defaults: bool,
     client: BelltowerClient,
     session_id: SessionId,
     branch_id: BranchId,
@@ -636,7 +637,9 @@ struct ChatApp {
     detach_requested: bool,
     pending_send: Option<JoinHandle<std::result::Result<PendingSendCompletion, String>>>,
     pending_send_started_at: Option<Instant>,
+    pending_send_message_id: Option<bt_core::MessageId>,
     pending_message_submissions: VecDeque<PendingMessageSubmission>,
+    unconfirmed_messages: BTreeMap<bt_core::MessageId, (SessionId, SendMessageRequest)>,
     /// Slash commands running off the event loop. Commands fired while
     /// another is pending queue up here: the VecDeque preserves submission
     /// order, tasks are chained so they execute serially against the server,
@@ -831,14 +834,15 @@ impl ApprovalMenuChoice {
 
 #[derive(Debug)]
 struct PendingMessageSubmission {
+    message_id: bt_core::MessageId,
     branch_id: BranchId,
     preview: String,
-    handle: JoinHandle<std::result::Result<SendMessageResponse, String>>,
+    handle: JoinHandle<message_submission::SubmissionResult>,
 }
 
 #[derive(Debug)]
 enum PendingSendCompletion {
-    MessageSubmitted(SendMessageResponse),
+    MessageSubmitted(message_submission::SubmissionResult),
     Ack,
 }
 

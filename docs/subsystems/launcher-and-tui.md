@@ -185,6 +185,16 @@ This behavior should explicitly match Codex-style interaction.
 - The interactive check uses the selected connection when the user sends
   their first message. The model picker reuses its discovery results.
   Changing providers or models triggers a fresh check on the next send.
+- `/status` and `/doctor` report the current provider’s readiness and suggest a
+  recovery step when it is unavailable. The server health displayed by
+  `/doctor` only describes the connection to Belltower. The provider probe
+  checks its configured default, which can differ from the chat’s model.
+  If only the default is unavailable, the chat can use a model that the
+  host discovered on that provider. A fallback name alone is insufficient.
+- `/history [limit]` lists recent turns across the session, labeling each
+  turn with its branch.
+- The terminal offers remote access setup on Linux. On macOS, use Sharing
+  in the desktop app.
 - Creating a fresh chat session should take the narrow creation path and avoid
   listing or hydrating unrelated historical sessions; resume and explicit
   session selection remain the paths that need session-list reads.
@@ -219,6 +229,15 @@ This behavior should explicitly match Codex-style interaction.
   cursor. A session with a local draft remains reachable before its first
   journal event. A failed session load leaves the current draft available.
   `Ctrl-Y` restores text cut within the current session's composer.
+- If a message acknowledgement is lost, the terminal keeps the request in memory
+  until the host confirms it, reports it dropped, or the terminal exits. The
+  user can retry by submitting identical text in the same session and branch.
+  This reuses the original message ID and timestamp. Reconnecting or repeating
+  Enter while the send is pending never resubmits it. A journaled message counts
+  as confirmation if its HTTP response fails. An unconfirmed draft returns to
+  the chat composer, even behind a pending question. If the user has begun
+  typing, `Ctrl-Y` can insert the previous message instead.
+  After a dropped queue entry, the next explicit send gets a fresh ID.
 - `/inspect tool <call-id>` drills into a specific tool call in detail without rerendering prior transcript output.
 - Humans and agents should share the same inspection concept and data model.
 
@@ -248,7 +267,7 @@ This behavior should explicitly match Codex-style interaction.
   `/status`, `/models`, and `/doctor` are the explicit readiness/model
   inspection surfaces. The queued request snapshots the invocation branch, so
   a later UI branch change cannot misattribute `session.settings.updated`.
-- `/defaults` is the global-defaults surface for future sessions and writes `~/.config/belltower/config.toml`.
+- `/defaults` writes future local chat defaults to `~/.config/belltower/config.toml`. Opening a new local chat with `/new` or Ctrl+T reads the current default connection and its model. With an explicit `--server`, a new chat keeps the selected connection and uses the host's default model for it. `/defaults` directs the user to a local chat and keeps the client’s configuration out of the host journal.
 - persisted default models should be validated against the canonical discoverable model inventory for that connection when discovery is available, rather than accepting arbitrary catalog or typed model ids.
 - Approval resolution is contextual rather than slash-first:
   - approve/deny choices are driven from the approval chooser when a tool call pauses

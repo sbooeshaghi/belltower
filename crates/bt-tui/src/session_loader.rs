@@ -46,16 +46,8 @@ pub(super) async fn open_chat_session(
     let project_root = client
         .resolve_project_root(args.project_root.as_deref(), colocated)
         .await?;
-    let connection_id = resolve_connection(client, args.connection.clone(), colocated).await?;
-    let model_id = if args.local_setup {
-        BelltowerConfig::load(None)?
-            .connections
-            .into_iter()
-            .find(|c| c.id == connection_id)
-            .map(|c| c.default_model)
-    } else {
-        None
-    };
+    let (connection_id, model_id) =
+        resolve_new_session_model(client, args.connection.clone(), colocated).await?;
     let created = client
         .create_session(&CreateSessionRequest {
             execution: None,
@@ -75,20 +67,32 @@ pub(super) async fn open_chat_session(
     }))
 }
 
-pub(super) async fn resolve_connection(
+pub(super) async fn resolve_new_session_model(
     client: &BelltowerClient,
     selected: Option<ConnectionId>,
-    colocated: bool,
-) -> Result<ConnectionId, Box<dyn Error>> {
-    match selected {
-        Some(id) => Ok(id),
-        None if colocated => Ok(BelltowerConfig::load(None)?.defaults.default_connection),
-        None => Ok(client
-            .status_inspection()
-            .await?
-            .inspection
-            .default_connection),
+    local_defaults: bool,
+) -> Result<(ConnectionId, Option<String>), Box<dyn Error>> {
+    if local_defaults {
+        let config = BelltowerConfig::load(None)?;
+        let connection_id = selected.unwrap_or(config.defaults.default_connection);
+        let model_id = config
+            .connections
+            .into_iter()
+            .find(|connection| connection.id == connection_id)
+            .map(|connection| connection.default_model);
+        return Ok((connection_id, model_id));
     }
+    let connection_id = match selected {
+        Some(id) => id,
+        None => {
+            client
+                .status_inspection()
+                .await?
+                .inspection
+                .default_connection
+        }
+    };
+    Ok((connection_id, None))
 }
 
 pub(super) async fn active_or_default_branch_id(

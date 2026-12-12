@@ -159,7 +159,7 @@ impl ChatApp {
                 (Some("model"), None) => self.request_setup("model"),
                 (Some("search"), None) => self.request_setup("search"),
                 (Some("access"), None) => self.request_setup("access"),
-                _ => self.show_notice("Use /setup, /setup model, /setup search or /setup access."),
+                _ => self.show_notice(format!("Use {}", crate::commands::command_usage(command))),
             },
             "doctor" => {
                 self.render_doctor_command(trimmed);
@@ -478,6 +478,10 @@ impl ChatApp {
                     false,
                     Some(trimmed),
                 );
+            }
+            "defaults" if !self.local_defaults => {
+                // Local configuration and its path must never enter a remote journal.
+                self.show_notice("This host sets its own defaults. Use /defaults in a local chat.");
             }
             "defaults" => match parts.next() {
                 None => {

@@ -171,7 +171,7 @@ default_connection = "local"
 summary_connection = "local"
 
 [models.backends.ollama]
-enabled = false
+base_url = "http://127.0.0.1:${mock_port}"
 
 [models.backends.lm_studio]
 enabled = false
@@ -184,8 +184,8 @@ provider = "openai-compatible"
 base_url = "http://127.0.0.1:${mock_port}/v1"
 default_model = "bt-tui-mock"
 auth_sources = []
-model_fallbacks = ["bt-tui-mock"]
-discoverable_model_selectors = [{ kind = "exact", value = "bt-tui-mock" }]
+model_fallbacks = ["bt-tui-mock", "bt-tui-mock-alt"]
+discoverable_model_selectors = [{ kind = "exact", value = "bt-tui-mock" }, { kind = "exact", value = "bt-tui-mock-alt" }]
 EOF
 
   BELLTOWER_CONFIG_DIR="$config_dir" \
@@ -248,7 +248,7 @@ EOF
     | python3 -c 'import json, sys; assert not json.load(sys.stdin)["sessions"], "Drafts created session activity"'
 
   send_line "$tmux_session" "/doctor"
-  wait_for_pane_text "$tmux_session" "Doctor status=ok"
+  wait_for_pane_text "$tmux_session" "Doctor server=ok"
   send_line "$tmux_session" "/use local bt-tui-mock"
   wait_for_pane_text "$tmux_session" "Using local (bt-tui-mock)"
 
@@ -347,6 +347,28 @@ PY
 
   printf '\n==> TUI tmux acceptance captured pane\n'
   capture_tmux "$tmux_session" | tail -n 80
+
+  # The launcher uses --local-setup when it hands its private server URL to bt-tui.
+  local explicit_pane
+  explicit_pane="$(tmux display-message -p -t "$tmux_session" '#{pane_id}')"
+  local local_pane
+  local_pane="$(tmux new-window -d -P -F '#{pane_id}' -t "$tmux_session" -n local-defaults \
+    "cd \"$root\" && BELLTOWER_CONFIG_DIR=\"$config_dir\" \"$temp_dir/bt-tui\" --server \"http://127.0.0.1:${server_port}/\" chat --project-root \"$temp_dir\" --local-setup --no-setup")"
+  wait_for_pane_text "$local_pane" "Ask a question"
+  send_line "$local_pane" "/defaults use local bt-tui-mock-alt"
+  wait_for_pane_text "$local_pane" "Saved defaults connection=local model=bt-tui-mock-alt"
+  send_line "$local_pane" "model-selection-existing-chat"
+  wait_for_pane_text "$local_pane" "Model bt-tui-mock received model-selection-existing-chat."
+  send_line "$local_pane" "/new"
+  wait_for_pane_text "$local_pane" "• New chat"
+  send_line "$local_pane" "model-selection-new-local-chat"
+  wait_for_pane_text "$local_pane" "Model bt-tui-mock-alt received model-selection-new-local-chat."
+
+  send_line "$explicit_pane" "/new"
+  wait_for_pane_text "$explicit_pane" "• New chat"
+  send_line "$explicit_pane" "model-selection-new-explicit-server-chat"
+  wait_for_pane_text "$explicit_pane" "Model bt-tui-mock received model-selection-new-explicit-server-chat."
+  printf '\n==> TUI fresh chat model defaults passed\n'
 }
 
 case "${1:-deterministic}" in
