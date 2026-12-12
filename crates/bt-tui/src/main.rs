@@ -539,8 +539,7 @@ struct BottomShellState {
     chat_before_question: Option<ComposerState>,
     command_menu_selection: usize,
     command_menu_scroll_top: usize,
-    approval_menu_selection: usize,
-    question_choice_selection: usize,
+    prompt_selection: Option<usize>,
     bottom_panel_view_width: u16,
 }
 
@@ -552,8 +551,7 @@ impl Default for BottomShellState {
             chat_before_question: None,
             command_menu_selection: 0,
             command_menu_scroll_top: 0,
-            approval_menu_selection: 0,
-            question_choice_selection: 0,
+            prompt_selection: None,
             bottom_panel_view_width: DEFAULT_TEXT_VIEW_WIDTH,
         }
     }

@@ -182,12 +182,16 @@ fn render_bottom_surface_content(app: &ChatApp) -> BottomSurfaceView {
             short_id_string(&pending.call_id.to_string()),
             detail
         ))];
+        if app.bottom_shell.prompt_selection.is_none() {
+            lines.push(Line::from("Request changed. Use ↑/↓ to choose."));
+        }
         lines.extend(
             ApprovalMenuChoice::all()
                 .iter()
                 .enumerate()
                 .map(|(index, choice)| {
-                    let style = if index == app.bottom_shell.approval_menu_selection {
+                    let selected = Some(index) == app.bottom_shell.prompt_selection;
+                    let style = if selected {
                         Style::default().add_modifier(Modifier::BOLD)
                     } else {
                         Style::default()
@@ -195,7 +199,7 @@ fn render_bottom_surface_content(app: &ChatApp) -> BottomSurfaceView {
                     Line::from(Span::styled(
                         render_approval_menu_entry(
                             *choice,
-                            index == app.bottom_shell.approval_menu_selection,
+                            selected,
                             usize::from(app.bottom_panel_view_width()),
                         ),
                         style,
@@ -395,12 +399,12 @@ fn render_question_surface(
     lines.push(Line::from(""));
 
     if !pending.choices.is_empty() {
-        let selected = app.bottom_shell.question_choice_selection;
+        let selected = app.bottom_shell.prompt_selection;
         let label_width = question_choice_label_width(&pending.choices);
         for (index, choice) in pending.choices.iter().enumerate() {
             lines.push(Line::from(render_question_choice_line(
                 index,
-                selected == index,
+                selected == Some(index),
                 label_width,
                 choice,
                 usize::from(width),
@@ -408,7 +412,11 @@ fn render_question_surface(
         }
         lines.push(Line::from(""));
         if app.composer.input.is_empty() {
-            lines.push(question_hint_line(true));
+            lines.push(if selected.is_some() {
+                question_hint_line(true)
+            } else {
+                Line::from("Question changed. Use ↑/↓ or type an answer.")
+            });
             return (lines, None);
         }
     }

@@ -2500,11 +2500,28 @@ fn approval_menu_uses_canonical_queue_inspection() {
     let text = lines_to_text(&panel.lines);
     assert!(text.contains("approval: shell"));
     assert!(text.contains("cargo test"));
-    app.select_next_approval_choice();
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        app.handle_key(enter),
+        Some(ChatAction::ApproveLastPendingOnce)
+    );
+    for _ in 0..3 {
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    }
+    assert_eq!(app.handle_key(enter), Some(ChatAction::DenyLastPending));
+    // Another participant resolved this request. The provider reused its call ID.
+    app.handle_paste("/status");
     let mut replacement = app.queue_inspection.clone().unwrap();
     replacement.pending_approvals[0].request_seq += 1;
+    app.apply_queue_inspection(replacement.clone());
     app.apply_queue_inspection(replacement);
-    assert_eq!(app.bottom_shell.approval_menu_selection, 0);
+    let panel = lines_to_text(&render_bottom_panel(&app).lines);
+    assert!(panel.contains("Use ↑/↓"));
+    assert!(!panel.contains("› Approve"));
+    assert_eq!(app.handle_key(enter), None);
+    assert_eq!(app.composer.input, "/status");
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(app.handle_key(enter), Some(ChatAction::DenyLastPending));
 }
 
 #[test]
@@ -2554,7 +2571,7 @@ fn approval_menu_surfaces_over_draft_input_and_slash_menu() {
     assert!(lines_to_text(&panel.lines).contains("approval: shell"));
 
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    assert_eq!(app.bottom_shell.approval_menu_selection, 1);
+    assert_eq!(app.bottom_shell.prompt_selection, Some(1));
     assert_eq!(
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
         Some(ChatAction::ApproveLastPendingSession)
@@ -2601,7 +2618,7 @@ async fn approval_menu_resolves_while_send_is_in_flight() {
     assert_eq!(render_bottom_panel(&app).kind, BottomSurfaceKind::Approval);
 
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    assert_eq!(app.bottom_shell.approval_menu_selection, 1);
+    assert_eq!(app.bottom_shell.prompt_selection, Some(1));
 
     app.start_resolve_last_pending(true, bt_core::ApprovalScope::Once, None)
         .await
@@ -2739,8 +2756,8 @@ fn question_choice_selection_uses_arrow_keys() {
     assert!(text.contains("› 2.  safe"));
 }
 
-#[test]
-fn question_drafts_stay_with_the_displayed_prompt() {
+#[tokio::test]
+async fn question_drafts_stay_with_the_displayed_prompt() {
     let mut app = test_app();
     app.handle_paste("original chat draft");
     app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
@@ -2768,14 +2785,18 @@ fn question_drafts_stay_with_the_displayed_prompt() {
     app.flush_pending_escape_prefix_if_expired(
         Instant::now() + ESCAPE_PREFIX_TIMEOUT + Duration::from_millis(1),
     );
-    app.select_next_question_choice();
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     app.handle_paste("my answer");
     app.apply_queue_inspection(queue.clone());
     assert_eq!(app.composer.input, "my answer");
-    assert_eq!(app.bottom_shell.question_choice_selection, 1);
+    assert_eq!(app.bottom_shell.prompt_selection, Some(1));
     queue.pending_inputs[0].request_seq += 1;
     app.apply_queue_inspection(queue.clone());
-    assert_eq!(app.bottom_shell.question_choice_selection, 0);
+    assert!(app.selected_question_choice().is_none());
+    app.send_input().await.unwrap();
+    assert!(app.pending_send.is_none());
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.selected_question_choice().as_deref(), Some("a"));
     assert!(app.composer.input.is_empty());
     app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));
     assert_eq!(app.composer.input, "my answer");

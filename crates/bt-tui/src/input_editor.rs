@@ -1109,8 +1109,10 @@ impl ChatApp {
     }
 
     fn submit_from_composer(&mut self) -> Option<ChatAction> {
-        if let Some(choice) = self.selected_approval_choice() {
-            Some(choice.to_chat_action())
+        if self.approval_menu_is_active() {
+            ApprovalMenuChoice::all()
+                .get(self.bottom_shell.prompt_selection?)
+                .map(|choice| choice.to_chat_action())
         } else if self.composer.input.trim_start().starts_with('/') {
             if let Some(query) = self.composer.input.strip_prefix("/resume ")
                 && self.current_command_menu_items().is_empty()
@@ -1145,18 +1147,11 @@ impl ChatApp {
     }
 
     fn navigate_up_in_composer(&mut self) {
-        if self.approval_menu_is_active() {
-            self.select_previous_approval_choice();
-        } else if self.should_show_command_menu() {
+        if self.move_prompt_selection(-1) {
+            return;
+        }
+        if self.should_show_command_menu() {
             self.select_previous_command_menu_item();
-        } else if self.composer.input.is_empty()
-            && self.question_panel_is_active()
-            && self
-                .pending_inputs
-                .first()
-                .is_some_and(|pending| !pending.choices.is_empty())
-        {
-            self.select_previous_question_choice();
         } else if self.composer.history_browse_index.is_none()
             && self.move_input_cursor_vertical(-1)
         {
@@ -1169,18 +1164,11 @@ impl ChatApp {
     }
 
     fn navigate_down_in_composer(&mut self) {
-        if self.approval_menu_is_active() {
-            self.select_next_approval_choice();
-        } else if self.should_show_command_menu() {
+        if self.move_prompt_selection(1) {
+            return;
+        }
+        if self.should_show_command_menu() {
             self.select_next_command_menu_item();
-        } else if self.composer.input.is_empty()
-            && self.question_panel_is_active()
-            && self
-                .pending_inputs
-                .first()
-                .is_some_and(|pending| !pending.choices.is_empty())
-        {
-            self.select_next_question_choice();
         } else if self.composer.history_browse_index.is_none() && self.move_input_cursor_vertical(1)
         {
             // See navigate_up_in_composer: Down stays inside multiline drafts

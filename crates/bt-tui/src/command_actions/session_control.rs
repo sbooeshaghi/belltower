@@ -831,8 +831,6 @@ impl ChatApp {
         self.cancel_requested = false;
         self.bottom_shell.command_menu_selection = 0;
         self.bottom_shell.command_menu_scroll_top = 0;
-        self.bottom_shell.approval_menu_selection = 0;
-        self.bottom_shell.question_choice_selection = 0;
         self.committed_history_entries.clear();
         self.printed_message_ids.clear();
         self.printed_tool_call_ids.clear();
