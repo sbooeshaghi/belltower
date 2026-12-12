@@ -286,11 +286,11 @@ Current `bt-tui` code ownership is intentionally split along those same seams:
 - [`crates/bt-tui/src/message_render.rs`](../../crates/bt-tui/src/message_render.rs) owns transcript formatting policy for user/assistant/tool/error/structured output and live delta previews
 - [`crates/bt-tui/src/pending_views.rs`](../../crates/bt-tui/src/pending_views.rs) owns transcript-derived pending tool projections and compact tool-detail summaries for non-`ask` tools
 - [`crates/bt-tui/src/stream_state.rs`](../../crates/bt-tui/src/stream_state.rs) owns event-stream lifecycle, optimistic/canonical reconciliation, and scrollback queueing
-- [`crates/bt-tui/src/background_tasks.rs`](../../crates/bt-tui/src/background_tasks.rs) owns background task polling for reconnect, session-load completion, history backfill, sends, and approval resolution
+- [`crates/bt-tui/src/background_tasks.rs`](../../crates/bt-tui/src/background_tasks.rs) owns background task polling for reconnect, session-load completion, sends, and approval resolution
 - [`crates/bt-tui/src/session_loader.rs`](../../crates/bt-tui/src/session_loader.rs) owns session-open/resume selection, transcript bootstrap/loading, and session-title/readiness helpers
 - [`crates/bt-tui/src/session_state.rs`](../../crates/bt-tui/src/session_state.rs) owns transcript refresh, metadata/readiness/MCP refresh, canonical queue inspection refresh, and pending approval/input cache maintenance
 - [`crates/bt-tui/src/text_utils.rs`](../../crates/bt-tui/src/text_utils.rs) owns reusable text wrapping, cursor movement, short-id rendering, tool-mode parsing, and truncation helpers
-- [`crates/bt-tui/src/transcript_helpers.rs`](../../crates/bt-tui/src/transcript_helpers.rs) owns transcript merge helpers, operator-command dedupe keys, and local error coalescing helpers
+- [`crates/bt-tui/src/transcript_helpers.rs`](../../crates/bt-tui/src/transcript_helpers.rs) owns operator-command dedupe keys and local error coalescing helpers
 - [`crates/bt-tui/src/transcript_view.rs`](../../crates/bt-tui/src/transcript_view.rs) owns transcript projection, immutable tail selection, and scrollback insertion inputs
 - [`crates/bt-tui/src/input_editor.rs`](../../crates/bt-tui/src/input_editor.rs) owns multiline composer editing, input history browsing, slash-menu navigation behavior, and the table-driven shell/editing keybindings
 - [`crates/bt-tui/src/tests.rs`](../../crates/bt-tui/src/tests.rs) now owns the unit test module that previously lived inline in `main.rs`

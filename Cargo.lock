@@ -386,6 +386,7 @@ dependencies = [
  "axum",
  "bt-core",
  "camino",
+ "futures-util",
  "reqwest",
  "serde",
  "serde_json",

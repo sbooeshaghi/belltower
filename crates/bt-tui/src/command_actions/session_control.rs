@@ -50,6 +50,20 @@ pub(crate) fn validate_default_model(
     ))
 }
 
+async fn load_branch_selection(
+    client: BelltowerClient,
+    session_id: SessionId,
+    branch_id: BranchId,
+    notice: String,
+) -> Result<CommandOutcome, String> {
+    let transcript = load_full_transcript(client, session_id, branch_id).await?;
+    Ok(CommandOutcome::BranchSelected {
+        branch_id,
+        transcript,
+        notice,
+    })
+}
+
 impl ChatApp {
     pub(crate) async fn record_operator_command(
         &mut self,
@@ -497,9 +511,6 @@ impl ChatApp {
     }
 
     pub(crate) fn cycle_branch(&mut self, direction: isize) {
-        if let Some(task) = self.pending_history_backfill.take() {
-            task.abort();
-        }
         let client = self.client.clone();
         let session_id = self.session_id;
         let known_branches = self.branches.clone();
@@ -535,9 +546,11 @@ impl ChatApp {
                 )
                 .await
                 .map_err(|error| error.to_string())?;
-            Ok(CommandOutcome::BranchActivated {
-                branch_id: next_branch,
-            })
+            let notice = format!(
+                "Switched to branch {}",
+                short_id_string(&next_branch.to_string())
+            );
+            load_branch_selection(client, session_id, next_branch, notice).await
         });
     }
 
@@ -584,9 +597,6 @@ impl ChatApp {
     }
 
     pub(crate) fn create_branch(&mut self, raw_input: Option<&str>) {
-        if let Some(task) = self.pending_history_backfill.take() {
-            task.abort();
-        }
         let previous_branch = self.branch_id;
         let client = self.client.clone();
         let session_id = self.session_id;
@@ -615,7 +625,7 @@ impl ChatApp {
                 record_slash_command(&client, session_id, branch_id, raw, notice.clone(), true)
                     .await?;
             }
-            Ok(CommandOutcome::BranchCreated { branch_id, notice })
+            load_branch_selection(client, session_id, branch_id, notice).await
         });
     }
 
@@ -707,28 +717,16 @@ impl ChatApp {
         self.connection_id = loaded.session.connection_id.clone();
         self.tool_mode = loaded.session.tool_mode;
         self.connection_model = loaded.connection_model;
-        self.messages = loaded.messages;
-        self.message_seq_ids = loaded.message_seq_ids;
-        self.operator_commands = loaded.operator_commands;
-        self.has_more_history_before = loaded.has_more_history_before;
         self.update_session_list(loaded.sessions);
         self.branches = loaded.branches;
         self.connections = loaded.connections;
         self.connection_models = loaded.connection_models;
-        self.last_event_id = loaded.last_event_id;
-        self.status = format!("Ready. {} messages loaded.", self.messages.len());
-        self.last_refresh = Instant::now();
         self.last_metadata_refresh = Instant::now();
         self.apply_queue_inspection(loaded.queue_inspection);
         self.last_queue_refresh = Instant::now();
         self.queue_refresh_requested = false;
-        self.refresh_tool_views();
-        self.on_messages_changed();
-        self.rebuild_committed_history_for_scrollback_reset();
-        self.request_scrollback_reset(true);
-        self.resume_follow_lock = true;
-        self.post_resume_layout_sync_pending = true;
-        self.ensure_event_stream().await?;
+        self.apply_loaded_transcript(loaded.transcript);
+        self.ensure_event_stream();
         if let Some(raw_input) = raw_input {
             self.record_operator_command(
                 &raw_input,
@@ -748,12 +746,36 @@ impl ChatApp {
         self.auto_follow_messages = true;
     }
 
+    pub(crate) fn install_transcript(&mut self, transcript: LoadedTranscript) {
+        self.messages = transcript.messages;
+        self.message_seq_ids = transcript.message_seq_ids;
+        self.operator_commands = transcript.operator_commands;
+        self.last_event_id = transcript.last_event_id;
+        self.status = format!("Ready. {} messages loaded.", self.messages.len());
+        self.last_refresh = Instant::now();
+        self.refresh_tool_views();
+        self.on_messages_changed();
+    }
+
+    pub(crate) fn apply_loaded_transcript(&mut self, transcript: LoadedTranscript) {
+        self.install_transcript(transcript);
+        self.rebuild_committed_history_for_scrollback_reset();
+        self.request_scrollback_reset(true);
+        self.resume_follow_lock = true;
+        self.post_resume_layout_sync_pending = true;
+    }
+
     pub(crate) fn reset_transcript_view_state(&mut self) {
+        // A selection may have loaded in the background while the old stream
+        // advanced. Reconnect from the selected transcript's own cursor.
+        self.stop_event_stream();
+        self.last_event_id = None;
+        self.stream_retry_at = None;
+        self.stream_retry_attempt = 0;
+        self.active_turn = ActiveTurnState::default();
+        self.adaptive_chunking.reset();
+        self.clear_task_status();
         self.auto_follow_messages = true;
-        self.active_turn.live = false;
-        self.clear_live_turn_boundary();
-        self.clear_live_turn_items();
-        self.active_turn.pending_user_message_id = None;
         self.pending_history_entries.clear();
         self.resume_follow_lock = false;
         self.post_resume_layout_sync_pending = false;
@@ -761,9 +783,12 @@ impl ChatApp {
         self.pending_visible_clear = false;
         self.pending_scrollback_reset_text = None;
         self.pending_scrollback_reset_lines = None;
-        self.active_turn.completion_text.clear();
-        self.active_turn.deferred_streaming_assistant_text.clear();
-        self.active_turn.deferred_canonical_assistant_text = None;
+        self.pending_approvals.clear();
+        self.change_question_draft(false);
+        self.pending_inputs.clear();
+        self.queue_inspection = None;
+        self.queue_refresh_requested = true;
+        self.resolving_tools.clear();
     }
 
     pub(crate) fn switch_session(&mut self, session_id: SessionId) {
@@ -783,21 +808,11 @@ impl ChatApp {
         }
         self.switch_session_draft(session_id);
         self.session_id = session_id;
-        self.reset_event_stream();
-        if let Some(task) = self.pending_history_backfill.take() {
-            task.abort();
-        }
         self.reset_transcript_view_state();
         self.messages.clear();
         self.message_seq_ids.clear();
         self.operator_commands.clear();
-        self.has_more_history_before = false;
         self.pending_tools.clear();
-        self.pending_approvals.clear();
-        self.pending_inputs.clear();
-        self.queue_inspection = None;
-        self.queue_refresh_requested = true;
-        self.resolving_tools.clear();
         while let Some(pending) = self.pending_message_submissions.pop_front() {
             pending.handle.abort();
         }

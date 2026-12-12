@@ -3,12 +3,11 @@ use tokio::sync::mpsc::error::TryRecvError;
 
 impl ChatApp {
     pub(super) async fn poll_background(&mut self) -> Result<(), Box<dyn Error>> {
-        self.poll_event_stream_background().await?;
+        self.poll_event_stream_background().await;
         if self.pending_session_load.is_none() {
             self.refresh_queue_cache(false).await?;
         }
         self.poll_session_load_completion().await?;
-        self.poll_history_backfill_completion().await?;
         self.poll_send_completion().await?;
         self.poll_message_submission_completion().await?;
         self.poll_command_completion().await?;
@@ -16,48 +15,36 @@ impl ChatApp {
         Ok(())
     }
 
-    async fn poll_event_stream_background(&mut self) -> Result<(), Box<dyn Error>> {
+    async fn poll_event_stream_background(&mut self) {
         if self.pending_session_load.is_none() {
-            self.ensure_event_stream().await?;
+            self.ensure_event_stream();
         }
 
-        let mut updates = Vec::new();
-        let mut disconnected = false;
-        if let Some(receiver) = self.stream_updates.as_mut() {
-            loop {
-                match receiver.try_recv() {
-                    Ok(update) => updates.push(update),
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        disconnected = true;
-                        break;
+        // Keep keyboard input responsive during large replays.
+        for _ in 0..EVENT_STREAM_CAPACITY {
+            let Some(stream) = self.event_stream.as_mut() else {
+                break;
+            };
+            match stream.events.try_recv() {
+                Ok(event) => {
+                    if event.seq_id > self.last_event_id {
+                        self.stream_retry_attempt = 0;
                     }
+                    self.apply_stream_event(event);
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    let stream = self.event_stream.take().expect("polled an open stream");
+                    match stream.task.await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(message)) => self.show_error(message),
+                        Err(error) => self.show_error(format!("event stream task failed: {error}")),
+                    }
+                    self.schedule_stream_retry();
+                    break;
                 }
             }
         }
-
-        for update in updates {
-            self.apply_stream_update(update);
-        }
-
-        if disconnected {
-            self.stop_event_stream();
-            self.schedule_stream_retry();
-        }
-
-        if self
-            .stream_task
-            .as_ref()
-            .is_some_and(|task| task.is_finished())
-        {
-            let task = self.stream_task.take().expect("stream task exists");
-            let _ = task.await;
-            if self.stream_updates.is_none() {
-                self.schedule_stream_retry();
-            }
-        }
-
-        Ok(())
     }
 
     async fn poll_session_load_completion(&mut self) -> Result<(), Box<dyn Error>> {
@@ -81,48 +68,13 @@ impl ChatApp {
                 self.pending_resume_command_raw_input = None;
                 self.show_error(format!("session switch failed: {error}"));
                 self.status = format!("Ready. {} messages loaded.", self.messages.len());
-                self.ensure_event_stream().await?;
+                self.ensure_event_stream();
             }
             Err(error) => {
                 self.pending_resume_command_raw_input = None;
                 self.show_error(format!("session switch task failed: {error}"));
                 self.status = format!("Ready. {} messages loaded.", self.messages.len());
-                self.ensure_event_stream().await?;
-            }
-        }
-
-        Ok(())
-    }
-
-    async fn poll_history_backfill_completion(&mut self) -> Result<(), Box<dyn Error>> {
-        if !self
-            .pending_history_backfill
-            .as_ref()
-            .is_some_and(|handle| handle.is_finished())
-        {
-            return Ok(());
-        }
-
-        let handle = self
-            .pending_history_backfill
-            .take()
-            .expect("pending history backfill exists");
-        match handle.await {
-            Ok(Ok(page)) => {
-                let added_messages = page.messages.len();
-                let added_commands = page.operator_commands.len();
-                self.prepend_older_transcript_page(page);
-                self.refresh_tool_views();
-                self.show_notice(format!(
-                    "Loaded older history: {} messages, {} commands.",
-                    added_messages, added_commands
-                ));
-            }
-            Ok(Err(error)) => {
-                self.show_error(format!("history backfill failed: {error}"));
-            }
-            Err(error) => {
-                self.show_error(format!("history backfill task failed: {error}"));
+                self.ensure_event_stream();
             }
         }
 
@@ -142,8 +94,12 @@ impl ChatApp {
         self.pending_send_started_at = None;
         let was_shell_command = self.pending_shell_command.take().is_some();
 
-        match handle.await {
-            Ok(Ok(PendingSendCompletion::Ack)) => {
+        let outcome = match handle.await {
+            Ok(result) => result.map_err(|error| format!("send failed: {error}")),
+            Err(error) => Err(format!("send task failed: {error}")),
+        };
+        match outcome {
+            Ok(PendingSendCompletion::Ack) => {
                 self.status = format!("Ready. {} messages loaded.", self.messages.len());
                 if self.last_metadata_refresh.elapsed() >= METADATA_REFRESH_INTERVAL {
                     self.refresh_metadata().await?;
@@ -170,27 +126,25 @@ impl ChatApp {
                     self.clear_task_status();
                 }
             }
-            Ok(Ok(PendingSendCompletion::MessageSubmitted(response))) => {
+            Ok(PendingSendCompletion::MessageSubmitted(response)) => {
                 self.apply_message_submission_outcome(response, None, true)
                     .await?;
             }
-            Ok(Err(error)) => {
-                self.active_turn.live = false;
-                self.clear_live_turn_items();
+            Err(message) => {
+                // An acknowledgement can fail after the journal already
+                // delivered the user's message and part of the model reply.
+                if self.active_turn.pending_user_message_id.is_some()
+                    || was_shell_command
+                    || !self.pending_inputs.is_empty()
+                {
+                    self.active_turn.live = false;
+                    self.clear_live_turn_items();
+                    self.remove_optimistic_user_message();
+                    self.clear_task_status();
+                }
                 self.cancel_requested = false;
-                self.remove_optimistic_user_message();
-                self.clear_task_status();
-                self.show_error(format!("send failed: {error}"));
-                self.refresh().await?;
-            }
-            Err(error) => {
-                self.active_turn.live = false;
-                self.clear_live_turn_items();
-                self.cancel_requested = false;
-                self.remove_optimistic_user_message();
-                self.clear_task_status();
-                self.show_error(format!("send task failed: {error}"));
-                self.refresh().await?;
+                self.show_error(message);
+                self.request_transcript_refresh(None);
             }
         }
 
@@ -205,7 +159,9 @@ impl ChatApp {
                 continue;
             }
 
-            let PendingMessageSubmission { preview, handle } = pending;
+            let PendingMessageSubmission {
+                preview, handle, ..
+            } = pending;
             match handle.await {
                 Ok(Ok(response)) => {
                     self.apply_message_submission_outcome(response, Some(&preview), false)
@@ -234,6 +190,9 @@ impl ChatApp {
         optimistic: bool,
     ) -> Result<(), Box<dyn Error>> {
         self.request_queue_refresh();
+        if response.session_id != self.session_id || response.branch_id != self.branch_id {
+            return Ok(());
+        }
         self.status = format!("Ready. {} messages loaded.", self.messages.len());
         if self.last_metadata_refresh.elapsed() >= METADATA_REFRESH_INTERVAL {
             self.refresh_metadata().await?;

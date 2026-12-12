@@ -1213,22 +1213,21 @@ impl ChatApp {
         });
     }
 
-    /// Reload the transcript off the event loop (`/refresh` and the refresh
-    /// keybinding). The command records only when invoked as a slash command,
-    /// matching the old inline behavior.
+    /// Catch up from the last consumed event without blocking input.
+    /// Only an explicit slash command records a new command in the transcript.
     pub(super) fn request_transcript_refresh(&mut self, raw_input: Option<&str>) {
         let client = self.client.clone();
         let session_id = self.session_id;
         let branch_id = self.branch_id;
-        let load_full = self.messages.is_empty() && self.operator_commands.is_empty();
+        let last_event_id = self.last_event_id;
         let raw = raw_input.map(str::to_owned);
         let label = raw_input.map_or_else(|| "refresh".to_owned(), command_label);
         self.enqueue_pending_command(label, raw.clone(), async move {
-            let page = if load_full {
-                load_full_transcript(client.clone(), session_id, branch_id).await?
-            } else {
-                load_transcript_page(client.clone(), session_id, branch_id, None).await?
-            };
+            let events = client
+                .session_events(session_id, last_event_id)
+                .await
+                .map_err(|error| error.to_string())?
+                .events;
             let notice = if let Some(raw) = raw.as_deref() {
                 let message = "Refreshed session state.".to_owned();
                 record_slash_command(&client, session_id, branch_id, raw, message.clone(), true)
@@ -1237,7 +1236,11 @@ impl ChatApp {
             } else {
                 None
             };
-            Ok(CommandOutcome::TranscriptRefreshed { page, notice })
+            Ok(CommandOutcome::TranscriptRefreshed {
+                branch_id,
+                events,
+                notice,
+            })
         });
     }
 

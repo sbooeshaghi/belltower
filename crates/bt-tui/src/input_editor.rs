@@ -1348,6 +1348,7 @@ impl ChatApp {
         let branch_id = self.branch_id;
         self.pending_message_submissions
             .push_back(PendingMessageSubmission {
+                branch_id,
                 preview,
                 handle: tokio::spawn(async move {
                     client

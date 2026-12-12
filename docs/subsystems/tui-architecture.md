@@ -185,7 +185,7 @@ It is maintaining a coherent operator-facing transcript while reconciling:
 - canonical server events
 - streaming deltas
 - reconnect catch-up
-- transcript page loads and merges
+- transcript loads on startup and branch or session selection
 
 The current implementation keeps `ChatApp` as the protocol/session integrator while splitting local TUI concerns into explicit state owners:
 
@@ -206,7 +206,7 @@ When the operator sends a prompt:
 This same reconciliation must hold across:
 
 - live event-stream delivery
-- transcript page merges
+- manual refresh and send recovery
 - reconnect catch-up
 
 ### Streaming Flow
@@ -239,9 +239,23 @@ It should not be:
 - clip live text
 - replay older content
 
+### Loading and refreshing history
+
+On startup or a local selection, the TUI pages backward through messages and
+operator commands independently. It orders and deduplicates each by journal
+sequence. The earlier of the two initial session heads is their common snapshot.
+Newer events arrive through replay. Manual refresh, recovery after a failed send
+and fallback polling read committed events after the last consumed sequence.
+A page's session head may be ahead of the returned events and never advances
+the live cursor on its own.
+
 ### Reconnect Flow
 
-The TUI uses event-stream recovery with `Last-Event-ID`.
+The TUI drains buffered events before retrying a closed or failed stream.
+Each disconnect schedules one retry after 1, 2, 4 and then at most 5 seconds.
+A new committed event on the stream resets the delay. An empty session starts
+without a cursor. Reconnect and fallback polling use `Last-Event-ID` to
+resume from the last consumed event, including during an unfinished reply.
 
 Important invariants:
 
@@ -249,6 +263,16 @@ Important invariants:
 - stale or already-applied events must be ignored
 - reconnect should be visible through the agent-status line
 - replay/catch-up must preserve append-only history semantics
+
+### Branch selection
+
+An open terminal stays on its selected branch when another client activates
+a different one. The session-wide cursor advances across all branches. Model
+settings and runtime occupancy remain session-wide. Only the selected branch
+contributes live transcript text, queued previews, approval choices and
+questions. A local branch switch loads that branch's lineage in the background,
+replaces the transcript and resumes from the loaded cursor. A late refresh of
+the previous branch cannot merge its messages into the new view.
 
 ### Inspection Flow
 
@@ -352,7 +376,7 @@ Owns event-stream and transcript-reconciliation behavior:
 - streamed event application
 - optimistic/canonical user reconciliation
 - scrollback queueing and flush inputs
-- transcript page merge behavior
+- committed event replay
 - updates to `ActiveTurnState` as canonical chunks, tool calls, and turn-finish events arrive
 
 This module is the most sensitive correctness seam in the TUI after the terminal substrate.
@@ -453,7 +477,6 @@ Owns background task and recovery orchestration:
 
 - event-stream polling and reconnect scheduling
 - session-load completion
-- history backfill completion
 - send completion
 - approval completion
 
@@ -521,10 +544,8 @@ These helpers are intentionally dumb and reusable so they do not accrete back in
 
 ### `transcript_helpers.rs`
 
-Owns transcript merge and dedupe helpers:
+Owns transcript display helpers:
 
-- optimistic/canonical message merge helpers
-- operator-command merge helpers
 - operator-command print keys
 - local error coalescing helpers
 
@@ -583,7 +604,7 @@ The current module seams are good enough to keep moving, but `main.rs` remains t
 
 ### Reconciliation Logic Is Subtle
 
-The optimistic/canonical merge rules, transcript page merge behavior, and reconnect catch-up logic are correct enough to dogfood, but they are easy to regress.
+Regression tests cover optimistic message reconciliation, committed event replay and reconnect catch-up.
 
 This is why the event/reconciliation path needs to stay heavily tested.
 

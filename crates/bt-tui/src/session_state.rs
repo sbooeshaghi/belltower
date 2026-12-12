@@ -1,25 +1,12 @@
 use super::*;
 
 impl ChatApp {
-    pub(super) async fn refresh(&mut self) -> Result<(), Box<dyn Error>> {
-        let transcript = if self.messages.is_empty() && self.operator_commands.is_empty() {
-            load_full_transcript(self.client.clone(), self.session_id, self.branch_id).await?
-        } else {
-            load_transcript_page(self.client.clone(), self.session_id, self.branch_id, None).await?
-        };
-        self.merge_latest_transcript_page(transcript);
-        self.refresh_tool_views();
+    pub(super) async fn load_initial_transcript(&mut self) -> Result<(), Box<dyn Error>> {
+        let transcript =
+            load_full_transcript(self.client.clone(), self.session_id, self.branch_id).await?;
+        self.install_transcript(transcript);
+        self.rebuild_committed_history_from_transcript();
         self.refresh_queue_cache(true).await?;
-        if self.should_follow_messages() {
-            self.scroll_to_bottom();
-        }
-        if !self.has_pending_request() {
-            self.status = format!("Ready. {} messages loaded.", self.messages.len());
-        }
-        if self.last_event_id.is_none() {
-            self.bootstrap_event_cursor().await?;
-        }
-        self.last_refresh = Instant::now();
         if self.last_metadata_refresh.elapsed() >= METADATA_REFRESH_INTERVAL {
             self.refresh_metadata().await?;
         }
@@ -100,9 +87,9 @@ impl ChatApp {
             return Ok(());
         }
 
-        let response = self.client.session_queue(self.session_id).await?;
-        self.apply_queue_inspection(response.inspection);
+        let response = self.client.session_queue(self.session_id).await;
         self.last_queue_refresh = Instant::now();
+        self.apply_queue_inspection(response?.inspection);
         self.queue_refresh_requested = false;
         Ok(())
     }
@@ -119,8 +106,18 @@ impl ChatApp {
     pub(super) fn apply_queue_inspection(&mut self, inspection: SessionQueueInspection) {
         let approval = self.pending_approvals.first().map(|p| p.request_seq);
         let question = self.pending_inputs.first().map(|p| p.request_seq);
-        self.pending_approvals = inspection.pending_approvals.clone();
-        self.pending_inputs = inspection.pending_inputs.clone();
+        self.pending_approvals = inspection
+            .pending_approvals
+            .iter()
+            .filter(|item| item.branch_id == self.branch_id)
+            .cloned()
+            .collect();
+        self.pending_inputs = inspection
+            .pending_inputs
+            .iter()
+            .filter(|item| item.branch_id == self.branch_id)
+            .cloned()
+            .collect();
         self.queue_inspection = Some(inspection);
         if approval != self.pending_approvals.first().map(|p| p.request_seq) {
             self.bottom_shell.approval_menu_selection = 0;
