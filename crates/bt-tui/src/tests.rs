@@ -2741,6 +2741,8 @@ fn question_choice_selection_uses_arrow_keys() {
 fn question_drafts_stay_with_the_displayed_prompt() {
     let mut app = test_app();
     app.handle_paste("original chat draft");
+    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    assert!(app.bottom_shell.menu_draft.is_some());
     let mut queue = SessionQueueInspection {
         session_id: app.session_id,
         runtime_state: SessionRuntimeState::WaitingOnInput,
@@ -2760,18 +2762,17 @@ fn question_drafts_stay_with_the_displayed_prompt() {
         }],
     };
     app.apply_queue_inspection(queue.clone());
+    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    app.flush_pending_escape_prefix_if_expired(
+        Instant::now() + ESCAPE_PREFIX_TIMEOUT + Duration::from_millis(1),
+    );
     app.select_next_question_choice();
     app.handle_paste("my answer");
     app.apply_queue_inspection(queue.clone());
     assert_eq!(app.composer.input, "my answer");
     assert_eq!(app.bottom_shell.question_choice_selection, 1);
-    app.open_menu("/");
     queue.pending_inputs[0].request_seq += 1;
     app.apply_queue_inspection(queue.clone());
-    app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-    app.flush_pending_escape_prefix_if_expired(
-        Instant::now() + ESCAPE_PREFIX_TIMEOUT + Duration::from_millis(1),
-    );
     assert_eq!(app.bottom_shell.question_choice_selection, 0);
     assert!(app.composer.input.is_empty());
     app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL));

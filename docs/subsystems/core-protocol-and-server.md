@@ -207,6 +207,8 @@ Approvals and clarifications must include `request_seq` in the JSON body.
 Take it from the displayed queue item or the `seq_id` of the corresponding
 `ToolApprovalRequested` or ask `ToolCallRequested` event. The session and
 sequence identify the exact request even when a provider reuses a call ID.
+For agent approvals, read the full tool arguments from the event identified
+by `attributes["tool.request_event_id"]`. The snapshot is a preview.
 A superseded prompt returns 404. Refresh pending actions before deciding
 again. Approval scope lives in the decision. The optional boolean
 `automatic_for_chat` takes effect only with an accepted human approval.

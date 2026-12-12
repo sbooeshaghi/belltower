@@ -9426,6 +9426,7 @@ async fn failed_approved_tool_resume_records_one_terminal_transition() {
             branch.branch_id,
             &approval_request,
             Some(paused_turn_id),
+            None,
         )
         .expect("record approval request");
     server
@@ -9675,6 +9676,7 @@ async fn approved_tool_resume_closes_turn_when_initial_terminal_append_fails() {
             branch.branch_id,
             &approval_request,
             Some(paused_turn_id),
+            None,
         )
         .expect("record approval request");
     server
@@ -9868,6 +9870,7 @@ async fn cancellation_interrupts_approval_resumed_shell_and_records_one_terminal
             branch.branch_id,
             &approval_request,
             Some(paused_turn_id),
+            None,
         )
         .expect("approval request");
     server
@@ -10067,6 +10070,7 @@ async fn cancellation_before_approval_worker_start_never_executes_the_side_effec
             branch.branch_id,
             &approval_request,
             Some(paused_turn_id),
+            None,
         )
         .expect("approval request");
     server

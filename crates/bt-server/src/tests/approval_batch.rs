@@ -147,6 +147,17 @@ async fn two_clients_resume_weather_batch_after_restart_and_export_both_results(
             .unwrap();
         assert_eq!(current, original);
     }
+    let call_id = &original[0].attributes["tool.request_event_id"];
+    let events = server.runtime.all_events(id).unwrap();
+    let call = events
+        .iter()
+        .find(|event| json!(event.event_id) == *call_id)
+        .unwrap();
+    assert!(
+        matches!(&call.payload, bt_core::EventPayload::ToolCallRequested { tool_name, .. } if tool_name == "web_fetch")
+    );
+    assert_eq!(call.turn_id, original[0].turn_id);
+    assert!(call.seq_id < original[0].seq_id);
     let seq = original[0].seq_id.unwrap();
     let decide = |client: &Client, name: &str, request_seq: i64, choice: &str| {
         let path = format!("sessions/{id}/approve");

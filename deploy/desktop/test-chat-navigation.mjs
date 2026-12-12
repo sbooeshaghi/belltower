@@ -26,7 +26,7 @@ const plate = 'well,condition,count\nA01,Control,12\nA02,Control,14\nB01,Treated
 const audiences = new Map(), posts = [], roots = [], errors = [], invitations = [];
 let subject = owner, failFirstPost = true;
 const guestRequests = new Set();
-let textOnly = false, pending = [], readiness = 'ready', peerError, workspaceError;
+let textOnly = false, pending = [], exactCall, readiness = 'ready', peerError, workspaceError;
 const index = await readFile(new URL('index.html', assets), 'utf8');
 const browser = await chromium.launch({
   executablePath:process.env.CHROME_EXECUTABLE || undefined, headless:true,
@@ -139,6 +139,7 @@ try {
     if (action === 'audience') return json({readers:audiences.get(id)?.map(subject => ({subject})) ?? null});
     if (action === 'directory') return json({entries:[selected?.project_root === '/workspace/Proofs' ? 'Proof.lean' : file(route,space)],more:false});
     if (action === 'file' && url.searchParams.get('path') === 'plate.csv') return intercept.fulfill({contentType:'text/csv',body:plate});
+    if (exactCall && path.endsWith('/chat/events/'+exactCall.event_id)) return json(exactCall);
     if (path.endsWith('/chat/window')) return json({events:[],context:pending,older:null,cursor:pending.at(-1)?.seq_id ?? 0});
     if (path.endsWith('/events/stream')) {
       await new Promise(resolve => setTimeout(resolve,150));
@@ -197,10 +198,15 @@ try {
     subject = 'alice';
     sessions[host][first][0].model_id = 'lab/default';
     // The old tool event can remain cached when a child leaves the active view.
-    // A newer approval for the same ID must display its own argument preview.
+    // A newer approval must allow inspection beyond the truncated preview.
+    const prefix = 'subdir/'.repeat(40);
+    [exactCall] = history({ToolCallRequested:{call_id:'observe',tool_name:'read',arguments:{path:prefix+'current.csv'}}});
+    exactCall.seq_id = 3;
     pending = history({TurnStarted:{turn_id:turn}},
       {ToolCallRequested:{call_id:'observe',tool_name:'read',arguments:{path:'old.csv'}}},
-      {ToolApprovalRequested:{...approve.ToolApprovalRequested,snapshot:{redacted_arguments_preview:{path:'current.csv'}}}});
+      {ToolApprovalRequested:{...approve.ToolApprovalRequested,snapshot:{redacted_arguments_preview:{path:prefix.slice(0,240)+'...'}}}});
+    pending[2].seq_id = 4;
+    pending[2].attributes = {'tool.request_event_id':exactCall.event_id};
     assert.equal(pending[1].turn_id, pending[2].turn_id);
     await open(host,first,labChat);
     const actions = page.locator('#live-actions');
@@ -239,6 +245,7 @@ try {
       const sent = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/'+labChat+'/chat'));
       await compose.press('Enter'); await sent;
     } else {
+      await actions.getByRole('button',{name:'Review tool request',exact:true}).click();
       await actions.getByRole('button',{name:'Tool request',exact:true}).click();
       assert.match(await page.locator('#inspector-body').innerText(),/current\.csv/);
       await page.keyboard.press('Escape');

@@ -1569,24 +1569,29 @@ async function start() {
     try {
       const events = await live.json('/sessions/' + target.session.session_id + '/approvals');
       if (root === target) {
-        childRequests = events.filter(event => event.session_id !== target.session.session_id);
+        // Keep a loaded decision available while the inbox polls for new work.
+        childRequests = events.filter(event => event.session_id !== target.session.session_id)
+          .map(event => childRequests.find(item => item.event_id === event.event_id) ?? event);
         renderSessionButtons();
         renderLiveActions();
       }
     } catch (error) { if (root === target && error.status !== 401) setStatus(error.message); }
     finally { inboxBusy = false; }
   }
+  const missingCalls = new WeakMap();
   function approvalCall(event) {
-    const request = actionEvent(event).payload.ToolApprovalRequested;
-    // The snapshot belongs to this decision even if a later model call
-    // reused an ID within the same turn. A child inbox may outrun its stream.
-    if (request.snapshot?.redacted_arguments_preview != null ||
-        event.session_id !== selected?.session.session_id) return;
-    const call = selected.tools.get(request.call_id);
-    if (!call || !event.turn_id || call.turn_id !== event.turn_id ||
-        call.branch_id !== event.branch_id || !(call.seq_id < event.seq_id) ||
-        actionEvent(call).payload.ToolCallRequested.tool_name !== request.tool_name) return;
-    return call;
+    const approval = actionEvent(event);
+    const id = approval.attributes?.['tool.request_event_id'];
+    if (!id || textOnly) return;
+    const {call_id} = approval.payload.ToolApprovalRequested;
+    const call = sessions.get(event.session_id)?.tools.get(call_id);
+    // The child inbox can arrive before its stream, and provider call IDs
+    // can repeat even within a turn. Load only the immutable referenced event.
+    if (call?.event_id === id) return call;
+    if (!missingCalls.has(approval)) {
+      missingCalls.set(approval, {session_id:event.session_id, event_id:id, deferred:true});
+    }
+    return missingCalls.get(approval);
   }
   function renderLiveActions() {
     const container = $('live-actions');
@@ -1615,7 +1620,7 @@ async function start() {
       row.append(element('strong', `${approvingView === selected ? "Approval requested" : approvingView.name + " requests approval"} · ${tool_name}`));
       container.append(row);
       if (reviewAction([event, call], row, 'Review tool request')) continue;
-      const args = request.snapshot?.redacted_arguments_preview ?? actionEvent(call)?.payload.ToolCallRequested.arguments;
+      const args = actionEvent(call)?.payload.ToolCallRequested.arguments ?? request.snapshot?.redacted_arguments_preview;
       const actions = element('div', null, 'action-buttons');
       const resolve = async (approved, automatic = false) => {
         actions.querySelectorAll('button').forEach(item => { item.disabled = true; });

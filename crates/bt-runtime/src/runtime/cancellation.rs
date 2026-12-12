@@ -181,6 +181,7 @@ impl BelltowerRuntime {
             None,
             &[message],
         )
+        .map(|event| event.is_some())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -195,7 +196,7 @@ impl BelltowerRuntime {
         operation: bt_core::ToolOperationContext,
         batch_span: Option<bt_core::SpanId>,
         proposals: &[Message],
-    ) -> Result<bool> {
+    ) -> Result<Option<bt_core::EventId>> {
         let mut events = tool_operation_request_events(
             session_id,
             branch_id,
@@ -205,6 +206,11 @@ impl BelltowerRuntime {
             operation,
             Some(turn_id),
         );
+        let request_id = events
+            .iter()
+            .find(|event| matches!(event.payload, EventPayload::ToolCallRequested { .. }))
+            .expect("tool operation has a request")
+            .event_id;
         for event in &mut events {
             event.parent_span_id = batch_span;
         }
@@ -233,11 +239,11 @@ impl BelltowerRuntime {
             .load_session_control(session_id)?
             .is_some_and(|control| control.cancel_requested)
         {
-            return Ok(false);
+            return Ok(None);
         }
         let commit = store.commit_live_events(events, Some((session_id, branch_id, turn_id)))?;
         self.publish_commit(&store, commit);
-        Ok(true)
+        Ok(Some(request_id))
     }
 
     pub fn record_tool_operation_request_transition(
