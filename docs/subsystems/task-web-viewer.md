@@ -255,6 +255,7 @@ on narrow windows. Drag either divider to resize its tray or drag it to the oute
 edge to close. A focused divider also accepts arrow keys to resize and Home to
 close. Reopening restores the width for that desktop or drawer layout.
 Settings includes searchable sections for account details, chat preferences, model keys, search keys, and workspaces and their hosts.
+Saving, replacing, or removing a model key in Settings refreshes provider discovery the next time the workspace needs it.
 The provider pages show the operator commands for the installation. Browse
 models opens the installation's catalog, including in an empty workspace.
 Choosing a provider for a turn happens in the chat composer.

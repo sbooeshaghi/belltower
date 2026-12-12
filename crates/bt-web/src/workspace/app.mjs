@@ -1936,7 +1936,8 @@ async function start() {
     render:(block,peer,readEvent) => messageRow(block, '', mentionOptions([...new Set([state.name,peer])]
       .map(subject => ({subject,name:display(subject)}))), readEvent && (event => readEvent(event.event_id)))});
   const {route:pageRoute, open:openSettings} = bindSettings({mode,showWorkspace:showWorkspacePage,
-    hideWorkspace:() => inbox?.show(null), loadApproval:loadApprovalSetting});
+    hideWorkspace:() => inbox?.show(null), loadApproval:loadApprovalSetting,
+    modelCredentialsChanged:live?.invalidateModelCatalog});
   async function loadApprovalSetting() {
     const view = selected, setting = $('chat-approval-setting'), checkbox = $('chat-auto-approve');
     setting.hidden = true;

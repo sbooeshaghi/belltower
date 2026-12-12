@@ -28,7 +28,7 @@ function secretForm(label, submitLabel, onSubmit, onCancel) {
   return form;
 }
 
-function providerRow(initial, client, signal, route) {
+function providerRow(initial, client, signal, route, modelCredentialsChanged) {
   let row = initial;
   const item = element('div', null, 'provider-key-row');
   item.dataset.kind = row.kind;
@@ -81,7 +81,11 @@ function providerRow(initial, client, signal, route) {
     for (const node of actions.children) node.disabled = true;
     status.textContent = ({test:'Testing…', set:'Saving…', remove:'Removing…'})[action];
     try {
-      const result = await client.json(base+'/'+row.kind+'/'+encodeURIComponent(row.id)+'/'+action, body, signal);
+      const changesModel = row.kind === 'model' && action !== 'test';
+      // Let a model key write update readiness even if its settings panel closes.
+      const result = await client.json(base+'/'+row.kind+'/'+encodeURIComponent(row.id)+'/'+action,
+        body, changesModel ? undefined : signal);
+      if (changesModel) modelCredentialsChanged?.();
       if (signal.aborted) return;
       row = result.credential;
       if (action === 'test') status.textContent = result.tested ? 'Connection verified.' : 'Key verification unavailable.';
@@ -100,7 +104,7 @@ function providerRow(initial, client, signal, route) {
   return item;
 }
 
-export function providerKeySettings(mode) {
+export function providerKeySettings(mode, modelCredentialsChanged) {
   const hosted = mode.hosted;
   const owner = hosted?.account.can_manage_provider_keys;
   const local = !hosted && mode.local_key_management;
@@ -134,7 +138,7 @@ export function providerKeySettings(mode) {
         if (signal.aborted) return;
         const rows = result.credentials.filter(row => row.kind === kind);
         const ownedRoute = hosted?.device && !hosted.account.orcid ? null : route;
-        list.replaceChildren(...rows.map(row => providerRow(row, client, signal, ownedRoute)));
+        list.replaceChildren(...rows.map(row => providerRow(row, client, signal, ownedRoute, modelCredentialsChanged)));
         info.textContent = rows.length ? 'Chats on this host use these keys.' +
           (local ? ' To reuse a personal key, run belltower credentials use-account from the CLI.' : '') +
           (kind === 'search' ? ' Test runs one search.' : '') : 'No providers configured.';

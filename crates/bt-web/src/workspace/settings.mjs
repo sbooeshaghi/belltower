@@ -1,8 +1,8 @@
 import {$} from './dom.mjs';
 import {providerKeySettings} from './provider-keys.mjs';
 
-export function bindSettings({mode, showWorkspace, hideWorkspace, loadApproval}) {
-  const showKeys = providerKeySettings(mode);
+export function bindSettings({mode, showWorkspace, hideWorkspace, loadApproval, modelCredentialsChanged}) {
+  const showKeys = providerKeySettings(mode,modelCredentialsChanged);
   const links = [...$('settings-page').querySelectorAll('.settings-nav a')];
   const locationPath = () => location.pathname+location.search;
   const filter = $('settings-filter');
