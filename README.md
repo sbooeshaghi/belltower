@@ -8,14 +8,17 @@ Belltower is an open-source Rust harness built around a **session trace**. It re
 
 ## Install Belltower
 
-**Mac app preview v0.1.12** · macOS 13 or later · [Download for Apple silicon](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.12/Belltower-Apple-silicon.zip) · [Download for Intel](https://github.com/sbooeshaghi/belltower/releases/download/v0.1.12/Belltower-Intel.zip)
+**Mac app preview** · macOS 13 or later · [Download for Apple silicon](https://github.com/sbooeshaghi/belltower/releases/latest/download/Belltower-Apple-silicon.zip) · [Download for Intel](https://github.com/sbooeshaghi/belltower/releases/latest/download/Belltower-Intel.zip) · [GitHub release and checksums](https://github.com/sbooeshaghi/belltower/releases/latest)
 
-Find your chip in **Apple menu → About This Mac**. Open the matching ZIP, drag **Belltower.app** into **Applications**, and open it. This preview is ad-hoc signed and awaiting Apple notarization. [First-open guidance](https://support.apple.com/en-us/102445) · [OpenSci downloads and checksums](https://opensci.chat/download/)
+Find your chip in **Apple menu → About This Mac**. Open the matching ZIP, drag **Belltower.app** into **Applications**, and open it. This preview is ad-hoc signed and awaiting Apple notarization. [First-open guidance](https://support.apple.com/en-us/102445)
 
 Open an invitation to join someone’s workspace. To start on your Mac, choose **Open local chat** and start Docker if prompted. Belltower creates your first workspace automatically. Choose **Share via OpenSci** when you want to invite someone.
 
-- **Mac CLI** — Expand the archive, keep the executables together, and run `./belltower` from that folder. [CLI downloads and PATH setup](docs/install.md#install-the-mac-cli)
-- **Linux CLI or host** — Run `curl -fsSL https://opensci.chat/install.sh | sh` on x86-64 or arm64. The installer starts your private server and offers Docker for isolated workspaces. Run `belltower` to set up providers and optional remote access. [Linux host guide](docs/agent-install.md)
+**Terminal chat** runs locally without Docker or an OpenSci account.
+
+- [**Mac CLI**](docs/install.md#install-the-mac-cli) — Download the Apple silicon or Intel archive, expand it and run `./belltower`.
+- [**Windows CLI**](docs/install.md#install-the-windows-cli) — Extract the x64 ZIP, keep all four executables together and run `.\belltower.exe` in PowerShell.
+- [**Linux CLI or host**](docs/install.md#host-on-a-linux-server) — On x86-64 or arm64, run `curl -fsSL https://opensci.chat/install.sh | sh`, then `"$HOME/.local/bin/belltower"`. The [host guide](docs/agent-install.md) covers Docker and remote access.
 
 **Ask your agent to install the Mac app**
 

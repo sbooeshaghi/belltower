@@ -15,6 +15,7 @@
     <section class="app" aria-labelledby="app-title">
       <h1 id="app-title">Belltower for Mac</h1>
       <p class="intro">Start a local workspace or open an invitation from a teammate.</p>
+      <p><a href="#cli">Use the CLI on Mac, Windows or Linux</a></p>
       <p class="release">Developer preview v0.1.12 · macOS 13 or later · Awaiting Apple notarization</p>
       <div class="actions">
         <a class="button primary" href="v0.1.12/Belltower-Apple-silicon.zip" download>Download for Apple silicon</a>
@@ -25,7 +26,7 @@
         <li>Open the ZIP and drag <strong>Belltower.app</strong> into <strong>Applications</strong>.</li>
         <li>Open Belltower. If macOS blocks the first launch and you trust the download, go to <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>. <a href="https://support.apple.com/en-us/102445">Apple’s first-open guidance</a></li>
       </ol>
-      <p>Joining someone? Reopen their invitation and choose <strong>Open in Belltower</strong>. To start your own workspace, run Docker on your Mac and choose <strong>New workspace</strong>. Local work needs no OpenSci account.</p>
+      <p>Joining someone? Reopen their invitation and choose <strong>Open in Belltower</strong>. To start on your Mac, choose <strong>Open local chat</strong> and start Docker if prompted. Local work needs no OpenSci account.</p>
       <details><summary>Verify your download</summary>
         <p>Compare <code>shasum -a 256</code> of your ZIP with its published checksum.</p>
         <p><a href="v0.1.12/Belltower-Apple-silicon.zip.sha256">Apple silicon SHA-256</a> · <a href="v0.1.12/Belltower-Intel.zip.sha256">Intel SHA-256</a></p>
@@ -34,16 +35,17 @@
 
     <section id="cli" aria-labelledby="cli-title">
       <h2 id="cli-title">Use the CLI</h2>
-      <p>For a local terminal chat on your Mac, download the <a href="https://github.com/sbooeshaghi/belltower/releases/download/v0.1.12/belltower-v0.1.12-aarch64-apple-darwin.tar.gz">Apple silicon CLI</a> or <a href="https://github.com/sbooeshaghi/belltower/releases/download/v0.1.12/belltower-v0.1.12-x86_64-apple-darwin.tar.gz">Intel CLI</a>. The CLI runs without Docker or an OpenSci account.</p>
-      <p>Expand the archive and keep its executables together. In Terminal, type <code>cd</code> and a space, drag the extracted folder into the window, and press Return. Then run</p>
-      <pre><code>./belltower --version
-./belltower</code></pre>
-      <p class="hint"><a href="https://github.com/sbooeshaghi/belltower/releases/download/v0.1.12/SHA256SUMS">CLI checksums</a> · <a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/install.md#install-the-mac-cli">Add the CLI to your PATH</a></p>
-      <details><summary>Install on an Ubuntu server</summary>
-        <p>Run this as your Linux user. The installer starts a private server and offers Docker for isolated workspaces. Run <code>belltower</code> to set up providers and optionally connect your Mac through OpenSci.</p>
-        <pre><code>curl -fsSL https://opensci.chat/install.sh | sh</code></pre>
-        <p><a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/agent-install.md">Ubuntu host setup</a></p>
-      </details>
+      <p>Local terminal chat runs without Docker or an OpenSci account.</p>
+      <p>For Mac or Windows, open <strong>Assets</strong> on the <a href="https://github.com/sbooeshaghi/belltower/releases/latest">latest GitHub release</a>. Check your archive against <code>SHA256SUMS</code> from that release, then extract it and keep all four executables together.</p>
+      <h3>Mac</h3>
+      <p>Choose <code>aarch64-apple-darwin.tar.gz</code> for Apple silicon or <code>x86_64-apple-darwin.tar.gz</code> for Intel. In Terminal, open the extracted folder and run <code>./belltower</code>. <a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/install.md#install-the-mac-cli">Mac CLI setup</a></p>
+      <h3>Windows x64</h3>
+      <p>Choose the ZIP ending in <code>x86_64-pc-windows-msvc.zip</code>. In PowerShell, open the extracted folder and run <code>.\belltower.exe</code>. <a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/install.md#install-the-windows-cli">Windows CLI setup</a></p>
+      <h3>Linux x86-64 or arm64</h3>
+      <p>Run these commands as your Linux user. The installer starts a private server and offers Docker for isolated workspaces.</p>
+      <pre><code>curl -fsSL https://opensci.chat/install.sh | sh
+"$HOME/.local/bin/belltower"</code></pre>
+      <p><a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/agent-install.md">Linux host setup and optional remote access</a></p>
     </section>
 
     <section id="agent" aria-labelledby="agent-title">

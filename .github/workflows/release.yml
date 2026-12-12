@@ -167,18 +167,6 @@ jobs:
           rustup target add "${{ matrix.target }}"
           cargo build --release --locked --target "${{ matrix.target }}" -p belltower -p bt-server -p bt-tui -p bt-recorder --bins
 
-      - name: Verify binary starts
-        shell: bash
-        run: |
-          set -euo pipefail
-          "target/${{ matrix.target }}/release/belltower${{ matrix.exe_suffix }}" --version
-          doctor_output="$("target/${{ matrix.target }}/release/belltower${{ matrix.exe_suffix }}" doctor)"
-          grep -Fq "[ok] server binary:" <<<"${doctor_output}"
-          grep -Fq "[ok] tui binary:" <<<"${doctor_output}"
-          test -f "target/${{ matrix.target }}/release/bt-server${{ matrix.exe_suffix }}"
-          test -f "target/${{ matrix.target }}/release/bt-tui${{ matrix.exe_suffix }}"
-          test -f "target/${{ matrix.target }}/release/bt-record${{ matrix.exe_suffix }}"
-
       - name: Open a journal and start provider TLS on baseline x86-64
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: python3 deploy/routed-host/check-linux-cpu target/x86_64-unknown-linux-musl/release qemu-x86_64 -cpu qemu64
@@ -257,6 +245,29 @@ jobs:
           Install guide: https://github.com/sbooeshaghi/belltower/blob/main/docs/install.md
           "@
           Compress-Archive -Path "$dir/*" -DestinationPath "dist/$name.zip" -Force
+          Expand-Archive -LiteralPath "dist/$name.zip" -DestinationPath "dist/Windows CLI"
+
+      - name: Verify packaged CLI and helpers
+        shell: bash
+        env:
+          VERSION: ${{ needs.candidate.outputs.release_version }}
+          TARGET: ${{ matrix.target }}
+          EXE: ${{ matrix.exe_suffix }}
+          BELLTOWER_AUTH_STORE: file
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cd "dist/Windows CLI"
+          else
+            cd "dist/belltower-$VERSION-$TARGET"
+          fi
+          "./belltower$EXE" --version | grep -Fx "belltower ${VERSION#v}"
+          "./bt-record$EXE" --version | grep -Fx "bt-record ${VERSION#v}"
+          "./bt-server$EXE" --help >/dev/null
+          "./bt-tui$EXE" --help >/dev/null
+          doctor_output="$("./belltower$EXE" doctor)"
+          grep -F '[ok] server binary: resolved next to the launcher binary' <<<"$doctor_output"
+          grep -F '[ok] tui binary: resolved next to the launcher binary' <<<"$doctor_output"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
