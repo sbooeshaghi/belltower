@@ -138,9 +138,7 @@ pub(crate) fn render_defaults_output(
         "- /defaults connection <id> updates the launcher default for future sessions".to_owned(),
         "- /defaults model <model-id> updates the current connection's future default model"
             .to_owned(),
-        "- /defaults use <connection> [model] updates future-session defaults without changing this session"
-            .to_owned(),
-        "- These defaults apply to local chats. With an explicit --server, the server supplies new chat model defaults."
+        "- /defaults use <connection> [model] updates future local chats without changing this session"
             .to_owned(),
     ]
     .join("\n")
