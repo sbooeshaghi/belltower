@@ -26,7 +26,7 @@ const plate = 'well,condition,count\nA01,Control,12\nA02,Control,14\nB01,Treated
 const audiences = new Map(), posts = [], roots = [], errors = [], invitations = [];
 let subject = owner, failFirstPost = true;
 const guestRequests = new Set();
-let textOnly = false, pending = [], exactCall, readiness = 'ready', peerError, workspaceError;
+let duplicateName = false, textOnly = false, pending = [], exactCall, readiness = 'ready', peerError, workspaceError;
 const index = await readFile(new URL('index.html', assets), 'utf8');
 const browser = await chromium.launch({
   executablePath:process.env.CHROME_EXECUTABLE || undefined, headless:true,
@@ -73,6 +73,7 @@ try {
     const route = req.headers()['x-fixture-host'];
     if (!sessions[route]) return intercept.fulfill({status:404});
     const members = [{subject:owner,name:'Sina'}, {subject:lior,name:'Lior'}];
+    if (duplicateName) members.push({subject:'other-lior',name:'Lior'});
     if (path === '/api/workspace') {
       const space = url.searchParams.get('space') || first;
       if (space === first && route === host) members.push({subject:'alice',name:'Alice'});
@@ -93,7 +94,6 @@ try {
     }
     if (part === 'chats' && workspaceError) return intercept.fulfill({status:503,contentType:'text/plain',body:workspaceError});
     if (part === 'chats') {
-      const members = [{subject:owner,name:'Sina'},{subject:lior,name:'Lior'}];
       if (space === first && route === host) members.push({subject:'alice',name:'Alice'});
       return json({sessions:chats.map(chat => ({updated_at:space === first ? '2026-12-01' : '2026-12-03',...chat})),
         members,incoming:{},direct_incoming:{},direct_updated:space === first ? {[lior]:'2026-12-02'} : {}});
@@ -645,6 +645,8 @@ try {
   let audienceRequest;
   const delayedAudience = new Promise(resolve => { audienceRequest = resolve; });
   await page.route(audiencePath,audienceRequest,{times:1});
+  // Only one of two namesakes belongs to this chat. Its picker offered @Lior.
+  duplicateName = true;
   await open(host,second,sharedId);
   await page.locator('#attach-image').waitFor();
   assert.equal(await reply.inputValue(),restoredNote);
@@ -661,6 +663,7 @@ try {
   await page.locator('#compose-status').getByText('Wait for the chat members to load, then send again.',{exact:false}).waitFor();
   assert.equal(await reply.inputValue(),restoredNote);
   assert.equal(posts.length,beforeRestoredSend);
+  duplicateName = false;
   await (await retryAudience).fallback();
   await page.waitForFunction(() => document.getElementById('participants').textContent === 'Members (2)');
   const restoredSend = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/'+sharedId+'/chat'));

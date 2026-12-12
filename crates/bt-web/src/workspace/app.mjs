@@ -2435,10 +2435,14 @@ async function start() {
       const agent = mentionsAgent(outgoing);
       if (textOnly && agent) throw new Error('Use a containerized workspace to ask the agent.');
       const chat = textOnly || (!agent && addressesPerson(parts));
-      if (audienceRoot && hosted && !agent && !chat && addressesPerson(mentionParts(text,mentionOptions(hosted.members)))) {
-        if (audienceRoot.audienceReady) throw new Error('The person you mentioned is not in this chat.');
-        void loadAudience(audienceRoot);
-        throw new Error('Wait for the chat members to load, then send again.');
+      if (audienceRoot && hosted && !agent && !chat && text.trimStart().startsWith('@')) {
+        // A name may be unique in this chat even when it is ambiguous in the workspace.
+        if (!audienceRoot.audienceReady) {
+          void loadAudience(audienceRoot);
+          throw new Error('Wait for the chat members to load, then send again.');
+        }
+        const aliases = hosted.members.flatMap(member => mentionOptions([member]));
+        if (addressesPerson(mentionParts(text,aliases))) throw new Error('Choose a person from the chat’s mention menu.');
       }
       submission.pendingPost = {text, attachment, participant, branch, chat, outgoing, id:messageId(), at:wireTime()};
     }
