@@ -40,8 +40,16 @@ jobs:
       - name: Type-check and lint all targets
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Install disposable sign-in fixture
-        run: python3 -m pip install -r deploy/routed-host/requirements.txt
+        run: |
+          # Each CLI test sets HOME to an empty profile. Keep dependencies outside it.
+          python -m venv "$RUNNER_TEMP/sign-in"
+          fixture="$RUNNER_TEMP/sign-in/bin/python"
+          "$fixture" -m pip install -r deploy/routed-host/requirements.txt
+          echo "BT_TEST_PYTHON=$fixture" >> "$GITHUB_ENV"
 
       - name: Test workspace
         shell: bash
