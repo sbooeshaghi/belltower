@@ -216,9 +216,18 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                             await wait_stage("local", process)
                             if helper := os.environ.get("BT_TEST_HOSTCTL"):
                                 (root / "runtime.json").write_text(json.dumps({"origin": origin, "version": "a" * 64}))
+                                # The container handoff is real, but this gateway runs in the
+                                # test process. Only simulate Docker's loopback port mapping.
+                                port = json.loads((state / "desktop-device.json").read_text())["port"]
+                                docker = root / "docker"
+                                docker.write_text(
+                                    '#!/bin/sh\n'
+                                    f'[ "$1" = port ] && [ "$3" = "{port}/tcp" ] || exit 1\n'
+                                    f'echo "127.0.0.1:{port}"\n'
+                                )
+                                docker.chmod(0o700)
                                 receipt = await asyncio.to_thread(subprocess.check_output,
                                     [helper, "status", root, state], env=dict(os.environ, PATH=str(root)))
-                                port = json.loads((state / "desktop-device.json").read_text())["port"]
                                 self.assertEqual(json.loads(receipt).get("local"), f"https://127.0.0.1:{port}/workspace")
 
                             async def local(method, path, **kwargs):
