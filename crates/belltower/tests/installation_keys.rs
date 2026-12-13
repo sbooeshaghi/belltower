@@ -1,3 +1,4 @@
+mod support;
 use serde_json::Value;
 use std::{
     io::Write,
@@ -16,6 +17,7 @@ fn cli(home: &Path, args: &[&str]) -> Command {
         .env("BELLTOWER_CONFIG_DIR", home)
         .env("BELLTOWER_AUTH_STORE", "file")
         .args(args);
+    support::authorize(&mut cmd, home);
     cmd
 }
 
@@ -60,6 +62,16 @@ fn reply(home: &Path, args: &[&str], input: &str) -> Value {
 fn installation_and_cli_share_keys_and_keep_fallback_sources_separate() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path();
+    let _account = support::login(home);
+    std::fs::write(
+        home.join("config.toml"),
+        r#"[connections.openrouter]
+base_url="http://127.0.0.1:1/v1"
+[web.backends.exa]
+base_url="http://127.0.0.1:1"
+"#,
+    )
+    .unwrap();
     let fresh = reply(home, &["credentials", "list"], "");
     assert!(
         fresh["credentials"]
@@ -77,14 +89,14 @@ fn installation_and_cli_share_keys_and_keep_fallback_sources_separate() {
     assert_eq!(row["credential"]["source"], "stored");
     assert_eq!(row["credential"]["stored"], true);
     assert!(
-        invoke(cli(home, &["logout", "openrouter"]), "")
+        invoke(cli(home, &["provider", "disconnect", "openrouter"]), "")
             .status
             .success()
     );
 
     let mut login = cli(
         home,
-        &["web", "login", "exa", "--api-key-env", "FIXTURE_KEY"],
+        &["web", "connect", "exa", "--api-key-env", "FIXTURE_KEY"],
     );
     login.env("FIXTURE_KEY", SEARCH_KEY);
     assert!(invoke(login, "").status.success());
@@ -121,35 +133,39 @@ fn account_key_survives_reopening_and_only_resolves_for_the_approved_endpoint() 
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     let status = ["credentials", "status", "model", "openrouter"];
-    let import = ["credentials", "install-account", "model", "openrouter"];
-    let target = reply(home, &status, "")["credential"]["account_target"].clone();
-    assert_eq!(target["endpoint"], "https://openrouter.ai/api/v1");
-    let account = "https://orcid.org/0000-0000-0000-0001";
-    let copy = serde_json::json!({"target":target, "account":account, "key":MODEL_KEY}).to_string();
+    let _account = support::login(home);
+    let save = ["credentials", "set", "model", "openrouter"];
+    let allowed = reply(home, &save, MODEL_KEY);
+    assert_eq!(allowed["credential"]["source"], "opensci");
     assert_eq!(
-        reply(home, &import, &copy)["credential"]["account"],
-        account
+        allowed["credential"]["account_target"]["endpoint"],
+        "https://openrouter.ai/api/v1"
     );
-    let fresh = reply(home, &status, "");
-    assert_eq!(fresh["credential"]["configured"], true);
-    assert_eq!(fresh["credential"]["account"], account);
+    assert_eq!(reply(home, &status, "")["credential"]["configured"], true);
+    assert!(!home.join("auth.json").exists());
     std::fs::write(
         home.join("config.toml"),
-        "[connections.openrouter]\nbase_url=\"https://other.example/v1\"\n",
+        r#"[connections.openrouter]
+base_url="https://other.example/v1"
+"#,
     )
     .unwrap();
     let moved = reply(home, &status, "");
     assert_eq!(moved["credential"]["configured"], false);
-    assert_eq!(moved["credential"]["stored"], true);
-    assert!(!invoke(cli(home, &import), &copy).status.success());
+    assert_eq!(moved["credential"]["account_available"], false);
     std::fs::write(home.join("config.toml"), "").unwrap();
-    assert_eq!(reply(home, &status, "")["credential"]["account"], account);
-    let reset = reply(
-        home,
-        &["credentials", "set", "model", "openrouter"],
-        MODEL_KEY,
+    assert_eq!(
+        reply(home, &status, "")["credential"]["account"],
+        allowed["credential"]["account"]
     );
-    assert!(reset["credential"]["account"].is_null());
+    let row = reply(
+        home,
+        &["credentials", "disconnect", "model", "openrouter"],
+        "",
+    );
+    assert_eq!(row["credential"]["configured"], false);
+    assert_eq!(row["credential"]["account_available"], true);
+    assert!(!home.join("auth.json").exists());
 }
 
 #[test]
@@ -159,6 +175,7 @@ fn search_setup_replaces_an_incompatible_credential_and_reports_the_effective_se
 
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path();
+    let _account = support::login(home);
     let store = FileAuthStore::new(home.join("auth.json"));
     store
         .store(
@@ -250,6 +267,7 @@ async fn tests_selected_protected_providers_and_discards_provider_content() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let home = tempfile::tempdir().unwrap();
     let home = home.path();
+    let _account = support::login(home);
     std::fs::write(
         home.join("config.toml"),
         format!(
@@ -272,9 +290,9 @@ base_url = "http://{addr}"
             "model",
             "openrouter",
             MODEL_KEY,
-            "belltower login openrouter",
+            "belltower provider connect openrouter",
         ),
-        ("search", "exa", SEARCH_KEY, "belltower web login exa"),
+        ("search", "exa", SEARCH_KEY, "belltower web connect exa"),
     ] {
         let test = ["credentials", "test", kind, id];
         let set = ["credentials", "set", kind, id];

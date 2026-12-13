@@ -1,14 +1,16 @@
 # Auth Storage
 
-This document defines the current auth-storage seam for Belltower launcher and
-readiness flows.
+OpenSci sign-in establishes who can work. Provider credentials determine which services the controller can use. Logging in alone never grants a second installation access to an account key.
 
 ## Purpose
 
-The auth-storage policy lives in `bt-auth`. Launcher, readiness, and provider
-flows consume that policy; they do not reconstruct backend precedence locally.
+`bt-auth::account` serializes login and renewal per installation. The native client keeps an opaque session locator in the account directory. macOS and Windows use the OS credential store. Linux keeps the secret in a private, randomly named file in `/dev/shm` and requires a new login after that storage disappears. A disposable loopback issuer with a test CA uses the test directory on other platforms. Local provider storage settings never choose session storage.
 
-## Storage Modes
+`bt-auth::vault` resolves an approved account key before consulting local credential sources. Failure to fetch an approved key fails that lookup. An unavailable OpenSci vault never redirects a save to a local file.
+
+## Local provider storage
+
+These modes apply to credentials outside the account vault, including local endpoints, provider OAuth and environment references.
 
 - `auto`
   - default mode when no explicit override is provided
@@ -23,19 +25,19 @@ flows consume that policy; they do not reconstruct backend precedence locally.
 
 ## Selection Rules
 
-Explicit selection precedence:
+The first applicable local storage setting wins.
 
-1. `belltower login --storage ...`
+1. `belltower provider connect <id> --storage ...` or `belltower web connect <id> --storage ...`
 2. `BELLTOWER_AUTH_STORE`
 3. default `auto`
 
-`auto` resolution precedence for a given connection:
+In `auto` mode, local credentials are checked in this order.
 
 1. ephemeral environment variables for that connection, when present
 2. keychain credential, when available
 3. file-store credential as fallback
 
-`auto` write behavior:
+In `auto` mode, writes follow the available local store.
 
 - writes go to keychain when available
 - otherwise writes go to file storage
@@ -51,16 +53,13 @@ Explicit selection precedence:
   - reports the same canonical auth-storage summary and per-connection source
     truth
 
-These surfaces are the operator contract. They should describe the actual
-backend used to resolve a credential, not a launcher guess and not a hardcoded
-file path.
+Use `belltower credentials list` to distinguish an approved account key from local and external sources. Signed-out diagnostics only report basic availability.
 
 ## Installation Settings contract
 
 A trusted installation administrator can list, set, test and remove the
-installation's model and search API keys. The native launcher and standalone Settings call the shared
-`bt-readiness` administrator interface. It selects the same configured store and credential IDs as login
-and logout. Model IDs come from supported API-key connections. Enabled search
+installation’s model and search API keys. The native launcher and Settings use the
+`bt-readiness` administrator interface. Model IDs come from supported API-key connections. Enabled search
 backends use their existing `web:<id>` entries. The selected model and search backend are independent installation settings.
 
 The machine interface accepts a literal key via standard input only. Its
@@ -71,12 +70,12 @@ connection and discard provider response content. Key operations belong to
 the installation control plane and never produce session or agent tool events.
 
 Run `belltower credentials list` for the configured API-key connections.
-The `status`, `set`, `test`, and `remove` verbs take `model <id>` or
+The `status`, `set`, `allow`, `disconnect`, `test` and `remove` verbs take `model <id>` or
 `search <id>`. Successful commands write JSON metadata to standard output.
 `stored` identifies removable entries, `configured` identifies an effective
-API key, and `source` describes the effective credential as `stored` or
-`external`. After removal, a configured external fallback can remain active.
-`writable` reflects the selected storage mode. `test` adds `tested: true`
+API key, and `source` describes the effective credential as `opensci`, `stored` or
+`external`. A saved account key can be available before access is granted.
+An external fallback can remain after disconnection. `test` adds `tested: true`
 on success and reports a fixed error message on failure.
 
 OpenRouter uses its authenticated `GET /key` endpoint. Other model connections
@@ -90,8 +89,8 @@ share an OS-account lock for updates to the credential index.
 
 ## Personal account keys
 
-An ORCID sign-in identifies the owner of an optional OpenSci model or search key. The router stores each literal encrypted under that issuer and subject, provider kind, configured ID, provider profile and HTTPS endpoint. The account inventory exposes only those descriptors. A user saves a literal on the account page explicitly. Existing installation credentials, environment references and OAuth tokens stay in their existing stores.
+Sign in with ORCID before changing credentials. OpenSci stores saved API keys encrypted under the issuer, subject, provider kind, configured ID, provider profile and HTTPS endpoint. Inventory requests return only descriptors and authorization state. Local model endpoints, OAuth credentials and environment references stay outside the vault.
 
-`belltower credentials use-account model <id>` and `search <id>` display a one-time approval link. The installation holds the private verifier. The account owner verifies the displayed code and approves that specific key. An enrolled host can also redeem an owner-issued grant for its own fingerprint using its enrollment credential. The gateway checks its authenticated installation administrator and its native provider descriptor before installing a copy. Grants are single-use, expire within five minutes for a CLI or 90 seconds for a host, and become unusable when the issuing login ends or the saved key changes.
+On a second installation, choose the saved provider in `/setup` or run `belltower credentials allow model openrouter` or `belltower credentials allow search exa`. The grant belongs to the signed-in installation and exact target. A desktop hosting controller requires a separate grant. A changed endpoint needs a new approval.
 
-The installed entry records the account and pins the provider profile and endpoint. Updates to the endpoint require a new approval. Ordinary local key selection and store precedence apply, including external overrides. Rotation or removal from the account affects future imports. An installed copy can be replaced or removed independently through the normal credential controls. Shared workspaces use the host’s effective key for all participants.
+The controller requests the current secret for execution. After rotation the next resolution receives the replacement key. Use `belltower credentials disconnect search exa` to revoke access for that installation. Removing the account key stops retrieval everywhere. Revoke a compromised key with its provider as well. OpenSci and the authorized controller can read the key during use. Shared chats use the host’s configured services.

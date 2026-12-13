@@ -15,6 +15,9 @@ keychain-backend = ["dep:keyring", "dep:security-framework", "dep:core-foundatio
 [dependencies]
 bt-core = { version = "0.1.0", path = "../bt-core" }
 base64.workspace = true
+sha2.workspace = true
+rand.workspace = true
+url.workspace = true
 fs2.workspace = true
 reqwest.workspace = true
 serde.workspace = true
@@ -37,4 +40,3 @@ keyring = { workspace = true, optional = true }
 [dev-dependencies]
 axum.workspace = true
 temp-env.workspace = true
-url.workspace = true

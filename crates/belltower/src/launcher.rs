@@ -45,7 +45,19 @@ pub(crate) fn run_service(action: &str, state: Option<PathBuf>) -> Result<()> {
         })
         .ok_or_else(|| BelltowerError::Config("Set --state to a private host directory.".into()))?;
     let config = bt_core::BelltowerConfig::load(None)?;
-    let status = Command::new(helper)
+    let account_dir = std::env::var_os("BELLTOWER_ACCOUNT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            bt_core::installation_dir()
+                .join("opensci")
+                .into_std_path_buf()
+        });
+    let mut command = Command::new(helper);
+    if let Some(identity) = bt_auth::account::active() {
+        command.env("BELLTOWER_ACCOUNT_SUBJECT", &identity.subject);
+    }
+    let status = command
+        .env("BELLTOWER_ACCOUNT_DIR", account_dir)
         .args([
             action.into(),
             resources,
@@ -72,34 +84,6 @@ pub(crate) fn run_host(action: &str, state: Option<PathBuf>) -> Result<()> {
         },
         state,
     )
-}
-
-pub(crate) fn run_workspace(
-    host: Option<String>,
-    port: Option<u16>,
-    container: Option<String>,
-    manage_keys: bool,
-) -> Result<()> {
-    let mut args = vec!["--web".into()];
-    if manage_keys {
-        args.push("--manage-keys".into());
-    }
-    if let Some(container) = container {
-        args.extend(["--workspace-container".into(), container]);
-    }
-    if let Some(host) = host {
-        args.extend(["--host".into(), host]);
-    }
-    if let Some(port) = port {
-        args.extend(["--port".into(), port.to_string()]);
-    }
-    let status = spawn_binary("bt-server", "bt-server", &args, false, false)?.wait()?;
-    if !status.success() {
-        return Err(BelltowerError::InvalidState(format!(
-            "workspace server exited with {status}"
-        )));
-    }
-    Ok(())
 }
 
 pub(crate) fn spawn_server(host: &str, port: u16, fresh_helpers: bool) -> Result<Child> {
@@ -551,6 +535,12 @@ pub(crate) fn server_auth_token_candidate_paths(
     server_auth_token_paths_for_url(&Url::parse(server_url)?)
 }
 
+fn preparing_sandbox() -> bool {
+    let lock = bt_core::config_dir().join("sandbox/provision.lock");
+    fs::File::open(lock)
+        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+}
+
 pub(crate) async fn wait_for_server(
     child: &mut Child,
     server_url: &str,
@@ -560,7 +550,22 @@ pub(crate) async fn wait_for_server(
     let started_at = std::time::Instant::now();
     let mut attempt = 0;
     trace.mark("wait.start");
-    while started_at.elapsed() < timeout {
+    let mut deadline = timeout;
+    let mut announced = false;
+    loop {
+        if started_at.elapsed() >= deadline {
+            // A first worker download alone may take up to twenty minutes.
+            if started_at.elapsed() >= Duration::from_secs(25 * 60) || !preparing_sandbox() {
+                break;
+            }
+            if !announced {
+                eprintln!(
+                    "Preparing your private sandbox. The first download may take a few minutes."
+                );
+                announced = true;
+            }
+            deadline = started_at.elapsed() + timeout;
+        }
         attempt += 1;
         if let Some(status) = child.try_wait()? {
             return Err(BelltowerError::InvalidState(format!(
@@ -576,7 +581,7 @@ pub(crate) async fn wait_for_server(
     trace.mark(format!("wait.timeout.attempts.{attempt}"));
     Err(BelltowerError::InvalidState(format!(
         "server at `{server_url}` did not become healthy within {:?}",
-        timeout
+        started_at.elapsed()
     )))
 }
 

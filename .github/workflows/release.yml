@@ -175,9 +175,15 @@ jobs:
           -p bt-auth --test storage_backends --
           --ignored --exact keychain_store_round_trips_credentials_when_enabled
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the disposable identity fixture
+        run: python -m pip install -r deploy/routed-host/requirements.txt
+
       - name: Open a journal and start provider TLS on baseline x86-64
         if: matrix.target == 'x86_64-unknown-linux-musl'
-        run: python3 deploy/routed-host/check-linux-cpu target/x86_64-unknown-linux-musl/release qemu-x86_64 -cpu qemu64
+        run: BT_SERVER_BIN=target/x86_64-unknown-linux-musl/release/bt-server python3 deploy/routed-host/with_account.py python3 deploy/routed-host/check-linux-cpu target/x86_64-unknown-linux-musl/release qemu-x86_64 -cpu qemu64
 
       - name: Build the shared Linux and Mac workspace runtime
         if: runner.os == 'Linux'
@@ -196,6 +202,11 @@ jobs:
           cp "target/${target}/release/bt-server" "dist/${name}/bt-server"
           cp "target/${target}/release/bt-tui" "dist/${name}/bt-tui"
           cp "target/${target}/release/bt-record" "dist/${name}/bt-record"
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            cargo build --release --locked --target "$target" -p bt-hostctl
+            mkdir -p "dist/$name/belltower-host"
+            cp "target/$target/release/bt-hostctl" "dist/$name/belltower-host/hostctl"
+          fi
           if [[ "$RUNNER_OS" == "Linux" ]]; then
             python3 deploy/desktop/package.py linux --out "dist/${name}/belltower-host" --runtime "$RUNNER_TEMP/runtime" --linux-libc "${target##*-}"
             sh deploy/routed-host/check-linux-release "dist/${name}"
@@ -230,7 +241,7 @@ jobs:
         run: |
           mkdir -p "dist/Mac CLI"
           tar -xzf "dist/$NAME.tar.gz" -C "dist/Mac CLI"
-          python3 deploy/routed-host/test_first_chat.py "dist/Mac CLI/$NAME/belltower"
+          BT_SERVER_BIN="dist/Mac CLI/$NAME/bt-server" python3 deploy/routed-host/with_account.py python3 deploy/routed-host/test_first_chat.py "dist/Mac CLI/$NAME/belltower"
 
       - name: Resume a CLI chat and approve a collaborator's figure on Linux
         if: matrix.target == 'x86_64-unknown-linux-musl'
@@ -268,7 +279,9 @@ jobs:
       - name: Run a task from the extracted Windows CLI
         if: runner.os == 'Windows'
         timeout-minutes: 2
-        run: python deploy/routed-host/test_first_chat.py --headless "dist/Windows CLI/belltower.exe"
+        env:
+          BT_SERVER_BIN: dist/Windows CLI/bt-server.exe
+        run: python deploy/routed-host/with_account.py python deploy/routed-host/test_first_chat.py --headless "dist/Windows CLI/belltower.exe"
 
       - name: Verify packaged CLI and helpers
         shell: bash
@@ -355,7 +368,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(find dist -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | wc -l | tr -d ' ')" = "7"
           for cpu in x86_64 aarch64; do
-            test -s "dist/belltower-$RELEASE_TAG-$cpu-unknown-linux-musl-runtime.tar.gz"
+            # Mac CLI uses the same verified Linux worker as the Mac app.
+            python3 deploy/desktop/pair-runtime.py "dist/belltower-$RELEASE_TAG" "$cpu"
           done
           cd dist
           sed "s/^release_tag=''$/release_tag='$RELEASE_TAG'/" ../deploy/routed-host/install.sh > install.sh

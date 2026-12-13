@@ -78,10 +78,92 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get(path, params=params,
             headers={"Cookie": cookie}, allow_redirects=False)
         self.assertEqual(response.status, 303)
-        if destination in ("desktop", "account", "keys"):
+        if destination in ("desktop", "account", "keys", "device"):
             self.assertEqual(response.headers["Location"], "/connect/" + destination)
         self.assertEqual((await self.client.get(path, params=params)).status, 401)
         return {"Origin": ORIGIN, "Cookie": router.SESSION + "=" + response.cookies[router.SESSION].value}
+
+    async def test_device_is_bound_to_orcid_verifier_and_installation(self):
+        from native_account import hashed
+        person = await self.login("first", "device")
+        other = await self.login("second", "device")
+        target = dict(kind="search",id="exa",provider="exa",endpoint="https://api.exa.ai")
+        verifier = secrets.token_urlsafe(32)
+        subject = PEOPLE["first"][0]
+
+        async def post(action, data=None, headers=None, status=200):
+            r = await self.client.post("/connect/device/"+action, json=data or {}, headers=headers)
+            self.assertEqual(r.status,status,action)
+            return await r.json() if status==200 else None
+
+        async def new():
+            return (await post("start", dict(machine="atlas", challenge=hashed(verifier))))["code"]
+
+        cancelled = await new()
+        await post("cancel", dict(code=cancelled,verifier=verifier))
+        await post("confirm", dict(code=cancelled,subject=subject), person, 410)
+        code=await new()
+        poll=dict(code=code,verifier=verifier)
+        await post("poll",poll,status=202)
+        await post("poll",poll,status=429)
+        await post("poll",dict(code=code,verifier=secrets.token_urlsafe(32)),status=403)
+        confirm=dict(code=code, subject=subject, approve=True)
+        await post("confirm",confirm,other,409)
+        await post("confirm",confirm,person)
+        await post("confirm",confirm,person,409)
+        session=await post("poll",poll)
+        await post("poll",poll,status=410)
+        bearer={"Authorization":"Bearer "+session["access"]}
+        self.assertEqual((await post("status",headers=bearer))["subject"], subject)
+        await post("key",dict(target=target),bearer,403)
+        await post("save",dict(target=target,key="fake-first"),bearer)
+        self.assertNotIn("fake-first",str(await post("list", headers=bearer)))
+        self.assertEqual((await post("key",dict(target=target),bearer))["key"],"fake-first")
+        await post("key",dict(target=dict(target,endpoint="https://other.example")),bearer,403)
+        handoff = await post("handoff",headers=bearer)
+        controller = await post("claim",handoff)
+        await post("claim",handoff,status=410)
+        child = {"Authorization":"Bearer "+controller["access"]}
+        await post("key",dict(target=target),child,403)
+        await post("web",headers=child,status=403)
+        await post("handoff",headers=child,status=403)
+        await post("allow",dict(target=target),child)
+        self.assertEqual((await post("key",dict(target=target),child))["key"],"fake-first")
+        restarted = await post("claim", await post("handoff", headers=bearer))
+        self.assertEqual(restarted["installation"], controller["installation"])
+        await post("status", headers=child, status=401)
+        await post("refresh", dict(refresh=controller["refresh"]),status=401)
+        controller = restarted
+        child = {"Authorization":"Bearer "+controller["access"]}
+        self.assertEqual((await post("key",dict(target=target),child))["key"],"fake-first")
+        for action, expected in (("save","fake-second"),("remove",None)):
+            result=await self.client.post("/connect/keys/"+action, headers=person,
+                                          json=dict(target=target,key=expected,subject=subject))
+            self.assertEqual(result.status,200)
+            if expected:
+                self.assertEqual((await post("key",dict(target=target),bearer))["key"],expected)
+            else:
+                await post("key",dict(target=target),bearer,403)
+        refreshed = await post("refresh",dict(refresh=session["refresh"]))
+        await post("refresh",dict(refresh=session["refresh"]),status=401)
+        await post("status",headers=bearer,status=401)
+        bearer={"Authorization":"Bearer "+refreshed["access"]}
+        device=dict(id=session["installation"])
+        await post("forget",device,other,403)
+        web = await self.client.post("/connect/device/web", headers=bearer, json={})
+        self.assertEqual(web.status, 200)
+        desktop = {"Origin": ORIGIN, "Cookie": router.SESSION+"="+web.cookies[router.SESSION].value}
+        grant = await self.client.post("/connect/grant/"+self.pin, headers=desktop,
+                                      data={"challenge": hashed(verifier)})
+        self.assertEqual(grant.status, 200)
+        fields = {"code": (await grant.json())["code"], "verifier": verifier}
+        await post("forget",device,person)
+        self.assertEqual((await self.client.post("/connect/redeem/"+self.pin, headers=self.auth, data=fields)).status,401)
+        self.assertEqual((await self.client.get("/connect/desktop/account", headers=desktop)).status,401)
+        await post("status",headers=child,status=401)
+        await post("refresh",dict(refresh=controller["refresh"]),status=401)
+        await post("status",headers=bearer,status=401)
+        await post("refresh",dict(refresh=refreshed["refresh"]),status=401)
 
     async def test_account_directory_signin_without_known_host(self):
         browser = await self.login("first", "account")
@@ -117,53 +199,13 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             reopened = AccountKeys(db, path, "https://orcid.org")
             self.assertEqual(reopened.open(subject, target, revision), literal)
-        self.assertEqual((await change("host-grant", pin=self.pin)).status, 403)
-        self.assertEqual((await change("host-grant", guest, subject=PEOPLE["second"][0], pin=host_pin)).status, 404)
-        other = {"subject": PEOPLE["second"][0]}
-        self.assertEqual((await change("save", guest, **other, key="second-fixture-key")).status, 200)
-        self.assertEqual((await change("host-grant", guest, **other, pin=host_pin)).status, 403)
-        code = (await (await change("host-grant", pin=host_pin)).json())["code"]
-        url = base + "/redeem/" + host_pin
-        auth = {"Authorization": "Bearer " + enrollment}
-        body = {"code": code, "target": target}
-        self.assertEqual((await self.client.post(url, headers=owner, json=body)).status, 403)
-        self.assertEqual((await self.client.post(url, headers=self.auth, json=body)).status, 401)
-        self.assertEqual((await self.client.post(url, headers=auth, json=body | {"target":target | {"id":"other"}})).status, 403)
-        installed = await self.client.post(url, headers=auth, json=body)
-        self.assertEqual(installed.headers["Cache-Control"], "no-store")
-        self.assertEqual(await installed.json(), {"key":literal, "account":"https://orcid.org/" + subject, "target":target})
-        self.assertEqual((await self.client.post(url, headers=auth, json=body)).status, 401)
-        expired = (await (await change("host-grant", pin=host_pin)).json())["code"]
-        later = router.time.monotonic() + 91
-        with patch.object(router, "time", SimpleNamespace(monotonic=lambda: later)):
-            self.assertEqual((await self.client.post(url, headers=auth, json={"code":expired,"target":target})).status, 401)
-
-        verifier = secrets.token_urlsafe(32)
-        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-        claim = {"target":target, "verifier":verifier}
-        async def redeem():
-            return await self.client.post(base + "/redeem", json=claim)
-        async def approve():
-            return await change("cli-grant", challenge=challenge)
-        self.assertEqual((await redeem()).status, 202)
-        self.assertEqual((await approve()).status, 200)
-        self.assertEqual((await self.client.post(base + "/redeem", headers=owner, json=claim)).status, 403)
-        self.assertEqual((await (await redeem()).json())["key"], literal)
-        self.assertEqual((await redeem()).status, 202)
-        self.assertEqual((await approve()).status, 200)
-        self.assertEqual((await change("save", key=literal + "-rotated")).status, 200)
-        self.assertEqual((await redeem()).status, 409)
-        self.assertEqual((await change("remove")).status, 200)
-        self.assertEqual((await redeem()).status, 409)
-        self.assertEqual((await (await self.client.get(base + "/list", headers=owner)).json())["keys"], [])
-        verifier = secrets.token_urlsafe(32)
-        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-        claim["verifier"] = verifier
-        self.assertEqual((await change("cli-grant", guest, **other, challenge=challenge)).status, 200)
-        self.assertEqual((await (await redeem()).json())["key"], "second-fixture-key")
-        self.assertEqual((await change("cli-grant", guest, **other, challenge=challenge)).status, 200)
-        await self.client.post("/connect/logout", headers=guest, allow_redirects=False)
-        self.assertEqual((await redeem()).status, 403)
+        # Retire the endpoints that exported persistent copies, even for owners.
+        for action in ("cli-grant", "host-grant", "redeem"):
+            self.assertIn((await change(action)).status, (404,405))
+        self.assertEqual((await change("save", guest, subject=PEOPLE["second"][0], key="second-fixture-key")).status,200)
+        self.assertEqual((await change("remove")).status,200)
+        self.assertEqual((await (await self.client.get(base+"/list",headers=owner)).json())["keys"],[])
+        self.assertEqual((await (await self.client.get(base+"/list",headers=guest)).json())["keys"],[target])
 
     async def test_identity_is_bound_to_its_host_verifier_and_one_exchange(self):
         for person in PEOPLE:

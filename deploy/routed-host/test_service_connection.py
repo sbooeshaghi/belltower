@@ -17,6 +17,7 @@ from aiohttp.test_utils import TestServer
 from linux_service import healthy
 from routed_test_client import login, router_fixture, signed_in
 from test_router import PEOPLE
+from test_native_account import approve_process, command as cli_command, run as checked
 
 
 PROMPT = "Plot the mean signal from observations.txt."
@@ -26,8 +27,9 @@ REPLY = "The mean signal is 5. The plot is in figure.svg."
 
 
 async def model_completion(request):
-    messages = (await request.json())["messages"]
-    if any(m["role"] == "tool" for m in messages):
+    request_data = await request.json()
+    messages = request_data["messages"] if request_data.get("tools") else []
+    if not messages or any(m["role"] == "tool" for m in messages):
         delta, finish = {"content": REPLY}, "stop"
     else:
         delta = {"tool_calls": [{"index": 0, "id": "plot", "type": "function",
@@ -75,6 +77,8 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
             port = sock.getsockname()[1]
         base = f"http://127.0.0.1:{port}"
         env = dict(os.environ, HOME=str(root), SSL_CERT_FILE=str(root / "router.pem"), BELLTOWER_HOST_NAME="Lab Linux",
+                   BELLTOWER_ACCOUNT_ORIGIN=origin, BELLTOWER_ACCOUNT_CA_FILE=str(root/"router.pem"),
+                   BELLTOWER_ACCOUNT_DIR=str(root/"account"),BELLTOWER_ACCOUNT_SUBJECT=PEOPLE["first"][0],
                    BELLTOWER_CONFIG_DIR=str(config), BELLTOWER_AUTH_STORE="file", BT_HANDOFF_KEY="fixture")
         gateway = bundle / "belltower-host/gateway"
         async def command(action):
@@ -84,6 +88,16 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
             if process.returncode is None:
                 process.terminate()
             await process.wait()
+        async def authorize(code):
+            async with client(cookie_jar=DummyCookieJar()) as http:
+                owner = await login(http,origin,"first")
+                response = await http.post(origin+"/connect/device/confirm",headers=owner,
+                    json={"code":code,"approve":True,"subject":PEOPLE["first"][0]})
+                self.assertEqual(response.status,200)
+        await approve_process(await cli_command(bundle/"belltower",env,root,"login","--device-auth"),authorize)
+        async def logout():
+            await checked(await cli_command(bundle/"belltower",env,root,"logout"))
+        self.addAsyncCleanup(logout)
         daemon = await command("run")
         self.addAsyncCleanup(stop, daemon)
         async with asyncio.timeout(20):
@@ -91,12 +105,14 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                 if daemon.returncode is not None:
                     self.fail((await daemon.stderr.read()).decode())
                 await asyncio.sleep(.05)
+        client_token = config / "server-auth" / f"http_127_0_0_1_{port}.token"
+        self.assertNotEqual(client_token.read_bytes(), (state/"server.token").read_bytes())
         project = root / "Terminal project"
         project.mkdir()
         (project / "observations.txt").write_bytes(b"2\n8\n")
         run = await asyncio.create_subprocess_exec(
-            bundle / "belltower", "run", "--server", base, "--token-file", state / "server.token",
-            "--connection", "handoff", "--project-root", str(project), "--no-setup", "--prompt", PROMPT, "--json", cwd=project,
+            bundle / "belltower", "run", "--server", base,
+            "--connection", "handoff", "--no-setup", "--prompt", PROMPT, "--json", cwd=project,
             env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
         self.addAsyncCleanup(stop, run)
@@ -104,7 +120,7 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run.returncode, 0, err.decode())
         terminal = json.loads(out)
         private = terminal["session_id"]
-        self.assertEqual(terminal["turn_status"], "awaiting_approval", terminal)
+        self.assertIn(terminal["turn_status"], ("completed","awaiting_approval"), terminal)
         self.assertFalse((project / "figure.svg").exists())
 
         async with client(cookie_jar=DummyCookieJar()) as http:
@@ -113,7 +129,7 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                 result = await http.get(origin + "/connect/desktop/account", headers=account)
                 return (await result.json())["hosts"]
             self.assertEqual(await hosts(owner), [])
-            connect = await command("login")
+            connect = await command("connect")
             self.addAsyncCleanup(stop, connect)
             async with asyncio.timeout(25):
                 line = await connect.stdout.readline()
@@ -125,12 +141,6 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(fields["challenge"][:8].upper().encode(), await connect.stdout.readline())
                 approved = await http.post(origin + "/connect/desktop/approve", headers=owner, data=fields)
                 self.assertEqual(approved.status, 200)
-                out, err = await connect.communicate()
-                self.assertEqual(connect.returncode, 0, err)
-                self.assertIn(b"Remote access is off", out)
-                self.assertFalse((state / "remote.json").exists())
-                connect = await command("connect")
-                self.addAsyncCleanup(stop, connect)
                 out, err = await connect.communicate()
                 self.assertEqual(connect.returncode, 0, err)
                 self.assertIn(b"Host online", out)
@@ -146,18 +156,24 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                 path = "/w/" + space
                 chats = (await (await mine("GET", path + "/chats")).json())["sessions"]
                 opened = next(chat for chat in chats if chat["session_id"] == private)
-                self.assertEqual(opened["project_root"], str(project.resolve()))
+                self.assertIn(opened["project_root"], ("/workspace","/no-files"))
                 cli_path = f"{path}/sessions/{private}"
                 location = await (await mine("GET", cli_path + "/location")).json()
                 self.assertEqual(location["root_session_id"], private)
                 self.assertEqual(location["active_branch_id"], terminal["branch_id"])
-                await self.approve_plot(mine, mine, cli_path, PEOPLE["first"][0])
-                self.assertEqual((project / "figure.svg").read_bytes(), FIGURE)
-                (state / "files" / "Lab").mkdir()
-                folders = await (await mine("GET", path + "/projects")).json()
-                self.assertIn("Lab", folders["folders"])
-                remote = await (await mine("POST", path + "/sessions", json={"project": "Lab", "audience": []})).json()
-                self.assertEqual(remote["session"]["project_root"], str((state / "files" / "Lab").resolve()))
+                if opened["project_root"] == "/no-files":
+                    self.assertEqual(terminal["turn_status"],"completed")
+                    self.assertEqual(terminal["assistant_text"],REPLY)
+                    self.assertFalse(info["project_folders"])
+                    self.assertEqual((await mine("GET", cli_path+"/file?path=observations.txt")).status,403)
+                else:
+                    self.assertEqual(terminal["turn_status"],"awaiting_approval")
+                    uploaded = await mine("POST",cli_path+"/file?path=observations.txt",data=b"2\n8\n")
+                    self.assertEqual(uploaded.status,201)
+                    await self.approve_plot(mine, mine, cli_path, PEOPLE["first"][0])
+                self.assertFalse((project / "figure.svg").exists())
+                remote = await (await mine("POST", path + "/sessions", json={"audience": []})).json()
+                self.assertTrue(remote["session"]["project_root"].startswith(opened["project_root"]))
                 self.assertNotEqual(remote["session"]["session_id"], private)
                 self.assertEqual((await theirs("GET", "/api/workspace?space=" + space)).status, 404)
                 shared = await (await mine("POST", path + "/sessions", json={"display_name":"Review"})).json()

@@ -148,25 +148,11 @@ five minutes. When it expires or the default model changes, the next caller
 receives the new probe result. An unsuccessful probe can be retried immediately
 after the host operator fixes the connection. The session captures the evidence supplied on each completion.
 
-Runtime provider keys resolve on the installation. An ORCID account can also
-hold personal keys. Its owner can approve a copy for a particular CLI or
-owned host and reuse it across chats. Settings and the CLI use the same
-credential store and resolver. Model credentials use the configured connection
-ID. Search credentials use the web adapter's ID in its own namespace. Saving a
-key leaves the choice of model, search backend and fetch backend to their
-existing configuration. A credential test uses an authenticated provider request.
+OpenSci verifies the ORCID identity before live use. Client settings and chat history belong to an issuer and subject. The Mac and Windows clients use the operating system credential store for the native session. Linux stores the session in an owner-only volatile file and requires fresh sign-in after reboot.
 
-The hosted gateway authorizes the designated installation owner. A native
-loopback workspace can enable the same controls with a separate administrator
-token. Installation Settings returns key status and source. Personal account
-transfers write directly to the installation credential store. Session traces record the answering model
-and the web adapter that supplied a tool result. Participant identity, billing
-and session history need no credential fields.
+For supported HTTPS providers, `bt-auth::vault` requests the current revision from the encrypted OpenSci account vault. A grant belongs to a signed-in installation and the exact model or search target. Settings and readiness use metadata. Actual requests can expose the key to the trusted controller and provider. The controller keeps it outside worker environments and the journal. Rotation applies on the next lookup. Removing the saved key clears grants for that target. Disconnecting a single grant leaves other installations connected.
 
-Automatic credential storage uses the native macOS Keychain or Windows
-Credential Manager when available, with the Belltower credential file as its
-fallback. Use `belltower login openrouter --storage file` to choose the file
-explicitly.
+Provider OAuth, local backends and references to environment variables or credential commands remain separate. `belltower login` authorizes OpenSci, `belltower provider connect` chooses model credentials and `belltower web connect` chooses search credentials.
 
 The Mac app's private server lists Keychain accounts using attributes.
 Background provider checks, host switches and sign-in cannot ask for
@@ -177,13 +163,7 @@ Denying access leaves the draft intact. Search is optional and has its own
 the current private server process. Replacing or removing it invalidates
 the grant. The CLI retains its normal interactive access.
 
-**Settings → API keys** lists both model and search credentials. Account
-inventory is metadata only and loads independently of installation status.
-The owner chooses whether to copy a matching key. The router matches kind,
-ID, provider and endpoint. A routed host redeems a one-time host grant.
-For a private chat, the signed-in Mac app approves an installation challenge
-and its private server redeems the verifier, checks the ORCID and rechecks
-the configured target before storage. The browser receives status only.
+**Settings → API keys** lists both model and search credentials. The owner can approve access for the selected installation. A private Mac and its hosted controller have distinct grants. Guest accounts cannot administer the host’s keys.
 
 ## Provider Validation
 

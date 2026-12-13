@@ -21,13 +21,13 @@ from relay import until_either
 from test_router import TestOrcid
 
 
-async def approve_key_in_browser(root, url, key=None):
+async def approve_device_in_browser(root, url):
     script = Path(__file__).with_name("tests") / "account-keys.mjs"
     process = await asyncio.create_subprocess_exec("node", script, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.DEVNULL, env=dict(os.environ, NODE_EXTRA_CA_CERTS=str(root / "router.pem")))
     try:
         await asyncio.wait_for(process.communicate(json.dumps({
-            "url": url, "key": key, "cert": os.fspath(root / "router.pem"),
+            "url": url, "cert": os.fspath(root / "router.pem"),
         }).encode()), timeout=45)
     finally:
         if process.returncode is None:

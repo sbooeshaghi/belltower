@@ -224,6 +224,7 @@ The control-plane rule is now explicit:
   capture the revision they should later run under. Its projection is session-
   scoped, while its canonical event uses the request's explicit invocation
   branch
+- A signed-in native steer records its verified subject as `user.id` on the event. The runtime derives the combined message author from the original events, including on resume. An unknown or mixed set has no single author.
 - `session.queued_message.enqueued` and `session.steered` capture a settings revision, and runtime resolves the matching historical settings snapshot before it starts the follow-up turn
 - `turn.started` records the settings revision actually used for that turn, so paused turns can resume under their original model/connection
 - `operator.command.recorded` is branch-addressed audit/output context only,

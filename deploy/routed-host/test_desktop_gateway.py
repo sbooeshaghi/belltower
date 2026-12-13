@@ -16,13 +16,14 @@ from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from aiohttp import DummyCookieJar
 
 import host
-from routed_test_client import approve_key_in_browser, login as browser_login, router_fixture, signed_in as workspace_session
+from routed_test_client import login as browser_login, router_fixture, signed_in as workspace_session
 from test_router import PEOPLE
+from test_native_account import approve_process, command, run
 
 
 class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
@@ -38,6 +39,7 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
             store.login(owner, "Original owner", initial_owner=owner)
             with self.assertRaisesRegex(ValueError, "original owner"):
                 Device(state, origin, pin, der, secret)
+            (state/"desktop-binding.json").write_text(json.dumps(dict(origin=origin, pin=pin, owner=owner)))
             original = Device(state, origin, pin, der, secret, owner=owner)
             resumed = Device(state, origin, pin, der, secret)
             self.assertEqual((resumed.subject, resumed.owner), (original.subject, owner))
@@ -116,7 +118,7 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                 (await theirs("POST", path, json={"key": secret})).status, 404
             )
             saved = await mine("POST", path, json={"key": secret})
-            self.assertEqual(saved.status, 200)
+            self.assertEqual(saved.status, 200,await saved.text())
             public = await saved.json()
             self.assertTrue(public["credential"]["stored"])
             self.assertNotIn(secret, str(public))
@@ -124,28 +126,24 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             {(row["kind"], row["id"]) for row in inventory if row["stored"]}, expected
         )
-        self.assertEqual((state / "provider/auth.json").stat().st_mode & 0o777, 0o600)
+        self.assertFalse((state/"provider/auth.json").exists())
         target = next(row["account_target"] for row in inventory if row["id"] == "exa")
         subject = PEOPLE["first"][0]
         personal = "account-fixture-" + secrets.token_hex(16)
         base_account = origin + "/connect/keys/"
         data = {"subject":subject, "target":target}
         self.assertEqual((await http.post(base_account + "save", headers=owner, json=data | {"key":personal})).status, 200)
-        grant = await http.post(base_account + "host-grant", headers=owner, json=data | {"pin":pin})
-        self.assertEqual(grant.status, 200)
-        approval = await grant.json()
-        path = base + "/search/exa/use-account"
-        self.assertEqual((await theirs("POST", path, json=approval)).status, 404)
-        used = await mine("POST", path, json=approval)
-        self.assertEqual(used.status, 200, await used.text())
+        path = base + "/search/exa/"
+        self.assertEqual((await theirs("POST",path+"allow",json={})).status,404)
+        disconnected = await mine("POST",path+"disconnect",json={})
+        self.assertEqual(disconnected.status,200)
+        self.assertFalse((await disconnected.json())["credential"]["configured"])
+        used = await mine("POST",path+"allow",json={})
+        self.assertEqual(used.status,200,await used.text())
         public = await used.json()
-        self.assertEqual(public["credential"]["account"], "https://orcid.org/" + subject)
-        self.assertEqual(public["credential"]["source"], "stored")
-        self.assertNotIn(personal, str(public))
-        self.assertEqual((await mine("POST", path, json=approval)).status, 409)
-        if os.environ.get("PLAYWRIGHT_MODULE"):
-            intent = urlencode({"host":pin, "target":json.dumps(target)})
-            await approve_key_in_browser(state.parent, origin + "/connect/keys#" + intent)
+        self.assertEqual(public["credential"]["account"],"https://orcid.org/"+subject)
+        self.assertEqual(public["credential"]["source"],"opensci")
+        self.assertNotIn(personal,str(public))
 
     async def test_new_host_invite_join_and_reopen(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -161,13 +159,16 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                 server=os.environ.get("BT_SERVER_BIN", sys.executable),
                 image=os.environ.get("BT_WORKER_IMAGE", "unused"),
                 connection="openrouter",
-                owner=None, device_port=0,
+                owner=PEOPLE["first"][0], device_port=0, device_container=True,
             )
 
-            def start():
-                return asyncio.create_task(
-                    host.serve(options, state, pin, der, secret)
-                )
+            async def start():
+                if not os.environ.get("BT_SERVER_BIN"):
+                    return asyncio.create_task(host.serve(options, state, pin, der, secret))
+                ticket = await run(await command(options.server, parent_env, root,
+                                                 "--desktop-account", "handoff"))
+                (state/"controller.ticket").write_bytes(ticket)
+                return asyncio.create_task(host.signed_gateway(options, state, pin, der, secret))
 
             async def wait_stage(name, process):
                 async with asyncio.timeout(15):
@@ -196,7 +197,21 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                         def login(person):
                             return browser_login(http, origin, person)
 
-                        process = start()
+                        await router_site.start()
+                        if os.environ.get("BT_SERVER_BIN"):
+                            self.enterContext(patch.dict(os.environ, BELLTOWER_ACCOUNT_ORIGIN=origin,
+                                BELLTOWER_ACCOUNT_CA_FILE=str(root/"router.pem"), BELLTOWER_ACCOUNT_DIR=str(root/"account"),
+                                BELLTOWER_CONFIG_DIR=str(state/"provider"), BELLTOWER_AUTH_STORE="file", HOME=str(root)))
+                            parent_env = dict(os.environ, BELLTOWER_ACCOUNT_DIR=str(root/"mac-account"),
+                                              BELLTOWER_CONFIG_DIR=str(root/"mac-config"))
+                            binary = Path(options.server).with_name("belltower")
+                            async def authorize(code):
+                                user = await login("first")
+                                r = await http.post(origin+"/connect/device/confirm",headers=user,
+                                    json=dict(code=code,approve=True,subject=options.owner))
+                                self.assertEqual(r.status,200)
+                            await approve_process(await command(binary,parent_env,root,"login","--device-auth"),authorize)
+                        process = await start()
                         try:
                             await wait_stage("local", process)
                             if helper := os.environ.get("BT_TEST_HOSTCTL"):
@@ -239,12 +254,11 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                                         return [json.loads(row) for row in bundle.open(f"evidence/{chat}/events.jsonl")]
                                 original = await events_from(local)
                             await stop(process)
-                            process = start()
+                            process = await start()
                             await wait_stage("local", process)
                             self.assertEqual((await (await local("GET", "/api/workspace?space="+space)).json())["hosted"]["space"], space)
                             if chat_path:
                                 self.assertEqual(await (await local("GET", chat_path+"/file?path=proof.txt")).read(), b"proof\n")
-                            await router_site.start()
                             owner, guest = await login("first"), await login("second")
                             await local("POST", f"/device/spaces/{space}/share", json={})
                             await wait_stage("approval", process)
@@ -350,7 +364,7 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                                     (403, 404),
                                 )
                             await stop(process)
-                            process = start()
+                            process = await start()
                             await wait_stage("online", process)
                             async with signed_in(guest) as reopened:
                                 info = (
@@ -383,4 +397,6 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                         finally:
                             await stop(process)
             finally:
+                if "binary" in locals():
+                    await run(await command(binary,parent_env,root,"logout"))
                 await runner.cleanup()

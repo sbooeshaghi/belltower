@@ -5,6 +5,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -70,6 +71,7 @@ class InstallationTests(unittest.TestCase):
             port = sock.getsockname()[1]
         env = dict(os.environ, **self.settings)
         env.update(
+            BT_INITIAL_OWNER="0000-0000-0000-0001",
             BT_PORT=str(port),
             BELLTOWER_CONFIG_DIR=str(self.base / "personal"),
             LAB_MODEL_TOKEN="fixture-model",
@@ -77,12 +79,20 @@ class InstallationTests(unittest.TestCase):
         )
         subprocess.run([HOST, "setup"], check=True, env=env)
         config = (self.state / "host.json").read_bytes()
+        # The just-built CLI can sign in before provisioning the first key.
+        fixture = subprocess.Popen(
+            [sys.executable, HOST.parent.parent / "routed-host/with_account.py", "--fixture",
+             HOST.parents[2] / "target/release/belltower"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(fixture.communicate, timeout=30)
+        env.update(json.loads(fixture.stdout.readline()))
         del env["BT_ORCID_CLIENT_SECRET_FILE"]
         for args in [
-            ["login", "openrouter", "--api-key-env", "LAB_MODEL_TOKEN"],
+            ["provider", "connect", "openrouter", "--api-key-env", "LAB_MODEL_TOKEN"],
             ["web", "configure", "exa", "--api-key-env", "LAB_SEARCH_TOKEN"],
         ]:
-            subprocess.run([HOST, "provider", *args], check=True, env=env)
+            subprocess.run([HOST, "cli", *args], check=True, env=env)
         vault = self.state / "provider/auth.json"
         credentials = vault.read_bytes()
         for key in ("LAB_MODEL_TOKEN", "LAB_SEARCH_TOKEN"):
@@ -90,7 +100,7 @@ class InstallationTests(unittest.TestCase):
         self.assertNotIn(b"standalone-fixture-secret", credentials)
         self.assertNotIn(b"fixture-search", credentials)
         status = subprocess.check_output(
-            [HOST, "provider", "web", "status"], env=env, text=True
+            [HOST, "cli", "web", "status"], env=env, text=True
         )
         self.assertIn("Search backend: exa", status)
         self.assertIn("Fetch backend: direct_http", status)

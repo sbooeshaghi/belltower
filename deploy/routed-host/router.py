@@ -21,6 +21,7 @@ from site_config import ORCID_ID, ORCID_SITES, https_origin
 from relay import PIN, Relay
 from enrollment import Registry, enroll_routes
 import account_keys
+from native_account import NativeAccounts
 
 SESSION = "__Host-opensci-route"
 FLOW = "__Host-opensci-route-login"
@@ -84,7 +85,32 @@ def application(config, assets, build, *, signin=None):
     flows, sessions, grants = Expiring(2048), Expiring(8192), Expiring(4096)
 
     def account(request):
-        return sessions.get(request.cookies.get(SESSION, ""))
+        person = sessions.get(request.cookies.get(SESSION, ""))
+        if "installation" in person and not registry.db.execute(
+                "SELECT 1 FROM native_sessions WHERE id=? AND subject=? AND renew_until>?",
+                (person["installation"], person["sub"], time.time())).fetchone():
+            person["ended"].set()
+            raise web.HTTPUnauthorized()
+        return person
+
+    def end_browser_sessions(installation):
+        # Signal open relays and invalidate even a host grant that is already in flight.
+        for key, person in list(sessions.items.items()):
+            if person.get("installation") == installation:
+                person["ended"].set()
+                del sessions.items[key]
+
+    def web_session(subject, installation):
+        until, = registry.db.execute(
+            "SELECT renew_until FROM native_sessions WHERE id=?", (installation,)).fetchone()
+        lifetime = min(43200, int(until - time.time()))
+        if lifetime < 1:
+            raise web.HTTPUnauthorized()
+        token = sessions.put({"sub":subject,"name":subject,"installation":installation,
+                              "connection":secrets.token_urlsafe(16),"ended":asyncio.Event()},lifetime)
+        response = web.json_response({"subject":subject})
+        set_cookie(response, SESSION, token, lifetime)
+        return response
 
     def same_origin(request):
         if request.headers.get("Origin") != origin:
@@ -98,7 +124,7 @@ def application(config, assets, build, *, signin=None):
 
     async def login(request):
         target = request.path.rsplit("/", 1)[1]
-        pin = target if target in ("desktop", "account", "keys") else host_id(request)
+        pin = target if target in ("desktop", "account", "keys", "device") else host_id(request)
         binding = secrets.token_urlsafe(32)
         flow = flows.put({"binding": digest(binding), "pin": pin}, 600)
         redirect = web.HTTPFound(signin.authorize(origin, "route." + flow, ""))
@@ -127,7 +153,7 @@ def application(config, assets, build, *, signin=None):
         token = sessions.put({"sub": subject, "name": name if isinstance(name, str) else subject,
                               "connection": secrets.token_urlsafe(16), "ended": asyncio.Event()}, 43200)
         path = "/connect/" + flow["pin"]
-        if flow["pin"] not in ("account", "desktop", "keys"):
+        if flow["pin"] not in ("account", "desktop", "keys", "device"):
             path += "/workspace"
         redirect = web.HTTPSeeOther(path)
         set_cookie(redirect, FLOW, "", 0)
@@ -220,17 +246,21 @@ def application(config, assets, build, *, signin=None):
     app = web.Application(client_max_size=16384)
     relay = Relay(registry, account, origin)
     issuer = ORCID_SITES[config.get("environment", "production")]
-    app.add_routes(account_keys.routes(config, registry, relay, account, same_origin, Expiring(2048), issuer))
+    path = config.get("host_registry")
+    vault = account_keys.AccountKeys(registry.db, config.get("account_key_file", str(path) + ".keys"), issuer) if path else None
+    app.add_routes(NativeAccounts(registry, issuer, vault, end_browser_sessions).routes(account, same_origin, web_session))
+    app.add_routes(account_keys.routes(vault, account, same_origin))
     app.cleanup_ctx.append(resources)
     app.on_response_prepare.append(headers)
     app.add_routes(relay.routes() + enroll_routes(origin, registry, relay, account, same_origin, Expiring(2048)) + [
         web.get("/", home), web.get("/health", health), web.get("/install.sh", installer),
         web.get("/connect/{pin:" + PIN + "}/workspace", workspace),
         web.get("/connect/assets/{name}", asset),
-        web.get(r"/connect/{name:bootstrap\.mjs|invitation\.mjs|home\.mjs|transport\.mjs|account-keys\.mjs}", client_asset),
+        web.get(r"/connect/{name:bootstrap\.mjs|invitation\.mjs|home\.mjs|device\.mjs|transport\.mjs|account-keys\.mjs}", client_asset),
         web.get(r"/connect/{name:workspace-tls\.js|workspace-tls_bg\.wasm}", client_asset),
         web.get("/connect/login/{pin:" + PIN + "}", login),
         web.get("/connect/login/desktop", login),
+        web.get("/connect/login/device", login),
         web.get("/connect/login/account", login),
         web.get("/connect/login/keys", login),
         web.get("/connect/account", home),

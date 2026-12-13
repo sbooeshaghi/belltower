@@ -75,6 +75,7 @@ if __name__ == "__main__":
         root = Path(tmp)
         env = {"HOME": tmp, "PATH": os.defpath, "BELLTOWER_CONFIG_DIR": tmp,
                "BELLTOWER_AUTH_STORE": "file", "TOKIO_WORKER_THREADS": "2"}
+        env.update({k: v for k, v in os.environ.items() if k.startswith("BELLTOWER_ACCOUNT_")})
         check_server(args.bundle.resolve(), args.runner, root, env)
         check_provider(args.bundle.resolve(), args.runner, root, env)
     print("The server opened SQLite and model setup completed after sending a TLS ClientHello.")

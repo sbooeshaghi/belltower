@@ -3952,43 +3952,7 @@ impl SqliteSessionStore {
     }
 
     pub fn load_pending_steers(&self, session_id: SessionId) -> Result<Vec<SteerProjection>> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT steer_event_id, session_id, branch_id, message, settings_revision_id, status, source_seq, enqueued_at, resolved_at
-                 FROM controller_steers
-                 WHERE session_id = ?1 AND status = 'pending'
-                 ORDER BY source_seq ASC",
-            )
-            .map_err(storage_error)?;
-        let rows = statement
-            .query_map(params![session_id.to_string()], |row| {
-                let resolved_at: Option<String> = row.get(8)?;
-                Ok(SteerProjection {
-                    steer_event_id: row
-                        .get::<_, String>(0)?
-                        .parse()
-                        .map_err(to_sql_conversion)?,
-                    session_id: SessionId(
-                        row.get::<_, String>(1)?
-                            .parse()
-                            .map_err(to_sql_conversion)?,
-                    ),
-                    branch_id: row
-                        .get::<_, String>(2)?
-                        .parse()
-                        .map_err(to_sql_conversion)?,
-                    message: row.get(3)?,
-                    settings_revision_id: row.get::<_, i64>(4)?.max(1) as u64,
-                    status: row.get(5)?,
-                    source_seq: row.get(6)?,
-                    enqueued_at: parse_time(row.get::<_, String>(7)?)?,
-                    resolved_at: resolved_at.map(parse_time).transpose()?,
-                })
-            })
-            .map_err(storage_error)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(storage_error)
+        self.pending_steers(session_id, None)
     }
 
     pub fn load_pending_steers_for_branch(
@@ -3996,18 +3960,28 @@ impl SqliteSessionStore {
         session_id: SessionId,
         branch_id: BranchId,
     ) -> Result<Vec<SteerProjection>> {
+        self.pending_steers(session_id, Some(branch_id))
+    }
+
+    fn pending_steers(
+        &self,
+        session_id: SessionId,
+        branch_id: Option<BranchId>,
+    ) -> Result<Vec<SteerProjection>> {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT steer_event_id, session_id, branch_id, message, settings_revision_id, status, source_seq, enqueued_at, resolved_at
-                 FROM controller_steers
-                 WHERE session_id = ?1 AND branch_id = ?2 AND status = 'pending'
-                 ORDER BY source_seq ASC",
+                r#"SELECT p.steer_event_id, p.session_id, p.branch_id, p.message, p.settings_revision_id,
+                          p.status, p.source_seq, p.enqueued_at, p.resolved_at,
+                          json_extract(e.event_json, '$.attributes."user.id"')
+                   FROM controller_steers p JOIN events e ON e.seq_id = p.source_seq
+                   WHERE p.session_id = ?1 AND (?2 IS NULL OR p.branch_id = ?2) AND p.status = 'pending'
+                   ORDER BY p.source_seq ASC"#,
             )
             .map_err(storage_error)?;
         let rows = statement
             .query_map(
-                params![session_id.to_string(), branch_id.to_string()],
+                params![session_id.to_string(), branch_id.map(|id| id.to_string())],
                 |row| {
                     let resolved_at: Option<String> = row.get(8)?;
                     Ok(SteerProjection {
@@ -4023,6 +3997,11 @@ impl SqliteSessionStore {
                         branch_id: row
                             .get::<_, String>(2)?
                             .parse()
+                            .map_err(to_sql_conversion)?,
+                        participant: row
+                            .get::<_, Option<String>>(9)?
+                            .map(|id| serde_json::from_value(serde_json::Value::String(id)))
+                            .transpose()
                             .map_err(to_sql_conversion)?,
                         message: row.get(3)?,
                         settings_revision_id: row.get::<_, i64>(4)?.max(1) as u64,

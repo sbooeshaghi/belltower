@@ -70,6 +70,8 @@ async def registered_owner(http, origin, state, pin, cert, secret, update, *, he
         owner = known.get("owner")
     if not isinstance(owner, str) or not re.fullmatch(ORCID_ID, owner):
         raise ValueError("The router needs a verified owner ORCID for this registered host.")
+    if os.environ.get("BELLTOWER_ACCOUNT_SUBJECT",owner) != owner:
+        raise ValueError("Approve this host with the signed-in ORCID account.")
     save(state / "desktop-binding.json", {"origin": origin, "pin": pin, "owner": owner})
     return owner
 

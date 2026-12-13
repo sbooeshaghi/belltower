@@ -37,7 +37,8 @@ await once(provider,'listening');
 let browser;
 async function launch(run) {
   const child = spawn(server,['--desktop','--database',join(tmp,'personal.sqlite')],{cwd:project,env:{
-    PATH:'/usr/bin:/bin', HOME:tmp, BELLTOWER_CONFIG_DIR:tmp, BELLTOWER_AUTH_STORE:'file',
+    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('BELLTOWER_ACCOUNT_') || k==='TMPDIR')),
+    BELLTOWER_TRUSTED_NATIVE:'1', PATH:'/usr/bin:/bin', HOME:tmp, BELLTOWER_CONFIG_DIR:tmp, BELLTOWER_AUTH_STORE:'file',
     BELLTOWER_DATA_DIR:join(root,'data'), BELLTOWER_SERVICE_CONFIG:'1', BELLTOWER_WEB_DEV:process.env.BELLTOWER_WEB_DEV || '0'
   },stdio:['pipe','pipe','inherit']});
   const exited = once(child,'exit');
@@ -69,12 +70,8 @@ async function launch(run) {
     assert.equal(await page.evaluate(() => document.cookie),'');
     assert.equal((await page.request.get(keys)).status(),403);
     assert.equal((await page.request.get(keys,{headers:{'X-Belltower-Workspace':'1',Origin:'https://example.org'}})).status(),403);
-    const grant = base+'/api/desktop/account-key';
-    const data = {kind:'model',id:'openai',subject:'test-user',verifier:'invalid'};
-    for (const [headers,expected] of [[{Origin:base},403],[{'X-Belltower-Workspace':'1',Origin:'https://example.org'},403],
-        [{'X-Belltower-Workspace':'1',Origin:base},400]]) {
-      assert.equal((await page.request.post(grant,{headers,data})).status(),expected);
-    }
+    assert.equal((await page.request.post(base+'/api/desktop/account-key',{
+      headers:{'X-Belltower-Workspace':'1',Origin:base},data:{}})).status(),404);
     const get = async path => (await page.request.get(base+path,{headers:{'X-Belltower-Workspace':'1'}})).json();
     await run(page,get);
     assert.deepEqual(errors,[]);
@@ -256,77 +253,14 @@ try {
     await hosts.selectOption('there');
     assert.deepEqual(await page.evaluate(() => window.nativeAction),{action:'conversation',value:'there',kind:'new',id:''});
     assert.equal(await page.locator('#account-id').textContent(),'test-account');
-    const exa = (await get('/api/admin/credentials')).credentials.find(row => row.kind === 'search' && row.id === 'exa');
-    const target = exa.account_target;
-    await page.evaluate(target => {
-      const channel = window.webkit.messageHandlers.personal;
-      const send = channel.postMessage;
-      channel.postMessage = async body => {
-        if (body.action === 'accountKeys') return new Promise(resolve => {
-          window.showKeys = () => resolve({subject:'test-account',keys:[target,{...target,endpoint:'https://other.example'}]});
-        });
-        if (body.action === 'approveKey') { window.grant = body; return true; }
-        return send(body);
-      };
-    },target);
-    await page.route('**/api/desktop/account-key', async r => {
-      const body = r.request().postDataJSON();
-      const grant = await page.evaluate(() => window.grant);
-      assert.equal(createHash('sha256').update(body.verifier).digest('base64url'),grant.challenge);
-      assert.equal(body.subject,'test-account');
-      assert.deepEqual(grant.target,target);
-      assert.deepEqual(Object.keys(body).sort(),['id','kind','subject','verifier']);
-      return r.fulfill({json:{credential:{...exa,account:'https://orcid.org/test-account'}}});
-    });
-    await page.locator('#settings').click();
-    await page.getByRole('link',{name:'API keys',exact:true}).click();
-    await page.locator('[data-provider=openai] .key-actions button').first().waitFor();
-    const search = page.locator('#search-key-commands [data-provider=exa]');
-    await search.getByText('On this Mac',{exact:true}).waitFor();
-    assert.equal(await page.locator('.key-alternative button').count(),0);
-    await page.evaluate(() => window.showKeys());
-    await search.getByText('OpenSci · test-account').waitFor();
-    await page.getByText(/other.example/).waitFor();
-    assert.equal(await page.locator('.key-alternative button').count(),1);
-    assert.doesNotMatch(await page.locator('body').innerText(),/administrator token|fixture-.*-key|Use account key/i);
-    await search.getByText('Copy to this Mac').click();
-    await search.getByText('Cancel').click();
-    assert.equal(await page.evaluate(() => window.grant),undefined);
-    await search.getByText('Copy to this Mac').click();
-    await search.getByText('Replace saved key',{exact:true}).click();
-    await search.getByText('OpenSci copy · test-account').waitFor();
-    await page.evaluate(() => window.renderConversationDirectory([{key:'private',name:'This Mac',device:true}],'private',[],true));
-    assert.equal(await page.locator('.key-alternative button').count(),0);
-    assert.doesNotMatch(await page.locator('body').innerText(),/other.example/);
-    await page.locator('[data-provider=openai][data-kind=model]').getByRole('button',{name:'Remove',exact:true}).click();
-    await page.getByRole('button',{name:'Remove key',exact:true}).click();
-    await page.getByText('Stored key removed.').waitFor();
-    await page.locator('#leave-settings').click();
-    await page.getByRole('button',{name:'Connect to LLM'}).waitFor();
-    assert.match(await page.locator('#connect-search').textContent(),/Exa/);
-  });
-  // A different installation has an OpenSci model key and no local model.
-  await launch(async (page,get) => {
-    const row = (await get('/api/admin/credentials')).credentials.find(r => r.kind === 'model' && r.id === 'openrouter');
-    assert.ok(row.account_target);
-    await page.evaluate(target => {
-      window.renderConversationDirectory([{key:'private',name:'This Mac',device:true}],'private',[],false,'fixture-user');
-      window.webkit.messageHandlers.personal.postMessage = async body => {
-        if (body.action === 'accountKeys') return {subject:'fixture-user',keys:[target]};
-        if (body.action === 'approveKey') { window.grant = body; return true; }
-      };
-    },row.account_target);
-    await page.route('**/api/desktop/account-key',r => r.fulfill({json:{credential:{...row,stored:true,configured:true}}}));
-    await page.route('**/api/desktop/preference',r => r.fulfill({status:204}));
-    await page.locator('#draft-input').fill('Keep this draft while choosing a key');
-    await page.locator('#connect-llm').click();
-    await page.getByText('Save copy on this Mac').waitFor();
-    assert.equal(await page.evaluate(() => window.grant),undefined);
-    await page.getByText('Save copy on this Mac').click();
-    await page.locator('.connect-provider').waitFor({state:'hidden'});
-    assert.match(await page.locator('#connect-llm').textContent(),/OpenRouter/);
-    assert.equal(await page.locator('#draft-input').inputValue(),'Keep this draft while choosing a key');
-    assert.deepEqual(await page.evaluate(() => window.grant.target),row.account_target);
+    const preserved = page.locator('#draft-input');
+    await preserved.fill('Keep this draft while choosing a key');
+    const rows = (await get('/api/admin/credentials')).credentials;
+    const row = rows.find(r => r.kind === 'search' && r.id === 'exa');
+    assert.equal(row.source,'opensci');
+    assert.ok(row.account_available);
+    assert.doesNotMatch(JSON.stringify(rows),/fixture-search-key/);
+    assert.equal(await preserved.inputValue(),'Keep this draft while choosing a key');
   });
   assert.equal(await readFile(join(tmp,'auth_token'),'utf8'),'existing-cli-token');
   assert.doesNotMatch(await readFile(config,'utf8'),/fixture-.*-key/);

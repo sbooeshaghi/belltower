@@ -18,7 +18,9 @@ pub(super) fn run(section: &str) -> Result<Option<SetupResult>, Box<dyn Error>> 
         .with_file_name(format!("belltower{}", std::env::consts::EXE_SUFFIX));
     let mut command = std::process::Command::new(launcher);
     command.env("BELLTOWER_CHAT_SETUP_RESULT", result.path());
-    if matches!(section, "login" | "host" | "invite") {
+    if matches!(section, "login" | "logout") {
+        command.arg(section);
+    } else if matches!(section, "host" | "invite") {
         command.args(["host", if section == "host" { "manage" } else { section }]);
     } else {
         command.arg("setup");

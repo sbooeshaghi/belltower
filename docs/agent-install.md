@@ -2,7 +2,7 @@
 
 **Prompt for an agent with shell access**
 
-> Install Belltower under my Linux account. Start the private server and verify it. Ask whether I want Docker for shared tools and files. Let me enter provider credentials and approve OpenSci with my ORCID. Confirm that my Mac can find this host and open the same chat.
+> Install Belltower under my Linux account. Check the installation and show me the ORCID sign-in instructions. I will approve the device and choose which providers it may use. Check Docker availability before setting up isolated tools. Ask before enabling remote access or changing system settings.
 
 ## 1. Install on the server
 
@@ -11,7 +11,7 @@ curl -fsSL https://opensci.chat/install.sh | sh
 "$HOME/.local/bin/belltower" service status
 ```
 
-Use a regular SSH login. The installer checks the release checksum and starts a loopback server. At the Docker prompt, press Return for private chat. Choose Docker if collaborators should be able to edit files and use tools. A working rootless engine is sufficient. Installing a system engine or adding someone to the Docker group requires administrator access. The Docker group grants root-level control of the server. [Docker permissions](https://docs.docker.com/engine/install/linux-postinstall/)
+Use a regular SSH login. A fresh install verifies the release and leaves the private service stopped until sign-in. Chat works without Docker. Tools and files need a working engine and the verified Belltower worker. Prefer an existing rootless engine. Installing a system engine or changing Docker group membership can require an administrator. [Docker permissions](https://docs.docker.com/engine/install/linux-postinstall/)
 
 For an unattended private install, use `sh -s -- --no-prompt`. To enable containers later with an existing engine, run `belltower service containers`. The service checks that it can access the engine that owns the workspace volumes.
 
@@ -21,11 +21,11 @@ For an unattended private install, use `sh -s -- --no-prompt`. To enable contain
 "$HOME/.local/bin/belltower"
 ```
 
-The CLI opens a chat. Type a message or choose **/setup** from the `/` menu. Each step is optional.
+Select **Sign in with ORCID**. Over SSH, open the link on a trusted device, compare the code and approve. For a separate sign-in step, run `belltower login --device-auth`. Keep codes and keys private.
 
-1. Use `/setup model` to choose a model provider. Select **Sign in with ORCID** to [approve a personal key for this installation](install.md#reuse-a-personal-key) where supported. If a key is already in your SSH shell, setup offers to save it for the background service.
+1. Use `/setup model` to choose a provider and [approve a saved key for this installation](install.md#reuse-a-personal-key) or enter a new key.
 2. Use `/setup search` to choose a web search provider.
-3. For remote access, run `/login` and give the operator the approval link and code privately. They can sign in with ORCID on another device, match the eight-character code and approve. Then choose **Start remote access** under `/host`. Signing in alone keeps the server private.
+3. To make the host available remotely, use `/host`. Approve that host with the same ORCID. Sign-in by itself keeps remote access off.
 
 If your first message needs a model, Belltower opens setup and keeps the draft. Press Return again when you are ready to send.
 

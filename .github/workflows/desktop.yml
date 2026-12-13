@@ -45,7 +45,7 @@ jobs:
       - name: Build and check the bundled workspace runtime
         run: |
           deploy/desktop/build-runtime "$RUNNER_TEMP/runtime"
-          cargo build --locked -p bt-hostctl
+          cargo build --locked -p bt-hostctl -p belltower -p bt-server
           python3 deploy/desktop/check-runtime.py target/debug/bt-hostctl "$RUNNER_TEMP/runtime"
       - uses: actions/upload-artifact@v4
         with:
@@ -123,7 +123,8 @@ jobs:
           app="$extracted/Belltower.app"
           resources="$app/Contents/Resources"
           codesign --verify --deep --strict "$app"
-          sh deploy/desktop/test-navigation "$app"
+          python -m pip install -r deploy/routed-host/requirements.txt
+          BT_SERVER_BIN="$app/Contents/MacOS/bt-server" python deploy/routed-host/with_account.py sh deploy/desktop/test-navigation "$app"
           "$resources/desktop-host" status "$resources" "$extracted/new-workspace" | jq -e '.stage == "new"'
           xcrun swift - "$app" <<'SWIFT'
           import AppKit

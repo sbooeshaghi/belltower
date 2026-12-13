@@ -10,6 +10,19 @@ pub struct EvalArgs {
     #[command(subcommand)]
     command: EvalCommand,
 }
+impl EvalArgs {
+    /// These commands only consume frozen evidence supplied by the operator.
+    pub(super) fn offline(&self) -> bool {
+        matches!(
+            self.command,
+            EvalCommand::Inspect { .. }
+                | EvalCommand::Review { .. }
+                | EvalCommand::Report { .. }
+                | EvalCommand::Compare { .. }
+        )
+    }
+}
+
 #[derive(Subcommand, Debug)]
 enum EvalCommand {
     /// Run an independent trial for each target × seed × repeat.

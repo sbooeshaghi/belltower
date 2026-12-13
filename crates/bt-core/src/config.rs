@@ -1193,6 +1193,30 @@ fn parse_model_backend_kind(raw: &str) -> Result<ModelBackendKind> {
 
 #[must_use]
 pub fn config_dir() -> Utf8PathBuf {
+    let root = installation_dir();
+    if let Some(profile) = PROFILE.get() {
+        return root.join("accounts").join(profile);
+    }
+    root
+}
+
+static PROFILE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Select the verified account's default profile before reading any user settings.
+pub fn select_profile(id: String) -> Result<()> {
+    if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(BelltowerError::Auth("Invalid account profile.".into()));
+    }
+    if PROFILE.get_or_init(|| id.clone()) != &id {
+        return Err(BelltowerError::Auth(
+            "Account changed. Restart Belltower.".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[must_use]
+pub fn installation_dir() -> Utf8PathBuf {
     if let Ok(override_dir) = env::var("BELLTOWER_CONFIG_DIR") {
         return Utf8PathBuf::from(override_dir);
     }

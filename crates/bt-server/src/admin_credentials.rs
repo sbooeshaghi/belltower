@@ -50,7 +50,7 @@ async fn authorize(
 ) -> Response {
     let mut response = if !local_origin(request.headers(), request.method(), port) {
         StatusCode::FORBIDDEN.into_response()
-    } else if !super::browser_session::bearer(request.headers(), &token) {
+    } else if !super::identity::bearer(request.headers(), &token) {
         StatusCode::UNAUTHORIZED.into_response()
     } else {
         next.run(request).await
@@ -99,6 +99,8 @@ async fn change(
     };
     let action = match (action.as_str(), body.len(), body.get("key")) {
         ("set", 1, Some(key)) => KeyAction::Set(kind, &id, key),
+        ("allow", 0, _) => KeyAction::Allow(kind, &id),
+        ("disconnect", 0, _) => KeyAction::Disconnect(kind, &id),
         ("test", 0, _) => KeyAction::Test(kind, &id),
         #[cfg(target_os = "macos")]
         ("unlock", 0, _) => KeyAction::Unlock(kind, &id),

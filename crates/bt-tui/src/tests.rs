@@ -3751,13 +3751,13 @@ fn setup_is_only_providers_and_linux_host_actions_are_separate() {
     let mut local = test_app();
     local.setup.local = true;
     local.handle_paste("/");
-    for name in ["/login", "/host", "/invite"] {
+    for name in ["/login", "/logout", "/host", "/invite"] {
         assert_eq!(
             local
                 .current_command_menu_items()
                 .iter()
                 .any(|i| i.label == name),
-            cfg!(target_os = "linux")
+            matches!(name, "/login" | "/logout") || cfg!(target_os = "linux")
         );
     }
 }

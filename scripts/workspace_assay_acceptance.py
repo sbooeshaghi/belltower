@@ -236,6 +236,7 @@ def analyze(root, bins, container=None, nested_project=False):
             os.environ,
             BELLTOWER_CONFIG_DIR=str(config),
             BELLTOWER_AUTH_STORE="file",
+            BELLTOWER_TRUSTED_NATIVE="1",
             BT_ASSAY_MODEL_KEY=provider.model_key,
         )
         proc = subprocess.Popen(cmd, env=env, stdout=log, stderr=log)
@@ -343,7 +344,7 @@ def analyze(root, bins, container=None, nested_project=False):
         report = verify_archive(
             package, db, restored, session, "docker" if container else "local", figure, provider.responses, expected_root
         )
-        # A collaborator has only a join token. Defaults and provider keys belong to the server.
+        # A separate authenticated client uses the private transport token and host defaults.
         client = root / "client"
         client.mkdir(mode=0o700)
         join_file = shutil.copy(token_file, client / "join.token")
@@ -351,7 +352,8 @@ def analyze(root, bins, container=None, nested_project=False):
             bins / "belltower", "run", "--server", base, "--token-file", join_file,
             *(["--project-root", expected_root] if nested_project or not container else []),
             "--prompt", "Name the output figure.", "--json", "--no-setup",
-            env={"HOME": str(client), "PATH": os.environ["PATH"], "BELLTOWER_CONFIG_DIR": str(client)},
+            env={**{k:v for k,v in os.environ.items() if k.startswith("BELLTOWER_ACCOUNT_") or k=="TMPDIR"},
+                 "HOME": str(client), "PATH": os.environ["PATH"], "BELLTOWER_CONFIG_DIR": str(client)},
             cwd=client if container else project, timeout=45,
         ))
         assert reply["turn_status"] == "completed" and "figure.svg" in reply["assistant_text"]

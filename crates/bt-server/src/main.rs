@@ -3,14 +3,15 @@
 mod admin_credentials;
 mod agent_tools;
 mod billing;
-mod browser_session;
 mod chat_read;
 mod desktop;
 mod exports;
+mod identity;
 mod inspection_tools;
 mod metadata_routes;
 mod openapi;
 mod operator_routes;
+mod sandbox;
 mod session_search_tool;
 mod session_tools;
 mod terminal;
@@ -106,6 +107,8 @@ struct Args {
     /// App-owned private server. The parent supplies the project directory and a lifetime pipe.
     #[arg(long, requires = "database", conflicts_with_all = ["host", "port", "workspace_container", "connection", "join_token_file", "web", "manage_keys"])]
     desktop: bool,
+    #[arg(long, hide=true, value_parser=["status","login","logout","handoff","controller"])]
+    desktop_account: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -160,22 +163,57 @@ where
         request: axum::extract::Request,
         state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
-        Json::<T>::from_request(request, state)
+        let subject = identity::actor(request.headers());
+        let Json(mut value) = Json::<serde_json::Value>::from_request(request, state)
             .await
-            .map(|Json(value)| Self(value))
             .map_err(|rejection| {
                 ApiError(bt_core::BelltowerError::Protocol(format!(
                     "invalid JSON request body: {rejection}"
                 )))
-            })
+            })?;
+        if let Some(subject) = subject {
+            identity::attribute(&mut value, subject);
+        }
+        serde_json::from_value(value).map(Self).map_err(|error| {
+            ApiError(bt_core::BelltowerError::Protocol(format!(
+                "invalid JSON request body: {error}"
+            )))
+        })
     }
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args = Args::parse();
+    let account = bt_auth::account::Account::open()?;
+    if let Some(ref action) = args.desktop_account {
+        return identity::desktop(account, action).await;
+    }
+    let session = match account.require().await {
+        Ok(session) => session,
+        Err(error) if args.desktop => {
+            eprintln!("{error}");
+            std::process::exit(77)
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let desktop = args.desktop;
+    let result = tokio::select! {
+        result=serve(args,&session)=>return result,
+        result=account.watch(&session)=>result,
+    };
+    if desktop {
+        std::process::exit(77);
+    }
+    Ok(result?)
+}
+
+async fn serve(
+    args: Args,
+    session: &bt_auth::account::Session,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut trace = StartupTrace::from_env("bt-server");
     trace.mark("server_process.start");
-    let args = Args::parse();
     trace.mark("config.load.start");
     let mut config = BelltowerConfig::load(None)?;
     trace.mark("config.load.done");
@@ -206,8 +244,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.server.host, config.server.port
     ))?;
     let socket: SocketAddr = format!("{}:{}", config.server.host, config.server.port).parse()?;
-    if args.manage_keys && !socket.ip().is_loopback() {
-        return Err("--manage-keys requires a loopback listener".into());
+    if !socket.ip().is_loopback() {
+        return Err("Belltower listens on loopback. Use OpenSci to share a host.".into());
     }
     trace.mark("listener.bind.start");
     let listener = tokio::net::TcpListener::bind(socket).await?;
@@ -215,26 +253,56 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     trace.mark("runtime.open.start");
     let workspace = match args.workspace_container {
         Some(name) => bt_workspace::Workspace::attach(&name).await?,
-        None => Default::default(),
+        None if !args.web && std::env::var("BELLTOWER_TRUSTED_NATIVE").as_deref() == Ok("1") => {
+            bt_workspace::Workspace::Local
+        }
+        None => sandbox::open(args.desktop).await?,
     };
-    let database_path = args.database.unwrap_or_else(|| {
-        let name = workspace.container_id().map_or_else(
-            || "belltower.sqlite".into(),
-            |id| format!("workspace-{id}.sqlite"),
+    if workspace.model_only() {
+        eprintln!(
+            "Model-only chat · no tools or files. Start Docker and set up the Belltower worker for isolated execution."
         );
-        config_dir().join(name).to_string()
-    });
+        config.mcp.servers.clear();
+    }
+    let database_path = args
+        .database
+        .map(|db| {
+            if args.desktop && workspace.model_only() {
+                return format!("{db}.model-only");
+            }
+            db
+        })
+        .unwrap_or_else(|| {
+            if workspace.model_only() {
+                return config_dir().join("model-only.sqlite").to_string();
+            }
+            let name = workspace.container_id().map_or_else(
+                || "belltower.sqlite".into(),
+                |id| format!("workspace-{id}.sqlite"),
+            );
+            config_dir().join(name).to_string()
+        });
+    if database_path != ":memory:" {
+        let path = std::path::Path::new(&database_path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        session.bind(
+            std::path::Path::new(&format!("{database_path}.owner")),
+            path.metadata().is_ok_and(|m| m.len() > 0),
+        )?;
+    }
     let runtime = Arc::new(
         BelltowerRuntime::open_with_workspace(config.clone(), database_path, workspace)?
             .with_replay_sizer_for_profile(bt_providers::reasoning_replay_sizer),
     );
     trace.mark("runtime.open.done");
-    let token = match args.join_token_file {
-        Some(path) => uuid::Uuid::parse_str(fs::read_to_string(path)?.trim())
-            .map_err(|_| "workspace join-token file must contain a UUID")?,
-        None => uuid::Uuid::new_v4(),
+    if let Some(path) = args.join_token_file {
+        let token = uuid::Uuid::parse_str(fs::read_to_string(path)?.trim())
+            .map_err(|_| "gateway token file must contain a UUID")?;
+        identity::register_gateway(token.to_string());
     }
-    .to_string();
+    let token = uuid::Uuid::new_v4().to_string();
     let endpoint_auth_token_path = server_auth_token_path_for_url(&server_url)?;
     if !args.desktop {
         trace.mark("auth_token.write.start");
@@ -261,14 +329,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     agent_tools::spawn_wake_pump(state.clone());
     billing::spawn_reconciliation(state.runtime.clone());
     trace.mark("server.ready");
-    let fixed_root = state.runtime.workspace().container_root();
     let mut app = build_app(state.clone(), model_catalog(&state));
     if args.desktop {
         return desktop::serve(listener, app, state).await;
     }
     if args.web {
-        eprintln!("Workspace: {}", server_url.join("workspace")?);
-        eprintln!("Server token file: {endpoint_auth_token_path}");
+        eprintln!("Private controller ready. Open this host through OpenSci.");
         if args.manage_keys {
             let token = uuid::Uuid::new_v4().to_string();
             let path = endpoint_auth_token_path.with_extension("admin-token");
@@ -289,24 +355,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "/viewer",
                 get(|| async { axum::response::Redirect::permanent("/viewer/") }),
             )
-            .nest("/viewer/", viewer)
-            .merge(bt_web::router())
-            .merge(
-                Router::new()
-                    .route("/api/workspace/session", post(browser_session::join))
-                    .with_state(state),
-            )
-            .route(
-                "/",
-                get(|| async { axum::response::Redirect::temporary("/workspace") }),
-            )
-            .route(
-                "/api/workspace",
-                get(move || async move {
-                    Json(serde_json::json!({"live": true, "project_root": fixed_root,
-                        "local_key_management": args.manage_keys}))
-                }),
-            );
+            .nest("/viewer/", viewer);
     }
     axum::serve(listener, app).await?;
     Ok(())
@@ -2136,8 +2185,7 @@ async fn require_bearer_token(
     request: axum::extract::Request,
     next: Next,
 ) -> Response {
-    let auth_ok = browser_session::bearer(&headers, &state.token)
-        || browser_session::authenticated(&headers, &state.token);
+    let auth_ok = identity::bearer(&headers, &state.token) || identity::gateway(&headers);
     if !auth_ok {
         return error_response(
             StatusCode::UNAUTHORIZED,
@@ -2145,6 +2193,30 @@ async fn require_bearer_token(
         );
     }
 
+    let path = request.uri().path();
+    if state.runtime.workspace().model_only()
+        && (path == "/projects"
+            || path.starts_with("/mcp")
+            || [
+                "/file",
+                "/directory",
+                "/spawn",
+                "/commands/shell",
+                "/terminal",
+            ]
+            .iter()
+            .any(|suffix| path.ends_with(suffix)))
+    {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            ErrorEnvelope::new(
+                ErrorClass::Auth,
+                "sandbox_required",
+                "Start a sandbox to use tools and files.",
+                false,
+            ),
+        );
+    }
     let requested_version = headers
         .get(PROTOCOL_HEADER)
         .and_then(|value| value.to_str().ok());

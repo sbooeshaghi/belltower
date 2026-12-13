@@ -45,14 +45,14 @@ jobs:
           echo "BT_SERVER_BIN=$GITHUB_WORKSPACE/target/release/bt-server" >> "$GITHUB_ENV"
       - name: Compare local and container assays and recorded evidence
         run: |
-          python scripts/workspace_assay_acceptance.py --bin-dir target/release --image "$BT_WORKER_IMAGE" --out "$RUNNER_TEMP/assay"
-          python scripts/workspace_assay_acceptance.py --nested-project --bin-dir target/release --image "$BT_WORKER_IMAGE" --out "$RUNNER_TEMP/assay-project"
+          python deploy/routed-host/with_account.py python scripts/workspace_assay_acceptance.py --bin-dir target/release --image "$BT_WORKER_IMAGE" --out "$RUNNER_TEMP/assay"
+          python deploy/routed-host/with_account.py python scripts/workspace_assay_acceptance.py --nested-project --bin-dir target/release --image "$BT_WORKER_IMAGE" --out "$RUNNER_TEMP/assay-project"
       - name: Verify evidence after provider failures and a server crash
-        run: python scripts/evidence_acceptance.py --bin-dir target/release --out "$RUNNER_TEMP/evidence"
+        run: BELLTOWER_TRUSTED_NATIVE=1 python deploy/routed-host/with_account.py python scripts/evidence_acceptance.py --bin-dir target/release --out "$RUNNER_TEMP/evidence"
       - name: Test sign-in, chat privacy, shared files, and trace viewing
         env:
           BT_TEST_DOCKER: "1"
-        run: python -m unittest discover -v -s deploy/reference-host
+        run: python deploy/routed-host/with_account.py python -m unittest discover -v -s deploy/reference-host
       - name: Install the headless launcher and open it outside the checkout
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
@@ -65,14 +65,14 @@ jobs:
           BT_TEST_DOCKER: "1"
           BT_TEST_HOSTCTL: ${{ runner.temp }}/belltower-install/bin/belltower-host/hostctl
         run: |
-          python -m unittest discover -v -s deploy/routed-host
+          python deploy/routed-host/with_account.py python -m unittest discover -v -s deploy/routed-host
       - name: Test browser clients
         run: node --test crates/bt-web/tests/*.mjs crates/bt-recorder/tests/*.mjs deploy/routed-host/*.test.mjs
       - name: Test private first launch with the installed server
         run: |
           npm install --prefix "$RUNNER_TEMP/navigation" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/navigation/node_modules/playwright-core/index.mjs" \
-            CHROME_EXECUTABLE="$(command -v google-chrome)" node deploy/desktop/test-personal-chat.mjs "$BT_SERVER_BIN"
+            CHROME_EXECUTABLE="$(command -v google-chrome)" python deploy/routed-host/with_account.py node deploy/desktop/test-personal-chat.mjs "$BT_SERVER_BIN"
 
   browser:
     name: Routed workspace in Chromium

@@ -3,7 +3,7 @@
 use bt_auth::{
     ChatGptDeviceCodeSession, ChatGptLoginOptions, CredentialInput, CredentialStoreMode,
     OPENAI_CHATGPT_CLIENT_ID, OPENAI_CHATGPT_ISSUER, auth_storage_summary, clear_credentials,
-    configured_credential_store, store_credential,
+    configured_credential_store,
 };
 use bt_client::{BelltowerClient, ClientError};
 use bt_core::{
@@ -47,6 +47,7 @@ mod eval;
 mod launcher;
 mod onboarding;
 mod setup_menu;
+mod sign_in;
 
 const DEFAULT_SERVER_START_TIMEOUT: Duration = Duration::from_secs(10);
 const WORKSPACE_SERVER_START_TIMEOUT: Duration = Duration::from_secs(90);
@@ -65,9 +66,9 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum CommandSet {
     Chat(ChatArgs),
-    /// Link this Linux host, manage remote access or invite a collaborator.
+    /// Manage remote access or invite a collaborator.
     Host {
-        #[arg(default_value = "start", value_parser = ["login", "start", "status", "stop", "invite", "manage"])]
+        #[arg(default_value = "start", value_parser = ["start", "status", "stop", "invite", "manage"])]
         action: String,
         /// Private host data directory (defaults to ~/.belltower-host).
         #[arg(long)]
@@ -80,26 +81,23 @@ enum CommandSet {
         #[arg(long)]
         state: Option<PathBuf>,
     },
-    /// Serve the shared browser workspace from the native harness.
-    Workspace {
-        /// Run project tools inside an existing workspace container.
-        #[arg(long)]
-        container: Option<String>,
-        /// Enable installation API-key management for the local administrator.
-        #[arg(long)]
-        manage_keys: bool,
-        #[arg(long)]
-        host: Option<String>,
-        #[arg(long)]
-        port: Option<u16>,
-    },
     Resume(ChatArgs),
     Run(RunArgs),
     Session(SessionArgs),
     Eval(eval::EvalArgs),
     Setup(SetupArgs),
-    Login(LoginArgs),
-    Logout(LogoutArgs),
+    /// Sign in with ORCID. Use --device-auth over SSH.
+    Login {
+        #[arg(long)]
+        device_auth: bool,
+    },
+    /// End your OpenSci session on this installation.
+    Logout,
+    /// Configure a model provider or subscription.
+    Provider {
+        #[command(subcommand)]
+        action: ProviderAction,
+    },
     /// Manage installation API keys. Set reads a literal key from standard input.
     Credentials(credentials::Args),
     Model(ModelArgs),
@@ -319,6 +317,12 @@ struct ModelArgs {
     non_interactive: bool,
 }
 
+#[derive(Subcommand, Debug)]
+enum ProviderAction {
+    Connect(LoginArgs),
+    Disconnect(LogoutArgs),
+}
+
 #[derive(Args, Debug, Clone, Default)]
 struct LogoutArgs {
     connection: Option<ConnectionId>,
@@ -334,8 +338,8 @@ struct WebArgs {
 enum WebCommand {
     Status,
     Configure(WebBackendCredentialArgs),
-    Login(WebBackendCredentialArgs),
-    Logout(WebBackendOnlyArgs),
+    Connect(WebBackendCredentialArgs),
+    Disconnect(WebBackendOnlyArgs),
 }
 
 #[derive(Args, Debug, Clone)]
@@ -384,23 +388,26 @@ struct StatusArgs {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    match cli.command.unwrap_or(CommandSet::Chat(ChatArgs::default())) {
+    let command = cli.command.unwrap_or(CommandSet::Chat(ChatArgs::default()));
+    if !sign_in::authorize(&command).await? {
+        return Ok(());
+    }
+    match command {
+        CommandSet::Login { .. } | CommandSet::Logout => Ok(()),
         CommandSet::Host { action, state } => onboarding::host(&action, state),
         CommandSet::Service { action, state } => launcher::run_service(&action, state),
         CommandSet::Chat(args) => run_chat(args).await,
-        CommandSet::Workspace {
-            host,
-            port,
-            container,
-            manage_keys,
-        } => launcher::run_workspace(host, port, container, manage_keys),
         CommandSet::Resume(args) => run_resume(args).await,
         CommandSet::Run(args) => run_headless(args).await,
         CommandSet::Session(args) => run_session(args).await,
         CommandSet::Eval(args) => eval::execute(args).await,
         CommandSet::Setup(args) => onboarding::setup(args).await,
-        CommandSet::Login(args) => run_login(args).await,
-        CommandSet::Logout(args) => run_logout(args).await,
+        CommandSet::Provider {
+            action: ProviderAction::Connect(args),
+        } => run_login(args).await,
+        CommandSet::Provider {
+            action: ProviderAction::Disconnect(args),
+        } => run_logout(args).await,
         CommandSet::Credentials(args) => credentials::run(args).await,
         CommandSet::Model(args) => run_model(args).await,
         CommandSet::Web(args) => run_web(args).await,
@@ -1243,23 +1250,19 @@ async fn run_setup(args: SetupArgs) -> Result<()> {
             let stored = configured_credential_store(None)
                 .and_then(|store| store.store().list_stored())
                 .unwrap_or_default();
+            let saved =
+                |c: &ConnectionDescriptor| bt_auth::vault::allowed(c) || stored.contains(&c.id.0);
             let labels = providers
                 .iter()
                 .map(|c| {
-                    let saved = if stored.contains(&c.id.0) {
-                        "  ·  key saved"
-                    } else {
-                        ""
-                    };
+                    let saved = if saved(c) { "  ·  key saved" } else { "" };
                     format!("{}{saved}  ·  {}", c.id, c.default_model)
                 })
                 .collect::<Vec<_>>();
             let default = providers
                 .iter()
-                .position(|c| {
-                    c.id == config.defaults.default_connection && stored.contains(&c.id.0)
-                })
-                .or_else(|| providers.iter().position(|c| stored.contains(&c.id.0)))
+                .position(|c| c.id == config.defaults.default_connection && saved(c))
+                .or_else(|| providers.iter().position(|c| saved(c)))
                 .or_else(|| {
                     providers
                         .iter()
@@ -1268,7 +1271,7 @@ async fn run_setup(args: SetupArgs) -> Result<()> {
                 .unwrap_or(0);
             let index = setup_menu::choose(
                 "Choose a model provider",
-                "Use a saved key, sign in with ORCID or connect a local model.",
+                "Use an approved key, add one or connect a local model.",
                 &labels,
                 default,
                 true,
@@ -1284,7 +1287,7 @@ async fn run_setup(args: SetupArgs) -> Result<()> {
         let secret = resolve_secret_input(args.api_key, args.api_key_env, args.api_key_command)?;
         if let Some(secret) = secret {
             ensure_connection_supports_api_key_login(selected_connection)?;
-            let storage = store_credential(selected.0.as_str(), secret, None)?;
+            let storage = credentials::save(&config, selected.0.as_str(), secret, None).await?;
             println!("Stored credentials in {storage}");
             println!(
                 "Belltower will resolve them through the configured auth storage on each run."
@@ -1293,7 +1296,7 @@ async fn run_setup(args: SetupArgs) -> Result<()> {
             if connection_supports_device_code_login(selected_connection) {
                 if args.non_interactive {
                     return Err(BelltowerError::Config(format!(
-                        "non-interactive setup for `{selected}` requires `belltower login {selected}` to complete device-code auth first"
+                        "non-interactive setup for `{selected}` requires `belltower provider connect {selected}` to complete device-code auth first"
                     )));
                 }
                 let login_args = LoginArgs {
@@ -1324,7 +1327,7 @@ async fn run_setup(args: SetupArgs) -> Result<()> {
         } else {
             println!("Credentials for `{selected}` are configured.");
             if !args.non_interactive {
-                onboarding::offer_shell_key(selected_connection)?;
+                onboarding::offer_shell_key(selected_connection).await?;
             }
         }
     }
@@ -1387,7 +1390,7 @@ async fn run_login(args: LoginArgs) -> Result<()> {
     };
     if connection == ConnectionId::new("local") {
         return Err(BelltowerError::Unsupported(
-            "`local` does not require a login; use `belltower model --connection local` instead"
+            "A local model needs no provider key. Use `belltower model --connection local`."
                 .to_owned(),
         ));
     }
@@ -1413,7 +1416,7 @@ async fn run_login(args: LoginArgs) -> Result<()> {
 
     let storage = match resolve_secret_input(args.api_key, args.api_key_env, args.api_key_command)?
     {
-        Some(secret) => store_credential(&connection.0, secret, explicit_storage)?,
+        Some(secret) => credentials::save(&config, &connection.0, secret, explicit_storage).await?,
         None => prompt_and_store_key(&config, &connection, explicit_storage).await?,
     };
     println!("Stored credentials for `{}` in {}", connection, storage);
@@ -1460,6 +1463,9 @@ async fn run_logout(args: LogoutArgs) -> Result<()> {
         None => prompt_for_connection(&config, ConnectionPromptMode::Logout).await?,
     };
     let storage = auth_storage_summary(None)?;
+    if credentials::disconnect(&config, &connection.0).await? {
+        return Ok(());
+    }
     if clear_credentials(connection.0.as_str(), None)? {
         println!("Removed stored credentials for `{connection}` from {storage}.",);
     } else {
@@ -1472,8 +1478,8 @@ async fn run_web(args: WebArgs) -> Result<()> {
     match args.command {
         WebCommand::Status => run_web_status().await,
         WebCommand::Configure(args) => run_web_configure(args).await,
-        WebCommand::Login(args) => run_web_login(args).await,
-        WebCommand::Logout(args) => run_web_logout(args).await,
+        WebCommand::Connect(args) => run_web_login(args).await,
+        WebCommand::Disconnect(args) => run_web_logout(args).await,
     }
 }
 
@@ -1496,8 +1502,13 @@ async fn run_web_configure(args: WebBackendCredentialArgs) -> Result<()> {
     if let Some(secret) =
         resolve_secret_input(args.api_key, args.api_key_env, args.api_key_command)?
     {
-        let storage =
-            store_credential(&backend.credential_provider_id(), secret, explicit_storage)?;
+        let storage = credentials::save(
+            &config,
+            &backend.credential_provider_id(),
+            secret,
+            explicit_storage,
+        )
+        .await?;
         println!(
             "Stored credentials for web backend `{}` in {storage}.",
             backend.id
@@ -1521,7 +1532,9 @@ async fn run_web_login(args: WebBackendCredentialArgs) -> Result<()> {
     let credential_id = ConnectionId::new(backend.credential_provider_id());
     let storage = match resolve_secret_input(args.api_key, args.api_key_env, args.api_key_command)?
     {
-        Some(secret) => store_credential(&credential_id.0, secret, explicit_storage)?,
+        Some(secret) => {
+            credentials::save(&config, &credential_id.0, secret, explicit_storage).await?
+        }
         None => prompt_and_store_key(&config, &credential_id, explicit_storage).await?,
     };
     println!(
@@ -1536,6 +1549,9 @@ async fn run_web_logout(args: WebBackendOnlyArgs) -> Result<()> {
     let backend = find_web_backend(&config, &args.backend)?;
     let credential_id = backend.credential_provider_id();
     let storage = auth_storage_summary(None)?;
+    if credentials::disconnect(&config, &credential_id).await? {
+        return Ok(());
+    }
     if clear_credentials(&credential_id, None)? {
         println!(
             "Removed stored credentials for web backend `{}` from {storage}.",
@@ -1605,6 +1621,19 @@ async fn run_model(args: ModelArgs) -> Result<()> {
     Ok(())
 }
 
+fn check_binaries() {
+    print_check(
+        resolve_binary(binary_name_for(BinaryTarget::Server), false).is_some(),
+        "server binary",
+        binary_resolution_message(BinaryTarget::Server),
+    );
+    print_check(
+        resolve_binary(binary_name_for(BinaryTarget::Tui), false).is_some(),
+        "tui binary",
+        binary_resolution_message(BinaryTarget::Tui),
+    );
+}
+
 async fn run_doctor() -> Result<()> {
     let config = BelltowerConfig::load(None)?;
     let StatusWithModels {
@@ -1627,16 +1656,7 @@ async fn run_doctor() -> Result<()> {
         },
     );
     print_check(true, "auth storage", auth_storage_summary(None)?);
-    print_check(
-        resolve_binary(binary_name_for(BinaryTarget::Server), false).is_some(),
-        "server binary",
-        binary_resolution_message(BinaryTarget::Server),
-    );
-    print_check(
-        resolve_binary(binary_name_for(BinaryTarget::Tui), false).is_some(),
-        "tui binary",
-        binary_resolution_message(BinaryTarget::Tui),
-    );
+    check_binaries();
     print_check(server_running, "server health", server_url.clone());
 
     println!();
@@ -1998,11 +2018,13 @@ fn connection_not_ready_error(
                 && !auth_methods_support_device_code_login(&connection.auth_methods) =>
         {
             format!(
-                "The provider check failed for `{connection_id}`. Run `belltower credentials test model {connection_id}` to check the key or `belltower login {connection_id}` to replace it."
+                "The provider check failed for `{connection_id}`. Run `belltower credentials test model {connection_id}` to check the key or `belltower provider connect {connection_id}` to replace it."
             )
         }
         ConnectionReadinessState::MissingAuth => {
-            format!("Sign in to `{connection_id}` with `belltower login {connection_id}`.")
+            format!(
+                "Sign in to `{connection_id}` with `belltower provider connect {connection_id}`."
+            )
         }
         ConnectionReadinessState::Degraded
         | ConnectionReadinessState::ValidationFailed
@@ -2091,7 +2113,7 @@ fn web_backend_detail(backend: &WebBackendInspection) -> String {
             | WebBackendCredentialState::LookupFailed
     ) {
         detail.push_str(&format!(
-            ". Run `belltower web login {}`.",
+            ". Run `belltower web connect {}`.",
             backend.backend_id
         ));
     }
@@ -2400,11 +2422,16 @@ async fn prompt_and_store_key(
         Account,
     }
     let mut methods = vec![
-        (Method::Paste, "Paste an API key"),
+        (
+            Method::Paste,
+            "Paste an API key · Save in OpenSci for HTTPS providers",
+        ),
         (Method::Environment, "Environment variable"),
         (Method::Command, "Command that returns a key"),
     ];
-    if account_target(config, kind, id).is_ok() {
+    if let Ok(target) = account_target(config, kind, id)
+        && bt_auth::vault::permission(&target).is_some()
+    {
         // Keep the numeric choices stable for scripts that pipe answers into setup.
         let position = if bt_tui::interactive() {
             1
@@ -2415,7 +2442,7 @@ async fn prompt_and_store_key(
             position,
             (
                 Method::Account,
-                "Sign in with ORCID · Use an OpenSci account key",
+                "Allow this installation to use the saved OpenSci key",
             ),
         );
     }
@@ -2433,7 +2460,11 @@ async fn prompt_and_store_key(
     let input = match methods[index].0 {
         Method::Paste => CredentialInput::Literal(prompt_for_secret(connection_id)?),
         Method::Account => {
-            return credentials::use_account(config, kind, id, storage).await;
+            use bt_readiness::installation_keys::{KeyAction, manage};
+            manage(config, KeyAction::Allow(kind, id))
+                .await
+                .map_err(|e| BelltowerError::Auth(e.to_string()))?;
+            return Ok("your OpenSci account".to_owned());
         }
         Method::Environment => {
             let env_var = prompt_non_empty("Environment variable name: ")?;
@@ -2452,7 +2483,7 @@ async fn prompt_and_store_key(
             CredentialInput::CommandReference(command)
         }
     };
-    store_credential(&connection_id.0, input, storage)
+    credentials::save(config, &connection_id.0, input, storage).await
 }
 
 fn prompt_non_empty(prompt: &str) -> Result<String> {

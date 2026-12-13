@@ -30,7 +30,7 @@
 <body><main>
   <a id="back" href="/connect/account">← Hosts</a>
   <h1>Personal provider keys</h1>
-  <p id="account"></p>
+  <p id="account"></p><p>Add providers in Belltower’s API Keys settings. Replacing or deleting a key here affects every installation using it.</p>
   <p id="login" hidden><a href="/connect/login/keys">Sign in with ORCID</a> to manage your keys.</p>
   <form id="settings" hidden>
     <fieldset id="fields">
@@ -40,18 +40,12 @@
       <label id="secret-label" for="secret">API key</label>
       <input id="secret" type="password" autocomplete="new-password" autocapitalize="none" spellcheck="false" maxlength="8192">
       <div class="actions">
-        <button id="save" type="submit">Save to account</button>
+        <button id="save" type="submit">Replace key</button>
         <button id="remove" type="button">Remove from account</button>
       </div>
-      <section id="destination">
-        <h2 id="destination-title">Use on an installation</h2>
-        <p id="cli-code" hidden>Match this code in your terminal: <code></code></p>
-        <div id="host-choice"><label for="host">Your host</label><select id="host"></select></div>
-        <p id="copy-note"></p>
-        <button class="primary" id="use" type="button"></button>
-      </section>
     </fieldset>
   </form>
+  <section hidden id="devices"><h2>Signed-in devices</h2><div id="installations"></div></section>
   <p id="status" role="status"></p><p id="error" role="alert"></p>
   <script type="module" src="/connect/account-keys.mjs"></script>
 </main></body></html>

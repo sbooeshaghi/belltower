@@ -555,6 +555,7 @@ fn runtime_creates_session_and_records_controls() {
             session.session_id,
             branch.branch_id,
             "keep going".to_owned(),
+            None,
         )
         .expect("steer");
     runtime
@@ -642,6 +643,7 @@ fn active_turn_controls_reject_cross_branch_attribution_before_append() {
             session.session_id,
             child.branch_id,
             "misattributed steer".to_owned(),
+            None,
         )
         .expect_err("child cannot steer root-owned active turn");
     assert!(matches!(steer_error, BelltowerError::Protocol(_)));
@@ -673,6 +675,7 @@ fn active_turn_controls_reject_cross_branch_attribution_before_append() {
             session.session_id,
             root.branch_id,
             "correctly attributed steer".to_owned(),
+            None,
         )
         .expect("owner steer");
     runtime
@@ -3495,6 +3498,7 @@ fn reopened_runtime_preserves_pending_control_state() {
             session.session_id,
             branch.branch_id,
             "keep going".to_owned(),
+            None,
         )
         .expect("steer session");
     runtime
@@ -5133,6 +5137,7 @@ fn reopened_runtime_applies_steer_once() {
             session.session_id,
             branch.branch_id,
             "keep going".to_owned(),
+            Some("0000-0000-0000-0001".to_owned().try_into().unwrap()),
         )
         .expect("steer session");
     drop(runtime);
@@ -5157,6 +5162,10 @@ fn reopened_runtime_applies_steer_once() {
         .messages(session.session_id, Some(branch.branch_id))
         .expect("messages");
     assert_eq!(messages.len(), 1);
+    assert_eq!(
+        messages[0].participant.as_ref().unwrap().to_string(),
+        "0000-0000-0000-0001"
+    );
 }
 
 #[test]
@@ -5184,6 +5193,15 @@ fn pending_steers_apply_only_to_their_recorded_branch() {
             session.session_id,
             branch.branch_id,
             "stay on root".to_owned(),
+            Some("first".to_owned().try_into().unwrap()),
+        )
+        .expect("first steer");
+    runtime
+        .steer_session(
+            session.session_id,
+            branch.branch_id,
+            "another instruction".to_owned(),
+            Some("second".to_owned().try_into().unwrap()),
         )
         .expect("steer root branch");
 
@@ -5208,6 +5226,7 @@ fn pending_steers_apply_only_to_their_recorded_branch() {
         .messages(session.session_id, Some(branch.branch_id))
         .expect("root messages");
     assert_eq!(root_messages.len(), 1);
+    assert_eq!(root_messages[0].participant, None, "multiple authors");
 }
 
 #[test]
@@ -5306,6 +5325,7 @@ fn cancel_consumption_drops_pending_controls_across_restart() {
             session.session_id,
             branch.branch_id,
             "keep going".to_owned(),
+            None,
         )
         .expect("steer session");
     runtime

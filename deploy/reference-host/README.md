@@ -16,7 +16,7 @@ cd belltower
 
 1. Give setup your public origin, such as `https://lab.example.org`. It prints the exact callback, in this example `https://lab.example.org/auth/callback`.
 2. Register that callback once in ORCID Developer Tools. Enter the issued client ID and secret at the setup prompts. Choose the initial owner's ORCID iD, a model connection and a loopback port. The default connection is OpenRouter. Choose `local` for a model served on this host. [Register an ORCID client](https://info.orcid.org/documentation/integration-guide/registering-a-public-api-client/)
-3. Configure the model and optional search using the commands below, then run `./deploy/reference-host/bt-host serve`. Forward your public hostname to the loopback port. For example, this Caddy site block serves the default port:
+3. Run `./deploy/reference-host/bt-host cli login --device-auth` and sign in to OpenSci as the installation owner. Configure the model and optional search using the commands below, then run `./deploy/reference-host/bt-host serve`. Forward your public hostname to the loopback port. For example, this Caddy site block serves the default port:
 
 ```caddyfile
 lab.example.org {
@@ -35,13 +35,13 @@ Sign in as the installation owner designated by `BT_INITIAL_OWNER`. Open **Setti
 The site CLI uses the same store. For example, to provision OpenRouter and Exa from the terminal and select Exa as the search backend, run
 
 ```sh
-./deploy/reference-host/bt-host provider login openrouter
-./deploy/reference-host/bt-host provider web login exa
-./deploy/reference-host/bt-host provider web configure exa
-./deploy/reference-host/bt-host provider web status
+./deploy/reference-host/bt-host cli provider connect openrouter
+./deploy/reference-host/bt-host cli web connect exa
+./deploy/reference-host/bt-host cli web configure exa
+./deploy/reference-host/bt-host cli web status
 ```
 
-Use `openai` in the two web commands for OpenAI search. Direct HTTP fetch works without a key. For an environment-backed credential, use e.g. `provider login openrouter --api-key-env LAB_MODEL_TOKEN` and supply that variable to the running service. These are installation-wide keys used by native controllers. The Docker worker sees the workspace volume.
+Use `openai` in the two web commands for OpenAI search. Direct HTTP fetch works without a key. For an environment-backed credential, use e.g. `./deploy/reference-host/bt-host cli provider connect openrouter --api-key-env LAB_MODEL_TOKEN` and supply that variable to the running service. These are installation-wide keys used by native controllers. The Docker worker sees the workspace volume.
 
 The `local` connection defaults to `http://127.0.0.1:11434/v1` on the controller host. For another compatible model service, set its endpoint and default model in the site's `provider/config.toml`. Use that connection name in the site settings and restart the gateway. [Model connection examples](../../docs/install.md#choose-providers) · [Web adapters and fetch settings](../../docs/subsystems/tools-context-and-approvals.md#web-retrieval-providers)
 
@@ -118,7 +118,7 @@ docker build -f containers/workspace/Dockerfile -t "$BT_WORKER_IMAGE" .
 docker run --rm -it -v "$BT_HOST_STATE:/state" -e BT_PORT "$BT_GATEWAY_IMAGE" \
   python -c 'import sys; sys.path.insert(0,"deploy/reference-host"); from pathlib import Path; from site_config import configure_site; configure_site(Path("/state"))'
 docker compose -f deploy/reference-host/compose.yaml up -d
-docker compose -f deploy/reference-host/compose.yaml exec gateway belltower login openrouter --storage file
+docker compose -f deploy/reference-host/compose.yaml exec gateway belltower provider connect openrouter
 ```
 
 The optional **Team host images** GitHub Actions workflow builds the two Linux amd64 images off-host. Download its artifact, verify it with `sha256sum -c team-images.sha256`, and run `docker load -i team-images.tar.gz` on the site's engine in place of the two build commands. Use the workflow's checkout revision for both image tags.

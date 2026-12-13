@@ -40,6 +40,9 @@ jobs:
       - name: Type-check and lint all targets
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - name: Install disposable sign-in fixture
+        run: python3 -m pip install -r deploy/routed-host/requirements.txt
+
       - name: Test workspace
         shell: bash
         run: |

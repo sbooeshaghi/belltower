@@ -84,6 +84,7 @@ impl Workspace {
         after: &str,
     ) -> io::Result<(Vec<String>, bool)> {
         let base = match self {
+            Self::ModelOnly => return Err(Self::unavailable()),
             Self::Local => {
                 std::env::var("BELLTOWER_PROJECT_BASE").map_err(|_| io::ErrorKind::NotFound)?
             }
@@ -105,6 +106,7 @@ impl Workspace {
             validate(path, false)?;
         }
         let mut names: Vec<String> = match self {
+            Self::ModelOnly => return Err(Self::unavailable()),
             Self::Local => {
                 let (root, path, after) = (root.to_owned(), path.to_owned(), after.to_owned());
                 tokio::task::spawn_blocking(move || -> io::Result<Vec<String>> {
@@ -165,6 +167,7 @@ impl Workspace {
     ) -> io::Result<FilePreview> {
         validate(path, false)?;
         match self {
+            Self::ModelOnly => Err(Self::unavailable()),
             Self::Local => {
                 let (root, path, known_etag) =
                     (root.to_owned(), path.to_owned(), known_etag.to_owned());
@@ -217,6 +220,7 @@ impl Workspace {
             return Err(invalid());
         }
         match self {
+            Self::ModelOnly => Err(Self::unavailable()),
             Self::Local => {
                 let (root, name) = (root.to_owned(), name.to_owned());
                 tokio::task::spawn_blocking(move || {

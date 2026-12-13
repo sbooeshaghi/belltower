@@ -39,6 +39,17 @@ class LinuxWorkspaces(Workers):
         self.engine_lock = asyncio.Lock()
         self.last_engine_check = 0.
 
+    async def bind_personal(self, client):
+        url, token = await self.get(self.personal)
+        async with client.get(url + "/server/info", headers={"Authorization":"Bearer " + token},
+                              allow_redirects=False, timeout=10) as response:
+            response.raise_for_status()
+            root = (await response.json()).get("workspace_root")
+        if root is not None:
+            if root not in ("/workspace", "/no-files"):
+                raise ValueError("Unknown execution scope on this host.")
+            self.project_base = root
+
     def project(self, space):
         return self.project_base if space == self.personal else "/workspace"
 

@@ -20,7 +20,7 @@ impl BelltowerRuntime {
         database_path: impl AsRef<std::path::Path>,
         workspace: bt_workspace::Workspace,
     ) -> Result<Self> {
-        if workspace.container_id().is_some() && config.mcp.servers.iter().any(|s| s.enabled) {
+        if workspace.container_root().is_some() && config.mcp.servers.iter().any(|s| s.enabled) {
             return Err(bt_core::BelltowerError::Config(
                 "container workspaces require a configuration without host MCP tools".into(),
             ));
@@ -29,7 +29,7 @@ impl BelltowerRuntime {
         trace.mark("runtime.open.start");
         trace.mark("store.open.start");
         let mut store = SqliteSessionStore::open_for_controller(database_path)?;
-        store.bind_workspace(workspace.container_id().unwrap_or("local"))?;
+        store.bind_workspace(workspace.binding())?;
         trace.mark("store.open.done");
         let (event_bus, _) = broadcast::channel(1024);
         let global_skills = bt_core::config_dir().join("skills");

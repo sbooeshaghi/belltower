@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
+pub mod account;
 mod chatgpt;
 mod store;
+pub mod vault;
 
 pub use chatgpt::{
     ChatGptDeviceCodeSession, ChatGptLoginOptions, OPENAI_CHATGPT_CLIENT_ID, OPENAI_CHATGPT_ISSUER,
@@ -41,13 +43,10 @@ pub struct ResolvedCredential {
 }
 
 impl ResolvedCredential {
-    fn matches_connection(&self, connection: &ConnectionDescriptor) -> bool {
-        self.metadata
-            .api_key_target
-            .as_deref()
-            .is_none_or(|target| {
-                bt_core::ApiKeyTarget::for_connection(connection).as_ref() == Some(target)
-            })
+    // Copied account credentials predate revocable grants. Never let one
+    // become the fallback when a grant is disconnected, rotated or revoked.
+    fn is_local(&self) -> bool {
+        self.metadata.api_key_target.is_none()
     }
 
     #[must_use]
@@ -146,7 +145,7 @@ impl CredentialResolver {
         connection: &ConnectionDescriptor,
     ) -> Result<Option<(ResolvedCredential, bool)>> {
         if let Some(credential) = self.store.load_with_origin(connection.id.0.as_str())?
-            && credential.0.matches_connection(connection)
+            && credential.0.is_local()
         {
             return Ok(Some(credential));
         }
@@ -164,6 +163,9 @@ impl CredentialResolver {
         &self,
         connection: &ConnectionDescriptor,
     ) -> Result<Option<ResolvedCredential>> {
+        if let Some(credential) = vault::resolve(connection).await? {
+            return Ok(Some(credential));
+        }
         if let Some(credential) = self.resolve_from_auth_store_fresh(connection).await? {
             return Ok(Some(credential));
         }
@@ -229,7 +231,7 @@ impl CredentialResolver {
         Ok(self
             .store
             .load(connection.id.0.as_str())?
-            .filter(|c| c.matches_connection(connection)))
+            .filter(|c| c.is_local()))
     }
 
     async fn resolve_from_auth_store_fresh(

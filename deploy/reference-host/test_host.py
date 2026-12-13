@@ -145,7 +145,7 @@ class HostedTests(HostedCase):
         # check on a denied request would instead try it and return a service error.
         for login, status in ((other, 404), (member, 404), ({"Origin": ORIGIN}, 401)):
             self.assertEqual((await self.client.get(base, headers=login)).status, status)
-            for action in ("set", "test", "remove", "use-account"):
+            for action in ("set", "test", "remove", "allow", "disconnect"):
                 res = await self.client.post(base + "/search/exa/" + action, headers=login, json={})
                 self.assertEqual(res.status, status)
 
@@ -180,7 +180,7 @@ class HostedTests(HostedCase):
         base = "/api/admin/credentials"
         secret = "private-fixture-sentinel"
         row = {"kind": "model", "id": "openrouter", "label": "OpenRouter", "source": "stored",
-               "writable": True, "configured": True, "stored": True}
+               "writable": True, "configured": True, "stored": True, "account_available": False}
         # Model and search secrets belong to the same site CLI used by bt-host.
         with patch("gateway.asyncio.create_subprocess_exec", new_callable=AsyncMock) as start:
             async def run(action, kind=None, id_=None, *, fail=False):
@@ -218,7 +218,7 @@ class HostedTests(HostedCase):
 
             await run("list")
             for kind, id_ in (("model", "openrouter"), ("search", "exa")):
-                for action in ("set", "test", "remove"):
+                for action in ("set", "allow", "disconnect", "test", "remove"):
                     await run(action, kind, id_)
             await run("test", "search", "exa", fail=True)
 

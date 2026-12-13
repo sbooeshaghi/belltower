@@ -26,7 +26,7 @@
         <li>Open the ZIP and drag <strong>Belltower.app</strong> into <strong>Applications</strong>.</li>
         <li>Open <strong>Belltower</strong> from Applications.</li>
       </ol>
-      <p>Joining someone? Reopen their invitation and choose <strong>Open in Belltower</strong>. To start on your Mac, choose <strong>Connect to LLM</strong> and add a model key or select a local server. Private chats work without Docker or an OpenSci account.</p>
+      <p>Sign in with ORCID, then choose <strong>Connect to LLM</strong>. To join a chat, reopen the invitation and choose <strong>Open in Belltower</strong>.</p>
       <details><summary>Verify your download</summary>
         <p>Compare <code>shasum -a 256</code> of your ZIP with its published checksum.</p>
         <p><a href="v0.1.17-notarized/Belltower-Apple-silicon-notarized.zip.sha256">Apple silicon SHA-256</a> · <a href="v0.1.17-notarized/Belltower-Intel-notarized.zip.sha256">Intel SHA-256</a></p>
@@ -35,14 +35,14 @@
 
     <section id="cli" aria-labelledby="cli-title">
       <h2 id="cli-title">Use the CLI</h2>
-      <p>Local terminal chat runs without Docker or an OpenSci account.</p>
+      <p>Run <code>belltower</code> and sign in with ORCID. Chat works without Docker. Tools and files need an isolated worker on this machine or a connected host.</p>
       <p>For Mac or Windows, open <strong>Assets</strong> on the <a href="https://github.com/sbooeshaghi/belltower/releases/latest">latest GitHub release</a>. Check your archive against <code>SHA256SUMS</code> from that release, then extract it and keep all four executables together.</p>
       <h3>Mac</h3>
       <p>Choose <code>aarch64-apple-darwin.tar.gz</code> for Apple silicon or <code>x86_64-apple-darwin.tar.gz</code> for Intel. In Terminal, open the extracted folder and run <code>./belltower</code>. <a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/install.md#install-the-mac-cli">Mac CLI setup</a></p>
       <h3>Windows x64</h3>
       <p>Choose the ZIP ending in <code>x86_64-pc-windows-msvc.zip</code>. In PowerShell, open the extracted folder and run <code>.\belltower.exe</code>. <a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/install.md#install-the-windows-cli">Windows CLI setup</a></p>
       <h3>Linux x86-64 or arm64</h3>
-      <p>Run these commands as your Linux user. The installer starts a private server. Use <code>/setup</code> for providers. For remote access, use <code>/login</code> and then <code>/host</code>. Docker is optional for private chats.</p>
+      <p>Run these commands as your Linux user. Over SSH, open the link on a trusted device and check the code before approving. Use <code>/setup</code> for providers and <code>/host</code> to enable remote access.</p>
       <pre><code>curl -fsSL https://opensci.chat/install.sh | sh
 "$HOME/.local/bin/belltower"</code></pre>
       <p><a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/agent-install.md">Linux host setup and optional remote access</a></p>
@@ -59,7 +59,7 @@
         <button hidden data-copy="cli-prompt">Copy Mac CLI prompt</button>
       </details>
       <details name="prompts"><summary>Ubuntu host</summary>
-        <p id="host-prompt" class="prompt">Install Belltower on my Linux server using https://github.com/sbooeshaghi/belltower/blob/main/docs/agent-install.md. Start my private server. Ask whether I want Docker. Help me approve remote access with ORCID and find the host on my Mac.</p>
+        <p id="host-prompt" class="prompt">Install Belltower on my Linux server using https://github.com/sbooeshaghi/belltower/blob/main/docs/agent-install.md. Let me sign in with ORCID and approve provider access. Check Docker for isolated tools and ask before enabling remote access.</p>
         <button hidden data-copy="host-prompt">Copy Ubuntu host prompt</button>
       </details>
       <span id="copy-status" role="status"></span>

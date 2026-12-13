@@ -142,7 +142,7 @@ For larger additions, also add:
 
 A human should be able to run:
 
-1. `belltower login <provider>`
+1. `belltower login` followed by `belltower provider connect <provider>`
 2. `belltower doctor`
 3. `belltower status --probe`
 4. `belltower`

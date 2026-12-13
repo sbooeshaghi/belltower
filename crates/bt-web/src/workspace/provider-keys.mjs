@@ -30,50 +30,7 @@ function secretForm(label, submitLabel, onSubmit, onCancel) {
 
 const names = {openai:'OpenAI', anthropic:'Anthropic', openrouter:'OpenRouter', kimi:'Kimi',
   local:'Local server', ollama:'Ollama', exa:'Exa'};
-const sameTarget = (a,b) => a && b && ['kind','id','provider','endpoint'].every(k => a[k] === b[k]);
-const personalRequest = body => window.webkit.messageHandlers.personal.postMessage(body);
-
-// Inventory contains destination metadata only. The host transport must never
-// receive either the router cookie or the private installation verifier.
-async function accountKeys(mode,signal) {
-  const subject = mode.desktop ? mode.desktopAccount : mode.hosted?.account.orcid || mode.hosted?.account.subject;
-  if (!subject) return null;
-  let inventory, pin;
-  if (mode.desktop) {
-    inventory = await personalRequest({action:'accountKeys',subject});
-    if (subject !== mode.desktopAccount) return null;
-  } else {
-    pin = location.protocol === 'https:' && /^\/connect\/([a-f0-9]{64})\/workspace$/.exec(location.pathname)?.[1];
-    if (!pin || !mode.hosted.account.can_manage_provider_keys) return null;
-    const response = await fetch('/connect/keys/list',{cache:'no-store',redirect:'error',signal});
-    if (!response.ok) throw new Error();
-    inventory = await response.json();
-    if (!inventory.hosts.some(host => host.pin === pin && host.online)) return null;
-  }
-  if (signal.aborted || inventory?.subject !== subject || !Array.isArray(inventory.keys)) return null;
-  return {subject,pin,keys:inventory.keys};
-}
-
-const urlToken = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
-
-async function copyKey(client,account,target,signal) {
-  const {subject,pin} = account;
-  if (pin) {
-    const grant = await fetch('/connect/keys/host-grant',{method:'POST',redirect:'error',signal,
-      headers:{'Content-Type':'application/json'},body:JSON.stringify({subject,pin,target})});
-    if (!grant.ok) throw new Error();
-    const {code} = await grant.json();
-    if (!code || signal.aborted) throw new Error();
-    return client.json(base+'/'+target.kind+'/'+encodeURIComponent(target.id)+'/use-account',{code});
-  }
-  const verifier = urlToken(crypto.getRandomValues(new Uint8Array(32)));
-  const challenge = urlToken(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
-  if (signal.aborted || !await personalRequest({action:'approveKey',subject,target,challenge}) || signal.aborted) throw new Error();
-  return client.json('/api/desktop/account-key',{subject,verifier,kind:target.kind,id:target.id});
-}
-
 function providerRow(initial, client, signal, modelCredentialsChanged, desktop) {
-  let account;
   let row = initial;
   const item = element('div', null, 'provider-key-row');
   item.dataset.kind = row.kind;
@@ -88,35 +45,18 @@ function providerRow(initial, client, signal, modelCredentialsChanged, desktop) 
   const alternative = element('div',null,'key-alternative');
   item.append(summary, alternative, editor, status);
 
-  function showAccount(inventory) {
-    account = inventory;
-    alternative.replaceChildren();
-    if (editor.dataset.account) cancel();
-    const match = account?.keys.some(key => sameTarget(row.account_target,key));
-    identity.querySelector('small').hidden = !row.stored && !row.configured && Boolean(match);
-    if (!match) return;
-    if (!row.writable || row.source === 'external') {
-      alternative.append(element('span','Saved in OpenSci · '+account.subject));
-      return;
-    }
-    const destination = desktop ? 'this Mac' : 'this host';
-    const installed = row.account === 'https://orcid.org/'+account.subject;
-    const copy = control(installed ? 'Update copy' : 'Copy to '+destination, () => {
-      const message = (row.stored ? 'Replace the saved key on ' : 'Save a copy on ')+destination+
-        ' for '+row.account_target.endpoint+'?'+(desktop ? '' : ' Shared chats can use it too.');
-      const confirm = control(row.stored ? 'Replace saved key' : 'Save copy', () => act('copy'));
-      editor.dataset.account = account.subject;
-      editor.replaceChildren(element('span',message),confirm,control('Cancel',cancel));
-      confirm.focus();
-    });
-    alternative.append(element('span',installed ? 'Saved in OpenSci' : 'OpenSci · '+account.subject),copy);
-  }
-
   function draw() {
-    const state = row.source === 'external' ? 'Managed externally' : row.account ? 'OpenSci copy · ' + row.account.split('/').pop() :
+    const state = row.source === 'external' ? 'Managed externally' : row.account ? 'OpenSci · ' + row.account.split('/').pop() :
       row.configured ? (desktop ? 'On this Mac' : 'On this host') : row.locked ? 'Saved in Keychain' : row.stored ? 'Stored key unavailable' : 'No key';
     identity.replaceChildren(element('strong', names[row.id] || row.label), element('small', state));
-    showAccount(account);
+    alternative.replaceChildren();
+    if (row.account_available && !row.account) {
+      const destination = desktop ? 'this Mac' : 'this host';
+      alternative.append(element('span','Saved in OpenSci'),control('Allow on '+destination, () => {
+        editor.replaceChildren(element('span','Allow '+destination+' to use the key for '+row.account_target.endpoint+
+          (desktop ? '?' : '? Shared chats on this host may use it.')), control('Allow',() => act('allow')),control('Cancel',cancel));
+      }));
+    }
     editor.replaceChildren();
     actions.replaceChildren();
     if (row.writable) {
@@ -124,17 +64,18 @@ function providerRow(initial, client, signal, modelCredentialsChanged, desktop) 
       actions.append(control(actionLabel, () => {
         status.textContent = '';
         delete editor.dataset.account;
-        editor.replaceChildren(secretForm('API key for '+row.label, desktop ? 'Save on this Mac' : 'Save on this host', key => act('set', {key}), cancel));
+        editor.replaceChildren(secretForm('API key for '+row.label, row.account_target ? 'Save in OpenSci' : 'Save locally', key => act('set', {key}), cancel));
         editor.querySelector('input').focus();
       }));
     }
     if (desktop && row.locked) actions.append(control('Unlock', () => act('unlock')));
+    if (row.account) actions.append(control('Disconnect', () => act('disconnect')));
     if (row.configured) actions.append(control('Test', () => act('test')));
     if (row.stored && row.writable) actions.append(control('Remove', () => {
       status.textContent = '';
       delete editor.dataset.account;
       const confirm = control('Remove key', () => act('remove'));
-      editor.replaceChildren(element('span', 'Remove the stored key for '+row.label+'?'), confirm, control('Cancel', cancel));
+      editor.replaceChildren(element('span', row.account ? 'Delete the OpenSci key for '+row.label+' from all installations?' : 'Remove the stored key for '+row.label+'?'), confirm, control('Cancel', cancel));
       confirm.focus();
     }));
   }
@@ -147,18 +88,18 @@ function providerRow(initial, client, signal, modelCredentialsChanged, desktop) 
     editor.replaceChildren();
     delete editor.dataset.account;
     actions.inert = alternative.inert = true;
-    status.textContent = ({copy:'Saving…', test:'Testing…', set:'Saving…', remove:'Removing…', unlock:'Waiting for Keychain…'})[action];
+    status.textContent = ({allow:'Connecting…',disconnect:'Disconnecting…', test:'Testing…', set:'Saving…', remove:'Removing…', unlock:'Waiting for Keychain…'})[action];
     try {
       const changesKeys = action !== 'test' && (desktop || row.kind === 'model');
       // Let a model key write update readiness even if its settings panel closes.
-      const result = action === 'copy' ? await copyKey(client,account,row.account_target,signal) : await client.json(base+'/'+row.kind+'/'+encodeURIComponent(row.id)+'/'+action,
+      const result = await client.json(base+'/'+row.kind+'/'+encodeURIComponent(row.id)+'/'+action,
         body, changesKeys ? undefined : signal);
       if (changesKeys) modelCredentialsChanged?.();
       if (signal.aborted) return;
       row = result.credential;
       if (action === 'test') status.textContent = result.tested ? 'Connection verified.' : 'Key verification unavailable.';
       else {
-        status.textContent = action === 'remove' ? 'Stored key removed.' : action === 'unlock' ? 'Key unlocked.' : 'Key saved.';
+        status.textContent = action === 'disconnect' ? 'Disconnected.' : action === 'remove' ? 'Stored key removed.' : action === 'unlock' ? 'Key unlocked.' : 'Key saved.';
         if (row.source === 'external') status.textContent += ' The external key is in use.';
       }
     } catch {
@@ -171,7 +112,7 @@ function providerRow(initial, client, signal, modelCredentialsChanged, desktop) 
     actions.querySelector('button')?.focus({preventScroll:true});
   }
   draw();
-  return {item,showAccount,target:row.account_target};
+  return {item};
 }
 
 // The private app knows the installation owner. Keep its setup in the draft,
@@ -262,9 +203,7 @@ export function desktopProviders(mode, live, loadConnections, changed) {
     feedback.textContent = 'Loading providers…';
     dialog.showModal();
     const {signal} = pending = new AbortController();
-    let options, inventory, touched = false;
-    fields.oninput = () => { touched = true; };
-    const account = accountKeys(mode,signal).catch(() => null);
+    let options;
     try {
       await ready();
       if (signal.aborted) return;
@@ -278,16 +217,14 @@ export function desktopProviders(mode, live, loadConnections, changed) {
     select.disabled = false;
     const current = model ? connection?.id : search;
     if (current && options.some(row => row.id === current)) select.value = current;
+    const existing = options.find(row => row.account_available);
+    if (!current && existing) select.value = existing.id;
     function drawAccount() {
       available.replaceChildren();
-      if (!inventory || inventory.subject !== mode.desktopAccount || cancel.disabled) return;
-      for (const [i,row] of options.entries()) {
-        const matches = inventory.keys.some(key => sameTarget(key,row.account_target));
-        select.options[i].text = (names[row.id] || row.id)+(matches && !row.stored ? ' · OpenSci' : '');
-        if (matches && i === select.selectedIndex && !row.configured && !row.stored && row.writable) {
-          available.append(element('span','OpenSci · '+inventory.subject+' · '+row.account_target.endpoint),
-            control('Save copy on this Mac', () => save(row,null,inventory)));
-        }
+      const row = options[select.selectedIndex];
+      if (row.account_available && !row.configured) {
+        available.append(element('span','Saved in OpenSci · '+row.account_target.endpoint),
+          control('Allow on this Mac', () => save(row,null,true)));
       }
     }
     function draw() {
@@ -309,7 +246,7 @@ export function desktopProviders(mode, live, loadConnections, changed) {
         const submit = form.querySelector('button');
         submit.setAttribute('form',form.id);
         footer.append(submit);
-        fields.replaceChildren(form,element('small','Saved on this Mac. Manage your key in Settings.'));
+        fields.replaceChildren(form,element('small',row.account_target ? 'Encrypted in OpenSci. Each installation needs your permission.' : 'Managed locally on this Mac.'));
       } else fields.replaceChildren(element('p','Key storage is read-only. Configure this provider in the CLI.'));
     }
     async function save(row, key, source) {
@@ -322,9 +259,7 @@ export function desktopProviders(mode, live, loadConnections, changed) {
         if (row.locked) {
           await unlock(row);
         } else if (key || source) {
-          if (source && source.subject !== mode.desktopAccount) throw new Error('Your OpenSci account changed. Reopen the provider list.');
-          const result = source ? await copyKey(live,source,row.account_target,signal) :
-            await live.json(base+'/'+kind+'/'+encodeURIComponent(row.id)+'/set',{key});
+          const result = await live.json(base+'/'+kind+'/'+encodeURIComponent(row.id)+(source ? '/allow' : '/set'),source ? {} : {key});
           if (!result.credential.configured) throw new Error('Could not save this key.');
           remember(row,result.credential);
         }
@@ -347,19 +282,8 @@ export function desktopProviders(mode, live, loadConnections, changed) {
         for (const input of dialog.querySelectorAll('input,button')) input.disabled = false;
       }
     }
-    select.onchange = () => { touched = true; draw(); };
+    select.onchange = draw;
     draw();
-    account.then(result => {
-      if (signal.aborted || !result || result.subject !== mode.desktopAccount) return;
-      inventory = result;
-      const first = options.findIndex(row => row.writable && !row.stored && !row.configured &&
-        inventory.keys.some(key => sameTarget(key,row.account_target)));
-      if (!current && !touched && !cancel.disabled && first >= 0 && select.selectedIndex !== first) {
-        select.selectedIndex = first;
-        draw();
-        fields.querySelector('input')?.focus();
-      } else drawAccount();
-    });
     (fields.querySelector('input') || select).focus();
   }
   return {refresh, open, prepare,
@@ -381,7 +305,6 @@ export function desktopProviders(mode, live, loadConnections, changed) {
 export function providerKeySettings(mode, modelCredentialsChanged) {
   const hosted = mode.hosted;
   const owner = mode.desktop || hosted?.account.can_manage_provider_keys;
-  const local = !hosted && !mode.desktop && mode.local_key_management;
   let page = new URL(location.href);
   if (['127.0.0.1','localhost','[::1]'].includes(page.hostname) && hosted?.device && hosted.public_route) {
     page = new URL(hosted.public_route);
@@ -395,82 +318,34 @@ export function providerKeySettings(mode, modelCredentialsChanged) {
     pending = refreshAccount = null;
     for (const id of ['key-access','model-key-commands','search-key-commands','other-account-keys','account-key-status']) $(id).replaceChildren();
     $('key-groups').hidden = true;
-    if (!visible) {
-      if (local) client = null;
-      return;
-    }
+    if (!visible) return;
     const info = $('key-location'), access = $('key-access');
-    if (!owner && !local) {
-      info.textContent = hosted ? 'The installation administrator manages these keys.' : mode.live
-        ? 'Start belltower workspace --manage-keys to manage provider keys here.'
-        : 'Connect to a host to manage provider keys.';
+    if (!owner) {
+      info.textContent = 'The host owner manages provider keys.';
       return;
     }
     const {signal} = pending = new AbortController();
-    let rows = [], inventory, revision = 0;
-    function drawAccount() {
-      for (const row of rows) row.showAccount(inventory);
-      const other = $('other-account-keys');
-      other.replaceChildren();
-      if (!inventory || !rows.length) return;
-      for (const target of inventory.keys) {
-        if (rows.some(row => sameTarget(row.target,target))) continue;
-        if (!other.childElementCount) other.append(element('h3','Other OpenSci keys'));
-        other.append(element('p',[names[target.id] || target.id,target.kind === 'model' ? 'Model' : 'Search',target.endpoint].join(' · ')));
-      }
-    }
-    refreshAccount = async () => {
-      const request = ++revision;
-      const status = $('account-key-status');
-      status.replaceChildren();
-      inventory = null;
-      drawAccount();
-      try {
-        const result = await accountKeys(mode,signal);
-        if (signal.aborted || revision !== request) return;
-        inventory = result;
-        drawAccount();
-      } catch {
-        if (signal.aborted || revision !== request) return;
-        status.append('Could not load OpenSci keys. ',control('Retry',refreshAccount));
-      }
-    };
     async function load() {
       info.textContent = 'Loading providers…';
       access.replaceChildren();
       try {
         const result = await client.json(base, undefined, signal);
         if (signal.aborted) return;
-        rows = result.credentials.map(row => providerRow(row,client,signal,modelCredentialsChanged,mode.desktop));
+        const rows = result.credentials.map(row => providerRow(row,client,signal,modelCredentialsChanged,mode.desktop));
         for (const kind of ['model','search']) {
           const items = rows.filter(row => row.item.dataset.kind === kind).map(row => row.item);
           $(kind+'-key-commands').replaceChildren(...(items.length ? items : [element('p','No providers configured.')]));
         }
         $('key-groups').hidden = false;
-        drawAccount();
-        info.textContent = mode.desktop ? 'Keys on this Mac are used for local chats.' : 'Chats on this host use these keys.' +
-          (local ? ' To copy a personal key, run belltower credentials use-account from the CLI.' : '');
-      } catch (error) {
+        info.textContent = mode.desktop ? 'Allow each installation to use your encrypted OpenSci keys.' : 'Shared chats on this host can use its authorized keys.';
+      } catch {
         if (signal.aborted) return;
-        if (local && (error.status === 401 || error.status === 403)) {
-          client = null;
-          unlock('Administrator token was not accepted.');
-        } else {
-          access.replaceChildren(control('Retry', load));
-          info.textContent = 'Could not load provider keys.';
-        }
+        access.replaceChildren(control('Retry', load));
+        info.textContent = 'Could not load provider keys.';
       }
     }
-    function unlock(message) {
-      info.textContent = message;
-      access.replaceChildren(secretForm('Settings administrator token', 'Unlock', token => {
-        client = liveClient(token.trim());
-        void load();
-      }));
-    }
-    if (owner) void refreshAccount();
-    if (client) void load();
-    else unlock('Enter the token from the Settings administrator file named at startup.');
+    refreshAccount = load;
+    void load();
   }
   return {show, accountChanged:() => refreshAccount?.()};
 }

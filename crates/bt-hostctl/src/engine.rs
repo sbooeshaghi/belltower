@@ -209,7 +209,7 @@ impl Engine {
 }
 
 impl Host {
-    // The Linux CLI ships only the image digest. Fetch after checking Docker
+    // The CLI ships only the image digest. Fetch after checking Docker
     // access and the exact image label, and keep the verified file descriptor.
     fn runtime_archive(&self) -> io::Result<File> {
         let path = self.resources.join("runtime.tar.gz");

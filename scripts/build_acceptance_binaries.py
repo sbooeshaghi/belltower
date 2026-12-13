@@ -6,12 +6,14 @@ import subprocess
 import sys
 
 output = Path(sys.argv[1])
-names = {"bt-server", "bt-tui"}
+names = {"belltower", "bt-server", "bt-tui"}
 build = subprocess.check_output(
     [
         "cargo",
         "build",
         "--locked",
+        "-p",
+        "belltower",
         "-p",
         "bt-server",
         "-p",

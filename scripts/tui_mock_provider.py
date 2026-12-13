@@ -122,7 +122,8 @@ class Handler(BaseHTTPRequestHandler):
         messages = payload.get("messages") or []
         if not isinstance(messages, list):
             messages = []
-        last_user = _last_user_text(messages)
+        # Match the test command independently of the verified speaker prefix.
+        last_user = _last_user_text(messages).removeprefix("[0000-0000-0000-0001] ")
 
         delay_before_chunks = 0.0
         if _has_tool_result(messages):
@@ -149,6 +150,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("cache-control", "no-cache")
         self.end_headers()
         if delay_before_chunks:
+            print(f"holding {last_user.strip()}", file=sys.stderr, flush=True)
             time.sleep(delay_before_chunks)
         try:
             for chunk in chunks:

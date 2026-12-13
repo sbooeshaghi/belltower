@@ -1,0 +1,174 @@
+"""Exercise the default controller twice, including a stopped worker and missing engine."""
+
+import asyncio
+import json
+import os
+from pathlib import Path
+import subprocess
+import unittest
+
+from aiohttp import ClientSession, CookieJar
+from test_first_chat import first_chat_fixture
+from test_native_account import approve_process, command, identity, run
+
+
+@unittest.skipUnless(os.environ.get("BT_SERVER_BIN"), "requires built CLI")
+class PrivateSandbox(unittest.IsolatedAsyncioTestCase):
+    async def task(self, root, env):
+        cli = Path(os.environ["BT_SERVER_BIN"]).resolve().with_name("belltower")
+        return json.loads(
+            await run(
+                await command(
+                    cli,
+                    env,
+                    root,
+                    "run",
+                    "--no-setup",
+                    "--connection",
+                    "openai",
+                    "--prompt",
+                    "Check this assay",
+                    "--json",
+                )
+            )
+        )
+
+    async def desktop_chats(self, root, config, env, sandbox):
+        """Use the private desktop handshake. Never expose the CLI or gateway token."""
+        server = Path(os.environ["BT_SERVER_BIN"]).resolve()
+        scope_file = config / "desktop-sandbox/scope.json"
+        process = await asyncio.create_subprocess_exec(
+            server, "--desktop", "--database", root / "desktop.sqlite",
+            cwd=root, env=env, stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            line = await asyncio.wait_for(process.stdout.readline(), 60)
+            if not line:
+                self.fail((await process.stderr.read()).decode())
+            ready = json.loads(line)
+            base = f"http://127.0.0.1:{ready['port']}"
+            async with ClientSession(cookie_jar=CookieJar(unsafe=True)) as http:
+                self.assertEqual((await http.get(base + "/workspace")).status, 401)
+                launch = await http.get(
+                    base + "/workspace", headers={"X-Belltower-Launch": ready["secret"]}
+                )
+                self.assertEqual(launch.status, 200)
+                await launch.read()
+                info = await (await http.get(base + "/api/workspace")).json()
+                self.assertEqual(info["sandbox"], sandbox)
+                self.assertEqual(info["model_only"], not sandbox)
+                self.assertEqual(info["project_root"], "/workspace" if sandbox else "/no-files")
+                folders = []
+                for name in ("First task", "Another task"):
+                    response = await http.post(
+                        base + "/sessions",
+                        headers={"X-Belltower-Workspace": "1", "Origin": base},
+                        json={"display_name": name, "project_root": "", "connection_id": "openai"},
+                    )
+                    self.assertEqual(response.status, 200, await response.text())
+                    folders.append((await response.json())["session"]["project_root"])
+                if sandbox:
+                    self.assertNotEqual(*folders)
+                    for folder in folders:
+                        self.assertTrue(folder.startswith("/workspace/Chat-"), folder)
+                else:
+                    self.assertEqual(folders, ["/no-files", "/no-files"])
+                    self.assertFalse(scope_file.exists())
+                self.assertFalse(list(root.glob("Chat-*")))
+        finally:
+            process.stdin.close()
+            await asyncio.wait_for(process.wait(), 15)
+            if scope_file.exists():
+                self.remove_worker(scope_file)
+
+    @staticmethod
+    def remove_worker(scope_file):
+        scope = json.loads(scope_file.read_text())
+        if scope["volume"].startswith("bt-private-"):
+            subprocess.check_output(["docker", "rm", "-f", scope["container"]], timeout=25)
+            subprocess.check_output(["docker", "volume", "rm", scope["volume"]], timeout=25)
+
+    async def test_missing_engine_has_no_project_access(self):
+        server = Path(os.environ["BT_SERVER_BIN"]).resolve()
+        cli = server.with_name("belltower")
+        with first_chat_fixture() as (root, config, env, provider, port):
+            env.update(
+                OPENAI_API_KEY="fixture-model-key",
+                DOCKER_HOST="unix://" + str(root / "missing.sock"),
+                BELLTOWER_WORKER_IMAGE="sha256:" + "0" * 64,
+            )
+            async with identity(root, env) as approve:
+                await approve_process(
+                    await command(cli, env, root, "login", "--device-auth"), approve
+                )
+                try:
+                    result = await self.task(root, env)
+                    self.assertEqual(result["assistant_text"], "Fixture reply")
+                    self.assertTrue((config / "model-only.sqlite").exists())
+                    self.assertFalse((config / "sandbox/scope.json").exists())
+                    self.assertNotIn(
+                        "shell", str(provider.requests[0].get("tools", []))
+                    )
+                    self.assertFalse(provider.requests[0].get("tools"))
+                    await self.desktop_chats(root, config, env, False)
+                finally:
+                    await run(await command(cli, env, root, "logout"))
+
+    @unittest.skipUnless(
+        os.environ.get("BT_TEST_WORKER"), "requires prebuilt Docker worker"
+    )
+    async def test_private_volume_and_worker_survive_relaunch(self):
+        cli = Path(os.environ["BT_SERVER_BIN"]).resolve().with_name("belltower")
+
+        def docker(*args):
+            return subprocess.check_output(
+                ["docker", *args], text=True, timeout=25
+            ).strip()
+
+        image = docker(
+            "image", "inspect", "--format", "{{.Id}}", os.environ["BT_TEST_WORKER"]
+        )
+        with first_chat_fixture() as (root, config, env, provider, port):
+            env["OPENAI_API_KEY"] = "fixture-model-key"
+            if not os.environ.get("BT_TEST_BUNDLED_RUNTIME"):
+                env["BELLTOWER_WORKER_IMAGE"] = image
+            path = config / "sandbox/scope.json"
+            async with identity(root, env) as approve:
+                await approve_process(
+                    await command(cli, env, root, "login", "--device-auth"), approve
+                )
+                try:
+                    await self.task(root, env)
+                    if os.name == "posix":
+                        self.assertEqual(path.parent.stat().st_mode & 0o077, 0)
+                    scope = json.loads(path.read_text())
+                    worker = scope["container"]
+                    self.assertNotIn("fixture-model-key", docker("inspect", worker))
+                    self.assertNotIn(str(root), docker("inspect", worker))
+                    docker(
+                        "exec", worker, "sh", "-c", "echo saved > /workspace/result.txt"
+                    )
+                    docker("stop", "--time", "1", worker)
+                    await self.task(root, env)
+                    self.assertEqual(json.loads(path.read_text()), scope)
+                    self.assertEqual(
+                        docker("exec", worker, "cat", "/workspace/result.txt"), "saved"
+                    )
+                    # An inaccessible bound engine may not silently choose a different backend.
+                    failed = await command(
+                        cli.with_name("bt-server"),
+                        dict(env, DOCKER_HOST="unix://" + str(root / "missing.sock")),
+                        root,
+                        "--port",
+                        "0",
+                    )
+                    _, err = await asyncio.wait_for(failed.communicate(), 12)
+                    self.assertNotEqual(failed.returncode, 0)
+                    self.assertIn(b"original Docker engine", err)
+                    self.assertFalse((config / "model-only.sqlite").exists())
+                    await self.desktop_chats(root, config, env, True)
+                finally:
+                    if path.exists():
+                        self.remove_worker(path)
+                    await run(await command(cli, env, root, "logout"))

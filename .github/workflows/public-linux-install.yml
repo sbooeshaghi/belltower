@@ -27,11 +27,10 @@ jobs:
           curl -fsSL --retry 3 "$INSTALLER_URL" | sh -s -- --no-prompt
           cli="$BELLTOWER_INSTALL_PREFIX/bin/belltower"
           if [[ -n "$RELEASE_TAG" ]]; then test "$("$cli" --version)" = "belltower ${RELEASE_TAG#v}"; fi
-          "$cli" service status | grep -F 'Private server: running'
+          "$cli" service status | grep -F 'Private server: stopped'
           "$cli" host status | grep -F 'Remote access: off'
-          "$cli" service containers
-          "$cli" service status | grep -F 'Shared containers: enabled'
-          "$cli" service stop
+          # The signed-in service test provisions and checks shared containers.
+          if "$cli" service start; then exit 1; fi
           BT_TEST_CONTAINER_WORKSPACE=1 sh deploy/routed-host/run-bundle-check \
             "$BELLTOWER_INSTALL_PREFIX/share/belltower/cli/current" test_service_connection.py
       - name: Start the installed server without Docker on Oracle Linux 9

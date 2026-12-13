@@ -50,6 +50,18 @@ def running(state):
         return True
 
 
+def preparing_sandbox(config):
+    # Only a live controller may extend the normal startup timeout.
+    try:
+        with (config / "sandbox/provision.lock").open("rb") as handle:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except FileNotFoundError:
+        pass
+    return False
+
+
 @contextmanager
 def report_service_failure(state):
     error = state / "service-error.json"
@@ -97,8 +109,8 @@ async def supervise(args):
         with socket.socket() as probe:
             if probe.connect_ex(("127.0.0.1", args.port)) == 0:
                 raise ValueError(f"Port {args.port} is already in use. Choose another Belltower server port or stop the process using it.")
-        if not args.token.exists():
-            args.token.write_text(str(uuid.uuid4()))
+        args.token.write_text(str(uuid.uuid4()))
+        args.token.chmod(0o600)
         folder = args.state / "files"
         folder.mkdir(mode=0o700, exist_ok=True)
         env = dict(os.environ, BELLTOWER_SERVICE_CONFIG=str(args.config), BELLTOWER_PROJECT_BASE=str(folder), BELLTOWER_DATA_DIR=str(HERE.parents[1] / "data"),
@@ -179,6 +191,7 @@ def start(args):
                 unit = ("[Unit]\nDescription=Belltower user server\nStartLimitIntervalSec=60\nStartLimitBurst=3\n"
                         + "[Service]\nUMask=0077\n"
                         + "Environment=" + systemd_quote("BELLTOWER_CONFIG_DIR=" + str(args.config)) + "\n"
+                        + "Environment=" + systemd_quote("BELLTOWER_ACCOUNT_DIR=" + os.environ["BELLTOWER_ACCOUNT_DIR"]) + "\n"
                         + "ExecStart=" + command + "\nRestart=on-failure\nRestartSec=3\n"
                         + "[Install]\nWantedBy=default.target\n")
                 path = units / name
@@ -192,11 +205,22 @@ def start(args):
                 with (args.state / "service.log").open("ab") as log:
                     subprocess.Popen([launcher, "service", "run", "--state", args.state],
                                      stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-        for _ in range(100):
+        started = time.monotonic()
+        deadline = started + 10
+        announced = False
+        while True:
             if running(args.state) and asyncio.run(healthy(args.url, args.token)):
                 return
             if reason := read(failure):
                 raise ValueError(f"Could not start the private server on {args.url}. {reason}")
+            now = time.monotonic()
+            if now >= deadline:
+                if now - started >= 25 * 60 or not preparing_sandbox(args.config):
+                    break
+                if not announced:
+                    print("Preparing your private sandbox. The first download may take a few minutes.", file=sys.stderr, flush=True)
+                    announced = True
+                deadline = now + 10
             time.sleep(.1)
         raise ValueError(f"The private server did not start on {args.url}. "
                          f"Check journalctl --user -u {unit_name(args.state)} or {args.state}/service.log.")
@@ -209,17 +233,10 @@ def approval(stage, **details):
 
 async def linked_owner(args):
     os.environ.setdefault("BELLTOWER_HOST_NAME", socket.gethostname())
-    return await prepare(args.state, args.manifest["origin"], *initialize(args.state), None, approval)
-
-
-def login(args):
-    with locked(args.state / "start.lock", block=True):
-        if (args.state / "remote.json").exists() and not (args.state / "desktop-binding.json").exists():
-            raise ValueError("Remote access setup is pending. Run belltower host to resume it.")
-        owner = asyncio.run(linked_owner(args))
-    print(f"Linked this host to ORCID {owner}.")
-    if not (args.state / "remote.json").exists():
-        print("Remote access is off. Run belltower host to enable it.")
+    owner = await prepare(args.state, args.manifest["origin"], *initialize(args.state), None, approval)
+    if owner != os.environ.get("BELLTOWER_ACCOUNT_SUBJECT"):
+        raise ValueError("Sign in with the ORCID account that owns this host.")
+    return owner
 
 
 def invite(args):
@@ -310,7 +327,7 @@ def main():
     # The interpreter has initialized. User tools must use their own Python installation.
     os.environ.pop("PYTHONHOME", None)
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("start", "ensure", "run", "stop", "status", "connect", "disconnect", "containers", "login", "invite"))
+    parser.add_argument("action", choices=("start", "ensure", "run", "stop", "status", "connect", "disconnect", "containers", "invite"))
     parser.add_argument("resources", type=Path)
     parser.add_argument("state", type=Path)
     parser.add_argument("config", type=Path)
@@ -341,8 +358,6 @@ def main():
             else:
                 raise ValueError("The private server is still stopping.")
         print("Private server stopped.")
-    elif args.action == "login":
-        login(args)
     elif args.action == "invite":
         invite(args)
     elif args.action == "connect":
@@ -358,9 +373,8 @@ def main():
                 raise ValueError("The service is still disconnecting from OpenSci.")
         print("Remote access turned off.")
     elif args.action == "containers":
-        start(args)
         subprocess.run([args.resources / "hostctl", "headless-containers", args.resources, args.state], check=True)
-        failure = container_status(args)
+        failure = container_status(args) if running(args.state) else None
         if failure:
             raise ValueError(failure + " If Docker group membership just changed, start a fresh user session and restart the Belltower service.")
         print("Shared containers are ready.")

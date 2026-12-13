@@ -34,28 +34,19 @@ class Device:
                     (owner and owner != known["owner"])):
                 raise ValueError("This installation belongs to a different host or owner.")
             owner = known["owner"]
-        if owner and not re.fullmatch(ORCID_ID, owner):
-            raise ValueError("Invalid host owner.")
+        if not owner or not re.fullmatch(ORCID_ID, owner):
+            raise ValueError("Sign in with the original owner ORCID to use this host.")
         principal = state / "desktop-principal.json"
-        if principal.exists():
-            identity = json.loads(principal.read_text())
-            if identity["pin"] != pin:
-                raise ValueError("The original device identity is required.")
-            self.subject = identity["subject"]
-        else:
-            if (state / "access.sqlite").exists() and not owner:
-                raise ValueError("Reconnect the existing host with its original owner.")
-            self.subject = owner or "device-" + pin[:20]
-            desktop_host.save(principal, {"pin": pin, "subject": self.subject})
-        # On manually enrolled hosts the original operator is also the trace actor.
-        # Preserve that binding when the app later starts the same data directory.
-        if self.subject != "device-" + pin[:20]:
-            if not re.fullmatch(ORCID_ID, self.subject) or (owner and owner != self.subject):
-                raise ValueError("Reconnect this host with its original owner.")
-            owner = self.subject
-        if owner and not binding.exists():
-            desktop_host.save(binding, {"origin": origin, "pin": pin, "owner": owner})
-        self.owner = owner
+        current = {"pin":pin,"subject":owner}
+        if principal.exists() and json.loads(principal.read_text()) != current:
+            raise ValueError("Reconnect this host with its original owner.")
+        if not principal.exists():
+            if (state / "access.sqlite").exists() and not binding.exists():
+                raise ValueError("Confirm the original owner before importing this host.")
+            desktop_host.save(principal,current)
+        self.subject = owner
+        # Signing in authenticates the local user. Enrollment is a separate opt-in.
+        self.owner = owner if binding.exists() else None
 
     def status(self, stage, **details):
         self.progress = {"stage": stage, **details}
@@ -90,8 +81,11 @@ class Device:
         try:
             http = app["http"]
             if not self.owner:
-                self.owner = await desktop_host.registered_owner(
+                owner = await desktop_host.registered_owner(
                     http, self.origin, self.state, self.pin, self.cert, self.enrollment, self.status)
+                if owner != self.subject:
+                    raise ValueError("The registered host belongs to another ORCID account.")
+                self.owner = owner
             await connect(http, self.origin, self.pin, self.enrollment, self.cert, self.relay_port, self.status)
         except (ClientError, TimeoutError, OSError, ValueError) as exc:
             self.status("error", message=str(exc) if isinstance(exc, ValueError)

@@ -156,7 +156,7 @@ impl ChatApp {
                 (Some("search"), None) => self.request_setup("search"),
                 _ => self.show_notice(format!("Use {}", crate::commands::command_usage(command))),
             },
-            "login" | "host" | "invite" if parts.next().is_none() => {
+            "login" | "logout" | "host" | "invite" if parts.next().is_none() => {
                 self.request_setup(command.canonical)
             }
             "doctor" => {

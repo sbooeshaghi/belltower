@@ -1,6 +1,6 @@
 use bt_auth::CredentialResolver;
 use bt_core::{BelltowerConfig, CredentialKind, Result};
-use bt_tools::{WebSearchCredential, effective_web_search_backend};
+use bt_tools::effective_web_search_backend;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WebBackendCredentialState {
@@ -37,16 +37,18 @@ pub fn inspect_web_status(config: &BelltowerConfig) -> Result<WebRetrievalInspec
         let mut auth_tried_sources = Vec::new();
         let state = if !backend.enabled {
             WebBackendCredentialState::Disabled
+        } else if bt_auth::vault::allowed(&backend.credential_descriptor()) {
+            auth_source = Some("OpenSci".into());
+            auth_tried_sources.push("OpenSci".into());
+            credentials.push(backend.id.as_str());
+            WebBackendCredentialState::Configured
         } else {
             match resolver.resolve(&backend.credential_descriptor()) {
                 Ok(Some(credential)) => {
                     auth_source = Some(credential.source);
                     auth_tried_sources = credential.tried_sources;
                     if credential.kind == CredentialKind::ApiKey {
-                        credentials.push(WebSearchCredential {
-                            backend_id: backend.id.clone(),
-                            api_key: credential.secret,
-                        });
+                        credentials.push(backend.id.as_str());
                         WebBackendCredentialState::Configured
                     } else {
                         WebBackendCredentialState::Unsupported

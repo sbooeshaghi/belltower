@@ -25,6 +25,19 @@ impl Fixture {
             state,
             version,
         };
+        fs::create_dir(f.tmp.path().join("Resources")).unwrap();
+        fs::create_dir(f.tmp.path().join("MacOS")).unwrap();
+        let helper = f.tmp.path().join("MacOS/bt-server");
+        fs::write(
+            &helper,
+            r#"#!/bin/sh
+[ "$1" = "--desktop-account" ] && [ "$2" = "handoff" ] || exit 1
+[ "$BELLTOWER_ACCOUNT_ORIGIN" = "https://router.example" ] || exit 1
+printf '%043d\n' 1
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(helper, fs::Permissions::from_mode(0o755)).unwrap();
         f.manifest(None);
         let docker = f.tmp.path().join("docker");
         fs::write(&docker, r#"#!/bin/sh
@@ -80,12 +93,16 @@ esac
     fn manifest(&self, sum: Option<&str>) {
         let manifest =
             json!({"origin":"https://router.example","version":self.version,"archive_sha256":sum});
-        fs::write(self.tmp.path().join("runtime.json"), manifest.to_string()).unwrap();
+        fs::write(
+            self.tmp.path().join("Resources/runtime.json"),
+            manifest.to_string(),
+        )
+        .unwrap();
     }
     fn cmd(&self, action: &str) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_bt-hostctl"));
         c.arg(action)
-            .arg(self.tmp.path())
+            .arg(self.tmp.path().join("Resources"))
             .arg(&self.state)
             .env("PATH", self.tmp.path())
             .env("STATE", &self.state)
@@ -154,6 +171,12 @@ fn device_free_guest_and_migrated_workspace_identity() {
 fn desktop_starts_and_stops_a_loopback_gateway() {
     let f = Fixture::new();
     let started = f.desktop("start");
+    let ticket = f.state.join("controller.ticket");
+    assert_eq!(
+        fs::metadata(&ticket).unwrap().permissions().mode() & 0o077,
+        0
+    );
+    assert_eq!(fs::read(&ticket).unwrap().len(), 44);
     assert_eq!(started, json!({"stage":"connecting","managed":true}));
     let args = fs::read_to_string(f.state.join("create-args")).unwrap();
     assert!(args.contains("--publish\n127.0.0.1::7427\n"));
@@ -243,7 +266,7 @@ fn container_setup_requires_private_state_and_the_original_engine() {
 fn verify_bundled_and_source_runtime_before_loading() {
     let f = Fixture::new();
     f.manifest(Some(&"0".repeat(64)));
-    fs::write(f.tmp.path().join("runtime.tar.gz"), b"changed").unwrap();
+    fs::write(f.tmp.path().join("Resources/runtime.tar.gz"), b"changed").unwrap();
     failure(
         f.cmd("headless-containers")
             .env("MISSING_IMAGES", "1")
@@ -252,7 +275,7 @@ fn verify_bundled_and_source_runtime_before_loading() {
         "failed its checksum",
     );
     f.manifest(None);
-    let file = File::create(f.tmp.path().join("source.tar.gz")).unwrap();
+    let file = File::create(f.tmp.path().join("Resources/source.tar.gz")).unwrap();
     let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
     gz.write_all(b"unexpected source").unwrap();
     gz.finish().unwrap();

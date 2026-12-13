@@ -4,7 +4,7 @@ A guest signs in at the router's HTTPS address. The workspace owner's computer c
 
 ## Connect a host
 
-On Linux, installation starts a private server. Use `/setup` for providers and `/login` to link your ORCID. From `/host`, choose **Start remote access**. Sign in with the same account to reach this host from a Mac or a browser. Use `/invite` to create a single-use link. Docker isolates shared tools and files. [Linux installation](../../docs/install.md#host-on-a-linux-server)
+On Linux, run `belltower` to sign in with ORCID and start a private chat. Choose providers in `/setup`. Use `/host` to enable remote access and approve the matching host. Sign in on your Mac or browser with the same ORCID. Signing out of this installation also ends its active service session.
 
 The host directory reports whether the enrolled machine is connected. For an offline host, restore its OpenSci connection. If the host is online but a workspace fails to start, check its Docker engine and workspace controller log, then reload the workspace. The model picker shows the readiness reported by the native server. Missing model credentials belong on the host.
 
@@ -27,6 +27,8 @@ python3 deploy/routed-host/host.py enroll --state "$HOME/.belltower-host"
 Give the resulting pair of hashes to the router operator for enrollment. Keep the state directory on the host. Its identity directory contains the private key and enrollment credential. With Docker running, start the connector and leave it running while collaborators use the workspace.
 
 ```sh
+export BELLTOWER_ACCOUNT_DIR="$HOME/.belltower-host/opensci"
+target/debug/belltower login --device-auth
 python3 deploy/routed-host/host.py serve --state "$HOME/.belltower-host" \
   --origin https://opensci.chat --owner YOUR-ORCID-ID \
   --server target/debug/bt-server --image belltower-workspace --connection openrouter
@@ -51,7 +53,7 @@ Set `BT_ROUTE_CONFIG` to the path of a private JSON file with `origin`, `environ
 
 To allow self-service desktop hosting, set `host_registry` to a persistent, private SQLite file writable by the router and install OpenSSL. `hosts` can be empty. To let an existing manually enrolled host move into the app, map its fingerprint to its verified owner ORCID in an optional `host_owners` object. Keep the same router origin and registry volume across upgrades.
 
-For personal provider keys, install `deploy/routed-host/requirements.txt` in the router’s Python environment and deploy the account-keys Python, HTML and JavaScript files alongside the router. The first account save creates a private 32-byte encryption key at `<host_registry>.keys`. Set `account_key_file` to choose another private path. Back up this key separately from the registry and restore both when moving the service. The router needs access to both to fulfill an approved transfer. A standalone CLI can select a self-hosted HTTPS origin with `BELLTOWER_ACCOUNT_ORIGIN` and optionally trust its private CA certificate with `BELLTOWER_ACCOUNT_CA_FILE`.
+Deploy the entire `deploy/routed-host` directory with its Python requirements, including `native_account.py` and the device approval page. The first key save creates a private 32-byte encryption key at `<host_registry>.keys`. Set `account_key_file` for a different private path. Back it up separately from the registry. Both are required to recover keys. The vault checks the signed-in installation and the exact endpoint at each lookup. The router and approved controller can read the current key. Set `BELLTOWER_ACCOUNT_ORIGIN` for a private HTTPS deployment and `BELLTOWER_ACCOUNT_CA_FILE` for a private CA.
 
 The account integration tests use a temporary HTTPS router and fixture identities. With `BT_SERVER_BIN` pointing to a built `bt-server` beside `belltower`, run `python -m unittest discover -s deploy/routed-host`. To exercise the actual approval screen as well, build the browser transport and set `PLAYWRIGHT_MODULE` to the Playwright module path and `CHROME_EXECUTABLE` to Chromium.
 

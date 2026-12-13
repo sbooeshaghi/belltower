@@ -58,7 +58,8 @@ impl CommandDef {
 
 // Keep the first menu short. The full registry remains searchable and powers /help.
 const MENU: &[&str] = &[
-    "model", "resume", "new", "setup", "use", "status", "login", "host", "invite", "help", "quit",
+    "model", "resume", "new", "setup", "use", "status", "login", "logout", "host", "invite",
+    "help", "quit",
 ];
 const REMOTE_MENU: &[&str] = &[
     "model", "resume", "new", "use", "status", "usage", "help", "quit",
@@ -106,12 +107,19 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         surface: CommandSurface::SlashPrimary,
         allow_during_request: false,
     },
-    #[cfg(target_os = "linux")]
+    CommandDef {
+        canonical: "logout",
+        aliases: &[],
+        args_hint: "",
+        description: "Sign out of OpenSci and close this chat",
+        surface: CommandSurface::SlashPrimary,
+        allow_during_request: false,
+    },
     CommandDef {
         canonical: "login",
         aliases: &["authenticate"],
         args_hint: "",
-        description: "Link this machine to OpenSci with ORCID",
+        description: "Check your OpenSci sign-in with ORCID",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: false,
     },
@@ -868,7 +876,10 @@ pub(super) fn command_menu_items(app: &ChatApp) -> Vec<CommandMenuItem> {
             .filter(|command| {
                 command.is_slash_enabled()
                     && (app.setup.local
-                        || !matches!(command.canonical, "login" | "host" | "invite" | "setup"))
+                        || !matches!(
+                            command.canonical,
+                            "login" | "logout" | "host" | "invite" | "setup"
+                        ))
                     && if query.is_empty() {
                         menu.contains(&command.canonical)
                     } else {

@@ -104,7 +104,10 @@ def first_chat_fixture():
             port = sock.getsockname()[1]
             (config / "config.toml").write_text(
                 f"[server]\nport = {port}\n[connections.openai]\n"
-                f'base_url = "http://127.0.0.1:{provider.server_port}/v1"\ndefault_model = "gpt-5.4"\n')
+                f'base_url = "http://127.0.0.1:{provider.server_port}/v1"\ndefault_model = "gpt-5.4"\n'
+                # Like the model, search uses a private test service. The packaged gateway
+                # does not ship the router vault. Account grants have their own HTTPS tests.
+                f'[web.backends.exa]\nbase_url = "http://127.0.0.1:{provider.server_port}/search"\n')
         env = dict(os.environ, HOME=tmp, BELLTOWER_CONFIG_DIR=str(config),
                    BT_HOST_STATE=str(root / "host"), TERM="xterm-256color",
                    BELLTOWER_AUTH_STORE="file", XDG_CONFIG_HOME=str(root / "xdg-config"),
@@ -188,14 +191,19 @@ def check(executable):
                 term.expect(b"\x1b[?2004h")
                 term.expect(draft)
                 term.send(b"\r")
-                token_file = root / "host/server.token" if hosted else config / "auth_token"
+                token_file = config / "server-auth" / f"http_127_0_0_1_{port}.token"
                 token = token_file.read_text().strip()
                 def get(path):
                     request = Request(f"http://127.0.0.1:{port}" + path, headers={"Authorization": "Bearer " + token})
                     with urlopen(request, timeout=2) as response:
                         return json.load(response)
                 chat = get("/chats")["sessions"][0]
-                assert Path(chat["project_root"]).samefile(project), "the CLI lost the launch directory"
+                scope = get("/server/info").get("workspace_root")
+                if scope:
+                    assert scope in ("/no-files", "/workspace")
+                    assert chat["project_root"].startswith(scope)
+                else:
+                    assert Path(chat["project_root"]).samefile(project), "the CLI lost the launch directory"
                 session = chat["session_id"]
                 deadline = time.monotonic() + 15
                 while time.monotonic() < deadline:

@@ -1,12 +1,16 @@
 # System map
 
-A chat identifies one session on one host. Its branch, folder and model settings travel with it. The gateway checks who can join or act. The host runs the work and keeps the evidence. Local work can start without an OpenSci account.
+A chat identifies one session on one host. Its branch, folder and model settings travel with it. The gateway checks who can join or act. The host runs the work and keeps the evidence. Live work requires an ORCID-backed OpenSci session. Offline trace review remains independent.
 
 ```mermaid
 flowchart TD
   CLI[CLI, TUI and evaluation] --> C[bt-client]
   C -->|HTTP and SSE| S[bt-server]
-  W[Shared web workspace] -->|native browser session| S
+  W[Shared web client] -->|desktop bridge| S
+  W -->|browser identity| G
+  CLI --> A[OpenSci ORCID session]
+  MAC --> A
+  S -->|verify session and resolve approved keys| A
   MAC[Mac WebKit shell] --> W
   MAC -->|device connection| G[Host gateway]
   W -->|remote workspace| WASM[bt-routed-client]
@@ -51,7 +55,7 @@ Paths named in the tables are relative to [crates](../../crates), [deploy](../..
 | `bt-web` | The native router embeds `src/workspace`. Hosted packaging also consumes the files. `app.mjs`, directory, chat window, settings and files use native or routed transport. Drafts, read positions and the merged chat/DM list are UI state. A tab scopes unsent replies to the host, workspace, account and chat. Key writes invalidate cached discovery and reasoning choices. Recorder reuses prose, math and graph assets. | Node tests check read positions across hosts, draft restoration and bounded history. Keep one workspace UI and treat displayed capabilities as hints. |
 | Mac WebKit | `desktop/macos/main.m` selects views, routes, login, lifecycle and downloads. `WorkspaceDirectory.m` separates installation entries from joined accounts and remembers destinations. | `navigation_test.m` drives WebKit. Device entries remain usable while the app verifies which account owns the joined entries. |
 | OpenSci account and directory | `routed-host/router.py` and `reference-host/identity.py` authenticate ORCID. `enrollment.py` and `desktop_host.py` bind approved installations and owner identities. Owned host presence and remembered joined workspaces come from different sources. | `test_router.py` exercises grant expiry, ownership and route status. Logout, expiry and account changes end the sign-in’s pending grants and streams. Host authorization remains independent. |
-| Account keys and host secrets | `account_keys.py` stores encrypted, versioned personal keys. A short-lived, one-use approval lets a particular host or verifier-bound CLI install a copy through `credentials.rs`, `bt-readiness/installation_keys.rs` and `bt-auth`. Provider calls use the host copy. Removing the saved original leaves installed copies intact. | `test_account_cli.py` and gateway tests cover transfer, owner checks and public status responses. Keep independent validation at both boundaries. Joining a shared chat does not select the guest’s keys. |
+| Account keys and host secrets | `account_keys.py` owns the encrypted vault. `native_account.py` checks installation grants. `bt-auth` resolves the current revision for an approved endpoint. Workers receive neither keys nor native sessions. | Device, account, grant rotation and CLI integration tests. |
 | `bt-routed-client`, relay and connector | `transport.mjs` uses browser WASM to pin the host certificate and carry inner HTTP, cookies and SSE over TLS through `relay.py`. `host.py` terminates the inner connection. On reconnect and tab return, the browser checks the public connection ID. A confirmed login change reopens the current route and rechecks access. An outage alone cannot establish that identity changed. The router sees account and route metadata and serves client code. | `test_browser_transport.py` exercises Chromium and WebKit, streaming and stale GET recovery. Preserve the distinction between reconnecting a reader and resending a command. |
 | Gateway and host access store | `reference-host/store.py` owns membership, invite digests, private audiences, DM pairs and creation receipts. `gateway.py` checks the verified actor, root audience, operation and branch before forwarding. The dormant directory also reads native journal tables. | `test_host.py`, `test_personal_workspace.py` and `invitation.test.mjs` cover visibility, DM isolation and redemption retry. Keep authority on the host. Treat the directory query as a schema consumer. |
 | Host lifecycle | Linux `gateway-launch` dispatches to `linux_service.py`. Personal reuses the private service. Remote access is optional. `linux_workers.py`, `reference-host/workers.py` and `bt-hostctl` handle container availability, controllers and volumes. The Mac host uses the packaged helper. | Installation, desktop helper and `test_service_connection.py` checks cover supervision and handoff. Linux has a single service owner. The `headless-containers` helper still prepares worker images. |

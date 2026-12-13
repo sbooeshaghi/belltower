@@ -50,6 +50,7 @@ impl BelltowerRuntime {
         session_id: SessionId,
         branch_id: bt_core::BranchId,
         message: String,
+        participant: Option<bt_core::ParticipantName>,
     ) -> Result<i64> {
         let settings_revision_id = self.current_settings_revision(session_id)?;
         let event = EventEnvelope::new(
@@ -61,6 +62,10 @@ impl BelltowerRuntime {
                 settings_revision_id,
             },
         );
+        let event = match participant {
+            Some(author) => event.with_attribute("user.id", serde_json::json!(author)),
+            None => event,
+        };
         self.append_branch_owned_control_event(event)
     }
 
@@ -834,7 +839,7 @@ impl BelltowerRuntime {
                 branch.branch_id,
                 SpanKind::Agent,
                 EventPayload::MessageAppended {
-                    message: Message::text(Role::User, combined),
+                    message: steer_followup(&pending, combined),
                 },
             )
             .with_turn_id(turn_id),
@@ -1186,7 +1191,7 @@ impl BelltowerRuntime {
                         branch_id,
                         SpanKind::Agent,
                         EventPayload::MessageAppended {
-                            message: Message::text(Role::User, combined_steer),
+                            message: steer_followup(pending_steers, combined_steer),
                         },
                     ),
                     Some(turn_id),
@@ -1194,6 +1199,18 @@ impl BelltowerRuntime {
             }
         }
     }
+}
+
+fn steer_followup(steers: &[SteerProjection], text: String) -> Message {
+    let mut message = Message::text(Role::User, text);
+    if let Some(first) = steers.first()
+        && steers
+            .iter()
+            .all(|steer| steer.participant == first.participant)
+    {
+        message.participant = first.participant.clone();
+    }
+    message
 }
 
 fn require_resumed_continuation_claim(outcome: ContinuationClaim) -> Result<()> {

@@ -22,6 +22,10 @@ Fixed-size `tmux` sessions make TUI regressions reproducible:
 
 ## 2. Standard Session
 
+For a repeatable terminal run, install the Python dependencies from `deploy/routed-host/requirements.txt` in a virtual environment and run `bash scripts/tui_acceptance.sh tmux`. This starts the test router, performs a real device exchange with a simulated ORCID account and runs the server and TUI in a disposable profile. It uses a local model fixture and a trusted native test folder for the shell approval. The script checks the recorded authors of messages, steering instructions and the approval in the export. It waits for the mock provider to receive a turn before trying to cancel or steer it.
+
+For a manual run, sign in with ORCID on the welcome screen. Use `belltower login --device-auth` over SSH. A test involving file or shell access needs a provisioned worker or an explicitly trusted private test environment.
+
 Use a stable terminal size:
 
 Important development note:

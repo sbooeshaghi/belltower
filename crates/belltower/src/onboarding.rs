@@ -20,8 +20,8 @@ fn wants(prompt: &str) -> Result<bool> {
 }
 
 /// SSH shells and background services may have different environments.
-pub(super) fn offer_shell_key(connection: &ConnectionDescriptor) -> Result<()> {
-    if !launcher::service_available() {
+pub(super) async fn offer_shell_key(connection: &ConnectionDescriptor) -> Result<()> {
+    if bt_auth::vault::allowed(connection) || !launcher::service_available() {
         return Ok(());
     }
     let Some((key, false)) = bt_auth::CredentialResolver::new()?.resolve_with_origin(connection)?
@@ -37,10 +37,15 @@ pub(super) fn offer_shell_key(connection: &ConnectionDescriptor) -> Result<()> {
     }
     let name = &key.source;
     if wants(&format!(
-        "Save the API key from {name} for this host's background service? [y/N]"
+        "Save the API key from {name} for this host? Eligible HTTPS keys are encrypted in OpenSci. [y/N]"
     ))? {
-        let storage =
-            store_credential(&connection.id.0, CredentialInput::Literal(key.secret), None)?;
+        let storage = credentials::save(
+            &BelltowerConfig::load(None)?,
+            &connection.id.0,
+            CredentialInput::Literal(key.secret),
+            None,
+        )
+        .await?;
         println!("Stored credentials for `{}` in {storage}.", connection.id);
     } else {
         println!("The service needs {name} in its own environment to use this key.");
@@ -74,11 +79,12 @@ pub(super) async fn search() -> Result<()> {
         api_key_command: None,
     };
     let descriptor = backend.credential_descriptor();
-    if bt_auth::CredentialResolver::new()?
-        .resolve_api_key(&descriptor)
-        .is_ok_and(|key| key.is_some())
+    if bt_auth::vault::allowed(&descriptor)
+        || bt_auth::CredentialResolver::new()?
+            .resolve_api_key(&descriptor)
+            .is_ok_and(|key| key.is_some())
     {
-        offer_shell_key(&descriptor)?;
+        offer_shell_key(&descriptor).await?;
     } else {
         run_web_login(args.clone()).await?;
     }
@@ -101,7 +107,7 @@ pub(super) fn host(action: &str, state: Option<PathBuf>) -> Result<()> {
             .collect::<Vec<_>>();
         match setup_menu::choose(
             "Host",
-            "Use /login to link this machine and /invite to share access.",
+            "Remote access is separate from sign-in. Use /invite to share access.",
             &labels,
             0,
             false,

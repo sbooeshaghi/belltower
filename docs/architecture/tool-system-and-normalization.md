@@ -433,7 +433,7 @@ tool schema:
 ```bash
 belltower web status
 belltower web configure exa
-belltower web login exa
+belltower web connect exa
 ```
 
 Stored credentials use provider ids such as `web:exa`. Environment

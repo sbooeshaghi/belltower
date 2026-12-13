@@ -94,6 +94,19 @@ wait_for_pane_text_any() {
   return 1
 }
 
+wait_for_provider_hold() {
+  # A local echo in the composer can precede the server claiming the turn.
+  local log="$1" prompt="$2"
+  for _ in $(seq 1 200); do
+    if grep -Fq "holding $prompt" "$log"; then
+      return 0
+    fi
+    sleep 0.05
+  done
+  printf 'The provider never received %s.\n' "$prompt" >&2
+  return 1
+}
+
 send_line() {
   local session="$1"
   local text="$2"
@@ -107,6 +120,16 @@ run_tmux_smoke() {
     return 1
   fi
 
+  tui_acceptance_bins="$(mktemp -d "${TMPDIR:-/tmp}/belltower-tui-bins.XXXXXX")"
+  trap 'rm -rf "$tui_acceptance_bins"' EXIT
+  python3 scripts/build_acceptance_binaries.py "$tui_acceptance_bins"
+  BT_SERVER_BIN="$tui_acceptance_bins/bt-server" python3 deploy/routed-host/with_account.py \
+    bash "$root/scripts/tui_acceptance.sh" signed-tmux
+}
+
+run_signed_tmux() {
+  # Isolate tmux from the operator's sockets, environment and existing sessions.
+  unset TMUX
   local turns="${BELLTOWER_TUI_ACCEPTANCE_TURNS:-12}"
   local temp_dir
   temp_dir="$(mktemp -d "${TMPDIR:-/tmp}/belltower-tui-acceptance.XXXXXX")"
@@ -143,7 +166,9 @@ run_tmux_smoke() {
   }
   trap cleanup EXIT
 
-  python3 scripts/build_acceptance_binaries.py "$temp_dir"
+  export TMUX_TMPDIR="$temp_dir"
+  ln -s "$BT_SERVER_BIN" "$temp_dir/bt-server"
+  ln -s "$(dirname "$BT_SERVER_BIN")/bt-tui" "$temp_dir/bt-tui"
   mkdir -p "$config_dir"
   python3 scripts/tui_mock_provider.py --port-file "$mock_port_file" >"$mock_log" 2>&1 &
   mock_pid="$!"
@@ -188,7 +213,7 @@ model_fallbacks = ["bt-tui-mock", "bt-tui-mock-alt"]
 discoverable_model_selectors = [{ kind = "exact", value = "bt-tui-mock" }, { kind = "exact", value = "bt-tui-mock-alt" }]
 EOF
 
-  BELLTOWER_CONFIG_DIR="$config_dir" \
+  BELLTOWER_CONFIG_DIR="$config_dir" BELLTOWER_TRUSTED_NATIVE=1 \
     "$temp_dir/bt-server" \
       --host 127.0.0.1 \
       --connection local \
@@ -258,8 +283,7 @@ EOF
   done
 
   send_line "$tmux_session" "cancel-hold-turn"
-  wait_for_pane_text "$tmux_session" "cancel-hold-turn"
-  sleep 0.2
+  wait_for_provider_hold "$mock_log" "cancel-hold-turn"
   tmux send-keys -t "$tmux_session" Escape
   wait_for_pane_text_any \
     "$tmux_session" \
@@ -273,8 +297,7 @@ EOF
   fi
 
   send_line "$tmux_session" "steer-hold-turn"
-  wait_for_pane_text "$tmux_session" "steer-hold-turn"
-  sleep 0.2
+  wait_for_provider_hold "$mock_log" "steer-hold-turn"
   send_line "$tmux_session" "/steer steer-follow-up-token"
   wait_for_pane_text "$tmux_session" "Steering the current turn"
   wait_for_pane_text "$tmux_session" "Initial steer turn completed"
@@ -314,6 +337,21 @@ import sys
 path = pathlib.Path(sys.argv[1])
 events = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 assert "late-cancel-output-must-not-appear" not in path.read_text()
+users = [
+    event["payload"]["MessageAppended"]["message"]
+    for event in events
+    if "MessageAppended" in event["payload"]
+    and event["payload"]["MessageAppended"]["message"]["role"] == "User"
+]
+subject = "0000-0000-0000-0001"
+assert users and all(message.get("participant") == subject for message in users)
+steers = [e for e in events if "SessionSteered" in e["payload"]]
+assert len(steers) == 1 and steers[0]["attributes"]["user.id"] == subject
+resolution = next(e["payload"]["SessionSteersResolved"] for e in events if "SessionSteersResolved" in e["payload"])
+assert resolution["steer_event_ids"] == [steers[0]["event_id"]]
+assert resolution["combined_message"] == "steer-follow-up-token"
+approval = next(e["payload"]["ToolApprovalResolved"] for e in events if "ToolApprovalResolved" in e["payload"])
+assert approval["resolution"]["decision"]["Approved"]["decided_by"] == subject
 
 cancel_seq = next(
     event["seq_id"]
@@ -374,6 +412,9 @@ PY
 case "${1:-deterministic}" in
   deterministic)
     run_deterministic
+    ;;
+  signed-tmux)
+    run_signed_tmux
     ;;
   tmux)
     run_tmux_smoke

@@ -96,6 +96,7 @@ pub struct SteerProjection {
     pub steer_event_id: EventId,
     pub session_id: SessionId,
     pub branch_id: BranchId,
+    pub participant: Option<bt_core::ParticipantName>,
     pub message: String,
     pub settings_revision_id: u64,
     pub status: String,

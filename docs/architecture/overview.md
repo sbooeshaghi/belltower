@@ -6,9 +6,15 @@
 
 Belltower is a standalone Rust agent harness. Its browser and terminal share a versioned HTTP API and server-sent event stream. Native Rust clients use `bt-client`. The runtime coordinates each turn, and the SQLite journal holds the history clients can replay. [Session trace specification](../session-trace.md) · [Module diagram](../../README.md#how-it-fits-together)
 
+## OpenSci accounts
+
+A live controller starts only after OpenSci verifies an installation session for an ORCID iD. A browser approval binds one short-lived challenge to the originating client. The controller checks its identity before loading configuration, selects a private profile by issuer and subject, and stops when its installation loses access. A new sign-in never adopts another account's journal. Loopback transport tokens, host enrollment, project permissions and permissions to use provider keys each serve a separate purpose. None substitutes for user sign-in. Signed-out users can get help, sign out of a stale session, stop a service, record independently, validate traces and review frozen evaluation files. Live trials, recovery and paid grading require a verified session.
+
+The [implementation plan](../planning/orcid-and-sandbox-audit-20261212.md) records the rollout and acceptance criteria.
+
 ## Collaborative execution
 
-The Mac app opens a private chat with a bundled native `bt-server`. The first send creates a separate folder under `~/Belltower` unless the user chose an existing directory. The CLI starts in the caller's directory. The app uses a separate journal and the local provider configuration. A private process pipe bootstraps one ephemeral loopback session in a dedicated WebKit view. Closing the app closes the pipe. Only the owner view can administer providers and request a native folder picker. A hosted or joined page never inherits this access.
+The signed-in Mac app opens a private draft with the bundled `bt-server`. Private journals are scoped to an OpenSci issuer and subject. A sandbox uses a persistent volume, with a separate project folder per new Mac chat by default. A new installation without a worker uses a separate model-only journal. This mode has no project discovery, tools, terminals or file access.
 
 The user picks a host, a folder and, when sharing, a chat audience. Workspaces remain internal scopes for membership, execution and storage. The Mac combines local and verified host catalogs in its own navigation layer. Only chat labels and routing metadata need to cross views, never credentials, messages or filesystem access. Each host resolves its own saved providers. Authorizing a new host to use a personal key is a separate decision.
 
@@ -17,14 +23,9 @@ account. Preparation opens a blank draft. It cannot join a space, send a
 message, change history, or publish a catalog. Switching still verifies the
 account, membership and destination before showing any cached page.
 
-API Keys combines installation status and the signed-in owner's matching
-account inventory. Account discovery returns only provider metadata. A local
-key takes precedence until the owner approves a change for this installation.
-On the Mac the private server redeems a one-time account grant against the
-configured target. A locked Keychain item is a saved choice. Background
-checks stay silent, and the composer can request access before dispatch.
+API Keys combines local status and the signed-in owner’s account inventory. Status uses metadata. The controller resolves approved HTTPS keys from the encrypted vault at execution time. Each installation grant names a provider and endpoint. Replacing a key affects subsequent lookups. The Mac hosting controller uses a separate grant.
 
-Choosing a remote host or starting isolated hosting is explicit. Neither action publishes the private chat or its folder. Docker provides isolation for group work. Linux native chat and personal remote access run independently of the Docker image download.
+Hosting and collaboration are opt-in. The controller keeps provider credentials and journals outside the worker. Docker provides isolation for workers. Private and shared scopes use different volumes. Losing a previously bound engine, image or volume blocks that scope.
 
 The `bt-workspace` crate owns the local and container execution adapters and the worker binary. It uses the tool registry and project discovery code. The agent loop depends on the tool registry independently of workspace placement.
 
@@ -349,7 +350,7 @@ If `bt-runtime` starts accumulating provider-specific branches beyond trait disp
 
 The native server loads the configured join token or generates one at startup and writes the preferred endpoint-scoped record under `~/.config/belltower/server-auth/`. The native client supplies a bearer token on protected requests, including SSE. A static token stays fixed. A token file is read per request. Loopback discovery consults the endpoint-specific record before the shared path. Other hosts require explicit credentials.
 
-Health and enabled browser assets are public. Native web join exchanges the bearer for a bounded, signed HTTP-only cookie. Authenticated browser requests include the workspace header. A native participant label is self-asserted. In a hosted workspace the gateway verifies membership and stamps the speaker before forwarding to the private server. Installation-key operations require separate administrative authority. See [the system map](system-map.md), [client authentication](../../crates/bt-client/src/lib.rs) and [browser session](../../crates/bt-server/src/browser_session.rs).
+The native API listens on loopback. The private bearer identifies a signed-in controller. An enrolled gateway uses a separate credential to proxy authorized human participants. Browser users authenticate through the gateway. The native API has no bearer-to-browser login exchange.
 
 ## Catalog And Config
 

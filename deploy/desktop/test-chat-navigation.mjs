@@ -27,7 +27,7 @@ const audiences = new Map(), posts = [], roots = [], errors = [], invitations = 
 let subject = owner, failFirstPost = true;
 const guestRequests = new Set();
 const keyTarget = {kind:'model',id:'openrouter',provider:'openrouter',endpoint:'https://openrouter.ai/api/v1'};
-let modelKey = {kind:'model',id:'openrouter',label:'OpenRouter',configured:false,stored:false,writable:true,account_target:keyTarget};
+let modelKey = {kind:'model',id:'openrouter',label:'OpenRouter',configured:false,stored:false,writable:true,account_available:true,account_target:keyTarget};
 let grants = 0;
 let catalogRequests = 0;
 let duplicateName = false, textOnly = false, pending = [], exactCall, readiness = 'ready', peer, workspaceError;
@@ -43,17 +43,6 @@ try {
     const req = intercept.request(), url = new URL(req.url());
     if (url.origin !== site) return intercept.abort();
     const path = url.pathname, json = value => intercept.fulfill({json:value});
-    if (path === '/connect/keys/list') {
-      assert.equal(subject,owner,'Guests never load owner inventory');
-      assert.equal(req.headers()['x-fixture-host'],undefined);
-      return json({subject:owner,keys:[keyTarget],hosts:[{pin:host.split('/')[2],online:true}]});
-    }
-    if (path === '/connect/keys/host-grant') {
-      assert.equal(req.headers()['x-fixture-host'],undefined);
-      assert.deepEqual(req.postDataJSON(),{subject:owner,pin:host.split('/')[2],target:keyTarget});
-      grants++;
-      return json({code:'one-time-host-grant'});
-    }
     if (peer && path.startsWith('/connect/')) {
       if (path === host) return intercept.fulfill({contentType:'text/html',
         body:index.replace('/workspace/app.mjs','/connect/bootstrap.mjs')});
@@ -112,10 +101,10 @@ try {
     if (path.startsWith('/api/admin/credentials/model/openrouter/')) {
       const action = path.split('/').at(-1);
       if (action !== 'test') {
-        const configured = action === 'set' || action === 'use-account';
-        if (action === 'use-account') assert.deepEqual(req.postDataJSON(),{code:'one-time-host-grant'});
+        const configured = action === 'set' || action === 'allow';
+        if (action === 'allow') {assert.deepEqual(req.postDataJSON(),{}); grants++;}
         if (action === 'set') assert.equal(req.postDataJSON().key,'fixture-model-key');
-        modelKey = {...modelKey,configured,stored:configured,account:action === 'use-account' ? 'https://orcid.org/'+owner : null};
+        modelKey = {...modelKey,configured,stored:configured,account:action === 'allow' ? 'https://orcid.org/'+owner : null};
         readiness = configured ? 'ready' : 'missing_auth';
       }
       return json({credential:modelKey,tested:action === 'test'});
@@ -349,7 +338,7 @@ try {
     await openModelSettings();
     await keyCommands.getByRole('button',{name:label,exact:true}).click();
     await keyCommands.getByRole('textbox',{name:'API key for OpenRouter'}).fill('fixture-model-key');
-    await keyCommands.getByRole('button',{name:'Save on this host'}).click();
+    await keyCommands.getByRole('button',{name:'Save in OpenSci'}).click();
     await keyCommands.getByText('Key saved.',{exact:true}).waitFor();
     await page.locator('#leave-settings').click();
   }
@@ -396,13 +385,13 @@ try {
 
   await page.locator('#new-chat').click();
   await page.locator('#draft-reasoning select:disabled').waitFor();
-  assert.equal(grants,0,'A working local provider wins until the owner explicitly chooses a copy');
+  assert.equal(grants,0,'The host requires explicit permission to use the account key');
   await openModelSettings();
-  await keyCommands.getByText('Copy to this host').click();
-  await keyCommands.getByText(/Shared chats can use it too/).waitFor();
+  await keyCommands.getByText('Allow on this host').click();
+  await keyCommands.getByText(/Shared chats on this host may use it/).waitFor();
   assert.equal(grants,0);
-  await keyCommands.getByText('Save copy').click();
-  await keyCommands.getByText('OpenSci copy · '+owner).waitFor();
+  await keyCommands.getByRole('button',{name:'Allow',exact:true}).click();
+  await keyCommands.getByText('OpenSci · '+owner).waitFor();
   assert.equal(grants,1);
   await page.locator('#leave-settings').click();
   await page.locator('#draft-reasoning select:enabled').waitFor();
@@ -1052,17 +1041,9 @@ try {
   await page.route(site+'/connections',route => route.fulfill({json:{connections:[{id:'local',default_model:'lab/model'}]}}));
   await page.route(site+'/sessions',route => route.fulfill({status:400,json:{message:'The selected directory is unavailable.'}}));
   await page.goto(site+host);
-  await page.locator('#new-chat').click();
-  assert.equal(await page.locator('#chat-workspace-label').textContent(),new URL(site).host);
-  const nativeFolder = page.locator('#setup-directory');
-  await nativeFolder.waitFor();
-  assert.equal(await nativeFolder.inputValue(),'/workspace');
-  await nativeFolder.fill('/workspace/Proofs/Lab');
-  const submitted = page.waitForRequest(req => req.url() === site+'/sessions' && req.method() === 'POST');
-  await page.locator('#submit-setup').click();
-  assert.equal((await submitted).postDataJSON().project_root,'/workspace/Proofs/Lab');
-  await page.locator('#setup-error').getByText('The selected directory is unavailable.').waitFor();
-  assert.equal(await nativeFolder.inputValue(),'/workspace/Proofs/Lab');
+  await page.locator('#loading').getByText(/Sign in with ORCID through OpenSci/).waitFor();
+  assert.equal(await page.locator('#new-chat').isVisible(),false,
+    'A browser cannot turn a stored participant name into a signed-in session');
   assert.deepEqual(errors,[]);
   console.log('Passed workspace navigation, interleaved direct messages and cross-workspace ordering, tool steps, file previews, browser focus, account settings, image drafts, model selection, first send, retry, DMs and narrow layouts.');
 } finally {

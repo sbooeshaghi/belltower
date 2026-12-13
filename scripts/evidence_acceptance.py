@@ -144,7 +144,8 @@ def check(mode, root, server_bin, cli_bin):
         authors = [e["payload"]["MessageAppended"]["message"].get("participant")
                    for e in events_after if "MessageAppended" in e["payload"]
                    and e["payload"]["MessageAppended"]["message"]["role"] == "User"]
-        assert authors == ["Ada"]
+        # The signed-in subject wins over the untrusted name in the message.
+        assert authors == ["0000-0000-0000-0001"], authors
         assert raw == raw_after and original == original_after
         terminal = [e["payload"]["TurnFinished"] for e in events_after if "TurnFinished" in e["payload"]]
         calls = [e["payload"]["CompletionFinished"] for e in events_after if "CompletionFinished" in e["payload"]]

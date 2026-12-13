@@ -106,6 +106,7 @@ impl Workspace {
     ) -> io::Result<File> {
         validate(path, false)?;
         match self {
+            Self::ModelOnly => Err(Self::unavailable()),
             Self::Local => {
                 let (root, path) = (root.to_owned(), path.to_owned());
                 tokio::task::spawn_blocking(move || {

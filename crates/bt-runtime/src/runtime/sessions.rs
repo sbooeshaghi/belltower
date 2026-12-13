@@ -6,6 +6,7 @@ impl BelltowerRuntime {
     pub(super) fn record_workspace(&self, event: &mut EventEnvelope) {
         let target = match self.workspace.container_id() {
             Some(id) => serde_json::json!({"backend":"docker","container_id":id}),
+            None if self.workspace.model_only() => serde_json::json!({"backend":"model-only"}),
             None => serde_json::json!({"backend":"local"}),
         };
         event
@@ -67,7 +68,9 @@ impl BelltowerRuntime {
         execution: Option<bt_core::SessionExecutionConfig>,
         budget: Option<BudgetConfig>,
     ) -> Result<(SessionRecord, BranchRecord)> {
-        let project_root = if self.workspace.container_id().is_some() {
+        let project_root = if self.workspace.model_only() {
+            Utf8PathBuf::from("/no-files")
+        } else if self.workspace.container_id().is_some() {
             bt_workspace::container_project(&project_root)?
         } else {
             project_root

@@ -3,7 +3,6 @@
 import argparse
 import asyncio
 import base64
-import fcntl
 import hashlib
 import json
 import os
@@ -53,23 +52,6 @@ class RouterIdentity:
 
     def __init__(self, origin, pin, enrollment):
         self.issuer, self.pin, self.enrollment = origin, pin, enrollment
-
-    async def redeem_account_key(self, http, owner, code, target):
-        if not owner or not re.fullmatch(ORCID_ID, owner):
-            raise web.HTTPForbidden(text="This host needs a verified owner.")
-        async with http.post(
-            self.issuer + "/connect/keys/redeem/" + self.pin, json={"code": code, "target": target},
-            headers={"Authorization": "Bearer " + self.enrollment},
-            allow_redirects=False, timeout=ClientTimeout(total=12),
-        ) as response:
-            if response.status != 200:
-                raise web.HTTPConflict(text="Account key approval expired or the provider changed. Approve a new copy.")
-            copy = await response.json()
-        if (not isinstance(copy, dict) or copy.get("target") != target
-                or copy.get("account") not in {"https://orcid.org/" + owner, "https://sandbox.orcid.org/" + owner}
-                or not isinstance(copy.get("key"), str)):
-            raise web.HTTPForbidden()
-        return copy
 
     async def session(self, request):
         fields = await request.json()
@@ -169,6 +151,7 @@ async def connect(http, origin, pin, enrollment, cert, port, on_status=None):
 
 
 async def serve(args, state, pin, cert, secret):
+    import fcntl
     with (state / "gateway.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -183,6 +166,10 @@ async def serve(args, state, pin, cert, secret):
             if report:
                 args.owner = await prepare(state, https_origin(args.origin), pin, cert, secret,
                                            None if getattr(args, "native_url", None) else args.image, report)
+            if subject := os.environ.get("BELLTOWER_ACCOUNT_SUBJECT"):
+                if args.owner and args.owner != subject:
+                    raise ValueError("This host belongs to a different ORCID account.")
+                args.owner = subject
             await run_gateway(args, state, pin, cert, secret, report)
         except (ClientError, TimeoutError, OSError, ValueError) as exc:
             if report:
@@ -248,6 +235,45 @@ async def run_gateway(args, state, pin, cert, secret, report=None):
         await runner.cleanup()
 
 
+async def signed_gateway(args, state, pin, cert, secret):
+    # The login helper renews its own installation and terminates on revocation.
+    # Keep its credential store separate from all per-workspace profiles.
+    os.environ["BELLTOWER_ACCOUNT_ORIGIN"] = https_origin(args.origin)
+    os.environ.setdefault("BELLTOWER_ACCOUNT_DIR", str(state / "opensci"))
+    ticket = ""
+    if args.device_container:
+        path = state / "controller.ticket"
+        ticket = path.read_text().strip()
+        path.unlink()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", ticket):
+            raise ValueError("Start hosting again from the signed-in Mac.")
+    watcher = await asyncio.create_subprocess_exec(
+        args.server, "--desktop-account", "controller",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+    try:
+        watcher.stdin.write((ticket+"\n").encode())
+        watcher.stdin.close()
+        subject = (await asyncio.wait_for(watcher.stdout.readline(),20)).decode().strip()
+        if not re.fullmatch(ORCID_ID,subject) or (args.owner and args.owner != subject):
+            raise ValueError("Sign in with the ORCID account that owns this host.")
+        os.environ["BELLTOWER_ACCOUNT_SUBJECT"] = subject
+        gateway_task = asyncio.create_task(serve(args,state,pin,cert,secret))
+        monitor = asyncio.create_task(watcher.wait())
+        try:
+            done,_ = await asyncio.wait((gateway_task,monitor),return_when=asyncio.FIRST_COMPLETED)
+            if monitor in done:
+                raise ValueError("The host account has signed out. Sign in to resume hosting.")
+            await gateway_task
+        finally:
+            gateway_task.cancel()
+            monitor.cancel()
+            await asyncio.gather(gateway_task,monitor,return_exceptions=True)
+    finally:
+        if watcher.returncode is None:
+            watcher.terminate()
+        await watcher.wait()
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -269,4 +295,4 @@ if __name__ == "__main__":
     else:
         if args.action == "desktop" and args.device_port is None:
             args.device_port = 0
-        asyncio.run(serve(args, state, pin, cert, secret))
+        asyncio.run(signed_gateway(args, state, pin, cert, secret))

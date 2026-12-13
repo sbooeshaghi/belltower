@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 import tempfile
+import os
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -18,21 +19,23 @@ class HostActions(unittest.TestCase):
         self.state = Path(tmp.name)
         self.origin = "https://router.example"
         self.owner = "0000-0000-0000-0001"
+        self.enterContext(patch.dict(os.environ, BELLTOWER_ACCOUNT_SUBJECT=self.owner))
         self.args = SimpleNamespace(state=self.state, manifest={"origin": self.origin})
         self.pin, _, _ = service.initialize(self.state)
         service.save(self.state / "desktop-binding.json",
                      dict(owner=self.owner, origin=self.origin, pin=self.pin))
 
-    def test_login_reuses_binding_without_remote_access(self):
-        with redirect_stdout(StringIO()) as output:
-            service.login(self.args)
-        self.assertIn(self.owner, output.getvalue())
+    def test_enrollment_is_separate_from_login(self):
+        import asyncio
+        self.assertEqual(asyncio.run(service.linked_owner(self.args)), self.owner)
         self.assertFalse((self.state / "remote.json").exists())
         with self.assertRaisesRegex(ValueError, "Start remote access"):
             service.invite(self.args)
+        with patch.dict(os.environ, BELLTOWER_ACCOUNT_SUBJECT="0000-0000-0000-0002"), self.assertRaisesRegex(ValueError, "owns this host"):
+            asyncio.run(service.linked_owner(self.args))
         self.args.manifest["origin"] = "https://other.example"
         with self.assertRaisesRegex(ValueError, "original router"):
-            service.login(self.args)
+            asyncio.run(service.linked_owner(self.args))
 
     @patch("linux_service.running", return_value=True)
     def test_invite_requires_choice_and_is_redeemable_once(self, _running):

@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 base64.workspace = true
 bt-client = { version = "0.1.0", path = "../bt-client" }
+bt-auth = { version = "0.1.0", path = "../bt-auth" }
 bt-core = { version = "0.1.0", path = "../bt-core" }
 bt-protocol = { version = "0.1.0", path = "../bt-protocol" }
 clap.workspace = true

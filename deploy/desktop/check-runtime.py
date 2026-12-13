@@ -1,27 +1,12 @@
 """Exercise a fresh desktop runtime on an isolated Docker engine in CI."""
 
 import json
+import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import time
-
-
-def run(helper, resources, state, command):
-    output = subprocess.check_output([helper, command, resources, state], text=True)
-    return json.loads(output)
-
-
-def wait_for(helper, resources, state, stage):
-    for _ in range(45):
-        info = run(helper, resources, state, "status")
-        if info["stage"] == stage:
-            return info
-        if info["stage"] == "error":
-            raise RuntimeError(info.get("message"))
-        time.sleep(1)
-    raise RuntimeError(f"Gateway did not reach {stage}")
 
 
 def main(helper, resources):
@@ -29,7 +14,18 @@ def main(helper, resources):
     worker = "belltower-desktop-workspace:" + version
     host = "belltower-desktop-host:" + version
     probe = subprocess.check_output(
-        ["docker", "run", "--rm", "--network", "none", "-i", worker, "bt-workspace", "--project", "."],
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "-i",
+            worker,
+            "bt-workspace",
+            "--project",
+            ".",
+        ],
         input=b'{"operation":"validate"}\n',
     )
     if not isinstance(json.loads(probe), list):
@@ -37,28 +33,42 @@ def main(helper, resources):
     # Discard only this disposable runner's two release tags. First start must load the archive.
     subprocess.run(["docker", "image", "rm", host, worker], check=True)
     with tempfile.TemporaryDirectory() as d:
-        state = Path(d) / "Desktop Host"
-
-        def action(cmd):
-            return run(helper, resources, state, cmd)
-
-        assert action("status")["stage"] == "new"
-        assert action("start")["managed"]
-        try:
-            local = wait_for(helper, resources, state, "local")
-            assert local["local"].startswith("https://127.0.0.1:")
-            assert not (state / "desktop-binding.json").exists()
-            public = (state / "identity/host.pem").read_bytes()
-            assert "https://opensci.chat/connect/" in local["workspace"]
-            assert action("stop")["stage"] == "stopped"
-            assert action("start")["managed"]
-            resumed = wait_for(helper, resources, state, "local")
-            assert resumed["workspace"] == local["workspace"]
-            assert public == (state / "identity/host.pem").read_bytes()
-        finally:
-            action("stop")
+        # Use the packaged layout so bt-server must discover the helper and
+        # verify the runtime archive. No image override, gateway or enrollment.
+        bundle = Path(d)
+        binaries = helper.resolve().parent
+        for name in ("belltower", "bt-server"):
+            shutil.copy2(binaries / name, bundle / name)
+        runtime = bundle / "belltower-host"
+        runtime.mkdir()
+        shutil.copy2(helper, runtime / "hostctl")
+        for name in ("runtime.json", "runtime.tar.gz"):
+            (runtime / name).symlink_to((resources / name).resolve())
+        env = dict(
+            os.environ,
+            BT_SERVER_BIN=str(bundle / "bt-server"),
+            BT_TEST_WORKER=worker,
+            BT_TEST_BUNDLED_RUNTIME="1",
+        )
+        env.pop("BELLTOWER_WORKER_IMAGE", None)
+        loaded = subprocess.check_output(
+            [helper, "private-image", runtime, bundle / "setup"], text=True
+        ).strip()
+        if (
+            loaded
+            != subprocess.check_output(
+                ["docker", "image", "inspect", "--format", "{{.Id}}", worker], text=True
+            ).strip()
+        ):
+            raise RuntimeError("Unexpected installed worker image")
+        subprocess.run(
+            [sys.executable, "-m", "unittest", "test_private_sandbox"],
+            cwd=Path(__file__).resolve().parent.parent / "routed-host",
+            env=env,
+            check=True,
+        )
     print(
-        "Checked archive installation, isolated worker, account-free local opening, stop and restart."
+        "Checked the runtime archive, signed-in worker, restart and missing-engine policy."
     )
 
 

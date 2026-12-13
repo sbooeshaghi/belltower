@@ -20,7 +20,9 @@
 @property(nonatomic, strong) WKWebView *home;
 @property(nonatomic, strong) WKWebView *personal;
 @property(nonatomic, copy) NSArray<NSDictionary *> *privateCatalog;
-@property(nonatomic) BOOL signInFromPersonal;
+@property(nonatomic, strong) NSTask *accountHelper;
+@property(nonatomic, copy) NSString *accountProfile, *accountSubject;
+
 @property(nonatomic, strong) NSTask *personalServer;
 @property(nonatomic, strong) NSNumber *personalPort;
 @property(nonatomic) BOOL returnToPersonal;
@@ -141,28 +143,150 @@ static NSString *directPeer(NSURL *url) {
                                              injectionTime:WKUserScriptInjectionTimeAtDocumentEnd
                                           forMainFrameOnly:YES
                                             inContentWorld:self.navigationWorld]];
+    remote.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     self.remoteConfiguration = remote;
     self.deviceConfiguration = [remote copy];
     self.deviceConfiguration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     [self useWorkspaceView:[self makeWorkspaceView]];
     [self.home loadFileURL:self.homeFile
         allowingReadAccessToURL:self.homeFile.URLByDeletingLastPathComponent];
-    if (!self.pendingURL) [self showPersonal:nil];
+    [self runAccount:@"status"];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     [NSTimer scheduledTimerWithTimeInterval:3
                                     repeats:YES
                                       block:^(NSTimer *timer) {
+                                        if (!self.accountProfile) return;
                                         if (self.onHome || self.waitingForHost)
                                             [self refresh];
                                         if (!self.personal.superview && !self.synced)
                                             [self readDirectory];
                                       }];
-    if (self.pendingURL) {
-        NSURL *u = self.pendingURL;
-        self.pendingURL = nil;
-        [self join:u.absoluteString];
+}
+// Use the same sign-in as the CLI. The private pipe never enters the page's JavaScript world.
+- (void)loginPanel:(NSString *)message {
+    self.bar.hidden = YES;
+    self.onHome = NO;
+    for (NSView *v in self.content.subviews.copy) [v removeFromSuperview];
+    NSTextField *title = [NSTextField labelWithString:@"Welcome to Belltower"];
+    title.font = [NSFont systemFontOfSize:26 weight:NSFontWeightSemibold];
+    NSTextField *note = [NSTextField wrappingLabelWithString:message];
+    note.alignment = NSTextAlignmentCenter;
+    note.textColor = NSColor.secondaryLabelColor;
+    note.selectable = YES;
+    NSButton *button = [NSButton buttonWithTitle:self.accountHelper ? @"Cancel" : @"Sign in with ORCID"
+        target:self action:@selector(loginButton:)];
+    button.enabled = !self.accountHelper || [self.accountHelper.arguments.lastObject isEqual:@"login"];
+    button.controlSize = NSControlSizeLarge;
+    button.keyEquivalent = self.accountHelper ? @"\033" : @"\r";
+    button.bezelColor = [NSColor colorWithSRGBRed:0.16 green:0.32 blue:0.26 alpha:1];
+    NSStackView *stack = [NSStackView stackViewWithViews:@[title, note, button]];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.spacing = 18;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.content addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.centerXAnchor constraintEqualToAnchor:self.content.centerXAnchor],
+        [stack.centerYAnchor constraintEqualToAnchor:self.content.centerYAnchor],
+        [note.widthAnchor constraintEqualToConstant:400]
+    ]];
+    [self.window makeFirstResponder:button];
+}
+- (void)loginButton:(id)sender {
+    if (self.accountHelper) {
+        [[(NSPipe *)self.accountHelper.standardInput fileHandleForWriting] closeFile];
+        self.accountHelper = nil;
+        [self loginPanel:@"Sign in to OpenSci to start chatting."];
+    } else [self runAccount:@"login"];
+}
+- (void)lockAccount {
+    ++self.accountCheck;
+    self.accountSubject = self.accountProfile = nil;
+    [self stopPersonalServer];
+    [self.personal.configuration.userContentController removeScriptMessageHandlerForName:@"personal"
+        contentWorld:WKContentWorld.pageWorld];
+    [self.personal stopLoading];
+    self.personal = nil;
+    self.privateCatalog = nil;
+    self.ownedHosts = @[];
+    self.ownedHostSubject = nil;
+    self.remoteConfiguration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+    self.activeKey = self.restoreTask = self.restorePeer = nil;
+    self.localDestination = nil;
+    [self.web stopLoading];
+    [self.recentViews removeAllObjects];
+    [self.directory signOut];
+    [self useWorkspaceView:[self makeWorkspaceView]];
+    [self loginPanel:@"Sign in to OpenSci to start chatting."];
+}
+- (void)runAccount:(NSString *)action {
+    if (self.accountHelper) return;
+    NSTask *task = [NSTask new];
+    task.executableURL = [self.resources.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"MacOS/bt-server"];
+    task.arguments = @[@"--desktop-account", action];
+    task.standardInput = [NSPipe pipe];
+    NSPipe *output = [NSPipe pipe];
+    task.standardOutput = output;
+    NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
+    env[@"BELLTOWER_ACCOUNT_ORIGIN"] = self.origin;
+    task.environment = env;
+    if (![task launchAndReturnError:NULL]) {
+        [self loginPanel:@"Could not open Belltower’s sign-in service. Reopen the app and try again."];
+        return;
     }
+    self.accountHelper = task;
+    [self loginPanel:[action isEqual:@"logout"] ? @"Signing out…" : @"Checking your OpenSci session…"];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSFileHandle *pipe = output.fileHandleForReading;
+        NSMutableData *line = [NSMutableData data];
+        NSDictionary *result = nil;
+        while (line.length < 8192) {
+            NSData *byte = [pipe readDataOfLength:1];
+            if (!byte.length) break;
+            if (*(const char *)byte.bytes != '\n') { [line appendData:byte]; continue; }
+            NSDictionary *packet = [NSJSONSerialization JSONObjectWithData:line options:0 error:NULL];
+            [line setLength:0];
+            if (!packet[@"url"]) { result = packet; break; }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (self.accountHelper != task) return;
+                NSString *link = packet[@"url"];
+                if (![link hasPrefix:[self.origin stringByAppendingString:@"/connect/device#"]]) return;
+                [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:link]];
+                [self loginPanel:[NSString stringWithFormat:@"Finish signing in with ORCID in your browser.\nApprove only the code %@", packet[@"code"]]];
+            });
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.accountHelper != task) return;
+            if (![result[@"cookie"] isKindOfClass:NSString.class] || [result[@"profile"] length] != 64) {
+                self.accountHelper = nil;
+                [self loginPanel:result[@"signedOut"] ? @"Sign in to OpenSci to start chatting." :
+                    @"Couldn’t verify your account. Check your connection and try again."];
+                return;
+            }
+            NSHTTPCookie *cookie = [NSHTTPCookie cookiesWithResponseHeaderFields:@{@"Set-Cookie":result[@"cookie"]}
+                forURL:[NSURL URLWithString:self.origin]].firstObject;
+            if (![cookie.name isEqual:@"__Host-opensci-route"] || !cookie.secure || !cookie.HTTPOnly) {
+                self.accountHelper = nil;
+                [self loginPanel:@"OpenSci could not start a secure session. Try signing in again."];
+                return;
+            }
+            [self.remoteConfiguration.websiteDataStore.httpCookieStore setCookie:cookie completionHandler:^{
+                if (self.accountHelper != task) return;
+                self.accountHelper = nil;
+                self.accountProfile = result[@"profile"];
+                self.accountSubject = result[@"subject"];
+                if (self.pendingURL) {
+                    NSURL *url = self.pendingURL;
+                    self.pendingURL = nil;
+                    [self join:url.absoluteString];
+                } else [self showPersonal:nil];
+            }];
+        });
+    });
+}
+- (void)signOut {
+    [self lockAccount];
+    [self runAccount:@"logout"];
 }
 // Private work never loads the routed navigation scripts or enters the host directory.
 - (BOOL)personalURL:(NSURL *)url {
@@ -171,6 +295,7 @@ static NSString *directPeer(NSURL *url) {
 }
 - (void)returnToMac:(id)sender { [self showPersonal:nil]; }
 - (void)showPersonal:(id)sender {
+    if (!self.accountProfile) return;
     [self recordChat];
     [self markOpening:nil];
     self.waitingForHost = self.returnHomeAfterSignIn = NO;
@@ -197,6 +322,8 @@ static NSString *directPeer(NSURL *url) {
                       URLByAppendingPathComponent:@"Belltower" isDirectory:YES];
     NSURL *data = [self.state.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"Personal" isDirectory:YES];
     NSURL *program = [self.resources.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"MacOS/bt-server"];
+    project = [project URLByAppendingPathComponent:self.accountProfile isDirectory:YES];
+    data = [data URLByAppendingPathComponent:self.accountProfile isDirectory:YES];
     [self startPersonalServer:program project:project data:data];
 }
 - (void)personalFailure:(NSString *)reason {
@@ -218,6 +345,13 @@ static NSString *directPeer(NSURL *url) {
         else [self showHomePage:@"directory" automatic:NO];
     }];
 }
+- (NSMutableDictionary *)controllerEnvironment {
+    NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
+    env[@"BELLTOWER_ACCOUNT_ORIGIN"] = self.origin;
+    env[@"PATH"] = [NSString stringWithFormat:@"/Applications/Docker.app/Contents/Resources/bin:/opt/homebrew/bin:/usr/local/bin:%@/.docker/bin:%@",
+                              NSHomeDirectory(), env[@"PATH"] ?: @"/usr/bin:/bin"];
+    return env;
+}
 - (void)startPersonalServer:(NSURL *)program project:(NSURL *)project data:(NSURL *)data {
     NSError *error = nil;
     for (NSURL *dir in @[project, data]) {
@@ -231,18 +365,22 @@ static NSString *directPeer(NSURL *url) {
     task.executableURL = program;
     task.currentDirectoryURL = project;
     task.arguments = @[@"--desktop", @"--database", [data URLByAppendingPathComponent:@"belltower.sqlite"].path];
-    NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
+    NSMutableDictionary *env = [self controllerEnvironment];
     env[@"BELLTOWER_SERVICE_CONFIG"] = @"1";
     env[@"BELLTOWER_DATA_DIR"] = [self.resources URLByAppendingPathComponent:@"data"].path;
-    env[@"PATH"] = [@"/opt/homebrew/bin:/usr/local/bin:" stringByAppendingString:env[@"PATH"] ?: @"/usr/bin:/bin"];
     task.environment = env;
     NSPipe *ready = [NSPipe pipe];
     task.standardInput = [NSPipe pipe]; // EOF also stops the child if the app crashes.
     task.standardOutput = ready;
     task.terminationHandler = ^(NSTask *finished) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (self.personalServer == finished)
-                [self personalFailure:@"The local server stopped. Check that your Belltower configuration and chat history are accessible."];
+            if (self.personalServer != finished) return;
+            if (finished.terminationStatus == 77) {
+                [self lockAccount];
+                [self runAccount:@"status"];
+                return;
+            }
+            [self personalFailure:@"The local server stopped. Check that your Belltower configuration and chat history are accessible."];
         });
     };
     self.personalServer = task;
@@ -292,10 +430,6 @@ static NSString *directPeer(NSURL *url) {
     }
     if ([message.body isKindOfClass:NSDictionary.class]) {
         NSDictionary *body = message.body;
-        if ([body[@"action"] isEqual:@"accountKeys"] || [body[@"action"] isEqual:@"approveKey"]) {
-            [self privateKeys:body reply:reply];
-            return;
-        }
         reply(@YES, nil);
         if (catalog && [body[@"items"] isKindOfClass:NSArray.class]) {
             self.privateCatalog = body[@"items"];
@@ -387,6 +521,7 @@ static NSString *directPeer(NSURL *url) {
                completionHandler:nil];
 }
 - (void)display:(WKWebView *)view {
+    if (!self.accountProfile) return;
     for (NSView *v in self.content.subviews.copy)
         [v removeFromSuperview];
     view.frame = self.content.bounds;
@@ -397,6 +532,7 @@ static NSString *directPeer(NSURL *url) {
     self.bar.hidden = self.onHome || view == self.personal;
 }
 - (void)showHomePage:(NSString *)page automatic:(BOOL)automatic {
+    if (!self.accountProfile) return;
     if (!self.onHome) self.returnToPersonal = self.personal.superview != nil;
     [self recordChat];
     [self markOpening:nil];
@@ -437,9 +573,8 @@ static NSString *directPeer(NSURL *url) {
                }];
 }
 - (void)signInFromDirectory {
-    self.signInFromPersonal = self.personal.superview != nil;
-    self.returnHomeAfterSignIn = YES;
-    [self openWeb:[NSURL URLWithString:[self.origin stringByAppendingString:@"/connect/login/account"]]];
+    [self lockAccount];
+    [self runAccount:@"login"];
 }
 - (void)checkJoinedAccount {
     // Both Home and the active device sidebar must drop stale shortcuts before a recheck.
@@ -454,49 +589,7 @@ static NSString *directPeer(NSURL *url) {
     }];
 }
 - (void)fetchJoinedAccount:(void (^)(NSDictionary *, NSInteger))reply {
-    [self accountRequest:NO reply:reply];
-}
-- (void)accountRequest:(BOOL)logout reply:(void (^)(NSDictionary *, NSInteger))reply {
-    [self accountPath:logout ? @"/connect/logout" : @"/connect/desktop/account" post:nil reply:reply];
-}
-- (void)privateKeys:(NSDictionary *)body reply:(void (^)(id, NSString *))reply {
-    NSString *subject = self.directory.accountSubject;
-    BOOL approve = [body[@"action"] isEqual:@"approveKey"];
-    if (![subject isEqual:body[@"subject"]] || ![self.origin isEqual:@"https://opensci.chat"] ||
-        (approve && (![body[@"target"] isKindOfClass:NSDictionary.class] ||
-                     ![body[@"challenge"] isKindOfClass:NSString.class]))) {
-        reply(nil, @"Check your OpenSci sign-in.");
-        return;
-    }
-    // The private page has no router cookies. Only allow inventory reads and
-    // target-bound approval, never key contents, arbitrary paths or redirects.
-    NSDictionary *post = approve ? @{@"subject":subject, @"target":body[@"target"], @"challenge":body[@"challenge"]} : nil;
-    [self accountPath:approve ? @"/connect/keys/cli-grant" : @"/connect/keys/list" post:post
-                reply:^(NSDictionary *result, NSInteger status) {
-        if (status != 200 || ![result isKindOfClass:NSDictionary.class] || !self.personal.superview ||
-            ![subject isEqual:self.directory.accountSubject]) {
-            reply(nil, @"Could not verify your OpenSci account.");
-        } else if (approve && [result[@"ok"] isEqual:@YES]) {
-            reply(@YES, nil);
-        } else if (!approve && [subject isEqual:result[@"subject"]] && [result[@"keys"] isKindOfClass:NSArray.class]) {
-            NSMutableArray *targets = [NSMutableArray new];
-            for (id key in result[@"keys"]) {
-                if (![key isKindOfClass:NSDictionary.class]) continue;
-                NSDictionary *target = [key dictionaryWithValuesForKeys:@[@"kind",@"id",@"provider",@"endpoint"]];
-                [targets addObject:target];
-            }
-            reply(@{@"keys":targets, @"subject":subject}, nil);
-        } else reply(nil, @"Check your OpenSci sign-in.");
-    }];
-}
-- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
-    willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
-    completionHandler:(void (^)(NSURLRequest *))completionHandler {
-    completionHandler(nil);
-}
-- (void)accountPath:(NSString *)path post:(NSDictionary *)post reply:(void (^)(NSDictionary *, NSInteger))reply {
-    BOOL logout = [path isEqual:@"/connect/logout"];
-    NSURL *url = [NSURL URLWithString:[self.origin stringByAppendingString:path]];
+    NSURL *url = [NSURL URLWithString:[self.origin stringByAppendingString:@"/connect/desktop/account"]];
     [self.remoteConfiguration.websiteDataStore.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
         NSHTTPCookie *login = nil;
         for (NSHTTPCookie *cookie in cookies)
@@ -507,28 +600,12 @@ static NSString *directPeer(NSURL *url) {
         [config.HTTPCookieStorage setCookie:login];
         config.timeoutIntervalForRequest = 5;
         NSURLSession *session = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:nil];
-        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
-        if (post) {
-            if (![post[@"subject"] isEqual:self.directory.accountSubject] || ![NSJSONSerialization isValidJSONObject:post]) {
-                [session invalidateAndCancel];
-                reply(nil, 403);
-                return;
-            }
-            request.HTTPBody = [NSJSONSerialization dataWithJSONObject:post options:0 error:NULL];
-            [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-        }
-        if (logout || post) {
-            request.HTTPMethod = @"POST";
-            [request setValue:self.origin forHTTPHeaderField:@"Origin"];
-        }
+        NSURLRequest *request = [NSURLRequest requestWithURL:url];
         [[session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
             NSInteger status = [response.URL isEqual:url] ? [(NSHTTPURLResponse *)response statusCode] : 0;
-            NSDictionary *body = !logout && status == 200 && data ?
-                [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+            id body = status == 200 && data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (logout && (status == 200 || status == 401))
-                    [self.remoteConfiguration.websiteDataStore.httpCookieStore deleteCookie:login completionHandler:^{ reply(nil,status); }];
-                else reply(body, status);
+                reply([body isKindOfClass:NSDictionary.class] ? body : nil, status);
             });
             [session finishTasksAndInvalidate];
         }] resume];
@@ -574,6 +651,12 @@ static NSString *directPeer(NSURL *url) {
     }
 }
 - (void)updateHostDirectory:(NSDictionary *)body status:(NSInteger)status {
+    if (!self.accountProfile) return;
+    if (self.accountSubject && (status == 401 || (status == 200 && ![self.accountSubject isEqual:body[@"subject"]]))) {
+        [self lockAccount];
+        [self runAccount:@"status"];
+        return;
+    }
     if (status == 200 && [body isKindOfClass:NSDictionary.class] &&
         [body[@"subject"] isKindOfClass:NSString.class] && [body[@"subject"] length]) {
         [self.directory useAccount:body[@"subject"]]; self.needsSignIn = NO;
@@ -618,6 +701,7 @@ static NSString *directPeer(NSURL *url) {
     }
 }
 - (void)openWeb:(NSURL *)url {
+    if (!self.accountProfile) return;
     if (!url)
         return;
     [self markOpening:nil];
@@ -671,7 +755,7 @@ static NSString *directPeer(NSURL *url) {
 }
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
     NSURL *u = urls.firstObject;
-    if (!self.home)
+    if (!self.home || !self.accountProfile)
         self.pendingURL = u;
     else
         [self join:u.absoluteString];
@@ -849,6 +933,7 @@ static NSString *directPeer(NSURL *url) {
                  completionHandler:nil];
 }
 - (void)readDirectory {
+    if (!self.accountProfile) return;
     NSURL *route = [self.directory route:self.web.URL];
     if (!route || !self.documentReady || self.readingDirectory || self.synced || (self.web.workspaceKey && !self.web.shellReady))
         return;
@@ -1107,11 +1192,7 @@ static NSString *directPeer(NSURL *url) {
       NSTask *task = [NSTask new];
       task.executableURL = [self.resources URLByAppendingPathComponent:@"desktop-host"];
       task.arguments = @[ action, self.resources.path, self.state.path ];
-      NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
-      env[@"PATH"] = [NSString stringWithFormat:@"/Applications/Docker.app/Contents/Resources/bin:/opt/"
-                                                @"homebrew/bin:/usr/local/bin:%@/.docker/bin:%@",
-                                                NSHomeDirectory(), env[@"PATH"] ?: @"/usr/bin:/bin"];
-      task.environment = env;
+      task.environment = [self controllerEnvironment];
       NSPipe *pipe = [NSPipe pipe];
       task.standardOutput = pipe;
       task.standardError = [NSFileHandle fileHandleWithNullDevice];
@@ -1140,28 +1221,16 @@ static NSString *directPeer(NSURL *url) {
     });
 }
 - (void)refresh {
+    if (!self.accountProfile) return;
     if (self.home && !self.busy)
         [self command:@"status"];
 }
 - (void)directoryAction:(NSDictionary *)body {
+    if (!self.accountProfile) return;
     NSString *action = body[@"action"], *key = body[@"value"];
     if ([action isEqual:@"signin"]) [self signInFromDirectory];
-    else if ([action isEqual:@"signout"]) {
-        ++self.accountCheck;
-        [self accountRequest:YES reply:^(NSDictionary *result, NSInteger status) {
-            if (status != 200 && status != 401) {
-                NSAlert *alert = [NSAlert new];
-                alert.messageText = @"Could not sign out of OpenSci";
-                alert.informativeText = @"Check your connection and try again.";
-                [alert beginSheetModalForWindow:self.window completionHandler:nil];
-                return;
-            }
-            ++self.accountCheck;
-            [self updateHostDirectory:nil status:401];
-            [self showPersonal:nil];
-            [self pruneRecentViews];
-        }];
-    } else if ([action isEqual:@"checkAccount"] && self.web.device) [self checkJoinedAccount];
+    else if ([action isEqual:@"signout"]) [self signOut];
+    else if ([action isEqual:@"checkAccount"] && self.web.device) [self checkJoinedAccount];
     else if ([action isEqual:@"home"]) [self startChatHome:nil];
     else if ([action isEqual:@"directory"]) [self showWorkspaces:nil];
     else if ([action isEqual:@"hosting"]) [self showHosting:nil];
@@ -1452,17 +1521,9 @@ static NSString *directPeer(NSURL *url) {
     NSURL *u = [self.directory workspaceURL:v.URL.absoluteString];
     self.browser.enabled = (u != nil);
     self.back.enabled = YES;
-    if (self.returnHomeAfterSignIn && [v.URL.absoluteString isEqual:[self.origin stringByAppendingString:@"/connect/account"]]) {
-        if (self.signInFromPersonal) { [self showPersonal:nil]; [self checkJoinedAccount]; return; }
-        [self showWorkspaces:nil];
-        return;
-    }
     if ([v.URL.host isEqual:[NSURL URLWithString:self.origin].host] &&
         [v.URL.path isEqual:@"/connect/logout"]) {
-        self.needsSignIn = YES;
-        [self.recentViews removeAllObjects];
-        [self.directory signOut];
-        [self showPersonal:nil];
+        [self signOut];
         return;
     }
     self.documentReady = u != nil || [self.directory isDeviceURL:v.URL];

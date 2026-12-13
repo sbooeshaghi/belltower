@@ -68,6 +68,7 @@ pub enum WorkspaceRequest {
 
 #[derive(Clone, Default)]
 pub enum Workspace {
+    ModelOnly,
     #[default]
     Local,
     Container(Container),
@@ -94,11 +95,28 @@ pub fn allocate_chat_folder(base: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
 }
 
 impl Workspace {
+    pub fn model_only(&self) -> bool {
+        matches!(self, Self::ModelOnly)
+    }
+    pub fn binding(&self) -> &str {
+        match self {
+            Self::ModelOnly => "model-only",
+            Self::Local => "local",
+            Self::Container(c) => &c.id,
+        }
+    }
+    fn unavailable() -> std::io::Error {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "This chat has no file or tool access. Start Docker and open a sandbox to work with files.",
+        )
+    }
     pub async fn create_chat_folder(
         &self,
         desktop_root: Option<Utf8PathBuf>,
     ) -> std::io::Result<Utf8PathBuf> {
         match self {
+            Self::ModelOnly => Ok("/no-files".into()),
             Self::Local => {
                 let root = desktop_root
                     .or_else(|| {
@@ -177,18 +195,28 @@ impl Workspace {
 
     pub fn container_id(&self) -> Option<&str> {
         match self {
-            Self::Local => None,
+            Self::Local | Self::ModelOnly => None,
             Self::Container(c) => Some(&c.id),
         }
     }
 
     pub fn container_root(&self) -> Option<&'static str> {
+        if self.model_only() {
+            return Some("/no-files");
+        }
         self.container_id().map(|_| CONTAINER_ROOT)
     }
 
     /// Resolve a new session's directory on its host. Reopening a journal uses the recorded path.
     pub async fn resolve_project(&self, root: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
         use std::io::{Error, ErrorKind};
+        if self.model_only() {
+            return if root == "/no-files" {
+                Ok(root.into())
+            } else {
+                Err(Self::unavailable())
+            };
+        }
         if matches!(self, Self::Container(_)) {
             let root = container_project(root)?;
             if root != CONTAINER_ROOT {
@@ -223,6 +251,7 @@ impl Workspace {
 
     pub async fn validation(&self, root: &Utf8Path) -> Result<Vec<String>> {
         match self {
+            Self::ModelOnly => Ok(vec![]),
             Self::Local => Ok(bt_context::validation_surfaces_for_project(root)),
             Self::Container(c) => c.request(root, &WorkspaceRequest::Validate, None).await,
         }
@@ -230,6 +259,7 @@ impl Workspace {
 
     pub async fn project_instructions(&self, root: &Utf8Path) -> Result<Vec<InstructionDocument>> {
         match self {
+            Self::ModelOnly => Ok(vec![]),
             Self::Local => bt_context::load_markdown_dir(&root.join(".belltower/skills")),
             Self::Container(c) => c.request(root, &WorkspaceRequest::Instructions, None).await,
         }
@@ -240,6 +270,7 @@ impl Workspace {
         let arguments =
             serde_json::json!({"path": ".", "max_entries": 201, "call_id": "workspace-files"});
         let result: bt_core::ToolResultEnvelope = match self {
+            Self::ModelOnly => return Ok((Vec::new(), false)),
             Self::Local => {
                 bt_tools::ListTool
                     .execute(arguments, ToolContext::new(root.to_owned()))
@@ -281,6 +312,10 @@ impl Workspace {
     }
 
     pub fn route_tools(&self, registry: &mut BuiltInToolRegistry, timeout_seconds: u64) {
+        if self.model_only() {
+            *registry = BuiltInToolRegistry::default();
+            return;
+        }
         if let Some(reader) = registry.get("web_fetch") {
             registry.register(download::WorkspaceFetch {
                 reader,

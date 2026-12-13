@@ -12,9 +12,9 @@ Belltower is an open-source Rust harness built around a **session trace**. It re
 
 Find your chip in **Apple menu → About This Mac**. Open the matching ZIP, drag **Belltower.app** into **Applications**, and open it. Both downloads are signed with Developer ID and notarized by Apple.
 
-The app opens a private chat on your Mac. You can start without Docker or an OpenSci account. Choose **Connect to LLM**, add a key or choose a local server, and send a message. Change the folder under the composer if needed. Web search and remote access are optional.
+Open the app and **sign in with ORCID**. Choose **Connect to LLM** to approve a saved API key, enter a new key or choose a local model. Web search is optional. Belltower starts private. Sharing is a separate choice.
 
-**Terminal chat** runs locally without Docker or an OpenSci account.
+**Terminal chat** uses the same ORCID account. Over SSH, open the link on a trusted device and compare the code before approving. You can chat without Docker. Local tools and files require a working engine and a Belltower worker.
 
 - [**Mac CLI**](docs/install.md#install-the-mac-cli) — Download the Apple silicon or Intel archive, expand it and run `./belltower`.
 - [**Windows CLI**](docs/install.md#install-the-windows-cli) — Extract the x64 ZIP, keep all four executables together and run `.\belltower.exe` in PowerShell.
@@ -68,7 +68,7 @@ The trace records the provider request for every tool round. [Model connections]
 
 ## Host it for a team
 
-Install Belltower on Linux and run `belltower`. The installer starts a private server. Use `/setup` for providers, `/login` to link your ORCID, and `/host` to start remote access. In the Mac app, sign in with the same account and choose the host by name under **New chat**. Use `/invite` to invite another person. Docker is optional for private chat. [Linux setup and invitations](docs/agent-install.md)
+Run `belltower` on Linux and sign in with ORCID. Use `/setup` for providers, `/host` to turn on remote access and `/invite` to invite someone. On your Mac, sign in with the same ORCID and select the host under **New chat**. [Linux setup and invitations](docs/agent-install.md)
 
 For a team site with its own domain and ORCID client, use the reference host installer. [Own-domain installation](deploy/reference-host/README.md)
 

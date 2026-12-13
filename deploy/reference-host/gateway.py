@@ -233,13 +233,16 @@ async def workspace(request):
             row["name"] = os.environ.get("BELLTOWER_HOST_NAME") or "Connected host"
     personal = space and space == native
     text_only = bool(personal and account["subject"] != request.app["initial_owner"])
+    model_only = bool(personal and workers.project(space) == "/no-files")
     return web.json_response(
         {
             "live": True,
+            "model_only": model_only,
+            "sandbox": not personal or workers.project(space) == "/workspace",
             "project_root": workers.project(space) if personal and not text_only else "/workspace",
             "hosted": {
                 "connection_id": workers.configured_connection() if hasattr(workers, "configured_connection") else request.app["connection"],
-                "project_folders": not text_only,
+                "project_folders": not text_only and not model_only,
                 "text_only": text_only,
                 "reasoning_levels": True,
                 **({"device": True, "public_route": device.route} if local else {}),
@@ -282,6 +285,7 @@ async def run_credential_command(launcher, state, args, key):
         target = value.get("account_target")
         if target:
             public["account_target"] = {f: target[f] for f in ("kind", "id", "provider", "endpoint")}
+        public["account_available"]=value.get("account_available") is True
         if value.get("account"):
             public["account"] = value["account"]
         return public
@@ -327,23 +331,6 @@ async def admin_credentials(request):
             key = body["key"].encode()
             if not 1 <= len(key) <= 8192 or not key.strip() or any(c < 32 or c == 127 for c in key):
                 raise web.HTTPBadRequest(text="Invalid provider key.")
-        elif action == "use-account":
-            if (not isinstance(body, dict) or set(body) != {"code"} or not isinstance(body["code"], str)
-                    or not re.fullmatch(r"[A-Za-z0-9_-]{43}", body["code"])):
-                raise web.HTTPBadRequest(text="Invalid account approval.")
-            redeem = getattr(request.app["signin"], "redeem_account_key", None)
-            if not redeem:
-                raise web.HTTPNotFound()
-            identity(request)
-            current = (await request.app["credential_command"](["status", kind, id_], None))["credential"]
-            target = current.get("account_target")
-            if not target or not current["writable"]:
-                raise web.HTTPBadRequest(text="This installation cannot store a personal key for that provider.")
-            device = request.app.get("desktop")
-            owner = device.owner if device else account["subject"]
-            copy = await redeem(request.app["http"], owner, body["code"], target)
-            key = json.dumps(copy).encode()
-            action = "install-account"
         elif body != {}:
             raise web.HTTPBadRequest(text="Invalid request.")
         # The login can expire or be revoked while a request body is arriving.
@@ -889,6 +876,8 @@ async def worker_resources(app, *, state, server, image, connection, worker_fact
         app["http"] = client
         app["workers"] = worker_factory(state, client, server=server, image=image, connection=connection)
         try:
+            if hasattr(app["workers"], "bind_personal"):
+                await app["workers"].bind_personal(client)
             yield
         finally:
             await app["workers"].close()
@@ -937,7 +926,7 @@ def application(store, resources, *, origin, signin, initial_owner, connection, 
             web.post("/join/{token}", join),
             web.get("/api/workspace", workspace),
             web.get("/api/admin/credentials", admin_credentials, allow_head=False),
-            web.post("/api/admin/credentials/{kind:model|search}/{id}/{action:set|test|remove|use-account}", admin_credentials),
+            web.post("/api/admin/credentials/{kind:model|search}/{id}/{action:set|test|remove|allow|disconnect}", admin_credentials),
             web.post("/api/spaces", spaces),
             web.post("/api/spaces/{space}/invite", invite),
             web.post("/api/spaces/{space}/name", rename_space),
@@ -972,6 +961,8 @@ if __name__ == "__main__":
         port = int(os.environ.get("BT_PORT", "7401"))
     else:
         raise SystemExit("Run deploy/reference-host/bt-host setup to configure this installation.")
+    os.environ.setdefault("BELLTOWER_ACCOUNT_DIR", str(state / "opensci"))
+    os.environ["BELLTOWER_ACCOUNT_SUBJECT"] = owner
     image = os.environ.get("BT_WORKER_IMAGE", "belltower-workspace")
     server = Path(
         os.environ.get("BT_SERVER_BIN", REPO / "target/debug/bt-server")

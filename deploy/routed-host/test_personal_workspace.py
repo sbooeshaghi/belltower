@@ -12,6 +12,7 @@ import uuid
 from aiohttp import ClientSession
 from aiohttp.test_utils import TestClient, TestServer
 from host import RouterIdentity
+from test_native_account import identity, approve_process, command, run
 import gateway
 from linux_service import healthy
 from linux_workers import LinuxWorkspaces
@@ -34,6 +35,15 @@ class PersonalWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         self.project.mkdir()
         (self.project / "Paper").mkdir()
         self.enterContext(patch.dict(os.environ, BELLTOWER_CONFIG_DIR=str(config), BELLTOWER_PROJECT_BASE=str(self.project)))
+        env = dict(os.environ)
+        authorize = await self.enterAsyncContext(identity(self.root,env))
+        env["BELLTOWER_TRUSTED_NATIVE"] = "1"
+        self.enterContext(patch.dict(os.environ,env))
+        launcher = SERVER.with_name("belltower")
+        await approve_process(await command(launcher, env, self.root,"login","--device-auth"),authorize)
+        async def logout():
+            await run(await command(launcher,env,self.root,"logout"))
+        self.addAsyncCleanup(logout)
         self.token = self.root / "server.token"
         self.token.write_text(str(uuid.uuid4()))
         with socket.socket() as sock:
@@ -41,7 +51,7 @@ class PersonalWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             port = sock.getsockname()[1]
         self.native = f"http://127.0.0.1:{port}"
         self.server = await asyncio.create_subprocess_exec(str(SERVER), "--host", "127.0.0.1",
-            "--port", str(port), "--web", "--join-token-file", str(self.token),
+            "--port", str(port), "--join-token-file", str(self.token),
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
         self.addAsyncCleanup(self.stop_server)
         for _ in range(100):

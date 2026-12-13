@@ -168,14 +168,14 @@ class InstallerTests(unittest.TestCase):
 
     def test_private_service_and_optional_containers(self):
         executable(self.fixture.tools / "docker", "#!/bin/sh\nexit 0\n")
-        for key, command in [(b"n", "[service start]"), (b"y", "[service containers]")]:
+        for key, command in [(b"n", "[--version]"), (b"y", "[service containers]")]:
             output = self.fixture.choose(key)
             self.assertIn(b"Enable shared tools and files with Docker?", output)
             self.assertNotIn(b"Start now?", output)
             self.assertEqual((self.fixture.root / "launches").read_text().splitlines()[-1], command)
             self.assertEqual(int((self.fixture.root / "launches.umask").read_text(), 8), 0o027)
 
-    def test_unattended_install_starts_private_service(self):
+    def test_unattended_install_defers_server_until_signed_in(self):
         self.fixture.docker_packages()
         prefix = self.fixture.root / "operator's install"
         self.fixture.env["BELLTOWER_INSTALL_PREFIX"] = str(prefix)
@@ -185,7 +185,7 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(resolved.strip(), str(prefix / "bin/belltower"))
         self.assertNotIn(b"Enable shared tools", output)
         self.assertFalse((self.fixture.root / "launches.admin").exists())
-        self.assertIn("[service start]", (self.fixture.root / "launches").read_text())
+        self.assertNotIn("[service start]", (self.fixture.root / "launches").read_text())
 
     def test_configured_engine_without_cli_is_preserved(self):
         self.fixture.docker_packages()
@@ -202,7 +202,7 @@ class InstallerTests(unittest.TestCase):
     def test_decline_then_install_docker_and_start_host(self):
         self.require_distro("ubuntu")
         self.fixture.docker_packages()
-        self.assertIn(b"to open a chat.", self.fixture.choose(b"n"))
+        self.assertIn(b"sign in with ORCID", self.fixture.choose(b"n"))
         self.assertFalse((self.fixture.root / "launches.admin").exists())
         self.assertNotIn("[service containers]", (self.fixture.root / "launches").read_text())
         self.fixture.choose(b"y")
@@ -215,7 +215,7 @@ class InstallerTests(unittest.TestCase):
     def test_oracle_repo_and_packages_require_consent(self):
         self.require_distro("ol:9")
         self.fixture.docker_packages()
-        self.assertIn(b"to open a chat.", self.fixture.choose(b"n"))
+        self.assertIn(b"sign in with ORCID", self.fixture.choose(b"n"))
         admin = self.fixture.root / "launches.admin"
         self.assertFalse(admin.exists())
         self.assertIn(b"060A 61C5", self.fixture.choose(b"y"))

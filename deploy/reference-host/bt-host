@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Install and run the optional team host from a Belltower checkout."""
 
+import json
 import os
 import subprocess
 import sys
@@ -10,11 +11,11 @@ from site_config import configure_site, provider_environment
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-USAGE = """Usage: bt-host setup | serve | provider <belltower arguments>
+USAGE = """Usage: bt-host setup | serve | cli <belltower arguments>
 
   setup      Configure sign-in, install the gateway, and build the workspace image
   serve      Start the configured gateway on loopback
-  provider   Run the native launcher with this installation's provider settings
+  cli        Run the native launcher with this installation's provider settings
 
 BT_HOST_STATE selects the installation directory (default: ~/.local/state/belltower-host)."""
 
@@ -25,9 +26,9 @@ def main(args):
         return
     command = args[0]
     if (
-        command not in ("setup", "serve", "provider")
-        or (command != "provider" and len(args) != 1)
-        or (command == "provider" and len(args) < 2)
+        command not in ("setup", "serve", "cli")
+        or (command != "cli" and len(args) != 1)
+        or (command == "cli" and len(args) < 2)
     ):
         raise ValueError(USAGE)
     os.umask(0o077)
@@ -42,13 +43,15 @@ def main(args):
     python = state / "venv/bin/python"
     binaries = REPO / "target/release"
     env = dict(os.environ, BT_HOST_STATE=str(state))
-    if command == "provider":
+    if command == "cli":
         if (
             not (state / "host.json").is_file()
             or not (binaries / "belltower").is_file()
         ):
             raise ValueError("Run bt-host setup first.")
-        os.execve(binaries / "belltower", ["belltower", *args[1:]], provider_environment(state))
+        account_env = provider_environment(state)
+        account_env["BELLTOWER_ACCOUNT_SUBJECT"] = json.loads((state / "host.json").read_text())["owner"]
+        os.execve(binaries / "belltower", ["belltower", *args[1:]], account_env)
     revision = subprocess.check_output(
         ["git", "rev-parse", "--short=12", "HEAD"], cwd=REPO, text=True
     ).strip()
@@ -109,8 +112,9 @@ def main(args):
     print(f"Installed for {site['origin']}. Forward HTTPS to 127.0.0.1:{site['port']}.")
     if site["connection"] != "local":
         print(
-            f"For a model key, run: deploy/reference-host/bt-host provider login {site['connection']}"
+            f"For a model key, run: deploy/reference-host/bt-host cli provider connect {site['connection']}"
         )
+    print("Sign in as the host owner: deploy/reference-host/bt-host cli login --device-auth")
     print("Start the site: deploy/reference-host/bt-host serve")
 
 

@@ -1,4 +1,4 @@
-"""Personal API keys and single-use transfers authorized by their ORCID owner."""
+"""Encrypted personal API keys. Controllers resolve revisions through native grants."""
 
 import base64
 import hashlib
@@ -105,6 +105,9 @@ class AccountKeys:
 
     def remove(self, subject, target):
         with self.db:
+            self.db.execute("""DELETE FROM native_grants WHERE target=? AND installation IN
+                             (SELECT id FROM native_sessions WHERE issuer=? AND subject=?)""",
+                            (encoded(target),self.issuer,subject))
             self.db.execute("DELETE FROM account_keys WHERE issuer=? AND subject=? AND target=?",
                             (self.issuer, subject, encoded(target)))
 
@@ -120,7 +123,7 @@ class AccountKeys:
         row = self.db.execute("SELECT sealed FROM account_keys WHERE issuer=? AND subject=? AND target=? AND revision=?",
                               identity).fetchone()
         if not row:
-            raise web.HTTPConflict(text="The account key changed. Approve a new copy.")
+            raise web.HTTPConflict(text="The account key changed. Review API Keys.")
         sealed = row[0]
         cipher = self.cipher()
         from cryptography.exceptions import InvalidTag
@@ -130,9 +133,7 @@ class AccountKeys:
             raise web.HTTPServiceUnavailable(text="The account key could not be opened.") from None
 
 
-def routes(config, registry, relay, account, same_origin, grants, issuer):
-    path = config.get("host_registry")
-    vault = AccountKeys(registry.db, config.get("account_key_file", str(path) + ".keys"), issuer) if path else None
+def routes(vault, account, same_origin):
 
     def enabled():
         if vault is None:
@@ -153,7 +154,7 @@ def routes(config, registry, relay, account, same_origin, grants, issuer):
         person = account(request)
         enabled()
         return web.json_response({"subject": person["sub"], "name": person["name"],
-                                  "keys": vault.targets(person["sub"]), "hosts": registry.owned(person["sub"], relay.hosts)})
+                                  "keys": vault.targets(person["sub"])})
 
     async def change(request):
         same_origin(request)
@@ -169,59 +170,11 @@ def routes(config, registry, relay, account, same_origin, grants, issuer):
             vault.save(subject, target, body.get("key"))
         elif action == "remove":
             vault.remove(subject, target)
-        else:
-            grant = {"subject": subject, "target": target, "revision": vault.revision(subject, target),
-                     "ended": person["ended"], "session_expires": person["until"]}
-            if action == "host-grant":
-                pin = body.get("pin")
-                if not isinstance(pin, str) or not re.fullmatch(PIN, pin):
-                    raise web.HTTPBadRequest()
-                host = registry.identity(pin)
-                if not host or host[1] != subject:
-                    raise web.HTTPForbidden(text="Choose a host enrolled to your account.")
-                code = grants.put(dict(grant, pin=pin), 90)
-                return web.json_response({"code": code})
-            challenge = body.get("challenge")
-            if not isinstance(challenge, str) or not re.fullmatch(TOKEN, challenge):
-                raise web.HTTPBadRequest()
-            grants.put(dict(grant, pin=None), 300, token=challenge)
-        return web.json_response({"ok": True})
-
-    async def redeem(request):
-        if "Origin" in request.headers:
-            raise web.HTTPForbidden()
-        enabled()
-        body = await payload(request)
-        target = checked_target(body.get("target"))
-        pin = request.match_info.get("pin")
-        if pin:
-            relay.authorized_host(request, pin)
-            code = body.get("code")
-            if not isinstance(code, str) or not re.fullmatch(TOKEN, code):
-                raise web.HTTPBadRequest()
-            grant = grants.get(code)
-        else:
-            verifier = body.get("verifier")
-            if not isinstance(verifier, str) or not re.fullmatch(TOKEN, verifier):
-                raise web.HTTPBadRequest()
-            code = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-            try:
-                grant = grants.get(code)
-            except web.HTTPUnauthorized:
-                return web.json_response({"pending": True}, status=202)
-        if (grant["pin"] != pin or grant["target"] != target or grant["ended"].is_set()
-                or grant["session_expires"] <= time.monotonic()):
-            raise web.HTTPForbidden()
-        if pin and registry.identity(pin)[1] != grant["subject"]:
-            raise web.HTTPForbidden()
-        key = vault.open(grant["subject"], target, grant["revision"])
-        grants.discard(code)
-        return web.json_response({"target": target, "account": issuer + "/" + grant["subject"], "key": key})
+        return web.json_response({"ok":True})
 
     here = Path(__file__).resolve().parent
     async def page(request):
         return web.FileResponse(here / "account-keys.html")
 
     return [web.get(BASE, page), web.get(BASE + "/list", inventory),
-            web.post(BASE + "/{action:save|remove|cli-grant|host-grant}", change),
-            web.post(BASE + "/redeem", redeem), web.post(BASE + "/redeem/{pin:" + PIN + "}", redeem)]
+            web.post(BASE + "/{action:save|remove}", change)]

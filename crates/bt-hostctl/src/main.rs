@@ -14,14 +14,29 @@ fn main() -> std::process::ExitCode {
     use std::{env, io, path::Path, process::ExitCode};
     let args: Vec<_> = env::args_os().skip(1).collect();
     let [action, resources, state] = &args[..] else {
-        eprintln!("Usage: hostctl start|status|stop|headless-containers RESOURCE_DIR STATE_DIR");
+        eprintln!(
+            "Usage: hostctl start|status|stop|private-image|headless-containers RESOURCE_DIR STATE_DIR"
+        );
         return ExitCode::from(2);
     };
     let action = action.to_string_lossy();
-    let container_setup = action == "headless-containers";
+    let container_setup = matches!(action.as_ref(), "headless-containers" | "private-image");
     let host = Host::load(Path::new(resources), Path::new(state), container_setup);
     let result = if container_setup {
-        host.and_then(|h| h.enable_containers())
+        host.and_then(|h| {
+            h.enable_containers()?;
+            if action == "private-image" {
+                let image = h.engine.output(&[
+                    "image",
+                    "inspect",
+                    "--format",
+                    "{{.Id}}",
+                    &h.tag("workspace"),
+                ])?;
+                println!("{image}");
+            }
+            Ok(())
+        })
     } else {
         let status = host.and_then(|h| match action.as_ref() {
             "status" => Ok(h.status()),

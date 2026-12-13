@@ -285,6 +285,21 @@ impl Host {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
+        // Only the trusted controller sees this owner-only, one-use ticket.
+        // An untrusted workspace receives neither this mount nor the engine socket.
+        let server = self.resources.join("../MacOS/bt-server");
+        let output = std::process::Command::new(server)
+            .env("BELLTOWER_ACCOUNT_ORIGIN", &self.config.origin)
+            .args(["--desktop-account", "handoff"])
+            .output()?;
+        if !output.status.success() || output.stdout.len() != 44 {
+            return Err(Error::other("Sign in with ORCID before starting hosting."));
+        }
+        let mut ticket = NamedTempFile::new_in(&self.dir)?;
+        ticket.write_all(&output.stdout)?;
+        ticket
+            .persist(self.dir.join("controller.ticket"))
+            .map_err(|e| e.error)?;
         self.engine.output(&["start", &self.name])?;
         Ok(Status {
             workspace: self.workspace().unwrap_or_default(),

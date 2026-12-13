@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in to Belltower · OpenSci</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.5 system-ui;color:light-dark(#242923,#eeefe9);background:light-dark(#fafaf8,#171b19)}
+main{max-width:26rem;margin:14vh auto;padding:1rem 1.5rem}
+h1{font-size:1.8rem;letter-spacing:-.04em;margin:.4em 0}
+p{color:light-dark(#555f59,#c2cbc6)}
+button,input{font:inherit;border:1px solid #858e874d;border-radius:.6rem;padding:.65rem 1rem;color:inherit;background:transparent}
+button{cursor:pointer;font-weight:550}
+.primary{background:#255441;color:white}
+input{box-sizing:border-box;font:600 1.5rem monospace;letter-spacing:.15rem;text-transform:uppercase;width:100%;margin:.5rem 0 1rem}
+[role=alert]{color:light-dark(#9f3114,#ffa687)}
+li{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #858e874d;padding:.75rem 0;overflow-wrap:anywhere;gap:1rem}
+ul{padding:0}
+</style>
+<main>
+<strong>Belltower</strong>
+<h1>Sign in to Belltower</h1>
+<p id="identity" role="status">Checking your OpenSci account…</p>
+<form id="enter" hidden>
+<label for="code">Enter the code shown in Belltower</label>
+<input id="code" maxlength="9" required autocomplete="one-time-code" spellcheck="false" placeholder="XXXX-XXXX">
+<button class="primary">Continue</button>
+</form>
+<section id="confirm" hidden>
+<p>Only continue if you started sign-in on <strong id="machine"></strong> and this code matches.</p>
+<h2 id="check"></h2>
+<p>Signing in leaves remote access off on new installations.</p>
+<button class="primary" id="allow">Sign in</button> <button id="deny">Cancel</button>
+</section>
+<p id="error" role="alert"></p>
+<details id="manage" hidden><summary>Signed-in devices</summary><ul id="devices"></ul></details>
+</main>
+<script type="module" src="/connect/device.mjs"></script>
+</html>

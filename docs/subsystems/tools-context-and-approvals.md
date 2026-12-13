@@ -187,7 +187,7 @@ and defaults to `gpt-6-luna`. Set `model` under `[web.backends.openai_alpha]`
 to override it. It reads numbered text excerpts. Downloads with `save_to`
 always use direct HTTPS.
 Use `OPENAI_API_KEY` or, after enabling the adapter, store its credential
-with `belltower web login openai_alpha --storage file`.
+with `belltower web connect openai_alpha --storage file`.
 
 ```toml
 [web]
@@ -201,9 +201,9 @@ enabled = true
 For the selected search service, run its login command and paste the key at the prompt.
 
 ```bash
-belltower web login openai --storage file
+belltower web connect openai --storage file
 # For Exa search or fetch
-belltower web login exa --storage file
+belltower web connect exa --storage file
 belltower web status
 ```
 

@@ -110,7 +110,7 @@ Belltower should instead treat collaboration as a canonical runtime concern in t
 
 Whether a participant appears in a local terminal, a web UI, Slack, or a future mobile client is a transport concern.
 
-The host owns human sign-in, membership, and access to private chats and their descendants. The harness owns the actor ID on an event, the session directory observed at that time, turn coordination, and the decision on a pending tool approval. An exported trace can identify the speaker offline. Access to the live session is checked against the host's current membership database.
+OpenSci verifies the ORCID identity. The host checks membership and access to private chats and their descendants. Private API requests use the controller’s verified subject. Only an authenticated gateway supplies another participant after checking their rights. The harness owns the actor ID on an event, the session directory observed at that time, turn coordination, and the decision on a pending tool approval. An exported trace can identify the speaker offline. Access to the live session is checked against the host's current membership database.
 
 ### Signals and participants are different things
 

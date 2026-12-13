@@ -432,6 +432,9 @@ pub(super) async fn build_tool_registry(
     branch_id: bt_core::BranchId,
 ) -> Result<BuiltInToolRegistry, ApiError> {
     const CATALOGUE_THRESHOLD: usize = 10;
+    if state.runtime.workspace().model_only() {
+        return Ok(BuiltInToolRegistry::default());
+    }
 
     let config = if session.tool_mode.is_extended() {
         state.provider_settings()?
@@ -439,7 +442,7 @@ pub(super) async fn build_tool_registry(
         std::borrow::Cow::Borrowed(state.runtime.config())
     };
     let web_credentials = if session.tool_mode.is_extended() {
-        web_search_credentials(&config)
+        web_search_credentials(&config).await
     } else {
         Vec::new()
     };
@@ -484,27 +487,24 @@ pub(super) async fn build_tool_registry(
     Ok(tools)
 }
 
-fn web_search_credentials(config: &bt_core::BelltowerConfig) -> Vec<WebSearchCredential> {
+async fn web_search_credentials(config: &bt_core::BelltowerConfig) -> Vec<WebSearchCredential> {
     let Ok(resolver) = CredentialResolver::new() else {
         return Vec::new();
     };
-    config
-        .web
-        .backends
-        .iter()
-        .filter(|backend| backend.enabled)
-        .filter_map(|backend| {
-            let descriptor = backend.credential_descriptor();
-            match resolver.resolve_api_key(&descriptor) {
-                Ok(Some(credential)) => Some(WebSearchCredential {
-                    backend_id: backend.id.clone(),
-                    api_key: credential.secret,
-                }),
-                Ok(None) => None,
-                Err(_) => None,
-            }
-        })
-        .collect()
+    let mut keys = Vec::new();
+    for backend in config.web.backends.iter().filter(|b| b.enabled) {
+        if let Ok(Some(credential)) = resolver
+            .resolve_fresh(&backend.credential_descriptor())
+            .await
+            && credential.kind == bt_core::CredentialKind::ApiKey
+        {
+            keys.push(WebSearchCredential {
+                backend_id: backend.id.clone(),
+                api_key: credential.secret,
+            });
+        }
+    }
+    keys
 }
 
 async fn install_validation_preflight_tools(

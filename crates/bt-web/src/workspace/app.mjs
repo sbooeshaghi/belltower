@@ -393,11 +393,7 @@ function clearStoredReplyDrafts() {
   } catch {}
 }
 
-async function connect(hosted, desktop) {
-  const dialog = $('connect-dialog');
-  const form = $('connect-form');
-  const submit = form.querySelector('button');
-  const nameKey = 'belltower.workspace.participant';
+async function connect(hosted, desktop, subject) {
   let connected = false;
   const client = liveClient(null, () => {
     if (hosted) clearStoredReplyDrafts();
@@ -410,34 +406,8 @@ async function connect(hosted, desktop) {
     return {...client, listing, chatListPath, connections:[], name};
   }
   if (hosted) return enter(hosted.account.subject);
-  if (desktop) return enter('You');
-  let saved;
-  try { saved = sessionStorage.getItem(nameKey) || localStorage.getItem(nameKey); } catch {}
-  if (saved && validName(saved)) {
-    $('connect-name').value = saved;
-    try { return await enter(saved); } catch { /* Ask again when the browser session expires. */ }
-  }
-  return new Promise(resolve => {
-    dialog.addEventListener('cancel', event => event.preventDefault());
-    form.onsubmit = async event => {
-      event.preventDefault();
-      const name = $('connect-name').value.trim();
-      if (!validName(name)) { $('connect-error').textContent = 'Enter a display name using letters, numbers, spaces, dots, underscores or hyphens.'; return; }
-      submit.disabled = true;
-      try {
-        const join = liveClient($('connect-token').value.trim());
-        await join.json('/api/workspace/session', {});
-        const workspace = await enter(name);
-        try { sessionStorage.setItem(nameKey, name); localStorage.setItem(nameKey, name); } catch {}
-        $('connect-token').value = '';
-        dialog.close();
-        resolve(workspace);
-      } catch (error) {
-        $('connect-error').textContent = error.status === 401 ? 'The host invitation was rejected.' : error.message;
-      } finally { submit.disabled = false; }
-    };
-    dialog.showModal();
-  });
+  if (desktop && subject) return enter(subject);
+  throw new Error('Sign in with ORCID through OpenSci to open this host.');
 }
 
 const recordedTags = new Set([
@@ -452,8 +422,8 @@ async function start() {
   const mode = await response.json();
   const hosted = mode.hosted;
   const textOnly = Boolean(hosted?.text_only);
-  const live = mode.live ? await connect(hosted, mode.desktop) : null;
-  const toolClient = textOnly ? null : live;
+  const live = mode.live ? await connect(hosted, mode.desktop, mode.subject) : null;
+  const toolClient = textOnly || mode.model_only ? null : live;
   const recordedRoster = view => view?.events.findLast(e => e.payload.SessionParticipantsRecorded)?.payload.SessionParticipantsRecorded.participants;
   const rootNames = recordedRoster(mode.sessions?.find(v => mode.root === v.session.session_id)) || {};
   const display = id => hosted?.members.find(member => member.subject === id)?.name || selected?.names?.[id] || rootNames[id] || id;
@@ -621,8 +591,8 @@ async function start() {
       if (browsingContext === 'draft') side.append(button('Use this folder',() => draft.useFolder(path),'control'));
     } catch (error) { if (request === folderRequest) status.textContent = error.message; }
   }
-  $('launch-form').hidden = textOnly;
-  $('browser-home').querySelector('[data-page=files]').hidden = textOnly;
+  $('launch-form').hidden = textOnly || mode.model_only;
+  $('browser-home').querySelector('[data-page=files]').hidden = textOnly || mode.model_only;
   const browser = fileBrowser(page => {
     terminals.hide();
     const side = $('browser-panel');
@@ -930,7 +900,7 @@ async function start() {
   }) : null;
   const draft = (hosted || personal) && newChatComposer({
     personal,
-    hosted, projectBase:mode.project_root, workspaceActions, storageKey, name:memberLabel, refresh:refreshDirectory, enterToSend:() => state.enterToSend,
+    hosted, modelOnly:mode.model_only, sandbox:mode.sandbox, projectBase:mode.project_root, workspaceActions, storageKey, name:memberLabel, refresh:refreshDirectory, enterToSend:() => state.enterToSend,
     connection:draftConnection, reasoningOptions, setEffort,
     editLimits:(budget,save) => budgetEditor('Task limits','Applies to this chat and its subagents.',budget,[],save),
     listProjects:(path,after) => live.json('/projects?'+new URLSearchParams({path,after:after || ''})),
@@ -948,7 +918,7 @@ async function start() {
     },
     async create(display_name, audience, request_id, project, model, budget) {
       const destination = personal
-        ? {project_root:project ?? '', connection_id:draftConnection().id, approval_mode:'prompt'}
+        ? {project_root:mode.model_only || project == null ? '' : mode.sandbox ? mode.project_root+(project ? '/'+project : '') : project, connection_id:draftConnection().id, approval_mode:'prompt'}
         : {audience, request_id, ...(project != null ? {project} : {})};
       const {session, branch} = await live.json('/sessions', {display_name, ...destination,
         ...(Object.keys(budget).length ? {budget} : {}), ...(model ? {model_id:model.model_id} : {})});
@@ -1876,7 +1846,7 @@ async function start() {
     return node;
   }
 
-  let desktopAccount = '';
+  let desktopAccount = mode.subject || '';
   function refreshProfile() {
     const name = display(state.name);
     $('my-profile').replaceChildren(avatar(state.name));
@@ -1884,7 +1854,7 @@ async function start() {
     $('account-menu-name').textContent = $('account-name').textContent = name;
     $('account-id-row').hidden = !hosted && !desktopAccount;
     $('account-id').textContent = hosted?.account.subject || desktopAccount;
-    $('account-edit').hidden = Boolean(hosted);
+    $('account-edit').hidden = Boolean(hosted || live);
     $('signout').hidden = !hosted || hosted.device;
   }
   const accountMenu = dropdown($('account-menu'));
@@ -1914,9 +1884,6 @@ async function start() {
       return;
     }
     state.name = name;
-    if (live) {
-      try { sessionStorage.setItem('belltower.workspace.participant', name); localStorage.setItem('belltower.workspace.participant', name); } catch {}
-    }
     save();
     refreshProfile();
     renderSessionButtons();
@@ -1969,7 +1936,7 @@ async function start() {
         if (detailsOpen) void loadFiles();
       } else { detailsOpen = false; browser.reset(); }
     }
-    $('browser-home').querySelector('[data-page=terminal]').hidden = !(live && !textOnly && root && browsingContext === 'chat');
+    $('browser-home').querySelector('[data-page=terminal]').hidden = !(live && !textOnly && !mode.model_only && root && browsingContext === 'chat');
     $('browser-home').querySelector('[data-page=graph]').hidden = !selected || browsingContext !== 'chat';
     renderChats(); renderTrays();
     markVisible();
@@ -2250,8 +2217,8 @@ async function start() {
       $('checks-panel').hidden = !selected || !checks.length;
       $('archive').hidden = !selected || !workspace.hasArchive;
     }
-    $('add-agent').hidden = !(live && !textOnly && root?.branch);
-    $('browser-home').querySelector('[data-page=terminal]').hidden = !(live && !textOnly && root && browsingContext === 'chat');
+    $('add-agent').hidden = !(live && !textOnly && !mode.model_only && root?.branch);
+    $('browser-home').querySelector('[data-page=terminal]').hidden = !(live && !textOnly && !mode.model_only && root && browsingContext === 'chat');
 
   }
 

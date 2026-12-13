@@ -1,3 +1,4 @@
+mod support;
 use axum::{Json, Router, extract::State, routing::get};
 use serde_json::{Value, json};
 use std::{
@@ -23,6 +24,7 @@ fn cli(home: &Path) -> Command {
         .env("HOME", home)
         .env("BELLTOWER_CONFIG_DIR", home)
         .env("BELLTOWER_AUTH_STORE", "file");
+    support::authorize(&mut cmd, home);
     cmd
 }
 
@@ -67,6 +69,7 @@ async fn local_model_commands_observe_backends_once_per_invocation() {
     let addr = listener.local_addr().expect("addr");
     let server = tokio::spawn(async move { axum::serve(listener, app).await.expect("server") });
     let home = tempfile::tempdir().expect("temp config");
+    let _account = support::login(home.path());
     fs::write(
         home.path().join("config.toml"),
         format!(

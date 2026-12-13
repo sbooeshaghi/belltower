@@ -68,9 +68,9 @@ fn cancelled(key: &event::KeyEvent) -> bool {
 
 /// Let a person back out of browser approval without terminating the parent chat.
 pub async fn wait_for_approval<F: Future>(approval: F) -> io::Result<F::Output> {
-    eprintln!("Waiting for browser approval. Press Esc to go back.");
     enable_raw_mode()?;
     let _raw = RawMode;
+    eprint!("Waiting for browser approval. Press Esc to go back.\r\n");
     tokio::pin!(approval);
     loop {
         tokio::select! {

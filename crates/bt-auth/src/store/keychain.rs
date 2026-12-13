@@ -17,7 +17,10 @@ pub struct KeychainStore {
 
 impl Default for KeychainStore {
     fn default() -> Self {
-        Self::new(SERVICE_NAME)
+        match crate::account::active() {
+            Some(identity) => Self::new(format!("{SERVICE_NAME}.{}", identity.profile)),
+            None => Self::new(SERVICE_NAME),
+        }
     }
 }
 

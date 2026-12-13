@@ -166,7 +166,7 @@ function projectPicker(dialog, projectBase, listProjects, choose) {
 }
 
 // A draft belongs to one authenticated workspace. No user text goes in the route.
-export function newChatComposer({hosted, personal, projectBase = '/workspace', workspaceActions = {}, storageKey, name, refresh, create, resume, post, opened, enterToSend, listProjects, connection, pickModel, configure, editLimits, reasoningOptions, setEffort}) {
+export function newChatComposer({hosted, personal, modelOnly=false, sandbox=false, projectBase = '/workspace', workspaceActions = {}, storageKey, name, refresh, create, resume, post, opened, enterToSend, listProjects, connection, pickModel, configure, editLimits, reasoningOptions, setEffort}) {
   const panel = element('main', null, 'workspace new-conversation');
   panel.id = 'chat-draft'; panel.hidden = true;
   panel.setAttribute('aria-labelledby', 'draft-title');
@@ -299,7 +299,14 @@ export function newChatComposer({hosted, personal, projectBase = '/workspace', w
     folder.title = personal ? project || projectBase : project ? projectBase+'/'+project : projectBase;
     folder.querySelector('strong').textContent = project == null ? 'New chat folder' : personal ? folder.title.split('/').pop() || '/' : folder.title;
     folder.hidden = !personal && !hosted.project_folders;
-    folder.disabled = busy || Boolean(created);
+    if (modelOnly) {
+      folder.querySelector('strong').textContent = 'Chat only · no tools or files';
+      folder.title = 'Start Docker and reopen Belltower for isolated tools and files.';
+    } else if (sandbox) {
+      folder.title = projectBase+(project ? '/'+project : '');
+      folder.querySelector('strong').textContent = 'Sandbox · '+(project ?? 'New chat folder');
+    }
+    folder.disabled = modelOnly || busy || Boolean(created);
     const picker = find('draft-model'), conn = connection();
     if (personal) {
       if (!created && model && conn && model.connection_id !== conn.id) {
@@ -349,7 +356,7 @@ export function newChatComposer({hosted, personal, projectBase = '/workspace', w
   if (hosted) bindMentions(field, find('draft-mention'), find('draft-mentions'), people, () => { save(); update(); }, !textOnly);
   const openProject = projectPicker(find('draft-project-dialog'), projectBase, listProjects, folder => { project = folder; save(); update(); });
   find('draft-project').onclick = async () => {
-    if (!personal) return openProject(project || '',find('draft-project'));
+    if (!personal || sandbox) return openProject(project || '',find('draft-project'));
     try {
       const path = await window.webkit.messageHandlers.personal.postMessage('folder');
       if (path) { project = path; save(); update(); }

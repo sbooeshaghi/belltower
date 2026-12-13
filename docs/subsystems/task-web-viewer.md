@@ -163,13 +163,7 @@ refreshes this ID after a live failure and uses it for the retry button.
 
 Scientific prose in live chat and the portable viewer uses the same renderer. It loads a bundled MIT-licensed KaTeX module on the first formula and produces browser-native MathML. Code and the original message text remain available in the trace.
 
-Run `bt-server --web` and open `/workspace` on the server address. The live
-client connects using the server bearer token and a display name. By default
-the server is local. For shared access, run it in a trusted environment with
-an HTTPS frontend, serve the UI and API from the same origin, and supply the
-server token to the trusted team separately from the task link. The endpoint
-token file is in `server-auth/` under the Belltower configuration directory.
-The browser retains the token in memory for the connected page.
+Open a host link in the browser, sign in with ORCID and join the intended chat. The host checks membership and issues a browser session. The Mac app uses a private, authenticated bridge for its local controller. Native bearer tokens are reserved for programmatic clients. Use `bt-record serve` for offline work.
 
 Create a chat with a server-side project directory and a configured model
 connection. Other people can open its task link and work in the same session.

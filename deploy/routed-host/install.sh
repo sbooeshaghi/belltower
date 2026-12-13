@@ -204,9 +204,8 @@ install() {
     trap - EXIT HUP INT TERM
     umask "$caller_umask"
     "$bin/belltower" --version
-    BELLTOWER_SERVICE_LAUNCHER="$bin/belltower" "$bin/belltower" service start
     if [ "$prompt" = yes ] && [ -t 2 ] && ( : </dev/tty ) 2>/dev/null; then
-        printf 'Docker isolates shared tools and files. Private chats and remote access work without it.\n' >/dev/tty
+        printf 'Docker isolates tools and files. Without it you can sign in, chat and connect to another host.\n' >/dev/tty
         if confirm "Enable shared tools and files with Docker?"; then
             enable_containers </dev/tty || printf 'Private chat is ready. Retry Docker setup with the installer.\n' >&2
         fi
@@ -215,7 +214,7 @@ install() {
         quoted_bin=$(printf '%s' "$bin" | sed "s/'/'\\\\''/g")
         printf "To use belltower in this shell, run\n  export PATH='%s':\"\$PATH\"\n" "$quoted_bin"
     fi
-    printf 'Run belltower to open a chat.\n'
+    printf 'Run belltower to sign in with ORCID and open a chat.\n'
 }
 
 prompt=yes

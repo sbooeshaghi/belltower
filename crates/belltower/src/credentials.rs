@@ -1,12 +1,9 @@
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bt_auth::CredentialStoreMode;
 use bt_core::{BelltowerConfig, BelltowerError, Result};
-use bt_readiness::installation_keys::{AccountCopy, account_target, install_account_copy};
+use bt_readiness::installation_keys::account_target;
 use bt_readiness::installation_keys::{KeyAction, KeyError, KeyKind, MAX_KEY_BYTES, manage};
 use clap::{Subcommand, ValueEnum};
-use sha2::{Digest, Sha256};
 use std::io::{self, IsTerminal, Read};
-use std::time::Duration;
 
 #[derive(clap::Args, Debug)]
 pub(crate) struct Args {
@@ -20,11 +17,11 @@ enum Action {
     Status(Target),
     /// Read one literal API key from standard input.
     Set(Target),
-    /// Sign in with ORCID to use a personal provider key on this installation.
-    UseAccount(Target),
-    /// Receive a verified account copy from the installation gateway on stdin.
-    #[command(hide = true)]
-    InstallAccount(Target),
+    /// Allow this installation to use the matching encrypted OpenSci key.
+    Allow(Target),
+    /// Withdraw this installation's access without deleting the account key.
+    Disconnect(Target),
+    /// Delete the saved key for this provider on every authorized installation.
     Remove(Target),
     /// Make a protected provider request. Search tests run a one-result search.
     Test(Target),
@@ -60,25 +57,8 @@ pub(crate) async fn run(args: Args) -> Result<()> {
         Action::Status(ref t) => KeyAction::Status(t.kind.into(), &t.id),
         Action::Remove(ref t) => KeyAction::Remove(t.kind.into(), &t.id),
         Action::Test(ref t) => KeyAction::Test(t.kind.into(), &t.id),
-        Action::UseAccount(ref t) => {
-            use_account(&config, t.kind.into(), &t.id, None).await?;
-            KeyAction::Status(t.kind.into(), &t.id)
-        }
-        Action::InstallAccount(ref t) => {
-            if io::stdin().is_terminal() {
-                return Err(public_error(KeyError::Invalid));
-            }
-            let mut input = Vec::new();
-            io::stdin().lock().take(65537).read_to_end(&mut input)?;
-            if input.len() > 65536 {
-                return Err(public_error(KeyError::Invalid));
-            }
-            let copy: AccountCopy =
-                serde_json::from_slice(&input).map_err(|_| public_error(KeyError::Invalid))?;
-            install_account_copy(&config, t.kind.into(), &t.id, copy, None)
-                .map_err(public_error)?;
-            KeyAction::Status(t.kind.into(), &t.id)
-        }
+        Action::Allow(ref t) => KeyAction::Allow(t.kind.into(), &t.id),
+        Action::Disconnect(ref t) => KeyAction::Disconnect(t.kind.into(), &t.id),
         Action::Set(ref t) => {
             if io::stdin().is_terminal() {
                 return Err(BelltowerError::Auth(
@@ -97,8 +77,8 @@ pub(crate) async fn run(args: Args) -> Result<()> {
             )
         {
             let login = match target.kind {
-                Kind::Model => "login",
-                Kind::Search => "web login",
+                Kind::Model => "provider connect",
+                Kind::Search => "web connect",
             };
             return BelltowerError::Auth(format!(
                 "{error} To enter a key, run `belltower {login} {}`.",
@@ -111,99 +91,40 @@ pub(crate) async fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn use_account(
+pub(super) async fn save(
     config: &BelltowerConfig,
-    kind: KeyKind,
-    id: &str,
+    connection: &str,
+    input: bt_auth::CredentialInput,
     storage: Option<CredentialStoreMode>,
 ) -> Result<String> {
-    let target = account_target(config, kind, id).map_err(public_error)?;
-    let origin = std::env::var("BELLTOWER_ACCOUNT_ORIGIN")
-        .unwrap_or_else(|_| "https://opensci.chat".to_owned());
-    let url = url::Url::parse(&origin).map_err(|_| public_error(KeyError::Invalid))?;
-    if url.scheme() != "https"
-        || !url.has_host()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.path() != "/"
-        || url.query().is_some()
-        || url.fragment().is_some()
+    let (kind, id) = connection
+        .strip_prefix("web:")
+        .map_or((KeyKind::Model, connection), |id| (KeyKind::Search, id));
+    if let bt_auth::CredentialInput::Literal(ref key) = input
+        && account_target(config, kind, id).is_ok()
     {
-        return Err(BelltowerError::Config(
-            "BELLTOWER_ACCOUNT_ORIGIN must be an HTTPS origin.".into(),
-        ));
+        manage(config, KeyAction::Set(kind, id, key))
+            .await
+            .map_err(public_error)?;
+        return Ok("your encrypted OpenSci account".to_owned());
     }
-    if bt_auth::configured_credential_store(storage)?.mode() == CredentialStoreMode::Ephemeral {
-        return Err(public_error(KeyError::ReadOnly));
+    bt_auth::store_credential(connection, input, storage)
+}
+
+pub(super) async fn disconnect(config: &BelltowerConfig, connection: &str) -> Result<bool> {
+    let (kind, id) = connection
+        .strip_prefix("web:")
+        .map_or((KeyKind::Model, connection), |id| (KeyKind::Search, id));
+    if let Ok(target) = account_target(config, kind, id)
+        && bt_auth::vault::permission(&target) == Some(true)
+    {
+        manage(config, KeyAction::Disconnect(kind, id))
+            .await
+            .map_err(public_error)?;
+        println!("Disconnected this installation from the OpenSci key for {id}.");
+        return Ok(true);
     }
-    let verifier = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
-    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-    let mut approval = url.join("/connect/keys").expect("fixed path");
-    let fragment = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair("cli", &challenge)
-        .append_pair(
-            "target",
-            &serde_json::to_string(&target).expect("plain data"),
-        )
-        .finish();
-    approval.set_fragment(Some(&fragment));
-    eprintln!(
-        "Open {approval}\nMatch code {} and approve this installation.",
-        &challenge[..8]
-    );
-    let claim = url.join("/connect/keys/redeem").expect("fixed path");
-    let mut builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10));
-    if let Some(path) = std::env::var_os("BELLTOWER_ACCOUNT_CA_FILE") {
-        let cert = reqwest::Certificate::from_pem(&std::fs::read(path)?).map_err(|_| {
-            BelltowerError::Config("Invalid account service CA certificate.".into())
-        })?;
-        builder = builder.add_root_certificate(cert);
-    }
-    let http = builder
-        .build()
-        .map_err(|_| public_error(KeyError::Unavailable))?;
-    let body = serde_json::json!({"verifier": verifier, "target": target});
-    let wait = async {
-        loop {
-            let response = http
-                .post(claim.clone())
-                .json(&body)
-                .send()
-                .await
-                .map_err(|_| BelltowerError::Auth("Could not reach the account service.".into()))?;
-            match response.status() {
-                reqwest::StatusCode::OK => {
-                    let copy: AccountCopy = response
-                        .json()
-                        .await
-                        .map_err(|_| public_error(KeyError::Invalid))?;
-                    let current = BelltowerConfig::load(None)?;
-                    return install_account_copy(&current, kind, id, copy, storage)
-                        .map_err(public_error);
-                }
-                reqwest::StatusCode::ACCEPTED => tokio::time::sleep(Duration::from_secs(2)).await,
-                reqwest::StatusCode::NOT_FOUND => {
-                    return Err(BelltowerError::Auth(
-                        "This OpenSci service does not support personal provider keys yet.".into(),
-                    ));
-                }
-                _ => {
-                    return Err(BelltowerError::Auth(
-                        "Account approval was unavailable. Start a new request.".into(),
-                    ));
-                }
-            }
-        }
-    };
-    let approval = tokio::time::timeout(Duration::from_secs(300), wait);
-    let result = if super::setup_menu::in_chat() && bt_tui::interactive() {
-        bt_tui::wait_for_approval(approval).await?
-    } else {
-        approval.await
-    };
-    result.map_err(|_| BelltowerError::Auth("Account key approval expired.".into()))?
+    Ok(false)
 }
 
 fn public_error(error: KeyError) -> BelltowerError {

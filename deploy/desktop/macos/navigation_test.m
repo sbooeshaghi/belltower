@@ -67,7 +67,6 @@ static NSUInteger documentLoads;
 @property(nonatomic, copy) NSString *account;
 @property(nonatomic, copy) NSArray *hosts;
 @property(nonatomic, copy) void (^pendingAccount)(NSDictionary *, NSInteger);
-@property(nonatomic, copy) void (^pendingKeys)(NSDictionary *, NSInteger);
 @end
 @implementation TestDesktop
 - (WorkspaceWebView *)makeWorkspaceView {
@@ -84,7 +83,8 @@ static NSUInteger documentLoads;
     check(!self.personal.superview, @"private chat must not start or poll the Docker host");
 } // No Docker or host enrollment in the navigation test.
 - (void)startPersonalServer:(NSURL *)program project:(NSURL *)project data:(NSURL *)data {
-    check([project.lastPathComponent isEqual:@"Belltower"], @"a default project is supplied");
+    check(self.accountProfile.length == 64 && [project.lastPathComponent isEqual:self.accountProfile]
+          && [data.lastPathComponent isEqual:self.accountProfile], @"the verified account owns the project and journal");
     [super startPersonalServer:program
                        project:[self.state URLByAppendingPathComponent:project.lastPathComponent]
                           data:data];
@@ -94,14 +94,11 @@ static NSUInteger documentLoads;
     else if (!self.account.length) reply(nil, 401);
     else reply(@{@"subject":self.account, @"hosts":self.hosts ?: @[]}, 200);
 }
-- (void)accountPath:(NSString *)path post:(NSDictionary *)post reply:(void (^)(NSDictionary *, NSInteger))reply {
-    check([path isEqual:@"/connect/keys/list"] && !post, @"inventory is a read-only account request");
-    self.pendingKeys = reply;
-}
-- (void)accountRequest:(BOOL)logout reply:(void (^)(NSDictionary *, NSInteger))reply {
-    check(logout, @"Only the sign-out fixture can end this session");
-    self.account = @"";
-    reply(nil, 200);
+- (NSMutableDictionary *)controllerEnvironment {
+    NSMutableDictionary *env = [super controllerEnvironment];
+    // Navigation uses router.example. Native controllers use the disposable HTTPS issuer.
+    env[@"BELLTOWER_ACCOUNT_ORIGIN"] = NSProcessInfo.processInfo.environment[@"BELLTOWER_ACCOUNT_ORIGIN"];
+    return env;
 }
 @end
 
@@ -109,6 +106,7 @@ static TestDesktop *launch(NSString *base, NSUserDefaults *prefs, NSString *acco
     @autoreleasepool {
         TestDesktop *app = [TestDesktop new];
         app.origin = @"https://router.example";
+        app.accountProfile = [@"" stringByPaddingToLength:64 withString:@"d" startingAtIndex:0];
         app.account = account;
         app.directory = [[WorkspaceDirectory alloc] initWithOrigin:app.origin defaults:prefs];
         app.navigationWorld = [WKContentWorld worldWithName:@"Belltower workspace navigation"];
@@ -173,7 +171,7 @@ static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString 
         return app.personalPort && !app.personal.loading &&
             [js(app.personal, @"!!document.getElementById('draft-input')?.getClientRects().length",page) boolValue];
     }, @"the packaged server opens a private composer in WebKit");
-    check([js(app.personal, @"document.getElementById('draft-project').title.endsWith('/Belltower') && "
+    check([js(app.personal, @"document.getElementById('draft-project').title.endsWith('/'+'d'.repeat(64)) && "
          "!document.querySelector('dialog[open]') && document.cookie === '' && "
          "!window.webkit.messageHandlers.desktop",page) boolValue], @"no invitation, setup gate or host bridge");
     js(app.personal, @"const first=document.getElementById('draft-input'); first.value='Private draft';"
@@ -205,7 +203,7 @@ static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString 
         initWithSource:@"localStorage.freshHost='1';localStorage.firstName='Personal'"
         injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     app.account = @"person-a";
-    js(app.personal, @"document.querySelector('#settings-account [data-account-action]').click()",page);
+    [app checkJoinedAccount];
     until(^BOOL { return app.personal.superview && [app.directory.accountSubject isEqual:@"person-a"]; },
           @"account sign-in returns to the private chat");
     js(app.personal, @"void fetch('/sessions',{method:'POST',headers:{'X-Belltower-Workspace':'1','Content-Type':'application/json'},"
@@ -253,16 +251,36 @@ static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString 
         "value:'private',kind:'chat',id:'%@'})",app.privateCatalog[0][@"id"]], app.navigationWorld);
     until(^BOOL { return app.personal.superview && [js(app.personal,@"location.search.includes('task=')",page) boolValue]; },
           @"a local row from the remote sidebar opens the local chat");
-    js(app.personal, @"document.querySelector('#account-menu [data-account-action]').click()",page);
-    until(^BOOL { return !app.directory.accountSubject && [js(app.personal,
-        @"!document.querySelector('#chats').shadowRoot.textContent.includes('Lab notes') && "
-          "document.querySelector('#chats').shadowRoot.querySelector('slot')!==null",page) boolValue]; },
-          @"sign-out removes the remote list without losing private history");
     NSTask *server = app.personalServer;
+    [app lockAccount];
+    check(!app.personal && !app.directory.accountSubject && !app.privateCatalog.count &&
+          !app.recentViews.count, @"sign-out clears private history and warm remote views");
     [app applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification object:NSApp]];
     until(^BOOL { return !server.running; }, @"the private server exits with the app");
     [app.window orderOut:nil];
     NSLog(@"PASS private first launch and provider setup in WebKit");
+
+    // Use the bundled account helper and real ephemeral HTTPS session for the native gate.
+    TestDesktop *signedApp = launch(base, prefs, @"0000-0000-0000-0001");
+    signedApp.accountProfile = nil;
+    signedApp.origin = NSProcessInfo.processInfo.environment[@"BELLTOWER_ACCOUNT_ORIGIN"];
+    signedApp.resources = [[NSURL fileURLWithPath:bundle] URLByAppendingPathComponent:@"Contents/Resources"];
+    signedApp.state = [[NSURL fileURLWithPath:profile] URLByAppendingPathComponent:@"Verified/WorkspaceHost"];
+    [signedApp showPersonal:nil];
+    check(!signedApp.personal && !signedApp.personalServer, @"no private view or server before verification");
+    [signedApp runAccount:@"status"];
+    until(^BOOL {
+        return signedApp.personalPort && [signedApp.accountSubject isEqual:signedApp.account] &&
+            !signedApp.personal.loading && [js(signedApp.personal, @"!!document.getElementById('draft-input')",page) boolValue];
+    }, @"the verified session opens the real composer");
+    NSTask *verifiedServer = signedApp.personalServer;
+    [signedApp signOut];
+    until(^BOOL { return !signedApp.accountHelper && !verifiedServer.running; }, @"logout terminates the controller");
+    [signedApp runAccount:@"status"];
+    until(^BOOL { return !signedApp.accountHelper; }, @"signed-out status resolves");
+    check(!signedApp.accountProfile && !signedApp.personal && !signedApp.personalServer, @"reopening requires sign-in");
+    [signedApp.window orderOut:nil];
+    NSLog(@"PASS native sign-in gate, profile binding and logout");
 }
 
 static void checkPreparation(NSString *base, NSUserDefaults *prefs) {
@@ -306,25 +324,6 @@ static void checkPreparation(NSString *base, NSUserDefaults *prefs) {
     check(documentLoads == before+2, @"a click during preparation does not connect twice");
     [app showPersonal:nil];
     app.origin = @"https://opensci.chat";
-    NSDictionary *request = @{@"action":@"accountKeys", @"subject":@"person-a"};
-    NSDictionary *target = @{@"kind":@"search", @"id":@"exa", @"provider":@"exa", @"endpoint":@"https://api.exa.ai"};
-    NSMutableDictionary *extra = [target mutableCopy];
-    extra[@"key"] = @"must-never-cross-the-bridge";
-    NSDictionary *inventory = @{@"subject":@"person-a", @"keys":@[extra]};
-    __block NSInteger replies = 0;
-    [app privateKeys:request reply:^(id result, NSString *error) {
-        check(!error && [result[@"keys"] isEqual:@[target]], @"only provider metadata reaches the private page");
-        replies++;
-    }];
-    app.pendingKeys(inventory, 200);
-    [app privateKeys:request reply:^(id result, NSString *error) {
-        check(!result && error.length, @"a late inventory response cannot cross an account switch");
-        replies++;
-    }];
-    [app.directory useAccount:@"person-b"];
-    app.pendingKeys(inventory, 200);
-    app.pendingKeys = nil;
-    check(replies == 2, @"both inventory reads finished");
     [app.window orderOut:nil];
 }
 
@@ -593,15 +592,10 @@ int main(int argc, const char **argv) {
         js(app.web, @"window.fetch=async()=>new Response(null,{status:401});void 0", page);
         [app switchWorkspace:keyA destination:app.web.URL];
         until(^BOOL { return app.needsSignIn && app.directory.entries.count == 1; }, @"expired sign-in retains local workspace");
-        check([js(app.home, @"document.getElementById('account-signin').textContent", page)
-                  isEqual:@"Sign in with ORCID"], @"Home offers sign-in when the desktop session expires");
-        check([js(app.home, @"!document.getElementById('remote-account').hidden",page) boolValue],
-              @"the signed-out directory has one sign-in action");
         app.account = @"person-a";
-        js(app.home, @"document.getElementById('account-signin').click()", page);
-        until(^BOOL { return ((FixtureView *)app.web).loginPath && app.onHome && !app.needsSignIn && app.directory.entries.count; },
-              @"sign-in from Home returns to the populated directory");
-        check([((FixtureView *)app.web).loginPath isEqual:@"/connect/login/account"], @"directory sign-in selects no prior host");
+        [app checkJoinedAccount];
+        until(^BOOL { return app.onHome && !app.needsSignIn && app.directory.entries.count; },
+              @"renewing the signed-in account restores its host directory");
         app.account = @"visitor";
         js(app.web, @"localStorage.account='visitor'", page);
         [app switchWorkspace:keyA];

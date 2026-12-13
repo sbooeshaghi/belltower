@@ -382,6 +382,16 @@ fn select_search_backend(
     config: &WebRetrievalConfig,
     credentials: &[WebSearchCredential],
 ) -> Result<Box<dyn WebSearchBackend>> {
+    choose_backend(requested, config, |backend| {
+        search_backend_from_config(backend, credentials)
+    })
+}
+
+fn choose_backend<T>(
+    requested: Option<&str>,
+    config: &WebRetrievalConfig,
+    select: impl Fn(&WebBackendConfig) -> Result<T>,
+) -> Result<T> {
     let requested = requested
         .map(str::to_ascii_lowercase)
         .or_else(|| {
@@ -397,12 +407,25 @@ fn select_search_backend(
         });
 
     if let Some(backend_id) = requested.as_deref() {
-        return configured_search_backend(config, credentials, backend_id);
+        let backend = config
+            .backends
+            .iter()
+            .find(|backend| backend.id.eq_ignore_ascii_case(backend_id))
+            .ok_or_else(|| {
+                BelltowerError::Tool(format!("unsupported web_search backend `{backend_id}`"))
+            })?;
+        if !backend.enabled {
+            return Err(BelltowerError::Tool(format!(
+                "web_search backend `{}` is disabled in config",
+                backend.id
+            )));
+        }
+        return select(backend);
     }
 
     let mut first_error = None;
     for backend in config.backends.iter().filter(|backend| backend.enabled) {
-        match search_backend_from_config(backend, credentials) {
+        match select(backend) {
             Ok(backend) => return Ok(backend),
             Err(error) if first_error.is_none() => first_error = Some(error),
             Err(_) => {}
@@ -416,14 +439,18 @@ fn select_search_backend(
     }))
 }
 
-/// Resolve the backend used for ordinary searches without sending a request.
+/// Use the same selection order as execution without requesting provider keys.
 pub fn effective_web_search_backend(
     config: &WebRetrievalConfig,
-    credentials: &[WebSearchCredential],
+    available: &[&str],
 ) -> Result<String> {
-    Ok(select_search_backend(None, config, credentials)?
-        .name()
-        .to_owned())
+    choose_backend(None, config, |backend| {
+        if available.contains(&backend.id.as_str()) {
+            Ok(backend.id.clone())
+        } else {
+            Err(missing_web_key(backend))
+        }
+    })
 }
 
 /// A bounded operator-initiated authentication test through the real search adapter.
@@ -447,27 +474,6 @@ pub async fn test_search_credential(config: &WebBackendConfig, api_key: String) 
         )
         .await?;
     Ok(())
-}
-
-fn configured_search_backend(
-    config: &WebRetrievalConfig,
-    credentials: &[WebSearchCredential],
-    backend_id: &str,
-) -> Result<Box<dyn WebSearchBackend>> {
-    let backend = config
-        .backends
-        .iter()
-        .find(|backend| backend.id.eq_ignore_ascii_case(backend_id))
-        .ok_or_else(|| {
-            BelltowerError::Tool(format!("unsupported web_search backend `{backend_id}`"))
-        })?;
-    if !backend.enabled {
-        return Err(BelltowerError::Tool(format!(
-            "web_search backend `{}` is disabled in config",
-            backend.id
-        )));
-    }
-    search_backend_from_config(backend, credentials)
 }
 
 fn search_backend_from_config(
@@ -495,12 +501,14 @@ fn web_api_key<'a>(
         .iter()
         .find(|c| c.backend_id.eq_ignore_ascii_case(&config.id))
         .map(|c| c.api_key.as_str())
-        .ok_or_else(|| {
-            BelltowerError::Tool(format!(
-                "Web search needs a credential for `{}`. Open /setup search in the CLI or Settings → Search in the workspace.",
-                config.id
-            ))
-        })
+        .ok_or_else(|| missing_web_key(config))
+}
+
+fn missing_web_key(config: &WebBackendConfig) -> BelltowerError {
+    BelltowerError::Tool(format!(
+        "Web search needs a credential for `{}`. Open /setup search or Settings → API Keys.",
+        config.id
+    ))
 }
 
 fn web_tool_error(
