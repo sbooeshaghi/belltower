@@ -14,7 +14,7 @@ import zipfile
 
 from aiohttp import DummyCookieJar, web
 from aiohttp.test_utils import TestServer
-from linux_service import healthy
+from linux_service import healthy, preparing_sandbox
 from routed_test_client import login, router_fixture, signed_in
 from test_router import PEOPLE
 from test_native_account import approve_process, command as cli_command, run as checked
@@ -100,10 +100,18 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(logout)
         daemon = await command("run")
         self.addAsyncCleanup(stop, daemon)
-        async with asyncio.timeout(20):
+        # The public archive fetches the worker on first use. Like the launcher,
+        # extend the readiness check only while a controller holds the setup lock.
+        clock = asyncio.get_running_loop().time
+        deadline = clock() + 20
+        async with asyncio.timeout(300):
             while not await healthy(base, state / "server.token"):
                 if daemon.returncode is not None:
                     self.fail((await daemon.stderr.read()).decode())
+                if clock() >= deadline:
+                    self.assertTrue(preparing_sandbox(config), "Server did not become ready within 20s")
+                    print("The controller is still preparing the private sandbox.", flush=True)
+                    deadline = clock() + 20
                 await asyncio.sleep(.05)
         client_token = config / "server-auth" / f"http_127_0_0_1_{port}.token"
         self.assertNotEqual(client_token.read_bytes(), (state/"server.token").read_bytes())
