@@ -262,7 +262,9 @@ def check_headless(executable):
         assert len(provider.requests) == 1, len(provider.requests)
         request, = provider.requests
         assert request["model"] == "gpt-5.4", request["model"]
-        assert [message["content"] for message in request["messages"] if message["role"] == "user"] == [prompt]
+        from test_router import PEOPLE
+        users = [message["content"] for message in request["messages"] if message["role"] == "user"]
+        assert users == [f"[{PEOPLE['first'][0]}] {prompt}"], users
     print("Headless task passed in a project path containing spaces and Unicode.")
 
 

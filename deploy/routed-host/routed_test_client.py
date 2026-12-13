@@ -39,6 +39,15 @@ async def approve_device_in_browser(root, url):
 
 async def router_fixture(root, *, hosts=None, build=None, routes=()):
     cert, key = root / "router.pem", root / "router.key"
+    # System req defaults can add a second basicConstraints extension. Supply
+    # the complete leaf profile so the fixture works across TLS distributions.
+    profile = root / "router.cnf"
+    profile.write_text(
+        "[req]\nprompt = no\ndistinguished_name = subject\nx509_extensions = leaf\n"
+        "[subject]\nCN = localhost\n"
+        "[leaf]\nsubjectAltName = IP:127.0.0.1\nbasicConstraints = critical,CA:FALSE\n",
+        encoding="ascii",
+    )
     subprocess.run(
         [
             "openssl",
@@ -51,12 +60,8 @@ async def router_fixture(root, *, hosts=None, build=None, routes=()):
             "-nodes",
             "-days",
             "1",
-            "-subj",
-            "/CN=localhost",
-            "-addext",
-            "subjectAltName=IP:127.0.0.1",
-            "-addext",
-            "basicConstraints=critical,CA:FALSE",
+            "-config",
+            profile,
             "-keyout",
             key,
             "-out",

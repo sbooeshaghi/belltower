@@ -30,5 +30,4 @@ with tempfile.TemporaryDirectory(dir=destination) as temp:
     shutil.copytree(stage / "gateway-lib", destination / "gateway-lib", dirs_exist_ok=True)
     for name in ("source.tar.gz", "hostctl", "gateway", "runtime.json"):
         os.replace(stage / name, destination / name)
-subprocess.run([root / "bin/belltower", "service", "start"], check=True)
-print(f"Installed. Run {root / 'bin/belltower'} to chat.")
+print(f"Installed. Run {root / 'bin/belltower'} to sign in with ORCID and open a chat.")

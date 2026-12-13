@@ -78,7 +78,6 @@ def application(config, assets, build, *, signin=None):
     owners = config.get("host_owners", {})
     if any(k not in keys or not re.fullmatch(ORCID_ID, v) for k, v in owners.items()):
         raise ValueError("Expected an enrolled host and an ORCID owner.")
-    registry = Registry(keys, owners, config.get("host_registry"))
     if signin is None:
         signin = Orcid(ORCID_SITES[config.get("environment", "production")],
                        config["client_id"], config["client_secret"])
@@ -196,7 +195,7 @@ def application(config, assets, build, *, signin=None):
 
     # Only installation-owned code reaches the guest's browser. Workspace documents
     # and tool output stay data consumed by that code.
-    index = (assets / "index.html").read_text().replace('href="/workspace.css"', 'href="/connect/assets/style.css"').replace(
+    index = (assets / "index.html").read_text(encoding="utf-8").replace('href="/workspace.css"', 'href="/connect/assets/style.css"').replace(
         'href="/workspace/', 'href="/connect/assets/').replace('src="/workspace/app.mjs"', 'src="/connect/bootstrap.mjs"').replace(
         'action="/auth/logout"', 'action="/connect/logout"')
     async def workspace(request):
@@ -244,6 +243,7 @@ def application(config, assets, build, *, signin=None):
                 "img-src 'self' blob: data:; frame-src blob:; media-src blob:"})
 
     app = web.Application(client_max_size=16384)
+    registry = Registry(keys, owners, config.get("host_registry"))
     relay = Relay(registry, account, origin)
     issuer = ORCID_SITES[config.get("environment", "production")]
     path = config.get("host_registry")
@@ -273,7 +273,7 @@ def application(config, assets, build, *, signin=None):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    config = json.loads(Path(os.environ["BT_ROUTE_CONFIG"]).read_text())
+    config = json.loads(Path(os.environ["BT_ROUTE_CONFIG"]).read_text(encoding="utf-8"))
     assets = Path(os.environ.get("BT_ROUTE_ASSETS", HERE.parents[1] / "crates/bt-web/src/workspace"))
     build = Path(os.environ.get("BT_ROUTE_BUILD", HERE / "build"))
     web.run_app(application(config, assets, build), host=os.environ.get("BT_ROUTE_BIND", "127.0.0.1"),

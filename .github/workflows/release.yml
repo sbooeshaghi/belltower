@@ -211,7 +211,7 @@ jobs:
             python3 deploy/desktop/package.py linux --out "dist/${name}/belltower-host" --runtime "$RUNNER_TEMP/runtime" --linux-libc "${target##*-}"
             sh deploy/routed-host/check-linux-release "dist/${name}"
             "dist/${name}/belltower" host status --state "$RUNNER_TEMP/unused-host"
-            python3 deploy/desktop/check-runtime.py "dist/${name}/belltower-host/hostctl" "dist/${name}/belltower-host"
+            python3 deploy/desktop/check-runtime.py "dist/${name}/belltower-host/hostctl" "dist/${name}/belltower-host" "dist/${name}"
           fi
           cp LICENSE "dist/${name}/LICENSE"
           cat > "dist/${name}/README.txt" <<EOF

@@ -59,7 +59,9 @@ jobs:
         run: |
           deploy/routed-host/install --root "$RUNNER_TEMP/belltower-install"
           cd "$RUNNER_TEMP"
-          "$RUNNER_TEMP/belltower-install/bin/belltower" host status --state "$RUNNER_TEMP/unused-host"
+          cli="$RUNNER_TEMP/belltower-install/bin/belltower"
+          "$cli" service status | grep -F 'Private server: stopped'
+          "$cli" host status --state "$RUNNER_TEMP/unused-host" | grep -F 'Remote access: off'
       - name: Test two desktop identities, encrypted invitations, stored keys and a DM across restart
         env:
           BT_TEST_DOCKER: "1"

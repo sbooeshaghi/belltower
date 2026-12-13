@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 
-def main(helper, resources):
+def main(helper, resources, binaries):
     version = json.loads((resources / "runtime.json").read_text())["version"][:16]
     worker = "belltower-desktop-workspace:" + version
     host = "belltower-desktop-host:" + version
@@ -36,7 +36,6 @@ def main(helper, resources):
         # Use the packaged layout so bt-server must discover the helper and
         # verify the runtime archive. No image override, gateway or enrollment.
         bundle = Path(d)
-        binaries = helper.resolve().parent
         for name in ("belltower", "bt-server"):
             shutil.copy2(binaries / name, bundle / name)
         runtime = bundle / "belltower-host"
@@ -73,4 +72,4 @@ def main(helper, resources):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]))
+    main(*map(Path, sys.argv[1:]))

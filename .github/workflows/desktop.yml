@@ -46,7 +46,7 @@ jobs:
         run: |
           deploy/desktop/build-runtime "$RUNNER_TEMP/runtime"
           cargo build --locked -p bt-hostctl -p belltower -p bt-server
-          python3 deploy/desktop/check-runtime.py target/debug/bt-hostctl "$RUNNER_TEMP/runtime"
+          python3 deploy/desktop/check-runtime.py target/debug/bt-hostctl "$RUNNER_TEMP/runtime" target/debug
       - uses: actions/upload-artifact@v4
         with:
           name: runtime-${{ matrix.arch }}
