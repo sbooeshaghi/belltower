@@ -112,6 +112,13 @@ jobs:
           cd "$RUNNER_TEMP/dist"
           ditto -c -k --keepParent Belltower.app "Belltower-$MAC.zip"
           shasum -a 256 "Belltower-$MAC.zip" > "Belltower-$MAC.zip.sha256"
+      # A manual recheck can fix the test harness independently. The signed
+      # archive above is still built entirely from the requested release tag.
+      - name: Use the selected workflow revision for manual acceptance checks
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
       - name: Verify and launch the extracted app
         env:
           MAC: ${{ matrix.name }}

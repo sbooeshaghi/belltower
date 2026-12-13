@@ -26,7 +26,9 @@ async def main():
         if fixture:
             env["TMPDIR"] = temp
         async with identity(root, env) as authorize:
-            if cli.is_file():
+            # On a case-insensitive Mac, "belltower" also resolves to the app's
+            # GUI executable "Belltower". Only launch the exact CLI filename.
+            if cli.name in os.listdir(cli.parent) and cli.is_file():
                 await approve_process(
                     await command(cli, env, root, "login", "--device-auth"), authorize
                 )
