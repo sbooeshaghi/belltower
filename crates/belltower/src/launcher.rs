@@ -467,7 +467,13 @@ pub(crate) fn workspace_helper_mode_for(
 }
 
 pub(crate) async fn server_healthy(server_url: &str) -> bool {
-    let client = reqwest::Client::new();
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    else {
+        return false;
+    };
     let Ok(response) = client
         .get(format!("{server_url}health"))
         .timeout(Duration::from_millis(500))
@@ -523,7 +529,13 @@ pub(crate) async fn server_auth_compatible_with_token_path(
         return false;
     };
 
-    let client = reqwest::Client::new();
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    else {
+        return false;
+    };
     let Ok(response) = client
         .get(format!("{server_url}connections"))
         .header(AUTHORIZATION, auth_value)

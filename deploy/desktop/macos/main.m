@@ -1056,7 +1056,7 @@ static NSString *directPeer(NSURL *url) {
               [self showHome:nil];
               [self
                   showError:error.userInfo[@"WKJavaScriptExceptionMessage"]
-                                ?: @"Could not confirm creation. Check your sandboxes before trying again."];
+                                ?: @"Could not confirm creation. Check your folders before trying again."];
           }];
 }
 - (void)showError:(NSString *)message {

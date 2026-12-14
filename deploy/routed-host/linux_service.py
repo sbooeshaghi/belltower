@@ -244,6 +244,24 @@ async def linked_owner(args):
     return owner
 
 
+async def terminal_chat(args, store, space, owner, root):
+    # Resolve only the signed-in owner's root on the private service. A native
+    # folder, child agent or foreign ID must never fall back to a host invite.
+    async with ClientSession(timeout=ClientTimeout(total=5), trust_env=False) as http:
+        async with http.get(args.url + "/chats", allow_redirects=False,
+                            headers={"Authorization":"Bearer " + args.token.read_text().strip()}) as reply:
+            if reply.status != 200:
+                raise ValueError("Could not verify the chat. Check belltower service status.")
+            sessions = (await reply.json())["sessions"]
+    record = next((s for s in sessions if s["session_id"] == root), None)
+    if record is None:
+        raise ValueError("Open a chat in an isolated folder and send its first message before inviting.")
+    store.import_personal_chats(space, owner, [record])
+    if root not in store.visible(space, owner):
+        raise ValueError("Only your regular chats can be shared.")
+    return record.get("display_name") or root
+
+
 def invite(args):
     def online():
         request = read(args.state / "remote.json")
@@ -257,10 +275,39 @@ def invite(args):
     owner = asyncio.run(linked_owner(args))
     store = Store(args.state / "access.sqlite")
     native = store.personal_workspace(owner)
+    root = os.environ.get("BELLTOWER_INVITE_CHAT")
+    if root is not None:
+        name = asyncio.run(terminal_chat(args, store, native, owner, root))
+        print("Invite to chat · " + "".join(c for c in name if c.isprintable())[:80])
+        print("One guest can read and send messages in this chat.")
+        print("They can browse and download files in this chat’s isolated folder, if available.")
+        if root not in store.human_chats(native):
+            print("In an isolated folder, they can also ask @agent to run tools.")
+        try:
+            if input("Create link? [y/N] ").strip().lower() not in ("y", "yes"):
+                return
+        except EOFError:
+            return
+        space = native
+    else:
+        space = choose_host_access(store, owner, native)
+        if not space:
+            return
+    with locked(args.state / "start.lock", block=True):
+        if online() != request:
+            raise ValueError("The host connection changed. Try again.")
+        binding = read(args.state / "desktop-binding.json")
+        path = binding["origin"] + "/connect/" + binding["pin"] + "/workspace"
+        print("Share this link privately. It expires in 24 hours.")
+        print(invitation_url(path, space, store.invite(space, owner, root=root)))
+
+
+def choose_host_access(store, owner, native):
+    print("Host access allows creating chats. Use /invite inside a chat to share only that conversation.")
     choices = [s for s in store.workspaces(owner, shared_only=True) if s["owner"] == owner and not store.is_host_folder(s["id"])]
     for i, space in enumerate(choices, 1):
         label = ("Shared messages only · no tools or files on this host" if space["id"] == native
-                 else f"{space['name']} · includes tools and all files in this container")
+                 else f"{space['name']} · includes tools and all files in this isolated folder")
         print(f"{i}. {label}")
     try:
         choice = input("Choose access for a one-time invitation (Enter to cancel) ").strip()
@@ -270,14 +317,7 @@ def invite(args):
         return
     if choice not in {str(i + 1) for i in range(len(choices))}:
         raise ValueError("No invitation created. Choose a listed number.")
-    space = choices[int(choice) - 1]["id"]
-    with locked(args.state / "start.lock", block=True):
-        if online() != request:
-            raise ValueError("The host connection changed. Try again.")
-        binding = read(args.state / "desktop-binding.json")
-        path = binding["origin"] + "/connect/" + binding["pin"] + "/workspace"
-        print("Share this link privately. It expires in 24 hours.")
-        print(invitation_url(path, space, store.invite(space, owner)))
+    return choices[int(choice) - 1]["id"]
 
 
 def remote(args):

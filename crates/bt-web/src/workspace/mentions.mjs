@@ -62,7 +62,7 @@ export function bindMentions(input, trigger, list, choices, onInput, includeAgen
     const query = match[1].toLowerCase();
     start = prefix.lastIndexOf('@');
     const people = choices();
-    const options = includeAgent ? [{name:'Agent',alias:'@agent',subject:''}, ...people] : people;
+    const options = (typeof includeAgent === 'function' ? includeAgent() : includeAgent) ? [{name:'Agent',alias:'@agent',subject:''}, ...people] : people;
     items = options.filter(item =>
       [item.name,item.alias,item.subject].some(value => value.toLowerCase().includes(query)));
     if (!items.length) return close();

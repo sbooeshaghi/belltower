@@ -712,6 +712,34 @@ struct PreparedLaunch {
     launched_server: Option<Child>,
 }
 
+/// The supervisor probes with its gateway credential. Verify the terminal's own
+/// identity using the same endpoint, token selection and transport as bt-tui.
+async fn check_terminal_access(url: &str, token_file: Option<&Path>) -> Result<()> {
+    let client = headless_client(url, token_file)?;
+    let reason = match tokio::time::timeout(Duration::from_secs(5), client.connections()).await {
+        Ok(Ok(_)) => return Ok(()),
+        Err(_) => "The private server took more than 5 seconds to respond. Try again.".to_owned(),
+        Ok(Err(ClientError::Api { status, .. })) if matches!(status.as_u16(), 401 | 403) => {
+            "The server rejected this terminal's token. Check the account and token file."
+                .to_owned()
+        }
+        Ok(Err(ClientError::Api { status, .. })) => {
+            format!("The private server returned HTTP {status}.")
+        }
+        Ok(Err(ClientError::Io(error))) => {
+            format!("Cannot read the terminal's token file ({error}).")
+        }
+        Ok(Err(ClientError::Http(error))) if error.is_decode() => {
+            "The server response was incompatible. Update the CLI and server together.".to_owned()
+        }
+        Ok(Err(ClientError::Http(_))) => "Cannot connect to the private server.".to_owned(),
+        Ok(Err(_)) => "Check the terminal's token file and account.".to_owned(),
+    };
+    Err(BelltowerError::InvalidState(format!(
+        "{reason} Terminal endpoint {url}connections. If this persists, run belltower service stop and start belltower again."
+    )))
+}
+
 async fn run_chat_mode(args: ChatArgs, launch_mode: TuiLaunchMode) -> Result<()> {
     if let Some(server) = &args.server {
         let status = spawn_tui(server, &args, launch_mode)?;
@@ -809,12 +837,7 @@ async fn prepare_runtime(
     };
     let default_server_url = format!("http://{host}:{}/", config.server.port);
     if managed_chat {
-        if !server_auth_compatible(&default_server_url).await {
-            return Err(BelltowerError::InvalidState(
-                "The installed private server is unavailable. Check belltower service status."
-                    .into(),
-            ));
-        }
+        check_terminal_access(&default_server_url, args.token_file.as_deref()).await?;
         return Ok(PreparedLaunch {
             trace,
             connection_id,

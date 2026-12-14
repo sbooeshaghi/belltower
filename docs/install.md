@@ -15,11 +15,11 @@ Open Belltower, sign in with ORCID in the system browser and confirm the matchin
 
 In **New chat**, choose the host, then open the folder menu.
 
-- **New chat folder** creates a new directory inside your private worker. **New sandbox** creates a separate volume for work with other people.
-- **Choose a folder on this Mac** or **Host folders · Only you** uses a real directory and the programs installed on the selected host. Shell commands run with your operating system permissions and can reach other directories you can access. Only your account can open these chats. Start a separate sandbox to collaborate.
+- **New chat folder** creates a new directory inside your private worker. **New isolated folder** creates a separate volume for work with other people.
+- **Choose a folder on this Mac** or **Host folders · Only you** uses a real directory and the programs installed on the selected host. Shell commands run with your operating system permissions and can reach other directories you can access. Only your account can open these chats. Start a chat in an isolated folder to collaborate.
 - In a terminal, run `belltower --native` in the project directory. Resume these chats with `belltower resume --native`. The ordinary launch keeps isolated and native histories separate.
 
-An update keeps each existing private sandbox on its original worker image, container and volume. New sandboxes use the updated image. Keep the original worker and volume so you can reopen existing chats.
+An update keeps each existing isolated folder on its original worker image, container and volume. New isolated folders use the updated image. Keep the original worker and volume so you can reopen existing chats.
 
 Belltower first checks for a working local engine. On a supported Mac it can prepare a dedicated Colima VM. On Linux it can install a rootless engine under `~/.local/share/belltower/engine` if user namespaces, subordinate IDs and the UID/GID mapping helpers are available. The first download can take several minutes. Installation never needs sudo or a change to group membership. If the host lacks these prerequisites you can use a private host folder, use a different host or chat without files. An existing isolated history stays bound to its original engine and volume.
 
@@ -67,11 +67,15 @@ The first chat starts a private server. Type a message and press Return. If a mo
 - Choose **/setup → Model provider**, then pick a provider. [Use a saved account key](#reuse-a-personal-key), add one or connect a local model. Web search is optional.
 - Choose **/resume** to find a recent chat or **/new** to start another. Press `?` at an empty prompt to see shortcuts. Esc stops a running reply. Use `/quit` to exit.
 
-Use `/host` to enable remote access. Open the link and approve the matching host with the same ORCID. Select its name under **New chat** on your Mac. Use `/invite` to add someone. Sign out with `/logout` or `belltower logout`. Sign in again after restarting a Linux machine. Its native session lives in volatile storage.
+Use `/host` to enable remote access. Open the link and approve the matching host with the same ORCID. Select its name under **New chat** on your Mac. Use `/invite` in a conversation to let someone read and send messages there. Only use `belltower host invite` when you want to grant broader access, including creating chats. Sign out with `/logout` or `belltower logout`. Sign in again after restarting a Linux machine. Its native session lives in volatile storage.
 
-Use `belltower host status` to check the connection and `belltower host stop` to disconnect. To retry shared folder setup explicitly, run `belltower service containers`. `belltower service stop` and `belltower service start` control the whole server. Host identity and workspace access live in `~/.belltower-host`. The personal chat journal and provider settings live in the owner's Belltower config directory.
+Use `belltower host status` to check the connection and `belltower host stop` to disconnect. To retry shared folder setup explicitly, run `belltower service containers`. `belltower service stop` and `belltower service start` control the whole server. Host identity and chat access live in `~/.belltower-host`. The personal chat journal and provider settings live in the owner's Belltower config directory.
 
-In **New chat**, choose the host first. Open the folder menu to use a folder there or choose **New sandbox** for a separate project volume. Leave **New chat folder** selected for a fresh directory. The Mac needs no local Docker installation to open files on a Linux host. The file browser can show the host’s available folders before you send a message. After you start a chat, it shows files in that chat’s folder.
+In a hosted chat, click the participant avatars at the top right and choose **Invite to chat**. You can also create a link while composing a new chat. Choose a name if you like and turn off **Include AI agent** for a people-only conversation. Creating a link leaves the draft unsent. The first person who accepts the link within 24 hours can read and send messages in that chat. In an isolated folder, they can also browse and download its files from the right-hand panel, even in a people-only chat. If several chats use that folder, they share the same files. In an isolated AI chat, a guest can type `@agent` to use the chat’s files and tools under the host’s approval policy. The host supplies the key and pays for model use. A chat invitation alone does not grant uploads, terminal access, approvals, access to private host folders or permission to create chats on the host. Previous host access stays in effect.
+
+The app suggests a short name for each new AI chat using one extra model request with the opening text. This may incur a separate charge. The title stays outside the session history and trace. You can rename a chat at any time. Direct messages and people-only chats never request a title.
+
+In **New chat**, choose the host first. Open the folder menu to use a folder there or choose **New isolated folder** for a separate project volume. Leave **New chat folder** selected for a fresh directory. The Mac needs no local Docker installation to open files on a Linux host. The file browser can show the host’s available folders before you send a message. After you start a chat, it shows files in that chat’s folder.
 
 A [rootless Docker engine](https://docs.docker.com/engine/security/rootless/) can run as the Linux user who runs Belltower. Belltower remembers its managed engine. A manually configured service needs access to the same engine on every restart. Check resource controls before sharing a host. If `docker info` reports `Cgroup Driver: none`, rootless Docker ignores the per-container CPU, memory and process limits. See [Docker’s resource requirements](https://docs.docker.com/engine/security/rootless/tips/#limiting-resources).
 
@@ -210,7 +214,7 @@ A provider-reported charge takes precedence, including an explicit zero.
 Belltower records the configured rates with each matching request and applies
 them to the token usage reported for that call. Changes to the configuration
 apply to future requests. The installation administrator sets these rates for
-hosted workspaces.
+hosted chats.
 
 ## Headless Use
 
@@ -246,6 +250,12 @@ belltower run --server http://127.0.0.1:7400 --token-file ./private-client.token
 - If the launcher cannot find a helper, install it with the source commands
   above or put the extracted binaries in the same directory.
 - When signed out, run `belltower login`. Configure a model with `belltower provider connect <connection>`.
+- If the Linux service reports running but chat cannot connect, check the
+  terminal's own account on the default port with
+  `"$HOME/.local/bin/bt-tui" --server http://127.0.0.1:7400/ connections >/dev/null`.
+  The service checks its own connection separately. If the terminal check
+  succeeds, `belltower chat --server http://127.0.0.1:7400/` opens the running
+  server directly. If you configured another port, use it in both commands.
 - The local server port is busy: stop the existing Belltower server, or
   update the port in your signed-in profile’s `config.toml`.
 - Local model readiness fails: start your local OpenAI-compatible

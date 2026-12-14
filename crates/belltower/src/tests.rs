@@ -649,6 +649,58 @@ fn stale_helper_dependency_source_forces_cargo_run_helpers() {
 }
 
 #[tokio::test]
+async fn terminal_probe_distinguishes_slow_start_from_missing_or_rejected_credentials() {
+    async fn connections(headers: axum::http::HeaderMap) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        match headers.get("authorization").and_then(|v| v.to_str().ok()) {
+            Some("Bearer owner") => {
+                tokio::time::sleep(Duration::from_millis(850)).await;
+                Json(json!({"connections":[]})).into_response()
+            }
+            Some("Bearer redirect") => {
+                axum::response::Redirect::temporary("/elsewhere").into_response()
+            }
+            _ => (axum::http::StatusCode::UNAUTHORIZED, "private diagnostic").into_response(),
+        }
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        serve(
+            listener,
+            Router::new().route("/connections", get(connections)),
+        )
+        .await
+        .unwrap()
+    });
+    let file = NamedTempFile::new().unwrap();
+    for (token, reason) in [("bad", "rejected"), ("redirect", "307")] {
+        fs::write(file.path(), token).unwrap();
+        let error = super::check_terminal_access(&url, Some(file.path()))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(reason) && !error.contains("private diagnostic"),
+            "{error}"
+        );
+    }
+    fs::write(file.path(), "owner").unwrap();
+    super::check_terminal_access(&url, Some(file.path()))
+        .await
+        .unwrap();
+    let path = file.path().to_owned();
+    drop(file);
+    assert!(
+        super::check_terminal_access(&url, Some(&path))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("token file")
+    );
+}
+
+#[tokio::test]
 async fn server_auth_compatible_checks_current_token_against_running_server() {
     async fn protected(headers: axum::http::HeaderMap) -> axum::http::StatusCode {
         let auth_ok = headers

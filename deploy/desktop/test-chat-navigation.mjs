@@ -24,8 +24,8 @@ const sessions = {
 const file = (route, space) => route === clone ? 'clone.csv' : space === first ? 'plate.csv' : 'coefficients.txt';
 const plate = 'well,condition,count\nA01,Control,12\nA02,Control,14\nB01,Treated,19\nB02,Treated,23\n';
 const audiences = new Map(), posts = [], roots = [], errors = [], invitations = [];
-let subject = owner, failFirstPost = true;
-const guestRequests = new Set();
+let subject = owner, failFirstPost = true, chatGuest = false;
+const guestRequests = new Set(), invitedChats = new Set([labChat]);
 const keyTarget = {kind:'model',id:'openrouter',provider:'openrouter',endpoint:'https://openrouter.ai/api/v1'};
 let modelKey = {scope:'a'.repeat(64),kind:'model',id:'openrouter',label:'OpenRouter',configured:false,stored:false,writable:true,account_available:false,account_target:keyTarget};
 let grants = 0;
@@ -52,8 +52,14 @@ try {
         contentType:'text/html',body:`<script>location.replace('${host}')</script>`});
       if (path === '/connect/transport.mjs') return intercept.fulfill({contentType:'text/javascript',body:`
         export async function openWorkspaceSession() {
-          const request = (path, init) => fetch(path, {...init, headers:{...init?.headers, 'X-Fixture-Host':location.pathname}});
-          return {request, account:{subject:${JSON.stringify(subject)}}};
+          const request = (path, init) => {
+            // The routed transport returns the original 303 without browser redirects.
+            if (path === '/join/'+'a'.repeat(43) && init.method === 'POST') {
+              return new Response(null,{status:303,headers:{Location:'/workspace?space=${first}&task=${labChat}'}});
+            }
+            return fetch(path, {...init, headers:{...init?.headers, 'X-Fixture-Host':location.pathname}});
+          };
+          return {request, account:{name:${JSON.stringify(subject === owner ? 'Sina' : 'Lior')},subject:${JSON.stringify(subject)}}};
         }`});
       const name = path.split('/').at(-1);
       const source = path.startsWith('/connect/assets/') ? new URL(name,assets) : new URL('../routed-host/'+name,import.meta.url);
@@ -86,15 +92,19 @@ try {
     if (!sessions[route]) return intercept.fulfill({status:404});
     const members = [{subject:owner,name:'Sina'}, {subject:lior,name:'Lior'}];
     if (duplicateName) members.push({subject:'other-lior',name:'Lior'});
+    if (path === '/api/invitations/preview' && chatGuest) {
+      assert.equal(req.postDataJSON().token,'a'.repeat(43));
+      return json({task:labChat,space:first,title:'Lab notes',owner:'Sina',host:'Atlas',people_only:false,guest_agent:true,guest_files:true});
+    }
     if (path === '/api/workspace') {
       const space = url.searchParams.get('space') || first;
       if (space === first && route === host) members.push({subject:'alice',name:'Alice'});
-      return json({live:true,project_root:'/workspace',hosted:{
-        space, text_only:textOnly, project_folders:!textOnly, reasoning_levels:true, connection_id:"openrouter", spaces:spaces.filter(s => sessions[route][s.id]), account:{subject,name:subject === owner ? 'Sina Test' : 'Lior Test',can_manage_provider_keys:subject===owner}, members,
+      return json({live:true,sandbox:chatGuest,project_root:'/workspace',hosted:{
+        space, host_name:chatGuest ? 'Atlas' : undefined, host_owner:chatGuest ? {subject:owner,name:'Sina'} : undefined, chat_only:chatGuest, guest_agent:chatGuest, text_only:textOnly || chatGuest, project_folders:!textOnly && !chatGuest, reasoning_levels:true, connection_id:"openrouter", spaces:spaces.filter(s => sessions[route][s.id] && (!chatGuest || s.id === first)).map(s => ({...s,chat_only:chatGuest,owner_name:chatGuest ? 'Folder creator' : 'Sina'})), account:{subject,name:subject === owner ? 'Sina Test' : 'Lior Test',can_manage_provider_keys:subject===owner}, members:chatGuest ? [] : members,
       }});
     }
-    if (path === '/api/spaces/'+first+'/invite' && req.method() === 'POST') {
-      invitations.push({route,space:first});
+    if (path.startsWith('/api/spaces/'+first+'/chats/') && path.endsWith('/invite') && req.method() === 'POST') {
+      invitations.push({route,space:first,chat:path.split('/')[5]});
       return json({url:site+route+'#invite='+'a'.repeat(43)+'&space='+first});
     }
     if (path === '/api/admin/credentials') return json({credentials:[modelKey]});
@@ -118,6 +128,8 @@ try {
     }
     if (part === 'chats' && workspaceError) return intercept.fulfill({status:503,contentType:'text/plain',body:workspaceError});
     if (part === 'chats') {
+      if (chatGuest) return json({sessions:chats.filter(s => invitedChats.has(s.session_id))
+        .map(({project_root,...chat}) => chat),members:[],incoming:{}});
       if (space === first && route === host) members.push({subject:'alice',name:'Alice'});
       return json({sessions:chats.map(chat => ({updated_at:space === first ? '2026-12-01' : '2026-12-03',...chat})),
         members,incoming:{},direct_incoming:{},direct_updated:space === first ? {[lior]:'2026-12-02'} : {}});
@@ -142,6 +154,7 @@ try {
       const data = req.postDataJSON(), root = session(randomUUID(),data.display_name);
       root.project_root = data.project ? '/workspace/'+data.project : '/workspace';
       root.model_id = data.model_id;
+      root.people_only = Boolean(data.people_only);
       roots.push({route,space,root,data}); chats.unshift(root); audiences.set(root.session_id,data.audience);
       return json({session:root,branch:{branch_id:branch}});
     }
@@ -170,8 +183,17 @@ try {
       }
       return json({root_session_id:id,total:usage,sessions:[{session_id:id,usage}]});
     }
-    if (action === 'audience') return json({readers:audiences.get(id)?.map(subject => ({subject})) ?? null});
-    if (action === 'directory') return json({entries:[selected?.project_root === '/workspace/Proofs' ? 'Proof.lean' : file(route,space)],more:false});
+    if (action === 'audience') {
+      const ids = audiences.get(id);
+      return json({readers:chatGuest ? members.slice(0,2) : ids ? members.filter(m => ids.includes(m.subject) || m.subject === subject) : null});
+    }
+    if (action === 'directory') {
+      const name = selected?.project_root === '/workspace/Proofs' ? 'Proof.lean' : file(route,space);
+      const folder = url.searchParams.get('path');
+      const entries = folder === 'Notes' ? ['Protocol.txt'] : name === 'plate.csv' ? [name,'Notes/'] : [name];
+      return json({entries,more:false});
+    }
+    if (action === 'file' && url.searchParams.get('path') === 'Notes/Protocol.txt') return intercept.fulfill({body:'Count each well once.'});
     if (action === 'file' && url.searchParams.get('path') === 'plate.csv') return intercept.fulfill({contentType:'text/csv',body:plate});
     if (path.endsWith('/chat/search')) {
       const query = url.searchParams.get('q');
@@ -259,7 +281,7 @@ try {
   }
   assert.equal(await page.locator('#draft-environment').isVisible(),false);
   await page.locator('#draft-project').click();
-  await page.locator('#draft-environment').getByRole('button',{name:'New sandbox…'}).click();
+  await page.locator('#draft-environment').getByRole('button',{name:'New isolated folder…'}).click();
   await page.locator('#spaces-dialog #space-name').waitFor();
   await page.keyboard.press('Escape');
   await firstMessage.fill('/');
@@ -348,7 +370,8 @@ try {
       for (const id of ['stop-turn','edit-budget','add-agent']) assert.equal(await page.locator('#'+id).isVisible(),false,id);
       assert.equal(await page.locator('#chat-folder').isDisabled(),true);
       if (!(await page.locator('#details').isVisible())) await page.locator('#show-details').click();
-      for (const selector of ['#launch-form','[data-page=files]','[data-page=terminal]'])
+      assert.equal(await page.locator('#file-address').isVisible(),false);
+      for (const selector of ['[data-page=files]','[data-page=terminal]'])
         assert.equal(await page.locator('#browser-home').locator(selector).isVisible(),false,selector);
       const graph = page.locator('#browser-home [data-page=graph]');
       await graph.focus(); await page.keyboard.press('Enter');
@@ -535,7 +558,7 @@ try {
   await chatList.locator('.chat-item[aria-current]').hover();
   const preview = chatList.getByRole('tooltip');
   await preview.waitFor();
-  assert.deepEqual(await preview.locator('span').allTextContents(), ['Lab notes','workspace','Assay']);
+  assert.deepEqual(await preview.locator('span').allTextContents(), ['Lab notes','Chat folder','Assay · Hosted by you']);
   assert.ok(await preview.locator('time').innerText());
   assert.equal(await chatList.locator('.line>.globe').evaluateAll(icons => new Set(icons.map(i=>i.style.color)).size),1);
   if (process.env.BT_HOVER_SCREENSHOT) await page.screenshot({path:process.env.BT_HOVER_SCREENSHOT});
@@ -570,8 +593,81 @@ try {
   assert.equal(await toolRows.nth(1).getAttribute('open'),null);
   await plateStep.locator(':scope > summary').click();
   await checkFiles('plate.csv');
-  await page.locator('.file-link').getByText('plate.csv',{exact:true}).click();
+  const entries = page.locator('#project-files .file-link');
+  const fileTabs = page.locator('#file-tabs .file-tab');
+  const previousFile = page.locator('#file-back'), nextFile = page.locator('#file-forward');
+  const fileAddress = page.getByLabel('File path',{exact:true});
+  assert.deepEqual(await entries.allTextContents(),['Notes','plate.csv']);
+  assert.equal(await page.locator('#upload-file').isVisible(),true);
+  await page.getByRole('button',{name:'Expand Notes'}).click();
+  await entries.getByText('Protocol.txt').waitFor();
+  assert.equal(await entries.getByText('plate.csv').isVisible(),true,'Expanding keeps siblings in view');
+  await page.getByRole('button',{name:'Collapse Notes'}).click();
+  await previousFile.click();
+  await page.locator('#browser-home').waitFor();
+  await nextFile.click();
+  await entries.first().click();
+  await entries.getByText('Protocol.txt').waitFor();
+  await page.keyboard.press('Enter');
+  const protocolText = page.locator('#file-body').getByText('Count each well once.');
+  await protocolText.waitFor();
+  assert.equal(await fileTabs.count(),1,'Folder and preview share one history');
+  await previousFile.click();
+  await entries.getByText('Protocol.txt').waitFor();
+  await nextFile.click();
+  await protocolText.waitFor();
+  const pathBar = page.locator('#file-crumbs');
+  assert.deepEqual(await pathBar.locator('.path-part').allTextContents(),['/workspace','Notes','Protocol.txt']);
+  assert.equal(await page.locator('#file-address').inputValue(),'/workspace/Notes/Protocol.txt');
+  await pathBar.getByRole('button',{name:'Contents of /workspace/Notes/',exact:true}).click();
+  await page.locator('#path-choices [aria-current=true]').getByText('Protocol.txt').waitFor();
+  await page.keyboard.press('Escape');
+  const deepPath = '/workspace/Notes/Sequencing runs/December batch/Replicate 3/';
+  const moreFolders = pathBar.getByRole('button',{name:'Show hidden folders'});
+  await page.locator('#file-edit').click();
+  await fileAddress.fill(deepPath);
+  await fileAddress.press('Enter');
+  await moreFolders.waitFor();
+  assert.equal(await pathBar.locator('[aria-current=location]').textContent(),'Replicate 3');
+  assert.ok(await pathBar.evaluate(bar => bar.scrollWidth <= bar.clientWidth &&
+    bar.clientHeight <= bar.querySelector('[aria-current=location]').offsetHeight),
+    'The address fits on one line without horizontal scrolling');
+  await page.locator('#focus-browser').click();
+  await moreFolders.waitFor({state:'hidden'});
+  assert.deepEqual(await pathBar.locator('.path-part:visible').allTextContents(),
+    ['/workspace','Notes','Sequencing runs','December batch','Replicate 3']);
+  await page.locator('#focus-browser').click();
+  await moreFolders.click();
+  await page.locator('#path-choices').getByRole('button',{name:'Sequencing runs',exact:true}).click();
+  assert.equal(await fileAddress.inputValue(),'/workspace/Notes/Sequencing runs/');
+  await previousFile.click();
+  await page.locator('#file-edit').click();
+  assert.equal(await fileAddress.inputValue(),deepPath);
+  await fileAddress.press('Escape');
+  await previousFile.click();
+  await protocolText.waitFor();
+  await pathBar.getByRole('button',{name:'Notes',exact:true}).click();
+  await entries.getByText('Protocol.txt').waitFor();
+  await page.keyboard.press('Backspace');
+  await entries.getByText('plate.csv').waitFor();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
   const fileCell = page.locator('#file-body').getByText('A01',{exact:true});
+  await fileCell.waitFor();
+  await page.locator('#file-meta').getByText('4 rows · 3 columns',{exact:false}).waitFor();
+  await page.locator('#file-edit').click();
+  await fileAddress.fill('/workspace/Notes/');
+  await fileAddress.press('Escape');
+  await fileCell.waitFor();
+  await page.locator('#file-edit').click();
+  await fileAddress.fill('/workspace/Notes/');
+  await fileAddress.press('Enter');
+  await entries.getByText('Protocol.txt').click({modifiers:['ControlOrMeta']});
+  await protocolText.waitFor();
+  assert.equal(await fileTabs.count(),2,'Explicitly open a second file tab');
+  await page.getByRole('button',{name:'Close Protocol.txt'}).click();
+  await entries.getByText('Protocol.txt').waitFor();
+  await previousFile.click();
   await fileCell.waitFor();
   const leftToggle = page.locator('#show-sidebar'), rightToggle = page.locator('#show-details');
   const reply = page.getByRole('textbox',{name:'Message',exact:true});
@@ -602,7 +698,7 @@ try {
   await hostsTable.getByRole('columnheader',{name:'Location'}).waitFor();
   if (process.env.BT_HOSTS_SCREENSHOT) await page.screenshot({path:process.env.BT_HOSTS_SCREENSHOT});
   assert.equal(await settingsWorkspaces.getByRole('button',{name:/Sign in/}).count(),0);
-  await settingsWorkspaces.getByRole('button',{name:'New sandbox'}).click();
+  await settingsWorkspaces.getByRole('button',{name:'New isolated folder'}).click();
   await page.locator('#space-name').waitFor();
   await page.keyboard.press('Escape');
   await settingsWorkspaces.getByRole('button',{name:'Join via link'}).click();
@@ -675,7 +771,7 @@ try {
   await rightToggle.press('Enter');
   assert.equal(await leftToggle.getAttribute('aria-expanded'),'false');
   await rightToggle.click(); await rightToggle.click();
-  assert.equal(await page.locator('#file-address').inputValue(),'/plate.csv');
+  assert.equal(await page.locator('#file-address').inputValue(),'/workspace/plate.csv');
   assert.equal(await fileCell.isVisible(),true);
   assert.equal(await reply.inputValue(),'Keep this draft');
   await resize(814);
@@ -710,11 +806,11 @@ try {
   await page.locator('#new-chat').click();
   assert.equal(await page.locator('#title').isVisible(),false, 'A draft does not display a previous chat title');
   const management = page.locator('#manage-space');
-  assert.equal(await management.textContent(),'Sandbox');
+  assert.equal(await management.textContent(),'Folder');
   await management.click();
   if (process.env.BT_SANDBOX_SCREENSHOT) await page.screenshot({path:process.env.BT_SANDBOX_SCREENSHOT});
   assert.deepEqual(await page.locator('#workspace-menu button').allTextContents(),
-    ['Invite to sandbox…','Rename sandbox','Delete sandbox…']);
+    ['Rename folder','Delete folder…']);
   await page.keyboard.press('Escape');
   await page.locator('#workspace-menu').waitFor({state:'hidden'});
   await page.getByRole('textbox',{name:'First message',exact:true}).fill('Unsent in Assay');
@@ -725,12 +821,11 @@ try {
     'Keep the prompt next to the composer on hosted and private drafts');
   await page.locator('#draft-audience').click();
   if (process.env.BT_PEOPLE_SCREENSHOT) await page.screenshot({path:process.env.BT_PEOPLE_SCREENSHOT});
-  await page.getByRole('button',{name:'Invite someone…'}).click();
-  await page.getByRole('heading',{name:'Invite to Assay'}).waitFor();
+  await page.getByRole('button',{name:'Invite to chat…'}).click();
+  await page.getByRole('heading',{name:'Invite to a new chat'}).waitFor();
   assert.equal(invitations.length,0,'Reviewing the destination does not create an invitation');
-  await page.getByRole('button',{name:'Create invite link'}).click();
-  await page.getByLabel('Single-use invitation').waitFor();
-  assert.deepEqual(invitations,[{route:host,space:first}]);
+  await page.getByRole('button',{name:'Create chat and link'}).waitFor();
+  assert.equal(invitations.length,0,'Cancel leaves the draft untouched');
   await page.locator('#spaces-dialog').getByRole('button',{name:'Close'}).click();
   await page.getByLabel('Choose host').selectOption('join');
   await page.getByLabel('Invitation or chat link').fill('https://other.invalid/connect/'+'c'.repeat(64)+'/workspace');
@@ -749,7 +844,7 @@ try {
   await choose(host,second);
   await page.locator('#draft-model').getByText('default',{exact:true}).waitFor();
   await page.locator('#draft-project').click();
-  const filter = page.getByRole('searchbox',{name:'Search folders and sandboxes'});
+  const filter = page.getByRole('searchbox',{name:'Search folders'});
   if (process.env.BT_FOLDER_SCREENSHOT) {
     await page.locator('.folder-choice').getByText('Proofs',{exact:true}).waitFor();
     await page.screenshot({path:process.env.BT_FOLDER_SCREENSHOT});
@@ -801,7 +896,7 @@ try {
   await page.locator('#chat-reasoning select').selectOption('high');
   await page.waitForFunction(() => document.querySelector('#chat-reasoning select').value === 'high');
   assert.equal(await page.locator('#chat-folder span').textContent(),'Proofs');
-  await page.waitForFunction(() => document.getElementById('participants').textContent === 'Members (2)');
+  await page.waitForFunction(() => document.getElementById('participants').getAttribute('aria-label') === 'Members (2)');
   assert.equal(roots[0].data.model_id,'lab/alternate');
   assert.equal(roots[0].root.provider_endpoint,null);
   assert.equal(posts.length,2);
@@ -886,7 +981,7 @@ try {
   // A delayed directory refresh must not turn an addressed note into an agent request.
   const sharedId = roots[0].root.session_id;
   await openRoot(sharedId);
-  await page.waitForFunction(() => document.getElementById('participants').textContent === 'Members (2)');
+  await page.waitForFunction(() => document.getElementById('participants').getAttribute('aria-label') === 'Members (2)');
   await reply.fill('@Lior can you check this?');
   const note = await sendReply(sharedId);
   assert.ok(note.request().url().endsWith('/chat'));
@@ -932,7 +1027,7 @@ try {
   assert.equal(posts.length,beforeRestoredSend);
   duplicateName = false;
   await (await retryAudience).fallback();
-  await page.waitForFunction(() => document.getElementById('participants').textContent === 'Members (2)');
+  await page.waitForFunction(() => document.getElementById('participants').getAttribute('aria-label') === 'Members (2)');
   const restoredSend = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/'+sharedId+'/chat'));
   await reply.press('Enter');
   assert.equal((await restoredSend).postDataJSON().text,'@'+lior+' please check the restored measurements');
@@ -947,8 +1042,9 @@ try {
   assert.equal(await chatList.locator('.line[data-label^="Lab notes —"]').count(),2);
   await group.click();
   assert.equal(await page.locator('#chats .origin').count(),0,'Grouped chats already have a workspace heading');
-  const assay = page.locator('#chats details').filter({hasText:'Assay'});
-  if (!(await assay.evaluate(el => el.open))) await assay.locator('summary').click();
+  const assay = page.locator('#chats .host-section').filter({has:page.getByRole('button',{name:/^Lab notes · Assay/})});
+  await assay.locator('.host-title').waitFor();
+  assert.equal(await page.locator('#chats details').count(),0);
   await assay.getByRole('button',{name:/^Lab notes · Assay/}).click();
   await page.waitForURL(site+workspace(host,first)+'&task='+labChat);
   await page.locator('#chats').getByRole('button',{name:'Direct message with Lior · Assay',exact:true}).click();
@@ -1172,7 +1268,7 @@ try {
   await waitForReply(host,first,labChat);
   await reply.fill(rejectedAgent);
   await reply.press('Enter');
-  await page.locator('#compose-status').getByText('Use a shared sandbox to ask the agent.',{exact:false}).waitFor();
+  await page.locator('#compose-status').getByText('Your invitation allows messages to people only.',{exact:false}).waitFor();
   assert.deepEqual(rejectedPosts,[]);
   page.off('request',watchRejection);
   await open(host,second,otherChat);
@@ -1190,6 +1286,136 @@ try {
   assert.equal(await page.locator('#draft-project-dialog ul').isVisible(),false);
   await page.keyboard.press('Escape');
   textOnly = false;
+  await open(host,second,otherChat);
+  await waitForReply(host,second,otherChat);
+
+  // Keep the roster open while a single-chat guest outside the host directory joins.
+  const watched = site+'/w/'+first+'/sessions/'+labChat+'/audience';
+  const ownerRow = {subject:owner,name:'Sina'};
+  await page.route(watched,r => r.fulfill({json:{readers:[ownerRow],revision:'owner'}}),{times:1});
+  let acceptGuest;
+  const waiting = new Promise(resolve => {acceptGuest = resolve;});
+  await page.route(watched+'?after=owner',acceptGuest,{times:1});
+  subject = owner;
+  await open(host,first,labChat);
+  await waitForReply(host,first,labChat);
+  await page.locator('#chat-agent').waitFor();
+  await page.locator('#participants').click();
+  await page.locator('#invite-members').click();
+  await page.getByRole('heading',{name:'Invite to Lab notes'}).waitFor();
+  await page.getByRole('button',{name:'Create invite link'}).click();
+  await page.getByLabel('Single-use invitation').waitFor();
+  assert.deepEqual(invitations,[{route:host,space:first,chat:labChat}]);
+  await page.locator('#spaces-dialog').getByRole('button',{name:'Close'}).click();
+  await page.locator('#participants[aria-label="Members (1)"]').click();
+  assert.equal(await page.locator('#chat-group').isVisible(),false);
+  await (await waiting).fulfill({json:{readers:[ownerRow,{subject:'guest-9',name:'Maya'}]}});
+  await page.locator('#humans').getByText('Maya',{exact:true}).waitFor();
+  assert.equal(await page.locator('#participants').getAttribute('aria-label'),'Members (2)');
+  assert.equal(await page.locator('#chat-group').textContent(),'2');
+  assert.equal(await page.locator('#chat-agent').textContent(),'1');
+  await page.locator('#chats .line.current .members').waitFor();
+  assert.equal(await page.locator('#agents .glyph').count(),1);
+  assert.equal(await page.locator('#agents .avatar').count(),0);
+  await page.locator('#participants').click();
+  await page.locator('#new-chat').click();
+  await page.locator('#draft-input').fill('Hello everyone');
+  await page.locator('#draft-audience').click();
+  await page.getByLabel('Include AI agent').uncheck();
+  await page.getByRole('button',{name:'Invite to chat…'}).click();
+  const sends = posts.length;
+  await page.getByLabel('Chat name (optional)').fill('Study group');
+  if (process.env.BT_INVITE_SCREENSHOT) await page.screenshot({path:process.env.BT_INVITE_SCREENSHOT});
+  await page.getByRole('button',{name:'Create chat and link'}).click();
+  await page.getByLabel('Single-use invitation').waitFor();
+  const humanId = roots.at(-1).root.session_id;
+  assert.equal(invitations.at(-1).chat, humanId);
+  assert.equal(posts.length,sends,'Creating an invitation never sends the draft');
+  await page.locator('#spaces-dialog').getByRole('button',{name:'Close'}).click();
+  await waitForReply(host,first,humanId);
+  assert.equal(await reply.inputValue(),'Hello everyone');
+  assert.equal(roots.at(-1).root.display_name,'Study group');
+  await reply.press('Enter');
+  await page.waitForFunction(() => document.getElementById('message-input').value === '');
+  assert.equal(posts.at(-1).action,'chat');
+  assert.equal(await page.locator('#chat-agent').isVisible(),false);
+  assert.equal(await page.locator('#change-model').isVisible(),false);
+  assert.equal(await page.locator('#chats .line.current .robot').count(),0);
+  assert.match(await page.locator('#chats .chat-item[aria-current]').getAttribute('aria-description'),/People only/);
+  // The link's root is authoritative, even when a newer chat exists.
+  invitedChats.add(humanId);
+  roots.at(-1).root.project_root = '/workspace/Proofs';
+  chatGuest = true; subject = lior;
+  peer = {json:{connection:'replaced'}};
+  await page.goto(site+host+'#invite='+'a'.repeat(43)+'&space='+first);
+  await page.getByRole('button',{name:'Continue in browser'}).click();
+  await page.getByRole('heading',{name:'Lab notes'}).waitFor();
+  await page.getByText('Hosted by Sina on Atlas').waitFor();
+  await page.getByText('Chat, browse and download files, or ask @agent to run tools.').waitFor();
+  if (process.env.BT_REVIEW_SCREENSHOT) await page.screenshot({path:process.env.BT_REVIEW_SCREENSHOT});
+  await page.getByRole('button',{name:'Join as Lior'}).click();
+  await waitForReply(host,first,labChat);
+  assert.deepEqual((await page.locator('#chats .chat-item').allTextContents()).sort(),['Lab notes','Study group']);
+  assert.equal(await page.locator('#new-chat').isVisible(),false);
+  await rightToggle.waitFor();
+  await page.locator('#details').waitFor();
+  assert.equal(await page.locator('#browser-home [data-page=terminal]').isVisible(),false);
+  await page.locator('#browser-home [data-page=graph]').click();
+  await page.locator('#graph-panel').waitFor();
+  await page.locator('#new-tab').click();
+  await checkFiles('plate.csv');
+  assert.equal(await page.locator('#upload-file').isVisible(),false);
+  await entries.getByText('Notes').click();
+  await entries.getByText('Protocol.txt').click();
+  await protocolText.waitFor();
+  assert.equal(await page.locator('#file-address').inputValue(),'/Notes/Protocol.txt','Guests see a path rooted in this chat');
+  await pathBar.getByRole('button',{name:'Contents of /',exact:true}).click();
+  await page.locator('#path-choices').getByText('plate.csv',{exact:true}).click();
+  await fileCell.waitFor();
+  await rightToggle.click();
+  await page.locator('#details').waitFor({state:'hidden'});
+  await rightToggle.click();
+  await fileCell.waitFor();
+  assert.equal(await page.locator('#chat-folder').isVisible(),false);
+  assert.equal(await page.locator('#chat-workspace-label').textContent(),'Atlas');
+  await page.locator('.task-header #participants[aria-label="Members (2)"]').waitFor();
+  assert.equal(await page.locator('#chat-group').textContent(),'2');
+  assert.equal(await page.locator('#chat-agent').textContent(),'1');
+  await page.locator('#chats .line.current .members').waitFor();
+  assert.equal(await page.locator('#chats .line.current .counts').textContent(),'21');
+  await page.locator('#chats .line.current .globe.shared-host').waitFor();
+  assert.match(await page.locator('#chats .chat-item[aria-current]').getAttribute('aria-description'),/AI agent.*Hosted by Sina/);
+  await page.locator('#participants').click();
+  await page.locator('#humans').getByText('Sina',{exact:true}).waitFor();
+  if (process.env.BT_GUEST_SCREENSHOT) await page.screenshot({path:process.env.BT_GUEST_SCREENSHOT});
+  assert.equal(await page.locator('#humans button').getByText('Message',{exact:true}).count(),0);
+  assert.equal(await page.locator('#invite-members').isVisible(),false);
+  await page.locator('#participants').click();
+  await reply.fill('I am in the right chat');
+  await reply.press('Enter');
+  await page.waitForFunction(() => document.getElementById('message-input').value === '');
+  assert.equal(posts.at(-1).action,'chat');
+  assert.equal(posts.at(-1).id,labChat);
+  await reply.fill('@agent check the counts');
+  await reply.press('Enter');
+  await page.waitForFunction(() => document.getElementById('message-input').value === '');
+  assert.equal(posts.at(-1).action,'message');
+  assert.equal(posts.at(-1).id,labChat);
+  // Guests can browse people-only chats too. Their previous previews and
+  // history must not carry over even though the listing omits both paths.
+  await page.locator('#chats .chat-item').getByText('Study group',{exact:true}).click();
+  await waitForReply(host,first,humanId);
+  await page.locator('#browser-home').waitFor();
+  assert.equal(await page.locator('#browser-recent').isVisible(),false);
+  assert.equal(await page.locator('#file-body').textContent(),'');
+  await checkFiles('Proof.lean');
+  assert.equal(await page.locator('#upload-file').isVisible(),false);
+  await resize(390);
+  if (await page.locator('#details').isVisible()) await rightToggle.click();
+  await rightToggle.click();
+  await page.locator('#project-files').getByText('Proof.lean',{exact:true}).waitFor();
+  await resize(1280);
+  chatGuest = false; subject = owner; peer = null;
   await open(host,second,otherChat);
   await waitForReply(host,second,otherChat);
 

@@ -7282,7 +7282,7 @@
   "info": {
     "description": "Public HTTP and SSE API for Belltower clients.",
     "title": "Belltower Server API",
-    "version": "0.1.22"
+    "version": "0.1.23"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -9808,6 +9808,15 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "description": "Allow one background model call for the first message to suggest a listing title outside the conversation.",
+            "in": "query",
+            "name": "auto_title",
+            "schema": {
+              "default": false,
+              "type": "boolean"
             }
           }
         ],

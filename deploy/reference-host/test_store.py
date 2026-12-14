@@ -5,6 +5,40 @@ from store import Store
 
 
 class AccessTests(unittest.TestCase):
+    def test_chat_invitation_cannot_broaden_or_outlive_its_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory) / "host.db")
+            for actor in ["owner", "member", "guest"]:
+                store.login(actor, actor)
+            space = store.create("owner", "Study")
+            store.redeem(store.invite(space, "owner"), "member")
+            store.register_chat(space, "group", "owner", None)
+            store.register_chat(space, "private", "owner", [])
+            store.register_chat(space, "other", "member", [])
+            for root in ("other", "missing"):
+                with self.assertRaises(PermissionError):
+                    store.invite(space, "owner", root=root)
+            store.join(store.invite(space, "owner", root="group"), "guest")
+            self.assertEqual({p["subject"] for p in store.audience(space, "group", "guest")},
+                             {"owner", "member", "guest"})
+            self.assertEqual(store.directory(space, "guest"), [])
+            self.assertFalse(store.can_create("guest"))
+            with self.assertRaises(PermissionError):
+                store.register_chat(space, "extra", "guest", [])
+            link = store.invite(space, "owner", root="private")
+            self.assertEqual(store.join(link, "member"), (space, "private"))
+            self.assertEqual(store.visible(space, "member"), {"private", "group", "other"})
+            self.assertEqual(store.visible(space, "guest"), {"group"})
+            stale = store.invite(space, "owner", root="group")
+            store.delete_chat(space, "group", "owner")
+            with self.assertRaises(ValueError):
+                store.join(stale, "guest")
+            self.assertEqual(store.workspaces("guest"), [])
+            store.stop_sharing(space, "owner")
+            with self.assertRaises(ValueError):
+                store.join(link, "member")
+
+
     def test_workspace_membership_and_chat_readers(self):
         with tempfile.TemporaryDirectory() as directory:
             store = Store(Path(directory) / "host.db")

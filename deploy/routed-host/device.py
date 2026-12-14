@@ -123,7 +123,8 @@ class Device:
             self.remote_requests.pop(task, None)
 
     def routes(self):
-        return [web.post("/device/spaces/{space}/share", self.prepare),
+        return [web.post("/device/spaces/{space}/chats/{chat}/share", self.prepare),
+                web.post("/device/spaces/{space}/share", self.prepare),
                 web.get("/device/spaces/{space}/share", self.progress_for),
                 web.post("/device/spaces/{space}/stop", self.stop),
                 web.post("/routed/share", self.confirm)]
@@ -137,8 +138,11 @@ class Device:
 
     async def prepare(self, request):
         space = self.owns(request)
+        root = request.match_info.get("chat")
+        if root is not None and root not in request.app["store"].visible(space, self.subject):
+            raise web.HTTPNotFound()
         self.forget(space)
-        self.pending[space] = (secrets.token_urlsafe(32), time.monotonic() + 600)
+        self.pending[space] = (secrets.token_urlsafe(32), time.monotonic() + 600, root)
         def expire():
             self.forget(space)
             if not self.pending and not request.app["store"].shared() and self.connector:
@@ -149,7 +153,7 @@ class Device:
 
     async def progress_for(self, request):
         space = self.owns(request)
-        token, expires = self.pending.get(space, ("", 0))
+        token, expires, root = self.pending.get(space, ("", 0, None))
         if expires < time.monotonic():
             raise web.HTTPGone(text="Open Share via OpenSci again to continue.")
         data = dict(self.progress)
@@ -170,12 +174,12 @@ class Device:
         space, supplied = body["space"], body["token"]
         if not isinstance(space, str) or not isinstance(supplied, str):
             raise web.HTTPBadRequest()
-        token, expires = self.pending.get(space, ("", 0))
+        token, expires, root = self.pending.get(space, ("", 0, None))
         if expires < time.monotonic() or not hmac.compare_digest(token.encode(), supplied.encode()):
             raise web.HTTPGone(text="Open Share via OpenSci again on the host Mac.")
-        invite = request.app["store"].invite(space, self.subject, enable_sharing=True)
+        invite = request.app["store"].invite(space, self.subject, root=root, enable_sharing=True)
         self.forget(space)
-        return web.json_response({"url": request.app["invite_url"](space, invite)})
+        return web.json_response({"url": request.app["invite_url"](space, invite), **({"task":root} if root else {})})
 
     async def stop(self, request):
         space = self.owns(request)

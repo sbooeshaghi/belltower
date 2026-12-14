@@ -11,7 +11,10 @@ pub(super) struct ChatSetup {
     checked: Option<(ConnectionId, Option<String>)>,
 }
 
-pub(super) fn run(section: &str) -> Result<Option<SetupResult>, Box<dyn Error>> {
+pub(super) fn run(
+    section: &str,
+    session: SessionId,
+) -> Result<Option<SetupResult>, Box<dyn Error>> {
     // Leave stdin and stdout attached to the user's terminal for prompts and masked secrets.
     let result = tempfile::NamedTempFile::new()?;
     let launcher = std::env::current_exe()?
@@ -20,8 +23,12 @@ pub(super) fn run(section: &str) -> Result<Option<SetupResult>, Box<dyn Error>> 
     command.env("BELLTOWER_CHAT_SETUP_RESULT", result.path());
     if matches!(section, "login" | "logout") {
         command.arg(section);
-    } else if matches!(section, "host" | "invite") {
-        command.args(["host", if section == "host" { "manage" } else { section }]);
+    } else if section == "invite" {
+        command
+            .args(["host", "invite"])
+            .env("BELLTOWER_INVITE_CHAT", session.to_string());
+    } else if section == "host" {
+        command.args(["host", "manage"]);
     } else {
         command.arg("setup");
         if !section.is_empty() {

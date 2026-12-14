@@ -9,7 +9,7 @@ import {directMessages, recordedDirectActivity} from './direct-messages.mjs';
 import {markUnread, messageNotices} from './notifications.mjs';
 import {fileBrowser} from './file-browser.mjs';
 import {agentNavigation, eventLabel, workflowLabel} from './agent-graph.mjs';
-import {fileView, treeEntries} from './files.mjs';
+import {fileView} from './files.mjs';
 import {activitySummary, appendChunk, callModel, conversation, isContextMaintenance, kind, reportExcerpt, timestamp, toolLabel, toolOutcome} from './thread.mjs';
 import {applyQueueWindow, bindChatSearch, materializeOnOpen, mergeChatEvents, queueRetryButton, refreshQueueAnchor, sessionChat, snapshotPartial} from './chat-window.mjs';
 import {agentActivity, mentionsAgent, liveClient, messageId, wireTime} from './live.mjs';
@@ -91,6 +91,8 @@ function inspectFile(path, read, live, downloadFile, opened) {
   closeFile();
   activePreview = {path,read,live,downloadFile,opened};
   $('file-body').textContent = 'Opening file…';
+  $('file-body').scrollTo(0,0);
+  $('file-body').setAttribute('aria-label',path);
   $('file-meta').textContent = '';
   $('details-body').hidden = true;
   $('file-preview').hidden = false;
@@ -120,7 +122,7 @@ async function refreshPreview(view) {
       else download.removeAttribute('href');
       if (previous) URL.revokeObjectURL(previous);
       view.etag = etag;
-      view.meta = [size.toLocaleString()+' bytes',caption].filter(Boolean).join(' · ');
+      view.meta = [caption,size.toLocaleString()+(size === 1 ? ' byte' : ' bytes')].filter(Boolean).join(' · ');
       view.opened(view.path);
     }
     $('file-meta').textContent = view.meta || '';
@@ -424,6 +426,8 @@ async function start() {
   const mode = await response.json();
   const hosted = mode.hosted;
   const textOnly = Boolean(hosted?.text_only);
+  const guest = Boolean(hosted?.chat_only);
+  if (guest && location.hash === '#new-chat') history.replaceState(null, '', location.pathname+location.search);
   const live = mode.live ? await connect(hosted, mode.desktop, mode.subject) : null;
   const desktopFolders = mode.desktop && mode.host_folders;
   const toolClient = textOnly || (mode.model_only && !desktopFolders) ? null : live;
@@ -433,7 +437,8 @@ async function start() {
   const accountName = hosted?.account.name || mode.name;
   function display(id) {
     const own = accountId && (id === accountId || id === hosted?.account.orcid);
-    const member = hosted?.members.find(person => person.subject === id)?.name;
+    const member = root?.audience?.find(person => person.subject === id)?.name || hosted?.members.find(person => person.subject === id)?.name ||
+      (hosted?.host_owner?.subject === id && hosted.host_owner.name);
     if (own && accountName && accountName !== accountId && accountName !== hosted?.account.orcid) return accountName;
     const label = member || selected?.names?.[id] || rootNames[id];
     return own && (!label || label === id) ? 'You' : label || id;
@@ -579,39 +584,62 @@ async function start() {
   let syncChatNames = () => {};
   let fileTimer;
   let fileVersion = 0;
-  let listingKey, listingSession, lastDirectoryRoot, folder = '', cursors = [''], fileNotice = '';
+  let listingKey, listingSession, listingPath, lastDirectoryRoot, folder = '', fileNotice = '';
   const expandedFolders = new Set();
   const terminals = workspaceTerminals(live, () => root, () => state.name);
   let browsingContext = 'chat', folderRequest = 0, returnBrowser;
   async function showWorkspaceFolders(side, path, after = '') {
     const request = ++folderRequest;
-    if (!after) {
-      side.replaceChildren(element('h3','Project folders'));
-      if (path) side.append(button('↑ Parent folder',() => browser.open(path.split('/').slice(0,-1).join('/')+'/'),'file-link'));
-    }
-    const status = element('p','Loading…'); status.setAttribute('role','status'); side.append(status);
+    if (!after) side.replaceChildren();
+    const status = element('p','Loading…');
+    status.setAttribute('role','status');
+    side.insertBefore(status,side.querySelector('.control'));
     try {
-      const data = await live.json('/projects?'+new URLSearchParams({path,after}));
+      const {entries,next} = await browserDirectory(path,after);
       if (request !== folderRequest || !status.isConnected) return;
-      status.remove();
-      for (const name of data.folders) side.append(button(name+'/',() => browser.open([path,name].filter(Boolean).join('/')+'/'),'file-link'));
-      if (!after && !data.folders.length) side.append(element('p','No subfolders'));
-      if (data.after) side.append(button('More folders',event => {
-        event.currentTarget.remove(); void showWorkspaceFolders(side,path,data.after);
+      for (const name of entries) status.before(browser.link((path ? path+'/' : '')+name,name.slice(0,-1)));
+      if (!after && !entries.length && !next) status.before(element('p','No subfolders'));
+      if (next) status.before(button('More folders',event => {
+        event.currentTarget.remove(); void showWorkspaceFolders(side,path,next);
       },'text-button'));
-      if (browsingContext === 'draft') side.append(button('Use this folder',() => draft.useFolder(path),'control'));
+      status.remove();
+      if (browsingContext === 'draft' && !after) side.append(button('Use this folder',() => draft.useFolder(path),'control'));
     } catch (error) { if (request === folderRequest) status.textContent = error.message; }
   }
   // The desktop list spans several journals. Capabilities follow the open chat.
+  const peopleOnly = () => Boolean(tasks.get(activeChat)?.people_only);
+  const guestAgent = guest && hosted.guest_agent;
+  const canMentionAgent = () => !peopleOnly() && (!textOnly || guestAgent);
   const chatOnly = () => desktopFolders && root?.session ? root.session.project_root === '/no-files' : mode.model_only;
-  const hasFiles = !textOnly && (!mode.model_only || desktopFolders);
-  const canListProjects = hasFiles && (mode.desktop ? mode.sandbox : hosted?.project_folders);
+  const hasFiles = (!textOnly || (guest && mode.sandbox === true)) && (!mode.model_only || desktopFolders);
+  // Guest listings omit the host path. Scope their tabs to the chat even
+  // when a later workflow snapshot includes a directory name.
+  const fileScope = session => guest ? session.session_id : session.project_root;
+  const canListProjects = !textOnly && hasFiles && (mode.desktop ? mode.sandbox : hosted?.project_folders);
+  function browserBase() {
+    if (!live || guest) return '/';
+    const directory = (browsingContext === 'chat' && root?.session.project_root) || mode.project_root || '/';
+    return directory.replaceAll('\\','/').replace(/\/+$/,'')+'/';
+  }
+  async function browserDirectory(prefix, after = '') {
+    if (!live) return {entries:recordedEntries(prefix)};
+    const path = prefix.replace(/\/$/,'');
+    const query = new URLSearchParams({path,after});
+    if (browsingContext !== 'chat' && canListProjects) {
+      const result = await live.json('/projects?'+query);
+      return {entries:result.folders.map(name => name+'/'),next:result.after};
+    }
+    if (browsingContext !== 'chat' || !hasFiles || chatOnly() || !root?.workspaceReady)
+      throw new Error('This folder is unavailable.');
+    const {entries,more} = await live.json('/sessions/'+root.session.session_id+'/directory?'+query);
+    return {entries,next:more && entries.at(-1)};
+  }
   function browserHome() {
     const available = hasFiles && (browsingContext === 'chat' ? !chatOnly() : !live || canListProjects);
-    $('launch-form').hidden = $('browser-home').querySelector('[data-page=files]').hidden = !available;
+    $('file-location').hidden = $('browser-home').querySelector('[data-page=files]').hidden = !available;
     const hint = $('browser-empty');
     hint.hidden = available;
-    if (!available) hint.textContent = chatOnly()
+    if (!available) hint.textContent = guest ? 'This chat has no shared folder.' : chatOnly()
       ? 'This chat has no files. Choose a folder when starting a new chat to use tools.'
       : textOnly ? 'Files are unavailable for this chat.' : 'Start a chat in your chosen folder to browse its files.';
   }
@@ -620,25 +648,27 @@ async function start() {
     const side = $('browser-panel');
     ++folderRequest;
     browserHome();
-    if (live && browsingContext !== 'chat') {
+    const isFolder = page.kind === 'files' && (!page.path || page.path.endsWith('/'));
+    $('upload-file').hidden = !live || !isFolder || textOnly || browsingContext !== 'chat';
+    const projects = live && browsingContext !== 'chat';
+    if (projects) {
       closeFile(); $('details-body').hidden = $('graph-panel').hidden = true;
       side.replaceChildren(); side.hidden = page.kind === 'home';
       if (page.kind === 'files' && canListProjects) void showWorkspaceFolders(side,page.path.replace(/^\/+|\/+$/g,''));
       else if (!side.hidden) side.append(element('p','Open a chat to use this tool.'));
       return;
     }
-    if (page.kind !== 'files' || !page.path || page.path.endsWith('/')) closeFile();
+    if (page.kind !== 'files' || isFolder) closeFile();
     $('graph-panel').hidden = page.kind !== 'graph' || !selected || Boolean(directContact);
     side.hidden = ['home','files','graph'].includes(page.kind);
     side.replaceChildren();
-    const isFolder = page.kind === 'files' && (!page.path || page.path.endsWith('/'));
     $('details-body').hidden = !isFolder;
     if (page.kind === 'files') {
       const path = page.path;
       if (isFolder) {
         const previous = folder;
         folder = path.replace(/\/$/,'');
-        if (previous !== folder) { fileNotice = ''; cursors = ['']; }
+        if (previous !== folder) fileNotice = '';
         if (live) void loadFiles(true);
         else showRecordedFolder();
       } else if (activePreview?.path !== path) {
@@ -653,24 +683,27 @@ async function start() {
     } else if (page.kind === 'graph') {
       if (live && root?.workspaceReady && !directContact) void refreshWorkflow(root);
     } else if (page.kind === 'matches') {
-      side.append(element('h3','Matching files'),...page.paths.map(path => button(path,() => browser.open(path.slice(1)),'file-link')));
+      side.append(element('h3','Matching files'),...page.paths.map(path => browser.link(path.slice(browserBase().length),path)));
     } else if (page.kind === 'terminal') {
-      if (live && root && !directContact) terminals.show(page,side);
+      if (live && !textOnly && root && !directContact) terminals.show(page,side);
     }
-  }, page => terminals.close(page), hasFiles);
+  }, {dispose:page => terminals.close(page),allowWorkspaceTools:hasFiles,base:browserBase,directory:browserDirectory});
 
+  function recordedEntries(prefix) {
+    return [...new Set(workspace.files.filter(f => f.name.startsWith(prefix))
+      .map(f => f.name.slice(prefix.length).match(/^[^/]+\/?/u)?.[0]).filter(Boolean))];
+  }
   function showRecordedFolder() {
     const prefix = folder ? folder+'/' : '';
-    const entries = new Set(workspace.files.filter(f => f.name.startsWith(prefix))
-      .map(f => f.name.slice(prefix.length).match(/^[^/]+\/?/u)?.[0]).filter(Boolean));
+    const entries = recordedEntries(prefix);
     suggestPaths(prefix,entries);
-    $('files').replaceChildren(...[...entries].sort().map(name => button(name,() => browser.open(prefix+name),'file')));
-    if (!entries.size) $('files').textContent = 'No recorded files here.';
+    browser.listFiles($('files'),entries,prefix);
+    if (!entries.length) $('files').textContent = 'No recorded files here.';
   }
   function suggestPaths(prefix,entries) {
     $('file-paths').replaceChildren(...Array.from(entries,name => {
       const option = element('option');
-      option.value = '/'+prefix+name;
+      option.value = browserBase()+prefix+name;
       return option;
     }));
   }
@@ -681,21 +714,22 @@ async function start() {
   }
   function resetFileListing() {
     ++fileVersion;
-    listingKey = listingSession = null;
+    listingKey = listingPath = listingSession = null;
     $('file-paths').replaceChildren(); $('project-files').replaceChildren();
     $('file-status').textContent = ''; $('file-pages').hidden = true;
   }
   function resetBrowserFolder() {
     const graph = browser.page()?.kind === 'graph';
-    folder = ''; fileNotice = ''; cursors = [''];
+    folder = ''; fileNotice = '';
     expandedFolders.clear();
     browser.reset();
     if (graph) browser.openGraph();
   }
   async function loadFiles(force = false) {
-    if (!hasFiles || chatOnly() || browsingContext !== 'chat' || !live || !root?.workspaceReady || !(mode.project_root || root.session.project_root)) return;
+    if (!hasFiles || chatOnly() || browsingContext !== 'chat' || !live || !root?.workspaceReady) return;
     const id = root.session.session_id;
-    const directory = root.session.project_root || mode.project_root;
+    const directory = fileScope(root.session) || mode.project_root;
+    if (!directory) return;
     if (lastDirectoryRoot !== undefined && lastDirectoryRoot !== directory) {
       resetFileListing();
       resetBrowserFolder();
@@ -705,38 +739,38 @@ async function start() {
     listingSession = id;
     const version = ++fileVersion;
     const list = $('project-files'), status = $('file-status');
+    const page = browser.page();
+    const cursors = page.cursors ??= [''];
     const path = folder, after = cursors.at(-1);
-    const scope = $('workspace-scope').querySelector('code');
-    const location = [directory.replace(/\/$/,''),path].filter(Boolean).join('/');
-    if (scope.textContent !== location) { listingKey = null; $('file-paths').replaceChildren(); list.replaceChildren(); status.textContent = ''; $('file-pages').hidden = true; }
-    scope.textContent = location;
+    if (listingPath !== path) {
+      listingPath = path; listingKey = null;
+      $('file-paths').replaceChildren();
+      list.replaceChildren();
+      $('details-body').scrollTop = 0;
+      status.textContent = 'Loading…';
+      $('file-pages').hidden = true;
+    }
     try {
-      const query = new URLSearchParams({path,after});
-      const {entries,more} = await live.json('/sessions/'+id+'/directory?'+query);
+      const {entries,next} = await browserDirectory(path,after);
       if (version !== fileVersion || root?.session.session_id !== id) return;
       const key = JSON.stringify([id,path,after,entries]);
       if (listingKey !== key) {
         const prefix = path ? path+'/' : '';
         suggestPaths(prefix,entries);
-        list.replaceChildren();
-        if (path) {
-          const parent = element('li');
-          parent.append(button('↑ Parent folder',() => browser.open(path.slice(0,path.lastIndexOf('/')+1)),'file-link'));
-          list.append(parent);
-        }
-        treeEntries(list,entries,prefix,{
-          open:subpath => browser.open(subpath),
-          children:(subpath,after) => live.json('/sessions/'+id+'/directory?'+new URLSearchParams({path:subpath,after})),
-          download:(subpath,folder) => downloadPath(id,subpath,folder),
-          report:error => { status.textContent = error.message; },
-        }, expandedFolders);
+        browser.listFiles(list,entries,prefix,{
+          expanded:expandedFolders,
+          download:async (subpath,folder) => {
+            try { await downloadPath(id,subpath,folder); }
+            catch (error) { if (listingPath === path && root?.session.session_id === id) status.textContent = error.message; }
+          }
+        });
         listingKey = key;
       }
-      $('file-pages').hidden = !more && cursors.length === 1;
+      $('file-pages').hidden = !next && cursors.length === 1;
       $('prev-files').disabled = cursors.length === 1;
-      $('next-files').disabled = !more;
+      $('next-files').disabled = !next;
       $('prev-files').onclick = () => { cursors.pop(); void loadFiles(true); };
-      $('next-files').onclick = () => { cursors.push(entries.at(-1)); void loadFiles(true); };
+      $('next-files').onclick = () => { cursors.push(next); void loadFiles(true); };
       status.textContent = fileNotice || (entries.length ? '' : 'Empty folder');
     } catch (e) { if (version === fileVersion) status.textContent = e.message; }
     finally { if (version === fileVersion) listingSession = null; }
@@ -811,7 +845,8 @@ async function start() {
     const accountClient = liveClient(null, () => location.reload(), '', hosted?.account.subject);
     const owner = !current.host_folders && current.owner === hosted.account.subject;
     workspaceActions = bindSpaces(current, () => hosted.spaces, name => accountClient.json('/api/spaces', {name}), {
-      invite:owner && !hosted.device && !localDesign && (() => accountClient.json('/api/spaces/'+current.id+'/invite', {})),
+      guestFiles:mode.sandbox,
+      invite:owner && !hosted.device && !localDesign && (id => accountClient.json('/api/spaces/'+current.id+'/chats/'+id+'/invite', {})),
       deviceShare:owner && hosted.device && ((action, body) =>
         accountClient.json('/device/spaces/'+current.id+'/'+action, body)),
       rename:owner && !current.native && (name => accountClient.json('/api/spaces/'+current.id+'/name', {name})),
@@ -833,7 +868,7 @@ async function start() {
   }
 
   function chatMembers() {
-    return hosted.members.filter(({subject}) => readers === null || subject === state.name || readers.includes(subject));
+    return root?.audience ?? hosted.members.filter(({subject}) => readers === null || subject === state.name || readers.includes(subject));
   }
 
   let directoryRequest;
@@ -922,7 +957,7 @@ async function start() {
     draft.update();
     $('reply-enable-search').hidden = !personal.searchLocked;
   }) : null;
-  const draft = (hosted || personal) && newChatComposer({
+  const draft = guest ? null : (hosted || personal) && newChatComposer({
     personal,
     hosted, hostFolders:desktopFolders, modelOnly:mode.model_only, sandbox:mode.sandbox, projectBase:mode.project_root, workspaceActions, storageKey, name:memberLabel, refresh:refreshDirectory, enterToSend:() => state.enterToSend,
     connection:draftConnection, reasoningOptions, setEffort,
@@ -940,10 +975,10 @@ async function start() {
       const {session} = await live.json('/sessions/'+view.session.session_id,{...settings,branch_id:view.branch});
       view.session = session; view.draftModelApplied = true; tasks.set(session.session_id,session);
     },
-    async create(display_name, audience, request_id, project, model, budget, native) {
+    async create(display_name, audience, request_id, project, model, budget, native, peopleOnly) {
       const destination = personal
         ? {project_root:native ? project : mode.model_only || project == null ? '' : mode.sandbox ? mode.project_root+(project ? '/'+project : '') : project, connection_id:draftConnection().id, approval_mode:'prompt'}
-        : {audience, request_id, ...(project != null ? {project} : {})};
+        : {audience, request_id, ...(peopleOnly ? {people_only:true} : {}), ...(project != null ? {project} : {})};
       const {session, branch} = await live.json(native && desktopFolders ? '/native/sessions' : '/sessions', {display_name, ...destination,
         ...(Object.keys(budget).length ? {budget} : {}), ...(model ? {model_id:model.model_id} : {})});
       tasks.set(session.session_id, session);
@@ -952,7 +987,11 @@ async function start() {
     },
     resume:(id,branch) => tasks.has(id) ? chatView(tasks.get(id),branch) : null,
     post:postLiveMessage,
-    async opened(id) {
+    async opened(id, unsent) {
+      if (unsent) {
+        Object.assign(replies.get(id),unsent);
+        storeReplyDraft(id,unsent.text);
+      }
       leaveConversationOverlay();
       await openLiveTask(id);
       input.focus();
@@ -1043,7 +1082,7 @@ async function start() {
     const panel = $('session-usage');
     const accountUsage = $('account-usage');
     accountUsage.hidden = true;
-    panel.hidden = !selected;
+    panel.hidden = !selected || peopleOnly();
     if (panel.hidden) { usageMenu.close(); return; }
     const snapshot = live ? root?.usage : workspace.task_usage;
     const id = selected.session.session_id;
@@ -1170,9 +1209,9 @@ async function start() {
   function drawModel() {
     const session = selected?.session;
     const button = $('change-model');
-    button.hidden = !session || ((!live || textOnly) && !session.model_id);
+    button.hidden = !session || peopleOnly() || ((!live || textOnly) && !session.model_id);
     button.disabled = Boolean(textOnly);
-    $('chat-reasoning').hidden = !session || !live || textOnly;
+    $('chat-reasoning').hidden = !session || !live || textOnly || peopleOnly();
     if (button.hidden) return;
     const fallback = live?.connections.find(c => c.id === session.connection_id)?.default_model;
     const id = session.model_id || fallback || 'Model';
@@ -1201,7 +1240,7 @@ async function start() {
   function chatView(session, branch, toolCount) {
     const id = session.session_id;
     if (!replies.has(id)) replies.set(id, {text:readReplyDraft(id)});
-    return {session, branch, toolCount, reply:replies.get(id), name:session.display_name || (session.session_id !== activeChat ? 'Subagent ' + (sessions.size || 1) : 'Task agent'),
+    return {session, branch, toolCount, reply:replies.get(id), name:session.display_name || (session.session_id !== activeChat ? 'Subagent ' + (sessions.size || 1) : 'Agent'),
       chat:sessionChat(live, session.session_id), blocks:[], events:[], eventIds:new Set(), approvals:new Map(), tools:new Map()};
   }
 
@@ -1256,6 +1295,7 @@ async function start() {
         }
         return;
       }
+      root?.audienceWatch?.abort();
       readers = hosted ? [] : null;
       for (const stream of streams.values()) stream.abort();
       streams.clear();
@@ -1271,7 +1311,7 @@ async function start() {
       terminals.reset();
       browserFocused = false;
       resetFileListing();
-      const directory = root.session.project_root;
+      const directory = fileScope(root.session);
       if (directory && directory === lastDirectoryRoot) {
         closeFile();
         if (browser.page()?.kind === 'terminal') browser.navigate({kind:'home'});
@@ -1327,20 +1367,36 @@ async function start() {
     }, 0));
   }
 
-  function loadAudience(task) {
-    if (task.audiencePending) return task.audiencePending;
-    task.audiencePending = live.json('/sessions/'+task.session.session_id+'/audience').then(access => {
-      if (task !== root) return;
-      if (access.readers !== null && !Array.isArray(access.readers)) throw new Error('Could not read the chat members.');
-      readers = access.readers?.map(row => row.subject).filter(id => id !== state.name) ?? null;
-      task.audienceReady = true;
-      renderPeople();
-      restoreAnchor(renderThread);
-      refreshMentionMenu?.();
-    }).catch(error => {
-      if (task === root) setStatus(error.message);
-    }).finally(() => { task.audiencePending = null; });
-    return task.audiencePending;
+  async function loadAudience(task) {
+    if (task !== root || task.audienceWatch) return;
+    const watch = task.audienceWatch = new AbortController();
+    const id = task.session.session_id;
+    let revision;
+    try {
+      while (task === root && !watch.signal.aborted) {
+        const query = revision ? '?after='+encodeURIComponent(revision) : '';
+        const access = await live.json('/sessions/'+id+'/audience'+query, undefined, watch.signal);
+        if (task !== root || watch.signal.aborted) return;
+        if (revision && revision === access.revision) continue;
+        if (access.readers !== null && !Array.isArray(access.readers)) throw new Error('Could not read the chat members.');
+        revision = access.revision;
+        task.audience = access.readers ?? access.members;
+        readers = access.readers?.map(row => row.subject).filter(id => id !== state.name) ?? null;
+        task.audienceReady = true;
+        const item = tasks.get(id);
+        if (item) item.human_count = chatMembers().length;
+        renderPeople();
+        renderChats();
+        restoreAnchor(renderThread);
+        refreshMentionMenu?.();
+        if (!revision) return;
+      }
+    } catch (error) {
+      if (task === root && !watch.signal.aborted) {
+        if (!task.audienceReady) setStatus(error.message);
+        if (!error.status || error.status >= 500) setTimeout(() => loadAudience(task), 2500);
+      }
+    } finally { task.audienceWatch = null; }
   }
 
   function refreshWorkflow(task = root) {
@@ -1830,22 +1886,69 @@ async function start() {
     dialog.showModal();
   }
 
+  function robot() {
+    return $('chat-agent').querySelector('svg').cloneNode(true);
+  }
+
+  function hostId() {
+    return hosted?.host_owner?.subject || hosted?.spaces.find(space => space.id === hosted.space)?.owner || state.name;
+  }
+
+  function presence(summary, ids) {
+    const host = hostId();
+    const others = ids.filter(id => id !== host);
+    const label = 'Members ('+ids.length+')';
+    const description = [display(host)+' (host)', ...others.map(memberLabel)].join(', ');
+    summary.setAttribute('aria-label', label);
+    summary.setAttribute('aria-description', description);
+    summary.title = description;
+    const face = id => {
+      const node = avatar(id);
+      node.title = memberLabel(id)+(id === host ? ' · Host' : '');
+      return node;
+    };
+    const badge = element('span',null,'host-label');
+    badge.append(element('span',display(host)+' · ','host-name'),'Host');
+    summary.replaceChildren(face(host),badge,...others.slice(0,3).map(face));
+    if (others.length > 3) summary.append(element('span','+'+(others.length-3)));
+  }
+
+  function countBadges(humans, agents) {
+    for (const [id, count, label, show] of [
+      ['chat-group',humans,'people',humans > 1],
+      ['chat-agent',agents,agents === 1 ? 'agent' : 'agents',agents > 0],
+    ]) {
+      const marker = $(id);
+      marker.hidden = !activeChat || !show;
+      marker.title = count+' '+label;
+      marker.setAttribute('aria-label',marker.title);
+      marker.querySelector('span').textContent = humans > 1 || count > 1 ? count : '';
+    }
+  }
+
   function renderPeople() {
     const current = hosted?.spaces.find(space => space.id === hosted.space);
     const label = personal || hosted?.device ? 'This Mac' : hosted?.host_name || current?.name || preview?.current.name || location.host;
-    $('chat-workspace-label').textContent = $('dm-workspace-label').textContent = label;
-    $('chat-workspace-label').previousElementSibling.querySelector('use').setAttribute('href',hosted && !hosted.device ? '#i-globe' : '#i-computer');
+    const operator = hosted?.host_owner?.subject ?? current?.owner;
+    const owner = operator === accountId || personal || hosted?.device ? 'You' :
+      hosted?.host_owner?.name || current?.owner_name || hosted?.members.find(m => m.subject === operator)?.name || operator;
+    for (const caption of [$('chat-workspace-label'),$('dm-workspace-label')]) {
+      caption.textContent = label;
+      caption.previousElementSibling.querySelector('use').setAttribute('href',hosted && !hosted.device ? '#i-globe' : '#i-computer');
+    }
+    if (directContact) presence($('dm-members'), [...new Set([state.name,directContact])]);
     $('account-menu-workspace').textContent = $('account-space').textContent = label;
     const path = selected?.session.project_root || root?.session.project_root || mode.project_root;
-    $('chat-workspace-label').title = '';
-    if (chatOnly()) {
-      $('chat-workspace-label').textContent = label+' · Chat only · no tools or files';
-      $('chat-workspace-label').title = 'Start a new chat with a folder to use tools.';
+    $('chat-workspace-label').title = owner === 'You' ? 'Hosted by you' : owner ? 'Hosted by '+owner : label;
+    if (!guest && chatOnly()) {
+      $('chat-workspace-label').title += ' · Start a new chat with a folder to use tools.';
     }
-    $('chat-folder').hidden = !path || chatOnly();
+    $('chat-folder').hidden = textOnly || !path || chatOnly();
     $('chat-folder').disabled = textOnly;
     $('chat-folder').querySelector('span').textContent = path === '/workspace' ? 'Chat folder' : path?.split('/').pop() || '/';
-    $('chat-folder').title = 'Folder · '+(path || '');
+    const locked = mode.sandbox && !current?.host_folders && (!desktopFolders || path?.startsWith('/workspace'));
+    $('chat-folder').querySelector('use').setAttribute('href',locked ? '#i-locked-folder' : '#i-folder');
+    $('chat-folder').title = (locked ? 'Isolated folder · ' : 'Folder · ')+(path || '');
     $('folder-menu').querySelector('strong').textContent = path || '';
     $('invite-members').hidden = !workspaceActions?.invite;
     const chat = !live && localChat();
@@ -1854,28 +1957,35 @@ async function start() {
       [...new Set([...Object.keys(rootNames), ...[...sessions.values()].flatMap(view => view.blocks
         .filter(block => block.role === 'User' && block.author).map(block => block.author))])];
     if (live && !hosted && !names.includes(state.name)) names.push(state.name);
-    const members = selected ? [...sessions.values()] : [];
-    $('task-people').hidden = Boolean(personal && members.length <= 1);
+    const members = selected && !peopleOnly() ? [...sessions.values()] : [];
+    $('task-people').hidden = !activeChat;
+    const host = hostId();
+    const hostIndex = names.indexOf(host);
+    if (hostIndex > 0) names.unshift(...names.splice(hostIndex,1));
+    countBadges(names.length, members.length);
+    const currentChat = tasks.get(activeChat);
+    if (currentChat && members.length && members.length !== (currentChat.agent_count || 1)) {
+      currentChat.agent_count = members.length;
+      renderChats();
+    }
     const key = JSON.stringify([names.map(id => [id, display(id)]), members.map(v => [v.session.session_id,v.name,v.session.model_id])]);
     if (key !== agentsKey) {
       agentsKey = key;
       people = names;
       $('humans').replaceChildren(...names.map(name => {
         const profile = profileButton(name, live && name === state.name);
-        if (!inbox || name === state.name) return profile;
+        if (name === host) profile.append(element('small','Host','host-label'));
+        if (!inbox || name === state.name || (hosted && !hosted.members.some(m => m.subject === name))) return profile;
         const row = element('div',null,'member-row');
         const message = button('Message',() => { $('task-people').open = false; enterDirect(name); },'text-button');
         message.setAttribute('aria-label','Direct message '+display(name)); row.append(profile,message); return row;
       }));
-      const summary = $('participants');
-      summary.querySelector('span').textContent = 'Members ('+names.length+')';
-      summary.title = names.map(display).join(', ');
-      summary.setAttribute('aria-label',summary.textContent);
+      presence($('participants'), names);
       $('agents').replaceChildren(...members.map(view => {
-        const name = view === root ? 'Task agent' : view.name;
+        const name = view === root ? 'Agent' : view.name;
         const id = view.session.session_id;
         const item = button(null, () => { $('task-people').open = false; select(id); }, 'sidebar-item');
-        item.append(avatar(name, 'agent:' + id), element('span', name));
+        item.append(robot(), element('span', name));
         item.title = view.session.model_id || view.session.connection_id;
         item.dataset.id = id;
         return item;
@@ -1888,8 +1998,12 @@ async function start() {
   }
   const folderMenu = dropdown($('folder-menu')), dmPeople = dropdown($('dm-people-menu'));
   $('chat-folder').onclick = event => folderMenu.open(event.currentTarget);
-  $('browse-chat-folder').onclick = () => { folderMenu.close(); browser.open(''); toggleDetails(true); $('file-address').focus({preventScroll:true}); };
-  $('invite-members').onclick = () => { $('task-people').open = false; workspaceActions?.invite?.(); };
+  $('browse-chat-folder').onclick = () => { folderMenu.close(); toggleDetails(true); browser.open(''); };
+  $('invite-members').onclick = () => {
+    $('task-people').open = false;
+    const id = activeChat;
+    if (id) workspaceActions?.invite?.({title:chatTitle(id), agent:!peopleOnly(), resolve:() => id});
+  };
   $('dm-members').onclick = event => {
     const ids = [...new Set([state.name,directContact].filter(Boolean))];
     $('dm-people-menu').replaceChildren(...ids.map(id => profileButton(id,id === state.name)));
@@ -1985,24 +2099,25 @@ async function start() {
     return live.json(modePath(view), {branch_id:view.branch, participant:state.name, automatic});
   }
   function unavailableConversation() {
+    if (guest) { location.replace(workspacePath); return; }
     const url = new URL(location.href);
     url.searchParams.delete('task'); url.hash = 'new-chat';
     history.replaceState(null,'',url); showWorkspacePage();
     $('draft-status').textContent = 'This conversation is no longer available on this host.';
   }
   function showWorkspacePage() {
-    if (!inbox && !personal) return;
+    if (!inbox && !personal && !guest) return;
     let id;
     if (location.hash.startsWith('#dm/')) { try { id = decodeURIComponent(location.hash.slice(4)); } catch {} }
     if (draft && location.hash.startsWith('#dm/') && !roster().includes(id)) return unavailableConversation();
-    directContact = roster().includes(id) ? id : null;
+    directContact = inbox && roster().includes(id) ? id : null;
     $('task-people').open = false; folderMenu.close(); dmPeople.close(); usageMenu.close();
-    $('dm-members').querySelector('span').textContent = 'Members ('+new Set([state.name,directContact].filter(Boolean)).size+')';
+    if (directContact) presence($('dm-members'), [...new Set([state.name,directContact])]);
     inbox?.show(directContact);
     const composing = Boolean(draft && location.hash === '#new-chat');
     draft?.show(composing);
     refreshReasoning();
-    if (composing || personal) $('workspace').hidden = composing;
+    if (composing || personal || guest) $('workspace').hidden = composing;
     const nextContext = directContact ? 'dm/'+directContact : composing ? 'draft' : 'chat';
     if (browsingContext !== nextContext) {
       browserFocused = false;
@@ -2053,7 +2168,7 @@ async function start() {
     const name = display(id);
     return id !== accountId && hosted?.members.some(row => row.subject !== id && row.name === name) ? name+' · '+id : name;
   }
-  if (hosted || !live) inbox = directMessages({live,storageKey:storageKey+'.direct',roster,own:() => state.name,
+  if (!guest && (hosted || !live)) inbox = directMessages({live,storageKey:storageKey+'.direct',roster,own:() => state.name,
     name:memberLabel,avatar,enterToSend:() => state.enterToSend,onSelect:enterDirect,download:textOnly ? null : saveBlob,notices,onView:markVisible,
     render:(block,peer,readEvent) => messageRow(block, '', mentionOptions([...new Set([state.name,peer])]
       .map(subject => ({subject,name:display(subject)}))), readEvent && (event => readEvent(event.event_id)))});
@@ -2196,7 +2311,7 @@ async function start() {
     $('app').classList.toggle('details-open', rightVisible);
     $('app').classList.toggle('browser-focused', rightVisible && browserFocused);
     $('sidebar').hidden = !sidebarOpen;
-    $('toolbar-new-chat').hidden = sidebarOpen;
+    $('toolbar-new-chat').hidden = sidebarOpen || guest;
     $('details').hidden = !rightVisible;
     const focus = $('focus-browser'), focusLabel = browserFocused ? 'Back to chat' : 'Expand file browser';
     focus.title = focusLabel; focus.setAttribute('aria-label',focusLabel);
@@ -2251,7 +2366,7 @@ async function start() {
     if (!$('settings-page').hidden && !sidebarOpen) { $('leave-settings').click(); event.preventDefault(); }
     else if (browserFocused) { $('focus-browser').click(); event.preventDefault(); }
     else if ($('task-people').open) { $('task-people').open = false; $('participants').focus(); }
-    else if (activePreview && $('details').contains(event.target)) { browser.open(folder ? folder+'/' : ''); $('file-address').focus(); }
+    else if (activePreview && $('details').contains(event.target)) { browser.up(); event.preventDefault(); }
     else if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
     else if ($('details').contains(event.target)) toggleDetails(false);
   });
@@ -2272,6 +2387,8 @@ async function start() {
       const name = chatTitle(id), row = element('div',null,'chat-row'); row.dataset.id = id;
       if (live) {
         const summary = chatSummary(tasks.get(id));
+        row.dataset.humanCount = id === activeChat && hosted && root?.audienceReady ? chatMembers().length : summary.humanCount;
+        row.dataset.agentCount = summary.agentCount;
         row.dataset.updated = summary.updated;
         row.dataset.folder = summary.folder;
       } else {
@@ -2279,6 +2396,7 @@ async function start() {
         row.dataset.updated = timestamp(updated).getTime() || 0;
       }
       row.slot = 'chat-'+id;
+      if (tasks.get(id)?.people_only) row.dataset.peopleOnly = 'true';
       const item = button(name, () => { leaveConversationOverlay(); if (live) void openLiveTask(id); else openChat(id); renderChats(); }, 'sidebar-item chat-item');
       markUnread(item, notices?.isUnread('chat/'+id));
       if (id === activeChat && !directContact && location.hash !== '#new-chat') item.setAttribute('aria-current','page');
@@ -2298,6 +2416,9 @@ async function start() {
 
   function renderHeader() {
     const chat = live ? null : localChat();
+    countBadges(root?.audienceReady ? people.length : tasks.get(activeChat)?.human_count || 1, peopleOnly() ? 0 : sessions.size);
+    if (live) input.placeholder = personal ? 'Message the agent…' : guest ? (canMentionAgent() ? 'Message people or ask @agent to run tools…' : 'Message this chat…') :
+      textOnly || peopleOnly() ? 'Message a teammate…' : 'Ask the agent, or @mention a teammate…';
     $('title').disabled = !activeChat;
     $('title').textContent = activeChat ? chatTitle(activeChat) : 'Chats';
     $('recording').hidden = Boolean(live || chat);
@@ -2306,7 +2427,7 @@ async function start() {
       $('checks-panel').hidden = !selected || !checks.length;
       $('archive').hidden = !selected || !workspace.hasArchive;
     }
-    $('add-agent').hidden = !(live && !textOnly && !chatOnly() && root?.branch);
+    $('add-agent').hidden = !(live && !textOnly && !peopleOnly() && !chatOnly() && root?.branch);
     $('browser-home').querySelector('[data-page=terminal]').hidden = !(live && !textOnly && !chatOnly() && root && browsingContext === 'chat');
 
   }
@@ -2345,7 +2466,9 @@ async function start() {
     return loadingConnections;
   }
 
+  $('new-chat').hidden = guest;
   $('new-chat').onclick = async () => {
+    if (guest) return;
     showNotifications(false);
     if (draft) {
       ++switchingTask;
@@ -2467,7 +2590,7 @@ async function start() {
   });
 
   function chatMentions() {
-    const members = hosted?.members ?? people;
+    const members = root?.audience ?? hosted?.members ?? people;
     if (mentionDirectory !== members || mentionAudience !== readers) {
       const visible = hosted ? chatMembers()
         : people.map(id => ({name:display(id),subject:id}));
@@ -2531,8 +2654,10 @@ async function start() {
       const parts = mentionParts(text, people);
       const outgoing = parts.map(part => part.target?.token ?? part.text).join('');
       const agent = mentionsAgent(outgoing);
-      if (textOnly && agent) throw new Error('Use a shared sandbox to ask the agent.');
-      const chat = textOnly || (!agent && addressesPerson(parts));
+      const human = tasks.get(view.session.session_id)?.people_only;
+      if (human && agent) throw new Error('There is no AI agent in this chat.');
+      if (textOnly && !guestAgent && agent) throw new Error('Your invitation allows messages to people only.');
+      const chat = human || (!agent && (textOnly || addressesPerson(parts)));
       if (audienceRoot && hosted && !agent && !chat && text.trimStart().startsWith('@')) {
         // A name may be unique in this chat even when it is ambiguous in the workspace.
         if (!audienceRoot.audienceReady) {
@@ -2545,13 +2670,15 @@ async function start() {
       submission.pendingPost = {text, attachment, participant, branch, chat, outgoing, id:messageId(), at:wireTime()};
     }
     const {id, at, chat, outgoing} = submission.pendingPost;
-    if (!chat && textOnly) throw new Error('This host only allows messages to people.');
+    if (!chat && textOnly && !guestAgent) throw new Error('This host only allows messages to people.');
     beforeDispatch?.();
     const path = '/sessions/'+view.session.session_id;
     if (chat) {
       await live.json(path+'/chat', {branch_id:branch, message_id:id, participant, text:outgoing, ...(attachment ? {images:[attachment.image]} : {})});
     } else {
-      await live.json(path+'/message', {branch_id:branch, message:{role:'User', message_id:id, created_at:at, participant,
+      const suggestTitle = outgoing && !view.session.parent_session_id && (!audienceRoot ||
+        (!view.session.display_name || view.session.display_name === 'New chat') && !view.blocks.some(b => b.role === 'User'));
+      await live.json(path+'/message'+(suggestTitle ? '?auto_title=true' : ''), {branch_id:branch, message:{role:'User', message_id:id, created_at:at, participant,
         parts:[...(outgoing ? [{Text:{text:outgoing}}] : []), ...(attachment ? [{Image:{image:attachment.image}}] : [])]}})
         .catch(error => {
           if (error.code === 'message_dropped') submission.pendingPost = null;
@@ -2761,7 +2888,7 @@ async function start() {
       const node = tint(element('article', null, 'message review'), 'agent:' + block.session);
       const meta = element('header', null, 'message-meta');
       meta.append(sender
-        ? button(sender === root ? 'Task agent' : sender.name, () => select(block.session, block.turn), 'review-link')
+        ? button(sender === root ? 'Agent' : sender.name, () => select(block.session, block.turn), 'review-link')
         : element('strong', 'Agent'), time(event));
       node.append(meta);
       const shown = block.deliveries?.find(delivery => delivery.event.event_id === searchEvent)?.event ?? event;
@@ -2789,13 +2916,14 @@ async function start() {
 
   function messageRow(block, query, mentions, readExact = exactEvent) {
     const event = block.event, user = block.role === 'User';
-    const author = block.author || (user ? 'Participant' : (selected === root ? 'Task agent' : selected.name));
+    const author = block.author || (user ? 'Participant' : (selected === root ? 'Agent' : selected.name));
     const alignment = block.local || block.author === (live ? state.name : firstSpeaker) ? ' initiating-speaker' : '';
     const node = element('article', null, `message ${user ? `user${alignment}` : 'assistant'}`);
     tint(node, user ? 'person:' + author : 'agent:' + selected.session.session_id);
     const meta = element('header', null, 'message-meta');
     const name = element('strong');
     highlight(name, user ? memberLabel(author) : author, query);
+    if (!user) meta.append(robot());
     meta.append(name);
     if (event.occurred_at) meta.append(time(event));
     if (block.model) meta.append(element('span', block.model, 'reply-model'));
@@ -2998,7 +3126,7 @@ async function start() {
     $('back').onclick = parent ? () => select(parent, record.parent_turn_id) : null;
     renderSessionButtons();
     if (live) {
-      $('add-agent').hidden = textOnly || chatOnly() || !selected?.branch;
+      $('add-agent').hidden = textOnly || peopleOnly() || chatOnly() || !selected?.branch;
       updateComposer();
     }
     renderPeople();
@@ -3083,14 +3211,13 @@ async function start() {
 
   $('files-panel').hidden = !workspace.files.length;
   if (!live) {
-    $('files-title').textContent = 'Files shared across chats';
     showRecordedFolder();
     $('export-session').onclick = () => { chatMenu.close(); $('archive').click(); };
     updateComposer();
   }
   if (live) {
     const scope = $('workspace-scope');
-    scope.hidden = textOnly;
+    scope.hidden = !hasFiles;
     const picker = $('file-input'), upload = $('upload-file');
     upload.onclick = () => picker.click();
     picker.onchange = async () => {
@@ -3102,13 +3229,13 @@ async function start() {
         if (root === target && folder === uploadFolder) $('file-status').textContent = fileNotice = text;
       };
       if (file.size > 8 * 1024 * 1024) { notify('Uploads are limited to 8 MiB.'); return; }
-      upload.disabled = true; upload.textContent = 'Uploading…';
+      upload.disabled = true; notify('Uploading…');
       try {
         await live.upload(fileUrl(target.session.session_id,(folder ? folder+'/' : '')+file.name),file);
         await loadFiles(true);
         notify('Uploaded '+file.name);
       } catch (error) { notify(error.message); }
-      finally { upload.disabled = false; upload.textContent = 'Upload'; }
+      finally { upload.disabled = false; }
     };
     const refreshFiles = () => {
       if (document.hidden || $('details').hidden || browser.page()?.kind === 'graph') return;
@@ -3129,11 +3256,7 @@ async function start() {
     setInterval(refreshVisibleUsage,3000);
     document.addEventListener('visibilitychange',refreshVisibleUsage);
     window.addEventListener('focus',refreshVisibleUsage);
-    $('shared-files-title').textContent = mode.project_root && !personal ? 'Files shared across chats' : 'Project files';
-    scope.querySelector('code').textContent = mode.project_root || '';
-    scope.title = personal ? 'Files in the chat folder' : mode.project_root ? 'Every chat can access everything in this directory. Open a folder to browse its files.' : 'Everyone here can access these chats.';
     $('chats-title').textContent = hosted || personal ? 'Chats' : 'Shared chats';
-    input.placeholder = personal ? 'Message the agent…' : textOnly ? 'Message a teammate…' : 'Ask the agent, or @mention a teammate…';
     const warmCatalog = () => {
       const connection = selected?.session.connection_id || (personal ? personal.connection?.id : live.connections[0]?.id);
       if (!textOnly && connection && !document.hidden) Promise.resolve(live.catalog(connection)).catch(() => {});
@@ -3141,7 +3264,7 @@ async function start() {
     warmCatalog();
     setInterval(warmCatalog, 300_000);
     $('mention-agent').hidden = Boolean(personal);
-    if (!personal) refreshMentionMenu = bindMentions(input, $('mention-agent'), $('mention-options'), chatMentions, editReply, !textOnly);
+    if (!personal) refreshMentionMenu = bindMentions(input, $('mention-agent'), $('mention-options'), chatMentions, editReply, canMentionAgent);
     composerCommands(input,$('attach-image'),[
       {name:'attach',label:'Attach image',control:$('image-file'),add:true},
       {name:'mention',label:'Mention someone',control:$('mention-agent')},
@@ -3157,7 +3280,11 @@ async function start() {
         if (!document.hidden) void refreshDirectory().catch(() => {}); // Keep the cached roster while offline.
       };
       input.addEventListener('focus', refresh);
-      $('task-people').addEventListener('toggle', () => { if ($('task-people').open) refresh(); });
+      $('task-people').addEventListener('toggle', () => {
+        if (!$('task-people').open) return;
+        if (root) void loadAudience(root);
+        refresh();
+      });
       document.addEventListener('visibilitychange', refresh);
       setInterval(refresh, 10000);
     }
@@ -3230,8 +3357,10 @@ async function start() {
         const previous = [...tasks.values()];
         const changed = previous.length !== sessions.length || sessions.some((task, index) =>
           previous[index]?.session_id !== task.session_id || previous[index]?.display_name !== task.display_name ||
+          previous[index]?.human_count !== task.human_count || previous[index]?.people_only !== task.people_only ||
           chatSummary(previous[index]).updated !== chatSummary(task).updated || previous[index].project_root !== task.project_root);
         if (changed) {
+          for (const task of sessions) task.agent_count = tasks.get(task.session_id)?.agent_count;
           tasks.clear();
           for (const task of sessions) tasks.set(task.session_id, task);
           if (root && !tasks.has(activeChat)) {

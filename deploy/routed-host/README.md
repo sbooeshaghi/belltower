@@ -10,7 +10,7 @@ The host directory reports whether the enrolled machine is connected. For an off
 
 If your browser sign-in expires, choose **Sign in with ORCID** in the same tab. Returning with the same account reopens the chat and restores unsent reply text. Belltower does not resend a message on reconnect. When another tab switches accounts, a failed connection or a return to the tab checks the router sign-in before reopening the workspace. A network outage alone leaves the draft in place.
 
-In the Linux personal workspace, an invited chat reader can post human messages and see when an action needs the owner. The reader can follow the agent graph and usage, send messages and search chat history. The owner reviews tools and answers agent questions. To let other participants approve tools and work on shared files, invite them to a containerized workspace and include them in the chat audience.
+A chat link allows the guest to open the right-hand browser and read or download files in that chat’s isolated folder, including in people-only chats. In an isolated AI chat the guest can also ask `@agent` to run tools. Host-native files, uploads and terminals remain private to authorized operators. The reader can follow the agent graph and usage, send messages and search chat history. The owner reviews tools and answers agent questions. To let other participants approve tools and work on shared files, invite them to a containerized workspace and include them in the chat audience.
 
 On a Mac, open the desktop app to work locally. Choose **Hosts → New sandbox** for isolated work. **Share via OpenSci** registers the computer through ORCID and connects it outbound. [Desktop app](../desktop/README.md)
 

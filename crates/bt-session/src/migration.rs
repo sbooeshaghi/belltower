@@ -57,6 +57,10 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 
 -- Sequence of the latest independently relocated workspace branch for each member.
+CREATE TABLE IF NOT EXISTS chat_titles (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+    title TEXT
+);
 CREATE TABLE IF NOT EXISTS workspace_fork_boundary (
     session_id TEXT PRIMARY KEY REFERENCES sessions(session_id),
     seq_id INTEGER NOT NULL

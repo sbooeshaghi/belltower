@@ -5,6 +5,7 @@ from functools import partial
 from pathlib import Path
 import socket
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import uuid
@@ -14,7 +15,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from host import RouterIdentity
 from test_native_account import identity, approve_process, command, run
 import gateway
-from linux_service import healthy
+from linux_service import healthy, terminal_chat
 from linux_workers import LinuxWorkspaces
 from store import Store
 
@@ -74,6 +75,21 @@ class PersonalWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         self.space = self.store.workspaces(OWNER)[0]["id"]
         self.base = "/w/" + self.space
 
+    @unittest.skipUnless(SERVER.with_name("bt-tui").is_file(), "Build the terminal client")
+    async def test_terminal_and_service_check_independent_access_to_the_same_server(self):
+        async def connections(*options):
+            return await command(SERVER.with_name("bt-tui"), dict(os.environ), self.root,
+                                 "--server", self.native + "/", *options, "connections")
+        await run(await connections())
+        stale = self.root / "other-client.token"
+        stale.write_text(str(uuid.uuid4()))
+        process = await connections("--token-file", str(stale))
+        out, err = await asyncio.wait_for(process.communicate(), 10)
+        self.assertNotEqual(process.returncode, 0)
+        self.assertNotIn(stale.read_bytes(), out + err)
+        self.assertTrue(await healthy(self.native, self.token))
+        await run(await connections())
+
     async def test_native_destination_is_named_for_the_host(self):
         with patch.dict(os.environ, BELLTOWER_HOST_NAME="atlas"):
             response = await self.client.get("/api/workspace", headers=self.owner)
@@ -105,6 +121,42 @@ class PersonalWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         if self.server.returncode is None:
             self.server.terminate()
         await self.server.wait()
+
+    async def test_chat_link_preserves_target_and_messages_without_host_access(self):
+        created = await self.client.post(self.base + "/sessions", headers=self.owner,
+                                         json={"display_name":"Study group", "audience":[], "people_only":True})
+        self.assertEqual(created.status, 200, await created.text())
+        info = await created.json()
+        root = info["session"]["session_id"]
+        args = SimpleNamespace(url=self.native, token=self.token)
+        self.assertEqual(await terminal_chat(args, self.store, self.space, OWNER, root), "Study group")
+        with self.assertRaises(ValueError):
+            await terminal_chat(args, self.store, self.space, OWNER, str(uuid.uuid4()))
+        issue = await self.client.post(f"/api/spaces/{self.space}/chats/{root}/invite", headers=self.owner)
+        self.assertEqual(issue.status, 200, await issue.text())
+        token = (await issue.json())["url"].split("/")[-1]
+        preview = await self.client.post("/api/invitations/preview", headers=self.guest, json={"token":token})
+        self.assertEqual(preview.status, 200, await preview.text())
+        details = await preview.json()
+        self.assertTrue(details["people_only"])
+        self.assertFalse(details["guest_agent"] or details["guest_files"])
+        self.assertEqual((details["title"], details["task"]), ("Study group",root))
+        joined = await self.client.post("/join/"+token, headers=self.guest, allow_redirects=False)
+        self.assertEqual(joined.status, 303, await joined.text())
+        self.assertEqual(joined.headers["Location"], f"/workspace?space={self.space}&task={root}")
+        directory = await self.client.get(self.base + "/chats?view=directory", headers=self.guest)
+        [chat] = (await directory.json())["sessions"]
+        self.assertTrue(chat["people_only"])
+        self.assertNotIn("folder", chat)
+        path = self.base + "/sessions/" + root
+        for suffix in ("/directory", "/file?path=readings.csv"):
+            self.assertEqual((await self.client.get(path+suffix, headers=self.guest)).status, 403)
+        message = {"branch_id":info["branch"]["branch_id"], "message_id":str(uuid.uuid4()), "text":"First observation"}
+        posted = await self.client.post(path+"/chat", headers=self.guest, json=message)
+        self.assertEqual(posted.status, 200, await posted.text())
+        self.assertIn(message["text"], await (await self.client.get(path+"/chat/window", headers=self.owner)).text())
+        self.assertEqual((await self.client.post(self.base+"/sessions", headers=self.guest, json={})).status, 403)
+        self.assertEqual((await self.client.post(path+"/message", headers=self.owner, json={})).status, 403)
 
     async def test_same_journal_and_guest_permissions(self):
         auth = {"Authorization": "Bearer " + self.token.read_text()}

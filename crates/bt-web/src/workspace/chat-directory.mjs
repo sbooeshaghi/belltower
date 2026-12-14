@@ -6,7 +6,7 @@
     :host([hidden]),[hidden]{display:none!important}
     button,select{font:inherit;color:inherit;cursor:pointer}
     button{border:0;background:transparent;text-align:left}
-    button:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid #528575;outline-offset:-2px}
+    button:focus-visible,select:focus-visible{outline:2px solid #528575;outline-offset:-2px}
     .head{display:flex;align-items:center;justify-content:space-between;padding:0 6px 4px;color:var(--muted,#676a65);font-size:12px;font-weight:600}
     .head>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     input{box-sizing:border-box;width:100%;margin:2px 0 6px;padding:6px 8px;color:inherit;background:var(--paper,Canvas);border:1px solid var(--line,#d5d9d2);border-radius:6px;font:inherit}
@@ -14,10 +14,14 @@
     .group{width:25px;height:25px;border-radius:5px;display:grid;place-items:center;color:inherit}
     .group:hover,.group[aria-pressed=true]{background:var(--tint,#e9ebe7);color:var(--ink,#292b28)}
     .group svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round}
-    .line{position:relative;min-width:0;border-radius:7px;padding-right:23px}
+    .line{display:flex;align-items:center;min-height:32px;position:relative;min-width:0;border-radius:7px;padding-right:23px}
     .line:hover,.line.current{background:var(--tint,#e9ebe7)}
     .line>.globe{position:absolute;right:7px;top:8px;cursor:pointer}
-    .globe,.folder,.computer,.container{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round}
+    .line>.counts{display:flex;align-items:center;gap:2px;padding-left:7px;color:var(--muted,#676a65);font-size:11px;font-variant-numeric:tabular-nums;cursor:pointer}
+    .counts .robot:not(:first-child){margin-left:4px}
+    slot{display:contents}
+    ::slotted(.chat-row),.line>.entry{flex:1;min-width:0}
+    .members,.robot,.globe,.folder,.computer,.container{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round}
     .preview{position:fixed;inset:auto;margin:0;box-sizing:border-box;width:min(304px,calc(100vw - 16px));padding:10px 12px;
       border:1px solid var(--line,#dededb);border-radius:13px;background:var(--paper,Canvas);color:var(--ink,CanvasText);
       box-shadow:0 5px 20px #0001,0 1px 3px #00000008;font:inherit;font-size:13px;line-height:19px;pointer-events:none;z-index:100}
@@ -27,7 +31,7 @@
     .preview .caption{font-weight:550;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;white-space:normal;overflow-wrap:anywhere}
     .preview time{margin-left:auto;color:var(--muted,#60625e);font-size:12px;align-self:flex-start;flex:none}
     .entry{display:flex;align-items:center;gap:8px;width:100%;min-height:30px;padding:5px 8px;border-radius:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .entry:hover,summary:hover{background:var(--tint,#e9ebe7)}
+    .entry:hover{background:var(--tint,#e9ebe7)}
     .line.offline{opacity:.5;filter:grayscale(1);cursor:default}
     .line.offline:hover{background:transparent}
     .offline .entry,.offline>.globe{pointer-events:none;cursor:default}
@@ -62,8 +66,8 @@
     h3{margin:24px 0 4px;font-size:13px;font-weight:600;color:var(--muted,#59665e)}
     .setting{display:flex;width:100%;box-sizing:border-box;align-items:center;justify-content:space-between;gap:12px;padding:13px 0;border-bottom:1px solid var(--line,#d9dcd7)}
     .setting button{flex:none}
-    summary{cursor:pointer;padding:5px 6px;font-size:12px;color:var(--muted,#5e625e);font-weight:600}
-    details{margin-bottom:4px}
+    .host-title{margin:0;padding:10px 7px 5px;color:var(--muted,#676a65);font-weight:500;line-height:20px;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .host-section+.host-section{margin-top:12px}
     label{display:flex;align-items:center;gap:6px;position:relative;min-width:0;cursor:pointer;border-radius:6px;padding:5px 8px}
     label:hover{background:var(--tint,#e9ebe7)}
     label:focus-within{outline:2px solid var(--brand,#487360);outline-offset:-2px}
@@ -83,7 +87,11 @@
     svg.setAttribute('viewBox','0 0 24 24');
     svg.setAttribute('class',kind); svg.setAttribute('aria-hidden','true');
     if (color) svg.style.color = color;
-    svg.innerHTML = kind === 'computer'
+    svg.innerHTML = kind === 'members'
+      ? '<circle cx="9" cy="8" r="3"/><path d="M3 19v-2a6 6 0 0 1 12 0v2m0-14a3 3 0 0 1 0 6m2 2a5 5 0 0 1 4 5"/>'
+      : kind === 'robot'
+      ? '<rect x="4" y="6" width="16" height="14" rx="4"/><path d="M12 6V3M2 11v4m20-4v4M9 11v2m6-2v2m-5 3h4"/>'
+      : kind === 'computer'
       ? '<rect x="4" y="4" width="16" height="12" rx="2"/><path d="M2 20h20"/>'
       : kind === 'container'
       ? '<path d="m12 2 9 5v10l-9 5-9-5V7l9-5Zm-9 5 9 5 9-5m-9 5v10"/>'
@@ -172,7 +180,6 @@
     const settings = settingsHost && panel(settingsHost,isolated);
     const oldHeading = document.getElementById('chats-title');
     if (oldHeading) oldHeading.hidden = true;
-    const expanded = new Map();
     let entries = [], archived = [], owned = [], active, lastVisit, signature, choices, settingsKey, signedOut, grouped = false;
     try { grouped = localStorage.getItem('belltower.chats.grouped') === 'true'; } catch {}
     const press = (label, action, cls) => {
@@ -292,13 +299,14 @@
       }
     }
     function picker(current) {
-      const key = JSON.stringify([active,signedOut,owned.map(h => [h.route,h.name,h.online]),entries.map(e => [e.key,e.name,e.host,e.ownerName,e.native,e.hostFolders,e.isolated,e.device,e.online,e.canCreate])]);
+      const key = JSON.stringify([active,signedOut,owned.map(h => [h.route,h.name,h.online]),entries.map(e => [e.key,e.name,e.host,e.ownerName,e.native,e.hostFolders,e.isolated,e.device,e.online,e.canCreate,e.chatOnly])]);
       if (choices === key) return;
       choices = key;
       const select = node('select');
       select.setAttribute('aria-label','Choose host');
       const machines = new Map();
       for (const e of entries) {
+        if (e.chatOnly) continue;
         const id = machine(e), prior = machines.get(id);
         if (!prior || e === current || (prior !== current && (e.native || e.key === 'private'))) machines.set(id,e);
       }
@@ -331,11 +339,10 @@
       const local = current.device || current.key === 'private';
       const marker = local ? icon('computer') : icon('globe',hostColors(entries)(current));
       label.append(marker,node('span',current.host,'value'),select);
-      const caption = document.querySelector('.workspace-caption .glyph');
-      if (caption) caption.style.color = marker.style.color;
+      for (const caption of document.querySelectorAll('.workspace-caption .glyph')) caption.style.color = marker.style.color;
       chooser.replaceChildren(label);
       if (!environment) return;
-      const places = entries.filter(e => machine(e) === machine(current));
+      const places = entries.filter(e => !e.chatOnly && machine(e) === machine(current));
       const localCreation = local && hosting;
       const canCreate = localCreation || current.canCreate;
       const choose = action => {
@@ -345,7 +352,7 @@
       const rows = [];
       for (const entry of places) {
         if (entry === current && (entry.native || !document.getElementById('project-location')?.hidden)) continue;
-        const location = entry.hostFolders ? 'Host folders · Only you' : entry.isolated ? 'Private sandbox'
+        const location = entry.hostFolders ? 'Host folders · Only you' : entry.isolated ? 'Isolated folder'
           : entry.native ? 'Host folders' : entry.place;
         const row = press(location, () => {
           if (entry !== current && !offline(entry)) choose(() => open(entry.key,'new'));
@@ -356,7 +363,7 @@
         if (offline(entry)) row.disabled = true;
         rows.push(row);
       }
-      if (canCreate) rows.push(press('New sandbox…', () => choose(localCreation
+      if (canCreate) rows.push(press('New isolated folder…', () => choose(localCreation
         ? create : () => document.getElementById('draft-new-workspace')?.click()), 'place create'));
       folderHost.hidden = !rows.length;
       environment.replaceChildren(...rows);
@@ -364,13 +371,13 @@
     }
     function workspaceSettings(current) {
       if (!settings) return;
-      const key = JSON.stringify([active,signedOut,owned,entries.map(e => [e.key,e.name,e.host,e.ownerName,e.hostFolders,e.isolated,e.native,e.device,e.sharing,e.online,e.archivedChats]),archived.map(e => e.key)]);
+      const key = JSON.stringify([active,signedOut,owned,entries.map(e => [e.key,e.name,e.host,e.ownerName,e.hostFolders,e.isolated,e.native,e.device,e.sharing,e.chatOnly,e.online,e.archivedChats]),archived.map(e => e.key)]);
       if (settingsKey === key) return;
       settingsKey = key;
       const parts = [], actions = node('div',undefined,'workspace-actions');
       if (hosting) actions.append(press('Manage hosting',hosting,'control primary'));
       if (join) actions.append(press('Join via link',join,'control'));
-      if (create && (hosting || current.canCreate)) actions.append(press('New sandbox',create,'control'));
+      if (create && (hosting || current.canCreate)) actions.append(press('New isolated folder',create,'control'));
       if (actions.childElementCount) parts.push(actions);
       const otherHosts = owned.filter(h => !entries.some(e => e.route === h.route));
       const wrap = node('div',undefined,'hosts'), table = node('table');
@@ -392,7 +399,7 @@
         if (linked) button.setAttribute('aria-label',[e.host,e.place].filter(Boolean).join(' · '));
         row.insertCell().append(button);
         const place = row.insertCell();
-        place.textContent = !linked ? '—' : e.hostFolders ? 'Host folders' : e.isolated ? 'Private sandbox'
+        place.textContent = !linked ? '—' : e.chatOnly ? 'Invited chats' : e.hostFolders ? 'Host folders' : e.isolated ? 'Isolated folder'
           : e.native ? 'Private' : e.place;
         if (e.device && typeof e.sharing === 'boolean') place.append(node('small',e.sharing ? 'Shared via OpenSci' : 'Sharing off'));
         row.insertCell().textContent = linked ? e.ownerName || '—' : 'You';
@@ -428,6 +435,9 @@
       settings.replaceChildren(...parts);
     }
     const itemKey = item => JSON.stringify([item.kind,item.id]);
+    function ownership(e) {
+      return e.ownerName === 'You' || e.key === 'private' ? 'Hosted by you' : e.ownerName ? 'Hosted by '+e.ownerName : '';
+    }
     function render() {
       const current = entries.find(e => e.key === active);
       if (!current || document.getElementById('app')?.hidden) return;
@@ -435,7 +445,7 @@
       workspaceSettings(current);
       const rows = new Map([...chats.children].filter(el => el.dataset.id).map(el => [el.dataset.id,el]));
       const peers = new Map([...(contacts?.children || [])].map(el => [el.dataset.peer,el]));
-      const local = [...rows].map(([id,row]) => ({kind:'chat',id,title:row.querySelector('.chat-item').textContent,
+      const local = [...rows].map(([id,row]) => ({kind:'chat',id,humanCount:Number(row.dataset.humanCount)||1,agentCount:Number(row.dataset.agentCount)||1,...(row.dataset.peopleOnly ? {peopleOnly:true} : {}),title:row.querySelector('.chat-item').textContent,
         folder:row.dataset.folder || '',updated:Number(row.dataset.updated) || 0}));
       if (publish) {
         const json = JSON.stringify(local);
@@ -483,10 +493,10 @@
       for (const item of local.filter(i => i.kind === 'chat')) {
         const button = rows.get(item.id).querySelector('.chat-item');
         button.removeAttribute('title');
-        button.setAttribute('aria-description',[button.hasAttribute('data-unread') && 'Unread messages',current.name,item.folder].filter(Boolean).join(' · '));
+        button.setAttribute('aria-description',[button.hasAttribute('data-unread') && 'Unread messages',item.peopleOnly ? 'People only' : 'AI agent',current.name,ownership(current),item.folder].filter(Boolean).join(' · '));
       }
-      const signatureNext = JSON.stringify([active,grouped,words,owned,items.map(i => [i.e.key,i.e.name,i.e.ownerName,offline(i.e),i.kind,i.id,i.title,i.folder,i.date,i.unread])]);
-      // A new selection should not rebuild the list, move focus, or close a group.
+      const signatureNext = JSON.stringify([active,grouped,words,owned,items.map(i => [i.e.key,i.e.name,i.e.ownerName,offline(i.e),i.kind,i.id,i.title,i.peopleOnly,i.humanCount,i.agentCount,i.folder,i.date,i.unread])]);
+      // A new selection should not rebuild the list or move focus.
       const selection = selected && JSON.stringify(selected);
       if (signature === signatureNext) return highlight(localRows.get(selection));
       localRows.clear();
@@ -498,16 +508,27 @@
       const caption = e => entries.some(other => other.key !== e.key && other.name === e.name)
         ? [e.name,e.device ? 'This computer' : e.ownerName,e.route?.match(/\/connect\/([a-f0-9]{8})/)?.[1]].filter(Boolean).join(' · ') : e.name;
       const focused = list.getRootNode().activeElement?.closest('.line')?.dataset.key;
-      function itemNode({e,kind,id,title,folder,date,unread}) {
+      function itemNode({e,kind,id,title,peopleOnly,humanCount=1,agentCount=1,folder,date,unread}) {
         const unavailable = offline(e);
         const wrap = node('div',undefined,'line'), description = caption(e) + (unavailable ? ' · Offline' : '');
+        if (kind === 'chat' && (humanCount > 1 || !peopleOnly)) {
+          const counts = node('span',undefined,'counts');
+          if (humanCount > 1) counts.append(icon('members'), String(humanCount));
+          if (!peopleOnly) {
+            counts.append(icon('robot'));
+            if (humanCount > 1 || agentCount > 1) counts.append(String(agentCount));
+          }
+          counts.setAttribute('aria-hidden','true');
+          counts.onclick = event => { if (!isolated || event.isTrusted) openMatch.get(wrap)?.(); };
+          wrap.append(counts);
+        }
         wrap.classList.toggle('offline',unavailable);
         wrap.dataset.key = JSON.stringify([e.key,kind,id]);
         if (e === current) localRows.set(JSON.stringify([kind,id]),wrap);
         const label = kind === 'dm' ? 'Direct message with '+title : title;
         const color = colorOf(e);
         wrap.dataset.label = label+' — '+description;
-        const show = () => showPreview(wrap,label,folder,description,color,date);
+        const show = () => showPreview(wrap,label,folder,[description,ownership(e)].filter(Boolean).join(' · '),color,date);
         wrap.onpointerenter = event => { if (event.pointerType !== 'touch') show(); };
         wrap.onpointerleave = dismissPreview;
         wrap.addEventListener('focusin',event => { if (event.target.matches(':focus-visible')) show(); });
@@ -530,23 +551,33 @@
           }
           button.append(node('span',title,'name'));
           if (unread) button.dataset.unread = '';
-          if (unread || folder) button.setAttribute('aria-description',[unread && 'Unread messages',folder].filter(Boolean).join(' · '));
+          button.setAttribute('aria-description',[ownership(e),kind === 'chat' && (peopleOnly ? 'People only' : 'AI agent'),unread && 'Unread messages',folder].filter(Boolean).join(' · '));
           wrap.append(button);
         }
         const globe = icon('globe',color);
+        if (!e.device && e.ownerName && e.ownerName !== 'You') {
+          // Preserve the host colour and distinguish someone else's host at a glance.
+          globe.classList.add('shared-host');
+          globe.innerHTML += '<g fill="currentColor" stroke="var(--paper,Canvas)" stroke-width="1.5"><circle cx="18" cy="13" r="3.7"/><path d="M11.5 23a6.5 6 0 0 1 13 0Z"/></g>';
+        }
         globe.addEventListener('click',event => { if (!isolated || event.isTrusted) openMatch.get(wrap)(); });
         wrap.append(globe);
         return wrap;
       }
-      const sections = grouped && !words.length ? entries.flatMap(e => {
-        const groupItems = items.filter(item => item.e === e);
-        if (!groupItems.length) return [];
-        const details = node('details'), title = node('summary',caption(e));
-        details.open = expanded.get(e.key) ?? true;
-        details.ontoggle = () => { if (details.isConnected) expanded.set(e.key,details.open); };
-        details.append(title,...groupItems.map(itemNode));
-        return [details];
-      }) : items.map(itemNode);
+      const sections = [];
+      if (grouped && !words.length) {
+        const hosts = new Map();
+        for (const item of items) {
+          const key = machine(item.e);
+          if (!hosts.has(key)) {
+            const section = node('section',undefined,'host-section');
+            section.append(node('h3',item.e.host,'host-title'));
+            hosts.set(key,section);
+            sections.push(section);
+          }
+          hosts.get(key).append(itemNode(item));
+        }
+      } else sections.push(...items.map(itemNode));
       if (!sections.length) {
         const empty = node('p',words.length ? 'No matching chats' : 'No chats yet','empty');
         empty.setAttribute('role','status'); sections.push(empty);

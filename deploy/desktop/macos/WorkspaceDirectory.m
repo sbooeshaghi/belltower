@@ -126,7 +126,11 @@ static BOOL isChatItem(NSDictionary *item) {
     NSURL *known = [self entryURL:key];
     if (!known) return nil;
     NSURLComponents *url = [NSURLComponents componentsWithString:key];
-    if ([kind isEqual:@"new"]) url.fragment = @"new-chat";
+    if ([kind isEqual:@"new"]) {
+        for (NSDictionary *entry in self.entries)
+            if ([entry[@"key"] isEqual:key] && [entry[@"chatOnly"] boolValue]) return nil;
+        url.fragment = @"new-chat";
+    }
     else {
         BOOL found = NO;
         for (NSDictionary *entry in self.entries) if ([entry[@"key"] isEqual:key])
@@ -172,7 +176,9 @@ static BOOL isChatItem(NSDictionary *item) {
             NSString *title = item[@"title"];
             NSString *folder = [item[@"folder"] isKindOfClass:NSString.class] ? [item[@"folder"] lastPathComponent] : @"";
             [catalog addObject:@{@"kind":item[@"kind"], @"id":item[@"id"],
-                                 @"folder":[folder substringToIndex:MIN(folder.length,256)],
+                                 @"humanCount":@([item[@"humanCount"] isKindOfClass:NSNumber.class] ? MAX(1,[item[@"humanCount"] integerValue]) : 1),
+                                 @"agentCount":@([item[@"agentCount"] isKindOfClass:NSNumber.class] ? MAX(1,[item[@"agentCount"] integerValue]) : 1),
+                                 @"peopleOnly":@([item[@"peopleOnly"] isEqual:@YES]), @"folder":[folder substringToIndex:MIN(folder.length,256)],
                                  @"title":[title substringToIndex:MIN(title.length,256)], @"updated":item[@"updated"]}];
         }
         if ([catalog isEqual:entries[i][@"catalog"]]) return NO;
@@ -204,7 +210,7 @@ static BOOL isChatItem(NSDictionary *item) {
             @"key" : key,
             @"route" : route.absoluteString,
             @"name" : space[@"name"],
-            @"hostFolders" : @([space[@"hostFolders"] isEqual:@YES]), @"isolated" : @([space[@"isolated"] isEqual:@YES]),
+            @"chatOnly" : @([space[@"chatOnly"] isEqual:@YES]), @"hostFolders" : @([space[@"hostFolders"] isEqual:@YES]), @"isolated" : @([space[@"isolated"] isEqual:@YES]),
             @"native" : @([space[@"native"] isEqual:@YES]), @"canCreate" : @([space[@"canCreate"] isEqual:@YES]),
             @"hostName" : isText(space[@"hostName"]) ? space[@"hostName"] : @"",
             @"owner" : space[@"owner"],

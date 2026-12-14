@@ -14,8 +14,14 @@
     <symbol id="i-panel-right" viewBox="0 0 24 24"><path d="M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM15 4v16"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><path d="M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-2 5 6 6"/></symbol>
     <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-6M10 14l1-4 8-8 3 3-8 8-4 1Z"/></symbol>
+    <symbol id="i-robot" viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="14" rx="4"/><path d="M12 6V3M2 11v4m20-4v4M9 11v2m6-2v2m-5 3h4"/></symbol>
+    <symbol id="i-locked-folder" viewBox="0 0 24 24"><path d="M9 19H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l2 2h8a2 2 0 0 1 2 2v1M2 9h12"/><rect x="12" y="14" width="10" height="7" rx="1.5"/><path d="M14 14v-1a3 3 0 0 1 6 0v1"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 8V6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8Zm0 1h18"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm8 0v5h5"/></symbol>
+    <symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M3 14h18M10 9v11"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.5"/><path d="m5 20 10-10 6 6"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V3m-4 4 4-4 4 4M5 16v4h14v-4"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></symbol>
     <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5m6-6-6 6 6 6"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
@@ -31,7 +37,7 @@
     <symbol id="i-key" viewBox="0 0 24 24"><path d="M14 14a6 6 0 1 0-4-4l-7 7v4h4v-3h3v-2z"/><circle cx="16.5" cy="7.5" r=".8"/></symbol>
     <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M2.5 12h19"/></symbol>
   </svg>
-  <p class="loading" id="loading" role="status">Opening Belltower…</p>
+  <div class="loading" id="loading" role="status">Opening Belltower…</div>
   <aside id="message-notice" aria-label="Message notification" hidden>
     <button id="notice-open" type="button"></button>
     <button id="notice-dismiss" class="icon-control" type="button" aria-label="Dismiss notification">×</button>
@@ -45,7 +51,8 @@
       <header class="task-header chat-header">
         <div class="task-heading">
           <div>
-            <div class="title-row"><h1><button type="button" id="title" aria-expanded="false" aria-controls="chat-menu"></button></h1></div>
+            <div class="title-row"><span id="chat-group" class="chat-count" hidden><svg class="glyph" aria-hidden="true"><use href="#i-members"></use></svg><span></span></span>
+              <span id="chat-agent" class="chat-count" hidden><svg class="glyph" aria-hidden="true"><use href="#i-robot"></use></svg><span></span></span><h1><button type="button" id="title" aria-expanded="false" aria-controls="chat-menu"></button></h1></div>
             <p class="recording" id="recording">Recorded <span aria-hidden="true">·</span> <time id="date"></time></p>
             <p class="recording" id="workspace-status" role="status" hidden></p>
           </div>
@@ -54,16 +61,30 @@
           <button id="back" class="text-button" type="button" hidden>↖ Parent turn</button>
 
           <span id="export-status" role="status" aria-atomic="true"></span>
+          <details id="task-people">
+            <summary id="participants" class="presence" aria-label="Chat participants"></summary>
+            <div class="roster">
+              <h2>In this chat</h2>
+              <div id="people">
+                <div id="humans"></div>
+                <div id="agents"></div>
+              </div>
+              <button type="button" id="invite-members" class="sidebar-item" hidden>Invite to chat…</button>
+            </div>
+          </details>
         </div>
       </header>
       <header class="task-header dm-header"><div class="task-heading"><h1 id="direct-title"></h1></div>
-        <button type="button" id="direct-export" class="icon-control" aria-label="Download direct message trace" title="Download trace (.bttrace)" hidden><svg class="glyph" aria-hidden="true"><use href="#i-download"></use></svg></button>
+        <div class="task-actions">
+          <button type="button" id="dm-members" class="presence" aria-expanded="false" aria-controls="dm-people-menu"></button>
+          <button type="button" id="direct-export" class="icon-control" aria-label="Download direct message trace" title="Download trace (.bttrace)" hidden><svg class="glyph" aria-hidden="true"><use href="#i-download"></use></svg></button>
+        </div>
       </header>
       <button id="show-details" class="icon-control" type="button" aria-label="Open file browser" title="Open file browser" aria-controls="details" aria-expanded="false" hidden><svg class="glyph" aria-hidden="true"><use href="#i-panel-right"></use></svg></button>
     </div>
     <aside class="sidebar" id="sidebar" aria-label="Chat navigation">
       <div class="tray-divider" id="chat-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Chat list width" aria-controls="sidebar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="30" title="Drag to resize · Use left and right arrow keys"></div>
-      <header class="sidebar-header"><span id="brand-name">Belltower</span><strong id="workspace-name" hidden></strong><button type="button" id="manage-space" class="text-button" aria-controls="workspace-menu" aria-expanded="false" hidden>Sandbox</button></header>
+      <header class="sidebar-header"><span id="brand-name">Belltower</span><strong id="workspace-name" hidden></strong><button type="button" id="manage-space" class="text-button" aria-controls="workspace-menu" aria-expanded="false" hidden>Folder</button></header>
       <button id="new-chat" class="new-chat" type="button"><svg class="glyph" aria-hidden="true"><use href="#i-edit"></use></svg>New chat</button>
       <div class="sidebar-content">
         <h2 id="chats-title">Chats</h2>
@@ -148,14 +169,6 @@
           <div class="chat-context" aria-label="Chat context" role="group">
             <span class="workspace-caption"><svg class="glyph" aria-hidden="true"><use href="#i-computer"></use></svg><span id="chat-workspace-label"></span></span>
             <button type="button" id="chat-folder" class="context-chip" aria-expanded="false" aria-controls="folder-menu"><svg class="glyph" aria-hidden="true"><use href="#i-folder"></use></svg><span></span></button>
-            <details id="task-people">
-            <summary id="participants" aria-label="Chat participants"><svg class="glyph" aria-hidden="true"><use href="#i-members"></use></svg><span></span></summary>
-            <div class="roster">
-              <h2>In this chat</h2>
-              <div id="people"><div id="humans"></div><div id="agents"></div></div>
-              <button type="button" id="invite-members" class="sidebar-item" hidden>Invite someone…</button>
-            </div>
-          </details>
             <button type="button" id="session-usage" aria-controls="usage-details" aria-expanded="false" hidden>
               <span id="usage-metrics" hidden><span id="usage-tokens"></span><span id="usage-short"></span> <span id="usage-price"></span></span>
               <span id="usage-notice" hidden></span>
@@ -183,13 +196,15 @@
     <main class="workspace" id="direct-view" aria-labelledby="direct-title" hidden>
       <section class="chat" aria-label="Direct conversation">
         <div class="thread" id="direct-thread" aria-label="Messages" tabindex="0"></div>
-        <form class="composer" id="direct-form"><div class="compose-box">
+        <form class="composer" id="direct-form">
+          <div class="chat-context" role="group" aria-label="Direct message context">
+          <span class="workspace-caption"><svg class="glyph" aria-hidden="true"><use href="#i-computer"></use></svg><span id="dm-workspace-label"></span></span>
+        </div>
+          <div class="compose-box">
           <textarea id="direct-input" aria-label="Direct message" rows="2"></textarea>
           <div class="compose-actions"><span class="local-note" id="direct-status" role="status"></span><button type="submit" id="direct-send" aria-label="Send direct message" disabled>↑</button></div>
-        </div><div class="chat-context" role="group" aria-label="Direct message context">
-          <span class="workspace-caption"><svg class="glyph" aria-hidden="true"><use href="#i-computer"></use></svg><span id="dm-workspace-label"></span></span>
-          <button type="button" id="dm-members" class="context-chip" aria-expanded="false" aria-controls="dm-people-menu"><svg class="glyph" aria-hidden="true"><use href="#i-members"></use></svg><span></span></button>
-        </div></form>
+        </div>
+        </form>
       </section>
     </main>
     <aside class="details" id="details" aria-label="File browser" hidden>
@@ -200,16 +215,20 @@
         <button type="button" id="focus-browser" class="icon-control" aria-controls="details" aria-pressed="false" aria-label="Expand file browser" title="Expand file browser"><svg class="glyph" aria-hidden="true"><use href="#i-expand"></use></svg><span hidden>Back to chat</span></button>
       </header>
       <form id="file-location" aria-label="File location">
-        <button type="button" class="icon-control" id="file-back" aria-label="Back" title="Back" disabled>←</button>
-        <button type="button" class="icon-control" id="file-forward" aria-label="Forward" title="Forward" disabled>→</button>
-        <input id="file-address" list="file-paths" aria-label="File path" placeholder="/folder/file" value="/" autocomplete="off" spellcheck="false">
-
+        <button type="button" class="icon-control" id="file-back" aria-label="Back" title="Back" disabled><svg class="glyph" aria-hidden="true"><use href="#i-back"></use></svg></button>
+        <button type="button" class="icon-control" id="file-forward" aria-label="Forward" title="Forward" disabled><svg class="glyph" aria-hidden="true"><use href="#i-back"></use></svg></button>
+        <div id="file-field">
+          <nav id="file-crumbs" aria-label="Path breadcrumbs"></nav>
+          <input id="file-address" list="file-paths" aria-label="File path" placeholder="Search files or enter a path" autocomplete="off" autocapitalize="none" spellcheck="false">
+          <button type="button" id="file-edit" aria-label="Edit path" title="Edit path" hidden><svg class="glyph" aria-hidden="true"><use href="#i-edit"></use></svg></button>
+        </div>
+        <button type="button" id="upload-file" class="icon-control" aria-label="Upload file" title="Upload file" hidden><svg class="glyph" aria-hidden="true"><use href="#i-upload"></use></svg></button>
         <a id="file-download" class="icon-control" aria-label="Download original file" title="Download original file" hidden><svg class="glyph" aria-hidden="true"><use href="#i-download"></use></svg></a>
       </form>
+      <div id="path-choices" class="dropdown" popover="auto" aria-label="Folder contents"></div>
       <datalist id="file-paths"></datalist>
       <section id="browser-home" aria-label="New tab">
         <p id="browser-empty" hidden></p>
-        <form id="launch-form"><svg class="glyph" aria-hidden="true"><use href="#i-search"></use></svg><input id="launch-address" aria-label="Search project files" placeholder="Search project files" list="file-paths" autocomplete="off" spellcheck="false"></form>
         <nav class="launch-actions" aria-label="Open in file browser">
           <button type="button" data-page="files"><svg class="glyph" aria-hidden="true"><use href="#i-folder"></use></svg>Files</button>
           <button type="button" data-page="terminal" hidden><svg class="glyph" aria-hidden="true"><use href="#i-terminal"></use></svg>Terminal</button>
@@ -222,14 +241,21 @@
         <h2 id="graph-title">Agent graph</h2><ul id="agent-tree" class="agent-tree" aria-label="Agent graph"></ul>
       </section>
       <section id="file-preview" aria-label="File preview" hidden>
-        <small id="file-meta"></small>
         <div id="file-body" tabindex="0"></div>
+        <small id="file-meta" role="status"></small>
       </section>
       <div class="details-body" id="details-body" hidden>
-        <section id="workspace-scope" hidden><div class="files-heading"><h2 id="shared-files-title">Shared files</h2><button type="button" id="upload-file" class="control">Upload</button></div><input id="file-input" type="file" hidden><code></code><ul id="project-files" aria-labelledby="shared-files-title"></ul><div id="file-pages" hidden><button type="button" class="text-button" id="prev-files">Previous</button> <button type="button" class="text-button" id="next-files">Next</button></div><span id="file-status" role="status"></span></section>
-        <section id="files-panel" aria-labelledby="files-title" hidden>
-          <h3 id="files-title">Files</h3>
-          <div id="files"></div>
+        <section id="workspace-scope" hidden>
+          <input id="file-input" type="file" hidden>
+          <ul id="project-files" tabindex="-1" aria-label="Files"></ul>
+          <div id="file-pages" hidden>
+            <button type="button" class="text-button" id="prev-files">Previous</button>
+            <button type="button" class="text-button" id="next-files">Next</button>
+          </div>
+          <span id="file-status" role="status"></span>
+        </section>
+        <section id="files-panel" aria-label="Recorded files" hidden>
+          <ul id="files" tabindex="-1"></ul>
         </section>
         <section id="summary" aria-labelledby="summary-title" hidden>
           <h3 id="summary-title">Summary</h3>
@@ -248,7 +274,7 @@
       </div>
     </aside>
   </div>
-  <div id="workspace-menu" class="dropdown" popover="auto" aria-label="Manage sharing and sandbox"></div>
+  <div id="workspace-menu" class="dropdown" popover="auto" aria-label="Manage folder"></div>
   <div id="account-menu" class="dropdown" role="menu" popover="auto" aria-label="Your account">
     <div class="account-identity"><strong id="account-menu-name"></strong><small id="account-menu-workspace"></small></div>
     <p id="account-usage" hidden></p>
@@ -290,10 +316,10 @@
     <header class="dialog-header"><h2 id="spaces-title">Hosts</h2><form method="dialog"><button class="control">Close</button></form></header>
     <div class="scope-options" id="space-list"></div>
     <form id="space-form" class="preferences" hidden>
-      <label for="space-name">Sandbox name (optional)</label><input id="space-name" maxlength="60" placeholder="New sandbox">
+      <label for="space-name">Folder name (optional)</label><input id="space-name" maxlength="60" placeholder="New isolated folder">
       <label for="space-members">People (optional)</label><input id="space-members" placeholder="Names separated by commas" maxlength="240">
       <small>Saved in this browser. No invitations are sent.</small>
-      <button class="control" type="submit">Create sandbox</button>
+      <button class="control" type="submit">Create isolated folder</button>
     </form>
   </dialog>
   <dialog id="audience-dialog" class="scope-dialog" aria-labelledby="audience-title">
@@ -304,8 +330,9 @@
       <label><input type="radio" name="audience" value="everyone">All members <small>Including future members</small></label>
       <input id="people-search" type="search" placeholder="Find a person" aria-label="Find a person" autocomplete="off">
       <div id="audience-people"></div>
+      <label hidden><input type="checkbox" id="audience-agent" checked>Include AI agent</label>
       <p>Audience preview on this device.</p>
-      <footer><button type="button" class="text-button audience-invite">Invite someone…</button>
+      <footer><button type="button" class="text-button audience-invite">Invite to chat…</button>
         <button id="apply-audience" class="control" type="submit">Start new chat</button></footer>
     </form>
   </dialog>

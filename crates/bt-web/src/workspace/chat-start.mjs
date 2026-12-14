@@ -15,8 +15,8 @@ function saveList(key, items) {
 
 export function chatSummary(s) {
   // Only the leaf goes into a cross-host directory.
-  const folder = s.folder || s.project_root?.split(/[\\/]/).filter(Boolean).at(-1) || '';
-  return {kind:'chat',id:s.session_id,title:s.display_name || 'New chat',folder,
+  const folder = s.project_root === '/workspace' ? 'Chat folder' : s.folder || s.project_root?.split(/[\\/]/).filter(Boolean).at(-1) || '';
+  return {kind:'chat',humanCount:s.human_count || 1,agentCount:s.agent_count || 1,...(s.people_only ? {peopleOnly:true} : {}),id:s.session_id,title:s.display_name || 'New chat',folder,
     updated:timestamp(s.updated_at ?? s.created_at).getTime() || 0};
 }
 
@@ -40,8 +40,8 @@ export function hostChatDirectory(hosted, listing, manage) {
   const hostIndex = account && 'belltower.hosts.v1.'+accountKey+'.';
   const prefix = 'belltower.recents.'+accountKey+'.', cache = 'belltower.conversations.'+accountKey+'.';
   const here = hosted.spaces.map(space => ({key:workspacePath+'?space='+encodeURIComponent(space.id), route:workspacePath,
-    id:space.id,name:space.name,native:space.native,hostFolders:space.host_folders,isolated:space.isolated,hostName:hosted.host_name,canCreate:hosted.can_create ?? hosted.account.can_manage_provider_keys,device:Boolean(hosted.device),sharing:space.sharing,
-    ownerName:space.owner === subject ? 'You' : hosted.members.find(person => person.subject === space.owner)?.name || space.owner}));
+    id:space.id,chatOnly:Boolean(space.chat_only),name:space.name,native:space.native,hostFolders:space.host_folders,isolated:space.isolated,hostName:hosted.host_name,canCreate:hosted.can_create ?? hosted.account.can_manage_provider_keys,device:Boolean(hosted.device),sharing:space.sharing,
+    ownerName:(hosted.host_owner?.subject ?? space.owner) === subject ? 'You' : hosted.host_owner?.name || space.owner_name || hosted.members.find(person => person.subject === space.owner)?.name || space.owner}));
   const directory = [...here];
   if (!desktop && hostIndex) {
     saveList(hostIndex+workspacePath,here);
@@ -246,9 +246,8 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
     </div></div><p id="draft-status" role="status"></p>
   </form>
   <div hidden>
-    <button id="draft-new-workspace" type="button">New sandbox</button>
+    <button id="draft-new-workspace" type="button">New isolated folder</button>
     <button id="draft-join" type="button">Join via link</button>
-    <button id="draft-invite" type="button">Invite people</button>
   </div>
   <dialog id="draft-join-dialog" class="project-picker" aria-labelledby="draft-join-title">
     <form><h2 id="draft-join-title">Join via link</h2>
@@ -257,9 +256,9 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
       <footer><button type="button" class="home-link">Cancel</button><button class="control">Open link</button></footer>
     </form>
   </dialog>
-  <dialog id="draft-project-dialog" class="project-picker" aria-label="Folder or sandbox">
+  <dialog id="draft-project-dialog" class="project-picker" aria-label="Choose a folder">
     <header class="picker-search"><svg class="glyph" aria-hidden="true"><use href="#i-search"></use></svg>
-      <input id="project-filter" type="search" aria-label="Search folders and sandboxes" placeholder="Search folders and sandboxes" autocomplete="off" spellcheck="false" autofocus>
+      <input id="project-filter" type="search" aria-label="Search folders" placeholder="Search folders" autocomplete="off" spellcheck="false" autofocus>
       <button type="button" aria-label="Close folder picker">×</button></header>
     <div class="folder-location" id="project-location">
       <button type="button" aria-label="Parent folder" title="Parent folder">←</button><output></output>
@@ -275,10 +274,6 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
   const find = id => panel.querySelector('#'+id);
   const current = hosted?.spaces.find(space => space.id === hosted.space);
   find('draft-new-workspace').onclick = workspaceActions.create;
-  const invite = find('draft-invite');
-  invite.hidden = !workspaceActions.invite;
-  if (current) invite.title = 'Invite people to '+current.name;
-  invite.onclick = workspaceActions.invite;
   // A device workspace knows its public router. Routed workspaces use their own origin.
   const route = new URL(hosted?.public_route || workspacePath, location.origin);
   const routed = /^\/connect\/[a-f0-9]{64}\/workspace$/;
@@ -301,7 +296,7 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
   };
   const field = find('draft-input'), audience = find('draft-audience'), status = find('draft-status');
   const form = panel.querySelector('form'), send = find('draft-send');
-  const textOnly = hosted?.text_only;
+  const textOnly = Boolean(hosted?.text_only);
   if (personal) {
     panel.classList.add('personal');
     const actions = element('div',null,'welcome-actions');
@@ -337,11 +332,13 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
   const key = storageKey + '.new-chat';
   const recovery = find('draft-restore-image');
   let missingImage;
+  let peopleOnly = textOnly;
   let native = false, readers = [], project = null, model = null, created, creation, attachment, budget = {}, effort = null, busy = false;
   try {
     const draft = JSON.parse(sessionStorage.getItem(key));
     if (draft && typeof draft.text === 'string') {
       field.value = draft.text;
+      peopleOnly = textOnly || Boolean(hosted && !current?.host_folders && draft.peopleOnly);
       readers = Array.isArray(draft.readers) ? draft.readers : null;
       project = typeof draft.project === 'string' ? draft.project : null;
       native = Boolean(personal && hostFolders && draft.native && project?.startsWith('/'));
@@ -368,7 +365,7 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
       // same image reuses the original message ID after an uncertain response.
       const image = attachment ? {hash:attachment.image.hash,type:attachment.image.media_type} : missingImage;
       const pending = created?.pendingPost;
-      if (image || field.value || readers === null || readers.length || project != null || model || effort || Object.keys(budget).length || created) sessionStorage.setItem(key, JSON.stringify({text:field.value,readers,project,native,model,budget,effort,image,
+      if ((peopleOnly && !textOnly) || image || field.value || readers === null || readers.length || project != null || model || effort || Object.keys(budget).length || created) sessionStorage.setItem(key, JSON.stringify({text:field.value,peopleOnly,readers,project,native,model,budget,effort,image,
         creation,session:created?.session.session_id,branch:created?.branch,modelApplied:created?.draftModelApplied,
         pending:pending && {...pending,attachment:undefined}}));
       else sessionStorage.removeItem(key);
@@ -390,10 +387,12 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
     const container = folder.querySelector('span');
     container.hidden = !place;
     container.textContent = place && place+' ·';
-    const pickerLabel = textOnly ? 'Choose a sandbox' : 'Choose folder or sandbox';
+    const isolated = sandbox && !native && !current?.host_folders;
+    folder.querySelector('use').setAttribute('href', isolated ? '#i-locked-folder' : '#i-folder');
+    const pickerLabel = 'Choose a folder';
     const unavailable = modelOnly && !native;
     folder.title = textOnly || unavailable ? pickerLabel : (native || current?.host_folders ? 'Private host folder · ' : '') + root;
-    folder.querySelector('strong').textContent = textOnly ? 'Sandboxes' : unavailable ? 'Folder or sandbox' : label;
+    folder.querySelector('strong').textContent = textOnly ? 'Folders' : unavailable ? 'Choose a folder' : label;
     folder.hidden = Boolean(textOnly && hosted.spaces.length < 2 && !hosted.can_create);
     folder.setAttribute('aria-label',textOnly || unavailable ? pickerLabel : [pickerLabel,place,label].filter(Boolean).join(' · '));
     folder.disabled = busy || Boolean(created);
@@ -430,9 +429,10 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
     find('draft-limits').disabled = busy || Boolean(created);
     reasoningOptions(find('draft-reasoning'),conn?.id,id,model?.provider_endpoint,effort,
       value => { effort = value; save(); update(); },busy || Boolean(created));
-    picker.hidden = Boolean(textOnly || (personal && !conn));
+    picker.hidden = Boolean(peopleOnly || (personal && !conn));
     find('draft-limits').hidden = picker.hidden;
-    if (textOnly) find('draft-reasoning').hidden = true;
+    if (peopleOnly) find('draft-reasoning').hidden = true;
+    field.placeholder = peopleOnly ? 'Write a message…' : 'Ask a question or describe a task…';
     field.readOnly = busy;
     recovery.hidden = !missingImage;
     if (missingImage) recovery.firstElementChild.textContent = created?.pendingPost
@@ -448,7 +448,7 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
   }
   const people = () => personal || current?.host_folders ? [] : mentionOptions(hosted.members.filter(person => readers === null ||
     person.subject === hosted.account.subject || readers.includes(person.subject)));
-  if (hosted) bindMentions(field, find('draft-mention'), find('draft-mentions'), people, () => { save(); update(); }, !textOnly);
+  if (hosted) bindMentions(field, find('draft-mention'), find('draft-mentions'), people, () => { save(); update(); }, () => !peopleOnly);
   function chooseFolder(folder, onMac = false) {
     native = Boolean(onMac && hostFolders);
     project = folder;
@@ -460,12 +460,12 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
   const openProject = projectPicker(projectDialog, projectBase, canBrowse ? listProjects : null, chooseFolder);
   find('project-location').hidden = projectDialog.querySelector('ul').hidden = projectDialog.querySelector('footer').hidden = !canBrowse;
   find('project-location').querySelector('output').dataset.root = current?.host_folders ? 'Host folders'
-    : current && !current.native ? current.name : sandbox ? 'Private sandbox' : 'Host folders';
+    : current && !current.native ? current.name : sandbox ? 'Isolated folder' : 'Host folders';
   find('local-folder').hidden = !localFolder;
   find('native-note').hidden = !localFolder && !current?.host_folders;
   find('new-isolated').hidden = !sandbox;
   find('new-isolated').onclick = () => { chooseFolder(null); projectDialog.close(); field.focus(); };
-  if (textOnly) projectDialog.querySelector('[role=status]').textContent = 'This chat is for messages only. Choose a shared sandbox to work with files.';
+  if (textOnly) projectDialog.querySelector('[role=status]').textContent = 'This chat is for messages only. Choose a shared folder to work with files.';
   else if (modelOnly) projectDialog.querySelector('[role=status]').textContent = personal
     ? 'Isolation is unavailable. Choose a private Mac folder for tools, or chat without files.'
     : 'Isolation is unavailable. Choose a private host folder for tools, or chat without files.';
@@ -528,8 +528,30 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
     try {
       await refresh();
       if (panel.hidden || busy || created) return;
+      const apply = (value, human) => {
+        readers = value; peopleOnly = textOnly || human;
+        save(); update(); field.focus();
+      };
       chooseAudience(hosted.members.map(person => person.subject).filter(id => id !== hosted.account.subject),
-        value => { readers = value; save(); update(); field.focus(); }, name, {readers, apply:'Apply',anchor:audience,invite:workspaceActions.invite});
+        apply, name, {readers, apply:'Apply',anchor:audience,peopleOnly:textOnly ? undefined : peopleOnly,
+          invite:workspaceActions.invite && ((value,human) => workspaceActions.invite({
+            title:'a new chat', draft:true, agent:!human && !textOnly, async resolve(title) {
+              apply(value,human);
+              busy = true; update();
+              try {
+                await ensureChat(title);
+                const id = created.session.session_id;
+                // A link makes a real conversation. Keep the private draft in its
+                // composer so new arrivals and messages are visible immediately.
+                if (!panel.hidden && location.hash === '#new-chat' && !missingImage) {
+                  const unsent = {text:field.value,attachment};
+                  resetDraft();
+                  await opened(id,unsent);
+                }
+                return id;
+              } finally { busy = false; save(); update(); }
+            },
+          }))});
     } catch (error) { status.textContent = error.message; }
   };
   field.addEventListener('input', () => { save(); update(); });
@@ -538,6 +560,25 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
       event.preventDefault(); form.requestSubmit();
     }
   });
+  function resetDraft() {
+    created = creation = attachment = null;
+    field.value = status.textContent = '';
+    readers = []; peopleOnly = textOnly; native = false; project = null;
+    model = null; budget = {}; effort = null;
+    save();
+  }
+  async function ensureChat(title) {
+    if (!created) {
+      const signature = JSON.stringify([title,readers,project,native,peopleOnly,model,budget,effort,...(personal ? [connection().id] : [])]);
+      if (creation?.signature !== signature) creation = {id:messageId(),signature,modelId:model?.model_id || connection()?.default_model};
+      const firstModel = model || (creation.modelId ? {model_id:creation.modelId} : null);
+      save();
+      created = await create(title,readers,creation.id,textOnly ? '' : project,peopleOnly ? null : firstModel,peopleOnly ? {} : budget,native,peopleOnly);
+      save();
+    }
+    if (model && !peopleOnly) await configure(created,model);
+    if (effort && !peopleOnly) await setEffort(created,effort);
+  }
   form.onsubmit = async event => {
     event.preventDefault();
     const text = field.value.trim();
@@ -552,23 +593,13 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
         }
         status.textContent = 'Sending…';
       }
-      if (!created) {
-        const words = Array.from((text || attachment.name).replace(/\s+/gu,' '));
-        const title = words.length > 56 ? words.slice(0,55).join('').trimEnd()+'…' : words.join('');
-        const signature = JSON.stringify([title,readers,project,native,model,budget,effort,...(personal ? [connection().id] : [])]);
-        if (creation?.signature !== signature) creation = {id:messageId(),signature,modelId:model?.model_id || connection()?.default_model};
-        const firstModel = model || (creation.modelId ? {model_id:creation.modelId} : null);
-        save();
-        created = textOnly ? await create(title,readers,creation.id,'',null,{})
-          : await create(title,readers,creation.id,project,firstModel,budget,native);
-      }
-      if (model && !textOnly) await configure(created,model);
-      if (effort && !textOnly) await setEffort(created,effort);
+      const words = Array.from((text || attachment.name).replace(/\s+/gu,' '));
+      await ensureChat(words.length > 56 ? words.slice(0,55).join('').trimEnd()+'…' : words.join(''));
       const receipt = post(created,text,attachment,people());
       save();
       await receipt;
       const id = created.session.session_id;
-      created = creation = attachment = null; field.value = ''; readers = []; native = false; project = null; model = null; budget = {}; effort = null; save(); status.textContent = '';
+      resetDraft();
       if (!panel.hidden && location.hash === '#new-chat') await opened(id);
     } catch (error) {
       save();

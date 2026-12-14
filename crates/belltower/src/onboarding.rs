@@ -107,7 +107,7 @@ pub(super) fn host(action: &str, state: Option<PathBuf>) -> Result<()> {
             .collect::<Vec<_>>();
         match setup_menu::choose(
             "Host",
-            "Remote access is separate from sign-in. Use /invite to share access.",
+            "Remote access is separate from sign-in. Use /invite to share this chat.",
             &labels,
             0,
             false,

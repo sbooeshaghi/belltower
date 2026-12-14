@@ -65,13 +65,13 @@ export function showPicker(dialog, anchor, anchored = () => true, align = 'start
 }
 
 // Native popovers dismiss on Escape and outside clicks. Anchor them to their row.
-export function dropdown(panel,{align = 'end'} = {}) {
+export function dropdown(panel,{align = 'end', positionAt} = {}) {
   let trigger;
   const visible = () => panel.matches(':popover-open');
   function close() { if (visible()) panel.hidePopover(); }
   function position() {
     if (!trigger?.getClientRects().length) { close(); return; }
-    const box = trigger.getBoundingClientRect(), gap = 4, margin = 8;
+    const box = (positionAt || trigger).getBoundingClientRect(), gap = 4, margin = 8;
     const start = align === 'start' ? box.left : box.right - panel.offsetWidth;
     const left = Math.max(margin, Math.min(start, innerWidth - panel.offsetWidth - margin));
     const below = box.bottom + gap;

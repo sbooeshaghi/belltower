@@ -60,25 +60,31 @@ export async function prepareWorkspaceLink(tab, {inviteKey, returnKey, shareKey}
   return 'invitation';
 }
 
-// The host decides membership. Keep the invitation until it confirms the result,
-// including when a disconnect lost the response to a successful redemption.
+// A host member can still be missing a particular chat. Only a receipt for
+// this link and account can skip confirmation after a lost response.
 export async function openInvitation(request, [token, space], {enter, offer, invalid}) {
   if (!validInvitation([token, space])) return invalid();
-  const membership = await request('/api/workspace?space=' + space);
-  await membership.body?.cancel();
-  if (membership.ok) return enter(space);
-  if (membership.status !== 404) throw hostError(membership);
+  const preview = await request('/api/invitations/preview', {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({token}),
+  });
+  if (preview.status === 400) return invalid();
+  if (preview.status === 404) throw new Error('Ask the host owner to update Belltower and send a new invitation.');
+  if (!preview.ok) throw hostError(preview);
+  const details = await preview.json();
+  const {task} = details;
+  if (details.space !== space || (task !== null && !spaceId.test(task))) return invalid();
+  if (details.accepted) return enter(space, task);
 
   offer(async () => {
     const response = await request('/join/' + token, {method:'POST'});
     await response.body?.cancel();
     if (response.status === 400) return invalid();
     if (response.status !== 303) throw hostError(response);
-    const destination = response.headers.get('Location') || '';
-    const joined = new URLSearchParams(destination.split('?')[1]).get('space');
-    if (!spaceId.test(joined)) throw new Error('The host could not confirm your access.');
-    return enter(joined);
-  });
+    const destination = new URLSearchParams((response.headers.get('Location') || '').split('?')[1]);
+    if (destination.get('space') !== space || destination.get('task') !== task)
+      throw new Error('The host could not confirm your access.');
+    return enter(space, task);
+  }, details);
 }
 
 function hostError(response) {

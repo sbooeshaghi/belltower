@@ -734,6 +734,134 @@ async fn unnamed_chats_share_project_files_and_rename_without_changing_identity(
 }
 
 #[tokio::test]
+async fn suggested_chat_title_is_once_only_and_stays_out_of_the_journal() {
+    let answers = ["First title", "Second title"];
+    let provider = spawn_mock_interrupt_provider(0, &answers).await;
+    let server = spawn_server(config_for_mock_provider(&provider.base_url)).await;
+    let api = api_client(&server);
+    let project = TempDir::new().unwrap();
+    let text = "Can you compare the two counts?";
+    let created = api
+        .create_session(
+            &serde_json::from_value(json!({
+                "project_root":project.path(), "connection_id":"local",
+                "model_id":"chosen-model", "display_name":text
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let id = created.session.session_id;
+    let branch_id = created.branch.branch_id;
+    let first = SendMessageRequest {
+        branch_id,
+        message: Message::text(Role::User, text),
+    };
+    let client = Client::new();
+    for _ in 0..2 {
+        let response = server
+            .request(
+                &client,
+                Method::POST,
+                &format!("sessions/{id}/message?auto_title=true"),
+            )
+            .json(&first)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+    }
+    settle(&api, id).await;
+    let title = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        loop {
+            let row = api.list_chats().await.unwrap().sessions.remove(0);
+            if row.display_name.as_deref() != Some(text) {
+                break row.display_name.unwrap();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    {
+        let requests = provider.requests.as_ref().unwrap().lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let index = requests
+            .iter()
+            .position(|r| {
+                r["messages"][0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("short chat title")
+            })
+            .unwrap();
+        assert_eq!(title, answers[index]);
+        let req = &requests[index];
+        assert_eq!(req["model"], "chosen-model");
+        assert_eq!(req["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(req["messages"][1]["content"], text);
+        assert!(req.get("tools").is_none_or(|tools| tools == &json!([])));
+    }
+    let events = api.session_events(id, None).await.unwrap().events;
+    let serialized = serde_json::to_string(&events).unwrap();
+    assert!(!serialized.contains(&title) && !serialized.contains("short chat title"));
+    let bytes = server
+        .request(&client, Method::GET, &format!("sessions/{id}/task.bttrace"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let path = project.path().join("review.bttrace");
+    std::fs::write(&path, bytes).unwrap();
+    let archive = serde_json::to_string(&bt_recorder::ingest(&path).unwrap()).unwrap();
+    assert!(archive.contains(text));
+    assert!(!archive.contains(&title) && !archive.contains("short chat title"));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e.payload, EventPayload::CompletionRequested { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        server
+            .runtime
+            .load_session(id)
+            .unwrap()
+            .unwrap()
+            .display_name
+            .as_deref(),
+        Some(text)
+    );
+    assert!(
+        !server
+            .runtime
+            .claim_chat_title(id, bt_core::MessageId::new(), text)
+            .unwrap()
+    );
+    api.rename_session(
+        id,
+        &bt_protocol::RenameSessionRequest {
+            branch_id,
+            display_name: "My analysis".into(),
+        },
+    )
+    .await
+    .unwrap();
+    server.runtime.finish_chat_title(id, "Late answer").unwrap();
+    assert_eq!(
+        api.list_chats().await.unwrap().sessions[0]
+            .display_name
+            .as_deref(),
+        Some("My analysis")
+    );
+}
+
+#[tokio::test]
 async fn shared_chat_posts_are_attributed_and_retryable_without_starting_a_turn() {
     let server = spawn_server(BelltowerConfig::from_embedded().unwrap()).await;
     let api = api_client(&server);
@@ -11270,7 +11398,16 @@ async fn root_inbox_shows_child_approval_and_the_child_owns_the_human_decision()
 
 #[tokio::test]
 async fn busy_session_send_returns_queued_outcome() {
-    let mock_provider = spawn_mock_interrupt_provider(150, &["initial"]).await;
+    simultaneous_messages(false).await;
+}
+
+#[tokio::test]
+async fn busy_session_send_drains_queue_after_upstream_overload() {
+    simultaneous_messages(true).await;
+}
+
+async fn simultaneous_messages(overload: bool) {
+    let mock_provider = interrupt_provider(150, &["initial"], overload).await;
     let server = spawn_server(config_for_mock_provider(&mock_provider.base_url)).await;
     let client = Client::new();
 
@@ -11357,13 +11494,22 @@ async fn busy_session_send_returns_queued_outcome() {
     );
 
     let requests = mock_provider.requests.as_ref().expect("requests capture");
-    for _ in 0..40 {
-        if requests.lock().expect("requests lock").len() >= 2 {
-            break;
+    let expected = if overload { 3 } else { 2 };
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while requests.lock().unwrap().len() < expected {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    })
+    .await
+    .expect("the queue should drain without human intervention");
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), expected);
+        if overload {
+            assert_eq!(requests[0], requests[1], "retry only the refused request");
+            assert_ne!(requests[1], requests[2], "then send the queued follow-up");
+        }
     }
-    assert_eq!(requests.lock().expect("requests lock").len(), 2);
 
     let events: SessionEventsResponse = server
         .request(
@@ -12614,6 +12760,11 @@ async fn spawn_mock_http_mcp_server() -> MockHttpMcpServer {
 }
 
 async fn spawn_mock_interrupt_provider(delay_ms: u64, responses: &[&str]) -> MockProvider {
+    interrupt_provider(delay_ms, responses, false).await
+}
+
+async fn interrupt_provider(delay_ms: u64, responses: &[&str], overload: bool) -> MockProvider {
+    use axum::response::IntoResponse;
     async fn models() -> &'static str {
         "{\"data\":[]}"
     }
@@ -12621,11 +12772,20 @@ async fn spawn_mock_interrupt_provider(delay_ms: u64, responses: &[&str]) -> Moc
     async fn completions(
         axum::extract::State(state): axum::extract::State<MockInterruptProviderState>,
         Json(payload): Json<Value>,
-    ) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+    ) -> axum::response::Response {
         state.requests.lock().expect("requests lock").push(payload);
         let request_index = state.counter.fetch_add(1, Ordering::SeqCst);
         if request_index == 0 && state.delay_ms > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(state.delay_ms)).await;
+        }
+        if request_index == 0 && state.overload {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({
+                    "error":{"metadata":{"provider_error_code":"engine_overloaded"}}
+                })),
+            )
+                .into_response();
         }
         let text = state
             .responses
@@ -12642,9 +12802,11 @@ async fn spawn_mock_interrupt_provider(delay_ms: u64, responses: &[&str]) -> Moc
         Sse::new(futures_util::stream::iter(
             events.into_iter().map(Ok::<_, Infallible>),
         ))
+        .into_response()
     }
 
     let state = MockInterruptProviderState {
+        overload,
         counter: Arc::new(AtomicUsize::new(0)),
         requests: Arc::new(Mutex::new(Vec::new())),
         delay_ms,
@@ -12669,6 +12831,7 @@ async fn spawn_mock_interrupt_provider(delay_ms: u64, responses: &[&str]) -> Moc
 
 #[derive(Clone)]
 struct MockInterruptProviderState {
+    overload: bool,
     counter: Arc<AtomicUsize>,
     requests: Arc<Mutex<Vec<Value>>>,
     delay_ms: u64,

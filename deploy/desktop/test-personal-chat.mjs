@@ -16,7 +16,7 @@ const server = resolve(process.argv[2] || join(root,'target/debug/bt-server'));
 const tmp = await realpath(await mkdtemp(join(tmpdir(),'bt-personal-')));
 const project = join(tmp,'Belltower'), other = join(tmp,'Another folder Ω');
 const config = join(tmp,'config.toml');
-const calls = [];
+const calls = [], titleRequests = [];
 const provider = createServer(async (req,res) => {
   assert.equal(req.headers.authorization, 'Bearer fixture-model-key');
   if (req.method === 'GET') {
@@ -26,10 +26,14 @@ const provider = createServer(async (req,res) => {
   assert.equal(req.url, '/v1/chat/completions');
   let body = '';
   for await (const data of req) body += data;
-  calls.push(JSON.parse(body));
+  // A new chat also makes one independent, asynchronous title request.
+  const request = JSON.parse(body);
+  const title = request.messages[0].content.includes('short chat title');
+  if (title) titleRequests.push(request.messages[1].content);
+  else calls.push(request);
   res.writeHead(200,{'Content-Type':'text/event-stream'});
   const chunk = {id:'fixture',object:'chat.completion.chunk',created:1,model:'gpt-5.4',
-    choices:[{index:0,delta:{role:'assistant',content:'Fixture reply'},finish_reason:'stop'}]};
+    choices:[{index:0,delta:{role:'assistant',content:title ? request.messages[1].content : 'Fixture reply'},finish_reason:'stop'}]};
   res.end('data: '+JSON.stringify(chunk)+'\n\ndata: [DONE]\n\n');
 });
 provider.listen(0,'127.0.0.1');
@@ -73,8 +77,8 @@ async function launch(run) {
     await page.locator('#draft-input').waitFor();
     const browserToggle = page.locator('#show-details');
     await browserToggle.click();
-    await page.locator(image ? '#launch-form' : '#browser-empty').waitFor();
-    assert.equal(await page.locator('#launch-form').isVisible(),Boolean(image));
+    await page.locator(image ? '#file-address' : '#browser-empty').waitFor();
+    assert.equal(await page.locator('#file-address').isVisible(),Boolean(image));
     await browserToggle.click();
     assert.equal(await page.evaluate(() => document.cookie),'');
     assert.equal((await page.request.get(keys)).status(),403);
@@ -190,7 +194,10 @@ try {
     await page.getByText('Fixture reply',{exact:true}).first().waitFor();
     assert.equal(calls.length,1);
     assert.ok(await page.locator('#details').isHidden());
-    assert.ok(await page.locator('#task-people').isHidden());
+    await page.locator('#participants').click();
+    assert.equal(await page.locator('#humans .host-label').textContent(),'Host');
+    assert.ok(await page.locator('#invite-members').isHidden());
+    await page.keyboard.press('Escape');
     const folder = (await get('/chats')).sessions[0].project_root;
     if (image) assert.equal(join(folder,'..'),baseFolder);
     else assert.equal(await realpath(join(folder,'..')),project);
@@ -218,6 +225,13 @@ try {
     await page.getByText('Fixture reply',{exact:true}).first().waitFor();
     assert.equal(calls.length,2);
     assert.equal((await get('/chats')).sessions[0].project_root,other);
+    await page.locator('#show-details').click();
+    await page.locator('#browser-home [data-page=files]').click();
+    assert.equal(await page.locator('#file-root').textContent(),other);
+    await page.locator('#file-edit').click();
+    assert.equal(await page.locator('#file-address').inputValue(),other+'/');
+    await page.keyboard.press('Escape');
+    await page.locator('#show-details').click();
     await page.locator('#new-chat').click();
     await page.locator('#draft-audience').click();
     await page.getByText('Choose a shared host to add members.').waitFor();
@@ -240,6 +254,7 @@ try {
     const order = () => page.locator('.line[data-label]').evaluateAll(rows => rows.map(row => row.dataset.label.split(' — ')[0]));
     const titles = ['Use the other folder','Review the observations'];
     assert.deepEqual(await order(),titles);
+    assert.deepEqual([...titleRequests].sort(),[...titles].sort());
     const sidebarRow = await page.locator('.line[data-label]').first().elementHandle();
     await page.locator('#chats .chat-item').filter({hasText:titles[1]}).click();
     await page.locator('#chats .chat-item[aria-current]').filter({hasText:titles[1]}).waitFor();

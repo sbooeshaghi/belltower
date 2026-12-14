@@ -330,6 +330,28 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                                     ).status,
                                     404,
                                 )
+                                # A native share must retain the selected chat through the
+                                # browser handoff, even with a broader host invite outstanding.
+                                if not chat_path:
+                                    chat = str(uuid.uuid4())
+                                    host.Store(state/"access.sqlite").register_chat(space,chat,host_actor,[])
+                                scoped = await local("POST", f"/device/spaces/{space}/chats/{chat}/share", json={})
+                                self.assertEqual(scoped.status, 200, await scoped.text())
+                                intent = parse_qs(urlsplit((await scoped.json())["url"]).fragment)["share"][0]
+                                receipt = await mine("POST", "/routed/share", json={"space":space,"token":intent})
+                                details = await receipt.json()
+                                self.assertEqual(details["task"], chat)
+                                token = parse_qs(urlsplit(details["url"]).fragment)["invite"][0]
+                                summary = await theirs("POST", "/api/invitations/preview", json={"token":token})
+                                self.assertEqual((await summary.json())["task"], chat)
+                                accepted = await theirs("POST", "/join/"+token)
+                                self.assertEqual(accepted.headers["Location"], f"/workspace?space={space}&task={chat}")
+                                dest = await theirs("GET", f"/api/workspace?space={space}&task={chat}")
+                                scope = (await dest.json())["hosted"]
+                                self.assertEqual(scope["visible_task"],chat)
+                                self.assertTrue(scope["chat_only"])
+                                self.assertFalse(scope["can_create"])
+                                self.assertEqual((await theirs("POST", f"/w/{space}/sessions", json={})).status,403)
                                 invited = parse_qs(urlsplit(link).fragment)
                                 self.assertEqual(invited["space"], [space])
                                 self.assertEqual(

@@ -22,7 +22,8 @@ const tmp = await realpath(await mkdtemp(join(tmpdir(), 'belltower-ui-preview-')
 const project = join(tmp, 'Assay');
 const model = 'gpt-5.4';
 const reply = 'Preview reply. The sample contains three measurements.';
-let turns = 0;
+const title = 'Preview measurements';
+let turns = 0, titles = 0;
 const provider = createServer(async (request, response) => {
   if (request.method === 'GET' && request.url === '/v1/models') {
     response.writeHead(200, {'Content-Type': 'application/json'});
@@ -31,11 +32,14 @@ const provider = createServer(async (request, response) => {
   if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
     return response.writeHead(404).end();
   }
-  for await (const _ of request) { /* Drain the model request before responding. */ }
-  turns++;
+  const buffers = [];
+  for await (const chunk of request) buffers.push(chunk);
+  const body = JSON.parse(Buffer.concat(buffers));
+  const suggesting = body.messages[0]?.content?.includes('short chat title');
+  if (suggesting) titles++; else turns++;
   response.writeHead(200, {'Content-Type': 'text/event-stream'});
   const chunk = {id: 'ui-preview', object: 'chat.completion.chunk', created: 1, model,
-    choices: [{index: 0, delta: {role: 'assistant', content: reply}, finish_reason: 'stop'}]};
+    choices: [{index: 0, delta: {role: 'assistant', content: suggesting ? title : reply}, finish_reason: 'stop'}]};
   response.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
 });
 
@@ -114,10 +118,14 @@ try {
     await input.press('Enter');
     const message = page.getByText(reply, {exact: true}).first();
     await message.waitFor({timeout: 10_000});
+    await page.waitForFunction(name => document.getElementById('title').textContent === name &&
+      document.querySelector('#chats .chat-item')?.textContent === name, title, {timeout:10_000});
     const start = performance.now();
     await page.reload({waitUntil: 'domcontentloaded'});
     await message.waitFor({timeout: 10_000});
-    assert.equal(turns, 1, 'Reload should show the committed reply without another model call');
+    assert.equal(turns, 1, 'Reload should show the committed reply without another agent turn');
+    assert.equal(titles, 1, 'The title gets one model call, including after reload');
+    assert.equal(await page.locator('#title').textContent(), title);
     assert.deepEqual(errors, []);
     console.log(`Chat and reload passed (${Math.round(performance.now() - start)} ms to restore the reply).`);
   } else {

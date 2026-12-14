@@ -15,6 +15,25 @@ impl BelltowerRuntime {
             .load_events_after(session_id, after_seq_id, limit)
     }
 
+    pub fn claim_chat_title(
+        &self,
+        session: SessionId,
+        message: bt_core::MessageId,
+        text: &str,
+    ) -> Result<bool> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .claim_chat_title(session, message, text)
+    }
+
+    pub fn finish_chat_title(&self, session: SessionId, title: &str) -> Result<()> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .finish_chat_title(session, title)
+    }
+
     pub fn chat_window(
         &self,
         session_id: SessionId,

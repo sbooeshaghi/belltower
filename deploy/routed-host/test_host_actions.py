@@ -57,6 +57,30 @@ class HostActions(unittest.TestCase):
         with self.assertRaises(ValueError):
             store.redeem(fields["invite"][0], guest)
 
+    @patch("linux_service.running", return_value=True)
+    def test_slash_invite_requires_confirmation_and_keeps_the_chat(self, _running):
+        service.save(self.state / "remote.json", "live")
+        service.save(self.state / "headless-status.json", dict(stage="online", request_id="live"))
+        store = service.Store(self.state / "access.sqlite")
+        space = store.personal_workspace(self.owner)
+        guest = "0000-0000-0000-0002"
+        store.login(guest, "Guest", initial_owner=self.owner)
+        root = "cafe0000-0000-4000-abcd-000000000001"
+        store.register_chat(space, root, self.owner, [])
+        with patch.dict(os.environ, BELLTOWER_INVITE_CHAT=root), patch("linux_service.terminal_chat", return_value="Notes"):
+            with redirect_stdout(StringIO()) as output, patch("builtins.input", return_value=""):
+                service.invite(self.args)
+            self.assertNotIn("#invite=", output.getvalue())
+            with redirect_stdout(StringIO()) as output, patch("builtins.input", return_value="y"):
+                service.invite(self.args)
+        self.assertIn("Invite to chat · Notes", output.getvalue())
+        self.assertIn("browse and download files", output.getvalue())
+        self.assertIn("@agent", output.getvalue())
+        fields = parse_qs(urlsplit(output.getvalue().splitlines()[-1]).fragment)
+        self.assertEqual(store.join(fields["invite"][0], guest), (space,root))
+        self.assertTrue(store.workspaces(guest)[0]["chat_only"])
+        self.assertFalse(store.can_create(guest))
+
     def test_reconnect_waits_for_private_controller_on_cold_start(self):
         self.args.url = "http://127.0.0.1:7400"
         self.args.token = self.state / "server.token"

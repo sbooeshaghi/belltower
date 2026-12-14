@@ -181,23 +181,72 @@ async def callback(request):
 def welcome(request):
     href = "/auth/start?" + urlencode({"next": request.rel_url.path_qs})
     return page(
-        "New sandbox",
+        "New isolated folder",
         f'<a class="control" href="{html.escape(href)}">{request.app["signin"].label}</a>',
     )
+
+
+def isolated(workers, space):
+    if space == getattr(workers, "host_folders", None):
+        return False
+    return space != getattr(workers, "personal", None) or workers.project(space) == "/workspace"
+
+
+async def invitation_details(request, token):
+    info = request.app["store"].invitation(token, identity(request)["subject"])
+    info["accepted"] = info.pop("recipient") is not None
+    operator = request.app["store"].host_owner(request.app["initial_owner"])
+    if operator and info["owner"] != operator["name"]:
+        info["inviter"] = info["owner"]
+        info["owner"] = operator["name"]
+    info["host"] = os.environ.get("BELLTOWER_HOST_NAME") or info["owner"]
+    space, root = info["space"], info["task"]
+    workers = request.app["workers"]
+    info["messages_only"] = space == getattr(workers, "personal", None)
+    if root:
+        if info["messages_only"]:
+            backend, key = await workers.get(space)
+            async with request.app["http"].get(backend + "/chats", allow_redirects=False,
+                    headers={"Authorization": "Bearer " + key}) as response:
+                response.raise_for_status()
+                sessions = (await response.json())["sessions"]
+        else:
+            sessions = await asyncio.to_thread(workers.conversation_rows, space)
+        info["people_only"] = root in request.app["store"].human_chats(space)
+        info["guest_files"] = isolated(workers, space)
+        info["guest_agent"] = info["guest_files"] and not info["people_only"]
+        info["title"] = next((s.get("display_name") for s in sessions if s["session_id"] == root), None)
+    return info
+
+
+async def preview_invitation(request):
+    data = await request.json()
+    if not isinstance(data, dict) or not isinstance(data.get("token"), str):
+        raise web.HTTPBadRequest()
+    return web.json_response(await invitation_details(request, data["token"]))
 
 
 async def join(request):
     if not request.app["store"].account(request.cookies.get(COOKIE, "")):
         return welcome(request)
     if request.method == "GET":
-        return page(
-            "Join host",
-            '<form method="post"><button class="control">Accept invitation</button></form>',
-        )
-    space = request.app["store"].redeem(
+        info = await invitation_details(request, request.match_info["token"])
+        title = info.get("title") or ("Chat" if info["task"] else info["name"])
+        scope = ("Chat, browse and download files, or ask @agent to run tools." if info.get("guest_agent") else
+                 "Chat and browse or download files in this folder." if info.get("guest_files") else
+                 "Read and message in this chat only." if info["task"] else
+                 "Join shared chats and create conversations." if info["messages_only"] else
+                 "Includes shared chats, tools and all files in this folder.")
+        return page("Join " + title,
+            f'<p>Hosted by {html.escape(info["owner"])}. {scope}</p>'
+            '<form method="post"><button class="control">Accept invitation</button></form>')
+    space, task = request.app["store"].join(
         request.match_info["token"], identity(request)["subject"]
     )
-    raise web.HTTPSeeOther("/workspace?space=" + space)
+    for (project, root), changed in list(request.app["audience_changes"].items()):
+        if project == space and (not task or root == task):
+            changed.set()
+    raise web.HTTPSeeOther("/workspace?" + urlencode({"space": space, **({"task": task} if task else {})}))
 
 
 async def home(request):
@@ -207,9 +256,9 @@ async def home(request):
         return welcome(request)
     if not available_spaces(request, account):
         if "device_account" in request:
-            return page("On this Mac", "<p>Choose New sandbox under Hosts in Belltower.</p>")
+            return page("On this Mac", "<p>Choose New isolated folder under Hosts in Belltower.</p>")
         if store.can_create(account["subject"]):
-            return page("New sandbox", '<form method="post" action="/api/spaces"><label>Sandbox name (optional) <input maxlength="80" name="name"></label> <button class="control">Create sandbox</button></form>')
+            return page("New isolated folder", '<form method="post" action="/api/spaces"><label>Folder name (optional) <input maxlength="80" name="name"></label> <button class="control">Create isolated folder</button></form>')
         return page(
             "Invitation needed",
             "<p>Ask the host owner for an invitation link, then open it while signed in.</p>",
@@ -228,7 +277,7 @@ async def workspace(request):
     if space and not any(row["id"] == space for row in spaces):
         raise PermissionError()
     store = request.app["store"]
-    members = store.members(space, account["subject"]) if space else []
+    members = store.directory(space, account["subject"]) if space else []
     # A warm client can verify one known destination without transferring the
     # entire chat list. Never distinguish a private ID from an unknown one.
     task = request.query.get("task")
@@ -248,21 +297,25 @@ async def workspace(request):
             row["isolated"] = workers.project(native) == "/workspace"
             row["name"] = os.environ.get("BELLTOWER_HOST_NAME") or "Connected host"
     personal = space and space == native
-    text_only = bool(personal and account["subject"] != request.app["initial_owner"])
+    chat_only = any(row["id"] == space and row["chat_only"] for row in spaces)
+    text_only = chat_only or bool(personal and account["subject"] != request.app["initial_owner"])
     model_only = bool(personal and workers.project(space) == "/no-files")
     return web.json_response(
         {
             "live": True,
             "model_only": model_only,
-            "sandbox": not host_files and (not personal or workers.project(space) == "/workspace"),
+            "sandbox": isolated(workers, space),
             "host_folders": host_files,
             "project_root": workers.project(space) if (personal or host_files) and not text_only else "/workspace",
             "hosted": {
                 "connection_id": workers.configured_connection() if hasattr(workers, "configured_connection") else request.app["connection"],
                 "project_folders": not text_only and not model_only,
                 "host_name": os.environ.get("BELLTOWER_HOST_NAME"),
+                "host_owner": store.host_owner(request.app["initial_owner"]),
                 "can_create": local or request.app["store"].can_create(account["subject"]),
                 "text_only": text_only,
+                "chat_only": chat_only,
+                "guest_agent": isolated(workers, space),
                 "reasoning_levels": True,
                 **({"device": True, "public_route": device.route} if local else {}),
                 "account": {
@@ -396,7 +449,7 @@ async def spaces(request):
     with store.connect() as db:
         n = db.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
     if n >= int(os.environ.get("BT_WORKSPACE_LIMIT", "12")):
-        raise web.HTTPConflict(text="Sandbox limit reached.")
+        raise web.HTTPConflict(text="Folder limit reached.")
     workers = request.app["workers"]
     if hasattr(workers, "check_containers"):
         await asyncio.to_thread(workers.check_containers)
@@ -487,7 +540,7 @@ async def invite(request):
     if "device_account" in request:
         raise web.HTTPForbidden(text="Sign in to OpenSci to create an invitation.")
     space = request.match_info["space"]
-    token = request.app["store"].invite(space, identity(request)["subject"])
+    token = request.app["store"].invite(space, identity(request)["subject"], root=request.match_info.get("chat"))
     return web.json_response({"url": request.app["invite_url"](space, token)})
 
 
@@ -562,9 +615,16 @@ def directory_rows(sessions):
 def chat_listing(request, space, sessions, *, activity, incoming=None):
     subject = identity(request)["subject"]
     store = request.app["store"]
-    members = store.members(space, subject)
+    members = store.directory(space, subject)
     roots = store.visible(space, subject)
-    result = {"sessions": [s for s in sessions if s["session_id"] in roots]}
+    humans = store.human_chats(space)
+    counts = store.chat_sizes(space)
+    result = {"sessions": [dict(s, people_only=s["session_id"] in humans, human_count=counts[s["session_id"]])
+                           for s in sessions if s["session_id"] in roots]}
+    if not members:
+        for row in result["sessions"]:
+            row.pop("folder", None)
+            row.pop("project_root", None)
     if activity:
         peers = store.direct_peers(space, subject)
         result["members"] = members
@@ -578,13 +638,45 @@ def chat_listing(request, space, sessions, *, activity, incoming=None):
     return result
 
 
+async def chat_audience(request, space, session, subject):
+    """Watch access metadata without starting a controller or opening its journal."""
+    store = request.app["store"]
+
+    def snapshot():
+        if identity(request)["subject"] != subject:
+            raise PermissionError()
+        readers = store.audience(space, session, subject)
+        members = store.members(space, subject) if readers is None else readers
+        return {"readers": readers, "members": members if readers is None else None,
+                "revision": digest(json.dumps([readers is None, members])),
+                "can_delete": store.can_delete_chat(space, session, subject)}
+
+    # Subscribe before yielding. The revision also closes the gap between
+    # requests, and lets a reconnect pick up a join missed while offline.
+    current = snapshot()
+    if request.query.get("after") == current["revision"]:
+        watches = request.app["audience_changes"]
+        key = (space, session)
+        event = watches.setdefault(key, asyncio.Event())
+        try:
+            await asyncio.wait_for(event.wait(), timeout=20)
+        except asyncio.TimeoutError:
+            pass
+        if event.is_set() and watches.get(key) is event:
+            del watches[key]
+        current = snapshot()
+    return web.json_response(current)
+
+
 async def proxy_workspace(request):
     if request.headers.get("X-Belltower-Workspace") != "1":
         raise web.HTTPForbidden()
     subject = identity(request)["subject"]
     space = request.match_info["space"]
     store = request.app["store"]
-    workspace_members = store.members(space, subject)
+    workspace_members = store.directory(space, subject)
+    chat_only = not workspace_members
+    roots = store.visible(space, subject)
     path = request.match_info["tail"]
     method = request.method
     workers = request.app["workers"]
@@ -592,21 +684,31 @@ async def proxy_workspace(request):
     if host_files and (subject != request.app["initial_owner"] or path == "direct"):
         raise web.HTTPForbidden(text="Host folders are private to the host owner.")
     personal = host_files or space == getattr(workers, "personal", None)
-    text_only = personal and subject != request.app["initial_owner"]
+    text_only = chat_only or (personal and subject != request.app["initial_owner"])
     connection = workers.configured_connection() if hasattr(workers, "configured_connection") else request.app["connection"]
     project_base = workers.project(space) if personal else "/workspace"
     if text_only:
         session = re.fullmatch(r"sessions/(" + ID + r")/(.+)", path)
+        if chat_only and session and session[1] not in roots:
+            raise web.HTTPNotFound()
         readable = session and (session[2] in ("audience", "events/stream", "location", "usage", "task-usage", "workflow", "reasoning", "approval-mode")
                                 or re.fullmatch(CHAT_READ, session[2]))
+        # A chat link permits reads relative to the invited root, never the
+        # project picker, native folders, file uploads or a terminal.
+        shared_folder = chat_only and session and isolated(workers, space)
+        if shared_folder and session[2] in ("directory", "file"):
+            readable = True
+        ask_agent = shared_folder and session[2] == "message"
         if not ((method == "GET" and (path == "chats" or readable))
-                or (method == "POST" and (path in ("sessions", "direct") or session and session[2] == "chat"))):
-            raise web.HTTPForbidden(text="Guest tools require a shared sandbox on this host.")
+                or (method == "POST" and (ask_agent or not chat_only and path in ("sessions", "direct") or session and session[2] == "chat"))):
+            raise web.HTTPForbidden(text="This invitation does not grant that access.")
+    if method == "GET" and (watch := re.fullmatch(r"sessions/(" + ID + r")/audience", path)):
+        return await chat_audience(request, space, watch[1], subject)
     directory = method == "GET" and path == "chats" and request.query.get("view") == "directory"
     if directory and not personal:
         sessions = await asyncio.to_thread(workers.conversation_rows, space)
-        return web.json_response(chat_listing(request, space, directory_rows(sessions), activity=True))
-    roots = store.visible(space, subject)
+        rows = directory_rows(sessions)
+        return web.json_response(chat_listing(request, space, rows, activity=True))
     backend, token = await request.app["workers"].get(space)
     http = request.app["http"]
     auth = {"Authorization": "Bearer " + token}
@@ -675,6 +777,10 @@ async def proxy_workspace(request):
         if request_id is not None and (not isinstance(request_id, str) or not re.fullmatch(ID, request_id)):
             raise web.HTTPBadRequest(text="Invalid chat request ID.")
         readers = data.pop("audience", None)
+        people_only = data.pop("people_only", False)
+        if not isinstance(people_only, bool):
+            raise web.HTTPBadRequest()
+        people_only = people_only or text_only
         if host_files and readers != []:
             raise web.HTTPForbidden(text="Choose an isolated folder to invite people.")
         members = {r["subject"] for r in store.members(space, subject)}
@@ -687,7 +793,7 @@ async def proxy_workspace(request):
         }
         project = data.get("project", "")
         if text_only and (project or set(body) - {"display_name"}):
-            raise web.HTTPForbidden(text="Guest tools require a shared sandbox.")
+            raise web.HTTPForbidden(text="Guest tools require a shared folder.")
         if not isinstance(project, str) or len(project) > 4096 or (project and any(
             part in ("", ".", "..") or len(part) > 255 or not part.isprintable()
             or "\\" in part or ":" in part for part in project.split("/")
@@ -699,7 +805,7 @@ async def proxy_workspace(request):
             connection_id=connection,
             approval_mode="prompt",
         )
-        fingerprint = digest(json.dumps([body, readers], sort_keys=True))
+        fingerprint = digest(json.dumps([body, readers, people_only], sort_keys=True))
         async with request.app["chat_creation"].setdefault((space, subject), asyncio.Lock()):
             identity(request)
             saved = request_id and store.creation_receipt(space, subject, request_id)
@@ -718,8 +824,11 @@ async def proxy_workspace(request):
                 new = await res.json()
             # Register access and the creation acknowledgement in the same transaction.
             identity(request)
+            if people_only:
+                new["session"]["people_only"] = True
             receipt = (request_id, fingerprint, json.dumps(new)) if request_id else None
-            store.register_chat(space, new["session"]["session_id"], subject, readers, receipt=receipt)
+            store.register_chat(space, new["session"]["session_id"], subject, readers,
+                                receipt=receipt, people_only=people_only)
         return web.json_response(new)
     catalog = f"models/connections/{connection}"
     if not (method == "GET" and path in ("connections", catalog, catalog + "/endpoints")):
@@ -735,10 +844,6 @@ async def proxy_workspace(request):
                                   or re.fullmatch(r"images/sha256:[0-9a-f]{64}", action)))
         ):
             raise PermissionError()
-        if action == "audience" and method == "GET":
-            return web.json_response(
-                {"readers": store.audience(space, session, subject), "can_delete": store.can_delete_chat(space, session, subject)}
-            )
         if not (
             (method == "GET" and GET.fullmatch(action))
             or (method == "POST" and POST.fullmatch(action))
@@ -755,6 +860,9 @@ async def proxy_workspace(request):
             store.direct_readers(space, root, subject) if direct else root in store.visible(space, subject)
         ):
             raise PermissionError()
+        if method == "POST" and action not in ("chat", "name", "file", "terminal") and not action.startswith("terminal/"):
+            if root in store.human_chats(space):
+                raise web.HTTPForbidden(text="This is a people-only chat.")
         if method == "POST" and action != "file":
             body = await request.json()
             if not isinstance(body, dict) or "execution" in body:
@@ -775,10 +883,11 @@ async def proxy_workspace(request):
             if action == "cancel":
                 body["reason"] = "Stopped by " + subject
             if action == "message":
-                msg = body["message"]
+                msg = body.get("message")
                 if (
-                    msg["role"] != "User"
-                    or not isinstance(msg["parts"], list)
+                    not isinstance(msg, dict)
+                    or msg.get("role") != "User"
+                    or not isinstance(msg.get("parts"), list)
                     or not all(
                         isinstance(p, dict)
                         and (
@@ -791,6 +900,13 @@ async def proxy_workspace(request):
                     )
                 ):
                     raise web.HTTPBadRequest()
+                if chat_only:
+                    # Match the ordinary composer's explicit mention in this branch.
+                    text = " ".join(part["Text"]["text"] for part in msg["parts"] if "Text" in part)
+                    prose = re.sub(r"(`+)[\s\S]*?\1", " ", text)
+                    if (session != root or body.get("branch_id") != location["active_branch_id"]
+                            or not re.search(r"(?:^|\s)@agent(?=$|\s|[,:;!?.](?=\s|$))", prose, re.I)):
+                        raise web.HTTPForbidden(text="Mention @agent to ask it to run tools here.")
                 msg["participant"] = subject
             if action == "approve":
                 decision = body["decision"]
@@ -887,7 +1003,7 @@ async def viewer_upload(request):
     space = request.query["space"]
     request.app["store"].members(space, subject)
     if space == getattr(request.app["workers"], "personal", None) and subject != request.app["initial_owner"]:
-        raise web.HTTPForbidden(text="Guest tools require a shared sandbox.")
+        raise web.HTTPForbidden(text="Guest tools require a shared folder.")
     if request.method == "HEAD":
         return web.Response(status=204)
     if (
@@ -957,6 +1073,7 @@ def application(store, resources, *, origin, signin, initial_owner, connection, 
         flows={},
         login_streams={},
         direct_creation=weakref.WeakValueDictionary(),
+        audience_changes=weakref.WeakValueDictionary(),
         workspace_requests={},
         deleting_chats=set(),
         chat_creation={},
@@ -985,7 +1102,9 @@ def application(store, resources, *, origin, signin, initial_owner, connection, 
             web.post("/api/admin/credentials/custom", admin_credentials),
             web.post("/api/admin/credentials/{kind:model|search}/{id}/{action:set|test|remove|allow|disconnect}", admin_credentials),
             web.post("/api/spaces", spaces),
+            web.post("/api/invitations/preview", preview_invitation),
             web.post("/api/spaces/{space}/invite", invite),
+            web.post("/api/spaces/{space}/chats/{chat}/invite", invite),
             web.post("/api/spaces/{space}/name", rename_space),
             web.post("/api/spaces/{space}/delete", remove_space),
             web.post("/api/spaces/{space}/chats/{chat}/delete", remove_chat),

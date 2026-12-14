@@ -159,8 +159,12 @@ impl BelltowerClient {
 
     /// # Launcher / local TUI only
     pub fn new_discovering_auth(base_url: Url) -> Result<Self> {
+        let mut http = HttpClient::builder();
+        if loopback(&base_url) {
+            http = http.no_proxy().redirect(reqwest::redirect::Policy::none());
+        }
         Ok(Self {
-            http: HttpClient::builder().build()?,
+            http: http.build()?,
             base_url,
             auth_source: ClientAuthSource::DiscoverFromBaseUrl,
             participant: None,
@@ -1209,14 +1213,17 @@ impl BelltowerClient {
     }
 }
 
-fn discovered_auth_token_paths(base_url: &Url) -> Result<Vec<std::path::PathBuf>> {
-    let loopback = match base_url.host() {
+fn loopback(base_url: &Url) -> bool {
+    match base_url.host() {
         Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
-    };
-    if !loopback {
+    }
+}
+
+fn discovered_auth_token_paths(base_url: &Url) -> Result<Vec<std::path::PathBuf>> {
+    if !loopback(base_url) {
         return Err(BelltowerError::Auth(
             "remote servers require an explicit token or --token-file".into(),
         )

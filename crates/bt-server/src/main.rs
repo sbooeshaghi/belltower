@@ -4,6 +4,7 @@ mod admin_credentials;
 mod agent_tools;
 mod billing;
 mod chat_read;
+mod chat_title;
 mod desktop;
 mod exports;
 mod identity;
@@ -1076,6 +1077,7 @@ async fn post_chat(
 async fn send_message(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
+    Query(options): Query<chat_title::MessageOptions>,
     ApiJson(request): ApiJson<SendMessageRequest>,
 ) -> Result<Response, ApiError> {
     if request.message.role != bt_core::Role::User {
@@ -1086,12 +1088,17 @@ async fn send_message(
     }
     let session = require_session(&state, session_id)?;
     let branch = require_branch(&state, session_id, request.branch_id, "branch")?;
+    let opening = options.opening(&request.message);
     let outcome = match state
         .runtime
         .admit_user_message(&session, &branch, request.message)?
     {
         UserMessageAdmission::Started(started) => {
+            let revision = started.settings_revision_id();
             detach_session_turn(&state, session.clone(), branch.clone(), started);
+            if let Some((id, text)) = opening {
+                chat_title::suggest(state.clone(), session, revision, id, text);
+            }
             SendMessageOutcome::Dispatched
         }
         UserMessageAdmission::AlreadyDispatched => SendMessageOutcome::Dispatched,

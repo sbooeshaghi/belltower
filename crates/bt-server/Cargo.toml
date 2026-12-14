@@ -30,6 +30,7 @@ bt-recorder = { path = "../bt-recorder" }
 tempfile.workspace = true
 bt-web = { path = "../bt-web" }
 camino.workspace = true
+futures-util.workspace = true
 clap.workspace = true
 opentelemetry-proto.workspace = true
 prost.workspace = true
@@ -48,4 +49,3 @@ uuid.workspace = true
 bt-client = { version = "0.1.0", path = "../bt-client" }
 bt-session = { version = "0.1.0", path = "../bt-session" }
 bt-runtime = { version = "0.1.0", path = "../bt-runtime", features = ["test-support"] }
-futures-util.workspace = true

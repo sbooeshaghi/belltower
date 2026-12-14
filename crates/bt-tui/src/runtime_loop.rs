@@ -83,7 +83,7 @@ pub(super) async fn run_chat(
         }
         if let Some(section) = app.setup.requested.take() {
             drop(guard);
-            let selection = setup::run(section).map_err(|e| e.to_string());
+            let selection = setup::run(section, app.session_id).map_err(|e| e.to_string());
             if section == "logout" && selection.is_ok() {
                 return Ok(ChatExit::Quit);
             }

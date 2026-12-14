@@ -25,6 +25,7 @@ function offer(text, label, action) {
   button.textContent = label;
   button.addEventListener('click', () => { button.disabled = true; action().catch(failed); });
   page.append(button);
+  return button;
 }
 
 function failed(error) {
@@ -41,7 +42,7 @@ function invalidInvitation() {
 function chooseClient(desktopURL) {
   const entry = document.createElement('main');
   entry.className = 'hosting-entry';
-  entry.innerHTML = `<strong>Belltower</strong><h1>Host invitation</h1>
+  entry.innerHTML = `<strong>Belltower</strong><h1>Belltower invitation</h1>
     <div class="invitation-actions">
       <a class="control" data-open-app rel="noreferrer">Open in Belltower</a>
       <button type="button" class="control">Continue in browser</button>
@@ -183,14 +184,14 @@ async function start() {
   const share = JSON.parse(sessionStorage.getItem(shareKey) || 'null');
   if (share) {
     const [token, space] = share;
-    offer('Share this sandbox as '+account.name+'?', 'Create invite link', async () => {
+    offer('Create a private invitation as '+account.name+'?', 'Create invite link', async () => {
       const result = await request('/routed/share', {method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({space, token})});
       if (!result.ok) {
         throw new Error(result.status === 403 ? 'Sign in with the OpenSci account that owns this Mac host.'
           : 'Reopen Share via OpenSci on the host Mac to create an invitation.');
       }
-      const {url} = await result.json();
+      const {url, task} = await result.json();
       sessionStorage.removeItem(shareKey);
       const input = document.createElement('input');
       input.readOnly = true; input.value = url; input.setAttribute('aria-label','Single-use invitation');
@@ -199,8 +200,8 @@ async function start() {
         try { await navigator.clipboard.writeText(url); copy.textContent = 'Copied'; }
         catch { input.focus(); input.select(); }
       };
-      const back = document.createElement('a'); back.className = 'control'; back.textContent = 'Open chats';
-      back.href = location.pathname + '?space=' + encodeURIComponent(space);
+      const back = document.createElement('a'); back.className = 'control'; back.textContent = task ? 'Back to chat' : 'Open chats';
+      back.href = location.pathname + '?' + new URLSearchParams(task ? {space,task} : {space});
       page.replaceChildren(input, copy, back);
     });
     return;
@@ -224,8 +225,31 @@ async function start() {
   const invite = JSON.parse(sessionStorage.getItem(inviteKey) || 'null');
   if (!invite) { await open(); return; }
   await openInvitation(request, invite, {
-    offer:accept => {
-      offer('Join this host as '+(account.name || account.subject)+'? You’ll see chats shared with you.', 'Accept invitation', accept);
+    offer:(accept, details) => {
+      const {task, title, name, owner, host, messages_only} = details;
+      const join = offer('', task ? 'Join as '+(account.name || account.subject) : 'Accept invitation', accept);
+      join.classList.add('primary');
+      const review = document.createElement('section');
+      review.className = 'hosting-entry invitation-review';
+      function line(tag,text) {
+        const node = document.createElement(tag);
+        node.textContent = text;
+        review.append(node);
+        return node;
+      }
+      line('strong',task ? 'Chat invitation' : 'Host invitation');
+      line('h1', task ? title || 'New chat' : name);
+      const where = host === owner ? owner : owner+' on '+host;
+      line('div', 'Hosted by '+where);
+      if (details.inviter) line('div','Invited by '+details.inviter);
+      const scope = details.guest_agent ? 'Chat, browse and download files, or ask @agent to run tools.'
+        : details.guest_files ? 'People only · Chat, browse and download files.'
+        : details.people_only ? 'People only · Read and send messages' : 'Read and send messages in this chat.';
+      line('p', task ? scope : messages_only ? 'Start conversations and join shared chats. No access to files or tools.'
+        : 'Includes shared chats, new conversations, tools and all files in this folder.').className = 'invitation-scope';
+      if (!task) line('div','Joining as '+(account.name || account.subject));
+      const actions = line('div','');
+      actions.className = 'invitation-actions';
       const later = document.createElement('button'); later.type = 'button'; later.className = 'text-button'; later.textContent = 'Later';
       later.onclick = async () => {
         later.disabled = true;
@@ -242,16 +266,18 @@ async function start() {
           }
         } catch (error) { failed(error); }
       };
-      page.append(' ',later);
+      actions.append(join,later);
+      page.replaceChildren(review);
     },
     invalid() { sessionStorage.setItem(pendingKey,JSON.stringify(pending().filter(([token]) => token !== invite[0]))); invalidInvitation(); },
-    async enter(space) {
+    async enter(space, task) {
       sessionStorage.removeItem(inviteKey);
       const others = pending().filter(([token]) => token !== invite[0]);
       sessionStorage.setItem(pendingKey,JSON.stringify(others));
       if (!others.length) delete window.workspaceInvitation;
       const url = new URL(location.pathname, location.origin);
       url.searchParams.set('space', space);
+      if (task) url.searchParams.set('task', task);
       history.replaceState(null, '', url);
       await open();
     }

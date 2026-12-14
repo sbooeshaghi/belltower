@@ -49,6 +49,18 @@ CREATE TABLE IF NOT EXISTS readers (
     root TEXT NOT NULL REFERENCES chats, subject TEXT NOT NULL REFERENCES accounts,
     PRIMARY KEY(root, subject)
 );
+CREATE TABLE IF NOT EXISTS human_chats (
+    root TEXT PRIMARY KEY REFERENCES chats ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS chat_invites (
+    digest TEXT PRIMARY KEY, root TEXT NOT NULL REFERENCES chats ON DELETE CASCADE,
+    expires INTEGER NOT NULL, recipient TEXT REFERENCES accounts
+);
+CREATE TABLE IF NOT EXISTS chat_guests (
+    root TEXT NOT NULL REFERENCES chats ON DELETE CASCADE, subject TEXT NOT NULL REFERENCES accounts,
+    PRIMARY KEY(root, subject)
+);
+CREATE INDEX IF NOT EXISTS guest_chats ON chat_guests(subject,root);
 CREATE TABLE IF NOT EXISTS chat_creation_receipts (
     workspace TEXT NOT NULL, creator TEXT NOT NULL, request_id TEXT NOT NULL,
     root TEXT NOT NULL REFERENCES chats ON DELETE CASCADE, fingerprint TEXT NOT NULL, response TEXT NOT NULL,
@@ -159,6 +171,12 @@ class Store:
                 if added.rowcount:
                     db.execute("INSERT INTO readers VALUES (?,?)", (root, owner))
 
+    def host_owner(self, subject):
+        # The person who runs this host may differ from the folder creator.
+        with self.connect() as db:
+            account = db.execute("SELECT subject,name FROM accounts WHERE subject=?", (subject,)).fetchone()
+            return dict(account) if account else None
+
     def update_name(self, subject, name):
         with self.connect() as db:
             db.execute(
@@ -268,10 +286,16 @@ class Store:
             return [
                 dict(row)
                 for row in db.execute(
-                    """SELECT w.id,w.name,w.owner,l.workspace IS NULL AS sharing FROM workspaces w
-                JOIN members m ON m.workspace=w.id LEFT JOIN local_workspaces l ON l.workspace=w.id
-                WHERE m.subject=? AND (NOT ? OR l.workspace IS NULL) ORDER BY w.rowid""",
-                    (subject, shared_only),
+                    """SELECT w.id,w.name,w.owner,a.name AS owner_name,l.workspace IS NULL AS sharing,
+                       m.subject IS NULL AS chat_only FROM workspaces w
+                JOIN accounts a ON a.subject=w.owner
+                LEFT JOIN members m ON m.workspace=w.id AND m.subject=?
+                LEFT JOIN local_workspaces l ON l.workspace=w.id
+                WHERE (m.subject IS NOT NULL OR EXISTS (
+                    SELECT 1 FROM chat_guests g JOIN chats c USING(root)
+                    WHERE g.subject=? AND c.workspace=w.id
+                )) AND (NOT ? OR l.workspace IS NULL) ORDER BY w.rowid""",
+                    (subject, subject, shared_only),
                 )
             ]
 
@@ -287,6 +311,7 @@ class Store:
                 raise PermissionError()
             db.execute("INSERT OR IGNORE INTO local_workspaces VALUES (?)", (space,))
             db.execute("DELETE FROM invites WHERE workspace=?", (space,))
+            db.execute("DELETE FROM chat_invites WHERE root IN (SELECT root FROM chats WHERE workspace=?)", (space,))
 
     def members(self, workspace, subject):
         with self.connect() as db:
@@ -304,7 +329,16 @@ class Store:
                 )
             ]
 
-    def invite(self, workspace, subject, *, enable_sharing=False):
+    def directory(self, workspace, subject):
+        """A chat guest can see that conversation's audience, never the project roster."""
+        try:
+            return self.members(workspace, subject)
+        except PermissionError:
+            if not self.visible(workspace, subject):
+                raise
+            return []
+
+    def invite(self, workspace, subject, *, enable_sharing=False, root=None):
         token = secrets.token_urlsafe(32)
         now = int(time.time())
         with self.connect() as db:
@@ -314,10 +348,20 @@ class Store:
                 "SELECT 1 FROM workspaces WHERE id=? AND owner=?", (workspace, subject)
             ).fetchone():
                 raise PermissionError()
+            if root is not None and not db.execute(
+                """SELECT 1 FROM chats WHERE workspace=? AND root=? AND
+                   (shared OR EXISTS (SELECT 1 FROM readers WHERE root=? AND subject=?))""",
+                (workspace, root, root, subject),
+            ).fetchone():
+                raise PermissionError()
             if enable_sharing:
                 db.execute("DELETE FROM local_workspaces WHERE workspace=?", (workspace,))
             elif db.execute("SELECT 1 FROM local_workspaces WHERE workspace=?", (workspace,)).fetchone():
                 raise PermissionError()
+            db.execute("DELETE FROM chat_invites WHERE expires<=?", (now,))
+            if root is not None:
+                db.execute("INSERT INTO chat_invites VALUES (?,?,?,NULL)", (digest(token), root, now + 86400))
+                return token
             db.execute("DELETE FROM invites WHERE expires<=?", (now,))
             db.execute(
                 "INSERT INTO invites VALUES (?,?,?)",
@@ -325,8 +369,35 @@ class Store:
             )
         return token
 
-    def redeem(self, token, subject):
+    def invitation(self, token, subject):
         with self.connect() as db:
+            row = db.execute(
+                """SELECT w.id AS space,w.name,a.name AS owner,i.root AS task,i.recipient
+                FROM (SELECT digest,expires,workspace,root,recipient FROM chat_invites JOIN chats USING(root)
+                      UNION ALL SELECT digest,expires,workspace,NULL,NULL FROM invites) i
+                JOIN workspaces w ON w.id=i.workspace JOIN accounts a ON a.subject=w.owner
+                WHERE i.digest=? AND i.expires>? AND (i.recipient IS NULL OR i.recipient=?)""",
+                (digest(token), int(time.time()), subject),
+            ).fetchone()
+            if not row:
+                raise ValueError("Invitation expired or already used.")
+            return dict(row)
+
+    def redeem(self, token, subject):
+        return self.join(token, subject)[0]
+
+    def join(self, token, subject):
+        with self.connect() as db:
+            # A lost acknowledgement can be retried by the accepting account only.
+            chat = db.execute(
+                """UPDATE chat_invites SET recipient=? WHERE digest=? AND expires>?
+                   AND (recipient IS NULL OR recipient=?) RETURNING root""",
+                (subject, digest(token), int(time.time()), subject),
+            ).fetchone()
+            if chat:
+                root = chat[0]
+                db.execute("INSERT OR IGNORE INTO chat_guests VALUES (?,?)", (root, subject))
+                return db.execute("SELECT workspace FROM chats WHERE root=?", (root,)).fetchone()[0], root
             row = db.execute(
                 "DELETE FROM invites WHERE digest=? AND expires>? RETURNING workspace",
                 (digest(token), int(time.time())),
@@ -334,7 +405,7 @@ class Store:
             if not row:
                 raise ValueError("Invitation expired or already used.")
             db.execute("INSERT OR IGNORE INTO members VALUES (?,?)", (row[0], subject))
-            return row[0]
+            return row[0], None
 
     def creation_receipt(self, workspace, subject, request_id):
         with self.connect() as db:
@@ -343,7 +414,25 @@ class Store:
                 (workspace, subject, request_id),
             ).fetchone()
 
-    def register_chat(self, workspace, root, subject, audience, *, receipt=None):
+    def chat_sizes(self, workspace):
+        """Count each person once, even if an invitee is also a member."""
+        with self.connect() as db:
+            return dict(db.execute("""
+                SELECT root, count(*) FROM (
+                    SELECT c.root,m.subject FROM chats c JOIN members m USING(workspace)
+                      WHERE workspace=? AND c.shared
+                    UNION SELECT root,subject FROM readers JOIN chats USING(root) WHERE workspace=?
+                    UNION SELECT root,subject FROM chat_guests JOIN chats USING(root) WHERE workspace=?
+                ) GROUP BY root
+            """, (workspace,) * 3))
+
+    def human_chats(self, workspace):
+        with self.connect() as db:
+            return {row[0] for row in db.execute(
+                "SELECT root FROM human_chats JOIN chats USING(root) WHERE workspace=?", (workspace,)
+            )}
+
+    def register_chat(self, workspace, root, subject, audience, *, receipt=None, people_only=False):
         # None is workspace-wide; an empty list is creator-only.
         if audience is not None and (
             not isinstance(audience, list)
@@ -364,6 +453,8 @@ class Store:
                 "INSERT INTO chats VALUES (?,?,?,?)",
                 (root, workspace, subject, int(audience is None)),
             )
+            if people_only:
+                db.execute("INSERT INTO human_chats VALUES (?)", (root,))
             if audience is not None:
                 db.executemany(
                     "INSERT INTO readers VALUES (?,?)", ((root, s) for s in readers)
@@ -421,8 +512,10 @@ class Store:
                     """SELECT c.root FROM chats c
                 JOIN members m ON m.workspace=c.workspace AND m.subject=?
                 WHERE c.workspace=? AND (c.shared=1 OR EXISTS(
-                  SELECT 1 FROM readers r WHERE r.root=c.root AND r.subject=m.subject))""",
-                    (subject, workspace),
+                  SELECT 1 FROM readers r WHERE r.root=c.root AND r.subject=m.subject))
+                UNION SELECT g.root FROM chat_guests g JOIN chats c USING(root)
+                WHERE c.workspace=? AND g.subject=?""",
+                    (subject, workspace, workspace, subject),
                 )
             }
 
@@ -430,15 +523,13 @@ class Store:
         if root not in self.visible(workspace, subject):
             raise PermissionError()
         with self.connect() as db:
-            if db.execute("SELECT shared FROM chats WHERE root=?", (root,)).fetchone()[
-                0
-            ]:
+            shared = db.execute("SELECT shared FROM chats WHERE root=?", (root,)).fetchone()[0]
+            if shared and not db.execute("SELECT 1 FROM chat_guests WHERE root=?", (root,)).fetchone():
                 return None
-            return [
-                dict(row)
-                for row in db.execute(
-                    """SELECT a.subject,a.name FROM readers r
-                JOIN accounts a USING(subject) WHERE r.root=? ORDER BY a.name,a.subject""",
-                    (root,),
-                )
-            ]
+            return [dict(row) for row in db.execute(
+                """SELECT subject,name FROM accounts WHERE subject IN (
+                    SELECT subject FROM members WHERE workspace=? AND ?
+                    UNION SELECT subject FROM readers WHERE root=?
+                    UNION SELECT subject FROM chat_guests WHERE root=?
+                ) ORDER BY name,subject""", (workspace, shared, root, root)
+            )]

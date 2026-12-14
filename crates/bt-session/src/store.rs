@@ -2693,14 +2693,54 @@ impl SqliteSessionStore {
             .map_err(storage_error)
     }
 
+    /// Reserve an optional listing title once, only for the opening user message.
+    /// A null title records an attempt without recording the prompt or completion.
+    pub fn claim_chat_title(
+        &self,
+        session: SessionId,
+        message: bt_core::MessageId,
+        text: &str,
+    ) -> Result<bool> {
+        self.connection
+            .execute(
+                &format!(
+                    "INSERT OR IGNORE INTO chat_titles(session_id)
+             SELECT session_id FROM sessions
+             WHERE session_id=?1 AND parent_session_id IS NULL
+               AND (display_name IS NULL OR display_name IN ('New chat',?2))
+               AND ?3=(
+                    SELECT json_extract(event_json,'$.payload.MessageAppended.message.message_id')
+                    FROM events INDEXED BY idx_events_chat_role
+                    WHERE session_id=?1 AND {CHAT_MESSAGE_FILTER}
+                      AND json_extract(event_json,'$.payload.MessageAppended.message.role')='User'
+                    ORDER BY seq_id LIMIT 1
+               )"
+                ),
+                params![session.to_string(), chat_title(text), message.to_string()],
+            )
+            .map(|count| count == 1)
+            .map_err(storage_error)
+    }
+
+    pub fn finish_chat_title(&self, session: SessionId, title: &str) -> Result<()> {
+        self.connection
+            .execute(
+                "UPDATE chat_titles SET title=?2 WHERE session_id=?1 AND title IS NULL",
+                params![session.to_string(), title],
+            )
+            .map_err(storage_error)?;
+        Ok(())
+    }
+
     /// Named root chats are discoverable before the first message. Also include
     /// existing unnamed roots with activity, so TUI sessions can be joined.
     pub fn list_chats(&self) -> Result<Vec<SessionRecord>> {
         // Seek directly to the first user message of unnamed CLI roots. Expand
         // only that message's parts, even in a long tool-heavy conversation.
         let mut statement = self.connection.prepare(&format!(
-            "SELECT session_id, project_root, connection_id, model_id, tool_mode, settings_revision_id, created_at, updated_at, status, display_name, objective, parent_session_id, parent_branch_id, parent_turn_id, provider_endpoint,
-                CASE WHEN display_name IS NULL THEN (
+            "SELECT session_id, project_root, connection_id, model_id, tool_mode, settings_revision_id, created_at, updated_at, status,
+                COALESCE(t.title,display_name) AS display_name, objective, parent_session_id, parent_branch_id, parent_turn_id, provider_endpoint,
+                CASE WHEN t.title IS NULL AND display_name IS NULL THEN (
                     SELECT json_extract(p.value, '$.Text.text')
                     FROM json_each((
                         SELECT event_json FROM events INDEXED BY idx_events_chat_role
@@ -2710,7 +2750,7 @@ impl SqliteSessionStore {
                     ), '$.payload.MessageAppended.message.parts') p
                     WHERE json_type(p.value,'$.Text.text')='text' LIMIT 1
                 ) END AS first_text
-             FROM sessions
+             FROM sessions LEFT JOIN chat_titles t USING(session_id)
              WHERE parent_session_id IS NULL AND
                    (display_name IS NOT NULL OR EXISTS (SELECT 1 FROM events WHERE events.session_id = sessions.session_id))
              ORDER BY julianday(updated_at) DESC, updated_at DESC, session_id"
@@ -3693,6 +3733,12 @@ impl SqliteSessionStore {
 
     pub fn rename_session_with_event(&mut self, name: &str, event: &EventEnvelope) -> Result<i64> {
         let tx = self.connection.transaction().map_err(storage_error)?;
+        // A slow background response can never overwrite a manual rename.
+        tx.execute(
+            "DELETE FROM chat_titles WHERE session_id=?1",
+            [event.session_id.to_string()],
+        )
+        .map_err(storage_error)?;
         tx.execute(
             "UPDATE sessions SET display_name = ?1 WHERE session_id = ?2",
             params![name, event.session_id.to_string()],

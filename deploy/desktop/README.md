@@ -20,7 +20,7 @@ On [GitHub Releases](https://github.com/sbooeshaghi/belltower/releases/latest), 
 
 **To return**, choose a chat or person in **Recent chats**. Conversations appear newest first across hosts. Choose **Group chats by host** to organize the same list. Press **⌘K** (**Ctrl+K** on Linux) to search by conversation, person or host. Duplicate names include their host. Profile, notifications and settings are below the chat list.
 
-The file browser’s **New tab** opens files, the terminal or the agent graph where available. Choose **Expand file browser** for a full-window view and **Back to chat** to return.
+The file browser’s **New tab** opens files, the terminal or the agent graph where available. The address shows the full path on the host. For guests it starts at the shared folder (`/`). Click a folder name to go there or its arrow to browse its contents. Long paths stay on one line. Use **…** to jump to any hidden folder. Click the filename or **Edit path** to type an absolute path or one relative to the current folder. Press Enter to open it or Escape to cancel. Choose **Expand file browser** for a full-window view and **Back to chat** to return.
 
 Settings has its own sidebar. Search by name or open **API keys** from the profile menu to add, test, replace or remove keys in place. Choose **Back to app** to resume the same draft and file tabs.
 

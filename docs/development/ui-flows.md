@@ -1,5 +1,28 @@
 # Belltower on Mac and the web
 
+## Joining a conversation
+
+Keep people and invitations with the conversation, as in [Messages](https://support.apple.com/en-lamr/guide/messages/icht3268ad23/mac).
+Use the narrow scope of a [Slack single-channel guest](https://slack.com/help/articles/202518103-Understand-guest-roles-in-Slack).
+The owner opens a chat, chooses its people and creates a private link. The
+recipient sees the destination and access before accepting. Acceptance opens
+that exact chat even with an existing host connection. Reopening after a
+lost acknowledgement must work for the same recipient only. Check that a
+second private chat and unrelated people stay hidden. From both sides of
+an invitation, open the right-hand browser, preview and download a file
+in the chat’s isolated folder. Repeat with a people-only chat. Check that
+switching folders clears the preview and recent files. A guest can ask the
+agent to use tools in an isolated AI chat. The host retains control of
+approvals. Check that a chat link grants no uploads, terminal or new chats. Keep the
+host's chat open during acceptance and verify the name, participant count
+and mention choices update without another message or reload.
+
+Show the host owner and participants at the right of the title bar. Use
+matching human and agent counts in the chat list and title. Host grouping
+uses plain headings. Direct messages use the same anchored composer and
+never invoke an agent. Verify an automatic chat title changes both surfaces
+without changing activity order, and that manual names survive a late reply.
+
 The chat list is the way home. A new chat, a conversation and a direct message occupy the same central column. Settings replaces the conversation and both trays until you return. A dialog makes one choice, then closes. Account sign-in, joining a host, operating a local runtime and reviewing an offline trace are the few journeys that leave this layout.
 
 ```mermaid
@@ -25,13 +48,13 @@ flowchart TD
     T -->|Approval or question| T
   end
   C <-->|Switch host| R
-  C <-->|Mac only| D[Hosting · sandboxes · join via link]
+  C <-->|Mac only| D[Hosting · isolated folders · join via link]
   T -->|Download trace| V[Offline review]
 ```
 
 ## How to read the map
 
-**M** means the native Mac shell, **W** the OpenSci browser, and **Both** the shared client. A signed-in user can take the ordinary paths. Choose the computer in Host, then select a folder or an available sandbox on that computer. An archive hides old destinations and chats from navigation and preserves the underlying history and memberships. Actions marked owner, member or available depend on the active host and the host’s permissions. Seeing an old row never grants access. The host running a chat determines its files, provider availability and participants.
+**M** means the native Mac shell, **W** the OpenSci browser, and **Both** the shared client. A signed-in user can take the ordinary paths. Choose the computer in Host, then select a host folder or an isolated folder on that computer. An archive hides old destinations and chats from navigation and preserves the underlying history and memberships. Actions marked owner, member or available depend on the active host and the host’s permissions. Seeing an old row never grants access. The host running a chat determines its files, provider availability and participants.
 
 The last column points to verification paths. A check covers the scenarios it actually drives. **Review** marks a path still needing a manual or live check. The [larger acceptance inventory](journeys.md) tracks CLI, installation, runtime, evidence and platform coverage separately.
 
@@ -77,8 +100,8 @@ The last column points to verification paths. A check covers the scenarios it ac
 | ID | Entry and action | Expected result and way back | Check |
 | --- | --- | --- | --- |
 | 19 | Both · enter text before provider setup | Keep the draft. Connect to LLM opens the provider picker. A missing key in the model picker links owners to API keys. Web search is optional. Complete setup, return, review and send. On another person’s host use the host’s available providers. | Local, Chat |
-| 20 | Both · review folder before the first message | Pick the host first. Search the folder menu for a project or sandbox. Open a folder to browse its contents, or choose New sandbox where available. A worker supplies a new isolated chat folder by default. On This Mac, choose a native directory with the system folder picker. On an owned Linux host, choose **Host folders · Only you**. Check that an invited guest cannot open the native chat or its files. Navigate subfolders, use the selected folder or cancel. Clear a selection to get a fresh chat folder without losing the draft. Chat-only mode explains why tools and files are unavailable. | Local, Chat, Mac |
-| 21 | Both · choose members in a shared context | Start privately, check individual names or choose everyone including future members. Search larger lists. Invite someone opens a review before creating a link. Host membership, chat audience and working folder are separate decisions. | Chat · two live users review |
+| 20 | Both · review folder before the first message | Pick the host first. Search the folder menu for a project. Open a folder to browse its contents, or choose New isolated folder where available. A worker supplies a new isolated chat folder by default. On This Mac, choose a native directory with the system folder picker. On an owned Linux host, choose **Host folders · Only you**. Check that an invited guest cannot open the native chat or its files. Navigate subfolders, use the selected folder or cancel. Clear a selection to get a fresh chat folder without losing the draft. Chat-only mode explains why tools and files are unavailable. | Local, Chat, Mac |
+| 21 | Both · choose members in a shared context | Start privately, check individual names or choose everyone including future members. Search larger lists. Turn off Include AI agent for a people-only conversation. Invite to chat opens a review before creating a link. Host membership, chat audience and working folder are separate decisions. | Chat · two live users review |
 | 22 | Both · choose model, endpoint and reasoning | Search available models. Compare routes where supported, go back to the model list or cancel. Only supported reasoning controls appear. | Chat, UI |
 | 23 | Both · add an image or use @ to mention an available participant | Review/remove the image or dismiss the picker. A failed first send retains the draft. If a reload lost the image bytes, reattach or explicitly discard before sending. | Chat |
 | 24 | Both · send, retry a failed first post, reload during a turn | A successful first message opens its task. Retry keeps the pending request identity for the same content. Resume the committed stream without replaying a submission. | Chat, Local, UI |
@@ -87,7 +110,7 @@ The last column points to verification paths. A check covers the scenarios it ac
 | 27 | Both · click the token count and cost | Review model and tool calls, elapsed time and subagent totals. Pending charges use a compact indicator that keeps the composer on one line. Open the breakdown for exact charges and pending counts. Click outside or press Escape to dismiss. Adjust supported limits or inspect parent/child activity. Move between agents through the graph and return to the main chat from the heading. | Chat, UI |
 | 28 | Both · select the chat title or open the row menu | Rename or search the session. Navigate matches and close search. Where authorized, copy a link, download evidence or explicitly confirm deletion. A link does not grant access. | Chat · destructive actions review |
 | 29 | Both · select a person or `#dm/<person>` | A direct conversation shows human messages and its participants. Send a message without running the agent. Choose a chat to leave. An unavailable person has a recovery path. | Chat |
-| 30 | Both · open the folder or file tray, choose New tab | The browser opens from a new Mac draft, even with no worker. Show available folders or an explanation of file access. In a chat, browse, search, open recent files, preview, upload or download where available. Tabs have their own history. Expand the browser, then choose Back to chat. | Chat, UI |
+| 30 | Both · open the folder or file tray, choose New tab | The browser opens from a new Mac draft, even with no worker. Show available folders or an explanation of file access. Click a folder or file to open it in the current tab. The disclosure arrow expands a folder in place. Check that a deep path stays on one line with its filename. Open a hidden parent from **…** and expand the browser to restore the breadcrumbs. Click a breadcrumb to return, its chevron to open a sibling, or the filename to edit the path. Enter opens the destination and Escape cancels. Verify Back and Forward. Use the arrow keys and Enter to browse, Backspace to go up and ⌘-click or Ctrl-click for a separate tab. Check path entry, recent files, previews, uploads where allowed and file or folder downloads. Expand the browser, then choose Back to chat. | Chat, UI |
 | 31 | Both · open Terminal in the file browser where available | Check the active project before running a command. Close the tab or return to the chat. Runtime and permissions govern availability. | Review on a worker |
 | 32 | Both · download a chat’s `.bttrace` | Open the file in the separate trace viewer. A server exposing the viewer uses `/viewer/`. Closing the review leaves the chat intact. | Review with an export |
 
@@ -103,9 +126,9 @@ Both the first message and follow-ups use the bottom composer. Type `/` to filte
 | 36 | Both · sign in on a second host | The owner’s matching account keys are available without another prompt. Replace or remove a key across hosts, sign out one device and check that others retain access. Guests cannot manage the owner’s keys. | Local, Chat, Auth |
 | 37 | Both · Hosts in Settings or the new-chat host menu | Compare host, location, owner and connection status in one table. In the browser open the account directory when needed. On Mac, ⌘1 reaches Hosts. Choose an existing conversation to leave Settings. | Mac, Chat |
 | 38 | M · Hosting, Start hosting or Stop hosting | Runtime setup and Docker recovery belong here. Return to the chat layout when ready. Private chat-only access and a previously bound worker have different requirements. | Mac · live Docker review |
-| 39 | Both · owner → New sandbox where supported | Choose a host, then open the folder picker. An optional name and explicit creation start a sandbox. The sidebar Sandbox menu manages the current sandbox only. Cancel returns to the prior context. Regular New chat never requires this form. | Mac, Chat · live creation review |
-| 40 | Both · invite or share from a hosted context | An owner can create a link for the selected environment from the members picker or Sandbox menu. A `#share` handoff requires account confirmation. Copy the invitation and choose Open chats. | Invite · live sharing review |
-| 41 | Both · Join via link or open `#invite=…&space=…` | Validate the destination. Choose the app or browser where offered, authenticate, then accept or defer. Deferred invitations stay in that account’s tab. An expired invitation offers a route back. | Invite, Mac, Chat |
+| 39 | Both · owner → New isolated folder where supported | Choose a host, then open the folder picker. Give the isolated folder an optional name and confirm. The sidebar Folder menu manages the current folder only. Cancel returns to the prior context. Regular New chat never requires this form. | Mac, Chat · live creation review |
+| 40 | Both · invite or share from a hosted context | The owner can create a single-use link in the people picker. A new conversation opens with its draft intact. A Mac sharing handoff requires account confirmation. Copy the invitation and return to the same chat. | Invite · live sharing review |
+| 41 | Both · Join via link or open `#invite=…&space=…` | Validate the destination. Choose the app or browser where offered. Authenticate, check the chat title, host, AI presence and access, then accept or defer. Joining opens the intended chat, including for an existing host member. Deferred invitations stay in that account’s tab. An expired invitation offers a route back. | Invite, Mac, Chat |
 | 42 | M · switch between a hosted page and This Mac, disconnect, or reopen | Check access before revealing a prepared page. Suspend the connection and verify a single retry of the requested destination. A second stall releases navigation. No message or tool call is retried. A failed host or revoked grant must not expose an old chat. Use Back, This Mac or Hosts to recover. | Mac, Chat |
 
 ## Implementation boundaries

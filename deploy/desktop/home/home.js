@@ -52,7 +52,7 @@ window.showDirectory = (next, signedOut = false, owned = []) => {
     const name = row.name === 'Personal' ? machine?.name || 'Connected host'
       : machine && machine.name !== row.name ? machine.name + ' · ' + row.name : row.name;
     const host = row.device ? 'This Mac' : machine?.name || row.hostName || 'Connected host';
-    const place = row.hostFolders ? 'Host folders' : row.isolated ? 'Private sandbox'
+    const place = row.hostFolders ? 'Host folders' : row.isolated ? 'Isolated folder'
       : row.native || row.name === 'Personal' ? 'Private' : row.name;
     return {...row,name,host,place,offline:row.online === false || machine?.online === false};
   }).sort((a,b) => (b.opened || 0) - (a.opened || 0));
@@ -120,7 +120,7 @@ el("account-signin").onclick = () => send("signin");
 el("create-form").onsubmit = event => {
   event.preventDefault();
   const name = el("name").value.trim();
-  send("create", name || "Sandbox "+(entries.filter(e => e.device).length + 1));
+  send("create", name || "Folder "+(entries.filter(e => e.device).length + 1));
 };
 el("join-form").onsubmit = event => {
   event.preventDefault();
@@ -133,7 +133,7 @@ const stages = {
   existing: ["Start hosting", "Start or reconnect this Mac’s existing host."],
   external: ["Open host", "This Mac’s host is online."],
   local: ["Open host", "This Mac is ready."],
-  preparing: ["Preparing…", "Preparing the sandbox. The first start may take several minutes."],
+  preparing: ["Preparing…", "Preparing an isolated folder. The first start may take several minutes."],
   connecting: ["Starting…", "Starting the host on this Mac."],
   approval: ["Approve with ORCID", "Match this code when you approve this Mac."],
   online: ["Open host", "This Mac’s host is online."],

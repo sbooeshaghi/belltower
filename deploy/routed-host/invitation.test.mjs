@@ -119,11 +119,12 @@ test('the router home opens same-site chat and invitation links with their fragm
   }
 });
 
+const task = 'aaaaaaaa-2222-3333-4444-555555555555';
 function browser() {
-  const view = {accept:null, space:null, invalid:false};
+  const view = {accept:null, destination:null, invalid:false};
   const handlers = {
-    enter:id => { view.space = id; },
-    offer:action => { view.accept = action; },
+    enter:(id, root) => { view.destination = [id, root]; },
+    offer:(action, details) => { view.accept = action; view.details = details; },
     invalid:() => { view.invalid = true; }
   };
   return {view, handlers};
@@ -131,51 +132,52 @@ function browser() {
 
 test('a host outage before or during acceptance leaves the invitation usable', async () => {
   const {view, handlers} = browser();
-  let status = 503;
-  const request = async (path, options) => {
-    if (options?.method !== 'POST') return new Response(null, {status});
-    assert.equal(path, '/join/' + invite[0]);
-    return new Response(null, {status:503});
-  };
+  let available = false;
+  const request = async path => available && path === '/api/invitations/preview'
+    ? Response.json({space, task}) : new Response(null, {status:503});
   await assert.rejects(openInvitation(request, invite, handlers), /503/);
   assert.equal(view.accept, null);
-  status = 404;
+  available = true;
   await openInvitation(request, invite, handlers);
   await assert.rejects(view.accept(), /503/);
   assert.equal(view.invalid, false);
-  assert.equal(view.space, null);
+  assert.equal(view.destination, null);
 });
 
-test('reopening after losing the redemption response enters as a member exactly once', async () => {
-  let member = false, attempts = 0;
+test('an existing host member sees the chat before joining and can recover a lost acknowledgement', async () => {
+  let accepted = false, attempts = 0;
   const request = async (path, options) => {
-    if (!options) {
-      assert.equal(path, '/api/workspace?space=' + space);
-      return new Response(null, {status:member ? 200 : 404});
+    if (path === '/api/invitations/preview') {
+      assert.deepEqual(JSON.parse(options.body), {token:invite[0]});
+      return Response.json({space, task, title:'Assay', accepted});
     }
+    assert.equal(path, '/join/' + invite[0]);
     attempts++;
-    member = true;
+    accepted = true;
     throw new Error('Disconnected');
   };
   const first = browser();
   await openInvitation(request, invite, first.handlers);
+  assert.equal(first.view.details.title, 'Assay');
   await assert.rejects(first.view.accept(), /Disconnected/);
   const second = browser();
   await openInvitation(request, invite, second.handlers);
-  assert.equal(second.view.space, space);
+  assert.deepEqual(second.view.destination, [space, task]);
   assert.equal(second.view.accept, null);
   assert.equal(attempts, 1);
 });
 
-test('acceptance follows the confirmed workspace and an expired link asks for another', async () => {
-  const confirmed = 'aaaaaaaa-2222-3333-4444-555555555555';
-  for (const status of [303, 400]) {
+test('accept only the confirmed destination, handle expired and mismatched chat links', async () => {
+  for (const root of [task, null]) for (const status of [303, 400]) {
     const {view, handlers} = browser();
-    const request = async (path, options) => new Response(null, options
-      ? {status, headers:{Location:'/workspace?space=' + confirmed}} : {status:404});
+    const request = async path => path === '/api/invitations/preview' ? Response.json({space, task:root})
+      : new Response(null, {status, headers:{Location:'/workspace?space='+space+(root ? '&task='+root : '')}});
     await openInvitation(request, invite, handlers);
     await view.accept();
     assert.equal(view.invalid, status === 400);
-    assert.equal(view.space, status === 303 ? confirmed : null);
+    assert.deepEqual(view.destination, status === 303 ? [space, root] : null);
   }
+  const {view, handlers} = browser();
+  await openInvitation(async () => Response.json({space:task,task}), invite, handlers);
+  assert.ok(view.invalid && !view.accept);
 });

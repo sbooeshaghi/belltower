@@ -137,7 +137,7 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
         canonical: "invite",
         aliases: &[],
         args_hint: "",
-        description: "Invite someone to this host",
+        description: "Invite someone to this chat",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: false,
     },

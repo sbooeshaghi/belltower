@@ -89,6 +89,9 @@ fn operation(route: &RouteSpec) -> Value {
         parameters.push(json!({"name":"q","in":"query","required":true,"schema":{"type":"string","minLength":1,"maxLength":512}}));
         parameters.push(json!({"name":"before","in":"query","description":"Exclusive journal sequence from the preceding response","schema":{"type":"integer","format":"int64"}}));
     }
+    if route.path == "/sessions/{session_id}/message" {
+        parameters.push(json!({"name":"auto_title","in":"query","schema":{"type":"boolean","default":false},"description":"Allow one background model call for the first message to suggest a listing title outside the conversation."}));
+    }
     if route.path == "/chats" {
         parameters.push(json!({"name":"activity_for","in":"query","schema":{"type":"string"},"description":"Participant whose own messages are excluded from incoming message heads"}));
     }

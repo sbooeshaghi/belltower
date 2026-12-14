@@ -79,8 +79,11 @@ class Workers:
             return []
         with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
             db.row_factory = sqlite3.Row
+            # A stopped controller may not have created the listing table yet.
+            titles = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_titles'").fetchone()
+            title = "COALESCE((SELECT title FROM chat_titles WHERE session_id=sessions.session_id),display_name)" if titles else "display_name"
             return [dict(row) for row in db.execute(
-                """SELECT session_id, display_name, updated_at, project_root FROM sessions
+                f"""SELECT session_id, {title} AS display_name, updated_at, project_root FROM sessions
                    WHERE parent_session_id IS NULL AND (display_name IS NOT NULL OR EXISTS
                      (SELECT 1 FROM events WHERE events.session_id = sessions.session_id))"""
             )]

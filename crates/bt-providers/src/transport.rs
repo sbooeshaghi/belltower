@@ -39,6 +39,24 @@ pub(crate) fn finished(reason: FinishReason, provider_reason: &str) -> Completio
     }
 }
 
+// An explicit server delay takes precedence, including one too long for an
+// interactive retry. Never guess for quota exhaustion or unknown rate limits.
+fn retry_delay(header: Option<&str>, metadata: &Value, attempt: usize) -> Option<u64> {
+    let seconds = if let Some(header) = header {
+        header.parse::<u64>().ok()?
+    } else if let Some(delay) = metadata
+        .get("retry_after_seconds")
+        .filter(|value| !value.is_null())
+    {
+        delay.as_u64()?
+    } else if metadata["provider_error_code"] == "engine_overloaded" {
+        return [2, 4].get(attempt).copied();
+    } else {
+        return None;
+    };
+    (attempt == 0 && seconds <= 10).then_some(seconds)
+}
+
 /// Yielding suspends before network I/O/parsing. The runtime must commit each
 /// yielded evidence chunk before asking for the next item. Bytes are exact,
 /// including invalid UTF-8, comments, framing and terminal markers. Offsets are
@@ -50,16 +68,20 @@ pub(crate) fn stream_sse(
 ) -> BoxStream<Result<SseItem>> {
     Box::pin(try_stream! {
         let request = request.json(&body).build().map_err(|error| BelltowerError::Provider(error.to_string()))?;
-        let retry = request.try_clone();
-        let can_retry = retry.is_some();
-        for (index, attempt) in std::iter::once(request).chain(retry).enumerate() {
+        let mut attempt = request;
+        let mut index = 0;
+        loop {
+            let retry = attempt.try_clone();
             yield SseItem::Evidence(evidence(json!({"kind":"http_request", "version":1, "attempt": index + 1,
                 "method":attempt.method().as_str(), "url":attempt.url().as_str(), "body":body})));
             let response = crate::shared_http_client().execute(attempt).await.map_err(|error| provider_error(error, "waiting for response headers"))?;
             let status = response.status();
             let retry_header = response.headers().get(reqwest::header::RETRY_AFTER)
-                .and_then(|v| v.to_str().ok()).map(str::to_owned);
+                .map(|v| v.to_str().unwrap_or_default().to_owned());
             let mut response_evidence = json!({"kind":"http_response", "version":1, "status":status.as_u16(), "attempt":index + 1});
+            if let Some(seconds) = retry_header.as_deref().and_then(|v| v.parse::<u64>().ok()) {
+                response_evidence["retry_after_seconds"] = Value::from(seconds);
+            }
             if let Some(id) = response.headers().get("x-generation-id").and_then(|v| v.to_str().ok())
                 .filter(|id| bt_core::billing_receipt::valid_generation_id(id))
             {
@@ -84,18 +106,21 @@ pub(crate) fn stream_sse(
             if status.is_success() { parser.finish()?; break; }
             let details = serde_json::from_slice::<Value>(&error_preview).unwrap_or(Value::Null);
             let metadata = &details["error"]["metadata"];
-            let delay = match retry_header.as_deref() {
-                Some(value) => value.parse::<u64>().ok(),
-                None => metadata["retry_after_seconds"].as_u64(),
-            };
-            if can_retry && index == 0 && status == reqwest::StatusCode::TOO_MANY_REQUESTS
-                && let Some(seconds @ 0..=10) = delay {
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                && let Some(seconds) = retry_delay(retry_header.as_deref(), metadata, index)
+                && let Some(next) = retry {
                 tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
+                index += 1;
+                attempt = next;
                 continue;
             }
             let route = metadata["provider_name"].as_str().filter(|s| s.len() <= 80 && !s.chars().any(char::is_control));
             let route = route.map_or(String::new(), |name| format!(" from {name}"));
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS && metadata["provider_error_code"] == "engine_overloaded" {
+                Err(BelltowerError::Provider(format!("The model{route} is busy (HTTP 429). Try again shortly or choose another model.")))?;
+            }
             Err(BelltowerError::Provider(format!("streaming completion failed with status {status}{route}; response body retained in raw evidence")))?;
+            break;
         }
     })
 }
@@ -113,19 +138,46 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    #[test]
+    fn overload_fallback_respects_explicit_delays_and_quota_errors() {
+        let busy = json!({"provider_error_code":"engine_overloaded","retry_after_seconds":null});
+        assert_eq!(retry_delay(None, &busy, 0), Some(2));
+        assert_eq!(retry_delay(None, &busy, 1), Some(4));
+        assert_eq!(retry_delay(None, &busy, 2), None);
+        assert_eq!(retry_delay(Some("60"), &busy, 0), None);
+        assert_eq!(retry_delay(Some("invalid"), &busy, 0), None);
+        assert_eq!(retry_delay(Some("1"), &busy, 0), Some(1));
+        assert_eq!(
+            retry_delay(None, &json!({"provider_error_code":"quota_exceeded"}), 0),
+            None
+        );
+    }
+
     #[tokio::test]
     async fn a_short_upstream_429_retries_once_and_keeps_both_responses() {
+        check_retry(
+            r#"{"error":{"metadata":{"provider_name":"fixture","retry_after_seconds":0}}}"#,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn shared_provider_overload_with_no_delay_recovers_before_streaming() {
+        check_retry(r#"{"error":{"metadata":{"provider_name":"DeepInfra","provider_error_code":"engine_overloaded","limit_source":"upstream_provider_shared_pool"}}}"#).await;
+    }
+
+    async fn check_retry(busy: &'static str) {
         use axum::{Router, extract::State, http::StatusCode, routing::post};
         use std::sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},
         };
-        const BUSY: &str =
-            r#"{"error":{"metadata":{"provider_name":"fixture","retry_after_seconds":0}}}"#;
         const OK: &str = "data: accepted\n\n";
-        async fn reply(State(count): State<Arc<AtomicUsize>>) -> (StatusCode, &'static str) {
+        async fn reply(
+            State((count, busy)): State<(Arc<AtomicUsize>, &'static str)>,
+        ) -> (StatusCode, &'static str) {
             if count.fetch_add(1, Ordering::SeqCst) == 0 {
-                (StatusCode::TOO_MANY_REQUESTS, BUSY)
+                (StatusCode::TOO_MANY_REQUESTS, busy)
             } else {
                 (StatusCode::OK, OK)
             }
@@ -135,7 +187,7 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let app = Router::new()
             .route("/", post(reply))
-            .with_state(count.clone());
+            .with_state((count.clone(), busy));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let mut stream = stream_sse(reqwest::Client::new().post(url), json!({"model":"fixture"}));
         let mut bodies = [Vec::new(), Vec::new()];
@@ -162,7 +214,7 @@ mod tests {
         server.abort();
         assert_eq!(count.load(Ordering::SeqCst), 2);
         assert_eq!(statuses, [429, 200]);
-        assert_eq!(bodies, [BUSY.as_bytes(), OK.as_bytes()]);
+        assert_eq!(bodies, [busy.as_bytes(), OK.as_bytes()]);
         assert_eq!(parsed, ["accepted"]);
     }
 

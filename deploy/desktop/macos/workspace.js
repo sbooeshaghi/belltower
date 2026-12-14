@@ -42,7 +42,7 @@ try {
   }
 }
 if (device) {
-  if (!hosted?.device) throw new Error("Reopen this sandbox on your Mac.");
+  if (!hosted?.device) throw new Error("Reopen this folder on your Mac.");
   subject = hosted.account.subject;
 } else if (hosted && (hosted.account.orcid || hosted.account.subject) !== subject) {
   throw new Error("Reconnect to verify your account.");
@@ -55,7 +55,7 @@ const spaces = hosted?.spaces || [];
 const names = new Map((hosted?.members || []).map(person => [person.subject, person.name]));
 // Older hosts return an owner ID in the directory. One authorized roster read
 // per unresolved owner is enough even when that person owns several workspaces.
-const owners = new Map(spaces.filter(s => s.owner !== subject && !names.has(s.owner)).map(s => [s.owner, s.id]));
+const owners = new Map(spaces.filter(s => !hosted.host_owner && s.owner !== subject && !s.owner_name && !names.has(s.owner)).map(s => [s.owner, s.id]));
 await Promise.all(Array.from(owners, async ([owner, id]) => {
   try {
     const result = await api.json("/api/workspace?space=" + encodeURIComponent(id));
@@ -72,6 +72,6 @@ if (restoreTask && hosted && !missing && hosted.visible_task !== restoreTask) {
 return {subject, ready: document.getElementById("app")?.hidden === false,
   space: hosted?.space || "", members: (hosted?.members || []).map(member => member.subject),
   missing, ...(fallback === undefined ? {} : {fallback}),
-  spaces: spaces.map(({id, name, owner, sharing, native, host_folders, isolated}) => ({id, name, owner, sharing:Boolean(sharing),
+  spaces: spaces.map(({id, name, owner, owner_name, sharing, native, host_folders, isolated, chat_only}) => ({id, name, owner:hosted.host_owner?.subject ?? owner, sharing:Boolean(sharing), chatOnly:Boolean(chat_only),
     native:Boolean(native), hostFolders:Boolean(host_folders), isolated:Boolean(isolated), hostName:hosted.host_name || '', canCreate:hosted.can_create ?? hosted.account.can_manage_provider_keys,
-    ownerName: owner === hosted.account.subject ? "You" : names.get(owner) || owner}))};
+    ownerName: (hosted.host_owner?.subject ?? owner) === hosted.account.subject ? "You" : hosted.host_owner?.name || owner_name || names.get(owner) || owner}))};

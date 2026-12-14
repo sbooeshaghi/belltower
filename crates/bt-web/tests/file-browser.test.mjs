@@ -21,3 +21,25 @@ test('launcher resolves matching workspace files and rejects URLs', () => {
     assert.throws(() => browserDestination(value));
   }
 });
+
+test('host location resolves edits relative to the open file and stays inside the chat folder', () => {
+  const root = '/workspace/Data check/';
+  const open = value => browserDestination(value,[root+'Notes/',root+'readings.csv'],root,'Notes/Protocol.txt');
+  assert.deepEqual(open('/workspace/Data check/Notes/Protocol.txt'),{kind:'files',path:'Notes/Protocol.txt'});
+  assert.deepEqual(open('/workspace/Data check'),{kind:'files',path:''});
+  assert.deepEqual(open('/workspace/Data check/Notes'),{kind:'files',path:'Notes/'});
+  assert.deepEqual(open('./'),{kind:'files',path:'Notes/'});
+  assert.deepEqual(open('Δ sample.txt'),{kind:'files',path:'Notes/Δ sample.txt'});
+  assert.deepEqual(open('readings.csv'),{kind:'files',path:'Notes/readings.csv'});
+  assert.deepEqual(open('../readings.csv'),{kind:'files',path:'readings.csv'});
+  for (const path of ['../../other','/workspace/Data check/../other','/workspace/Data check 2/','/etc']) {
+    assert.throws(() => open(path));
+  }
+});
+
+test('address input respects the visible root and keeps requests session-relative', () => {
+  assert.deepEqual(browserDestination('/Notes/Protocol.txt',[],'/','other/'),{kind:'files',path:'Notes/Protocol.txt'});
+  assert.deepEqual(browserDestination('C:\\Studies\\蛋白\\data.csv',[],'C:/Studies/'),{kind:'files',path:'蛋白/data.csv'});
+  assert.throws(() => browserDestination('D:\\Studies\\data.csv',[],'C:/Studies/'));
+  assert.deepEqual(browserDestination('Notes',['/other/Notes/','/project/Notes/'],'/project/'),{kind:'files',path:'Notes/'});
+});

@@ -17,7 +17,7 @@
       <section id="directory-page" aria-labelledby="workspaces-title">
         <h1 id="workspaces-title" tabindex="-1">Hosts</h1>
         <div class="actions">
-          <button id="new-workspace">New sandbox</button>
+          <button id="new-workspace">New isolated folder</button>
           <button id="directory-join" class="secondary">Join via link</button>
         </div>
         <div id="directory" hidden>
@@ -34,11 +34,11 @@
       </section>
       <section id="new-page" aria-labelledby="new-title" hidden>
         <button class="back">← Back to chat</button>
-        <h1 id="new-title">New sandbox</h1><p>Shared work stays in an isolated folder, separate from your Mac files.</p>
+        <h1 id="new-title">New isolated folder</h1><p>Shared work stays in an isolated folder, separate from your Mac files.</p>
         <form id="create-form">
-          <label for="name">Sandbox name (optional)</label>
-          <input id="name" maxlength="80" autocomplete="off" placeholder="New sandbox">
-          <button id="create">Create sandbox</button>
+          <label for="name">Folder name (optional)</label>
+          <input id="name" maxlength="80" autocomplete="off" placeholder="New isolated folder">
+          <button id="create">Create isolated folder</button>
         </form>
       </section>
       <section id="join-page" aria-labelledby="join-title" hidden>
@@ -53,7 +53,7 @@
       </section>
       <section id="host-page" aria-labelledby="host-title" hidden>
         <h1 id="host-title" tabindex="-1">Hosting</h1>
-        <p>Use ORCID to reach this Mac from other devices. Invite people to a sandbox to share files and tools.</p>
+        <p>Use ORCID to reach this Mac from other devices. Invite people to a chat to exchange messages.</p>
         <p id="status" role="status">Checking this Mac…</p><output id="code" hidden></output>
         <div class="actions"><button id="host" disabled>Start hosting</button>
           <button id="log" class="secondary" hidden>Setup log</button>

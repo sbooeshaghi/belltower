@@ -85,6 +85,102 @@ class HostedCase(unittest.IsolatedAsyncioTestCase):
 
 
 class HostedTests(HostedCase):
+    async def test_chat_link_grants_messages_and_file_reads_in_one_root_without_host_membership(self):
+        def login(name):
+            return {"Cookie": COOKIE + "=" + self.store.login(name, name), "Origin": ORIGIN,
+                    "X-Belltower-Workspace": "1"}
+        owner, guest, other = map(login, ("Owner", "Guest", "Other"))
+        space = self.store.create("Owner", "Study")
+        root, hidden, branch = (str(uuid.uuid4()) for _ in range(3))
+        self.store.register_chat(space, root, "Owner", [])
+        self.store.register_chat(space, hidden, "Owner", None)
+        self.store.redeem(self.store.invite(space, "Owner"), "Other")
+        api = f"/api/spaces/{space}/chats/{root}/invite"
+        issued = await (await self.client.post(api, headers=owner)).json()
+        token = issued["url"].split("/")[-1]
+        preview = "/api/invitations/preview"
+        sessions = [{"session_id": root, "display_name": "Paper"}, {"session_id": hidden}]
+        with patch.object(self.app["workers"], "conversation_rows", return_value=sessions):
+            details = await (await self.client.post(preview, headers=guest, json={"token":token})).json()
+            self.assertEqual((details["title"], details["task"], details["owner"]), ("Paper", root, "Owner"))
+            self.assertFalse(self.store.visible(space, "Guest"))
+        self.assertTrue(details["guest_agent"] and details["guest_files"])
+        chat = f"/w/{space}/sessions/{root}"
+        with patch.object(self.app["workers"], "get") as worker:
+            initial = await (await self.client.get(chat+"/audience", headers=owner)).json()
+            self.assertEqual(self.store.chat_sizes(space), {root:1, hidden:2})
+            watch = asyncio.create_task(self.client.get(chat+"/audience?after="+initial["revision"], headers=owner))
+            async with asyncio.timeout(2):
+                while not self.app["audience_changes"]:
+                    await asyncio.sleep(.01)
+            worker.assert_not_called()
+        for attempt in (guest, guest, other):
+            result = await self.client.post("/join/" + token, headers=attempt, allow_redirects=False)
+            if attempt == other:
+                self.assertEqual(result.status, 400)
+            else:
+                self.assertEqual(result.status, 303)
+                self.assertEqual(result.headers["Location"], f"/workspace?space={space}&task={root}")
+        change = await (await asyncio.wait_for(watch, 2)).json()
+        self.assertNotEqual(initial["revision"], change["revision"])
+        self.assertEqual({r["name"] for r in change["readers"]}, {"Owner", "Guest"})
+        self.assertEqual(self.store.chat_sizes(space), {root:2, hidden:2})
+        self.assertEqual(Store(self.store.path).visible(space, "Guest"), {root})
+        self.assertEqual(self.store.visible(space, "Other"), {hidden})
+        with patch.object(self.app["signin"], "refresh_names"):
+            data = await (await self.client.get(f"/api/workspace?space={space}&task={root}", headers=guest)).json()
+        hosted = data["hosted"]
+        self.assertEqual(hosted["visible_task"], root)
+        self.assertTrue(hosted["chat_only"] and hosted["text_only"])
+        self.assertFalse(hosted["can_create"] or hosted["project_folders"] or hosted["members"])
+        path = f"/w/{space}/"
+        chat = path + "sessions/" + root
+        with patch.object(self.app["workers"], "get") as worker:
+            for url in [api, "/api/spaces", path+"sessions", path+"direct",
+                        chat+"/file?path=new.csv", chat+"/terminal", chat+"/approve", chat+"/spawn", chat+"/approval-mode",
+                        path+"sessions/"+hidden+"/message"]:
+                self.assertIn((await self.client.post(url, json={}, headers=guest)).status, [403, 404], url)
+            private = path+"sessions/"+hidden
+            for url in [path+"projects", private+"/directory", private+"/file?path=sample.csv",
+                        private+"/chat/window", chat+"/task.bttrace"]:
+                self.assertIn((await self.client.get(url, headers=guest)).status, [403, 404], url)
+            worker.assert_not_called()
+
+        async def location(request):
+            return web.json_response({"root_session_id":root, "active_branch_id":branch})
+        async def message(request):
+            return web.json_response(await request.json())
+        self.provider_routes["GET", f"/sessions/{root}/location"] = location
+        self.provider_routes["POST", f"/sessions/{root}/chat"] = message
+        self.provider_routes["POST", f"/sessions/{root}/message"] = message
+        with patch.object(self.app["workers"], "get", return_value=(self.issuer, "fixture")):
+            async def listing(request):
+                return web.json_response({"entries":["sample.csv"], "more":False})
+            async def preview_file(request):
+                return web.Response(body=b"count\n3\n" if request.query.get("path") == "sample.csv" else b"")
+            self.provider_routes["GET", f"/sessions/{root}/directory"] = listing
+            self.provider_routes["GET", f"/sessions/{root}/file"] = preview_file
+            files = await self.client.get(chat+"/directory", headers=guest)
+            self.assertEqual((await files.json())["entries"], ["sample.csv"])
+            for suffix in ("", "&download=file"):
+                file = await self.client.get(chat+"/file?path=sample.csv"+suffix, headers=guest)
+                self.assertEqual(await file.read(), b"count\n3\n")
+            sent = await self.client.post(chat+"/chat", headers=guest,
+                json={"text":"hello", "participant":"Owner", "branch_id":branch})
+            self.assertEqual((await sent.json())["participant"], "Guest")
+            body = {"branch_id":branch, "message":{"role":"User", "participant":"Owner",
+                    "parts":[{"Text":{"text":"@agent count rows"}}]}}
+            asked = await self.client.post(chat+"/message", headers=guest, json=body)
+            self.assertEqual((await asked.json())["message"]["participant"], "Guest")
+            for invalid in [dict(body, branch_id=hidden), dict(body, message={
+                    "role":"User", "parts":[{"Text":{"text":"just saying hi to `@agent` in code"}}]})]:
+                rejected = await self.client.post(chat+"/message", headers=guest, json=invalid)
+                self.assertIn(rejected.status, (403, 404))
+            for actor in (owner, guest):
+                audience = await (await self.client.get(chat+"/audience", headers=actor)).json()
+                self.assertEqual({a["subject"] for a in audience["readers"]}, {"Owner", "Guest"})
+
+
     async def test_first_message_creation_retry_keeps_one_private_root(self):
         cookie = self.store.login("owner", "Owner")
         space = self.store.create("owner", "Drafts")
@@ -140,6 +236,8 @@ class HostedTests(HostedCase):
             for login, can_manage in ((owner, True), (other, False), (member, False)):
                 info = await (await self.client.get("/api/workspace", headers=login)).json()
                 self.assertIs(info["hosted"]["account"]["can_manage_provider_keys"], can_manage)
+                self.assertEqual(info["hosted"]["host_owner"]["subject"], OWNER)
+                self.assertEqual(info["hosted"]["spaces"][0]["owner"], "other")
 
         # No belltower executable exists in this fixture. A successful authorization
         # check on a denied request would instead try it and return a service error.

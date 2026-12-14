@@ -14,6 +14,40 @@ The [implementation plan](../planning/orcid-and-sandbox-audit-20261212.md) recor
 
 ## Collaborative execution
 
+The durable destination is a chat on a host. A single-chat link grants
+history and messaging in one root. Everyone can open the right-hand browser.
+In both people-only and AI chats, a chat guest can list, preview and download
+files in that chat’s isolated folder. The gateway checks the invited root on
+each read. The server resolves paths relative to the session’s project directory.
+Chats using the same folder share its contents. A chat link grants no project
+picker, upload, terminal, approvals, settings, chat creation, direct messages or
+other chats. Native host folders stay private. In an isolated AI chat, a guest
+can also address the agent. The host provides the model and tools, enforces
+its approval policy, and attributes the request to the signed-in guest.
+Human-only chats and private host execution never grant guest agent access.
+The host verifies the issuer, target and recipient, including on retries.
+A project invitation still grants broader access. Chat membership is live
+access metadata. A join wakes clients watching the root without adding a
+synthetic turn or changing chat order.
+
+For an automatically named AI chat, the graphical client requests a short
+title with the first message to the agent. After admission the server may
+make one bounded, tool-free model call with only the opening text. It uses
+the chat's selected connection, model and endpoint. This optional call may
+incur a provider charge outside the task. The resulting label belongs only
+to the chat directory. It never enters agent context, history, task usage or
+trace exports. A manual name takes precedence. DMs and people-only chats
+never send their text to a model for naming.
+
+Private server checks use a direct loopback connection with the terminal's
+account token. The gateway has a separate service identity. A successful
+gateway check alone cannot establish that the terminal can sign in.
+
+Multiple participants share one ordered queue per active session. A
+transient upstream HTTP 429 can be retried inside the same completion before
+streaming begins. Each attempt retains its own request and response evidence.
+An exhausted retry leaves queued messages available for explicit dispatch.
+
 The signed-in Mac app opens a private draft with the bundled `bt-server`. Private journals are scoped to an OpenSci issuer and subject. A sandbox uses a persistent volume, with a separate project folder per new Mac chat by default. A new installation without a worker uses a separate model-only journal. This mode has no project discovery, tools, terminals or file access.
 
 An explicit **Host folder** runs tools with the host owner's operating-system permissions. It is private to that owner. The folder sets the working directory. Host processes retain their normal access outside it. A separate account-bound journal and runtime serve native sessions through the same authenticated controller. The Linux gateway authorizes that scope only for its verified owner and rejects invitations, direct messages and expanded audiences. The desktop chooses native execution only after folder selection. A missing isolated worker must never switch a chat to native execution.
@@ -22,7 +56,7 @@ The installed host manages its local container engine. It prefers a working loca
 
 On Linux, the remote connector waits for the private controller’s authenticated readiness check before binding to its file service. This includes automatic reconnection while Docker restores a worker.
 
-The user picks a host, then chooses a folder or sandbox on that host and, when sharing, a chat audience. The folder picker lists only locations the selected host makes available. An isolated folder belongs to its worker volume. Opening the browser never grants access to other files. Workspaces remain internal scopes for membership, execution and storage. The Mac combines local and verified host catalogs in its own navigation layer. Only chat labels and routing metadata need to cross views, never credentials, messages or filesystem access. Each host resolves providers for its signed-in owner. A guest uses the host’s permitted capabilities and has no access to its keys.
+The user picks a host, then chooses a native or isolated folder on that host and, when sharing, a chat audience. The folder picker lists only locations the selected host makes available. An isolated folder belongs to its worker volume. Opening the browser never grants access to other files. Workspaces remain internal scopes for membership, execution and storage. The Mac combines local and verified host catalogs in its own navigation layer. Only chat labels and routing metadata need to cross views, never credentials, messages or filesystem access. Each host resolves providers for its signed-in owner. A guest uses the host’s permitted capabilities and has no access to its keys.
 
 Chat attribution, account settings and avatar initials use the full name supplied by ORCID when available. The verified subject remains the identifier for permissions, the trace and the account's ORCID iD field.
 
