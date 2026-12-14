@@ -155,8 +155,16 @@ class PrivateSandbox(unittest.IsolatedAsyncioTestCase):
         )
         with first_chat_fixture() as (root, config, env, provider, port):
             env["OPENAI_API_KEY"] = "fixture-model-key"
-            if not os.environ.get("BT_TEST_BUNDLED_RUNTIME"):
-                env["BELLTOWER_WORKER_IMAGE"] = image
+            # Simulate a previous release using the same worker with a distinct
+            # immutable image ID. Only the disposable fixture owns this image.
+            seed = docker("create", image)
+            try:
+                previous = docker("commit", "--change", "LABEL test.previous=true", seed)
+            finally:
+                docker("rm", seed)
+            self.addCleanup(docker, "image", "rm", previous)
+            self.assertNotEqual(image, previous)
+            env["BELLTOWER_WORKER_IMAGE"] = previous
             path = config / "sandbox/scope.json"
             async with identity(root, env) as approve:
                 await approve_process(
@@ -174,6 +182,18 @@ class PrivateSandbox(unittest.IsolatedAsyncioTestCase):
                         "exec", worker, "sh", "-c", "echo saved > /workspace/result.txt"
                     )
                     docker("stop", "--time", "1", worker)
+                    self.assertEqual(scope["image"], previous)
+                    # An explicit pin must still match. A different version
+                    # bundled with an updated app must not rebind the journal.
+                    failed = await command(
+                        cli.with_name("bt-server"),
+                        dict(env, BELLTOWER_WORKER_IMAGE=image),
+                        root, "--port", "0",
+                    )
+                    _, err = await asyncio.wait_for(failed.communicate(), 12)
+                    self.assertNotEqual(failed.returncode, 0)
+                    self.assertIn(b"image or volume has changed", err)
+                    del env["BELLTOWER_WORKER_IMAGE"]
                     await self.task(root, env)
                     self.assertEqual(json.loads(path.read_text()), scope)
                     self.assertEqual(
@@ -191,6 +211,8 @@ class PrivateSandbox(unittest.IsolatedAsyncioTestCase):
                     self.assertNotEqual(failed.returncode, 0)
                     self.assertIn(b"original Docker engine", err)
                     self.assertFalse((config / "model-only.sqlite").exists())
+                    if not os.environ.get("BT_TEST_BUNDLED_RUNTIME"):
+                        env["BELLTOWER_WORKER_IMAGE"] = image
                     await self.desktop_chats(root, config, env, True)
                 finally:
                     if path.exists():

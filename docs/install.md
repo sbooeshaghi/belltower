@@ -19,6 +19,8 @@ In **New chat**, choose the host, then open the folder menu.
 - **Choose a folder on this Mac** or **Host folders · Only you** uses a real directory and the programs installed on the selected host. Shell commands run with your operating system permissions and can reach other directories you can access. Only your account can open these chats. Start a separate sandbox to collaborate.
 - In a terminal, run `belltower --native` in the project directory. Resume these chats with `belltower resume --native`. The ordinary launch keeps isolated and native histories separate.
 
+An update keeps each existing private sandbox on its original worker image, container and volume. New sandboxes use the updated image. Keep the original worker and volume so you can reopen existing chats.
+
 Belltower first checks for a working local engine. On a supported Mac it can prepare a dedicated Colima VM. On Linux it can install a rootless engine under `~/.local/share/belltower/engine` if user namespaces, subordinate IDs and the UID/GID mapping helpers are available. The first download can take several minutes. Installation never needs sudo or a change to group membership. If the host lacks these prerequisites you can use a private host folder, use a different host or chat without files. An existing isolated history stays bound to its original engine and volume.
 
 ## Install the Mac CLI

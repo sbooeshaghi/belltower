@@ -1,5 +1,7 @@
 //! A controller owns one private Docker volume, worker and journal. A different
 //! engine, image or missing volume must never silently bind existing history.
+//! A release's default image is only for new workers. Existing journals are
+//! bound to the immutable image and container recorded at creation.
 use bt_workspace::{Engine, Workspace};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -49,7 +51,12 @@ fn helper() -> Option<(PathBuf, PathBuf)> {
     None
 }
 
-async fn image(dir: &Path) -> io::Result<Option<String>> {
+fn valid_image(id: &str) -> bool {
+    id.strip_prefix("sha256:")
+        .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|c| c.is_ascii_hexdigit()))
+}
+
+async fn new_image(dir: &Path) -> io::Result<Option<String>> {
     let image = if let Ok(id) = env::var("BELLTOWER_WORKER_IMAGE") {
         id
     } else if let Some((tool, resources)) = helper() {
@@ -69,10 +76,7 @@ async fn image(dir: &Path) -> io::Result<Option<String>> {
     } else {
         return Ok(None);
     };
-    if !image
-        .strip_prefix("sha256:")
-        .is_some_and(|id| id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit()))
-    {
+    if !valid_image(&image) {
         return Err(io::Error::other(
             "An immutable worker image digest is required.",
         ));
@@ -168,15 +172,11 @@ impl Scope {
         Ok(scope)
     }
 
-    async fn resume(
-        &self,
-        local: Option<&Engine>,
-        engine: &str,
-        image: &str,
-    ) -> io::Result<Workspace> {
+    async fn resume(&self, local: Option<&Engine>, engine: &str) -> io::Result<Workspace> {
         let id = &self.container;
         if engine != self.engine
-            || image != self.image
+            || !valid_image(&self.image)
+            || env::var_os("BELLTOWER_WORKER_IMAGE").is_some_and(|id| id != self.image.as_str())
             || self.created != volume_stamp(local, &self.volume).await?
             || id.len() != 64
             || !id.bytes().all(|c| c.is_ascii_hexdigit())
@@ -193,7 +193,7 @@ impl Scope {
         let info: serde_json::Value = serde_json::from_str(&inspect)?;
         let policy = &info["HostConfig"];
         let mounts = &info["Mounts"];
-        if info["Image"] != image
+        if info["Image"] != self.image
             || info["Config"]["User"] != "scientist"
             || info["Id"] != *id
             || policy["NetworkMode"] != "none"
@@ -291,22 +291,13 @@ pub(super) async fn open(desktop: bool) -> io::Result<Workspace> {
             ));
         }
     };
-    let image = match image(&dir).await {
-        Ok(Some(image)) => image,
-        Err(e) if bound => return Err(e),
-        Ok(None) if bound => {
-            return Err(io::Error::other(
-                "Restore the original worker to reopen this sandbox.",
-            ));
-        }
-        _ => return Ok(Workspace::ModelOnly),
+    let scope = if bound {
+        serde_json::from_slice::<Scope>(&fs::read(&path)?)?
+    } else {
+        let Ok(Some(image)) = new_image(&dir).await else {
+            return Ok(Workspace::ModelOnly);
+        };
+        Scope::create(local, engine.clone(), image, &path).await?
     };
-    let scope = match fs::read(&path) {
-        Ok(data) => serde_json::from_slice(&data)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound && !bound => {
-            Scope::create(local, engine.clone(), image.clone(), &path).await?
-        }
-        Err(e) => return Err(e),
-    };
-    scope.resume(local, &engine, &image).await
+    scope.resume(local, &engine).await
 }
