@@ -197,6 +197,48 @@ impl BelltowerRuntime {
             .branch_search_event(session_id, branch_id, event_id)
     }
 
+    pub fn branch_trace_page(
+        &self,
+        session: SessionId,
+        branch: bt_core::BranchId,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<(Vec<EventEnvelope>, Option<i64>)> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .branch_trace_page(session, branch, before, limit)
+    }
+    pub fn trace_event(
+        &self,
+        session: SessionId,
+        branch: bt_core::BranchId,
+        id: bt_core::EventId,
+    ) -> Result<Option<EventEnvelope>> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .trace_event(session, branch, id)
+    }
+    pub fn search_agent_trace(
+        &self,
+        session: SessionId,
+        branch: Option<bt_core::BranchId>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<bt_core::SessionSearchMatch>> {
+        let store = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
+        if let Some(reader) = store.independent_reader()? {
+            drop(store);
+            reader.search_agent_trace(session, branch, query, limit)
+        } else {
+            store.search_agent_trace(session, branch, query, limit)
+        }
+    }
+
     pub fn search_session_history(
         &self,
         session_id: SessionId,

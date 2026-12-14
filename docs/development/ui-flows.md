@@ -1,0 +1,116 @@
+# Belltower on Mac and the web
+
+The chat list is the way home. A new chat, a conversation and a direct message occupy the same central column. Settings replaces the conversation and both trays until you return. A dialog makes one choice, then closes. Account sign-in, joining a host, operating a local runtime and reviewing an offline trace are the few journeys that leave this layout.
+
+```mermaid
+flowchart TD
+  M[Launch Belltower] --> G{Installation signed in?}
+  G -->|No| O[ORCID in default browser · approve code]
+  O -->|Approved| L[This Mac]
+  G -->|Yes| L
+  W[OpenSci in browser] --> H[Hosts · account keys and devices]
+  H -->|Host or pasted link| R[Verify account and host]
+  I[Invitation] -->|App or browser| R
+  R -->|Requested chat or accepted invitation| C
+  R -->|Offline / expired| H
+  L --> C
+  subgraph C[Shared chat window]
+    S[Recent chats · search · notifications] <--> T[Conversation or DM]
+    S <--> N[New chat · host · folder · audience · model]
+    N -->|Send| T
+    S <--> P[Settings · account · general · API keys · hosts]
+    N <-->|Connect model or add search| P
+    T <-->|Back to app| P
+    T <--> F[Files · terminal · agent graph]
+    T -->|Approval or question| T
+  end
+  C <-->|Switch host| R
+  C <-->|Mac only| D[Hosting · sandboxes · join via link]
+  T -->|Download trace| V[Offline review]
+```
+
+## How to read the map
+
+**M** means the native Mac shell, **W** the OpenSci browser, and **Both** the shared client. A signed-in user can take the ordinary paths. Choose the computer in Host, then select a folder or an available sandbox on that computer. An archive hides old destinations and chats from navigation and preserves the underlying history and memberships. Actions marked owner, member or available depend on the active host and the host’s permissions. Seeing an old row never grants access. The host running a chat determines its files, provider availability and participants.
+
+The last column points to verification paths. A check covers the scenarios it actually drives. **Review** marks a path still needing a manual or live check. The [larger acceptance inventory](journeys.md) tracks CLI, installation, runtime, evidence and platform coverage separately.
+
+| Check | Where to exercise it |
+| --- | --- |
+| Mac | [Native WebKit navigation](../../deploy/desktop/macos/navigation_test.m) via `make ui-check-mac` with a disposable login and simulated remote hosts |
+| Chat | [Chromium navigation](../../deploy/desktop/test-chat-navigation.mjs) with controlled host responses, connection failures, account switches and narrow windows |
+| Local | [Private chat](../../deploy/desktop/test-personal-chat.mjs) with the real local helper, a disposable profile and a test provider |
+| Auth | [Router](../../deploy/routed-host/test_router.py), [installation handoff](../../deploy/routed-host/test_native_account.py) and [browser approval](../../deploy/routed-host/tests/account-keys.mjs) with a fixture issuer |
+| Invite | [Link parsing and redemption](../../deploy/routed-host/invitation.test.mjs) and [enrollment](../../deploy/routed-host/enroll.test.mjs) |
+| UI | [Interaction and rendering tests](../../crates/bt-web/tests) for the file browser, live events, transcript, model picker, graph and notifications |
+
+## Start, sign in and return
+
+| ID | Entry and action | Expected result and way back | Check |
+| --- | --- | --- | --- |
+| 01 | M · launch with no valid session, choose Sign in with ORCID | The system browser can use saved passwords. Compare the displayed code, approve, and return to Belltower. Cancellation keeps the sign-in screen available. | Mac, Auth · live ORCID review |
+| 02 | M · relaunch with a valid session | Return to the signed-in profile and open a private chat. A pending invitation or explicit destination takes priority. A failed account check offers recovery. | Mac |
+| 03 | W · open `/` or `/connect/account` on the router | Sign in or paste a host link. Owned hosts show online or offline state. Pick an available host or use the install links. No host yet leaves both paths available. | Auth, Invite |
+| 04 | W · follow `/connect/device` from the CLI or app | Check the code and approve this installation or decline. Invalid, expired and already used codes cannot be approved again. Return to the requesting device. | Auth |
+| 05 | W · follow a host enrollment request at `/connect/desktop` | Check the intended host before authorizing it. Return to its setup flow. Enrollment is separate from inviting another person. | Invite · live review |
+| 06 | W · cancel ORCID at a valid callback | Choose retry for the original destination or Hosts. The consumed callback cannot be reused. The return path keeps a valid chat, draft or DM destination. | Auth, Invite |
+| 07 | W · expand API keys and devices on Hosts, or open `/connect/keys` | Same page, with the section expanded for a direct link. Review devices, revoke a device or replace/remove a saved account key. Collapse to clear an unsubmitted secret. | Auth · live revocation review |
+| 08 | Both · Account → Sign out | Mac returns to the login gate. Browser sign-out returns to Hosts. An account change must invalidate the previous host view. A network failure offers retry. | Mac, Chat, Auth |
+| 09 | Both · switch apps/tabs during a routed session | Recheck the connection in the background. Keep the current draft and focus for an unchanged login. Hide the previous account’s content if the browser login changes or disappears. An older response cannot override a newer check. A lost connection alone cannot establish a different identity. | Chat |
+
+## Choose and reach the right chat
+
+| ID | Entry and action | Expected result and way back | Check |
+| --- | --- | --- | --- |
+| 10 | Both · open a host link, optionally with `?space=…&task=…` | Open the requested chat after verifying access. A missing chat must be reported instead of choosing another. An offline host offers reconnection or Hosts. | Mac, Chat |
+| 11 | Both · pick a local or remote chat while a local draft needs a model | The selected chat determines the host, folder, audience and model. A pending switch cannot submit the previous draft. A local setup prompt cannot block the hosted conversation. | Mac, Chat |
+| 12 | Both · browse Recent chats, group by host, hover or focus a row | DMs and chats share the list. Host markers and names disambiguate identical titles. Opening a row leaves the activity order intact. An offline row cannot be opened from search. | Chat |
+| 13 | Both · use ⌘K or Ctrl+K, search by chat, person or host, press Enter | A match opens directly. In Settings the shortcut focuses the section filter. Escape cancels search. Empty results stay in the list. | Chat |
+| 14 | Both · choose New chat or press ⌘N in the Mac app | Start at `#new-chat` on the selected host. Only Send starts the task. An existing chat remains available in the list. | Mac, Chat, Local |
+| 15 | Both · choose the host above the draft | Choose an available host or This Mac where supported. Restore that destination’s draft and provider choices. Return through the selector or recent chats. | Mac, Chat |
+| 16 | Both · switch between tasks, DMs and drafts, then use Back or Forward | Restore the matching conversation and unsent text. Switching hosts rechecks access. Navigation never resends the message. | Chat, Mac |
+| 17 | Both · open Notifications at the foot of the tray | Inspect, dismiss or open an item, then return to chats. Opening a different page does not mark an unseen conversation as read. | UI, Chat |
+| 18 | Both · collapse, resize and reopen the chat or file tray | The active view stays reachable. On narrow windows open one tray at a time, then return to the composer. | Chat |
+
+## Create, work and inspect
+
+| ID | Entry and action | Expected result and way back | Check |
+| --- | --- | --- | --- |
+| 19 | Both · enter text before provider setup | Keep the draft. Connect to LLM opens the provider picker. A missing key in the model picker links owners to API keys. Web search is optional. Complete setup, return, review and send. On another person’s host use the host’s available providers. | Local, Chat |
+| 20 | Both · review folder before the first message | Pick the host first. Search the folder menu for a project or sandbox. Open a folder to browse its contents, or choose New sandbox where available. A worker supplies a new isolated chat folder by default. On This Mac, choose a native directory with the system folder picker. On an owned Linux host, choose **Host folders · Only you**. Check that an invited guest cannot open the native chat or its files. Navigate subfolders, use the selected folder or cancel. Clear a selection to get a fresh chat folder without losing the draft. Chat-only mode explains why tools and files are unavailable. | Local, Chat, Mac |
+| 21 | Both · choose members in a shared context | Start privately, check individual names or choose everyone including future members. Search larger lists. Invite someone opens a review before creating a link. Host membership, chat audience and working folder are separate decisions. | Chat · two live users review |
+| 22 | Both · choose model, endpoint and reasoning | Search available models. Compare routes where supported, go back to the model list or cancel. Only supported reasoning controls appear. | Chat, UI |
+| 23 | Both · add an image or use @ to mention an available participant | Review/remove the image or dismiss the picker. A failed first send retains the draft. If a reload lost the image bytes, reattach or explicitly discard before sending. | Chat |
+| 24 | Both · send, retry a failed first post, reload during a turn | A successful first message opens its task. Retry keeps the pending request identity for the same content. Resume the committed stream without replaying a submission. | Chat, Local, UI |
+| 25 | Both · read streamed output, scroll up, inspect an event | Review Markdown, math, code, images, tool arguments, results and errors. Collapse details or jump to latest. | Chat, UI |
+| 26 | Both · answer a question, approve/deny a tool, steer or stop a turn | Only available actions are presented. The recorded outcome appears in the conversation. A failed request leaves a visible recovery path. | Chat · live permissions review |
+| 27 | Both · click the token count and cost | Review model and tool calls, elapsed time and subagent totals. Pending charges use a compact indicator that keeps the composer on one line. Open the breakdown for exact charges and pending counts. Click outside or press Escape to dismiss. Adjust supported limits or inspect parent/child activity. Move between agents through the graph and return to the main chat from the heading. | Chat, UI |
+| 28 | Both · select the chat title or open the row menu | Rename or search the session. Navigate matches and close search. Where authorized, copy a link, download evidence or explicitly confirm deletion. A link does not grant access. | Chat · destructive actions review |
+| 29 | Both · select a person or `#dm/<person>` | A direct conversation shows human messages and its participants. Send a message without running the agent. Choose a chat to leave. An unavailable person has a recovery path. | Chat |
+| 30 | Both · open the folder or file tray, choose New tab | The browser opens from a new Mac draft, even with no worker. Show available folders or an explanation of file access. In a chat, browse, search, open recent files, preview, upload or download where available. Tabs have their own history. Expand the browser, then choose Back to chat. | Chat, UI |
+| 31 | Both · open Terminal in the file browser where available | Check the active project before running a command. Close the tab or return to the chat. Runtime and permissions govern availability. | Review on a worker |
+| 32 | Both · download a chat’s `.bttrace` | Open the file in the separate trace viewer. A server exposing the viewer uses `/viewer/`. Closing the review leaves the chat intact. | Review with an export |
+
+Both the first message and follow-ups use the bottom composer. Type `/` to filter available actions, navigate with arrows, select with Enter or Tab and dismiss with Escape. A path such as `/tmp/input.csv` stays ordinary message text. **+** opens attachments and contextual actions without replacing a draft.
+
+## Settings, hosts and invitations
+
+| ID | Entry and action | Expected result and way back | Check |
+| --- | --- | --- | --- |
+| 33 | Both · sidebar settings or profile menu → a section | Settings has its own sidebar and content pane. Search sections, press Enter to select and Escape to clear or leave. Back to app restores the previous draft, chat and file tabs. | Chat |
+| 34 | Both · Account or General | Check the current identity, manage keys, sign out, change Enter behavior or timestamps, and review chat approval preferences where available. Leave via Back or the chat tray. | Chat, Mac |
+| 35 | Both · owner → API keys | The API keys table shows the provider, use, status and actions for model, search, fetch and custom keys. Add, test, replace or remove supported keys in place. An outdated confirmation cannot silently switch endpoints. Search testing runs one search. Direct fetch needs no search key. | Local, Chat |
+| 36 | Both · sign in on a second host | The owner’s matching account keys are available without another prompt. Replace or remove a key across hosts, sign out one device and check that others retain access. Guests cannot manage the owner’s keys. | Local, Chat, Auth |
+| 37 | Both · Hosts in Settings or the new-chat host menu | Compare host, location, owner and connection status in one table. In the browser open the account directory when needed. On Mac, ⌘1 reaches Hosts. Choose an existing conversation to leave Settings. | Mac, Chat |
+| 38 | M · Hosting, Start hosting or Stop hosting | Runtime setup and Docker recovery belong here. Return to the chat layout when ready. Private chat-only access and a previously bound worker have different requirements. | Mac · live Docker review |
+| 39 | Both · owner → New sandbox where supported | Choose a host, then open the folder picker. An optional name and explicit creation start a sandbox. The sidebar Sandbox menu manages the current sandbox only. Cancel returns to the prior context. Regular New chat never requires this form. | Mac, Chat · live creation review |
+| 40 | Both · invite or share from a hosted context | An owner can create a link for the selected environment from the members picker or Sandbox menu. A `#share` handoff requires account confirmation. Copy the invitation and choose Open chats. | Invite · live sharing review |
+| 41 | Both · Join via link or open `#invite=…&space=…` | Validate the destination. Choose the app or browser where offered, authenticate, then accept or defer. Deferred invitations stay in that account’s tab. An expired invitation offers a route back. | Invite, Mac, Chat |
+| 42 | M · switch between a hosted page and This Mac, disconnect, or reopen | Check access before revealing a prepared page. Suspend the connection and verify a single retry of the requested destination. A second stall releases navigation. No message or tool call is retried. A failed host or revoked grant must not expose an old chat. Use Back, This Mac or Hosts to recover. | Mac, Chat |
+
+## Implementation boundaries
+
+* [Mac shell](../../deploy/desktop/macos/main.m) and [directory](../../deploy/desktop/macos/WorkspaceDirectory.m) own system-browser login, native account state, trusted destinations and switching WebKit views. [Local management](../../deploy/desktop/home/home.js) handles host operations and recovery.
+* [OpenSci Hosts](../../deploy/routed-host/home.mjs), [account tools](../../deploy/routed-host/account-keys.mjs), [bootstrap](../../deploy/routed-host/bootstrap.mjs) and [invitation handoff](../../deploy/routed-host/invitation.mjs) own browser entry and routing. A routed host uses `/connect/<pin>/workspace`. A direct helper serves `/workspace`.
+* The [shared client](../../crates/bt-web/src/workspace/) owns the screen inside both shells. `app.mjs` and `live.mjs` coordinate sessions. `chat-directory.mjs`, `chat-start.mjs` and `direct-messages.mjs` own entry and drafts. `settings.mjs` routes `#settings/account`, `#settings/general`, `#settings/keys` and `#settings/workspaces` (Hosts). `provider-keys.mjs` handles credentials. `file-browser.mjs`, `terminal.mjs` and `agent-graph.mjs` own the right tray.
+* [Preview and test instructions](../../deploy/desktop/README.md) describe the development loop. A local fixture checks these routes without accessing a scientist’s real accounts, provider keys or history.

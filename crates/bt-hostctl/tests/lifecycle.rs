@@ -105,6 +105,7 @@ esac
             .arg(self.tmp.path().join("Resources"))
             .arg(&self.state)
             .env("PATH", self.tmp.path())
+            .env("HOME", self.tmp.path())
             .env("STATE", &self.state)
             .env(
                 "LABEL",
@@ -204,8 +205,13 @@ fn linux_container_setup_uses_the_saved_engine_without_starting_a_gateway() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // Only the running service can confirm access to the selected engine.
-    assert!(out.stdout.is_empty());
+    // The gateway uses this exact client, even when Docker is outside PATH.
+    let endpoint: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        endpoint["bin"],
+        f.tmp.path().join("docker").to_str().unwrap()
+    );
+    assert_eq!(endpoint["socket"], "unix:///saved.sock");
     assert_eq!(
         fs::read_to_string(f.state.join("desktop-engine")).unwrap(),
         "engine"

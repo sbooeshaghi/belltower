@@ -10,12 +10,17 @@ export function configureWorkspaceTransport(request, path, subject) {
   routerSubject = subject;
 }
 
-export async function ownedHosts() {
+export async function ownedHosts(directory = []) {
   if (!routerSubject || !/^\/connect\/[a-f0-9]{64}\/workspace$/.test(workspacePath)) return [];
-  const response = await fetch('/connect/desktop/account',{cache:'no-store',redirect:'error'});
+  const pins = [...new Set(directory.map(e => e.route?.match(/^\/connect\/([a-f0-9]{64})\/workspace$/)?.[1]).filter(Boolean))].slice(0,64);
+  const response = await fetch('/connect/desktop/account'+(pins.length ? '?known='+pins.join(',') : ''),{cache:'no-store',redirect:'error'});
   if (!response.ok) throw new Error('Sign in to OpenSci to see your hosts.');
   const account = await response.json();
   if (account.subject !== routerSubject) throw new Error('Your OpenSci account changed. Reconnect to this host.');
+  for (const entry of directory) {
+    const online = account.online?.[entry.route?.split('/')[2]];
+    if (typeof online === 'boolean') entry.online = online;
+  }
   return (account.hosts || []).filter(host => /^[a-f0-9]{64}$/.test(host.pin) && typeof host.name === 'string')
     .map(host => ({name:host.name, route:'/connect/'+host.pin+'/workspace', online:host.online === true}));
 }
@@ -321,11 +326,28 @@ export function usagePrice(usage) {
   return charges.join(' · ') || 'Charges unavailable';
 }
 
+// Keep precision and the full billing breakdown in the usage popover.
+function compactPrice(usage) {
+  if (!usage.calls) return '$0.00';
+  const cost = usage.cost;
+  if (!cost.settled_calls && !cost.estimated_calls) return cost.pending_calls ? 'Pending' : 'Unknown';
+  const amount = Number(cost.usd || 0) + Number(cost.estimated_usd || 0);
+  const text = amount > 0 && amount < .0001 ? '<$0.0001' : formatUsd(amount.toFixed(4));
+  return (cost.estimated_calls ? '≈' : '') + text + (cost.pending_calls ? ' + …' : '');
+}
+
 export function taskUsage(snapshot, selected) {
   if (!snapshot) return null;
   const wholeTask = selected === snapshot.root_session_id;
   const usage = wholeTask ? snapshot.total : snapshot.sessions.find(row => row.session_id === selected)?.usage;
   if (!usage) return null;
+  const shortTokens = usage.calls && usage.calls === usage.calls_without_usage ? '—'
+    : usage.tokens.toLocaleString(undefined,{notation:'compact',maximumFractionDigits:1}) + (usage.calls_without_usage ? '+' : '');
+  return {...sessionUsage(usage), shortTokens, compactPrice:compactPrice(usage),
+    subagents:wholeTask ? counted(snapshot.sessions.length - 1,'subagent') : null};
+}
+
+export function sessionUsage(usage) {
   const tokenText = usage.calls_without_usage
     ? (usage.calls === usage.calls_without_usage ? 'Tokens unreported' : usage.tokens.toLocaleString() + '+ tokens')
     : counted(usage.tokens, 'token');
@@ -333,7 +355,7 @@ export function taskUsage(snapshot, selected) {
     tokens:tokenText, price:usagePrice(usage), time:durationText(Math.round(usage.turn_duration_ms / 1000)),
     tools:counted(usage.tool_calls, 'tool call'), models:counted(usage.models.length, 'model'),
     modelNames:usage.models.join(', ') || 'No recorded models',
-    subagents:wholeTask ? counted(snapshot.sessions.length - 1, 'subagent') : null,
+    calls:counted(usage.calls,'model call'), toolCount:usage.tool_calls,
   };
 }
 

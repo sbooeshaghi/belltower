@@ -1,6 +1,6 @@
 // Exercise the real private server and client. Only the provider and native picker are fixtures.
 import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process';
+import {execFileSync, spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {once} from 'node:events';
 import {mkdtemp, mkdir, readFile, realpath, rm, writeFile} from 'node:fs/promises';
@@ -34,11 +34,15 @@ const provider = createServer(async (req,res) => {
 });
 provider.listen(0,'127.0.0.1');
 await once(provider,'listening');
+const image = process.env.BT_TEST_WORKER;
+const baseFolder = image ? '/workspace' : project;
 let browser;
 async function launch(run) {
   const child = spawn(server,['--desktop','--database',join(tmp,'personal.sqlite')],{cwd:project,env:{
     ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('BELLTOWER_ACCOUNT_') || k==='TMPDIR')),
-    BELLTOWER_TRUSTED_NATIVE:'1', PATH:'/usr/bin:/bin', HOME:tmp, BELLTOWER_CONFIG_DIR:tmp, BELLTOWER_AUTH_STORE:'file',
+    ...(image ? {BELLTOWER_WORKER_IMAGE:image,PATH:process.env.PATH,
+      ...(process.env.DOCKER_HOST && {DOCKER_HOST:process.env.DOCKER_HOST})}
+      : {BELLTOWER_TRUSTED_NATIVE:'1', PATH:'/usr/bin:/bin'}), HOME:tmp, BELLTOWER_CONFIG_DIR:tmp, BELLTOWER_AUTH_STORE:'file',
     BELLTOWER_DATA_DIR:join(root,'data'), BELLTOWER_SERVICE_CONFIG:'1', BELLTOWER_WEB_DEV:process.env.BELLTOWER_WEB_DEV || '0'
   },stdio:['pipe','pipe','inherit']});
   const exited = once(child,'exit');
@@ -67,6 +71,11 @@ async function launch(run) {
     await page.route(base+'/workspace',route => route.continue({headers:{...route.request().headers(),'X-Belltower-Launch':secret}}),{times:1});
     await page.goto(base+'/workspace#new-chat');
     await page.locator('#draft-input').waitFor();
+    const browserToggle = page.locator('#show-details');
+    await browserToggle.click();
+    await page.locator(image ? '#launch-form' : '#browser-empty').waitFor();
+    assert.equal(await page.locator('#launch-form').isVisible(),Boolean(image));
+    await browserToggle.click();
     assert.equal(await page.evaluate(() => document.cookie),'');
     assert.equal((await page.request.get(keys)).status(),403);
     assert.equal((await page.request.get(keys,{headers:{'X-Belltower-Workspace':'1',Origin:'https://example.org'}})).status(),403);
@@ -125,9 +134,20 @@ try {
     assert.deepEqual(unlocks,Array(2).fill('/api/admin/credentials/model/openai/unlock'));
     assert.equal(await input.inputValue(),'Keep my draft');
     assert.equal(calls.length,0);
+    // When both sources exist, a cloud grant must never trigger a Keychain prompt.
+    const model = credentials[0];
+    model.account_available = true;
+    model.account_target = {kind:'model',id:'openai',provider:'openai',endpoint:'https://api.openai.com/v1'};
+    Object.assign(model,{account:'test',source:'opensci',configured:true,locked:false});
+    await page.evaluate(() => window.refreshPrivateChat());
+    await page.locator('#draft-model').waitFor();
+    assert.equal(await page.locator('#connect-llm').isVisible(),false);
+    assert.equal(await page.getByText('Allow on this Mac').count(),0);
+    assert.equal(unlocks.length,2);
+    assert.equal(await input.inputValue(),'Keep my draft');
   });
   await launch(async (page,get) => {
-    assert.equal(await page.locator('#draft-project').getAttribute('title'),project);
+    assert.equal(await page.locator('#draft-project').getAttribute('title'),baseFolder);
     assert.doesNotMatch(await page.locator('body').innerText(),/Docker|ORCID|Workspace name|Server token/);
     if (process.env.BT_FIRST_CHAT_PREVIEW) await page.screenshot({path:process.env.BT_FIRST_CHAT_PREVIEW});
     const input = page.locator('#draft-input');
@@ -142,6 +162,25 @@ try {
     await page.locator('.connect-provider input').fill('   ');
     await page.getByRole('button',{name:'Save and connect'}).click();
     await page.getByText('Enter an API key.').waitFor();
+    // A preference edit while a confirmation is open cannot redirect the key.
+    const originalConfig = await readFile(config,'utf8');
+    const otherOrigin = originalConfig.replace('127.0.0.1:', 'localhost:');
+    assert.notEqual(otherOrigin,originalConfig);
+    await writeFile(config,otherOrigin);
+    const rejected = page.waitForResponse('**/api/admin/credentials/model/openai/set');
+    await page.locator('.connect-provider input').fill('rejected-test-key');
+    await page.getByRole('button',{name:'Save and connect'}).click();
+    assert.equal((await rejected).status(),409);
+    await page.locator('.connect-provider').getByText(/access changed/).waitFor();
+    assert.equal((await get('/api/admin/credentials')).credentials.find(v=>v.id==='openai').configured,false);
+    assert.equal(await input.inputValue(),'Review the observations');
+    await writeFile(config,originalConfig);
+    assert.equal(await page.locator('.connect-provider input').count(),0);
+    const refresh = page.waitForRequest('**/api/admin/credentials');
+    await page.keyboard.press('Escape');
+    await refresh;
+    await page.locator('#connect-llm').click();
+    await page.selectOption('#connect-provider','openai');
     await page.locator('.connect-provider input').fill('fixture-model-key');
     await page.getByRole('button',{name:'Save and connect'}).click();
     await page.locator('.connect-provider').waitFor({state:'hidden'});
@@ -153,19 +192,38 @@ try {
     assert.ok(await page.locator('#details').isHidden());
     assert.ok(await page.locator('#task-people').isHidden());
     const folder = (await get('/chats')).sessions[0].project_root;
-    assert.equal(await realpath(join(folder,'..')),project);
+    if (image) assert.equal(join(folder,'..'),baseFolder);
+    else assert.equal(await realpath(join(folder,'..')),project);
     assert.match(folder,/\/Chat-[^/]+$/);
     assert.equal(await page.locator('#chat-folder span').textContent(),folder.split('/').pop());
     await page.locator('#new-chat').click();
     await page.locator('#draft-project').click();
-    assert.equal(await page.locator('#draft-project').getAttribute('title'),other);
+    await page.locator('#local-folder').click();
+    assert.equal(await page.locator('#draft-project').getAttribute('title'),image ? 'Private host folder · '+other : other);
+    if (image) {
+      await page.locator('#draft-project').click();
+      await page.locator('#native-note').waitFor();
+      await page.locator('#new-isolated').click();
+      assert.equal(await page.locator('#draft-project').getAttribute('title'),baseFolder);
+      await page.locator('#draft-project').click();
+      await page.locator('#local-folder').click();
+    }
     await input.fill('Use the other folder');
+    await page.getByRole('button',{name:'Use a new chat folder'}).click();
+    assert.equal(await page.locator('#draft-project').getAttribute('title'),baseFolder);
+    assert.equal(await input.inputValue(),'Use the other folder');
+    await page.locator('#draft-project').click();
+    await page.locator('#local-folder').click();
     await input.press('Enter');
     await page.getByText('Fixture reply',{exact:true}).first().waitFor();
     assert.equal(calls.length,2);
     assert.equal((await get('/chats')).sessions[0].project_root,other);
     await page.locator('#new-chat').click();
-    await page.locator('#connect-search').click();
+    await page.locator('#draft-audience').click();
+    await page.getByText('Choose a shared host to add members.').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('#draft-attach').click();
+    await page.getByRole('button',{name:'Web search provider'}).click();
     await page.selectOption('#connect-provider','exa');
     await page.locator('.connect-provider input').fill('fixture-search-key');
     await page.getByRole('button',{name:'Save and connect'}).click();
@@ -174,6 +232,7 @@ try {
   });
   await launch(async (page,get) => {
     await page.locator('#draft-model').waitFor();
+    if (process.env.BT_READY_SCREENSHOT) await page.screenshot({path:process.env.BT_READY_SCREENSHOT});
     assert.match(await page.locator('#draft-model').textContent(),/gpt-5.4/);
     assert.match(await page.locator('#connect-search').textContent(),/Exa/);
     assert.equal((await get('/chats')).sessions.length,2);
@@ -244,6 +303,18 @@ try {
     assert.equal(await page.evaluate(() => window.nativeAction.action),'signin');
     await page.getByLabel('Choose host').selectOption('directory');
     assert.equal(await page.evaluate(() => window.nativeAction.action),'directory');
+    const entry = {key:'there',name:'Personal',route:'/atlas',catalog:[
+      {kind:'chat',id:'old',title:'Archived note'}, {kind:'chat',id:'new',title:'Atlas note'}
+    ],archivedChats:['old']};
+    await page.evaluate(entry => window.renderConversationDirectory([
+      {key:'private',name:'This Mac',device:true}, entry,
+      {key:'container',name:'Samples',route:'/atlas',archived:true,catalog:[{kind:'chat',id:'hidden',title:'Hidden note'}]}
+    ],'private',[{route:'/atlas',name:'atlas',online:false}],false,'test-account'),entry);
+    const offline = page.locator('#chats').getByRole('button',{name:/Atlas note/});
+    await offline.waitFor();
+    assert.equal(await offline.isDisabled(),true);
+    assert.equal(await page.locator('#chats').getByText(/Archived note|Hidden note/).count(),0);
+    assert.equal(await page.getByLabel('Choose host').locator('option[value=there]').evaluate(option => option.disabled),true);
     await page.evaluate(() => window.renderConversationDirectory([
       {key:'private',name:'This Mac',device:true},
       {key:'there',name:'Personal',route:'/atlas'}
@@ -253,6 +324,29 @@ try {
     await hosts.selectOption('there');
     assert.deepEqual(await page.evaluate(() => window.nativeAction),{action:'conversation',value:'there',kind:'new',id:''});
     assert.equal(await page.locator('#account-id').textContent(),'test-account');
+    await page.locator('#settings').click();
+    await page.getByRole('link',{name:'API keys',exact:true}).click();
+    const other = page.getByRole('table',{name:'API keys'}).locator('tbody[data-provider="lab-api"]');
+    await page.getByRole('button',{name:'Add another provider'}).click();
+    const form = page.locator('.custom-key');
+    await form.locator('[name=provider]').fill('lab-api');
+    await form.locator('[name=kind]').selectOption('other');
+    await form.locator('[name=endpoint]').fill('https://api.example.org/v1');
+    await form.locator('[name=secret]').fill('fixture-other-key');
+    await form.getByRole('button',{name:'Save in OpenSci'}).click();
+    await other.getByText('lab-api',{exact:true}).waitFor();
+    await other.getByRole('cell',{name:'Other API'}).waitFor();
+    if (process.env.BT_KEY_SCREENSHOT) await page.screenshot({path:process.env.BT_KEY_SCREENSHOT});
+    await other.getByRole('button',{name:'Replace key'}).click();
+    await other.locator('input[type=password]').fill('fixture-updated-key');
+    await other.getByRole('button',{name:'Save in OpenSci'}).click();
+    await other.getByRole('button',{name:'Replace key'}).waitFor();
+    assert.doesNotMatch(JSON.stringify(await get('/api/admin/credentials')),/fixture-(other|updated)-key/);
+    await other.getByRole('button',{name:'Remove',exact:true}).click();
+    await other.getByRole('button',{name:'Remove key'}).click();
+    await other.waitFor({state:'hidden'});
+    assert.ok(!(await get('/api/admin/credentials')).credentials.some(r => r.id === 'lab-api'));
+    await page.locator('#leave-settings').click();
     const preserved = page.locator('#draft-input');
     await preserved.fill('Keep this draft while choosing a key');
     const rows = (await get('/api/admin/credentials')).credentials;
@@ -268,5 +362,15 @@ try {
 } finally {
   await browser?.close();
   provider.close();
+  if (image) {
+    const record = await readFile(join(tmp,'desktop-sandbox','scope.json'),'utf8').catch(() => null);
+    if (record) {
+      const {container,volume} = JSON.parse(record);
+      assert.match(volume,/^bt-private-[a-f0-9-]{36}$/);
+      assert.match(container,/^[a-f0-9]{64}$/);
+      execFileSync('docker',['rm','-f',container]);
+      execFileSync('docker',['volume','rm',volume]);
+    }
+  }
   await rm(tmp,{recursive:true,force:true});
 }

@@ -89,7 +89,7 @@ static NSUInteger documentLoads;
                        project:[self.state URLByAppendingPathComponent:project.lastPathComponent]
                           data:data];
 }
-- (void)fetchJoinedAccount:(void (^)(NSDictionary *, NSInteger))reply {
+- (void)fetchJoinedAccount:(NSArray *)known reply:(void (^)(NSDictionary *, NSInteger))reply {
     if (!self.account) self.pendingAccount = reply;
     else if (!self.account.length) reply(nil, 401);
     else reply(@{@"subject":self.account, @"hosts":self.hosts ?: @[]}, 200);
@@ -174,6 +174,10 @@ static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString 
     check([js(app.personal, @"document.getElementById('draft-project').title.endsWith('/'+'d'.repeat(64)) && "
          "!document.querySelector('dialog[open]') && document.cookie === '' && "
          "!window.webkit.messageHandlers.desktop",page) boolValue], @"no invitation, setup gate or host bridge");
+    check([js(app.personal, @"(() => { const r = id => document.getElementById(id).getBoundingClientRect();"
+        "const input = r('draft-input'); return input.bottom > innerHeight - 130 && "
+        "['draft-destination','draft-project','draft-audience'].every(id => r(id).width && r(id).bottom <= input.top+2); })()",page) boolValue],
+        @"private chat context stays visible above the anchored composer");
     js(app.personal, @"const first=document.getElementById('draft-input'); first.value='Private draft';"
         "first.dispatchEvent(new Event('input')); first.form.requestSubmit()",page);
     until(^BOOL { return [js(app.personal, @"!!document.querySelector('.connect-provider[open] input')",page) boolValue]; },
@@ -181,10 +185,13 @@ static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString 
     js(app.personal, @"document.querySelector('.connect-provider .home-link').click();"
         "const picker=document.querySelector('#draft-destination').shadowRoot.querySelector('select');"
         "picker.value='directory';picker.dispatchEvent(new Event('change'))",page);
-    until(^BOOL { return app.onHome && [js(app.home, @"!document.getElementById('directory-page').hidden",page) boolValue]; },
-          @"remote destinations are opt-in");
-    js(app.home, @"document.querySelector('#home-settings-nav .back').click()",page);
-    until(^BOOL { return app.personal.superview && [js(app.personal, @"first.value",page) isEqual:@"Private draft"]; },
+    until(^BOOL { return !app.onHome && [js(app.personal, @"location.hash==='#settings/workspaces'",page) boolValue]; },
+          @"Manage hosts opens settings in the same document");
+    check([js(app.personal, @"!!document.getElementById('settings-filter').offsetWidth && "
+        "['sidebar','tray-controls','chat-draft'].every(id=>!document.getElementById(id).getClientRects().length)",page) boolValue],
+        @"Settings has its own navigation and hides both conversation trays");
+    js(app.personal, @"document.getElementById('leave-settings').click()",page);
+    until(^BOOL { return app.personal.superview && [js(app.personal, @"location.hash==='#new-chat' && first.value",page) isEqual:@"Private draft"]; },
           @"return from remote options preserves the private draft");
     js(app.personal, @"document.getElementById('connect-search').click()", page);
     until(^BOOL { return [js(app.personal, @"!!document.querySelector('.connect-provider[open] input')",page) boolValue]; },
@@ -197,21 +204,43 @@ static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString 
     // Use the real private page with simulated router responses and a separate host document.
     app.resources = [NSURL fileURLWithPath:base isDirectory:YES];
     NSString *pin = [@"" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
-    app.hosts = @[@{@"pin":pin, @"online":@YES, @"name":@"atlas"}];
+    app.hosts = @[@{@"pin":pin, @"online":@YES, @"name":@"atlas"},
+                  @{@"pin":[pin stringByReplacingOccurrencesOfString:@"a" withString:@"b"],
+                    @"online":@NO, @"name":@"atlas"}];
     // Model an existing Linux release whose default entry is named Personal.
     [app.remoteConfiguration.userContentController addUserScript:[[WKUserScript alloc]
         initWithSource:@"localStorage.freshHost='1';localStorage.firstName='Personal'"
         injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     app.account = @"person-a";
+    app.accountSubject = app.account;
     [app checkJoinedAccount];
     until(^BOOL { return app.personal.superview && [app.directory.accountSubject isEqual:@"person-a"]; },
           @"account sign-in returns to the private chat");
+    app.account = nil; // Keep the foreground presence request pending while opening the picker.
+    [app applicationDidBecomeActive:[NSNotification notificationWithName:NSApplicationDidBecomeActiveNotification object:NSApp]];
+    check(app.pendingAccount && [js(app.personal,
+        @"const firstPicker = document.querySelector('#draft-destination').shadowRoot.querySelector('select');"
+         "[...firstPicker.options]"
+         ".some(o=>o.text.startsWith('atlas') && !o.disabled)",page) boolValue],
+        @"a foreground refresh keeps the verified host selectable");
+    app.account = @"person-a";
+    app.pendingAccount(@{@"subject":app.account, @"hosts":app.hosts}, 200);
+    app.pendingAccount = nil;
+    check([js(app.personal,@"firstPicker.isConnected",page) boolValue],
+          @"an unchanged host list does not replace the picker mid-selection");
+    NSArray *available = app.hosts;
+    app.hosts = @[@{@"pin":pin, @"online":@NO, @"name":@"atlas"}, available.lastObject];
+    [app refreshHostPresence];
+    check([js(app.personal, @"const hostPicker=()=>document.querySelector('#draft-destination').shadowRoot.querySelector('select');"
+        "[...hostPicker().options].filter(o=>o.text.startsWith('atlas') && o.disabled).length===2",page) boolValue],
+        @"a real presence change disables the offline host");
+    app.hosts = available;
+    [app refreshHostPresence];
     js(app.personal, @"void fetch('/sessions',{method:'POST',headers:{'X-Belltower-Workspace':'1','Content-Type':'application/json'},"
                      "body:JSON.stringify({project_root:'',display_name:'Local observations',connection_id:'openai'})})"
                      ".then(()=>document.dispatchEvent(new Event('visibilitychange')))",page);
     until(^BOOL { return app.privateCatalog.count == 1; }, @"a real private session enters the directory");
-    js(app.personal, @"const hostPicker=()=>document.querySelector('#draft-destination').shadowRoot.querySelector('select');"
-                      "const pickAtlas=()=>{const s=hostPicker();s.value=[...s.options].find(o=>o.text.startsWith('atlas')).value;"
+    js(app.personal, @"const pickAtlas=()=>{const s=hostPicker();s.value=[...s.options].find(o=>o.text.startsWith('atlas') && !o.disabled).value;"
                       "s.dispatchEvent(new Event('change'))}; pickAtlas()",page);
     until(^BOOL { return app.web.superview && app.activeKey && app.web.shellReady &&
         [js(app.web, @"!!window.fixtureChats?.textContent.includes('Local observations') && "
@@ -308,10 +337,13 @@ static void checkPreparation(NSString *base, NSUserDefaults *prefs) {
           !parameter(app.recentViews.firstObject.URL, @"task") &&
           [parameter([app.directory entryURL:key], @"task") isEqual:T2],
           @"one background connection per host leaves the current screen and history alone");
+    CFAbsoluteTime switchStart = CFAbsoluteTimeGetCurrent();
     [app switchWorkspace:key destination:[app.directory entryURL:key]];
     until(^BOOL { return app.web.superview && app.synced && !app.openingKey && [parameter(app.web.URL,@"task") isEqual:T2]; },
         @"recheck the requested chat before revealing a prepared connection");
-    check(documentLoads == before+1, @"opening the chat reuses the prepared document");
+    NSLog(@"Verified warm host selection in %.0f ms (WebKit fixture)", (CFAbsoluteTimeGetCurrent()-switchStart)*1000);
+    check(documentLoads == before+1 && ![js(app.web, @"window.chatReads || 0", WKContentWorld.pageWorld) intValue],
+        @"opening a verified chat reuses the prepared document without listing all chats");
     [app showPersonal:nil];
     app.account = @"person-b";
     [app checkJoinedAccount];
@@ -322,6 +354,20 @@ static void checkPreparation(NSString *base, NSUserDefaults *prefs) {
     until(^BOOL { return app.web.superview && app.synced && !app.openingKey && [app.web.URL.fragment isEqual:@"new-chat"]; },
         @"an immediate click takes over the in-flight navigation");
     check(documentLoads == before+2, @"a click during preparation does not connect twice");
+    js(app.web, @"window.fixtureAPI.json=()=>new Promise(()=>{});true", WKContentWorld.pageWorld);
+    [app showPersonal:nil];
+    [app switchWorkspace:key destination:[app.directory destination:key kind:@"chat" identifier:T2]];
+    check(app.readingDirectory && app.switchTimer.valid, @"a detached host is being checked");
+    [app.switchTimer fire];
+    until(^BOOL { return app.web.superview && !app.openingKey && app.synced &&
+        [parameter(app.web.URL,@"task") isEqual:T2]; }, @"a stalled background page reconnects to the requested chat");
+    check(!app.switchTimer && documentLoads == before+3, @"one reconnect cancels the timeout");
+    [app showPersonal:nil];
+    [app switchWorkspace:key destination:[app.directory destination:key kind:@"new" identifier:nil]];
+    [app.switchTimer fire];
+    [app.switchTimer fire];
+    check(app.onHome && !app.openingKey && !app.switchTimer && documentLoads == before+4,
+        @"a second stall releases the UI and cannot loop");
     [app showPersonal:nil];
     app.origin = @"https://opensci.chat";
     [app.window orderOut:nil];
@@ -341,7 +387,7 @@ static void checkColdLaunch(NSString *base, NSUserDefaults *prefs) {
     void (^checkPrivateHome)(NSString *) = ^(NSString *reason) {
         [app publish:@{@"stage":@"new"}];
         check([js(app.home, @"!document.querySelector('#previous:not([hidden]), #workspace-list button, "
-                            "#home-destination option[value^=https]')", page) boolValue] &&
+                            "#owned-hosts button')", page) boolValue] &&
               app.onHome && !app.openingKey && documentLoads == before, reason);
     };
     checkPrivateHome(@"cold launch cannot preload or offer the prior host during verification");
@@ -358,13 +404,13 @@ static void checkColdLaunch(NSString *base, NSUserDefaults *prefs) {
     checkPrivateHome(@"signed-out launch cannot resume the prior host");
     app.account = nil;
     [app checkJoinedAccount];
-    js(app.home, @"const note=document.getElementById('home-note');note.value='Local note';"
-                  "note.dispatchEvent(new Event('input'))", page);
+    js(app.home, @"document.getElementById('directory-join').click();"
+                  "const note=document.getElementById('link');note.value='https://example.org/invitation'", page);
     app.pendingAccount(@{@"subject":@"person-a"}, 200);
     app.pendingAccount = nil;
-    check([js(app.home, @"note.value==='Local note' && document.querySelector('#workspace-list strong')?.textContent==='Prior lab'", page) boolValue]
+    check([js(app.home, @"note.value==='https://example.org/invitation' && !document.getElementById('join-page').hidden && document.querySelector('#workspace-list strong')?.textContent==='Prior lab'", page) boolValue]
           && app.onHome && !app.openingKey && documentLoads == before,
-          @"verification restores the matching account’s shortcut without interrupting a Home draft");
+          @"verification restores the matching account’s shortcut without interrupting an invitation");
     js(app.home, @"note.value=''", page);
     app.account = @"person-a";
     [app startChatHome:nil];
@@ -396,18 +442,12 @@ int main(int argc, const char **argv) {
         [prior removePersistentDomainForName:coldSuite];
         TestDesktop *app = launch(base, prefs, @"person-a");
         WKContentWorld *page = WKContentWorld.pageWorld;
-        check([js(app.home, @"document.getElementById('home-destination').querySelector('option[value=new]') !== null",
-                  page) boolValue],
-              @"New container is available in the host picker");
-        js(app.home, @"const note=document.getElementById('home-note');note.value='First local note';"
-            "note.dispatchEvent(new Event('input'))", page);
-        check([js(app.home, @"!document.getElementById('home-page').hidden && document.getElementById('new-page').hidden",
-                  page) boolValue], @"first use starts at the composer");
-        js(app.home, @"document.getElementById('home-destination').value='new';document.getElementById('home-destination').dispatchEvent(new Event('change'))", page);
+        check([js(app.home, @"!document.getElementById('directory-page').hidden && !document.querySelector('textarea')",
+                  page) boolValue], @"host management cannot present an alternate chat composer");
+        js(app.home, @"document.getElementById('new-workspace').click()", page);
         check([js(app.home, @"!document.getElementById('new-page').hidden", page) boolValue],
-              @"an explicitly requested workspace can be named");
-        [app showHome:nil];
-        js(app.home, @"document.getElementById('home-destination').value='join';document.getElementById('home-destination').dispatchEvent(new Event('change'))", page);
+              @"only an explicitly requested container asks for an optional name");
+        js(app.home, @"document.querySelector('#new-page .back').click();document.getElementById('directory-join').click()", page);
         NSString *pin = [@"" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
         NSString *route = [NSString stringWithFormat:@"%@/connect/%@/workspace", app.origin, pin];
         NSString *keyA = [route stringByAppendingFormat:@"?space=%@", A],
@@ -558,7 +598,8 @@ int main(int argc, const char **argv) {
             [app.state URLByAppendingPathComponent:@"desktop-device.json"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         app.host = @{@"stage" : @"local", @"workspace" : hostRoute, @"local":@"https://127.0.0.1:17427/workspace"};
         [app publish:app.host];
-        js(app.home, @"document.getElementById('local-draft').requestSubmit()", page);
+        js(app.home, @"document.getElementById('new-workspace').click();document.getElementById('name').value='Shared container';"
+                     "document.getElementById('create-form').requestSubmit()", page);
         until(
             ^BOOL {
                 return [app.directory.entries.firstObject[@"name"] isEqual:@"Shared container"] &&
@@ -566,26 +607,18 @@ int main(int argc, const char **argv) {
             },
             @"Shared hosting creates the first container directly");
         check([js(app.web, @"localStorage.createCalls", page) isEqual:@"1"], @"one create request");
-        until(^BOOL { return [js(app.web, @"document.getElementById('draft-input').value",page) isEqual:@"First local note"] &&
-             [js(app.home, @"document.getElementById('home-note').value",page) isEqual:@""]; },
-             @"first-run note arrives unsent in exactly the newly created local workspace");
-        [app startChatHome:nil];
-        check([app.web.URL.fragment isEqual:@"new-chat"], @"Home keeps the current draft open");
+        until(^BOOL { return app.web.shellReady && [app.web.URL.fragment isEqual:@"new-chat"] &&
+             [js(app.web, @"document.getElementById('draft-input').value",page) isEqual:@""]; },
+              @"container creation opens a blank chat on the requested host");
         check([app.web.URL.host isEqual:@"127.0.0.1"] && [app.directory.entries.firstObject[@"device"] boolValue],
-              @"New workspace used the local host and device directory");
-        [app showHome:nil];
-        js(app.home, @"document.getElementById('local-draft').requestSubmit()", page);
-        until(^BOOL { return !app.onHome && app.web.shellReady && [app.web.workspaceKey hasSuffix:@"33333333-3333-4333-8333-333333333333"] &&
-            [app.web.URL.fragment isEqual:@"new-chat"]; }, @"Open local chat reuses the owned workspace");
-        check([js(app.web, @"localStorage.createCalls", page) isEqual:@"1"], @"returning to local chat did not create a second workspace");
+              @"container uses the local host and device directory");
         js(app.web, @"document.getElementById('draft-input').value=localStorage.savedDraft='Existing local draft'", page);
         [app showHome:nil];
-        js(app.home, @"document.getElementById('home-note').value='Different note';document.getElementById('local-draft').requestSubmit()", page);
-        until(^BOOL { return app.onHome && [js(app.home, @"!document.getElementById('error').hidden && document.getElementById('error').textContent.includes('already has a draft')", page) boolValue]; },
-              @"a collision preserves the local draft and explains how to open it");
-        check([js(app.home, @"document.getElementById('home-note').value", page) isEqual:@"Different note"], @"the new text remains available on Home");
+        js(app.home, @"document.querySelector('#home-settings-nav .back').click()", page);
+        until(^BOOL { return !app.onHome && !app.openingKey && app.web.shellReady &&
+            [app.web.URL.fragment isEqual:@"new-chat"]; }, @"Back returns to the same container");
+        check([js(app.web, @"localStorage.createCalls", page) isEqual:@"1"], @"returning did not create a second container");
         check([js(app.web, @"document.getElementById('draft-input').value", page) isEqual:@"Existing local draft"], @"the existing local draft remains intact");
-        js(app.home, @"document.getElementById('home-note').value=''", page);
         [app switchWorkspace:keyA];
         until(^BOOL { return [app.activeKey isEqual:keyA] && !app.openingKey; }, @"returned to joined workspace");
         app.account = @"";
@@ -625,8 +658,8 @@ int main(int argc, const char **argv) {
         NSDictionary *localHost = app.host;
         [app publish:@{@"stage":@"stopped", @"workspace":hostRoute}];
         app.account = nil;
-        [app showHomePage:@"home" automatic:YES];
-        check([js(app.home, @"!document.getElementById('home-page').hidden && !document.getElementById('opening-status').textContent", page) boolValue]
+        [app showHomePage:@"directory" automatic:YES];
+        check([js(app.home, @"!document.getElementById('directory-page').hidden && !document.getElementById('opening-status').textContent", page) boolValue]
               && app.onHome && !app.openingKey, @"automatic reopen waits for verification when the local host is stopped");
         app.pendingAccount(@{@"subject":@"person-a"}, 200);
         app.pendingAccount = nil;
@@ -643,22 +676,20 @@ int main(int argc, const char **argv) {
             @{@"pin":pin, @"name":@"Field laptop", @"online":@NO}]} status:200];
         [app drawDirectory];
         until(^BOOL { return [js(app.home, @"[...document.querySelectorAll('#workspace-list button:disabled')].some(row => "
-                                 "row.querySelector('strong').textContent.includes('Field laptop') && row.querySelector('small').textContent === 'Offline')",page) boolValue]; },
+                                 "row.textContent.includes('Field laptop') && row.closest('tr').cells[3].textContent === 'Offline')",page) boolValue]; },
               @"a previously opened host is marked offline in the host list");
-        check([js(app.home, @"(() => { const options = [...document.querySelectorAll('#home-destination option')];"
-                             "const offline=options.filter(o=>o.text.includes('Field laptop'));"
-                             "return offline.length === 2 && offline.every(o=>o.disabled) && "
-                             "['Proof workshop','Combinatorics lab'].every(name=>offline.some(o=>o.text.includes(name))) && "
-                             "options.filter(o=>o.text==='Lab Linux' && !o.disabled).length===1; })()",page) boolValue],
-              @"the picker lists both offline containers without adding a duplicate host and offers the new host once");
+        check([js(app.home, @"(() => { const offline = [...document.querySelectorAll('#workspace-list button:disabled')];"
+                             "return offline.length === 2 && ['Proof workshop','Combinatorics lab'].every(name=>offline.some(o=>o.closest('tr').textContent.includes(name))) && "
+                             "document.querySelectorAll('#owned-hosts button:enabled').length===1; })()",page) boolValue],
+              @"both offline containers are listed and the new host appears once");
         [app updateHostDirectory:@{@"subject":@"person-b", @"hosts":@[]} status:200];
         [app openOwnedHost:freshRoute];
         check(app.onHome && !app.ownedHosts.count, @"a different account cannot open a previous host choice");
         [app updateHostDirectory:@{@"subject":@"person-a", @"hosts":@[@{@"pin":freshPin,@"name":@"Lab Linux",@"online":@YES}]} status:200];
         [app drawDirectory];
-        until(^BOOL { return [js(app.home, [NSString stringWithFormat:@"[...document.querySelectorAll('#home-destination option')].some(o=>o.value==='%@')",freshRoute],page) boolValue]; }, @"new host is a selectable destination");
-        js(app.home, [NSString stringWithFormat:@"const dest=document.getElementById('home-destination');"
-            "dest.value='%@';dest.dispatchEvent(new Event('change'))",freshRoute],page);
+        until(^BOOL { return [js(app.home, @"document.querySelector('#owned-hosts button:enabled')?.textContent.includes('Lab Linux')",page) boolValue]; },
+              @"new host is a selectable destination");
+        js(app.home, @"document.querySelector('#owned-hosts button:enabled').click()",page);
         until(^BOOL { return !app.onHome; }, @"selecting an account-owned host leaves Home");
         until(^BOOL { return [app.web.URL.path containsString:freshPin]; },
               @"the host opens at its pinned workspace URL");
@@ -671,11 +702,10 @@ int main(int argc, const char **argv) {
         check(app.pendingAccount && ![app.directory entryURL:keyA], @"pending shortcuts cannot be opened");
         NSString *localOnly = @"document.querySelectorAll('#workspace-list .workspace-row').length === 1 && "
              "document.querySelector('#workspace-list strong').textContent === 'Shared container' && "
-             "!document.querySelector('#owned-hosts button') && !document.querySelector('#home-destination optgroup') && "
-             "![...document.querySelectorAll('#home-destination option')].some(o=>o.text.includes('Proof workshop'))";
+             "!document.querySelector('#owned-hosts button') && !document.getElementById('directory-page').textContent.includes('Proof workshop')";
         until(^BOOL { return [js(app.home, localOnly, page) boolValue]; },
               @"only local entries are available while account verification is pending");
-        [app showHomePage:@"home" automatic:YES];
+        [app showHomePage:@"directory" automatic:YES];
         until(^BOOL { return !app.onHome && app.web.device && [app.web.URL.fragment isEqual:@"new-chat"]; },
               @"a cached remote cannot block a ready local composer");
         NSString *localKey = app.activeKey;

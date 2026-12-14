@@ -34,6 +34,7 @@ class NativeAccounts:
         self.end_browser_sessions = end_browser_sessions
         self.db, self.issuer, self.vault = registry.db, issuer, vault
         self.requests = {}
+        self.names = {}
         self.handoffs = {}
         self.attempts = {}
         if self.db is not None:
@@ -42,7 +43,7 @@ class NativeAccounts:
                     id TEXT PRIMARY KEY, subject TEXT NOT NULL, issuer TEXT NOT NULL,
                     machine TEXT NOT NULL, access TEXT UNIQUE, refresh TEXT UNIQUE,
                     expires INTEGER, renew_until INTEGER)""")
-                self.db.execute("""CREATE TABLE IF NOT EXISTS native_grants (
+                self.db.execute("""CREATE TABLE IF NOT EXISTS native_key_exclusions (
                     installation TEXT NOT NULL, target TEXT NOT NULL,
                     PRIMARY KEY (installation,target))""")
 
@@ -60,26 +61,35 @@ class NativeAccounts:
                 "DELETE FROM native_controllers WHERE child=?", (installation,)
             )
             self.db.execute(
-                "DELETE FROM native_grants WHERE installation=?", (installation,)
+                "DELETE FROM native_key_exclusions WHERE installation=?", (installation,)
             )
             self.db.execute("DELETE FROM native_sessions WHERE id=?", (installation,))
         self.end_browser_sessions(installation)
 
+    # A verified owner session includes all account targets by default.
+    # An explicit CLI disconnect is local to one installation.
     def inventory(self, subject, installation):
         if self.vault is None:
             return []
         from account_keys import encoded
 
-        allowed = {
+        excluded = {
             r[0]
             for r in self.db.execute(
-                "SELECT target FROM native_grants WHERE installation=?", (installation,)
+                "SELECT target FROM native_key_exclusions WHERE installation=?", (installation,)
             )
         }
         return [
-            dict(target=t, allowed=encoded(t) in allowed)
+            dict(target=t, allowed=encoded(t) not in excluded)
             for t in self.vault.targets(subject)
         ]
+
+    def session_keys(self, subject, installation):
+        # Only model and search keys belong to the runtime provider schema.
+        # Additional named APIs are metadata for the owner's settings.
+        rows = self.inventory(subject, installation)
+        return dict(keys=[r for r in rows if r["target"]["kind"] != "other"],
+                    other_keys=[r for r in rows if r["target"]["kind"] == "other"])
 
     def issue(self, identity, machine, installation=None, parent=None):
         now = int(time.time())
@@ -119,9 +129,10 @@ class NativeAccounts:
         return web.json_response(
             dict(
                 subject=identity,
+                name=self.names.get(identity, identity),
                 issuer=self.issuer,
                 installation=installation,
-                keys=self.inventory(identity, installation),
+                **self.session_keys(identity, installation),
                 access=access,
                 refresh=refresh,
                 expires=expires,
@@ -149,7 +160,7 @@ class NativeAccounts:
         if hits[key] > limit:
             raise web.HTTPTooManyRequests(headers={"Retry-After": "60"})
 
-    def routes(self, account, same_origin, web_session):
+    def routes(self, account, same_origin, web_session, full_name=None):
         async def page(request):
             return web.FileResponse(Path(__file__).with_name("device.html"))
 
@@ -255,10 +266,11 @@ class NativeAccounts:
                 user = item["approved"]
                 if user["ended"].is_set() or user["until"] <= now:
                     raise web.HTTPUnauthorized()
+                self.names[user['sub']] = user['name']
                 return self.issue(user["sub"], item["machine"])
             if action == "claim":
                 # A one-use startup handoff for the desktop's trusted controller.
-                # Never copy the Mac's refresh token or inherit its provider grants.
+                # The Mac's refresh token stays with the parent installation.
                 ticket = self.handoffs.pop(hashed(body.get("ticket")), None)
                 if not ticket or ticket[1] < now:
                     raise web.HTTPGone()
@@ -274,16 +286,25 @@ class NativeAccounts:
                 ).fetchone()
                 if old:
                     # Rotate the hosting session on restart. The same Mac installation
-                    # retains only the controller's explicit provider permissions.
+                    # retains any provider exclusions made on the controller.
                     return self.issue(row[0], "Mac hosting", installation=old[0])
                 return self.issue(row[0], "Mac hosting", parent=parent)
             if action == "refresh":
-                row = self.db.execute(
-                    "SELECT id,subject,machine FROM native_sessions WHERE refresh=? AND issuer=? AND renew_until>?",
-                    (hashed(body.get("refresh")), self.issuer, time.time()),
-                ).fetchone()
-                if not row:
-                    raise web.HTTPUnauthorized()
+                def renewing():
+                    row = self.db.execute(
+                        "SELECT id,subject,machine FROM native_sessions WHERE refresh=? AND issuer=? AND renew_until>?",
+                        (hashed(body.get("refresh")), self.issuer, time.time()),
+                    ).fetchone()
+                    if not row:
+                        raise web.HTTPUnauthorized()
+                    return row
+
+                row = renewing()
+                if row[1] not in self.names and full_name:
+                    name = await full_name(request.app["http"], row[1])
+                    # The device could have been revoked while contacting ORCID.
+                    row = renewing()
+                    self.names.setdefault(row[1], name or row[1])
                 return self.issue(row[1], row[2], row[0])
             if action == "logout" and body.get("refresh"):
                 row = self.db.execute(
@@ -294,6 +315,10 @@ class NativeAccounts:
                     self.revoke(row[0])
                 return web.json_response({"ok": True})
             installation, subject, machine, expires = self.session(request)
+            if action in ("web", "status") and subject not in self.names and full_name:
+                name = await full_name(request.app["http"], subject)
+                installation, subject, machine, expires = self.session(request)
+                self.names.setdefault(subject, name or subject)
             if action == "logout":
                 self.revoke(installation)
                 return web.json_response({"ok": True})
@@ -323,7 +348,8 @@ class NativeAccounts:
                         subject=subject,
                         installation=installation,
                         expires=expires,
-                        keys=self.inventory(subject, installation),
+                        name=self.names.get(subject, subject),
+                        **self.session_keys(subject, installation),
                     )
                 )
             if self.vault is None:
@@ -342,10 +368,10 @@ class NativeAccounts:
     def keys(self, action, body, installation, subject):
         from account_keys import encoded
 
-        allowed = {
+        excluded = {
             r[0]
             for r in self.db.execute(
-                "SELECT target FROM native_grants WHERE installation=?", (installation,)
+                "SELECT target FROM native_key_exclusions WHERE installation=?", (installation,)
             )
         }
         if action == "list":
@@ -353,7 +379,7 @@ class NativeAccounts:
         target = checked_target(body.get("target"))
         name = encoded(target)
         if action == "key":
-            if name not in allowed:
+            if name in excluded:
                 raise web.HTTPForbidden()
             revision = self.vault.revision(subject, target)
             return web.json_response(
@@ -364,21 +390,18 @@ class NativeAccounts:
                     target=target,
                 )
             )
-        if action == "disconnect":
-            with self.db:
-                self.db.execute(
-                    "DELETE FROM native_grants WHERE installation=? AND target=?",
-                    (installation, name),
-                )
-        elif action == "remove":
+        if action == "remove":
             self.vault.remove(subject, target)
         else:
             if action == "save":
                 self.vault.save(subject, target, body.get("key"))
-            self.vault.revision(subject, target)
+            else:
+                self.vault.revision(subject, target)
             with self.db:
                 self.db.execute(
-                    "INSERT OR IGNORE INTO native_grants VALUES (?,?)",
+                    "INSERT OR IGNORE INTO native_key_exclusions VALUES (?,?)"
+                    if action == "disconnect" else
+                    "DELETE FROM native_key_exclusions WHERE installation=? AND target=?",
                     (installation, name),
                 )
         return web.json_response({"ok": True})

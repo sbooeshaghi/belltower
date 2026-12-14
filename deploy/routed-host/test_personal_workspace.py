@@ -132,6 +132,13 @@ class PersonalWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             info = await self.client.get("/api/workspace", headers=self.guest)
             guest = (await info.json())["hosted"]
             self.assertTrue(guest["text_only"])
+            for headers, task, expected in (
+                (self.owner, private, private), (self.guest, private, None),
+                (self.guest, str(uuid.uuid4()), None), (self.guest, root, root),
+            ):
+                result = await self.client.get("/api/workspace", headers=headers,
+                    params={"space": self.space, "task": task})
+                self.assertEqual((await result.json())["hosted"].get("visible_task"), expected)
             self.assertFalse(guest["project_folders"])
             for suffix in ("", "?view=directory"):
                 listing = await self.client.get(self.base + "/chats" + suffix, headers=self.guest)
@@ -161,4 +168,4 @@ class PersonalWorkspaceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await self.client.get(self.base+"/"+action, headers=self.guest)).status, 403, action)
             extra = await self.client.post("/api/spaces", headers=self.owner, json={"name":"Isolated"})
             self.assertEqual(extra.status,409)
-            self.assertIn("belltower service containers",await extra.text())
+            self.assertIn("prepared when you create",await extra.text())

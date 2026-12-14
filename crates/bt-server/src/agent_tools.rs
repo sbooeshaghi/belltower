@@ -370,7 +370,7 @@ impl ToolExecutor for ListAgentsTool {
     fn spec(&self) -> ToolSpec {
         read_tool_spec(
             "list_agents",
-            "Inspect the session tree, runtime states, remaining descendant allowance and durable messages. Pass target_session_id to read another session's mailbox within this tree. remaining_descendants always describes your own available places.",
+            "Inspect the session tree, runtime states, remaining descendant allowance and durable messages. Pass target_session_id for another agent’s mailbox. Use inspect(query=trace, target_session_id=...) or session_search for its recorded work and disclosed reasoning. remaining_descendants always describes your own available places.",
             json!({
                 "type": "object",
                 "required": ["call_id"],
@@ -716,7 +716,7 @@ pub(super) fn ensure_same_lineage(
         Ok(())
     } else {
         Err(BelltowerError::Protocol(
-            "agent messaging is limited to sessions in the same lineage tree".to_owned(),
+            "agent access is limited to sessions in the same lineage tree".to_owned(),
         ))
     }
 }

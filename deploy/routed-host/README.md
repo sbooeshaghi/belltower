@@ -12,7 +12,7 @@ If your browser sign-in expires, choose **Sign in with ORCID** in the same tab. 
 
 In the Linux personal workspace, an invited chat reader can post human messages and see when an action needs the owner. The reader can follow the agent graph and usage, send messages and search chat history. The owner reviews tools and answers agent questions. To let other participants approve tools and work on shared files, invite them to a containerized workspace and include them in the chat audience.
 
-On a Mac, open the desktop app to work locally. Choose **Hosts → New container** for isolated work. **Share via OpenSci** registers the computer through ORCID and connects it outbound. [Desktop app](../desktop/README.md)
+On a Mac, open the desktop app to work locally. Choose **Hosts → New sandbox** for isolated work. **Share via OpenSci** registers the computer through ORCID and connects it outbound. [Desktop app](../desktop/README.md)
 
 ### Manual operator enrollment
 
@@ -53,7 +53,7 @@ Set `BT_ROUTE_CONFIG` to the path of a private JSON file with `origin`, `environ
 
 To allow self-service desktop hosting, set `host_registry` to a persistent, private SQLite file writable by the router and install OpenSSL. `hosts` can be empty. To let an existing manually enrolled host move into the app, map its fingerprint to its verified owner ORCID in an optional `host_owners` object. Keep the same router origin and registry volume across upgrades.
 
-Deploy the entire `deploy/routed-host` directory with its Python requirements, including `native_account.py` and the device approval page. The first key save creates a private 32-byte encryption key at `<host_registry>.keys`. Set `account_key_file` for a different private path. Back it up separately from the registry. Both are required to recover keys. The vault checks the signed-in installation and the exact endpoint at each lookup. The router and approved controller can read the current key. Set `BELLTOWER_ACCOUNT_ORIGIN` for a private HTTPS deployment and `BELLTOWER_ACCOUNT_CA_FILE` for a private CA.
+Deploy the entire `deploy/routed-host` directory with its Python requirements, including `native_account.py` and the device approval page. The first key save creates a private 32-byte encryption key at `<host_registry>.keys`. Set `account_key_file` for a different private path. Back it up separately from the registry. Both are required to recover keys. The vault checks the signed-in installation and the exact endpoint at each lookup. All signed-in installations of the owner can use matching keys unless explicitly disconnected. The router and signed-in controller can read the current key. Set `BELLTOWER_ACCOUNT_ORIGIN` for a private HTTPS deployment and `BELLTOWER_ACCOUNT_CA_FILE` for a private CA.
 
 The account integration tests use a temporary HTTPS router and fixture identities. With `BT_SERVER_BIN` pointing to a built `bt-server` beside `belltower`, run `python -m unittest discover -s deploy/routed-host`. To exercise the actual approval screen as well, build the browser transport and set `PLAYWRIGHT_MODULE` to the Playwright module path and `CHROME_EXECUTABLE` to Chromium.
 
@@ -66,7 +66,7 @@ ProxyPassReverse / http://127.0.0.1:7426/
 CustomLog ${APACHE_LOG_DIR}/opensci-router-access.log "%t %m %>s"
 ```
 
-The root page opens a host-issued invitation or chat link. `GET /health` identifies the service as `belltower-router`. ORCID callbacks, host connections and browser connections use that same origin. The host runs the workspace gateway and worker and keeps workspace files, installed credentials and traces locally. People manage their optional account-held keys at `/connect/keys`.
+The root page opens a host-issued invitation or chat link. `GET /health` identifies the service as `belltower-router`. ORCID callbacks, host connections and browser connections use that same origin. The host runs the workspace gateway and worker and keeps workspace files, installed credentials and traces locally. Owners manage providers in **Settings → API keys** in the chat window. On the Hosts page, **API keys and devices** also lets a signed-in person rotate saved account keys or revoke installations. `/connect/keys` opens that section directly.
 
 ### OpenSci downloads
 

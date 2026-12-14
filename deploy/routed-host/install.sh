@@ -31,95 +31,6 @@ intact() {
         cmp -s "$stage/check" "$1/.payload.sha256"
 }
 
-confirm() {
-    printf '%s [y/N] ' "$1" >/dev/tty
-    IFS= read -r answer </dev/tty || return 1
-    case "$answer" in y|Y|[Yy][Ee][Ss]) return 0 ;; *) return 1 ;; esac
-}
-
-as_admin() {
-    if [ "$(id -u)" = 0 ]; then "$@"; else sudo -- "$@"; fi
-}
-
-install_docker_packages() {
-    if [ "$1" = apt-get ]; then
-        as_admin apt-get update && as_admin apt-get install -y --no-remove docker.io
-        return
-    fi
-    # Preserve an existing repository, including a site-managed mirror.
-    if [ ! -e /etc/yum.repos.d/docker-ce.repo ] &&
-        ! dnf -q repolist --all | awk '$1 == "docker-ce-stable" {found=1} END {exit !found}'; then
-        as_admin dnf -y install dnf-plugins-core &&
-            as_admin dnf config-manager --add-repo https://download.docker.com/linux/oracle/docker-ce.repo || return 1
-    fi
-    # DNF shows the transaction and asks before trusting a new signing key.
-    printf 'Docker signing key fingerprint: 060A 61C5 1B55 8A7F 742B 77AA C52F EB6B 621E 9F35\n' >/dev/tty
-    as_admin dnf install docker-ce docker-ce-cli containerd.io docker-buildx-plugin
-}
-
-enable_containers() (
-    # The host controller checks the selected engine, its socket and its identity.
-    # An existing CLI may use rootless Docker or a previously saved context.
-    if command -v docker >/dev/null; then
-        if docker info --format '{{.ServerVersion}}' >/dev/null; then
-            "$bin/belltower" service containers
-            return
-        fi
-        fail "Check access to the selected Docker engine, then run belltower service containers."
-    fi
-    if [ -n "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}" ] || command -v dockerd >/dev/null ||
-        systemctl cat docker.service >/dev/null 2>&1 || [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock" ]; then
-        fail "A Docker engine or context is already configured. Install its matching Docker CLI, check docker info, then run belltower service containers."
-    fi
-    distro=$(if [ -r /etc/os-release ]; then . /etc/os-release; printf '%s:%s' "${ID:-}" "${VERSION_ID:-}"; fi)
-    case "$distro" in
-        ubuntu:*) manager=apt-get; source_name="Ubuntu's Docker Engine" ;;
-        ol:9|ol:9.*) manager=dnf; source_name="Docker Engine from Docker's Oracle Linux repository" ;;
-        *) fail "Install a local Docker Engine to share tools on this distribution, then run belltower service containers. Local chat is ready." ;;
-    esac
-    if ! command -v "$manager" >/dev/null || ! systemctl show --property=Version --value >/dev/null 2>&1; then
-        fail "Automatic Docker setup needs $manager and a running systemd. Ask an administrator to set up Docker for this account. Local chat is ready."
-    fi
-
-    printf 'Setting up %s…\n' "$source_name"
-    if [ "$(id -u)" != 0 ] && ! command -v sudo >/dev/null; then
-        fail "Ask an administrator to install Docker Engine. Belltower is installed for this account."
-    fi
-    install_docker_packages "$manager" &&
-        as_admin systemctl enable --now docker.service &&
-        systemctl is-active --quiet docker.service ||
-        fail "Docker setup did not finish. Check the error above. Belltower is installed for this account."
-
-    if docker_result=$(LC_ALL=C docker info --format '{{.ServerVersion}}' 2>&1); then
-        "$bin/belltower" service containers
-        return
-    fi
-    # Only offer system group membership for a denial on the system Docker socket.
-    case "$docker_result" in *'permission denied'*) ;; *) fail "Docker is installed but not ready: $docker_result" ;; esac
-    case "$docker_result" in
-        *unix:///var/run/docker.sock*|*unix:///run/docker.sock*) ;;
-        *) fail "Check access to your configured Docker engine: $docker_result" ;;
-    esac
-    account=$(id -un)
-    case " $(id -Gn "$account") " in
-        *' docker '*) ;;
-        *)
-            if ! confirm "Grant $account Docker access? The docker group gives this account root-level control of this server."; then
-                printf 'Docker is installed. Ask an administrator for Docker access to enable shared tools and files. The private server is ready.\n'
-                return 0
-            fi
-            as_admin usermod -aG docker "$account" || fail "Could not grant Docker access to $account. Check the administrator's error above."
-            ;;
-    esac
-    # A new group takes effect on the next login. sg can start just the host
-    # with that group now, under the same user and home directory.
-    if command -v sg >/dev/null && sg docker -c 'docker info' </dev/null >/dev/null 2>&1; then
-        BELLTOWER_HOST_LAUNCHER="$bin/belltower" sg docker -c 'exec "$BELLTOWER_HOST_LAUNCHER" service containers'
-    else
-        printf 'Reconnect over SSH as %s, then run belltower service containers to enable shared tools and files.\n' "$account"
-    fi
-)
-
 install() {
     [ "$(uname -s)" = Linux ] || fail "This installer is for Linux. On macOS, use the Belltower app."
     case "$(uname -m)" in
@@ -204,19 +115,12 @@ install() {
     trap - EXIT HUP INT TERM
     umask "$caller_umask"
     "$bin/belltower" --version
-    if [ "$prompt" = yes ] && [ -t 2 ] && ( : </dev/tty ) 2>/dev/null; then
-        printf 'Docker isolates tools and files. Without it you can sign in, chat and connect to another host.\n' >/dev/tty
-        if confirm "Enable shared tools and files with Docker?"; then
-            enable_containers </dev/tty || printf 'Private chat is ready. Retry Docker setup with the installer.\n' >&2
-        fi
-    fi
     if [ "$(command -v belltower || :)" != "$bin/belltower" ]; then
         quoted_bin=$(printf '%s' "$bin" | sed "s/'/'\\\\''/g")
         printf "To use belltower in this shell, run\n  export PATH='%s':\"\$PATH\"\n" "$quoted_bin"
     fi
-    printf 'Run belltower to sign in with ORCID and open a chat.\n'
+    printf 'Run belltower to sign in with ORCID. Isolated folders are prepared automatically.\nUse belltower --native to work privately in the current directory.\n'
 }
 
-prompt=yes
-case "$#:${1-}" in 0:) ;; 1:--no-prompt) prompt=no ;; *) fail "Usage: sh install.sh [--no-prompt]" ;; esac
+case "$#:${1-}" in 0:) ;; 1:--no-prompt) : ;; *) fail "Usage: sh install.sh [--no-prompt]" ;; esac
 install

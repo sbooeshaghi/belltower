@@ -77,7 +77,38 @@ class Orcid:
                 "client_secret": self.secret,
             },
         )
-        return data.get("orcid"), data.get("name")
+        subject = data.get("orcid")
+        return subject, await self.full_name(http, subject) or clean_name(data.get("name")) or subject
+
+    async def full_name(self, http, subject):
+        # A public name is for display only. A private or unavailable record
+        # must never block login or change the verified identity.
+        if not isinstance(subject, str) or not re.fullmatch(ORCID_ID, subject):
+            return ""
+        site = "pub.sandbox.orcid.org" if self.issuer == "https://sandbox.orcid.org" else "pub.orcid.org"
+        try:
+            async with http.get(
+                f"https://{site}/v3.0/{subject}/personal-details",
+                headers={"Accept": "application/json"}, allow_redirects=False,
+                timeout=ClientTimeout(total=2),
+            ) as response:
+                if response.status == 200:
+                    profile = await response.json()
+                    fields = profile["name"]
+                    if not isinstance(fields, dict):
+                        return ""
+
+                    def part(key):
+                        field = fields.get(key)
+                        return clean_name(field.get("value")) if isinstance(field, dict) else ""
+
+                    given, family = part("given-names"), part("family-name")
+                    if given and family:
+                        return clean_name(f"{given} {family}")
+                    return part("credit-name") or given or family
+        except (ClientError, asyncio.TimeoutError, KeyError, TypeError, ValueError):
+            pass
+        return ""
 
 
 class AuthorLink:

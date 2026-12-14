@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, owner TEXT NOT NULL REFERENCES accounts
 );
+CREATE TABLE IF NOT EXISTS host_folders (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), workspace TEXT NOT NULL REFERENCES workspaces
+);
 CREATE TABLE IF NOT EXISTS personal_workspace (
     singleton INTEGER PRIMARY KEY CHECK(singleton=1), workspace TEXT NOT NULL REFERENCES workspaces
 );
@@ -119,22 +122,32 @@ class Store:
             )
         return cookie
 
+    def is_host_folder(self, workspace):
+        with self.connect() as db:
+            return bool(db.execute("SELECT 1 FROM host_folders WHERE workspace=?", (workspace,)).fetchone())
+
+    def host_folders(self, owner):
+        return self._owner_space(owner, "host_folders", "Host folders")
+
     def personal_workspace(self, owner):
+        return self._owner_space(owner, "personal_workspace", "Personal")
+
+    def _owner_space(self, owner, table, name):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            existing = db.execute("SELECT workspace,owner FROM personal_workspace JOIN workspaces ON workspace=id").fetchone()
+            existing = db.execute(f"SELECT workspace,owner FROM {table} JOIN workspaces ON workspace=id").fetchone()
             if existing:
                 if existing["owner"] != owner:
                     raise PermissionError()
                 return existing["workspace"]
             db.execute("INSERT OR IGNORE INTO accounts VALUES (?,?)", (owner, owner))
-            workspace = self._create(db, owner, "Personal")
-            db.execute("INSERT INTO personal_workspace VALUES (1,?)", (workspace,))
+            workspace = self._create(db, owner, name)
+            db.execute(f"INSERT INTO {table} VALUES (1,?)", (workspace,))
             return workspace
 
     def import_personal_chats(self, space, owner, sessions):
         with self.connect() as db:
-            if not db.execute("SELECT 1 FROM personal_workspace JOIN workspaces ON workspace=id WHERE id=? AND owner=?",
+            if not db.execute("SELECT 1 FROM workspaces WHERE id=? AND owner=? AND id IN (SELECT workspace FROM personal_workspace UNION SELECT workspace FROM host_folders)",
                               (space, owner)).fetchone():
                 raise PermissionError()
             for session in sessions:
@@ -197,6 +210,8 @@ class Store:
 
     def rename(self, workspace, subject, name):
         with self.connect() as db:
+            if db.execute("SELECT 1 FROM host_folders WHERE workspace=?", (workspace,)).fetchone():
+                raise PermissionError()
             updated = db.execute("UPDATE workspaces SET name=? WHERE id=? AND owner=?",
                                  (self.workspace_name(name), workspace, subject))
             if updated.rowcount != 1:
@@ -222,12 +237,14 @@ class Store:
         if not self.can_delete_chat(workspace, root, subject):
             raise PermissionError()
         with self.connect() as db:
-            db.execute("INSERT OR IGNORE INTO hidden_native_chats SELECT ? FROM personal_workspace WHERE workspace=?", (root, workspace))
+            db.execute("INSERT OR IGNORE INTO hidden_native_chats SELECT ? WHERE ? IN (SELECT workspace FROM personal_workspace UNION SELECT workspace FROM host_folders)", (root, workspace))
             db.execute("DELETE FROM readers WHERE root=?", (root,))
             db.execute("DELETE FROM chats WHERE workspace=? AND root=?", (workspace, root))
 
     def delete_space(self, workspace, subject):
         with self.connect() as db:
+            if db.execute("SELECT 1 FROM host_folders WHERE workspace=?", (workspace,)).fetchone():
+                raise PermissionError()
             if db.execute("SELECT 1 FROM deleted_workspaces WHERE id=? AND owner=?", (workspace, subject)).fetchone():
                 return
             if not db.execute("SELECT 1 FROM workspaces WHERE id=? AND owner=?", (workspace, subject)).fetchone():
@@ -291,6 +308,8 @@ class Store:
         token = secrets.token_urlsafe(32)
         now = int(time.time())
         with self.connect() as db:
+            if db.execute("SELECT 1 FROM host_folders WHERE workspace=?", (workspace,)).fetchone():
+                raise PermissionError()
             if not db.execute(
                 "SELECT 1 FROM workspaces WHERE id=? AND owner=?", (workspace, subject)
             ).fetchone():

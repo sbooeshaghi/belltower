@@ -145,6 +145,7 @@ class HostedTests(HostedCase):
         # check on a denied request would instead try it and return a service error.
         for login, status in ((other, 404), (member, 404), ({"Origin": ORIGIN}, 401)):
             self.assertEqual((await self.client.get(base, headers=login)).status, status)
+            self.assertEqual((await self.client.post(base + "/custom", headers=login, json={})).status, status)
             for action in ("set", "test", "remove", "allow", "disconnect"):
                 res = await self.client.post(base + "/search/exa/" + action, headers=login, json={})
                 self.assertEqual(res.status, status)
@@ -156,6 +157,7 @@ class HostedTests(HostedCase):
             {k: v for k, v in owner.items() if k != "X-Belltower-Workspace"},
         ):
             self.assertEqual((await self.client.post(path, headers=invalid, json={"key": "test"})).status, 403)
+            self.assertEqual((await self.client.post(base + "/custom", headers=invalid, json={})).status, 403)
         self.assertEqual((await self.client.get(base, headers={**owner, "X-Belltower-Participant": "other"})).status, 401)
         self.assertEqual((await self.client.get(base, headers={**owner, "Origin": "https://other.example"})).status, 403)
 
@@ -163,7 +165,7 @@ class HostedTests(HostedCase):
             self.assertEqual((await self.client.get("/w/" + space + base, headers=owner)).status, 404)
             self.assertEqual((await self.client.post("/w/" + space + path, headers=owner, json={})).status, 404)
 
-        for body in ({}, {"key": "a" * 8193}, {"key": "a\nb"}, {"key": "a", "subject": OWNER}):
+        for body in ({}, {"key": "a" * 8193}, {"key": "a\nb"}, {"key": "a", "subject": OWNER}, {"key": "a", "if_scope": "--help"}):
             self.assertEqual((await self.client.post(path, headers=owner, json=body)).status, 400)
         self.assertEqual((await self.client.post(path, headers=owner, data="value")).status, 415)
         async def chunks():
@@ -179,26 +181,30 @@ class HostedTests(HostedCase):
         }
         base = "/api/admin/credentials"
         secret = "private-fixture-sentinel"
-        row = {"kind": "model", "id": "openrouter", "label": "OpenRouter", "source": "stored",
+        row = {"kind": "model", "id": "openrouter", "label": "OpenRouter", "source": "stored", "scope": "a" * 64,
                "writable": True, "configured": True, "stored": True, "account_available": False}
         # Model and search secrets belong to the same site CLI used by bt-host.
         with patch("gateway.asyncio.create_subprocess_exec", new_callable=AsyncMock) as start:
-            async def run(action, kind=None, id_=None, *, fail=False):
+            async def run(action, kind=None, id_=None, *, fail=False, conflict=False):
                 public = {**row, "kind": kind or row["kind"], "id": id_ or row["id"]}
                 entry = {**public, "private": secret}
                 data = {"credentials": [entry]} if action == "list" else {"credential": entry}
                 if action == "test":
                     data["tested"] = True
-                proc = Mock(returncode=int(fail), communicate=AsyncMock(
-                    return_value=(secret.encode() if fail else json.dumps(data).encode(), None)))
+                output = secret.encode() if fail else json.dumps(data).encode()
+                if conflict:
+                    output = b'{"error":"scope_changed"}\n'
+                proc = Mock(returncode=int(fail or conflict), communicate=AsyncMock(return_value=(output, None)))
                 start.return_value = proc
                 args = [action]
                 key = secret.encode() if action == "set" else None
                 if action == "list":
                     res = await self.client.get(base, headers=headers)
                 else:
-                    args += [kind, id_]
-                    body = {"key": secret} if action == "set" else {}
+                    args += [kind, id_, "--if-scope", row["scope"]]
+                    body = {"if_scope": row["scope"]}
+                    if action == "set":
+                        body["key"] = secret
                     res = await self.client.post(f"{base}/{kind}/{id_}/{action}", headers=headers, json=body)
                 self.assertEqual(start.call_args.args, (str(self.launcher), "credentials", *args))
                 options = start.call_args.kwargs
@@ -208,15 +214,16 @@ class HostedTests(HostedCase):
                 self.assertEqual(options["env"]["BELLTOWER_AUTH_STORE"], "file")
                 self.assertNotIn(secret, options["env"].values())
                 proc.communicate.assert_awaited_once_with(key)
-                self.assertEqual(res.status, 400 if fail else 200)
+                self.assertEqual(res.status, 409 if conflict else 400 if fail else 200)
                 self.assertNotIn(secret, await res.text())
-                if not fail:
+                if not fail and not conflict:
                     expected = {"credentials": [public]} if action == "list" else {"credential": public}
                     if action == "test":
                         expected["tested"] = True
                     self.assertEqual(await res.json(), expected)
 
             await run("list")
+            await run("allow", "model", "openrouter", conflict=True)
             for kind, id_ in (("model", "openrouter"), ("search", "exa")):
                 for action in ("set", "allow", "disconnect", "test", "remove"):
                     await run(action, kind, id_)
@@ -409,9 +416,27 @@ class HostedTests(HostedCase):
         self.assertEqual((await self.client.get("/api/workspace?space=" + space, headers=owner)).status, 404)
         self.store.delete_space(other, OWNER)
         self.assertEqual(self.store.pending_removals(), [other])
-        response = await self.client.post("/api/spaces", json={"name": "Fresh"}, headers=owner)
-        self.assertEqual(response.status, 200)
-        self.assertEqual((await self.client.post("/api/spaces", json={"name": "No"}, headers=member)).status, 404)
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def start(space):
+            started.set()
+            await release.wait()
+            return ("test", space)
+
+        workers = self.app["workers"]
+        with patch.object(workers, "_open", side_effect=start) as opened:
+            try:
+                response = await self.client.post("/api/spaces", json={"name": "Fresh"}, headers=owner)
+                self.assertEqual(response.status, 200)
+                fresh = (await response.json())["id"]
+                await asyncio.wait_for(started.wait(), 2)
+                self.assertEqual((await self.client.post("/api/spaces", json={"name": "No"}, headers=member)).status, 404)
+                first = asyncio.create_task(workers.get(fresh))
+                await asyncio.sleep(0)
+            finally:
+                release.set()
+            self.assertEqual(await first, ("test", fresh))
+            opened.assert_awaited_once_with(fresh)
 
     async def test_browser_bound_signin(self):
         import base64

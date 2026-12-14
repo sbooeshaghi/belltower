@@ -9,52 +9,42 @@
   </head>
   <body>
     <nav id="home-settings-nav" aria-label="Settings" hidden>
-      <button class="back">← Back to app</button><h2>Settings</h2>
+      <button class="back">← Back to chat</button><h2>Settings</h2>
       <button type="button" data-page="directory">Hosts</button>
       <button type="button" data-page="host">Hosting</button>
     </nav>
     <main>
-      <section id="home-page" aria-labelledby="home-title">
-        <div class="home-welcome"><h1 id="home-title">Start an isolated chat</h1>
-          <p>Docker keeps shared work separate from your personal files.</p>
-          <button type="button" id="private-chat" class="quiet">Back to private chat</button>
-        </div>
-        <form id="local-draft">
-          <div class="home-compose"><textarea id="home-note" rows="2" aria-label="First message" autofocus placeholder="Ask a question or describe a task…"></textarea>
-            <div><button type="submit" id="open-local-chat">Open isolated chat</button></div>
-          </div>
-          <div class="home-context"><label for="home-destination">Host <select id="home-destination"><option value="">This Mac</option><option value="join">Join via link…</option><option value="new">New container…</option><option value="directory">Manage hosts…</option></select></label>
-            <button id="home-signin" type="button" class="quiet" hidden>Find a remote host</button></div>
-        </form>
-      </section>
-      <section id="directory-page" aria-labelledby="workspaces-title" hidden>
+      <section id="directory-page" aria-labelledby="workspaces-title">
         <h1 id="workspaces-title" tabindex="-1">Hosts</h1>
         <div class="actions">
-          <button id="new-workspace">New container</button>
+          <button id="new-workspace">New sandbox</button>
           <button id="directory-join" class="secondary">Join via link</button>
         </div>
         <div id="directory" hidden>
-          <nav id="workspace-list" aria-label="Host directory"></nav>
+          <table aria-label="Hosts">
+            <thead><tr><th scope="col">Host</th><th scope="col">Location</th><th scope="col">Owner</th><th scope="col">Status</th></tr></thead>
+            <tbody id="workspace-list"></tbody>
+            <tbody id="owned-hosts"></tbody>
+          </table>
         </div>
-        <p id="empty">Private chats stay on this Mac. Sign in to find your hosts or join via a link.</p>
-        <div id="owned-hosts" aria-label="Your hosts"></div>
+        <p id="empty">No connected hosts yet. You can keep chatting on this Mac.</p>
         <section id="remote-account" hidden><h2>Remote hosts</h2>
           <div class="settings-row"><span>Find hosts linked to your OpenSci account.</span><button id="account-signin" class="secondary">Sign in with ORCID</button></div>
         </section>
       </section>
       <section id="new-page" aria-labelledby="new-title" hidden>
-        <button class="back">← Home</button>
-        <h1 id="new-title">New container</h1><p>Docker keeps shared work separate from your personal files on this Mac.</p>
+        <button class="back">← Back to chat</button>
+        <h1 id="new-title">New sandbox</h1><p>Shared work stays in an isolated folder, separate from your Mac files.</p>
         <form id="create-form">
-          <label for="name">Container name (optional)</label>
-          <input id="name" maxlength="80" autocomplete="off" placeholder="New container">
-          <button id="create">Create container</button>
+          <label for="name">Sandbox name (optional)</label>
+          <input id="name" maxlength="80" autocomplete="off" placeholder="New sandbox">
+          <button id="create">Create sandbox</button>
         </form>
       </section>
       <section id="join-page" aria-labelledby="join-title" hidden>
-        <button class="back">← Home</button>
+        <button class="back">← Back to chat</button>
         <h1 id="join-title">Join a host</h1>
-        <p>Open a host’s invitation and sign in with ORCID.</p>
+        <p>Paste an OpenSci invitation or a chat link.</p>
         <form id="join-form">
           <label for="link">Invitation or chat link</label>
           <input type="url" id="link" required autocomplete="off" spellcheck="false" placeholder="Paste an OpenSci link">
@@ -63,10 +53,9 @@
       </section>
       <section id="host-page" aria-labelledby="host-title" hidden>
         <h1 id="host-title" tabindex="-1">Hosting</h1>
-        <p>Use ORCID to reach this Mac from other devices. Invite people to a container to share files and tools.</p>
+        <p>Use ORCID to reach this Mac from other devices. Invite people to a sandbox to share files and tools.</p>
         <p id="status" role="status">Checking this Mac…</p><output id="code" hidden></output>
         <div class="actions"><button id="host" disabled>Start hosting</button>
-          <button id="engine" class="secondary" hidden>Set up Docker</button>
           <button id="log" class="secondary" hidden>Setup log</button>
           <button id="stop" class="secondary" hidden>Stop hosting</button>
         </div>

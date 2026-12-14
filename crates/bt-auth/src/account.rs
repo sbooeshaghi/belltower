@@ -40,6 +40,8 @@ pub struct Account {
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Session {
     pub subject: String,
+    #[serde(default, skip_serializing)]
+    pub name: String,
     pub issuer: String,
     pub installation: String,
     access: String,
@@ -47,10 +49,13 @@ pub struct Session {
     expires: u64,
     #[serde(default, skip_serializing)]
     keys: Vec<crate::vault::Grant>,
+    #[serde(default, skip_serializing)]
+    other_keys: Vec<crate::vault::Grant>,
 }
 
 #[derive(PartialEq, Eq)]
 pub struct Identity {
+    pub name: String,
     pub owner: String,
     pub profile: String,
     pub installation: String,
@@ -84,6 +89,7 @@ impl Session {
             return Err(auth("Sign in with the ORCID account that owns this host."));
         }
         let id = Identity {
+            name: self.name.clone(),
             owner: self.owner(),
             profile: self.profile(),
             installation: self.installation.clone(),
@@ -101,7 +107,7 @@ impl Session {
         if !self.matches(active) {
             return Err(required());
         }
-        crate::vault::update(&self.keys);
+        crate::vault::update(&self.keys, &self.other_keys);
         Ok(())
     }
 
@@ -469,6 +475,14 @@ impl Account {
             self.save(&updated)?;
             return Ok(Some(updated));
         }
+        session.name = reply["name"].as_str().unwrap_or_default().to_owned();
+        session.other_keys = serde_json::from_value(
+            reply
+                .get("other_keys")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+        )
+        .map_err(|_| auth("Invalid OpenSci key inventory."))?;
         session.keys = serde_json::from_value(reply["keys"].clone())
             .map_err(|_| auth("Invalid OpenSci key inventory."))?;
         Ok(Some(session))

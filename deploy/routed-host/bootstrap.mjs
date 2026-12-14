@@ -1,3 +1,4 @@
+import {bindBrowserLogout} from './home.mjs';
 import {configureWorkspaceTransport} from './assets/live.mjs';
 import {chatReturnPath, openInvitation, prepareWorkspaceLink} from './invitation.mjs';
 
@@ -7,6 +8,15 @@ const peerPath = '/connect/hosts/' + pin;
 const inviteKey = 'opensci.invite.' + pin;
 const returnKey = 'opensci.return.' + pin;
 const shareKey = 'opensci.share.' + pin;
+
+function hostsLink() {
+  if (/BelltowerDesktop\/2\b/.test(navigator.userAgent)) return; // Native Hosts button.
+  const link = document.createElement('a');
+  link.href = '/connect/account';
+  link.className = 'control';
+  link.textContent = 'Hosts';
+  page.append(' ',link);
+}
 
 function offer(text, label, action) {
   page.textContent = text + ' ';
@@ -19,11 +29,13 @@ function offer(text, label, action) {
 
 function failed(error) {
   offer(error.message || 'Connection lost.', 'Reconnect', async () => location.reload());
+  hostsLink();
 }
 
 function invalidInvitation() {
   sessionStorage.removeItem(inviteKey);
   page.textContent = 'This invitation has expired or was used. Ask for a new link.';
+  hostsLink();
 }
 
 function chooseClient(desktopURL) {
@@ -34,7 +46,7 @@ function chooseClient(desktopURL) {
       <a class="control" data-open-app rel="noreferrer">Open in Belltower</a>
       <button type="button" class="control">Continue in browser</button>
     </div>
-    <p><a href="https://opensci.chat/download/" target="_blank" rel="noopener noreferrer">Download Belltower for Mac</a></p>`;
+    <p><a href="https://opensci.chat/download/" target="_blank" rel="noopener noreferrer">Download Belltower for Mac</a> · <a href="/connect/account">Hosts</a></p>`;
   entry.querySelector('[data-open-app]').href = desktopURL;
   page.hidden = true;
   page.before(entry);
@@ -49,39 +61,70 @@ function chooseClient(desktopURL) {
 // A closed wire alone cannot distinguish an expired router login from an outage.
 // Re-enter through this tab's URL only on a confirmed change. Never replay the request.
 function sessionRequest(request, connection) {
-  let pending, focused, leaving = false;
+  let pending, focused, leaving = false, scheduled = false;
+  const checking = document.createElement('p');
+  checking.className = 'loading checking-account';
+  checking.setAttribute('role','status');
+  checking.textContent = 'Checking your OpenSci sign-in…';
   function conceal() {
     focused ??= document.activeElement;
-    document.documentElement.hidden = true;
+    if (!checking.isConnected) {
+      // Keep the account private even if the stylesheet fails.
+      document.body.hidden = true;
+      document.documentElement.append(checking);
+    }
+  }
+  // The Mac replaces its private web data store on sign-out. Browser tabs
+  // share cookies, so mask the old view if that login generation changed.
+  function sameView() {
+    if (/BelltowerDesktop\/2\b/.test(navigator.userAgent)) return true;
+    try { return document.cookie.split(/;\s*/).includes('__Host-opensci-view=' + connection); }
+    catch { return false; }
   }
   async function check(foreground = false) {
-    if (leaving || (pending && !foreground)) return;
+    if (leaving || ((pending || scheduled) && !foreground)) return;
     // Another window may have changed the sign-in since the previous check began.
-    if (foreground) conceal();
     const options = {cache:'no-store', redirect:'error', signal:AbortSignal.timeout(3000)};
     pending = options;
-    let expired = false;
+    let expired = false, verified = false;
     try {
       const peer = await fetch(peerPath, options);
       if (peer.status === 401) expired = true;
       else if ([200,404,503].includes(peer.status)) {
         const current = (await peer.json()).connection;
-        expired = typeof current === 'string' && current.length > 0 && current !== connection;
+        verified = typeof current === 'string' && current.length > 0;
+        expired = verified && current !== connection;
       }
     } catch { /* Keep the existing workspace during an outage. */ }
-    if (pending !== options || leaving) return;
+    if (pending !== options || leaving || scheduled) return;
     pending = null;
-    document.documentElement.hidden = expired;
     if (expired) {
       leaving = true;
+      conceal();
       location.reload();
+    } else if (!verified && checking.isConnected && !sameView()) {
+      checking.textContent = 'Couldn’t verify your OpenSci sign-in. ';
+      const retry = document.createElement('button');
+      retry.textContent = 'Reconnect';
+      retry.onclick = () => location.reload();
+      checking.append(retry);
     } else {
+      document.body.hidden = false;
+      checking.remove();
       focused?.focus({preventScroll:true});
       focused = null;
     }
   }
   function resume() {
-    if (!document.hidden) check(true);
+    if (document.hidden || leaving || scheduled) return;
+    // Coalesce visibilitychange and focus. Always check, but leave an
+    // unchanged account's draft, focus and current selection undisturbed.
+    if (!sameView()) conceal();
+    scheduled = true;
+    requestAnimationFrame(() => {
+      scheduled = false;
+      if (!document.hidden && !leaving) check(true);
+    });
   }
   window.addEventListener('focus', resume);
   document.addEventListener('visibilitychange', resume);
@@ -112,6 +155,7 @@ async function start() {
     };
     if (entry === 'invitation' || entry === 'share' || sessionStorage.getItem(shareKey)) return signIn();
     offer('Sign in to connect to this host.', 'Sign in with ORCID', signIn);
+    hostsLink();
     return;
   }
   if (!peer?.ok) {
@@ -132,13 +176,14 @@ async function start() {
     history.replaceState(null,'',location.pathname+dest);
   }
   page.textContent = 'Connecting securely to the host…';
+  hostsLink();
   const {openWorkspaceSession} = await import('./transport.mjs');
   const host = await peer.json();
   const {request, account} = await openWorkspaceSession(pin, host);
   const share = JSON.parse(sessionStorage.getItem(shareKey) || 'null');
   if (share) {
     const [token, space] = share;
-    offer('Share this container as '+account.name+'?', 'Create invite link', async () => {
+    offer('Share this sandbox as '+account.name+'?', 'Create invite link', async () => {
       const result = await request('/routed/share', {method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({space, token})});
       if (!result.ok) {
@@ -162,6 +207,8 @@ async function start() {
   }
   async function open() {
     configureWorkspaceTransport(sessionRequest(request,host.connection), location.pathname, (await directoryAccount)?.subject);
+    if (!/BelltowerDesktop\/2\b/.test(navigator.userAgent))
+      bindBrowserLogout(document.getElementById('signout'));
     await import('./assets/app.mjs');
   }
   // Only this signed-in account can resume a deferred invitation on this host in this tab.
@@ -178,7 +225,7 @@ async function start() {
   if (!invite) { await open(); return; }
   await openInvitation(request, invite, {
     offer:accept => {
-      offer('Host invitation', 'Accept invitation', accept);
+      offer('Join this host as '+(account.name || account.subject)+'? You’ll see chats shared with you.', 'Accept invitation', accept);
       const later = document.createElement('button'); later.type = 'button'; later.className = 'text-button'; later.textContent = 'Later';
       later.onclick = async () => {
         later.disabled = true;
@@ -189,7 +236,10 @@ async function start() {
           window.workspaceInvitation = {review:reviewPending};
           const response = await request('/api/workspace'); await response.body?.cancel();
           if (response.ok) { page.textContent = 'Opening chats…'; await open(); }
-          else offer('Invitation saved in this tab.', 'Review invitation', async () => reviewPending());
+          else {
+            offer('Invitation saved in this tab.', 'Review invitation', async () => reviewPending());
+            hostsLink();
+          }
         } catch (error) { failed(error); }
       };
       page.append(' ',later);

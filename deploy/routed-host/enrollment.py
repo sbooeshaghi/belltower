@@ -114,7 +114,11 @@ def enroll_routes(origin, registry, relay, account, same_origin, approvals):
 
     async def who(request):
         user = account(request)
+        # Only report reachability for exact, already-known certificate pins.
+        known = request.query.get("known", "").split(",")[:64]
+        online = {pin: pin in relay.hosts for pin in known if re.fullmatch(PIN, pin)}
         return web.json_response({"subject": user["sub"], "name": user["name"],
+                                  **({"online": online} if online else {}),
                                   "hosts": registry.owned(user["sub"], relay.hosts)},
                                  headers={"Cache-Control": "no-store"})
 

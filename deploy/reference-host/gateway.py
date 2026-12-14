@@ -57,7 +57,9 @@ def account_for(request):
 
 
 def available_spaces(request, account):
-    return request.app["store"].workspaces(account["subject"], shared_only="device_account" not in request)
+    rows = request.app["store"].workspaces(account["subject"], shared_only="device_account" not in request)
+    private = getattr(request.app["workers"], "host_folders", None)
+    return [row for row in rows if row["id"] != private or account["subject"] == request.app["initial_owner"]]
 
 
 def identity(request):
@@ -81,6 +83,9 @@ async def guard(request, handler):
     if space and "device_account" not in request and not request.app["store"].shared(space):
         raise web.HTTPNotFound()
     try:
+        if space and space == getattr(request.app["workers"], "host_folders", None):
+            if identity(request)["subject"] != request.app["initial_owner"]:
+                raise web.HTTPNotFound()
         return await handler(request)
     except PermissionError:
         raise web.HTTPNotFound()
@@ -176,7 +181,7 @@ async def callback(request):
 def welcome(request):
     href = "/auth/start?" + urlencode({"next": request.rel_url.path_qs})
     return page(
-        "New container",
+        "New sandbox",
         f'<a class="control" href="{html.escape(href)}">{request.app["signin"].label}</a>',
     )
 
@@ -202,9 +207,9 @@ async def home(request):
         return welcome(request)
     if not available_spaces(request, account):
         if "device_account" in request:
-            return page("On this Mac", "<p>Choose New container under Hosts in Belltower.</p>")
+            return page("On this Mac", "<p>Choose New sandbox under Hosts in Belltower.</p>")
         if store.can_create(account["subject"]):
-            return page("New container", '<form method="post" action="/api/spaces"><label>Container name (optional) <input maxlength="80" name="name"></label> <button class="control">Create container</button></form>')
+            return page("New sandbox", '<form method="post" action="/api/spaces"><label>Sandbox name (optional) <input maxlength="80" name="name"></label> <button class="control">Create sandbox</button></form>')
         return page(
             "Invitation needed",
             "<p>Ask the host owner for an invitation link, then open it while signed in.</p>",
@@ -222,14 +227,25 @@ async def workspace(request):
     space = request.query.get("space") or (spaces[0]["id"] if spaces else None)
     if space and not any(row["id"] == space for row in spaces):
         raise PermissionError()
-    members = request.app["store"].members(space, account["subject"]) if space else []
+    store = request.app["store"]
+    members = store.members(space, account["subject"]) if space else []
+    # A warm client can verify one known destination without transferring the
+    # entire chat list. Never distinguish a private ID from an unknown one.
+    task = request.query.get("task")
+    visible_task = task if task and space and task in store.visible(space, account["subject"]) else None
     if refresh := getattr(request.app["signin"], "refresh_names", None):
         refresh(request.app["http"], request.app["store"], members)
     workers = request.app["workers"]
     native = getattr(workers, "personal", None)
+    owner_space = getattr(workers, "host_folders", None)
+    host_files = bool(space and space == owner_space)
     for row in spaces:
+        if row["id"] == owner_space:
+            row["host_folders"] = True
+            row["sharing"] = False
         if row["id"] == native:
             row["native"] = True
+            row["isolated"] = workers.project(native) == "/workspace"
             row["name"] = os.environ.get("BELLTOWER_HOST_NAME") or "Connected host"
     personal = space and space == native
     text_only = bool(personal and account["subject"] != request.app["initial_owner"])
@@ -238,11 +254,14 @@ async def workspace(request):
         {
             "live": True,
             "model_only": model_only,
-            "sandbox": not personal or workers.project(space) == "/workspace",
-            "project_root": workers.project(space) if personal and not text_only else "/workspace",
+            "sandbox": not host_files and (not personal or workers.project(space) == "/workspace"),
+            "host_folders": host_files,
+            "project_root": workers.project(space) if (personal or host_files) and not text_only else "/workspace",
             "hosted": {
                 "connection_id": workers.configured_connection() if hasattr(workers, "configured_connection") else request.app["connection"],
                 "project_folders": not text_only and not model_only,
+                "host_name": os.environ.get("BELLTOWER_HOST_NAME"),
+                "can_create": local or request.app["store"].can_create(account["subject"]),
                 "text_only": text_only,
                 "reasoning_levels": True,
                 **({"device": True, "public_route": device.route} if local else {}),
@@ -254,6 +273,7 @@ async def workspace(request):
                 },
                 "spaces": spaces,
                 "space": space,
+                **({"visible_task": visible_task} if visible_task else {}),
                 "members": members,
             },
         }
@@ -273,6 +293,8 @@ async def run_credential_command(launcher, state, args, key):
             proc.kill()
             await proc.wait()
     if proc.returncode:
+        if output.strip() == b'{"error":"scope_changed"}':
+            raise web.HTTPConflict(text="The provider or its access changed. Reopen API keys to review it.")
         if args[0] == "list":
             raise web.HTTPServiceUnavailable(text="Could not read provider key status.")
         message = "Provider key test failed." if args[0] == "test" else "Could not update this provider key."
@@ -282,6 +304,10 @@ async def run_credential_command(launcher, state, args, key):
 
     def row(value):
         public = {field: value[field] for field in fields}
+        if value.get("custom") is True:
+            public["custom"] = True
+        if "scope" in value:
+            public["scope"] = value["scope"]
         target = value.get("account_target")
         if target:
             public["account_target"] = {f: target[f] for f in ("kind", "id", "provider", "endpoint")}
@@ -293,7 +319,10 @@ async def run_credential_command(launcher, state, args, key):
     try:
         data = json.loads(output)
         if args[0] == "list":
-            return {"credentials": [row(value) for value in data["credentials"]]}
+            result = {"credentials": [row(value) for value in data["credentials"]]}
+            if "custom_scope" in data:
+                result["custom_scope"] = data["custom_scope"]
+            return result
         result = {"credential": row(data["credential"])}
         if args[0] == "test":
             if data["tested"] is not True:
@@ -315,9 +344,6 @@ async def admin_credentials(request):
     key = None
     args = ["list"]
     if request.method == "POST":
-        kind, id_, action = (request.match_info[name] for name in ("kind", "id", "action"))
-        if id_.startswith("-") or any(ord(c) < 32 or c == "/" for c in id_):
-            raise web.HTTPBadRequest()
         if request.content_type != "application/json":
             raise web.HTTPUnsupportedMediaType()
         # Cap the decoded JSON, including streamed requests without a Content-Length.
@@ -325,8 +351,27 @@ async def admin_credentials(request):
             body = json.loads(await request.clone(client_max_size=64 * 1024).read())
         except (ValueError, RecursionError):
             raise web.HTTPBadRequest(text="Invalid request.") from None
+        if not isinstance(body, dict):
+            raise web.HTTPBadRequest(text="Invalid request.")
+        if not request.match_info.get("kind"):
+            # Custom endpoint details and the key are private stdin, never argv.
+            if set(body) not in ({"target", "action", "if_scope"}, {"target", "action", "if_scope", "key"}):
+                raise web.HTTPBadRequest(text="Invalid custom provider.")
+            identity(request)
+            result = await request.app["credential_command"](["custom"], json.dumps(body).encode())
+            identity(request)
+            return web.json_response(result)
+        kind, id_, action = (request.match_info[name] for name in ("kind", "id", "action"))
+        if id_.startswith("-") or any(ord(c) < 32 or c == "/" for c in id_):
+            raise web.HTTPBadRequest()
+        args = [action, kind, id_]
+        if "if_scope" in body:
+            scope = body.pop("if_scope")
+            if not isinstance(scope, str) or not re.fullmatch(r"[0-9a-f]{64}", scope):
+                raise web.HTTPBadRequest(text="Invalid provider scope.")
+            args += ["--if-scope", scope]
         if action == "set":
-            if not isinstance(body, dict) or set(body) != {"key"} or not isinstance(body["key"], str):
+            if set(body) != {"key"} or not isinstance(body["key"], str):
                 raise web.HTTPBadRequest(text="Enter a provider key.")
             key = body["key"].encode()
             if not 1 <= len(key) <= 8192 or not key.strip() or any(c < 32 or c == 127 for c in key):
@@ -335,7 +380,6 @@ async def admin_credentials(request):
             raise web.HTTPBadRequest(text="Invalid request.")
         # The login can expire or be revoked while a request body is arriving.
         identity(request)
-        args = [action, kind, id_]
     result = await request.app["credential_command"](args, key)
     identity(request)
     return web.json_response(result)
@@ -352,15 +396,20 @@ async def spaces(request):
     with store.connect() as db:
         n = db.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0]
     if n >= int(os.environ.get("BT_WORKSPACE_LIMIT", "12")):
-        raise web.HTTPConflict(text="Container limit reached.")
+        raise web.HTTPConflict(text="Sandbox limit reached.")
     workers = request.app["workers"]
     if hasattr(workers, "check_containers"):
         await asyncio.to_thread(workers.check_containers)
-    if request.content_type == "application/x-www-form-urlencoded":
-        form = await request.post()
-        raise web.HTTPSeeOther("/workspace?space=" + store.create(user, form["name"].strip() or "Shared", local=local))
-    body = await request.json()
-    return web.json_response({"id": store.create(user, body["name"], local=local)})
+    form = request.content_type == "application/x-www-form-urlencoded"
+    if form:
+        name = (await request.post())["name"].strip() or "Shared"
+    else:
+        name = (await request.json())["name"]
+    space = store.create(user, name, local=local)
+    workers.prepare(space)
+    if form:
+        raise web.HTTPSeeOther("/workspace?space=" + space)
+    return web.json_response({"id": space})
 
 
 def disconnect(app, space, root=None):
@@ -491,7 +540,7 @@ async def proxy(request):
             streams.setdefault(key, set()).add(close_stream)
             timer = asyncio.get_running_loop().call_later(expiry - time.time(), close_stream)
         workers = request.app["workers"]
-        if request.match_info["space"] == getattr(workers, "personal", None) and path in ("sessions", "direct", "chats"):
+        if request.match_info["space"] in (getattr(workers, "personal", None), getattr(workers, "host_folders", None)) and path in ("sessions", "direct", "chats"):
             async with workers.catalog_lock:
                 return await proxy_workspace(request)
         return await proxy_workspace(request)
@@ -539,7 +588,10 @@ async def proxy_workspace(request):
     path = request.match_info["tail"]
     method = request.method
     workers = request.app["workers"]
-    personal = space == getattr(workers, "personal", None)
+    host_files = space == getattr(workers, "host_folders", None)
+    if host_files and (subject != request.app["initial_owner"] or path == "direct"):
+        raise web.HTTPForbidden(text="Host folders are private to the host owner.")
+    personal = host_files or space == getattr(workers, "personal", None)
     text_only = personal and subject != request.app["initial_owner"]
     connection = workers.configured_connection() if hasattr(workers, "configured_connection") else request.app["connection"]
     project_base = workers.project(space) if personal else "/workspace"
@@ -549,7 +601,7 @@ async def proxy_workspace(request):
                                 or re.fullmatch(CHAT_READ, session[2]))
         if not ((method == "GET" and (path == "chats" or readable))
                 or (method == "POST" and (path in ("sessions", "direct") or session and session[2] == "chat"))):
-            raise web.HTTPForbidden(text="Guest tools require a shared container on this host.")
+            raise web.HTTPForbidden(text="Guest tools require a shared sandbox on this host.")
     directory = method == "GET" and path == "chats" and request.query.get("view") == "directory"
     if directory and not personal:
         sessions = await asyncio.to_thread(workers.conversation_rows, space)
@@ -623,6 +675,8 @@ async def proxy_workspace(request):
         if request_id is not None and (not isinstance(request_id, str) or not re.fullmatch(ID, request_id)):
             raise web.HTTPBadRequest(text="Invalid chat request ID.")
         readers = data.pop("audience", None)
+        if host_files and readers != []:
+            raise web.HTTPForbidden(text="Choose an isolated folder to invite people.")
         members = {r["subject"] for r in store.members(space, subject)}
         if readers is not None and (
             not isinstance(readers, list) or any(r not in members for r in readers)
@@ -633,7 +687,7 @@ async def proxy_workspace(request):
         }
         project = data.get("project", "")
         if text_only and (project or set(body) - {"display_name"}):
-            raise web.HTTPForbidden(text="Guest tools require a shared container.")
+            raise web.HTTPForbidden(text="Guest tools require a shared sandbox.")
         if not isinstance(project, str) or len(project) > 4096 or (project and any(
             part in ("", ".", "..") or len(part) > 255 or not part.isprintable()
             or "\\" in part or ":" in part for part in project.split("/")
@@ -656,6 +710,8 @@ async def proxy_workspace(request):
             if personal and project:
                 # Native personal sessions must select an existing folder within the owner's files.
                 await native_json("projects?" + urlencode({"path": project}))
+            if host_files and project and not Path(project_base, project).resolve().is_relative_to(Path(project_base)):
+                raise web.HTTPBadRequest(text="Choose a folder in your home directory.")
             async with http.post(backend + "/sessions", headers=auth, json=body) as res:
                 if res.status >= 300:
                     return web.Response(status=res.status, body=await res.read(), content_type="application/json")
@@ -831,7 +887,7 @@ async def viewer_upload(request):
     space = request.query["space"]
     request.app["store"].members(space, subject)
     if space == getattr(request.app["workers"], "personal", None) and subject != request.app["initial_owner"]:
-        raise web.HTTPForbidden(text="Guest tools require a shared container.")
+        raise web.HTTPForbidden(text="Guest tools require a shared sandbox.")
     if request.method == "HEAD":
         return web.Response(status=204)
     if (
@@ -926,6 +982,7 @@ def application(store, resources, *, origin, signin, initial_owner, connection, 
             web.post("/join/{token}", join),
             web.get("/api/workspace", workspace),
             web.get("/api/admin/credentials", admin_credentials, allow_head=False),
+            web.post("/api/admin/credentials/custom", admin_credentials),
             web.post("/api/admin/credentials/{kind:model|search}/{id}/{action:set|test|remove|allow|disconnect}", admin_credentials),
             web.post("/api/spaces", spaces),
             web.post("/api/spaces/{space}/invite", invite),

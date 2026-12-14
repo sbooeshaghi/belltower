@@ -36,6 +36,7 @@ pub fn register_inspection_tools(
 #[derive(Clone, Copy)]
 enum InspectionQuery {
     Session,
+    Trace,
     Event,
     Message,
     Queue,
@@ -54,6 +55,7 @@ impl InspectionQuery {
     fn parse(raw: &str) -> Result<Self> {
         match raw {
             "session" => Ok(Self::Session),
+            "trace" => Ok(Self::Trace),
             "event" => Ok(Self::Event),
             "message" => Ok(Self::Message),
             "queue" => Ok(Self::Queue),
@@ -71,6 +73,26 @@ impl InspectionQuery {
             ))),
         }
     }
+}
+
+pub(super) fn trace_target(
+    runtime: &BelltowerRuntime,
+    caller: SessionId,
+    branch: BranchId,
+    args: &Value,
+) -> Result<(SessionId, BranchId)> {
+    if args.get("target_session_id").is_none() {
+        return Ok((caller, branch));
+    }
+    let id = history_id(args, "target_session_id")?;
+    if id == caller {
+        return Ok((caller, branch));
+    }
+    crate::agent_tools::ensure_same_lineage(runtime, caller, id)?;
+    let active = runtime
+        .default_branch(id)?
+        .ok_or_else(|| missing_session(id))?;
+    Ok((id, active.branch_id))
 }
 
 struct InspectionTool {
@@ -97,6 +119,7 @@ impl InspectionTool {
                     .ok_or_else(|| missing_session(self.session_id))?;
                 Ok(json!({ "inspection": inspection }))
             }
+            InspectionQuery::Trace => self.inspect_trace(&arguments),
             InspectionQuery::Event => self.inspect_event(&arguments),
             InspectionQuery::Message => self.inspect_message(&arguments),
             InspectionQuery::Queue => {
@@ -248,6 +271,58 @@ impl InspectionTool {
         )
     }
 
+    fn inspect_trace(&self, arguments: &Value) -> Result<Value> {
+        let branch = self.history_branch(arguments)?;
+        let before = arguments
+            .get("before_seq_id")
+            .map(|v| {
+                v.as_i64().filter(|n| *n > 0).ok_or_else(|| {
+                    BelltowerError::InvalidState("before_seq_id must be a positive integer".into())
+                })
+            })
+            .transpose()?;
+        let limit = parse_limit(arguments, "limit", 10, 50)?;
+        let (records, cursor) =
+            self.runtime
+                .branch_trace_page(self.session_id, branch, before, limit)?;
+        let mut events = Vec::new();
+        // Keep previews bounded even when tool output contains another trace.
+        // Stable event / part IDs allow exact continuation via query=event.
+        for record in records {
+            let mut event = json!({"event_id":record.event_id,"seq_id":record.seq_id,"turn_id":record.turn_id,
+                "branch_id":record.branch_id,"kind":record.payload.kind(),"occurred_at":record.occurred_at});
+            let count = match &record.payload {
+                bt_core::EventPayload::MessageAppended { message } => message.parts.len(),
+                _ => 1,
+            };
+            let mut parts = Vec::new();
+            for index in 0..count.min(8) {
+                let page = Self::event_page(&record, index, 0)?;
+                if let Some(role) = page.get("role") {
+                    event["role"] = role.clone();
+                }
+                if let Some(source) = page.get("source_session_id") {
+                    event["source_session_id"] = source.clone();
+                }
+                if let Some(person) = page.get("participant").filter(|p| !p.is_null()) {
+                    event["participant"] = person.clone();
+                }
+                let text = page["text"].as_str().unwrap_or_default();
+                let preview: String = text.chars().take(400).collect();
+                parts.push(
+                    json!({"part_index":index,"type":page["part_type"],"text":preview,
+                    "truncated": preview.len()<text.len() || !page["next_offset"].is_null()}),
+                );
+            }
+            event["part_count"] = json!(count);
+            event["parts"] = json!(parts);
+            events.push(event);
+        }
+        Ok(
+            json!({"session_id":self.session_id,"branch_id":branch,"events":events,"next_before_seq_id":cursor}),
+        )
+    }
+
     fn inspect_event(&self, arguments: &Value) -> Result<Value> {
         let event_id = history_id(arguments, "event_id")?;
         let event = self
@@ -260,14 +335,24 @@ impl InspectionTool {
             })?;
         let part_index = parse_index(arguments, "part_index")?;
         let offset = parse_index(arguments, "offset")?;
+        Self::event_page(&event, part_index, offset)
+    }
+
+    fn event_page(
+        event: &bt_core::EventEnvelope,
+        part_index: usize,
+        offset: usize,
+    ) -> Result<Value> {
+        let event_id = event.event_id;
         let kind = event.payload.kind();
-        let mut page = match event.payload {
+        let mut page = match &event.payload {
             bt_core::EventPayload::MessageAppended { message } => {
-                message_page(&message, part_index, offset)?
+                message_page(message, part_index, offset)?
             }
             bt_core::EventPayload::RelatedSessionMessageRecorded { message, .. } => {
                 let source_session_id = message.source_session_id;
-                let mut page = message_page(&message.into_history_message(), part_index, offset)?;
+                let mut page =
+                    message_page(&message.clone().into_history_message(), part_index, offset)?;
                 page["source_session_id"] = json!(source_session_id);
                 page
             }
@@ -369,7 +454,7 @@ impl ToolExecutor for InspectionTool {
         ToolSpec {
             name: "inspect".to_owned(),
             description:
-                "Open a session_search hit with query=event and its event_id, part_index and offset when present, or a compaction pointer with query=message and its message_id. Text preserves whitespace. Also inspect recorded harness state."
+                "Use query=trace to read committed messages, provider-disclosed reasoning, tools, approvals and errors. Use list_agents for a parent, child or sibling target_session_id. Page back with next_before_seq_id. Read a full part with query=event, same target, event_id, part_index and offset. Use query=message for a compaction pointer. Also inspect your own harness state."
                     .to_owned(),
             parameters_schema: json!({
                 "type": "object",
@@ -378,11 +463,13 @@ impl ToolExecutor for InspectionTool {
                     "call_id": {"type": "string"},
                     "query": {
                         "type": "string",
-                        "enum": ["session", "event", "message", "queue", "errors", "tool", "plan", "current_plan", "turns", "execution", "raw_turn", "mcp", "lineage", "workflow"]
+                        "enum": ["session", "trace", "event", "message", "queue", "errors", "tool", "plan", "current_plan", "turns", "execution", "raw_turn", "mcp", "lineage", "workflow"]
                     },
-                    "event_id": {"type": "string", "description": "Event ID from a session_search hit (query=event)."},
+                    "target_session_id":{"type":"string","description":"For trace and event only. Session ID in this agent tree, defaulting to your own."},
+                    "before_seq_id":{"type":"integer","minimum":1,"description":"For trace, pass next_before_seq_id to read earlier records."},
+                    "event_id": {"type": "string", "description": "Event ID from trace or session_search (query=event)."},
                     "message_id": {"type": "string", "description": "Original message ID from a context summary or search (query=message)."},
-                    "branch_id": {"type": "string", "description": "For event or message reads, defaults to the current branch and its inherited history. Pass the hit’s branch_id after an all-branches search."},
+                    "branch_id": {"type": "string", "description": "For trace, event or message reads, defaults to the target active branch and its inherited history. Pass the hit’s branch_id after an all-branches search."},
                     "part_index": {"type": "integer", "minimum": 0, "description": "Zero-based message part, defaults to zero."},
                     "offset": {"type": "integer", "minimum": 0, "description": "Unicode character offset for an event or message page. Pass next_offset to continue."},
                     "target_call_id": {"type": "string"},
@@ -424,7 +511,37 @@ impl ToolExecutor for InspectionTool {
         Box::pin(async move {
             let call_id = parse_call_id(&arguments)?;
             let query = parse_query(&arguments)?;
-            let output = self.execute_inner(query, arguments).await?;
+            let (target, default_branch) =
+                trace_target(&self.runtime, self.session_id, self.branch_id, &arguments)?;
+            let output = if target == self.session_id {
+                self.execute_inner(query, arguments).await?
+            } else {
+                let reader = Self::new(self.runtime.clone(), target, default_branch);
+                match query {
+                    InspectionQuery::Trace => reader.inspect_trace(&arguments)?,
+                    InspectionQuery::Event => {
+                        let id = history_id(&arguments, "event_id")?;
+                        let event = self
+                            .runtime
+                            .trace_event(target, reader.history_branch(&arguments)?, id)?
+                            .ok_or_else(|| {
+                                BelltowerError::InvalidState(
+                                    "Event not available in agent trace".into(),
+                                )
+                            })?;
+                        Self::event_page(
+                            &event,
+                            parse_index(&arguments, "part_index")?,
+                            parse_index(&arguments, "offset")?,
+                        )?
+                    }
+                    _ => {
+                        return Err(BelltowerError::InvalidState(
+                            "Use trace or event for another agent".into(),
+                        ));
+                    }
+                }
+            };
             Ok(ToolResultEnvelope {
                 images: Vec::new(),
                 call_id,
@@ -474,7 +591,9 @@ fn message_page(message: &bt_core::Message, part_index: usize, offset: usize) ->
             summary,
             ..
         } => (
-            if *summary {
+            if *redacted {
+                "reasoning_redacted"
+            } else if *summary {
                 "reasoning_summary"
             } else {
                 "reasoning"
@@ -643,754 +762,4 @@ fn missing_session(session_id: SessionId) -> BelltowerError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::InspectionTool;
-    use bt_core::{
-        BelltowerConfig, CompletionSummary, ConnectionId, FinishReason, Role, TokenUsage,
-        ToolCallId, ToolContext, TurnId, traits::ToolExecutor,
-    };
-    use bt_runtime::BelltowerRuntime;
-    use serde_json::json;
-    use std::sync::Arc;
-    use tempfile::NamedTempFile;
-
-    fn fixture() -> (
-        Arc<BelltowerRuntime>,
-        bt_core::SessionRecord,
-        bt_core::BranchRecord,
-        NamedTempFile,
-    ) {
-        let config = BelltowerConfig::from_embedded().expect("config");
-        let file = NamedTempFile::new().expect("tempfile");
-        let runtime = Arc::new(BelltowerRuntime::open(config, file.path()).expect("runtime"));
-        let (session, branch) = runtime
-            .create_session(
-                "/tmp/project".into(),
-                ConnectionId::new("local"),
-                None,
-                bt_core::SessionToolMode::Extended,
-                Some("inspection-demo".to_owned()),
-                None,
-            )
-            .expect("session");
-        (runtime, session, branch, file)
-    }
-
-    fn tool(
-        runtime: Arc<BelltowerRuntime>,
-        session: bt_core::SessionRecord,
-        branch: bt_core::BranchRecord,
-    ) -> InspectionTool {
-        InspectionTool::new(runtime, session.session_id, branch.branch_id)
-    }
-
-    fn context() -> ToolContext {
-        ToolContext::new("/tmp/project".into())
-    }
-
-    #[tokio::test]
-    async fn inspect_message_reads_exact_journal_parts_across_unicode_pages() {
-        use bt_core::{Message, MessagePart};
-        let (runtime, session, branch, _file) = fixture();
-        let prefix = "".repeat(super::MESSAGE_PAGE_CHARS - 1);
-        let body = format!("{prefix}🦉\t  marker\r\ne\u{301}  ");
-        let mut message = Message::new(
-            Role::User,
-            vec![
-                MessagePart::Text { text: body.clone() },
-                MessagePart::Structured {
-                    schema_name: None,
-                    value: json!({"count": 3}),
-                },
-            ],
-        );
-        let id = message.message_id;
-        message.participant = Some("Ada".to_owned().try_into().unwrap());
-        runtime
-            .append_raw_message(&session, &branch, message, None)
-            .unwrap();
-        let hits = runtime
-            .search_session_history(session.session_id, Some(branch.branch_id), "marker", 8)
-            .unwrap();
-        assert_eq!(hits[0].message_id, Some(id));
-        let inspect = tool(runtime, session, branch);
-        let mut args =
-            json!({"query":"message", "message_id":hits[0].message_id, "call_id":"recall"});
-        let first = inspect
-            .execute(args.clone(), context())
-            .await
-            .unwrap()
-            .output;
-        assert_eq!(first["role"], "User");
-        assert_eq!(first["participant"], "Ada");
-        assert_eq!(first["part_count"], 2);
-        assert_eq!(first["part_type"], "text");
-        assert_eq!(first["next_offset"], super::MESSAGE_PAGE_CHARS);
-        args["offset"] = first["next_offset"].clone();
-        let second = inspect
-            .execute(args.clone(), context())
-            .await
-            .unwrap()
-            .output;
-        assert_eq!(second["text"], "\t  marker\r\ne\u{301}  ");
-        assert!(second["next_offset"].is_null());
-        assert_eq!(
-            first["text"].as_str().unwrap().to_owned() + second["text"].as_str().unwrap(),
-            body
-        );
-        args["offset"] = json!(body.chars().count());
-        assert_eq!(
-            inspect
-                .execute(args.clone(), context())
-                .await
-                .unwrap()
-                .output["text"],
-            ""
-        );
-        args["offset"] = json!(body.chars().count() + 1);
-        assert!(inspect.execute(args.clone(), context()).await.is_err());
-        args["offset"] = json!(0);
-        args["part_index"] = json!(1);
-        assert_eq!(
-            inspect
-                .execute(args.clone(), context())
-                .await
-                .unwrap()
-                .output["text"],
-            r#"{"count":3}"#
-        );
-        args["part_index"] = json!(2);
-        assert!(inspect.execute(args, context()).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn search_hit_opens_the_matched_part_and_passage_on_its_branch() {
-        use bt_core::{Message, MessagePart};
-        let (runtime, session, root, _file) = fixture();
-        let sid = session.session_id;
-        runtime
-            .append_message(&session, &root, Role::User, "shared fork point")
-            .unwrap();
-        let anchor = runtime
-            .search_session_history(sid, Some(root.branch_id), "fork point", 1)
-            .unwrap()
-            .remove(0);
-        let fork = runtime
-            .create_branch(sid, root.branch_id, Some(anchor.event_id), false, None)
-            .unwrap();
-        let body = format!("{}\r\n  source  İSTANBUL\t🦉 ", "λ".repeat(5_000));
-        let message = Message::new(
-            Role::User,
-            vec![
-                MessagePart::Structured {
-                    schema_name: None,
-                    value: json!({"title":"introduction"}),
-                },
-                MessagePart::Text { text: body.clone() },
-            ],
-        );
-        runtime
-            .append_raw_message(&session, &root, message, None)
-            .unwrap();
-
-        let mut registry = bt_tools::BuiltInToolRegistry::default();
-        crate::session_search_tool::register_session_search_tool(
-            &mut registry,
-            runtime.clone(),
-            sid,
-            fork.branch_id,
-        );
-        super::register_inspection_tools(&mut registry, runtime.clone(), sid, fork.branch_id);
-        let search = registry.get("session_search").unwrap();
-        let inspect = registry.get("inspect").unwrap();
-        let mut search_args = json!({"call_id": "find", "query": "source  i"});
-        let hits = search
-            .execute(search_args.clone(), context())
-            .await
-            .unwrap()
-            .output;
-        assert_eq!(hits["results"], json!([]));
-        search_args["include_all_branches"] = json!(true);
-        let hits = search.execute(search_args, context()).await.unwrap().output;
-        let hit = &hits["results"][0];
-        assert_eq!(hit["part_index"], 1);
-        assert_eq!(hit["branch_id"], json!(root.branch_id));
-        let offset = hit["offset"].as_u64().unwrap() as usize;
-        assert!(offset > super::MESSAGE_PAGE_CHARS);
-        let mut args = json!({"call_id": "open", "query": "event", "event_id": hit["event_id"],
-            "part_index": hit["part_index"], "offset": hit["offset"]});
-        assert!(inspect.execute(args.clone(), context()).await.is_err());
-        args["branch_id"] = hit["branch_id"].clone();
-        let page = inspect
-            .execute(args.clone(), context())
-            .await
-            .unwrap()
-            .output;
-        assert_eq!(page["text"], body.chars().skip(offset).collect::<String>());
-        assert!(
-            page["text"]
-                .as_str()
-                .unwrap()
-                .contains("\r\n  source  İSTANBUL\t🦉 ")
-        );
-        assert_eq!(page["message_id"], hit["message_id"]);
-        assert_eq!(page["event_id"], hit["event_id"]);
-        assert_eq!(page["event_kind"], "message.appended");
-        assert!(page["next_offset"].is_null());
-        let inherited = inspect
-            .execute(
-                json!({"call_id":"inherited","query":"event","event_id":anchor.event_id}),
-                context(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(inherited.output["text"], "shared fork point");
-
-        let (other, other_root) = runtime
-            .create_session(
-                "/tmp/project".into(),
-                ConnectionId::new("local"),
-                None,
-                bt_core::SessionToolMode::Extended,
-                None,
-                None,
-            )
-            .unwrap();
-        let other_inspect = tool(runtime, other, other_root);
-        assert!(
-            other_inspect
-                .execute(args.clone(), context())
-                .await
-                .is_err()
-        );
-        args["query"] = json!("message");
-        args["message_id"] = hit["message_id"].clone();
-        assert!(other_inspect.execute(args, context()).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn inspect_event_pages_the_historical_record_returned_by_search() {
-        let (runtime, session, branch, _file) = fixture();
-        let original = bt_core::PlanItem {
-            id: "check".into(),
-            content: format!("original step {}", "🦉".repeat(2_050)),
-            status: bt_core::PlanStatus::Pending,
-        };
-        let updated = bt_core::PlanItem {
-            content: "replacement step".into(),
-            status: bt_core::PlanStatus::Completed,
-            ..original.clone()
-        };
-        for item in [original.clone(), updated] {
-            runtime
-                .record_plan_updated(session.session_id, branch.branch_id, vec![item], None)
-                .unwrap();
-        }
-        let hit = runtime
-            .search_session_history(
-                session.session_id,
-                Some(branch.branch_id),
-                "original step",
-                1,
-            )
-            .unwrap()
-            .remove(0);
-        assert!(hit.part_index.is_none());
-        let expected = serde_json::to_string(&bt_core::EventPayload::PlanUpdated {
-            items: vec![original],
-        })
-        .unwrap();
-        let inspect = tool(runtime, session, branch);
-        let mut args = json!({"query":"event", "event_id":hit.event_id, "call_id":"reread"});
-        let first = inspect
-            .execute(args.clone(), context())
-            .await
-            .unwrap()
-            .output;
-        assert_eq!(first["event_kind"], "plan.updated");
-        assert_eq!(first["part_type"], "event_payload");
-        assert_eq!(first["next_offset"], super::MESSAGE_PAGE_CHARS);
-        args["offset"] = first["next_offset"].clone();
-        let last = inspect
-            .execute(args.clone(), context())
-            .await
-            .unwrap()
-            .output;
-        assert_eq!(
-            first["text"].as_str().unwrap().to_owned() + last["text"].as_str().unwrap(),
-            expected
-        );
-        assert!(last["next_offset"].is_null());
-        args["part_index"] = json!(1);
-        assert!(inspect.execute(args, context()).await.is_err());
-    }
-
-    #[tokio::test]
-    async fn inspect_session_reports_current_counts() {
-        let (runtime, session, branch, _file) = fixture();
-        runtime
-            .append_message(&session, &branch, Role::User, "hello")
-            .expect("append message");
-        let expected_session_id = session.session_id;
-
-        let result = tool(runtime, session, branch)
-            .execute(
-                json!({ "call_id": "call-1", "query": "session" }),
-                context(),
-            )
-            .await
-            .expect("tool result");
-
-        assert_eq!(result.tool_name, "inspect");
-        assert_eq!(result.output["inspection"]["message_count"], 1);
-        assert_eq!(
-            result.output["inspection"]["session"]["session_id"],
-            json!(expected_session_id)
-        );
-    }
-
-    #[tokio::test]
-    async fn inspect_turns_returns_latest_first_with_limit() {
-        let (runtime, session, branch, _file) = fixture();
-        let first_turn = TurnId::new();
-        let second_turn = TurnId::new();
-
-        for turn_id in [first_turn, second_turn] {
-            runtime
-                .record_turn_started(
-                    session.session_id,
-                    branch.branch_id,
-                    turn_id,
-                    "openai-compatible".to_owned(),
-                    "o4-mini".to_owned(),
-                    1,
-                    session.settings_revision_id,
-                    bt_core::TurnStartSource::UserMessage,
-                    None,
-                )
-                .expect("turn started");
-            runtime
-                .record_completion_requested(
-                    session.session_id,
-                    branch.branch_id,
-                    1,
-                    "openai-compatible".to_owned(),
-                    "o4-mini".to_owned(),
-                    1,
-                    turn_id,
-                )
-                .expect("completion requested");
-            runtime
-                .record_completion_finished(
-                    session.session_id,
-                    branch.branch_id,
-                    CompletionSummary {
-                        response_model: None,
-                        reported_cost_usd: None,
-                        serving_provider: None,
-                        provider: "openai-compatible".to_owned(),
-                        model: "o4-mini".to_owned(),
-                        finish_reason: FinishReason::Stop,
-                        usage: TokenUsage {
-                            reported: Some(true),
-                            prompt_tokens: 10,
-                            completion_tokens: 5,
-                            total_tokens: 15,
-                            cache_read_tokens: None,
-                            cache_write_tokens: None,
-                            reasoning_tokens: None,
-                        },
-                        cost: None,
-                        latency_ms: 42,
-                    },
-                    1,
-                    turn_id,
-                )
-                .expect("completion finished");
-            runtime
-                .record_turn_finished(
-                    session.session_id,
-                    branch.branch_id,
-                    turn_id,
-                    "openai-compatible".to_owned(),
-                    "o4-mini".to_owned(),
-                    "completed".to_owned(),
-                    Some("Stop".to_owned()),
-                    42,
-                )
-                .expect("turn finished");
-        }
-
-        let result = tool(runtime, session, branch)
-            .execute(
-                json!({ "call_id": "call-2", "query": "turns", "limit": 1 }),
-                context(),
-            )
-            .await
-            .expect("tool result");
-
-        let turns = result.output["turns"].as_array().expect("turn array");
-        assert_eq!(turns.len(), 1);
-        assert_eq!(turns[0]["turn_id"], json!(second_turn));
-    }
-
-    #[tokio::test]
-    async fn inspect_errors_returns_latest_canonical_errors_first() {
-        let (runtime, session, branch, _file) = fixture();
-        let turn_id = TurnId::new();
-        runtime
-            .record_turn_started(
-                session.session_id,
-                branch.branch_id,
-                turn_id,
-                "openai-compatible".to_owned(),
-                "qwen3.5:latest".to_owned(),
-                1,
-                session.settings_revision_id,
-                bt_core::TurnStartSource::UserMessage,
-                None,
-            )
-            .expect("turn started");
-        runtime
-            .record_session_error(
-                session.session_id,
-                branch.branch_id,
-                &bt_core::BelltowerError::Provider("first provider failure".to_owned()),
-                Some(turn_id),
-                bt_core::SpanKind::Llm,
-            )
-            .expect("first error");
-        runtime
-            .record_session_error(
-                session.session_id,
-                branch.branch_id,
-                &bt_core::BelltowerError::Runtime("second runtime failure".to_owned()),
-                Some(turn_id),
-                bt_core::SpanKind::Agent,
-            )
-            .expect("second error");
-
-        let result = tool(runtime, session, branch)
-            .execute(
-                json!({ "call_id": "call-errors", "query": "errors", "limit": 1 }),
-                context(),
-            )
-            .await
-            .expect("tool result");
-
-        assert_eq!(result.tool_name, "inspect");
-        let errors = result.output["errors"].as_array().expect("error array");
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0]["code"], json!("runtime_error"));
-        assert_eq!(errors[0]["turn_id"], json!(turn_id));
-        assert_eq!(errors[0]["span_kind"], json!("Agent"));
-    }
-
-    #[tokio::test]
-    async fn inspect_tool_returns_projection_and_event_context() {
-        let (runtime, session, branch, _file) = fixture();
-        let turn_id = TurnId::new();
-        let call_id = ToolCallId::new("call-list");
-        runtime
-            .record_turn_started(
-                session.session_id,
-                branch.branch_id,
-                turn_id,
-                "openai-compatible".to_owned(),
-                "o4-mini".to_owned(),
-                1,
-                session.settings_revision_id,
-                bt_core::TurnStartSource::UserMessage,
-                None,
-            )
-            .expect("turn started");
-        runtime
-            .record_tool_call_requested(
-                session.session_id,
-                branch.branch_id,
-                call_id.clone(),
-                "list".to_owned(),
-                json!({ "path": "." }),
-                Some(turn_id),
-            )
-            .expect("tool call requested");
-        runtime
-            .record_tool_execution(
-                session.session_id,
-                branch.branch_id,
-                bt_core::ToolResultEnvelope {
-                    images: Vec::new(),
-                    call_id: call_id.clone(),
-                    tool_name: "list".to_owned(),
-                    is_error: false,
-                    output: json!({ "entries": ["Cargo.toml", "crates"] }),
-                    duration_ms: Some(12),
-                },
-                Some(turn_id),
-            )
-            .expect("tool result");
-
-        let result = tool(runtime, session, branch)
-            .execute(
-                json!({
-                    "call_id": "call-inspect-tool",
-                    "query": "tool",
-                    "target_call_id": call_id,
-                }),
-                context(),
-            )
-            .await
-            .expect("tool result");
-
-        assert_eq!(result.tool_name, "inspect");
-        assert_eq!(result.output["inspection"]["tool_name"], json!("list"));
-        assert_eq!(result.output["inspection"]["turn_id"], json!(turn_id));
-        assert_eq!(result.output["inspection"]["requested_seq_id"], json!(4));
-        assert_eq!(result.output["inspection"]["completed_seq_id"], json!(5));
-        assert_eq!(
-            result.output["inspection"]["execution_status"],
-            json!("completed")
-        );
-        assert_eq!(result.output["inspection"]["arguments"]["path"], json!("."));
-    }
-
-    #[tokio::test]
-    async fn inspect_tool_accepts_model_facing_tool_call_id_alias() {
-        let (runtime, session, branch, _file) = fixture();
-        let call_id = ToolCallId::new("call-read");
-        runtime
-            .record_tool_call_requested(
-                session.session_id,
-                branch.branch_id,
-                call_id.clone(),
-                "read".to_owned(),
-                json!({ "path": "README.md" }),
-                None,
-            )
-            .expect("tool call requested");
-
-        let result = tool(runtime, session, branch)
-            .execute(
-                json!({
-                    "call_id": "call-inspect-tool",
-                    "query": "tool",
-                    "tool_call_id": call_id,
-                }),
-                context(),
-            )
-            .await
-            .expect("tool result");
-
-        assert_eq!(result.output["inspection"]["tool_name"], json!("read"));
-        assert_eq!(
-            result.output["inspection"]["arguments"]["path"],
-            json!("README.md")
-        );
-    }
-
-    #[tokio::test]
-    async fn inspect_tool_missing_call_reports_recent_ids() {
-        let (runtime, session, branch, _file) = fixture();
-        let turn_id = TurnId::new();
-        runtime
-            .record_turn_started(
-                session.session_id,
-                branch.branch_id,
-                turn_id,
-                "openai-compatible".to_owned(),
-                "o4-mini".to_owned(),
-                1,
-                session.settings_revision_id,
-                bt_core::TurnStartSource::UserMessage,
-                None,
-            )
-            .expect("turn started");
-        runtime
-            .record_tool_call_requested(
-                session.session_id,
-                branch.branch_id,
-                ToolCallId::new("call-read"),
-                "read".to_owned(),
-                json!({ "path": "README.md" }),
-                Some(turn_id),
-            )
-            .expect("tool call requested");
-
-        let error = tool(runtime, session, branch)
-            .execute(
-                json!({
-                    "call_id": "call-inspect-tool",
-                    "query": "tool",
-                    "tool_call_id": "call-missing",
-                }),
-                context(),
-            )
-            .await
-            .expect_err("missing target call should report context");
-        let message = error.to_string();
-
-        assert!(message.contains("tool call `call-missing` not found"));
-        assert!(message.contains("recent tool call ids: call-read"));
-    }
-
-    #[tokio::test]
-    async fn inspect_workflow_reports_child_sessions() {
-        let (runtime, session, branch, _file) = fixture();
-        runtime
-            .append_message(&session, &branch, Role::User, "hello")
-            .expect("append message");
-        let _child = runtime
-            .spawn_child_session(
-                session.session_id,
-                branch.branch_id,
-                None,
-                "inspect logs".to_owned(),
-                Some("child".to_owned()),
-                None,
-                None,
-            )
-            .expect("spawn child");
-
-        let result = tool(runtime, session, branch)
-            .execute(
-                json!({ "call_id": "call-workflow", "query": "workflow" }),
-                context(),
-            )
-            .await
-            .expect("tool result");
-
-        assert_eq!(result.tool_name, "inspect");
-        assert_eq!(result.output["inspection"]["node_count"], json!(2));
-        assert_eq!(
-            result.output["inspection"]["nodes"][0]["child_session_count"],
-            json!(1)
-        );
-    }
-
-    #[tokio::test]
-    async fn inspect_raw_turn_defaults_to_latest_turn_on_current_branch() {
-        let (runtime, session, branch, _file) = fixture();
-        let turn_id = TurnId::new();
-        runtime
-            .record_turn_started(
-                session.session_id,
-                branch.branch_id,
-                turn_id,
-                "openai-compatible".to_owned(),
-                "o4-mini".to_owned(),
-                1,
-                session.settings_revision_id,
-                bt_core::TurnStartSource::UserMessage,
-                None,
-            )
-            .expect("turn started");
-        runtime
-            .append_raw_chunk(
-                session.session_id,
-                branch.branch_id,
-                Some(turn_id),
-                "openai-compatible",
-                "response",
-                Some(1),
-                b"{\"delta\":\"hello\"}",
-            )
-            .expect("raw chunk");
-
-        let result = tool(runtime, session, branch)
-            .execute(
-                json!({ "call_id": "call-3", "query": "raw_turn" }),
-                context(),
-            )
-            .await
-            .expect("tool result");
-
-        assert_eq!(result.output["selected_turn"]["turn_id"], json!(turn_id));
-        assert_eq!(result.output["chunks"][0]["llm_call_ordinal"], 1);
-        assert_eq!(result.output["chunks"][0]["preview_kind"], "utf8");
-    }
-
-    #[tokio::test]
-    async fn inspect_pages_a_recorded_model_call_back_to_its_first_chunk() {
-        let archive = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/recording/multiplayer-plate-reader.bttrace");
-        let tmp = tempfile::tempdir().unwrap();
-        let fork =
-            bt_recorder::fork_archive(&archive, &tmp.path().join("assay"), None, false).unwrap();
-        let runtime = Arc::new(
-            BelltowerRuntime::open(BelltowerConfig::from_embedded().unwrap(), &fork.database)
-                .unwrap(),
-        );
-        let session_id = fork.continuation.session_id;
-        let branch_id = fork.continuation.parent_branch_id;
-        let turn_id: TurnId = "8dec066b-269e-44e0-ad82-1300455fe14a".parse().unwrap();
-        let expected: Vec<_> = bt_session::SqliteSessionStore::open(&fork.database)
-            .unwrap()
-            .load_all_raw_chunks(session_id)
-            .unwrap()
-            .into_iter()
-            .filter(|row| {
-                row.branch_id == Some(branch_id)
-                    && row.turn_id == Some(turn_id)
-                    && row.llm_call_ordinal == Some(3)
-            })
-            .map(|row| (row.chunk_id, super::render_raw_preview(&row.content).1))
-            .collect();
-        assert_eq!(expected.len(), 98);
-        let inspect = InspectionTool::new(runtime, session_id, branch_id);
-        let mut args = json!({"call_id":"read-page", "query":"raw_turn", "turn_id":turn_id, "llm_call_ordinal":3});
-        let mut pages = Vec::new();
-        loop {
-            let page = inspect
-                .execute(args.clone(), context())
-                .await
-                .unwrap()
-                .output;
-            let rows = page["chunks"].as_array().unwrap();
-            assert!(!rows.is_empty() && rows.len() <= super::DEFAULT_RAW_LIMIT);
-            pages.push(
-                rows.iter()
-                    .map(|row| {
-                        (
-                            row["chunk_id"].as_i64().unwrap(),
-                            row["preview"].as_str().unwrap().to_owned(),
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            );
-            if page["has_more_before"] == false {
-                break;
-            }
-            let oldest = page["oldest_chunk_id"].as_i64().unwrap();
-            assert!(
-                args["before_chunk_id"]
-                    .as_i64()
-                    .is_none_or(|previous| oldest < previous)
-            );
-            args["before_chunk_id"] = json!(oldest);
-        }
-        assert_eq!(
-            pages.into_iter().rev().flatten().collect::<Vec<_>>(),
-            expected
-        );
-        for invalid in [json!(0), json!(-1), json!("last")] {
-            args["before_chunk_id"] = invalid;
-            assert!(inspect.execute(args.clone(), context()).await.is_err());
-        }
-    }
-
-    #[tokio::test]
-    async fn inspect_mcp_returns_server_and_tool_inventory() {
-        let (runtime, session, branch, _file) = fixture();
-
-        let result = tool(runtime, session, branch)
-            .execute(json!({ "call_id": "call-mcp", "query": "mcp" }), context())
-            .await
-            .expect("tool result");
-
-        assert_eq!(result.tool_name, "inspect");
-        assert!(result.output.get("servers").is_some());
-        assert!(result.output.get("tools").is_some());
-        assert!(result.output["servers"].is_array());
-        assert!(result.output["tools"].is_array());
-    }
-}
+mod tests;

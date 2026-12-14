@@ -265,7 +265,7 @@ function modelList({options, current, hasProviders, live, connection, active, ch
   return {resume:filter, pause() { observer.disconnect(); queue.clear(); }};
 }
 
-export function bindModelPicker({live, hosted, sessions, currentView, mainSession, select, drawModel}) {
+export function bindModelPicker({live, hosted, sessions, currentView, mainSession, select, drawModel, manageKeys}) {
   $('close-model').onclick = () => $('model-dialog').close();
   let compare = $('compare-models');
   if (!compare) {
@@ -309,7 +309,7 @@ export function bindModelPicker({live, hosted, sessions, currentView, mainSessio
       back.hidden = details.hidden = true;
       dialog.classList.toggle('model-quick',compact);
       compare.hidden = !compact || !models;
-      title.textContent = readOnly ? 'Model catalog' : live ? 'Change model' : 'Recorded models';
+      title.textContent = readOnly ? 'Model catalog' : live ? 'Select model' : 'Recorded models';
       error.textContent = '';
       models?.resume();
       (fromRow?.isConnected ? fromRow : search).focus();
@@ -398,7 +398,7 @@ export function bindModelPicker({live, hosted, sessions, currentView, mainSessio
     showModelList();
     error.textContent = 'Loading models…';
     const anchor = !readOnly && (draft ? $('draft-model') : $('change-model'));
-    showPicker(dialog,anchor,() => dialog.classList.contains('model-quick'));
+    showPicker(dialog,anchor,() => dialog.classList.contains('model-quick'),'end');
     search.focus();
     try {
       let options;
@@ -408,11 +408,16 @@ export function bindModelPicker({live, hosted, sessions, currentView, mainSessio
         const {models, default_model, provider, readiness_state} = inventory.connections[0];
         if (readiness_state && readiness_state !== 'ready' && readiness_state !== 'unknown_state') {
           let action;
-          if (hosted && !hosted.account.can_manage_provider_keys) action = 'Ask the host operator to check the model connection.';
-          else if (readiness_state === 'missing_auth') action = 'Configure credentials for this connection on the host.';
+          if (hosted && !hosted.account.can_manage_provider_keys) action = 'Ask the host owner to check the model connection.';
+          else if (readiness_state === 'missing_auth') action = manageKeys ? '' : 'Check the provider key on the host.';
           else if (readiness_state === 'configured_model_unavailable') action = 'Choose an available model or update the default on the host.';
           else action = 'Check the model connection on the host.';
-          readiness.textContent = connection + ' · ' + readiness_state.replaceAll('_',' ') + '. ' + action;
+          const reason = readiness_state === 'missing_auth' ? 'API key needed' : readiness_state.replaceAll('_',' ');
+          readiness.textContent = connection + ' · ' + reason + '. ' + action;
+          if (!action) readiness.append(button(readOnly ? 'Back to API keys' : 'Manage API keys', () => {
+            dialog.close();
+            if (!readOnly) manageKeys();
+          },'text-button'));
           readiness.hidden = false;
         }
         hasProviders = provider === 'openrouter';
@@ -431,6 +436,7 @@ export function bindModelPicker({live, hosted, sessions, currentView, mainSessio
       const choose = hasProviders ? providerPage : readOnly ? null : option => apply(option);
       function compareModels() {
         compact = false; dialog.classList.remove('model-quick'); compare.hidden = true;
+        title.textContent = readOnly ? 'Model catalog' : live ? 'Compare models' : 'Recorded models';
         models = modelList({options,current,hasProviders,live,connection,active,choose});
         search.focus();
       }

@@ -11,6 +11,16 @@ Visit [Download Belltower](https://opensci.chat/download/) and choose **Apple si
 
 Open Belltower, sign in with ORCID in the system browser and confirm the matching code. Choose **Connect to LLM** to connect a model. Web search is optional. To join a host, reopen the invitation and choose **Open in Belltower**. Remote access is separate from sign-in.
 
+## Choose where tools run
+
+In **New chat**, choose the host, then open the folder menu.
+
+- **New chat folder** creates a new directory inside your private worker. **New sandbox** creates a separate volume for work with other people.
+- **Choose a folder on this Mac** or **Host folders · Only you** uses a real directory and the programs installed on the selected host. Shell commands run with your operating system permissions and can reach other directories you can access. Only your account can open these chats. Start a separate sandbox to collaborate.
+- In a terminal, run `belltower --native` in the project directory. Resume these chats with `belltower resume --native`. The ordinary launch keeps isolated and native histories separate.
+
+Belltower first checks for a working local engine. On a supported Mac it can prepare a dedicated Colima VM. On Linux it can install a rootless engine under `~/.local/share/belltower/engine` if user namespaces, subordinate IDs and the UID/GID mapping helpers are available. The first download can take several minutes. Installation never needs sudo or a change to group membership. If the host lacks these prerequisites you can use a private host folder, use a different host or chat without files. An existing isolated history stays bound to its original engine and volume.
+
 ## Install the Mac CLI
 
 In the [latest GitHub release](https://github.com/sbooeshaghi/belltower/releases/latest), expand **Assets**. Choose the archive ending in `aarch64-apple-darwin.tar.gz` for Apple silicon or `x86_64-apple-darwin.tar.gz` for Intel. Run `shasum -a 256` on the downloaded file and compare it with its entry in the same release’s `SHA256SUMS`.
@@ -49,15 +59,19 @@ curl -fsSL https://opensci.chat/install.sh | sh
 
 The installer verifies the release. A fresh installation leaves the service stopped. Start Belltower and sign in with ORCID. On SSH, open the link on another device, check the code and approve. Running `belltower login --device-auth` also starts this flow.
 
-The first chat starts a private server. Type a message and press Return. If a model is missing, setup preserves the draft for review. Sign-in, provider setup and model-only replies work without Docker. Tools, project context and files require the worker. Belltower does not automatically grant access to the host’s home directory.
+The first chat starts a private server. Type a message and press Return. If a model is missing, setup preserves the draft for review. Sign-in, provider setup, chat without files and private native folders work without Docker. Belltower prepares the worker automatically for isolated work.
 
 - Press `/` at an empty prompt or `Ctrl+O` while writing. Type to filter, use the arrow keys to move, and press Return to choose. Esc closes the menu and restores your draft.
-- Choose **/setup → Model provider**, then pick a provider. [Approve a saved key](#reuse-a-personal-key), add one or connect a local model. Web search is optional.
+- Choose **/setup → Model provider**, then pick a provider. [Use a saved account key](#reuse-a-personal-key), add one or connect a local model. Web search is optional.
 - Choose **/resume** to find a recent chat or **/new** to start another. Press `?` at an empty prompt to see shortcuts. Esc stops a running reply. Use `/quit` to exit.
 
 Use `/host` to enable remote access. Open the link and approve the matching host with the same ORCID. Select its name under **New chat** on your Mac. Use `/invite` to add someone. Sign out with `/logout` or `belltower logout`. Sign in again after restarting a Linux machine. Its native session lives in volatile storage.
 
-Use `belltower host status` to check the connection and `belltower host stop` to disconnect. Use `belltower service containers` to enable an accessible Docker engine. `belltower service stop` and `belltower service start` control the whole server. Host identity and workspace access live in `~/.belltower-host`. The personal chat journal and provider settings live in the owner's Belltower config directory.
+Use `belltower host status` to check the connection and `belltower host stop` to disconnect. To retry shared folder setup explicitly, run `belltower service containers`. `belltower service stop` and `belltower service start` control the whole server. Host identity and workspace access live in `~/.belltower-host`. The personal chat journal and provider settings live in the owner's Belltower config directory.
+
+In **New chat**, choose the host first. Open the folder menu to use a folder there or choose **New sandbox** for a separate project volume. Leave **New chat folder** selected for a fresh directory. The Mac needs no local Docker installation to open files on a Linux host. The file browser can show the host’s available folders before you send a message. After you start a chat, it shows files in that chat’s folder.
+
+A [rootless Docker engine](https://docs.docker.com/engine/security/rootless/) can run as the Linux user who runs Belltower. Belltower remembers its managed engine. A manually configured service needs access to the same engine on every restart. Check resource controls before sharing a host. If `docker info` reports `Cgroup Driver: none`, rootless Docker ignores the per-container CPU, memory and process limits. See [Docker’s resource requirements](https://docs.docker.com/engine/security/rootless/tips/#limiting-resources).
 
 The Linux launcher uses a systemd user service when available and otherwise starts a detached process. A private service needs a valid account. Rerunning the installer verifies and repairs the release. Restart a running service when its users are ready.
 
@@ -132,10 +146,10 @@ Expected result:
 Sign in on each machine with the same ORCID. Opening a chat and publishing a host are separate choices.
 
 1. In **Settings → API keys**, add a key for the intended provider and check its endpoint. You can also use [OpenSci API keys](https://opensci.chat/connect/keys).
-2. On your second installation, choose the matching provider in `/setup model` or `/setup search` and allow access to the saved key. From the command line, use `belltower credentials allow model openrouter` or `belltower credentials allow search exa`.
-3. Check the grant with `belltower credentials status search exa`. Use `belltower credentials disconnect search exa` to withdraw this installation’s access. Removing a saved account key affects every installation using it. To invalidate an exposed key, revoke it with its provider.
+2. Your other signed-in hosts automatically use saved keys for the same provider ID, type and HTTPS endpoint. **Add another provider** saves a key for a service outside the list. Using it requires a matching provider on the host.
+3. Check the connection with `belltower credentials status search exa`. Use `belltower credentials disconnect search exa` to withdraw this installation’s access and `belltower credentials allow search exa` to reconnect it. Removing a saved account key affects every installation using it. To invalidate an exposed key, revoke it with its provider.
 
-OpenSci encrypts eligible API keys at rest. Each grant is tied to an installation and a provider endpoint. The router and the authorized controller can see a key during use. Replacement applies to subsequent lookups. Local backends, environment references, provider OAuth and endpoints that cannot use the vault have separate credential requirements. A collaborator can use the host’s configured capabilities and incur charges without seeing its keys.
+OpenSci encrypts eligible API keys at rest. Only sign in on machines you trust to use those keys. The router and the authorized controller can see a key during use. Replacement applies to subsequent lookups. Local backends, environment references, provider OAuth and endpoints that cannot use the vault have separate credential requirements. A collaborator can use the host’s configured capabilities and incur charges without seeing its keys.
 
 ### Connect providers
 
@@ -218,7 +232,7 @@ uses the same setting. Supported values depend on the model.
 To run against an existing native server, pass its URL and the private client token file. Keep the gateway’s credential separate.
 That server supplies the model and search credentials and interprets the project path.
 Omitting `--connection` uses the server's default. Omitting `--project-root`
-uses `/workspace` with a container worker. Use `--project-root /workspace/Experiments` for a folder in that volume. Model-only chats have no project access. A trusted, explicitly configured native server uses its own filesystem paths. Browser collaborators sign in through OpenSci.
+uses `/workspace` with a container worker. Use `--project-root /workspace/Experiments` for a folder in that volume. Model-only chats have no project access. For private work, `belltower run --native` uses the host filesystem. Browser collaborators sign in through OpenSci.
 
 ```sh
 belltower run --server http://127.0.0.1:7400 --token-file ./private-client.token \

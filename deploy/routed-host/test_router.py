@@ -78,6 +78,11 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get(path, params=params,
             headers={"Cookie": cookie}, allow_redirects=False)
         self.assertEqual(response.status, 303)
+        self.assertTrue(response.cookies[router.SESSION]["httponly"])
+        view = response.cookies[router.VIEW]
+        self.assertTrue(view["secure"])
+        self.assertFalse(view["httponly"])
+        self.assertNotEqual(view.value, response.cookies[router.SESSION].value)
         if destination in ("desktop", "account", "keys", "device"):
             self.assertEqual(response.headers["Location"], "/connect/" + destination)
         self.assertEqual((await self.client.get(path, params=params)).status, 401)
@@ -113,18 +118,23 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         await post("confirm",confirm,person,409)
         session=await post("poll",poll)
         await post("poll",poll,status=410)
+        self.assertEqual(session["name"], PEOPLE["first"][1])
         bearer={"Authorization":"Bearer "+session["access"]}
         self.assertEqual((await post("status",headers=bearer))["subject"], subject)
-        await post("key",dict(target=target),bearer,403)
+        await post("key",dict(target=target),bearer,404)
         await post("save",dict(target=target,key="fake-first"),bearer)
         self.assertNotIn("fake-first",str(await post("list", headers=bearer)))
         self.assertEqual((await post("key",dict(target=target),bearer))["key"],"fake-first")
-        await post("key",dict(target=dict(target,endpoint="https://other.example")),bearer,403)
+        await post("key",dict(target=dict(target,endpoint="https://other.example")),bearer,404)
         handoff = await post("handoff",headers=bearer)
         controller = await post("claim",handoff)
         await post("claim",handoff,status=410)
         child = {"Authorization":"Bearer "+controller["access"]}
+        self.assertEqual(controller["name"], PEOPLE["first"][1])
+        self.assertEqual((await post("key",dict(target=target),child))["key"],"fake-first")
+        await post("disconnect",dict(target=target),child)
         await post("key",dict(target=target),child,403)
+        self.assertEqual((await post("key",dict(target=target),bearer))["key"],"fake-first")
         await post("web",headers=child,status=403)
         await post("handoff",headers=child,status=403)
         await post("allow",dict(target=target),child)
@@ -143,7 +153,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             if expected:
                 self.assertEqual((await post("key",dict(target=target),bearer))["key"],expected)
             else:
-                await post("key",dict(target=target),bearer,403)
+                await post("key",dict(target=target),bearer,404)
         refreshed = await post("refresh",dict(refresh=session["refresh"]))
         await post("refresh",dict(refresh=session["refresh"]),status=401)
         await post("status",headers=bearer,status=401)
@@ -165,13 +175,31 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         await post("status",headers=bearer,status=401)
         await post("refresh",dict(refresh=refreshed["refresh"]),status=401)
 
+    async def test_cancelled_signin_can_retry_the_same_destination_once(self):
+        for target in (self.pin, "keys", "device"):
+            url = "/connect/login/" + target
+            first = await self.client.get(url, allow_redirects=False)
+            state = parse_qs(urlparse(first.headers["Location"]).query)["state"][0]
+            cookie = router.FLOW + "=" + first.cookies[router.FLOW].value
+            params = {"state": state, "error": "access_denied"}
+            cancelled = await self.client.get("/auth/callback", params=params, headers={"Cookie": cookie})
+            self.assertEqual(cancelled.status, 401)
+            body = await cancelled.text()
+            self.assertIn('href="' + url + '"', body)
+            self.assertIn('href="/connect/account"', body)
+            self.assertNotIn(state, body)
+            self.assertFalse(cancelled.cookies[router.FLOW].value)
+            again = await self.client.get("/auth/callback",
+                params={"state": state, "code": "first"}, headers={"Cookie": cookie}, allow_redirects=False)
+            self.assertEqual(again.status, 401)
+
     async def test_account_directory_signin_without_known_host(self):
         browser = await self.login("first", "account")
         response = await self.client.get("/connect/desktop/account", headers=browser)
         self.assertEqual(response.status, 200)
         self.assertEqual((await response.json())["subject"], PEOPLE["first"][0])
 
-    async def test_personal_keys_are_private_persistent_and_bound_to_one_installation(self):
+    async def test_personal_keys_are_private_persistent_and_bound_to_one_account(self):
         base = "/connect/keys"
         self.assertEqual((await self.client.get(base)).status, 200)
         self.assertEqual((await self.client.get(base + "/list")).status, 401)
@@ -186,6 +214,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await change("save", {**owner,"Origin":"https://elsewhere.example"}, key=literal)).status, 403)
         self.assertEqual(await (await change("save", key=literal)).json(), {"ok": True})
         inventory = await (await self.client.get(base + "/list", headers=owner)).json()
+        self.assertEqual(inventory["name"], PEOPLE["first"][1])
         self.assertEqual(inventory["keys"], [target])
         self.assertNotIn(literal, str(inventory))
         self.assertEqual((await (await self.client.get(base + "/list", headers=guest)).json())["keys"], [])
@@ -239,7 +268,9 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
                                                       data={"challenge":challenge})
                     code = (await response.json())["code"]
                 if reason == "logout":
-                    self.assertEqual((await self.client.post("/connect/logout", headers=browser)).status, 200)
+                    signed_out = await self.client.post("/connect/logout", headers=browser)
+                    self.assertEqual(signed_out.status, 200)
+                    self.assertEqual(signed_out.cookies[router.VIEW]["max-age"], "0")
                 elif reason == "switch":
                     await self.login("second", previous=browser)
                 with patch.object(router, "time", SimpleNamespace(monotonic=lambda: issued + 15)):
@@ -288,6 +319,8 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             unavailable = await self.client.get(peer, headers=browser)
             self.assertEqual(unavailable.status, 503)
             connection = (await unavailable.json())["connection"]
+            hint = {"Cookie": router.VIEW + "=" + connection}
+            self.assertEqual((await self.client.get(peer, headers=hint)).status, 401)
             self.assertEqual(await unavailable.json(), {"code":"host_offline", "connection":connection})
             self.assertEqual(await missing.json(), {"code":"host_unenrolled", "connection":connection})
             other_peer = await self.client.get(peer, headers=other)
@@ -300,6 +333,10 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(active["connection"], connection)
             online = (await (await self.client.get(directory, headers=browser)).json())["hosts"]
             self.assertIn({"pin":pin, "name":"evolution", "online":True}, online)
+            # Joined hosts only supply status for the exact routes already known.
+            joined = await (await self.client.get(directory+"?known="+pin+",invalid", headers=other)).json()
+            self.assertEqual(joined["online"], {pin: True})
+            self.assertNotIn(pin, {h["pin"] for h in joined["hosts"]})
             await ws.close()
 
     async def test_relay_reconnects_without_replaying_frames(self):

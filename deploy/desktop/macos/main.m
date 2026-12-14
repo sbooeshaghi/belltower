@@ -1,4 +1,5 @@
 #import <Cocoa/Cocoa.h>
+#import <os/log.h>
 #import <WebKit/WebKit.h>
 #import "WorkspaceDirectory.h"
 
@@ -25,12 +26,16 @@
 
 @property(nonatomic, strong) NSTask *personalServer;
 @property(nonatomic, strong) NSNumber *personalPort;
+@property(nonatomic, weak) NSTextField *preparingLabel;
 @property(nonatomic) BOOL returnToPersonal;
 @property(nonatomic, strong) WorkspaceWebView *web;
+@property(nonatomic, strong) NSURLSession *directorySession;
 @property(nonatomic, strong) WKWebViewConfiguration *remoteConfiguration;
 @property(nonatomic, strong) WKWebViewConfiguration *deviceConfiguration;
 @property(nonatomic, strong) NSMutableArray<WorkspaceWebView *> *recentViews;
 @property(nonatomic, copy) NSString *openingKey;
+@property(nonatomic, strong) NSTimer *switchTimer;
+@property(nonatomic) NSTimeInterval switchStarted;
 @property(nonatomic, strong) NSURL *openingDestination;
 @property(nonatomic, strong) NSButton *back, *browser;
 @property(nonatomic, strong) NSStackView *bar;
@@ -41,8 +46,6 @@
 @property(nonatomic, strong) WKContentWorld *navigationWorld;
 @property(nonatomic, copy) NSString *workspaceScript, *activeKey, *createName, *restoreTask,
     *restorePeer;
-@property(nonatomic, copy) NSString *initialDraft, *initialDraftKey;
-@property(nonatomic) BOOL useExistingLocalSpace;
 @property(nonatomic, copy) NSArray *members;
 @property(nonatomic, strong) NSURL *localDestination;
 @property(nonatomic, strong) WKNavigation *requestedNavigation, *currentNavigation;
@@ -50,8 +53,9 @@
 @property(nonatomic) NSUInteger accountCheck;
 @property(nonatomic, copy) NSArray<NSDictionary *> *ownedHosts;
 @property(nonatomic, copy) NSString *ownedHostSubject;
+@property(nonatomic, copy) NSDictionary *joinedStatus;
 @property(nonatomic) BOOL discovered, documentReady, readingDirectory, synced, checkedAccount;
-@property(nonatomic) BOOL needsSignIn, returnHomeAfterSignIn;
+@property(nonatomic) BOOL needsSignIn;
 @property(nonatomic) BOOL busy, waitingForHost, onHome, checking;
 @property(nonatomic) BOOL explicitConversation;
 @end
@@ -134,6 +138,10 @@ static NSString *directPeer(NSURL *url) {
     self.home.navigationDelegate = self;
     WKWebViewConfiguration *remote = [WKWebViewConfiguration new];
     remote.applicationNameForUserAgent = @"BelltowerDesktop/2";
+    // A detached page has to finish its handshake and revalidate access before
+    // we can show it. Allow WebKit to throttle those pages without freezing them.
+    if (@available(macOS 14.0, *))
+        remote.preferences.inactiveSchedulingPolicy = WKInactiveSchedulingPolicyThrottle;
     [remote.userContentController addScriptMessageHandler:self
                                              contentWorld:self.navigationWorld
                                                      name:@"workspaceNavigation"];
@@ -153,6 +161,9 @@ static NSString *directPeer(NSURL *url) {
     [self runAccount:@"status"];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
+    [NSTimer scheduledTimerWithTimeInterval:30 repeats:YES block:^(NSTimer *timer) {
+        if (NSApp.active && self.accountProfile && self.directory.accountSubject) [self refreshHostPresence];
+    }];
     [NSTimer scheduledTimerWithTimeInterval:3
                                     repeats:YES
                                       block:^(NSTimer *timer) {
@@ -196,10 +207,13 @@ static NSString *directPeer(NSURL *url) {
     if (self.accountHelper) {
         [[(NSPipe *)self.accountHelper.standardInput fileHandleForWriting] closeFile];
         self.accountHelper = nil;
-        [self loginPanel:@"Sign in to OpenSci to start chatting."];
+        [self loginPanel:@"Sign in with ORCID in your browser to start chatting."];
     } else [self runAccount:@"login"];
 }
 - (void)lockAccount {
+    [self markOpening:nil];
+    [self.directorySession invalidateAndCancel];
+    self.directorySession = nil;
     ++self.accountCheck;
     self.accountSubject = self.accountProfile = nil;
     [self stopPersonalServer];
@@ -214,10 +228,10 @@ static NSString *directPeer(NSURL *url) {
     self.activeKey = self.restoreTask = self.restorePeer = nil;
     self.localDestination = nil;
     [self.web stopLoading];
-    [self.recentViews removeAllObjects];
     [self.directory signOut];
     [self useWorkspaceView:[self makeWorkspaceView]];
-    [self loginPanel:@"Sign in to OpenSci to start chatting."];
+    [self.recentViews removeAllObjects];
+    [self loginPanel:@"Sign in with ORCID in your browser to start chatting."];
 }
 - (void)runAccount:(NSString *)action {
     if (self.accountHelper) return;
@@ -259,7 +273,7 @@ static NSString *directPeer(NSURL *url) {
             if (self.accountHelper != task) return;
             if (![result[@"cookie"] isKindOfClass:NSString.class] || [result[@"profile"] length] != 64) {
                 self.accountHelper = nil;
-                [self loginPanel:result[@"signedOut"] ? @"Sign in to OpenSci to start chatting." :
+                [self loginPanel:result[@"signedOut"] ? @"Sign in with ORCID in your browser to start chatting." :
                     @"Couldn’t verify your account. Check your connection and try again."];
                 return;
             }
@@ -298,7 +312,7 @@ static NSString *directPeer(NSURL *url) {
     if (!self.accountProfile) return;
     [self recordChat];
     [self markOpening:nil];
-    self.waitingForHost = self.returnHomeAfterSignIn = NO;
+    self.waitingForHost = NO;
     self.createName = nil;
     self.localDestination = nil;
     ++self.accountCheck;
@@ -384,6 +398,21 @@ static NSString *directPeer(NSURL *url) {
         });
     };
     self.personalServer = task;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (self.personalServer != task || self.personalPort || !task.running) return;
+        NSTextField *note = [NSTextField wrappingLabelWithString:
+            @"Preparing private folders… The first setup can take a few minutes."];
+        note.textColor = NSColor.secondaryLabelColor;
+        note.alignment = NSTextAlignmentCenter;
+        note.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.personal addSubview:note];
+        [NSLayoutConstraint activateConstraints:@[
+            [note.centerXAnchor constraintEqualToAnchor:self.personal.centerXAnchor],
+            [note.centerYAnchor constraintEqualToAnchor:self.personal.centerYAnchor],
+            [note.widthAnchor constraintLessThanOrEqualToAnchor:self.personal.widthAnchor multiplier:0.8]
+        ]];
+        self.preparingLabel = note;
+    });
     if (![task launchAndReturnError:&error]) {
         [self personalFailure:error.localizedDescription];
         return;
@@ -405,6 +434,7 @@ static NSString *directPeer(NSURL *url) {
                 if (task.running) [task terminate];
                 return;
             }
+            [self.preparingLabel removeFromSuperview];
             self.personalPort = port;
             NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"http://127.0.0.1:%@/workspace#new-chat", port]];
             NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
@@ -413,10 +443,12 @@ static NSString *directPeer(NSURL *url) {
         });
     });
 }
-- (void)applicationWillTerminate:(NSNotification *)notification { [self stopPersonalServer]; }
+- (void)applicationWillTerminate:(NSNotification *)notification { [self.directorySession invalidateAndCancel]; [self stopPersonalServer]; }
 - (void)stopPersonalServer {
     NSTask *task = self.personalServer;
     self.personalServer = nil;
+    self.personalPort = nil;
+    [self.preparingLabel removeFromSuperview];
     [[(NSPipe *)task.standardInput fileHandleForWriting] closeFile];
 }
 - (void)userContentController:(WKUserContentController *)controller
@@ -495,21 +527,50 @@ static NSString *directPeer(NSURL *url) {
     self.documentReady = next.workspaceKey && next.URL && !next.loading;
 }
 - (void)markOpening:(NSString *)key {
+    [self.switchTimer invalidate];
+    self.switchTimer = nil;
     self.openingKey = key;
+    if (key) self.switchStarted = NSProcessInfo.processInfo.systemUptime;
     if (!key) self.openingDestination = nil;
     NSDictionary *args = @{@"key" : key ?: @""};
     [self.home callAsyncJavaScript:@"window.setOpening?.(key)" arguments:args inFrame:nil
                    inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
     NSView *visible = self.content.subviews.lastObject;
-    if ([visible isKindOfClass:WorkspaceWebView.class])
-        [(WorkspaceWebView *)visible callAsyncJavaScript:@"window.setWorkspaceOpening?.(key)" arguments:args
-                  inFrame:nil inContentWorld:self.navigationWorld completionHandler:nil];
+    if (visible == self.personal || [visible isKindOfClass:WorkspaceWebView.class])
+        [(WKWebView *)visible callAsyncJavaScript:@"window.setWorkspaceOpening?.(key)" arguments:args
+                  inFrame:nil inContentWorld:visible == self.personal ? WKContentWorld.pageWorld : self.navigationWorld
+                  completionHandler:nil];
+}
+// WebKit's own timers may stop while a page is offscreen. Bound the wait
+// on the main run loop. Only retry a read-only destination, never a turn.
+- (void)watchSwitch:(NSURL *)url cached:(BOOL)cached {
+    [self.switchTimer invalidate];
+    __weak Desktop *owner = self;
+    self.switchTimer = [NSTimer scheduledTimerWithTimeInterval:cached ? 3 : 12 repeats:NO block:^(NSTimer *timer) {
+        Desktop *app = owner;
+        if (!app.openingKey || timer != app.switchTimer) return;
+        if (cached && !app.synced && [app.directory entryURL:app.openingKey]) {
+            // Retain a previously visited page's draft. A stalled speculative
+            // page has no user content and should never be offered again.
+            if (!app.web.shellReady) [app.web stopLoading];
+            [app useWorkspaceView:[app viewForURL:url]];
+            [app loadRoute:url];
+            return;
+        }
+        ++app.documentRevision;
+        app.web.workspaceKey = nil;
+        [app.web stopLoading];
+        [app showHome:nil];
+        [app showError:@"The host didn’t respond. Choose it again to reconnect."];
+    }];
 }
 - (void)revealWorkspace {
     if (!self.openingKey || !self.web.shellReady || !self.synced || ![self.activeKey isEqual:self.openingKey])
         return;
     [self markOpening:nil];
     [self display:self.web];
+    os_log_info(OS_LOG_DEFAULT, "Belltower host selection verified in %.0f ms",
+                1000 * (NSProcessInfo.processInfo.systemUptime - self.switchStarted));
     self.bar.hidden = YES;
     if ([fragmentOf(self.web.URL) isEqual:@"new-chat"]) [self focusDraft];
     [self recordChat];
@@ -536,10 +597,8 @@ static NSString *directPeer(NSURL *url) {
     if (!self.onHome) self.returnToPersonal = self.personal.superview != nil;
     [self recordChat];
     [self markOpening:nil];
-    self.returnHomeAfterSignIn = NO;
     self.explicitConversation = NO;
     self.createName = nil;
-    self.initialDraft = self.initialDraftKey = nil;
     self.waitingForHost = NO;
     self.localDestination = nil;
     [self display:self.home];
@@ -560,16 +619,20 @@ static NSString *directPeer(NSURL *url) {
             [self switchWorkspace:self.activeKey destination:[self.directory destination:self.activeKey kind:@"new" identifier:nil]];
         return;
     }
-    [self showHomePage:@"home" automatic:YES];
+    [self showHomePage:@"directory" automatic:YES];
 }
-- (void)showHome:(id)sender { [self showHomePage:@"home" automatic:NO]; }
+- (void)showHome:(id)sender { [self showHomePage:@"directory" automatic:NO]; }
 - (void)showWorkspaces:(id)sender {
-    if (self.onHome || !self.activeKey || !self.web.shellReady || self.returnHomeAfterSignIn) { [self showHomePage:@"directory" automatic:NO]; return; }
-    [self.web evaluateJavaScript:@"(() => { const link=document.querySelector('a[href=\"#settings/workspaces\"]');"
+    WKWebView *view = self.personal.superview ? self.personal : self.web;
+    if (self.onHome || (view == self.web && (!self.activeKey || !self.web.shellReady))) {
+        [self showHomePage:@"directory" automatic:NO];
+        return;
+    }
+    [view evaluateJavaScript:@"(() => { const link=document.querySelector('a[href=\"#settings/workspaces\"]');"
                                  "if (!link) return false; if(document.getElementById('settings-page').hidden) document.getElementById('settings').click();"
                                  "link.click(); return true; })()"
                completionHandler:^(id opened, NSError *error) {
-                   if (![opened boolValue]) [self showHomePage:@"directory" automatic:NO];
+                   if (view.superview && ![opened boolValue]) [self showHomePage:@"directory" automatic:NO];
                }];
 }
 - (void)signInFromDirectory {
@@ -577,37 +640,51 @@ static NSString *directPeer(NSURL *url) {
     [self runAccount:@"login"];
 }
 - (void)checkJoinedAccount {
+    NSArray *known = self.directory.entries;
     // Both Home and the active device sidebar must drop stale shortcuts before a recheck.
     [self.directory useAccount:nil];
     [self drawDirectory];
     NSUInteger check = ++self.accountCheck;
-    [self fetchJoinedAccount:^(NSDictionary *body, NSInteger status) {
+    [self fetchJoinedAccount:known reply:^(NSDictionary *body, NSInteger status) {
         if (check != self.accountCheck || (!self.onHome && !self.web.device && !self.personal.superview)) return;
         [self updateHostDirectory:body status:status];
         [self drawDirectory];
         if (self.personal.superview && status == 200) [self prepareConnections];
     }];
 }
-- (void)fetchJoinedAccount:(void (^)(NSDictionary *, NSInteger))reply {
-    NSURL *url = [NSURL URLWithString:[self.origin stringByAppendingString:@"/connect/desktop/account"]];
+- (void)fetchJoinedAccount:(NSArray *)known reply:(void (^)(NSDictionary *, NSInteger))reply {
+    NSMutableOrderedSet *pins = [NSMutableOrderedSet new];
+    for (NSDictionary *entry in known) {
+        NSURL *route = [self.directory workspaceURL:entry[@"route"]];
+        if (route && ![entry[@"device"] boolValue] && pins.count < 64)
+            [pins addObject:route.URLByDeletingLastPathComponent.lastPathComponent];
+    }
+    NSString *query = pins.count ? [@"?known=" stringByAppendingString:[pins.array componentsJoinedByString:@","]] : @"";
+    NSURL *url = [NSURL URLWithString:[self.origin stringByAppendingFormat:@"/connect/desktop/account%@", query]];
     [self.remoteConfiguration.websiteDataStore.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
         NSHTTPCookie *login = nil;
         for (NSHTTPCookie *cookie in cookies)
             if ([cookie.name isEqual:@"__Host-opensci-route"] && [cookie.domain isEqual:url.host] &&
                 cookie.secure && (!cookie.expiresDate || cookie.expiresDate.timeIntervalSinceNow > 0)) login = cookie;
         if (!login) { reply(nil, 401); return; }
-        NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
-        [config.HTTPCookieStorage setCookie:login];
-        config.timeoutIntervalForRequest = 5;
-        NSURLSession *session = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:nil];
-        NSURLRequest *request = [NSURLRequest requestWithURL:url];
-        [[session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        // Reuse the connection, never a prior account's cookies or response.
+        if (!self.directorySession) {
+            NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+            config.HTTPShouldSetCookies = NO;
+            config.HTTPCookieStorage = nil;
+            config.URLCache = nil;
+            config.URLCredentialStorage = nil;
+            config.timeoutIntervalForRequest = 5;
+            self.directorySession = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:nil];
+        }
+        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+        request.allHTTPHeaderFields = [NSHTTPCookie requestHeaderFieldsWithCookies:@[login]];
+        [[self.directorySession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
             NSInteger status = [response.URL isEqual:url] ? [(NSHTTPURLResponse *)response statusCode] : 0;
             id body = status == 200 && data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
             dispatch_async(dispatch_get_main_queue(), ^{
                 reply([body isKindOfClass:NSDictionary.class] ? body : nil, status);
             });
-            [session finishTasksAndInvalidate];
         }] resume];
     }];
 }
@@ -619,20 +696,33 @@ static NSString *directPeer(NSURL *url) {
     NSMutableSet *available = [NSMutableSet set];
     for (NSDictionary *host in self.ownedHosts)
         if ([host[@"online"] boolValue]) [available addObject:host[@"route"]];
+    NSMutableSet *warmKeys = [NSMutableSet set], *warmHosts = [NSMutableSet set];
     for (WorkspaceWebView *view in self.recentViews.copy) {
         NSString *route = [self.directory route:[NSURL URLWithString:view.workspaceKey]].absoluteString;
         if (view.preparation && ![available containsObject:route]) {
             [view stopLoading];
             [self.recentViews removeObject:view];
         }
-        if (route) [available removeObject:route];
+        if (route && view.workspaceKey) {
+            [warmHosts addObject:route];
+            [warmKeys addObject:view.workspaceKey];
+        }
     }
-    for (NSDictionary *entry in self.directory.entries) {
-        if (!available.count || self.recentViews.count >= 2) break;
-        if ([entry[@"device"] boolValue] || ![available containsObject:entry[@"route"]]) continue;
+    // Prefer distinct online hosts. Spare capacity can warm the other
+    // location on the same host, without ever displacing a user draft.
+    NSMutableArray *choices = [NSMutableArray new], *secondary = [NSMutableArray new];
+    for (NSDictionary *entry in self.navigationEntries) {
+        if ([entry[@"archived"] boolValue] || [entry[@"device"] boolValue] ||
+            ![available containsObject:entry[@"route"]] || [warmKeys containsObject:entry[@"key"]]) continue;
+        if (![warmHosts containsObject:entry[@"route"]]) [choices addObject:entry];
+        else if ([entry[@"hostFolders"] boolValue] || [entry[@"isolated"] boolValue]) [secondary addObject:entry];
+        [warmHosts addObject:entry[@"route"]];
+    }
+    [choices addObjectsFromArray:secondary];
+    for (NSDictionary *entry in choices) {
+        if (self.recentViews.count >= 2) break;
         NSURL *url = [self.directory destination:entry[@"key"] kind:@"new" identifier:nil];
         if (!url || ![[self.directory route:url].absoluteString isEqual:entry[@"route"]]) continue;
-        [available removeObject:entry[@"route"]];
         WorkspaceWebView *view = [self makeWorkspaceView];
         view.navigationDelegate = self;
         view.workspaceKey = entry[@"key"];
@@ -667,6 +757,15 @@ static NSString *directPeer(NSURL *url) {
             NSURL *route = [self.directory workspaceURL:[NSString stringWithFormat:@"%@/connect/%@/workspace", self.origin, host[@"pin"]]];
             if (route) [owned addObject:@{@"route":route.absoluteString, @"name":host[@"name"], @"online":@([host[@"online"] isEqual:@YES])}];
         }
+        NSMutableDictionary *statusByRoute = [NSMutableDictionary new];
+        if ([body[@"online"] isKindOfClass:NSDictionary.class]) {
+            for (NSString *pin in body[@"online"]) {
+                if (![body[@"online"][pin] isKindOfClass:NSNumber.class]) continue;
+                NSURL *url = [self.directory workspaceURL:[NSString stringWithFormat:@"%@/connect/%@/workspace", self.origin, pin]];
+                if (url) statusByRoute[url.absoluteString] = body[@"online"][pin];
+            }
+        }
+        self.joinedStatus = statusByRoute;
         self.ownedHosts = owned;
         self.ownedHostSubject = body[@"subject"];
     } else if (status == 401) {
@@ -675,8 +774,28 @@ static NSString *directPeer(NSURL *url) {
     }
     [self pruneRecentViews];
 }
+- (void)refreshHostPresence {
+    // Regaining focus can be the very click that opens the host picker. Keep
+    // this account's verified choices visible while checking for changes.
+    if (![self.accountSubject isEqual:self.directory.accountSubject] ||
+        ![self.accountSubject isEqual:self.ownedHostSubject] || self.needsSignIn) {
+        [self checkJoinedAccount];
+        return;
+    }
+    NSUInteger check = ++self.accountCheck;
+    [self fetchJoinedAccount:self.directory.entries reply:^(NSDictionary *body, NSInteger status) {
+        if (check != self.accountCheck || !self.accountProfile || (status != 200 && status != 401)) return;
+        NSArray *hosts = self.ownedHosts;
+        NSDictionary *presence = self.joinedStatus;
+        [self updateHostDirectory:body status:status];
+        // Replacing a select while its native menu is open discards the click.
+        if (self.accountProfile && (![hosts isEqual:self.ownedHosts] || ![presence isEqual:self.joinedStatus]))
+            [self drawDirectory];
+        if (self.personal.superview && status == 200) [self prepareConnections];
+    }];
+}
 - (void)applicationDidBecomeActive:(NSNotification *)notification {
-    if (self.onHome || self.web.device || self.personal.superview) [self checkJoinedAccount];
+    if (self.accountProfile && (self.onHome || self.web.device || self.personal.superview)) [self refreshHostPresence];
 }
 - (void)goBack:(id)sender {
     if (self.personal.superview) {
@@ -727,6 +846,7 @@ static NSString *directPeer(NSURL *url) {
         }
         [request setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
     }
+    if (self.openingKey && !self.web.device) [self watchSwitch:url cached:NO];
     self.requestedNavigation = [self.web loadRequest:request];
 }
 - (void)loadWorkspaceTarget:(NSURL *)url {
@@ -735,7 +855,6 @@ static NSString *directPeer(NSURL *url) {
     [self loadRoute:url];
 }
 - (void)join:(NSString *)text {
-    self.initialDraft = self.initialDraftKey = nil;
     NSURL *url = [self.directory workspaceURL:text];
     if (!url) {
         [self showHome:nil];
@@ -746,7 +865,6 @@ static NSString *directPeer(NSURL *url) {
     }
     self.waitingForHost = NO;
     self.explicitConversation = NO;
-    self.returnHomeAfterSignIn = NO;
     self.createName = nil;
     self.restoreTask = nil;
     self.restorePeer = nil;
@@ -805,17 +923,60 @@ static NSString *directPeer(NSURL *url) {
         [self loadRoute:device];
     }
 }
+// An archive affects only this signed-in profile's navigation. Keep the
+// authoritative host catalog and membership intact so restoring is immediate.
+- (NSString *)archiveKey {
+    return [@"conversationArchive." stringByAppendingString:self.accountProfile ?: @""];
+}
+- (NSArray *)navigationEntries {
+    NSDictionary *archive = [NSUserDefaults.standardUserDefaults dictionaryForKey:self.archiveKey];
+    NSMutableArray *entries = [NSMutableArray new];
+    for (NSDictionary *entry in self.directory.entries) {
+        NSMutableDictionary *row = [entry mutableCopy];
+        NSDictionary *saved = archive[entry[@"key"]];
+        if (saved) [row addEntriesFromDictionary:saved];
+        NSNumber *online = [self.ownedHostSubject isEqual:self.directory.accountSubject] ? self.joinedStatus[entry[@"route"]] : nil;
+        if (online && ![entry[@"device"] boolValue]) row[@"online"] = online;
+        [entries addObject:row];
+    }
+    return entries;
+}
+- (void)archiveEntry:(NSString *)key mode:(NSString *)mode {
+    if (!self.accountProfile || ![key isKindOfClass:NSString.class]) return;
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSMutableDictionary *archive = [[defaults dictionaryForKey:self.archiveKey] mutableCopy] ?: [NSMutableDictionary new];
+    BOOL local = [key isEqual:@"private"];
+    NSDictionary *entry = nil;
+    for (NSDictionary *row in self.directory.entries)
+        if ([row[@"key"] isEqual:key]) { entry = row; break; }
+    if (!local && !entry) return;
+    if ([mode isEqual:@"restore"]) [archive removeObjectForKey:key];
+    else if ([mode isEqual:@"hide"] && !local && ![entry[@"native"] boolValue])
+        archive[key] = @{@"archived":@YES};
+    else if ([mode isEqual:@"chats"]) {
+        NSMutableArray *ids = [NSMutableArray array];
+        for (NSDictionary *item in (local ? self.privateCatalog : entry[@"catalog"]))
+            if ([item[@"kind"] isEqual:@"chat"] && item[@"id"]) [ids addObject:item[@"id"]];
+        if (ids.count) archive[key] = @{@"archivedChats":ids};
+    } else return;
+    [defaults setObject:archive forKey:self.archiveKey];
+    [self drawDirectory];
+}
 - (void)drawDirectory {
-    NSArray *entries = self.directory.entries;
+    NSArray *entries = self.navigationEntries;
     NSArray *hosts = [self.ownedHostSubject isEqual:self.directory.accountSubject] ? self.ownedHosts ?: @[] : @[];
+    NSArray *visible = [entries filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *row, NSDictionary *bindings) {
+        return ![row[@"archived"] boolValue];
+    }]];
     [self.home callAsyncJavaScript:@"window.showDirectory?.(entries, signedOut, hosts)"
-                         arguments:@{@"entries" : entries, @"signedOut" : @(self.needsSignIn),
+                         arguments:@{@"entries" : visible, @"signedOut" : @(self.needsSignIn),
                                      @"hosts":hosts}
                            inFrame:nil
                     inContentWorld:WKContentWorld.pageWorld
                  completionHandler:nil];
     // Keep the private catalog in memory. Never deliver it to a hosted page's script world.
     entries = [@[@{@"key":@"private", @"name":@"This Mac", @"device":@YES,
+                   @"archivedChats":[NSUserDefaults.standardUserDefaults dictionaryForKey:self.archiveKey][@"private"][@"archivedChats"] ?: @[],
                    @"catalog":self.privateCatalog ?: @[]}] arrayByAddingObjectsFromArray:entries];
     if ([self personalURL:self.personal.URL]) {
         [self.personal callAsyncJavaScript:@"window.renderConversationDirectory?.(entries,'private',hosts,signedOut,subject)"
@@ -874,7 +1035,6 @@ static NSString *directPeer(NSURL *url) {
         callAsyncJavaScript:self.workspaceScript
                   arguments:@{
                       @"createName" : name,
-                      @"reuseOwnedSpace" : @(self.useExistingLocalSpace),
                       @"restoreTask" : @"",
                       @"expectedSubject" : self.web.subject ?: @"",
                       @"checkAccount" : @YES
@@ -890,40 +1050,14 @@ static NSString *directPeer(NSURL *url) {
               if (key) {
                   NSURLComponents *target = [NSURLComponents componentsWithString:key];
                   target.fragment = @"new-chat";
-                  if (self.initialDraft.length) self.initialDraftKey = key;
                   [self openWeb:[self.directory deviceDestination:target.URL]];
                   return;
               }
               [self showHome:nil];
               [self
                   showError:error.userInfo[@"WKJavaScriptExceptionMessage"]
-                                ?: @"Could not confirm creation. Check your containers before trying again."];
+                                ?: @"Could not confirm creation. Check your sandboxes before trying again."];
           }];
-}
-- (void)restoreInitialDraft {
-    if (!self.initialDraftKey || !self.web.device || !self.web.shellReady || self.onHome ||
-        ![self.web.workspaceKey isEqual:self.initialDraftKey] || ![fragmentOf(self.web.URL) isEqual:@"new-chat"]) return;
-    // Hand the note to the verified local composer. The user sends it from there.
-    NSString *text = self.initialDraft;
-    WKWebView *view = self.web;
-    NSURL *target = view.URL;
-    self.initialDraftKey = self.initialDraft = nil;
-    [self.web callAsyncJavaScript:
-        @"if (location.href !== target) return false;"
-         "const input = document.getElementById('draft-input');"
-         "if (!input) return false;"
-         "if (input.value && input.value !== text) return 'occupied';"
-         "input.value = text; input.dispatchEvent(new Event('input',{bubbles:true})); return true;"
-        arguments:@{@"text":text, @"target":target.absoluteString}
-        inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:^(id ok, NSError *error) {
-            if ([ok isEqual:@YES])
-                [self.home callAsyncJavaScript:@"window.completeLocalDraft(text)" arguments:@{@"text":text}
-                    inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
-            else if ([ok isEqual:@"occupied"] && !self.onHome && self.web == view && [view.URL isEqual:target]) {
-                [self showHome:nil];
-                [self showError:@"This host already has a draft. Copy your new text and clear this box to open the existing draft."];
-            }
-        }];
 }
 - (void)showError:(NSString *)message {
     [self.home callAsyncJavaScript:@"window.showError(message)"
@@ -946,7 +1080,6 @@ static NSString *directPeer(NSURL *url) {
         callAsyncJavaScript:self.workspaceScript
                   arguments:@{
                       @"createName" : @"",
-                      @"reuseOwnedSpace" : @NO,
                       @"restoreTask" : restore ?: @"",
                       @"expectedSubject" : self.web.subject ?: @"",
                       @"checkAccount" : @(!self.checkedAccount)
@@ -1007,8 +1140,13 @@ static NSString *directPeer(NSURL *url) {
                       [self readDirectory];
                   return;
               }
-              if (![self.directory reconcile:result at:self.web.URL])
+              if (![self.directory reconcile:result at:self.web.URL]) {
+                  if (self.openingKey) {
+                      [self showHome:nil];
+                      [self showError:@"Couldn’t verify this host. Reconnect to try again."];
+                  }
                   return;
+              }
               if (!self.web.device) self.needsSignIn = NO;
               self.synced = YES;
               self.activeKey = [self.directory keyAt:route space:result[@"space"]];
@@ -1078,7 +1216,6 @@ static NSString *directPeer(NSURL *url) {
                   [self recordChat];
                   self.bar.hidden = YES;
               }
-              [self restoreInitialDraft];
           }];
 }
 // Reuse the authenticated page only after checking the account, membership and
@@ -1087,9 +1224,7 @@ static NSString *directPeer(NSURL *url) {
     NSString *task = parameter(destination, @"task");
     NSUInteger revision = self.documentRevision;
     [self.web callAsyncJavaScript:
-        @"const settings = document.getElementById('settings-page');"
-         "if (settings && !settings.hidden) document.getElementById('leave-settings')?.click();"
-         "if (!task) document.getElementById('new-chat')?.click();"
+        @"if (!task) document.getElementById('new-chat')?.click();"
          "else [...document.querySelectorAll('#chats [data-id]')].find(r => r.dataset.id === task)?.querySelector('.chat-item')?.click();"
          "const url = new URL(location.href);"
          "return task ? !url.hash && url.searchParams.get('task') === task : url.hash === '#new-chat' && !url.searchParams.has('task');"
@@ -1114,7 +1249,6 @@ static NSString *directPeer(NSURL *url) {
     NSURL *url = destination ?: [self.directory entryURL:key];
     if (!url)
         return;
-    self.initialDraft = self.initialDraftKey = nil;
     self.createName = nil;
     if (!destination && !self.openingKey && !self.onHome && [self.activeKey isEqual:key] &&
         (!self.web.URL.fragment.length || directPeer(self.web.URL)))
@@ -1134,6 +1268,7 @@ static NSString *directPeer(NSURL *url) {
         if (view.preparation && [view.workspaceKey isEqual:key] && [view.subject isEqual:self.directory.accountSubject] &&
             [self.directory entryURL:key] && (self.restoreTask || [fragmentOf(url) isEqual:@"new-chat"])) {
             [self useWorkspaceView:view];
+            [self watchSwitch:url cached:YES];
             [self readDirectory];
             return;
         }
@@ -1149,6 +1284,7 @@ static NSString *directPeer(NSURL *url) {
         if ([view.workspaceKey isEqual:key] && (!space || [[self.directory keyAt:view.URL space:space] isEqual:key]) &&
             (exact || canSelect)) {
             [self useWorkspaceView:view];
+            if (!view.device) [self watchSwitch:url cached:YES];
             if (!destination && !self.restoreTask && !self.restorePeer)
                 self.restoreTask = parameter(view.URL, @"task");
             [self readDirectory];
@@ -1234,6 +1370,7 @@ static NSString *directPeer(NSURL *url) {
     else if ([action isEqual:@"home"]) [self startChatHome:nil];
     else if ([action isEqual:@"directory"]) [self showWorkspaces:nil];
     else if ([action isEqual:@"hosting"]) [self showHosting:nil];
+    else if ([action isEqual:@"archive"]) [self archiveEntry:key mode:body[@"mode"]];
     else if ([action isEqual:@"ownedHost"]) [self openOwnedHost:key];
     else if ([action isEqual:@"newPage"] || [action isEqual:@"joinPage"])
         [self showHomePage:[action isEqual:@"newPage"] ? @"new" : @"join" automatic:NO];
@@ -1243,8 +1380,7 @@ static NSString *directPeer(NSURL *url) {
             if ([kind isEqual:@"chat"]) {
                 if (![[self.privateCatalog valueForKey:@"id"] containsObject:body[@"id"]]) return;
                 [self showPersonal:nil];
-                [self.personal callAsyncJavaScript:@"if (!document.getElementById('settings-page').hidden) document.getElementById('leave-settings')?.click();"
-                              "[...document.querySelectorAll('#chats [data-id]')].find(row=>row.dataset.id===id)?.querySelector('.chat-item')?.click()"
+                [self.personal callAsyncJavaScript:@"[...document.querySelectorAll('#chats [data-id]')].find(row=>row.dataset.id===id)?.querySelector('.chat-item')?.click()"
                           arguments:@{@"id":body[@"id"]} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
             } else [self showPersonal:[kind isEqual:@"new"] ? self : nil];
         } else if ([action isEqual:@"switch"]) [self switchWorkspace:key];
@@ -1277,7 +1413,6 @@ static NSString *directPeer(NSURL *url) {
             else
                 [self readDirectory];
             [self revealWorkspace];
-            [self restoreInitialDraft];
         } else if ([action isEqual:@"attention"] && m.webView == self.web && self.openingKey &&
                    (!self.web.workspaceKey || [self.web.workspaceKey isEqual:self.openingKey])) {
             // The routed page needs input (sign-in, invitation, or a reconnect).
@@ -1312,7 +1447,6 @@ static NSString *directPeer(NSURL *url) {
         return;
     }
     if (!self.onHome) return;
-    if ([action isEqual:@"private"]) { [self showPersonal:nil]; return; }
     if ([action isEqual:@"stay"]) {
         [self markOpening:nil];
         self.waitingForHost = NO;
@@ -1326,7 +1460,10 @@ static NSString *directPeer(NSURL *url) {
         return;
     }
     if ([action isEqual:@"home"]) {
-        [self startChatHome:nil];
+        if (!self.returnToPersonal && self.web.shellReady && self.activeKey &&
+            [self.activeKey isEqual:self.web.workspaceKey] && [self.directory entryURL:self.activeKey])
+            [self switchWorkspace:self.activeKey destination:self.web.URL];
+        else [self showPersonal:nil];
         return;
     }
     if ([action isEqual:@"switch"]) {
@@ -1340,16 +1477,11 @@ static NSString *directPeer(NSURL *url) {
     }
     if ([action isEqual:@"signin"]) { [self signInFromDirectory]; return; }
     if ([action isEqual:@"ownedHost"]) { [self openOwnedHost:value]; return; }
-    if ([action isEqual:@"localChat"] || [action isEqual:@"create"]) {
-        BOOL localChat = [action isEqual:@"localChat"];
-        NSString *name = localChat ? @"Shared container" :
-            [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if ([action isEqual:@"create"]) {
+        NSString *name = [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (!name.length || name.length > 80 || self.createName)
             return;
         self.createName = name;
-        self.useExistingLocalSpace = localChat;
-        self.initialDraft = [m.body[@"draft"] isKindOfClass:NSString.class] ? m.body[@"draft"] : nil;
-        self.initialDraftKey = nil;
         self.restoreTask = nil;
         self.restorePeer = nil;
         self.localDestination = nil;
@@ -1371,14 +1503,6 @@ static NSString *directPeer(NSURL *url) {
             self.waitingForHost = NO;
             [self command:@"stop"];
         }
-        return;
-    }
-    if ([action isEqual:@"engine"]) {
-        NSURL *app = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"com.docker.docker"];
-        [NSWorkspace.sharedWorkspace
-            openURL:app
-                        ?: [NSURL
-                               URLWithString:@"https://docs.docker.com/desktop/setup/install/mac-install/"]];
         return;
     }
     if ([action isEqual:@"log"]) {
@@ -1460,12 +1584,6 @@ static NSString *directPeer(NSURL *url) {
     }
     NSString *host = u.host.lowercaseString;
     BOOL ours = [host isEqual:[NSURL URLWithString:self.origin].host];
-    if (v == self.web && ours && [u.scheme isEqual:@"https"] && !u.user && !u.password && !u.port &&
-        [u.path isEqual:@"/connect/keys"] && !action.targetFrame && action.navigationType == WKNavigationTypeLinkActivated) {
-        answer(WKNavigationActionPolicyCancel);
-        [self openWeb:u];
-        return;
-    }
     if ([v isKindOfClass:WorkspaceWebView.class] && ((WorkspaceWebView *)v).device) {
         NSURL *local = self.host[@"local"] ? [NSURL URLWithString:self.host[@"local"]] : nil;
         if ([u.scheme isEqual:@"https"] && [host isEqual:local.host] && [u.port isEqual:local.port] && !u.user && !u.password) {

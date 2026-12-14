@@ -35,7 +35,10 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
   function label() {
     $('workspace-name').textContent = current.name;
     $('workspace-name').title = current.name;
-    trigger.setAttribute('aria-label','Host menu for '+current.name);
+    const action = defaultId ? 'Projects' : current.native ? 'Sharing' : 'Sandbox';
+    trigger.textContent = action;
+    trigger.title = action+' · '+current.name;
+    trigger.setAttribute('aria-label',trigger.title);
   }
   function show(title) {
     $('spaces-title').textContent = title;
@@ -46,15 +49,16 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
     if (space.id === current.id) return;
     const url = new URL(workspacePath, location.origin);
     if (space.id !== defaultId) url.searchParams.set('space',space.id);
+    if (!defaultId) url.hash = 'new-chat';
     location.assign(url);
   }
   function edit(isRename) {
     editing = isRename;
     list.hidden = true; form.hidden = false; form.reset();
     for (const el of form.querySelectorAll('[for=space-members], #space-members, small')) el.hidden = isRename || !defaultId;
-    form.querySelector('[type=submit]').textContent = isRename ? 'Save name' : 'Create container';
+    form.querySelector('[type=submit]').textContent = isRename ? 'Save name' : 'Create sandbox';
     input.setCustomValidity(''); input.value = isRename ? current.name : '';
-    show(isRename ? 'Rename container' : 'New container');
+    show(isRename ? 'Rename sandbox' : 'New sandbox');
     input.select(); input.focus();
   }
   function showList(title,rows) {
@@ -62,13 +66,13 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
   }
   function manage() {
     const entry = (text, act) => button(text, () => { actions.close(); return act(); }, 'sidebar-item');
-    const rows = available().map(space => {
+    const rows = defaultId ? available().map(space => {
       const row = entry(space.name, () => go(space));
       if (space.id === current.id) row.setAttribute('aria-current','true');
       return row;
-    });
-    rows.push(element('hr'), entry('New container',() => edit(false)));
-    if (invite) rows.push(entry('Invite to host',reviewInvite));
+    }) : [element('strong',current.name,'action-target')];
+    if (defaultId) rows.push(element('hr'), entry('New sandbox',() => edit(false)));
+    if (invite) rows.push(entry(current.native ? 'Invite to host…' : 'Invite to sandbox…',reviewInvite));
     if (deviceShare) {
       rows.push(entry(current.sharing ? 'Invite via OpenSci' : 'Share via OpenSci', shareFromDevice));
       if (current.sharing) rows.push(entry('Stop sharing…', async () => {
@@ -77,11 +81,11 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
         catch (error) { showList('Stop sharing',[element('p',error.message)]); }
       }));
     }
-    if (rename) rows.push(entry('Rename container',() => edit(true)));
-    if (remove) rows.push(entry('Delete container…',async () => {
+    if (rename) rows.push(entry('Rename sandbox',() => edit(true)));
+    if (remove) rows.push(entry('Delete sandbox…',async () => {
       if (!confirm('Delete “'+current.name+'” for everyone? Its chats, traces and shared files will be erased.')) return;
       try { await remove(); location.assign(workspacePath); }
-      catch (error) { showList('Host actions',[element('p',error.message)]); }
+      catch (error) { showList('Sandbox actions',[element('p',error.message)]); }
     }));
     menu.replaceChildren(...rows); actions.open(trigger);
   }
@@ -106,11 +110,11 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
     } catch (error) { if (status.isConnected) status.textContent = error.message; }
   }
   async function invitePeople() {
-    showList('Invite to host',[element('p','Creating invitation…')]);
+    showList('Invite to '+current.name,[element('p','Creating invitation…')]);
     try {
       const {url} = await invite();
       const link = element('input'); link.readOnly = true; link.value = url;
-      link.setAttribute('aria-label','Single-use host invitation');
+      link.setAttribute('aria-label','Single-use invitation');
       list.replaceChildren(link,button('Copy invitation',async event => {
         const trigger = event.currentTarget;
         try { await navigator.clipboard.writeText(url); trigger.textContent = 'Copied'; }
@@ -124,20 +128,21 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
     const detail = current.native
       ? 'Invite one person to message you and join shared chats. They cannot use tools or access files on this host.'
       : (sharing ? 'Turn on OpenSci sharing first. ' : '') +
-        'This invitation gives one person access to shared chats, tools and all files in this container. Private chats stay private.';
+        'This invitation gives one person access to shared chats, tools and all files in this sandbox. Private chats stay private.';
     showList('Invite to '+current.name, [
       element('p',detail),
       button(sharing ? 'Share via OpenSci' : deviceShare ? 'Continue to OpenSci' : 'Create invite link',
         deviceShare ? shareFromDevice : invitePeople, 'control'),
     ]);
   }
-  trigger.onclick = manage; trigger.hidden = false;
+  trigger.onclick = manage;
+  trigger.hidden = !(defaultId || rename || remove || deviceShare);
   $('workspace-name').hidden = true; $('brand-name').hidden = false; label();
   input.oninput = () => input.setCustomValidity('');
   form.onsubmit = async event => {
     event.preventDefault();
-    const name = input.value.trim() || (editing ? '' : 'Container '+(available().length + 1));
-    if (!name) { input.setCustomValidity('Enter a container name.'); input.reportValidity(); return; }
+    const name = input.value.trim() || (editing ? '' : 'Sandbox '+(available().length + 1));
+    if (!name) { input.setCustomValidity('Enter a sandbox name.'); input.reportValidity(); return; }
     const submit = form.querySelector('[type=submit]'); submit.disabled = true;
     try {
       if (editing) { await rename(name); current.name = name; label(); dialog.close(); }
@@ -159,27 +164,35 @@ export function chooseAudience(names, onApply, display = name => name, {readers 
     label.append(input, document.createTextNode(display(name)));
     return label;
   }));
-  form.querySelector('[value="people"]').disabled = !names.length;
-  mode.value = readers === null ? 'everyone' : readers.length && names.length ? 'people' : 'solo';
+  const search = $('people-search');
+  search.hidden = names.length < 6;
+  search.value = '';
+  search.oninput = () => {
+    const term = search.value.trim().toLocaleLowerCase();
+    for (const row of list.children) row.hidden = !row.textContent.toLocaleLowerCase().includes(term);
+  };
+  list.hidden = !names.length;
+  const selected = () => Array.from(list.querySelectorAll(':checked'), input => input.value);
+  mode.value = readers === null ? 'everyone' : 'solo';
+  if (selected().length) form.querySelector('input[value=solo]').checked = false;
   save.textContent = apply;
-  let inviteButton = form.querySelector('.audience-invite');
-  if (!inviteButton) { inviteButton = button('Invite to host…',() => {},'text-button audience-invite'); form.append(inviteButton); }
+  const inviteButton = form.querySelector('.audience-invite');
   inviteButton.hidden = !invite;
   inviteButton.onclick = () => { dialog.close(); invite?.(); };
-  function update() {
-    list.hidden = mode.value !== 'people';
-    save.disabled = !list.hidden && !list.querySelector(':checked');
-  }
-  form.onchange = update;
+  form.onchange = event => {
+    if (event.target.name === 'audience') {
+      for (const input of list.querySelectorAll('input')) input.checked = false;
+    } else if (list.contains(event.target)) {
+      for (const radio of mode) radio.checked = false;
+      if (!selected().length) mode.value = 'solo';
+    }
+  };
   form.onsubmit = event => {
     event.preventDefault();
-    if (save.disabled) return;
-    const readers = mode.value === 'everyone' ? null : mode.value === 'solo' ? []
-      : Array.from(list.querySelectorAll(':checked'), input => input.value);
+    const result = mode.value === 'everyone' ? null : selected();
     dialog.close();
-    onApply(readers);
+    onApply(result);
   };
-  update();
   showPicker(dialog,anchor);
 }
 

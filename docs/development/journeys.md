@@ -1,5 +1,7 @@
 # Belltower acceptance journeys
 
+See [Mac and browser navigation](ui-flows.md) for the route map, return paths and focused UI checks.
+
 Read a row with its setup below. Each row gives the user action, visible success criterion and the strongest observation available. **Pass** covers the specified environment and scope. **Fail** records an observed mismatch, including an identified code path. **Blocked** means part of the requested behavior still needs evidence. **Unsupported** identifies an unavailable combination. A fixture exercises a real interface against controlled data. An identity fixture cannot verify a production provider login. Status and scope matter more than a count of green checks.
 
 **ORCID cutover, 12 December 2026.** Rows marked “Cutover” describe the working tree and use disposable identities. Other results below describe earlier builds. Their anonymous startup, local execution and credential-copy assumptions have been superseded. See the [implementation record](../planning/orcid-and-sandbox-audit-20261212.md#implementation-record) for current release gaps.
@@ -83,8 +85,8 @@ Fixes and their regression cases include [duplicate sends](https://github.com/sb
 | 34 | First | Run a first chat with no search configuration | No web setup gate | Pass | Fixture reply arrived before the search setup step. |
 | 35 | Model | Select direct HTTP fetch with no search key and fetch text | Usable excerpt from the chosen source | Pass | HTTP default selection and retrieval cases passed independently of model setup. |
 | 36 | Key | Enter rejected credentials, correct them and retry | Identify the failed check and allow correction before a task runs | Pass | An invalid key failed the probe. No task ran. Replacing it via hidden keyboard input allowed the task. Explicit storage saves before testing. |
-| 37 | Key | Save a search key on the Mac and allow the Atlas installation | The authorized installation can use the matching target | Pass | Cutover. Atlas reported the OpenSci source. Router tests checked retrieval and isolation. No external search was billed. |
-| 38 | Key | Rotate or remove an approved key, then request it again | Retrieval follows the current account record | Pass | Cutover. The router returned the replacement, then denied retrieval after deletion. |
+| 37 | Key | Save an account key on one host and sign in on a second | Both can use matching targets without a key picker | Pass | The two-installation CLI test verified reuse, replacement and revocation with disposable accounts. |
+| 38 | Key | Rotate or remove an account key, then request it again | Retrieval follows the current account record | Pass | Cutover. The router returned the replacement, then denied retrieval after deletion. |
 | 39 | Key | Replace, clear and reprobe the saved provider | Readiness reflects effective credential | Pass | Replaced an installation key and ran a task. Removal made both the CLI test and the next task report missing credentials. See 194 for the browser picker. |
 | 40 | Model | Change model, endpoint and effort, then open another chat | Only saved defaults propagate | Pass | The browser sent the chosen endpoint, model and effort. Captured local POSTs kept the current model, then used the saved one for new chats. An explicit server chose its own model. |
 | 41 | Model | Select a missing model or stop its backend | Show unavailable with a way back to selection | Pass | Structured readiness identified missing models and discovery failure. |

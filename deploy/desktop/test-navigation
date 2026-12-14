@@ -3,9 +3,18 @@ set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
+dev=0
+if [ "${1:-}" = --dev ]; then
+  dev=1
+  root=$(cd "$here/../.." && pwd)
+  set -- "$out/Preview.app"
+  mkdir -p "$1/Contents/MacOS" "$1/Contents/Resources"
+  ln -s "$root/target/debug/bt-server" "$1/Contents/MacOS/bt-server"
+  ln -s "$root/data" "$1/Contents/Resources/data"
+fi
 xcrun clang -fobjc-arc -mmacosx-version-min=13.0 -framework Cocoa -framework WebKit -framework Security \
   "$here/macos/navigation_test.m" "$here/macos/WorkspaceDirectory.m" -o "$out/test"
-env -i PATH="$PATH" HOME="$out" TMPDIR="$TMPDIR" BELLTOWER_AUTH_STORE=file BELLTOWER_TRUSTED_NATIVE=1 \
+env -i PATH="$PATH" HOME="$out" TMPDIR="$TMPDIR" BELLTOWER_WEB_DEV="$dev" BELLTOWER_AUTH_STORE=file BELLTOWER_TRUSTED_NATIVE=1 \
   BELLTOWER_ACCOUNT_ORIGIN="${BELLTOWER_ACCOUNT_ORIGIN:?use the with_account.py fixture}" \
   BELLTOWER_ACCOUNT_CA_FILE="$BELLTOWER_ACCOUNT_CA_FILE" BELLTOWER_ACCOUNT_DIR="$BELLTOWER_ACCOUNT_DIR" \
   BELLTOWER_CONFIG_DIR="$out/profile" "$out/test" "$here" "$@"

@@ -76,6 +76,8 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         base = f"http://127.0.0.1:{port}"
+        with (config / "config.toml").open("a") as settings:
+            settings.write(f"[server]\nport = {port}\n")
         env = dict(os.environ, HOME=str(root), SSL_CERT_FILE=str(root / "router.pem"), BELLTOWER_HOST_NAME="Lab Linux",
                    BELLTOWER_ACCOUNT_ORIGIN=origin, BELLTOWER_ACCOUNT_CA_FILE=str(root/"router.pem"),
                    BELLTOWER_ACCOUNT_DIR=str(root/"account"),BELLTOWER_ACCOUNT_SUBJECT=PEOPLE["first"][0],
@@ -98,6 +100,13 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
         async def logout():
             await checked(await cli_command(bundle/"belltower",env,root,"logout"))
         self.addAsyncCleanup(logout)
+        if os.environ.get("BT_TEST_CONTAINER_WORKSPACE") == "1":
+            def clean_worker():
+                from test_private_sandbox import PrivateSandbox
+                scope = config / "sandbox/scope.json"
+                if scope.exists():
+                    PrivateSandbox.remove_worker(scope)
+            self.addCleanup(clean_worker)
         daemon = await command("run")
         self.addAsyncCleanup(stop, daemon)
         # The public archive fetches the worker on first use. Like the launcher,
@@ -128,6 +137,19 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run.returncode, 0, err.decode())
         terminal = json.loads(out)
         private = terminal["session_id"]
+        native_folder = root / "Native research Ω"
+        native_folder.mkdir()
+        (native_folder / "observations.txt").write_bytes(b"2\n8\n")
+        local = await asyncio.create_subprocess_exec(
+            bundle / "belltower", "run", "--native", "--connection", "handoff", "--no-setup",
+            "--prompt", PROMPT, "--json", cwd=native_folder, env=env,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        self.addAsyncCleanup(stop, local)
+        output, error = await asyncio.wait_for(local.communicate(), 30)
+        self.assertEqual(local.returncode, 0, error.decode())
+        native = json.loads(output)
+        self.assertEqual(native["turn_status"], "awaiting_approval")
         self.assertIn(terminal["turn_status"], ("completed","awaiting_approval"), terminal)
         self.assertFalse((project / "figure.svg").exists())
 
@@ -161,6 +183,16 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                 info = (await (await mine("GET", "/api/workspace")).json())["hosted"]
                 space = info["space"]
                 self.assertEqual(next(row["name"] for row in info["spaces"] if row["id"] == space), "Lab Linux")
+                owner_space = next(row for row in info["spaces"] if row.get("host_folders"))
+                await self.check_owner_folder(mine, theirs, owner_space["id"], project)
+                personal = "/w/" + owner_space["id"]
+                visible = (await (await mine("GET", personal + "/chats")).json())["sessions"]
+                self.assertEqual(next(s for s in visible if s["session_id"] == native["session_id"])["project_root"],
+                                 str(native_folder.resolve()))
+                native_path = personal + "/sessions/" + native["session_id"]
+                self.assertIn((await theirs("GET", native_path + "/directory")).status, (403,404))
+                await self.approve_plot(mine, mine, native_path, PEOPLE["first"][0])
+                self.assertTrue((native_folder / "figure.svg").is_file())
                 path = "/w/" + space
                 chats = (await (await mine("GET", path + "/chats")).json())["sessions"]
                 opened = next(chat for chat in chats if chat["session_id"] == private)
@@ -188,19 +220,27 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                 invite = await (await mine("POST", f"/api/spaces/{space}/invite", json={})).json()
                 token = parse_qs(urlsplit(invite["url"]).fragment)["invite"][0]
                 self.assertEqual((await theirs("POST", "/join/" + token)).status, 303)
-                shared_path = path + "/sessions/" + shared["session"]["session_id"]
+                # Reusing a connection still checks the requested chat's audience.
+                check = f"/api/workspace?space={space}&task="
+                shared_id = shared["session"]["session_id"]
+                for client_get, task, expected in ((mine, private, private), (theirs, private, None),
+                                                   (theirs, shared_id, shared_id)):
+                    result = await (await client_get("GET", check + task)).json()
+                    self.assertEqual(result["hosted"].get("visible_task"), expected)
+                shared_path = path + "/sessions/" + shared_id
                 note = {"branch_id":shared["branch"]["branch_id"], "message_id":str(uuid.uuid4()), "text":"From a collaborator"}
                 self.assertEqual((await theirs("POST", shared_path + "/chat", json=note)).status, 200)
                 self.assertIn(note["text"], await (await mine("GET", shared_path + "/chat/window")).text())
                 self.assertEqual((await theirs("GET", shared_path + "/file?path=notes")).status, 403)
                 if os.environ.get("BT_TEST_CONTAINER_WORKSPACE") == "1":
+                    # No explicit preparation. Creating the first isolated folder does it.
+                    await self.check_isolated_workspace(mine, theirs)
                     enable = await command("containers")
                     out, err = await asyncio.wait_for(enable.communicate(), 180)
                     if enable.returncode:
                         log = state / "host-setup.log"
                         self.fail(err.decode() + (log.read_text()[-1800:] if log.exists() else ""))
                     self.assertEqual(out.count(b"Shared containers are ready."), 1)
-                    await self.check_isolated_workspace(mine, theirs)
             off = await command("disconnect")
             await asyncio.wait_for(off.communicate(), 15)
             self.assertEqual(off.returncode, 0)
@@ -270,6 +310,33 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
             for event_id, live in proof.items():
                 for field in ("session_id", "branch_id", "turn_id", "payload"):
                     self.assertEqual(by_id[event_id][field], live[field], (event_id, field))
+
+    async def check_owner_folder(self, mine, theirs, space, project):
+        from time import monotonic
+
+        base = f"/w/{space}"
+        folders = await mine("GET", base + "/projects")
+        self.assertEqual(folders.status, 200, await folders.text())
+        self.assertIn(project.name, (await folders.json())["folders"])
+        self.assertEqual((await mine("POST", f"/api/spaces/{space}/invite", json={})).status, 404)
+        self.assertEqual((await mine("POST", base + "/sessions", json={"audience": None})).status, 403)
+        created = await mine("POST", base + "/sessions", json={"audience": [], "project": project.name})
+        self.assertEqual(created.status, 200, await created.text())
+        session = (await created.json())["session"]
+        self.assertEqual(session["project_root"], str(project.resolve()))
+        path = base + "/sessions/" + session["session_id"]
+        uploaded = await mine("POST", path + "/file?path=private.txt", data=b"owner only")
+        self.assertEqual(uploaded.status, 201, await uploaded.text())
+        self.assertEqual((project / "private.txt").read_bytes(), b"owner only")
+        for endpoint in ("/api/workspace?space=" + space, base + "/projects", base + "/chats", path + "/file?path=private.txt"):
+            self.assertIn((await theirs("GET", endpoint)).status, (403, 404))
+        timings = []
+        for _ in range(6):
+            start = monotonic()
+            read = await mine("GET", path + "/file?path=private.txt")
+            self.assertEqual(await read.read(), b"owner only")
+            timings.append(round((monotonic() - start) * 1000, 1))
+        print("Routed owner reads on an established connection (ms)", timings, flush=True)
 
     async def check_isolated_workspace(self, mine, theirs):
         response = await mine("POST", "/api/spaces", json={"name": "Isolated lab"})

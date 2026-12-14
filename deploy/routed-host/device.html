@@ -21,14 +21,14 @@ ul{padding:0}
 <h1>Sign in to Belltower</h1>
 <p id="identity" role="status">Checking your OpenSci account…</p>
 <form id="enter" hidden>
-<label for="code">Enter the code shown in Belltower</label>
-<input id="code" maxlength="9" required autocomplete="one-time-code" spellcheck="false" placeholder="XXXX-XXXX">
+<label for="code">Enter the 8-character code shown in Belltower</label>
+<input id="code" maxlength="32" aria-describedby="error" required autocomplete="one-time-code" spellcheck="false" placeholder="XXXX-XXXX">
 <button class="primary">Continue</button>
 </form>
 <section id="confirm" hidden>
 <p>Only continue if you started sign-in on <strong id="machine"></strong> and this code matches.</p>
 <h2 id="check"></h2>
-<p>Signing in leaves remote access off on new installations.</p>
+<p>This computer can use your saved API keys, including in chats you share. Remote access stays off until you enable it.</p>
 <button class="primary" id="allow">Sign in</button> <button id="deny">Cancel</button>
 </section>
 <p id="error" role="alert"></p>

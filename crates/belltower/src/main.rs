@@ -59,6 +59,9 @@ const TUI_DETACH_EXIT_CODE: i32 = 75;
 #[command(version)]
 #[command(about = "Belltower launcher, setup, and operator CLI")]
 struct Cli {
+    /// Private chat in a host directory, with your operating-system permissions.
+    #[arg(long, global = true)]
+    native: bool,
     #[command(subcommand)]
     command: Option<CommandSet>,
 }
@@ -108,6 +111,8 @@ enum CommandSet {
 
 #[derive(Args, Debug, Clone, Default)]
 struct ChatArgs {
+    #[arg(skip)]
+    native: bool,
     /// Join this session on an existing server.
     #[arg(long, requires = "server", conflicts_with_all = ["project_root", "connection"])]
     session_id: Option<SessionId>,
@@ -129,6 +134,8 @@ struct ChatArgs {
 
 #[derive(Args, Debug, Clone, Default)]
 struct RunArgs {
+    #[arg(skip)]
+    native: bool,
     #[arg(long)]
     server: Option<String>,
     /// Native server join token. Provider keys stay on the server.
@@ -388,7 +395,14 @@ struct StatusArgs {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let command = cli.command.unwrap_or(CommandSet::Chat(ChatArgs::default()));
+    let mut command = cli.command.unwrap_or(CommandSet::Chat(ChatArgs::default()));
+    if cli.native {
+        match &mut command {
+            CommandSet::Chat(a) | CommandSet::Resume(a) if a.server.is_none() => a.native = true,
+            CommandSet::Run(a) if a.server.is_none() => a.native = true,
+            _ => return Err(BelltowerError::Config("Use --native with a private local chat, resume or run. Choose the host folder on that machine.".into())),
+        }
+    }
     if !sign_in::authorize(&command).await? {
         return Ok(());
     }
@@ -703,7 +717,7 @@ async fn run_chat_mode(args: ChatArgs, launch_mode: TuiLaunchMode) -> Result<()>
         let status = spawn_tui(server, &args, launch_mode)?;
         return check_tui_exit(status);
     }
-    if launcher::service_available() {
+    if !args.native && launcher::service_available() {
         launcher::run_service("ensure", None)?;
     }
     let mut launch =
@@ -785,8 +799,9 @@ async fn prepare_runtime(
         )
         .await?;
     }
-    let managed_chat =
-        matches!(notice_target, LaunchNoticeTarget::Stdout) && launcher::service_available();
+    let managed_chat = !args.native
+        && matches!(notice_target, LaunchNoticeTarget::Stdout)
+        && launcher::service_available();
     let host = if managed_chat {
         "127.0.0.1"
     } else {
@@ -816,6 +831,28 @@ async fn prepare_runtime(
     } else {
         DEFAULT_SERVER_START_TIMEOUT
     };
+    // Reuse a running controller when possible. An explicit native invocation
+    // can also start immediately on a machine with no container runtime.
+    if args.native {
+        if server_auth_compatible(&default_server_url).await {
+            return Ok(PreparedLaunch {
+                trace,
+                connection_id,
+                server_url: format!("{default_server_url}native/"),
+                launched_server: None,
+            });
+        }
+        let port = pick_unused_port(host)?;
+        let url = format!("http://{host}:{port}/");
+        let mut child = spawn_server(host, port, args.fresh_helpers, true)?;
+        wait_for_server(&mut child, &url, startup_timeout).await?;
+        return Ok(PreparedLaunch {
+            trace,
+            connection_id,
+            server_url: url,
+            launched_server: Some(child),
+        });
+    }
     trace.mark("server.default_health.start");
     let launch = if server_healthy(&default_server_url).await {
         trace.mark("server.default_health.done.healthy");
@@ -855,7 +892,7 @@ async fn prepare_runtime(
     };
     let launched_server = if let Some((port, reason)) = launch {
         trace.mark(format!("server.spawn.{reason}.start"));
-        let mut child = spawn_server(config.server.host.as_str(), port, args.fresh_helpers)?;
+        let mut child = spawn_server(config.server.host.as_str(), port, args.fresh_helpers, false)?;
         trace.mark(format!("server.spawn.{reason}.done"));
         trace.mark(format!("server.wait.{reason}.start"));
         wait_for_server(&mut child, &server_url, startup_timeout).await?;
@@ -984,6 +1021,7 @@ fn shutdown_launched_server(launched_server: Option<Child>, detached: bool) {
 async fn run_headless(args: RunArgs) -> Result<()> {
     let prompt = read_headless_prompt(&args)?;
     let launch_args = ChatArgs {
+        native: args.native,
         server: args.server.clone(),
         token_file: args.token_file.clone(),
         connection: args.connection.clone(),
@@ -2430,7 +2468,7 @@ async fn prompt_and_store_key(
         (Method::Command, "Command that returns a key"),
     ];
     if let Ok(target) = account_target(config, kind, id)
-        && bt_auth::vault::permission(&target).is_some()
+        && bt_auth::vault::permission(&target) == Some(false)
     {
         // Keep the numeric choices stable for scripts that pipe answers into setup.
         let position = if bt_tui::interactive() {
@@ -2442,7 +2480,7 @@ async fn prompt_and_store_key(
             position,
             (
                 Method::Account,
-                "Allow this installation to use the saved OpenSci key",
+                "Reconnect this installation to the saved OpenSci key",
             ),
         );
     }

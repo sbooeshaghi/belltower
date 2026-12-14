@@ -78,13 +78,13 @@ export function agentNavigation({tabs, graph, select, tint}) {
   }
   function draw() {
     const previous = document.activeElement;
-    const focused = tabs.contains(previous) ? tabs : graph.contains(previous) ? graph : null;
+    const focused = tabs?.contains(previous) ? tabs : graph.contains(previous) ? graph : null;
     const children = new Map();
     const buttons = [];
     for (const item of nodes.values()) {
       if (!children.has(item.parent)) children.set(item.parent, []);
       children.get(item.parent).push(item);
-      if (closed.has(item.id)) continue;
+      if (!tabs || closed.has(item.id)) continue;
       const group = document.createElement('span');
       group.className = 'agent-tab';
       const tab = control(item.name, 'select', item.id, () => select(item.id));
@@ -122,18 +122,18 @@ export function agentNavigation({tabs, graph, select, tint}) {
       }
       return li;
     }
-    tabs.replaceChildren(...buttons);
+    tabs?.replaceChildren(...buttons);
     graph.replaceChildren(...(nodes.has(root) ? [branch(nodes.get(root))] : []));
     if (focused) {
       const same = [...focused.querySelectorAll('button')].find(b =>
         b.dataset.id === previous.dataset.id && b.dataset.action === previous.dataset.action);
-      (same || tabs.querySelector('[aria-current="true"]'))?.focus({preventScroll:true});
+      (same || (tabs || graph).querySelector('[aria-current="true"]'))?.focus({preventScroll:true});
     }
   }
   return {
     reveal(id) { remember(id, false); },
     update(scope, rootId, selectedId, entries) {
-      const key = scope && rootId ? 'belltower.agent-tabs.' + JSON.stringify([scope,rootId]) : null;
+      const key = tabs && scope && rootId ? 'belltower.agent-tabs.' + JSON.stringify([scope,rootId]) : null;
       if (key !== storageKey || rootId !== root) {
         storageKey = key; closed = new Set();
         if (key) closed = readClosed();
@@ -143,7 +143,7 @@ export function agentNavigation({tabs, graph, select, tint}) {
       for (const item of entries) {
         if (item.id === current || item.id === root || needsAttention(item.status)) remember(item.id, false);
       }
-      const next = JSON.stringify([current, entries]);
+      const next = JSON.stringify([root, current, entries]);
       if (next === signature) return;
       signature = next;
       nodes = new Map(entries.map(item => [item.id,item]));

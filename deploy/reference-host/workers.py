@@ -27,6 +27,7 @@ class Workers:
         self.server, self.image, self.connection = server, image, connection
         self.provider_dir = self.root / "provider"
         self.active = {}
+        self.starting = {}
         self.lock = asyncio.Lock()
 
     def controller_connection_args(self):
@@ -84,10 +85,27 @@ class Workers:
                      (SELECT 1 FROM events WHERE events.session_id = sessions.session_id))"""
             )]
 
+    def prepare(self, space):
+        # Start only a newly authorized sandbox, while the client reconnects.
+        # The first request joins this startup. Later requests can retry a failure.
+        if str(uuid.UUID(space)) != space or space in self.starting:
+            return
+
+        def finished(task):
+            self.starting.pop(space, None)
+            if not task.cancelled():
+                task.exception()  # No waiter if the user left during startup.
+
+        task = self.starting[space] = asyncio.create_task(self._open(space))
+        task.add_done_callback(finished)
+
     async def get(self, space):
         if str(uuid.UUID(space)) != space:
             raise ValueError("Invalid workspace.")
         try:
+            startup = self.starting.get(space)
+            if startup:
+                return await asyncio.shield(startup)
             return await self._open(space)
         except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
             raise WorkspaceStartError() from error
@@ -204,6 +222,9 @@ class Workers:
     async def remove(self, space):
         if str(uuid.UUID(space)) != space:
             raise ValueError("Invalid workspace.")
+        startup = self.starting.get(space)
+        if startup:
+            await asyncio.gather(asyncio.shield(startup), return_exceptions=True)
         async with self.lock:
             current = self.active.pop(space, None)
             if current and current[0].returncode is None:
@@ -229,6 +250,7 @@ class Workers:
                 await asyncio.to_thread(shutil.rmtree, folder)
 
     async def close(self):
+        await asyncio.gather(*self.starting.values(), return_exceptions=True)
         for proc, _, _ in self.active.values():
             if proc.returncode is None:
                 proc.terminate()

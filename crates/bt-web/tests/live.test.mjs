@@ -357,12 +357,12 @@ test('task total uses the native aggregate and subagent selection uses its own r
     calls_without_usage:0,turn_duration_ms:3661000,models:['shared']};
   const snapshot = {root_session_id:'root', total, sessions:[{session_id:'root'}, {session_id:'child', usage:child}]};
   assert.deepEqual(taskUsage(snapshot,'root'), {
-    tokens:'1,734+ tokens', price:'$0.002 settled · 1 charge pending', time:'1d 1h 1m 1s',
-    tools:'7 tool calls', models:'1 model', modelNames:'shared', subagents:'1 subagent',
+    tokens:'1,734+ tokens', shortTokens:'1.7K+', compactPrice:'$0.002 + …', price:'$0.002 settled · 1 charge pending', time:'1d 1h 1m 1s',
+    tools:'7 tool calls', toolCount:7, calls:'3 model calls', models:'1 model', modelNames:'shared', subagents:'1 subagent',
   });
   assert.deepEqual(taskUsage(snapshot,'child'), {
-    tokens:'234 tokens', price:'$0.00', time:'1h 1m 1s',
-    tools:'3 tool calls', models:'1 model', modelNames:'shared', subagents:null,
+    tokens:'234 tokens', shortTokens:'234', compactPrice:'$0.00', price:'$0.00', time:'1h 1m 1s',
+    tools:'3 tool calls', toolCount:3, calls:'1 model call', models:'1 model', modelNames:'shared', subagents:null,
   });
   assert.equal(taskUsage({...snapshot, total:{...total, calls_without_usage:3}},'root').tokens, 'Tokens unreported');
   assert.equal(taskUsage(snapshot,'unknown'),null);

@@ -27,6 +27,9 @@
     <symbol id="i-bell" viewBox="0 0 24 24"><path d="M5 17h14l-2-3v-4a5 5 0 0 0-10 0v4l-2 3Zm5 3h4"/></symbol>
     <symbol id="i-members" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 19v-2a6 6 0 0 1 12 0v2m0-14a3 3 0 0 1 0 6m2 2a5 5 0 0 1 4 5"/></symbol>
     <symbol id="i-computer" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="12" rx="2"/><path d="M2 20h20"/></symbol>
+    <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="9" r="3"/><path d="M5.7 18.4a7.7 7.7 0 0 1 12.6 0"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><path d="M14 14a6 6 0 1 0-4-4l-7 7v4h4v-3h3v-2z"/><circle cx="16.5" cy="7.5" r=".8"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M2.5 12h19"/></symbol>
   </svg>
   <p class="loading" id="loading" role="status">Opening Belltower…</p>
   <aside id="message-notice" aria-label="Message notification" hidden>
@@ -42,12 +45,13 @@
       <header class="task-header chat-header">
         <div class="task-heading">
           <div>
-            <div class="title-row"><h1 id="title"></h1></div>
+            <div class="title-row"><h1><button type="button" id="title" aria-expanded="false" aria-controls="chat-menu"></button></h1></div>
             <p class="recording" id="recording">Recorded <span aria-hidden="true">·</span> <time id="date"></time></p>
             <p class="recording" id="workspace-status" role="status" hidden></p>
           </div>
         </div>
         <div class="task-actions">
+          <button id="back" class="text-button" type="button" hidden>↖ Parent turn</button>
 
           <span id="export-status" role="status" aria-atomic="true"></span>
         </div>
@@ -59,7 +63,7 @@
     </div>
     <aside class="sidebar" id="sidebar" aria-label="Chat navigation">
       <div class="tray-divider" id="chat-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Chat list width" aria-controls="sidebar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="30" title="Drag to resize · Use left and right arrow keys"></div>
-      <header class="sidebar-header"><span id="brand-name">Belltower</span><strong id="workspace-name" hidden></strong><button type="button" id="manage-space" class="icon-control" aria-label="Host menu" title="Host menu" aria-controls="workspace-menu" aria-expanded="false" hidden><svg class="glyph" aria-hidden="true"><use href="#i-more"></use></svg></button></header>
+      <header class="sidebar-header"><span id="brand-name">Belltower</span><strong id="workspace-name" hidden></strong><button type="button" id="manage-space" class="text-button" aria-controls="workspace-menu" aria-expanded="false" hidden>Sandbox</button></header>
       <button id="new-chat" class="new-chat" type="button"><svg class="glyph" aria-hidden="true"><use href="#i-edit"></use></svg>New chat</button>
       <div class="sidebar-content">
         <h2 id="chats-title">Chats</h2>
@@ -76,6 +80,56 @@
         <button class="icon-control" id="settings" type="button" aria-label="Settings" title="Settings" aria-controls="settings-page"><svg class="glyph" aria-hidden="true"><use href="#i-settings"></use></svg></button>
       </footer>
     </aside>
+    <section id="settings-page" aria-label="Settings" hidden>
+      <nav class="settings-nav" aria-label="Settings sections">
+        <div class="settings-heading">
+          <button id="leave-settings" type="button" class="home-link"><svg class="glyph" aria-hidden="true"><use href="#i-back"></use></svg>Back to app</button>
+          <label class="settings-search"><svg class="glyph" aria-hidden="true"><use href="#i-search"></use></svg><input id="settings-filter" type="search" aria-label="Find a setting" placeholder="Search settings" autocomplete="off"></label>
+        </div>
+        <span class="settings-category">Profile</span>
+        <a href="#settings/account" data-keywords="profile display name identity member sign out"><svg class="glyph" aria-hidden="true"><use href="#i-person"></use></svg>Account</a>
+        <span class="settings-category">App</span>
+        <a href="#settings/general" data-keywords="enter send timestamps approval tools"><svg class="glyph" aria-hidden="true"><use href="#i-settings"></use></svg>General</a>
+        <a href="#settings/keys" data-keywords="providers models credentials web search fetch OpenSci Keychain"><svg class="glyph" aria-hidden="true"><use href="#i-key"></use></svg>API keys</a>
+        <a href="#settings/workspaces" data-keywords="connections host directory join create"><svg class="glyph" aria-hidden="true"><use href="#i-computer"></use></svg>Hosts</a>
+        <small id="settings-no-match" role="status" hidden>No matching settings</small>
+      </nav>
+      <div class="settings-content">
+        <section id="settings-account" hidden><h2 tabindex="-1">Account</h2>
+          <p class="section-hint">Your identity on this host.</p>
+          <dl class="account-info">
+            <div><dt>Display name</dt><dd><span id="account-name"></span> <button class="text-button" id="account-edit" type="button" hidden>Edit</button></dd></div>
+            <div id="account-id-row" hidden><dt>ORCID iD</dt><dd id="account-id"></dd></div>
+            <div><dt>Host</dt><dd id="account-space"></dd></div>
+            <div><dt>Provider keys</dt><dd><a id="personal-provider-keys" href="#settings/keys">Manage API keys</a></dd></div>
+          </dl>
+          <form id="signout" action="/auth/logout" method="post" hidden><button class="control">Sign out</button></form>
+        </section>
+        <section id="settings-general"><h2 tabindex="-1">General</h2>
+          <p class="section-hint">How you send messages and review agent activity.</p>
+          <label><span>Press Enter to send</span><input id="enter-to-send" type="checkbox"></label>
+          <label><span>Show timestamps</span><input id="show-timestamps" type="checkbox"></label>
+          <label id="chat-approval-setting" hidden><span>Automatically approve tools in this chat</span><input id="chat-auto-approve" type="checkbox"></label>
+        </section>
+        <section id="settings-workspaces" hidden><h2 tabindex="-1">Hosts</h2>
+          <p class="section-hint">Choose where to run a chat or connect to another host.</p>
+          <div id="workspace-directory"><a id="connections-directory" href="https://opensci.chat/connect/account">Open host directory</a></div>
+        </section>
+        <section id="settings-keys" hidden>
+          <h2 tabindex="-1">API keys</h2>
+          <p id="key-location" role="status"></p>
+          <div id="key-access"></div>
+          <div id="key-groups" hidden>
+            <div class="table-scroll"><table id="key-commands" aria-label="API keys">
+              <thead><tr><th scope="col">Provider</th><th scope="col">Use</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+            </table></div>
+            <div class="key-tools"><div id="key-new"></div>
+              <button type="button" class="home-link" id="browse-models" hidden>Browse models</button></div>
+            <p class="key-note"><span id="search-test-note">Testing a web search key runs one search. </span>Direct web fetch needs no key.</p>
+          </div>
+        </section>
+      </div>
+    </section>
     <main class="workspace" id="workspace" aria-labelledby="title">
       <section class="chat" aria-label="Conversation">
         <div class="thread" id="thread" tabindex="0" aria-label="Session chat"></div>
@@ -91,29 +145,21 @@
         <div class="agent-activity" id="agent-activity" role="status" hidden></div>
         <div class="live-actions" id="live-actions" hidden></div>
         <form class="composer" id="composer">
-          <div class="session-switcher" id="session-header">
-            <nav id="sessions" aria-label="Task sessions"></nav>
-            <button id="add-agent" class="icon-control" type="button" aria-label="New subagent" title="New subagent" aria-haspopup="dialog" hidden><svg class="glyph" aria-hidden="true"><use href="#i-plus"></use></svg></button>
-            <button id="show-agent-graph" class="icon-control" type="button" aria-label="Agent graph" title="Agent graph" aria-controls="graph-panel" hidden><svg class="glyph" aria-hidden="true"><use href="#i-graph"></use></svg></button>
-            <button id="back" class="text-button" type="button" hidden>↖ Parent turn</button>
-          </div>
-          <div id="session-usage" role="group" aria-label="Task usage" hidden>
-            <div class="usage-content">
-              <div id="usage-metrics" hidden>
-                <div class="usage-group">
-                  <span id="usage-scope"></span>
-                  <span class="usage-amount"><strong id="usage-tokens" title="Tokens reported by model providers"></strong> <span id="usage-price" title="Model charges in USD. Estimates and pending charges are labeled."></span></span>
-                  <span id="usage-time" title="Sum of recorded turn durations, including concurrent turns"></span>
-                </div>
-                <div class="usage-group usage-counts">
-                  <span id="usage-tools" title="Recorded tool calls"></span>
-                  <span id="usage-models"></span>
-                  <button type="button" id="usage-subagents" class="text-button" title="Open subagent graph" aria-controls="graph-panel" hidden></button>
-                </div>
-              </div>
-              <span id="usage-notice" hidden></span>
+          <div class="chat-context" aria-label="Chat context" role="group">
+            <span class="workspace-caption"><svg class="glyph" aria-hidden="true"><use href="#i-computer"></use></svg><span id="chat-workspace-label"></span></span>
+            <button type="button" id="chat-folder" class="context-chip" aria-expanded="false" aria-controls="folder-menu"><svg class="glyph" aria-hidden="true"><use href="#i-folder"></use></svg><span></span></button>
+            <details id="task-people">
+            <summary id="participants" aria-label="Chat participants"><svg class="glyph" aria-hidden="true"><use href="#i-members"></use></svg><span></span></summary>
+            <div class="roster">
+              <h2>In this chat</h2>
+              <div id="people"><div id="humans"></div><div id="agents"></div></div>
+              <button type="button" id="invite-members" class="sidebar-item" hidden>Invite someone…</button>
             </div>
-            <button id="edit-budget" class="text-button" type="button" aria-haspopup="dialog" hidden>Limits</button>
+          </details>
+            <button type="button" id="session-usage" aria-controls="usage-details" aria-expanded="false" hidden>
+              <span id="usage-metrics" hidden><span id="usage-tokens"></span><span id="usage-short"></span> <span id="usage-price"></span></span>
+              <span id="usage-notice" hidden></span>
+            </button>
           </div>
           <div class="compose-box">
             <div id="mention-options" role="listbox" aria-label="Mention someone" hidden></div>
@@ -121,27 +167,15 @@
             <button id="remove-image" type="button" class="compose-control" hidden></button>
             <textarea aria-autocomplete="list" aria-controls="mention-options" id="message-input" rows="2" aria-label="Message" placeholder="Write a message…"></textarea>
             <div class="compose-actions">
-              <button type="button" id="attach-image" class="compose-control" aria-label="Attach image" title="Attach image" hidden>＋</button>
+              <button type="button" id="attach-image" class="compose-control" aria-label="Add to chat" title="Add to chat" hidden><svg class="glyph" aria-hidden="true"><use href="#i-plus"></use></svg></button>
               <button type="button" id="mention-agent" class="compose-control" aria-label="Mention someone" title="Mention someone" hidden>@</button>
               <button type="button" id="reply-enable-search" class="compose-control" hidden>Enable web search</button>
               <span id="compose-status" role="status">Only in this browser</span>
-              <label id="chat-reasoning" class="effort-choice" hidden><select aria-label="Reasoning level"></select></label>
               <button type="button" id="change-model" class="compose-control" aria-haspopup="dialog" hidden></button>
+              <label id="chat-reasoning" class="effort-choice" hidden><select aria-label="Reasoning level"></select></label>
               <button type="button" id="stop-turn" class="control" title="Stop this turn" aria-label="Stop this turn" hidden>■ Stop</button>
               <button id="send-message" type="submit" disabled aria-label="Send message" title="Send message">↑</button>
             </div>
-          </div>
-          <div class="chat-context" aria-label="Chat context" role="group">
-            <span class="workspace-caption"><svg class="glyph" aria-hidden="true"><use href="#i-computer"></use></svg><span id="chat-workspace-label"></span></span>
-            <button type="button" id="chat-folder" class="context-chip" aria-expanded="false" aria-controls="folder-menu"><svg class="glyph" aria-hidden="true"><use href="#i-folder"></use></svg><span></span></button>
-            <details id="task-people">
-            <summary id="participants" aria-label="Chat participants"></summary>
-            <div class="roster">
-              <h2>In this chat</h2>
-              <div id="people"><div id="humans"></div><div id="agents"></div></div>
-              <button type="button" id="invite-members" class="sidebar-item" hidden>Invite to host…</button>
-            </div>
-          </details>
           </div>
         </form>
       </section>
@@ -174,6 +208,7 @@
       </form>
       <datalist id="file-paths"></datalist>
       <section id="browser-home" aria-label="New tab">
+        <p id="browser-empty" hidden></p>
         <form id="launch-form"><svg class="glyph" aria-hidden="true"><use href="#i-search"></use></svg><input id="launch-address" aria-label="Search project files" placeholder="Search project files" list="file-paths" autocomplete="off" spellcheck="false"></form>
         <nav class="launch-actions" aria-label="Open in file browser">
           <button type="button" data-page="files"><svg class="glyph" aria-hidden="true"><use href="#i-folder"></use></svg>Files</button>
@@ -213,13 +248,14 @@
       </div>
     </aside>
   </div>
-  <div id="workspace-menu" class="dropdown" popover="auto" aria-label="Host actions"></div>
+  <div id="workspace-menu" class="dropdown" popover="auto" aria-label="Manage sharing and sandbox"></div>
   <div id="account-menu" class="dropdown" role="menu" popover="auto" aria-label="Your account">
     <div class="account-identity"><strong id="account-menu-name"></strong><small id="account-menu-workspace"></small></div>
     <p id="account-usage" hidden></p>
     <hr>
     <button class="sidebar-item" type="button" role="menuitem" data-section="account">Account</button>
     <button class="sidebar-item" type="button" role="menuitem" data-section="general">Settings</button>
+    <button class="sidebar-item" type="button" role="menuitem" data-section="keys">API keys</button>
     <button class="sidebar-item" type="button" role="menuitem" data-section="workspaces">Hosts</button>
   </div>
   <div id="chat-menu" class="dropdown" popover="auto" aria-label="Chat actions">
@@ -233,6 +269,19 @@
     <form id="rename-form" class="preferences" hidden><label for="chat-name">Chat name</label><input id="chat-name" maxlength="100" required><button class="control" type="submit">Save name</button><button class="text-button" type="button" id="cancel-rename">Cancel</button></form>
     <p id="chat-menu-status" role="status"></p>
   </div>
+  <div id="usage-details" class="dropdown" popover="auto" role="group" aria-labelledby="usage-scope">
+    <header><strong id="usage-scope"></strong><button id="edit-budget" class="text-button" type="button" aria-haspopup="dialog" hidden>Limits</button></header>
+    <div id="usage-totals">
+      <span id="usage-cost"></span>
+      <span id="usage-time" title="Sum of recorded turn durations, including concurrent turns"></span>
+      <span id="usage-tools"></span>
+      <span id="usage-tool-names"></span>
+      <span id="usage-models"></span>
+      <div id="usage-sessions"></div>
+    </div>
+    <button type="button" id="usage-subagents" class="sidebar-item" aria-controls="graph-panel" hidden></button>
+    <button id="add-agent" class="sidebar-item" type="button" aria-haspopup="dialog" hidden>New subagent</button>
+  </div>
   <div id="folder-menu" class="dropdown" popover="auto" aria-label="Chat folder">
     <strong></strong><button id="browse-chat-folder" type="button" class="sidebar-item">Open in file browser</button>
   </div>
@@ -241,21 +290,23 @@
     <header class="dialog-header"><h2 id="spaces-title">Hosts</h2><form method="dialog"><button class="control">Close</button></form></header>
     <div class="scope-options" id="space-list"></div>
     <form id="space-form" class="preferences" hidden>
-      <label for="space-name">Container name (optional)</label><input id="space-name" maxlength="60" placeholder="New container">
+      <label for="space-name">Sandbox name (optional)</label><input id="space-name" maxlength="60" placeholder="New sandbox">
       <label for="space-members">People (optional)</label><input id="space-members" placeholder="Names separated by commas" maxlength="240">
       <small>Saved in this browser. No invitations are sent.</small>
-      <button class="control" type="submit">Create container</button>
+      <button class="control" type="submit">Create sandbox</button>
     </form>
   </dialog>
   <dialog id="audience-dialog" class="scope-dialog" aria-labelledby="audience-title">
-    <header class="dialog-header"><h2 id="audience-title">Chat audience</h2><form method="dialog"><button class="control">Close</button></form></header>
+    <header class="picker-search"><h2 id="audience-title">Chat members</h2>
+      <form method="dialog"><button aria-label="Close member picker">×</button></form></header>
     <form id="audience-form" class="scope-options">
-      <label><input type="radio" name="audience" value="everyone">All members</label>
-      <label><input type="radio" name="audience" value="solo">Just me</label>
-      <label><input type="radio" name="audience" value="people">Specific people</label>
-      <div id="audience-people" hidden></div>
+      <label><input type="radio" name="audience" value="solo">Only you</label>
+      <label><input type="radio" name="audience" value="everyone">All members <small>Including future members</small></label>
+      <input id="people-search" type="search" placeholder="Find a person" aria-label="Find a person" autocomplete="off">
+      <div id="audience-people"></div>
       <p>Audience preview on this device.</p>
-      <button id="apply-audience" class="control" type="submit">Start new chat</button>
+      <footer><button type="button" class="text-button audience-invite">Invite someone…</button>
+        <button id="apply-audience" class="control" type="submit">Start new chat</button></footer>
     </form>
   </dialog>
   <dialog id="setup-dialog" aria-labelledby="setup-title">
@@ -308,7 +359,7 @@
     <header class="dialog-header">
       <button class="control" id="back-models" type="button" aria-label="Back to models" title="Back to models" hidden>←</button>
       <h2 id="model-title">Change model</h2>
-      <button class="control" id="close-model" type="button">Close</button>
+      <button class="control" id="close-model" type="button" aria-label="Close model picker">×</button>
     </header>
     <div class="preferences" id="model-form">
       <section id="model-choice" aria-label="Models">
@@ -344,51 +395,6 @@
       <button class="control" type="submit">Save profile</button>
     </form>
   </dialog>
-  <section id="settings-page" aria-label="Settings" hidden>
-    <nav class="settings-nav" aria-label="Settings sections">
-      <button id="leave-settings" type="button" class="text-button">← Back to chat</button><h1>Settings</h1>
-      <input id="settings-filter" type="search" aria-label="Find a setting" placeholder="Find a setting" autocomplete="off">
-      <a href="#settings/account" data-keywords="profile display name identity member sign out">Account</a>
-      <a href="#settings/general" data-keywords="enter send timestamps approval tools">General</a>
-      <a href="#settings/keys" data-keywords="providers models credentials web search fetch OpenSci Keychain">API keys</a>
-      <a href="#settings/workspaces" data-keywords="connections host directory join create">Hosts</a>
-      <small id="settings-no-match" role="status" hidden>No matching settings</small>
-    </nav>
-    <div class="settings-content">
-      <section id="settings-account" hidden><h2 tabindex="-1">Account</h2>
-        <dl class="account-info">
-          <div><dt>Display name</dt><dd><span id="account-name"></span> <button class="text-button" id="account-edit" type="button" hidden>Edit</button></dd></div>
-          <div id="account-id-row" hidden><dt>Participant ID</dt><dd id="account-id"></dd></div>
-          <div><dt>Host</dt><dd id="account-space"></dd></div>
-          <div><dt>Provider keys</dt><dd><a id="personal-provider-keys" href="#settings/keys">Manage API keys</a></dd></div>
-        </dl>
-        <form id="signout" action="/auth/logout" method="post" hidden><button class="control">Sign out</button></form>
-      </section>
-      <section id="settings-general"><h2 tabindex="-1">General</h2>
-        <label><span>Press Enter to send</span><input id="enter-to-send" type="checkbox"></label>
-        <label><span>Show timestamps</span><input id="show-timestamps" type="checkbox"></label>
-        <label id="chat-approval-setting" hidden><span>Automatically approve tools in this chat</span><input id="chat-auto-approve" type="checkbox"></label>
-      </section>
-      <section id="settings-workspaces" hidden><h2 tabindex="-1">Hosts</h2>
-        <div id="workspace-directory"><a id="connections-directory" href="https://opensci.chat/connect/account">Open host directory</a></div>
-      </section>
-      <section id="settings-keys" hidden>
-        <h2 tabindex="-1">API keys</h2>
-        <p id="key-location" role="status"></p>
-        <div id="key-access"></div>
-        <div id="key-groups" hidden>
-          <h3>Models<button type="button" class="home-link" id="browse-models" hidden>Browse models</button></h3>
-          <div id="model-key-commands"></div>
-          <h3>Web search</h3>
-          <div id="search-key-commands"></div>
-          <p>Testing a search key runs one search. Direct web fetch needs no key.</p>
-          <div id="other-account-keys"></div>
-        </div>
-        <p id="account-key-status" role="status"></p>
-        <a id="account-key-link" href="https://opensci.chat/connect/keys" target="_blank" rel="noopener noreferrer">Manage OpenSci keys ↗</a>
-      </section>
-    </div>
-  </section>
   <dialog id="inspector" aria-labelledby="inspector-title">
     <header class="dialog-header">
       <div>

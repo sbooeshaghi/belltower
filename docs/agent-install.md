@@ -11,9 +11,9 @@ curl -fsSL https://opensci.chat/install.sh | sh
 "$HOME/.local/bin/belltower" service status
 ```
 
-Use a regular SSH login. A fresh install verifies the release and leaves the private service stopped until sign-in. Chat works without Docker. Tools and files need a working engine and the verified Belltower worker. Prefer an existing rootless engine. Installing a system engine or changing Docker group membership can require an administrator. [Docker permissions](https://docs.docker.com/engine/install/linux-postinstall/)
+Use a regular SSH login. A fresh install verifies the release and leaves the private service stopped until sign-in. Belltower reuses a working local engine or prepares rootless Docker in the user's account when the host supports it. The installer does not change system packages, groups or privileges. No separate container setup command is required.
 
-For an unattended private install, use `sh -s -- --no-prompt`. To enable containers later with an existing engine, run `belltower service containers`. The service checks that it can access the engine that owns the workspace volumes.
+For private work in an existing project, change to the directory and run `belltower --native`. The agent then uses the host account's own permissions and programs. Choose an isolated folder for collaboration.
 
 ## 2. Set up and open a chat
 
@@ -23,7 +23,7 @@ For an unattended private install, use `sh -s -- --no-prompt`. To enable contain
 
 Select **Sign in with ORCID**. Over SSH, open the link on a trusted device, compare the code and approve. For a separate sign-in step, run `belltower login --device-auth`. Keep codes and keys private.
 
-1. Use `/setup model` to choose a provider and [approve a saved key for this installation](install.md#reuse-a-personal-key) or enter a new key.
+1. Use `/setup model` to choose a provider and [use a saved account key](install.md#reuse-a-personal-key) or enter a new key.
 2. Use `/setup search` to choose a web search provider.
 3. To make the host available remotely, use `/host`. Approve that host with the same ORCID. Sign-in by itself keeps remote access off.
 
@@ -31,7 +31,7 @@ If your first message needs a model, Belltower opens setup and keeps the draft. 
 
 ## 3. Connect from a Mac or browser
 
-In the Belltower Mac app, sign in with the approving ORCID. Open **New chat** and choose the host by name under the composer. Existing chats on that host appear alongside the chats on **This Mac**. You can also open the host link in a browser.
+In the Belltower Mac app, sign in with the approving ORCID. Open **New chat** and choose the host by name above the message box. Existing chats on that host appear alongside the chats on **This Mac**. You can also open the host link in a browser.
 
 Use `/invite` on the host to invite another person, then include them in the chat through **Members**. Guests on the native host can exchange messages. For shared tools and files, invite them to a container. Provider credentials stay on the host.
 

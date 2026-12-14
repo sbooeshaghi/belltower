@@ -86,13 +86,21 @@ pub(crate) fn run_host(action: &str, state: Option<PathBuf>) -> Result<()> {
     )
 }
 
-pub(crate) fn spawn_server(host: &str, port: u16, fresh_helpers: bool) -> Result<Child> {
-    let args = vec![
+pub(crate) fn spawn_server(
+    host: &str,
+    port: u16,
+    fresh_helpers: bool,
+    native: bool,
+) -> Result<Child> {
+    let mut args = vec![
         "--host".to_owned(),
         host.to_owned(),
         "--port".to_owned(),
         port.to_string(),
     ];
+    if native {
+        args.push("--native-only".into());
+    }
     spawn_binary("bt-server", "bt-server", &args, true, fresh_helpers)
 }
 

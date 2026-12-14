@@ -1,6 +1,7 @@
+import {composerCommands} from './composer.mjs';
 import {chooseAudience} from './preview.mjs';
 import {bindMentions, mentionOptions} from './mentions.mjs';
-import {attachmentPreview, button, element, showPicker} from './dom.mjs';
+import {attachmentPreview, button, dropdown, element, showPicker} from './dom.mjs';
 import {liveClient, ownedHosts, routerSubject, workspacePath, imageInput, messageId} from './live.mjs';
 
 import {timestamp} from './thread.mjs';
@@ -39,7 +40,7 @@ export function hostChatDirectory(hosted, listing, manage) {
   const hostIndex = account && 'belltower.hosts.v1.'+accountKey+'.';
   const prefix = 'belltower.recents.'+accountKey+'.', cache = 'belltower.conversations.'+accountKey+'.';
   const here = hosted.spaces.map(space => ({key:workspacePath+'?space='+encodeURIComponent(space.id), route:workspacePath,
-    id:space.id,name:space.name,device:Boolean(hosted.device),sharing:space.sharing,
+    id:space.id,name:space.name,native:space.native,hostFolders:space.host_folders,isolated:space.isolated,hostName:hosted.host_name,canCreate:hosted.can_create ?? hosted.account.can_manage_provider_keys,device:Boolean(hosted.device),sharing:space.sharing,
     ownerName:space.owner === subject ? 'You' : hosted.members.find(person => person.subject === space.owner)?.name || space.owner}));
   const directory = [...here];
   if (!desktop && hostIndex) {
@@ -53,8 +54,12 @@ export function hostChatDirectory(hosted, listing, manage) {
     } catch {}
   }
   let hosts = [];
+  const archiveKey = 'belltower.archived.'+accountKey+'.';
   const current = here.find(e => e.id === active);
   for (const e of directory) {
+    const ids = storedList(archiveKey+e.key) || [];
+    e.archived = ids.includes('*');
+    e.archivedChats = ids;
     e.recent = storedList(prefix+e.key) || [];
     e.catalog = storedList(cache+e.key);
   }
@@ -74,6 +79,14 @@ export function hostChatDirectory(hosted, listing, manage) {
     },
     manage, join:document.getElementById('draft-join')?.hidden ? null : () => document.getElementById('draft-join')?.click(),
     create:() => document.getElementById('draft-new-workspace')?.click(),
+    archive(key,mode) {
+      const entry = directory.find(e => e.key === key);
+      if (!entry) return;
+      entry.archived = mode === 'hide';
+      entry.archivedChats = mode === 'chats' ? (entry.catalog || []).filter(i => i.kind === 'chat').map(i => i.id) : [];
+      saveList(archiveKey+key,entry.archived ? ['*'] : entry.archivedChats);
+      paint();
+    },
     remember:(key,recent) => saveList(prefix+key,recent),
   });
   const paint = () => { if (show) show(directory,current.key,hosts); };
@@ -89,7 +102,7 @@ export function hostChatDirectory(hosted, listing, manage) {
       row.textContent = json;
     } else { saveList(cache+entry.key,items); paint(); }
   }
-  const update = live => publish(current,conversationItems(live,live.members || hosted.members,subject));
+  const update = live => publish(current,conversationItems(live,current.hostFolders ? [] : live.members || hosted.members,subject));
   update(listing);
   let loading = false;
   async function refresh() {
@@ -100,7 +113,7 @@ export function hostChatDirectory(hosted, listing, manage) {
         try {
           const list = await client.json('/w/'+encodeURIComponent(e.id)+'/chats?view=directory&activity_for='+encodeURIComponent(subject));
           const members = list.members || (await client.json('/api/workspace?space='+encodeURIComponent(e.id))).hosted.members;
-          publish(e,conversationItems(list,members,subject));
+          publish(e,conversationItems(list,e.hostFolders ? [] : members,subject));
         } catch (error) {
           if ([401,403,404].includes(error.status)) publish(e,[]);
         }
@@ -119,36 +132,69 @@ export function hostChatDirectory(hosted, listing, manage) {
         paint(); break;
       }
     });
-    if (account) ownedHosts().then(list => { hosts = list; paint(); }).catch(() => {});
+    if (account) {
+      const updateHosts = () => {
+        if (!document.hidden) ownedHosts(directory).then(list => { hosts = list; paint(); }).catch(() => {});
+      };
+      updateHosts();
+      setInterval(updateHosts, 30000);
+      document.addEventListener('visibilitychange',updateHosts);
+    }
   }
   return update;
 }
 
 // Browse the selected workspace without creating a chat or accessing another chat's history.
 function projectPicker(dialog, projectBase, listProjects, choose) {
-  const title = dialog.querySelector('h2'), path = dialog.querySelector('output');
+  const search = dialog.querySelector('input'), path = dialog.querySelector('output');
   const list = dialog.querySelector('ul'), status = dialog.querySelector('[role=status]');
-  const [back, close, more, use] = dialog.querySelectorAll('button');
+  const [close, back, use, more] = dialog.querySelectorAll('button');
+  function filter() {
+    const term = search.value.trim().toLocaleLowerCase();
+    for (const row of list.children) {
+      const name = row.textContent.toLocaleLowerCase();
+      row.hidden = !name.includes(term) || (name.startsWith('.') && !term.startsWith('.'));
+    }
+    if (list.childElementCount && !use.disabled) status.textContent = list.querySelector('li:not([hidden])') ? '' :
+      term ? 'No matching folders here' : '';
+  }
+  search.oninput = filter;
+  search.onkeydown = event => {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      list.querySelector('li:not([hidden]) button')?.focus();
+    }
+  };
   let folder = '', cursor, revision = 0;
   async function load(next, append = false) {
     const current = ++revision;
-    if (!append) { folder = next; cursor = null; list.replaceChildren(); list.scrollTop = 0; }
-    use.textContent = 'Use this folder';
-    path.textContent = folder ? '/'+folder : '/';
+    if (list.contains(document.activeElement) || document.activeElement === more || (document.activeElement === back && !next)) search.focus();
+    if (!append) {
+      folder = next; cursor = null; list.replaceChildren(); list.scrollTop = 0;
+      if (search.value) {
+        search.value = '';
+        search.dispatchEvent(new Event('input')); // Reset the sandbox list as well.
+      }
+    }
+    path.textContent = folder || path.dataset.root;
     path.title = projectBase+(folder ? '/'+folder : '');
     status.textContent = 'Loading folders…';
-    use.disabled = more.disabled = true; more.hidden = true; back.disabled = !folder;
+    use.disabled = more.disabled = true; more.hidden = true; back.hidden = !folder;
     try {
       const data = await listProjects(folder,append ? cursor : '');
       if (!dialog.open || current !== revision) return;
       for (const name of data.folders) {
-        const row = element('li'), button = element('button',name,'folder-choice');
+        if (name === '.belltower' && !folder) continue;
+        const row = element('li'), button = element('button',null,'folder-choice');
+        const icon = dialog.querySelector('#local-folder svg').cloneNode(true);
+        button.append(icon,element('span',name));
         button.type = 'button'; button.onclick = () => load(folder ? folder+'/'+name : name);
         row.append(button); list.append(row);
       }
       cursor = data.after;
       more.hidden = !cursor; more.disabled = false; use.disabled = false;
-      status.textContent = !list.children.length && !cursor ? 'No subfolders' : '';
+      status.textContent = folder && !list.children.length && !cursor ? 'No subfolders' : '';
+      filter();
     } catch (error) {
       if (!dialog.open || current !== revision) return;
       status.textContent = error.message;
@@ -162,36 +208,45 @@ function projectPicker(dialog, projectBase, listProjects, choose) {
   back.onclick = () => load(folder.split('/').slice(0,-1).join('/'));
   more.onclick = () => load(folder,true);
   use.onclick = () => { choose(folder); dialog.close(); };
-  return (selected, anchor) => { showPicker(dialog, anchor); title.focus(); void load(selected); };
+  return (selected, anchor) => {
+    search.value = '';
+    showPicker(dialog, anchor);
+    search.focus();
+    if (listProjects) void load(selected);
+  };
 }
 
 // A draft belongs to one authenticated workspace. No user text goes in the route.
-export function newChatComposer({hosted, personal, modelOnly=false, sandbox=false, projectBase = '/workspace', workspaceActions = {}, storageKey, name, refresh, create, resume, post, opened, enterToSend, listProjects, connection, pickModel, configure, editLimits, reasoningOptions, setEffort}) {
+export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=false, sandbox=false, projectBase = '/workspace', workspaceActions = {}, storageKey, name, refresh, create, resume, post, opened, enterToSend, listProjects, connection, pickModel, configure, editLimits, reasoningOptions, setEffort}) {
   const panel = element('main', null, 'workspace new-conversation');
   panel.id = 'chat-draft'; panel.hidden = true;
   panel.setAttribute('aria-labelledby', 'draft-title');
   panel.innerHTML = `<div class="draft-welcome"><h1 id="draft-title">What are you working on?</h1></div>
     <form class="draft-form"><div class="draft-card">
-    <div class="draft-usage" role="group" aria-label="New task usage"><span>0 tokens <small>($0)</small></span>
-      <button type="button" class="text-button" id="draft-limits" aria-haspopup="dialog">Limits</button></div>
+    <div class="chat-context draft-context" role="group" aria-label="Chat context">
+      <div id="draft-destination"></div>
+      <div class="draft-folder">
+        <button class="context-chip" type="button" id="draft-project" aria-haspopup="dialog" aria-expanded="false"><svg class="glyph" aria-hidden="true"><use href="#i-folder"></use></svg><span hidden></span><strong></strong></button>
+        <button type="button" id="draft-clear-folder" aria-label="Use a new chat folder" title="Use a new chat folder" hidden>×</button>
+      </div>
+      <button class="context-chip" type="button" id="draft-audience" aria-haspopup="dialog" aria-expanded="false"><svg class="glyph" aria-hidden="true"><use href="#i-members"></use></svg><strong></strong></button>
+      <button type="button" class="home-link" id="draft-limits" aria-haspopup="dialog">Limits</button>
+    </div>
     <div class="compose-box">
       <div id="draft-mentions" role="listbox" aria-label="Mention someone" hidden></div>
       <input id="draft-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+      <div id="draft-restore-image" hidden><span role="status"></span> <button type="button" class="text-button">Discard image</button></div>
       <button id="draft-remove" type="button" class="compose-control" hidden></button>
       <textarea id="draft-input" rows="2" aria-label="First message" aria-autocomplete="list" aria-controls="draft-mentions" placeholder="Ask a question or describe a task…"></textarea>
-      <div class="compose-actions"><button class="compose-control" id="draft-attach" type="button" aria-label="Attach image">＋</button>
+      <div class="compose-actions"><button class="compose-control" id="draft-attach" type="button" aria-label="Add to chat" title="Add to chat"><svg class="glyph" aria-hidden="true"><use href="#i-plus"></use></svg></button>
         <button class="compose-control" id="draft-mention" type="button" aria-label="Mention someone">@</button>
-        <label id="draft-reasoning" class="effort-choice" hidden><select aria-label="Reasoning level"></select></label>
         <button id="draft-model" class="compose-control" type="button" aria-haspopup="dialog">Model</button>
+        <label id="draft-reasoning" class="effort-choice" hidden><select aria-label="Reasoning level"></select></label>
         <button id="draft-send" type="submit" aria-label="Send first message" title="Send message">↑</button></div>
-    </div><div class="chat-context draft-context" role="group" aria-label="Chat context">
-      <div id="draft-destination"></div>
-      <button class="context-chip" type="button" id="draft-project" aria-haspopup="dialog" aria-expanded="false"><svg class="glyph" aria-hidden="true"><use href="#i-folder"></use></svg><strong></strong></button>
-      <button class="context-chip" type="button" id="draft-audience" aria-haspopup="dialog" aria-expanded="false"><svg class="glyph" aria-hidden="true"><use href="#i-members"></use></svg><strong></strong></button>
     </div></div><p id="draft-status" role="status"></p>
   </form>
   <div hidden>
-    <button id="draft-new-workspace" type="button">New container</button>
+    <button id="draft-new-workspace" type="button">New sandbox</button>
     <button id="draft-join" type="button">Join via link</button>
     <button id="draft-invite" type="button">Invite people</button>
   </div>
@@ -202,12 +257,19 @@ export function newChatComposer({hosted, personal, modelOnly=false, sandbox=fals
       <footer><button type="button" class="home-link">Cancel</button><button class="control">Open link</button></footer>
     </form>
   </dialog>
-  <dialog id="draft-project-dialog" class="project-picker" aria-labelledby="project-title">
-    <header><h2 id="project-title" tabindex="-1">Choose project folder</h2></header>
-    <div class="folder-location"><button type="button" aria-label="Parent folder">↑</button><output></output>
-    <button type="button" aria-label="Close folder picker">×</button></div>
+  <dialog id="draft-project-dialog" class="project-picker" aria-label="Folder or sandbox">
+    <header class="picker-search"><svg class="glyph" aria-hidden="true"><use href="#i-search"></use></svg>
+      <input id="project-filter" type="search" aria-label="Search folders and sandboxes" placeholder="Search folders and sandboxes" autocomplete="off" spellcheck="false" autofocus>
+      <button type="button" aria-label="Close folder picker">×</button></header>
+    <div class="folder-location" id="project-location">
+      <button type="button" aria-label="Parent folder" title="Parent folder">←</button><output></output>
+      <button type="button" class="text-button">Use this folder</button></div>
     <ul aria-label="Folders"></ul><p role="status"></p>
-    <footer><button type="button" class="text-button" hidden>More folders</button><button type="button" class="control">Use this folder</button></footer>
+    <footer><button type="button" class="text-button" hidden>More folders</button></footer>
+    <div id="draft-environment" role="group" aria-label="Locations on this host" hidden></div>
+    <button type="button" class="folder-choice" id="new-isolated" hidden><svg class="glyph" aria-hidden="true"><use href="#i-plus"></use></svg>New chat folder</button>
+    <button type="button" class="folder-choice" id="local-folder" hidden><svg class="glyph" aria-hidden="true"><use href="#i-folder"></use></svg>Choose a folder on this Mac…</button>
+    <small id="native-note" hidden>Host folders are private. Tools use your access to files.</small>
   </dialog>`;
   document.getElementById('workspace').after(panel);
   const find = id => panel.querySelector('#'+id);
@@ -260,19 +322,34 @@ export function newChatComposer({hosted, personal, modelOnly=false, sandbox=fals
     const hint = element('p','Connect a model to start chatting. Web search is optional.');
     hint.id = 'connect-hint';
     panel.querySelector('.draft-welcome').append(hint,actions);
-    find('draft-mention').hidden = audience.hidden = true;
+    find('draft-mention').hidden = true;
+    audience.querySelector('strong').textContent = 'Only you';
+    const privacy = element('div',null,'dropdown');
+    privacy.popover = 'auto';
+    privacy.id = 'private-audience';
+    privacy.append(element('strong','Only you'),element('p','Choose a shared host to add members.'));
+    document.body.append(privacy);
+    const info = dropdown(privacy);
+    audience.removeAttribute('aria-haspopup');
+    audience.setAttribute('aria-controls',privacy.id);
+    audience.onclick = () => info.open(audience);
   }
   const key = storageKey + '.new-chat';
-  let readers = [], project = null, model = null, created, creation, attachment, budget = {}, effort = null, busy = false;
+  const recovery = find('draft-restore-image');
+  let missingImage;
+  let native = false, readers = [], project = null, model = null, created, creation, attachment, budget = {}, effort = null, busy = false;
   try {
     const draft = JSON.parse(sessionStorage.getItem(key));
     if (draft && typeof draft.text === 'string') {
       field.value = draft.text;
       readers = Array.isArray(draft.readers) ? draft.readers : null;
       project = typeof draft.project === 'string' ? draft.project : null;
+      native = Boolean(personal && hostFolders && draft.native && project?.startsWith('/'));
+      if (draft.native && !native) project = null;
       model = draft.model?.model_id ? draft.model : null;
       budget = draft.budget || {}; effort = draft.effort || null;
       creation = draft.creation;
+      missingImage = draft.image;
       if (draft.session && draft.branch) created = resume(draft.session,draft.branch);
       if (created) {
         created.draftModelApplied = draft.modelApplied === true;
@@ -280,10 +357,20 @@ export function newChatComposer({hosted, personal, modelOnly=false, sandbox=fals
       }
     }
   } catch { /* Drafts also work in memory. */ }
+  if (current?.host_folders) {
+    readers = [];
+    audience.hidden = true;
+    find('draft-mention').hidden = true;
+  }
   function save() {
     try {
-      if (field.value || readers === null || readers.length || project != null || model || effort || Object.keys(budget).length || created) sessionStorage.setItem(key, JSON.stringify({text:field.value,readers,project,model,budget,effort,
-        creation,session:created?.session.session_id,branch:created?.branch,modelApplied:created?.draftModelApplied,pending:!attachment ? created?.pendingPost : undefined}));
+      // A tab remembers how to retry, never the image bytes. Reattaching the
+      // same image reuses the original message ID after an uncertain response.
+      const image = attachment ? {hash:attachment.image.hash,type:attachment.image.media_type} : missingImage;
+      const pending = created?.pendingPost;
+      if (image || field.value || readers === null || readers.length || project != null || model || effort || Object.keys(budget).length || created) sessionStorage.setItem(key, JSON.stringify({text:field.value,readers,project,native,model,budget,effort,image,
+        creation,session:created?.session.session_id,branch:created?.branch,modelApplied:created?.draftModelApplied,
+        pending:pending && {...pending,attachment:undefined}}));
       else sessionStorage.removeItem(key);
     } catch {}
   }
@@ -291,22 +378,26 @@ export function newChatComposer({hosted, personal, modelOnly=false, sandbox=fals
   function update() {
     if (hosted) {
       const ids = new Set([hosted.account.subject,...(readers ?? hosted.members.map(person => person.subject))]);
-      audience.querySelector('strong').textContent = 'Members ('+ids.size+')'+(readers?.length === 0 ? ' · Only you' : '');
+      audience.querySelector('strong').textContent = readers?.length === 0 ? 'Only you' : 'Members ('+ids.size+')';
       audience.title = readers === null ? 'Everyone' : readers.length ? ['You', ...readers.map(name)].join(', ') : 'Only you';
+      audience.setAttribute('aria-label','Choose members · '+audience.querySelector('strong').textContent);
       audience.disabled = busy || Boolean(created);
     }
     const folder = find('draft-project');
-    folder.title = personal ? project || projectBase : project ? projectBase+'/'+project : projectBase;
-    folder.querySelector('strong').textContent = project == null ? 'New chat folder' : personal ? folder.title.split('/').pop() || '/' : folder.title;
-    folder.hidden = !personal && !hosted.project_folders;
-    if (modelOnly) {
-      folder.querySelector('strong').textContent = 'Chat only · no tools or files';
-      folder.title = 'Start Docker and reopen Belltower for isolated tools and files.';
-    } else if (sandbox) {
-      folder.title = projectBase+(project ? '/'+project : '');
-      folder.querySelector('strong').textContent = 'Sandbox · '+(project ?? 'New chat folder');
-    }
-    folder.disabled = modelOnly || busy || Boolean(created);
+    const root = native || (personal && !sandbox) ? project || projectBase : projectBase+(project ? '/'+project : '');
+    const place = native || current?.host_folders ? 'Host' : !textOnly && current && !current.native && current.name !== 'Personal' ? current.name : '';
+    const label = project == null ? 'New chat folder' : project === '' ? 'Chat folder' : root.split(/[\\/]/).pop() || '/';
+    const container = folder.querySelector('span');
+    container.hidden = !place;
+    container.textContent = place && place+' ·';
+    const pickerLabel = textOnly ? 'Choose a sandbox' : 'Choose folder or sandbox';
+    const unavailable = modelOnly && !native;
+    folder.title = textOnly || unavailable ? pickerLabel : (native || current?.host_folders ? 'Private host folder · ' : '') + root;
+    folder.querySelector('strong').textContent = textOnly ? 'Sandboxes' : unavailable ? 'Folder or sandbox' : label;
+    folder.hidden = Boolean(textOnly && hosted.spaces.length < 2 && !hosted.can_create);
+    folder.setAttribute('aria-label',textOnly || unavailable ? pickerLabel : [pickerLabel,place,label].filter(Boolean).join(' · '));
+    folder.disabled = busy || Boolean(created);
+    find('draft-clear-folder').hidden = folder.hidden || folder.disabled || project == null;
     const picker = find('draft-model'), conn = connection();
     if (personal) {
       if (!created && model && conn && model.connection_id !== conn.id) {
@@ -318,9 +409,9 @@ export function newChatComposer({hosted, personal, modelOnly=false, sandbox=fals
       hint.hidden = Boolean(conn || personal.checking) && !personal.modelLocked && !personal.failed;
       hint.textContent = personal.failed ? 'Could not check saved keys. Try again or send to retry.'
         : personal.modelLocked ? 'macOS may ask to use your saved key when you send.'
-        : 'Connect a model to start chatting. Web search is optional.';
+        : 'Connect a model on this Mac or choose a host below.';
       const actions = panel.querySelector('.welcome-actions');
-      actions.hidden = personal.checking;
+      actions.hidden = personal.checking || Boolean(conn && !personal.modelLocked && !personal.searchLocked && !personal.failed);
       find('connect-llm').textContent = conn ? personal.modelName+' ⌄' : personal.failed ? 'Retry' : 'Connect to LLM';
       find('connect-llm').title = conn ? 'Change model provider' : 'Connect to LLM';
       find('connect-llm').disabled = busy || Boolean(created);
@@ -329,7 +420,6 @@ export function newChatComposer({hosted, personal, modelOnly=false, sandbox=fals
       find('enable-search').hidden = !personal.searchLocked;
       find('enable-search').disabled = busy;
       find('enable-search').setAttribute('aria-label','Enable '+personal.search+' search');
-      panel.querySelector('.draft-usage').hidden = !conn;
     }
     const id = model?.model_id || conn?.default_model;
     picker.textContent = id ? id.split('/').at(-1) : 'Choose model';
@@ -341,25 +431,52 @@ export function newChatComposer({hosted, personal, modelOnly=false, sandbox=fals
     reasoningOptions(find('draft-reasoning'),conn?.id,id,model?.provider_endpoint,effort,
       value => { effort = value; save(); update(); },busy || Boolean(created));
     picker.hidden = Boolean(textOnly || (personal && !conn));
-    find('draft-limits').hidden = Boolean(textOnly);
+    find('draft-limits').hidden = picker.hidden;
     if (textOnly) find('draft-reasoning').hidden = true;
     field.readOnly = busy;
-    send.disabled = busy || (!field.value.trim() && !attachment);
+    recovery.hidden = !missingImage;
+    if (missingImage) recovery.firstElementChild.textContent = created?.pendingPost
+      ? 'Delivery unconfirmed. Reattach the original image to retry, or check the chat first.'
+      : 'Reattach your image to include it in this message.';
+    send.disabled = busy || Boolean(missingImage) || (!field.value.trim() && !attachment);
     find('draft-attach').disabled = busy;
     find('draft-mention').disabled = busy;
     const remove = find('draft-remove');
     attachmentPreview(remove,attachment); remove.disabled = busy;
-    find('draft-destination').inert = busy || Boolean(created);
+    find('draft-environment').inert = find('draft-destination').inert = busy || Boolean(created);
+    if (personal) audience.disabled = busy || Boolean(created);
   }
-  const people = () => personal ? [] : mentionOptions(hosted.members.filter(person => readers === null ||
+  const people = () => personal || current?.host_folders ? [] : mentionOptions(hosted.members.filter(person => readers === null ||
     person.subject === hosted.account.subject || readers.includes(person.subject)));
   if (hosted) bindMentions(field, find('draft-mention'), find('draft-mentions'), people, () => { save(); update(); }, !textOnly);
-  const openProject = projectPicker(find('draft-project-dialog'), projectBase, listProjects, folder => { project = folder; save(); update(); });
-  find('draft-project').onclick = async () => {
-    if (!personal || sandbox) return openProject(project || '',find('draft-project'));
+  function chooseFolder(folder, onMac = false) {
+    native = Boolean(onMac && hostFolders);
+    project = folder;
+    save(); update();
+  }
+  const projectDialog = find('draft-project-dialog');
+  const localFolder = personal && (hostFolders || (!sandbox && !modelOnly));
+  const canBrowse = !textOnly && !modelOnly && (personal ? sandbox : hosted.project_folders);
+  const openProject = projectPicker(projectDialog, projectBase, canBrowse ? listProjects : null, chooseFolder);
+  find('project-location').hidden = projectDialog.querySelector('ul').hidden = projectDialog.querySelector('footer').hidden = !canBrowse;
+  find('project-location').querySelector('output').dataset.root = current?.host_folders ? 'Host folders'
+    : current && !current.native ? current.name : sandbox ? 'Private sandbox' : 'Host folders';
+  find('local-folder').hidden = !localFolder;
+  find('native-note').hidden = !localFolder && !current?.host_folders;
+  find('new-isolated').hidden = !sandbox;
+  find('new-isolated').onclick = () => { chooseFolder(null); projectDialog.close(); field.focus(); };
+  if (textOnly) projectDialog.querySelector('[role=status]').textContent = 'This chat is for messages only. Choose a shared sandbox to work with files.';
+  else if (modelOnly) projectDialog.querySelector('[role=status]').textContent = personal
+    ? 'Isolation is unavailable. Choose a private Mac folder for tools, or chat without files.'
+    : 'Isolation is unavailable. Choose a private host folder for tools, or chat without files.';
+  find('draft-clear-folder').onclick = () => { chooseFolder(null); field.focus(); };
+  find('draft-project').onclick = () => openProject(native ? '' : project || '', find('draft-project'));
+  find('local-folder').onclick = async () => {
+    if (!localFolder) return;
+    projectDialog.close();
     try {
       const path = await window.webkit.messageHandlers.personal.postMessage('folder');
-      if (path) { project = path; save(); update(); }
+      if (path) chooseFolder(path, true);
       field.focus();
     } catch (error) { status.textContent = error.message; }
   };
@@ -370,17 +487,44 @@ export function newChatComposer({hosted, personal, modelOnly=false, sandbox=fals
         choose(settings) { if (model?.model_id !== settings.model_id || model?.provider_endpoint !== settings.provider_endpoint) effort = null; model = settings; save(); update(); }});
     } catch (error) { status.textContent = error.message; }
   };
-  find('draft-attach').onclick = () => find('draft-file').click();
+  composerCommands(field,find('draft-attach'),[
+    {name:'attach',label:'Attach image',control:find('draft-file'),add:true},
+    {name:'folder',label:'Choose folder',control:find('draft-project')},
+    {name:'members',label:'Chat members',control:audience},
+    {name:'mention',label:'Mention someone',control:find('draft-mention')},
+    {name:'model',label:'Select model',control:find('draft-model')},
+    {name:'provider',label:'Model provider',control:find('connect-llm'),add:true},
+    {name:'search',label:'Web search provider',control:find('connect-search'),add:true},
+    {name:'limits',label:'Edit limits',control:find('draft-limits'),add:true},
+    {name:'settings',label:'Open settings',control:document.getElementById('settings')},
+  ]);
   find('draft-file').onchange = async event => {
     const file = event.target.files[0]; event.target.value = '';
     if (!file) return;
     busy = true; update();
-    try { attachment = {name:file.name,image:await imageInput(file)}; }
+    try {
+      const image = await imageInput(file);
+      const pending = created?.pendingPost;
+      if (missingImage && pending && (missingImage.hash !== image.hash || missingImage.type !== image.media_type)) {
+        throw new Error('Choose the same image to retry this message.');
+      }
+      attachment = {name:file.name,image};
+      if (missingImage && pending) pending.attachment = attachment;
+      missingImage = null;
+      status.textContent = '';
+      save();
+    }
     catch (error) { status.textContent = error.message; }
     finally { busy = false; update(); }
   };
-  find('draft-remove').onclick = () => { attachment = null; update(); field.focus(); };
-  audience.onclick = async () => {
+  recovery.lastElementChild.onclick = find('draft-remove').onclick = () => {
+    if (busy) return;
+    if (created?.pendingPost) created.pendingPost = null;
+    missingImage = attachment = null;
+    status.textContent = '';
+    save(); update(); field.focus();
+  };
+  if (hosted && !current?.host_folders) audience.onclick = async () => {
     try {
       await refresh();
       if (panel.hidden || busy || created) return;
@@ -397,7 +541,7 @@ export function newChatComposer({hosted, personal, modelOnly=false, sandbox=fals
   form.onsubmit = async event => {
     event.preventDefault();
     const text = field.value.trim();
-    if (busy || (!text && !attachment)) return;
+    if (busy || missingImage || (!text && !attachment)) return;
     busy = true; update(); status.textContent = 'Sending…';
     try {
       if (personal && !created) {
@@ -411,12 +555,12 @@ export function newChatComposer({hosted, personal, modelOnly=false, sandbox=fals
       if (!created) {
         const words = Array.from((text || attachment.name).replace(/\s+/gu,' '));
         const title = words.length > 56 ? words.slice(0,55).join('').trimEnd()+'…' : words.join('');
-        const signature = JSON.stringify([title,readers,project,model,budget,effort,...(personal ? [connection().id] : [])]);
+        const signature = JSON.stringify([title,readers,project,native,model,budget,effort,...(personal ? [connection().id] : [])]);
         if (creation?.signature !== signature) creation = {id:messageId(),signature,modelId:model?.model_id || connection()?.default_model};
         const firstModel = model || (creation.modelId ? {model_id:creation.modelId} : null);
         save();
         created = textOnly ? await create(title,readers,creation.id,'',null,{})
-          : await create(title,readers,creation.id,project,firstModel,budget);
+          : await create(title,readers,creation.id,project,firstModel,budget,native);
       }
       if (model && !textOnly) await configure(created,model);
       if (effort && !textOnly) await setEffort(created,effort);
@@ -424,7 +568,7 @@ export function newChatComposer({hosted, personal, modelOnly=false, sandbox=fals
       save();
       await receipt;
       const id = created.session.session_id;
-      created = creation = attachment = null; field.value = ''; readers = []; project = null; model = null; budget = {}; effort = null; save(); status.textContent = '';
+      created = creation = attachment = null; field.value = ''; readers = []; native = false; project = null; model = null; budget = {}; effort = null; save(); status.textContent = '';
       if (!panel.hidden && location.hash === '#new-chat') await opened(id);
     } catch (error) {
       save();
@@ -436,7 +580,7 @@ export function newChatComposer({hosted, personal, modelOnly=false, sandbox=fals
   update();
   return {panel, update, useFolder(path) {
     if (busy || created || panel.hidden) return;
-    project = path; save(); update(); field.focus();
+    chooseFolder(path); field.focus();
   }, show(open) {
     const entering = open && panel.hidden;
     panel.hidden = !open;

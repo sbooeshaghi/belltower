@@ -7,26 +7,51 @@
   <style>
     :root { font: 16px/1.5 system-ui, sans-serif; color: #242824; background: #f7f7f3; }
     * { box-sizing: border-box; }
-    main { max-width: 34rem; margin: clamp(3rem, 12vh, 8rem) auto; padding: 0 1.5rem; }
-    header { color: #254e43; font-weight: 650; }
-    h1 { font-size: 2.25rem; letter-spacing: -.04em; margin: 1.8rem 0 .5rem; }
-    h2 { font-size: 1.125rem; margin-bottom: .35rem; }
-    p { margin: .35rem 0 1.1rem; }
-    form { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1.25rem 0 .5rem; }
-    input, button { font: inherit; border-radius: .45rem; padding: .6rem .8rem; }
-    input { min-width: 10rem; flex: 1; border: 1px solid #868e87; }
-    button { background: #254e43; border: 0; color: white; cursor: pointer; font-weight: 600; }
-    section { margin-top: 2.5rem; border-top: 1px solid #cdd3cd; padding-top: .65rem; }
+    main { width:min(100%,42rem); margin:clamp(2rem,8vh,6rem) auto; padding:0 1.5rem; }
+    header,.actions,#join { display:flex; flex-wrap:wrap; align-items:center; gap:.65rem; }
+    header { justify-content:space-between; color:#254e43; font-weight:650; }
+    a { color:#254e43; text-underline-offset:3px; }
+    h1 { font-size:1.9rem; letter-spacing:-.04em; margin:1.8rem 0 .65rem; }
+    h2 { font-size:1.1rem; margin:1.3rem 0 .5rem; }
+    p { margin:.5rem 0; overflow-wrap:anywhere; }
+    [hidden] { display:none !important; }
+    input,button,select { font:inherit; color:inherit; border-radius:.5rem; padding:.55rem .8rem; background:white; border:1px solid #c7cdc7; }
+    input,select { width:100%; min-width:0; }
+    #join input { flex:1; min-width:min(12rem,100%); }
+    button,summary { cursor:pointer; font-weight:550; }
+    button:disabled { opacity:.55; }
+    #join button,#save { background:#254e43; color:white; border-color:#254e43; }
+    details,section { margin-top:1.8rem; border-top:1px solid #cdd3cd; padding-top:1rem; }
+    fieldset { border:0; margin:0; padding:0; min-width:0; }
+    label { display:block; margin:.8rem 0 .3rem; }
+    .actions { margin-top:.8rem; }
+    .table-scroll { overflow-x:auto; }
+    table { width:100%; border-collapse:collapse; font-size:.9rem; }
+    th,td { text-align:left; padding:.65rem .4rem; border-bottom:1px solid #d9ddd8; overflow-wrap:anywhere; }
+    th { font-size:.8rem; color:#54625b; font-weight:550; }
+    tr > :first-child { padding-left:0; }
+    tr > :last-child { padding-right:0; text-align:right; }
+    td:first-child { min-width:8ch; font-weight:550; }
+    td small { display:block; color:#56635b; font-weight:400; }
+    td:nth-child(2) { white-space:nowrap; }
+    td button { font-size:.84rem; padding:.35rem .6rem; margin:.12rem 0 .12rem .35rem; }
+    #editor { padding:0 0 .9rem; }
+    #account { color:#48594f; overflow-wrap:anywhere; }
+    #installations p { display:flex; align-items:center; justify-content:space-between; gap:.5rem; }
     [role=alert] { color: #8d3025; }
   </style>
 </head>
 <body>
   <main>
-    <header>OpenSci</header>
-    <h1>Hosts</h1>
-    <div id="hosts" aria-label="Your hosts"></div>
-    <p><a id="account" href="/connect/login/account">Sign in with ORCID</a></p>
-    <p><a href="/connect/keys">Personal provider keys</a></p>
+    <header>OpenSci<form id="logout" action="/connect/logout" method="post" hidden><button>Sign out</button></form></header>
+    <h1>Hosts you own</h1>
+    <div class="table-scroll"><table id="host-table" aria-label="Your hosts" hidden>
+      <thead><tr><th scope="col">Host</th><th scope="col">Status</th></tr></thead>
+      <tbody id="hosts"></tbody>
+    </table></div>
+    <p id="empty-hosts" hidden>Your connected hosts will appear here.</p>
+    <p id="login" hidden><a id="signin" href="/connect/login/account">Sign in with ORCID</a> to see your hosts and saved keys.</p>
+    <p id="host-error" role="alert" hidden>Could not load your hosts. <a href="">Try again</a></p>
     <h2>Join via link</h2>
     <p>Open the link from your host and sign in with ORCID.</p>
     <form id="join">
@@ -34,6 +59,29 @@
       <button>Open link</button>
     </form>
     <p id="error" role="alert" hidden>Use a host link from this OpenSci site.</p>
+    <details id="account-tools" hidden>
+      <summary>API keys and devices</summary>
+      <p id="account"></p>
+      <p id="key-help">Add a provider in Belltower under Settings → API keys. Changing a saved key here affects all installations that use it.</p>
+      <form id="settings" hidden>
+        <fieldset id="fields">
+          <div class="table-scroll"><table aria-label="API keys">
+            <thead><tr><th scope="col">Provider</th><th scope="col">Use</th><th scope="col">Actions</th></tr></thead>
+            <tbody id="keys"></tbody>
+          </table></div>
+          <div id="editor" hidden>
+            <label id="secret-label" for="secret">API key</label>
+            <input id="secret" type="password" autocomplete="new-password" autocapitalize="none" spellcheck="false" maxlength="8192">
+            <div class="actions">
+              <button id="save" type="submit">Save key</button>
+              <button id="cancel" type="button">Cancel</button>
+            </div>
+          </div>
+        </fieldset>
+      </form>
+      <section hidden id="devices"><h2>Signed-in devices</h2><div id="installations"></div></section>
+      <p id="status" role="status"></p><p id="keys-error" role="alert"></p>
+    </details>
     <section>
       <h2>Install Belltower</h2>
       <p><a href="https://opensci.chat/download/">Download Belltower for Mac</a> to start a local chat or open an invitation. For terminal chat, <a href="https://opensci.chat/download/#cli">install the CLI on Mac, Windows or Linux</a>.</p>

@@ -4,13 +4,17 @@ function base64url(bytes) {
   return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
 
-export async function openWorkspaceSession(pin, peer) {
-  const request = await workspaceFetch(pin, peer);
+async function sessionGrant(pin) {
   const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const challenge = base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
   const grant = await fetch('/connect/grant/' + pin, {method:'POST', body:new URLSearchParams({challenge}), redirect:'error'});
   if (!grant.ok) throw new Error('Your sign-in expired.');
   const {code} = await grant.json();
+  return {code, verifier};
+}
+
+export async function openWorkspaceSession(pin, peer) {
+  const [request, {code, verifier}] = await Promise.all([workspaceFetch(pin, peer), sessionGrant(pin)]);
   const session = await request('/routed/session', {method:'POST', headers:{'Content-Type':'application/json'},
     body:JSON.stringify({code, verifier})});
   if (!session.ok) throw new Error('The host could not verify this sign-in.');
@@ -21,6 +25,7 @@ export async function openWorkspaceSession(pin, peer) {
 export async function workspaceFetch(pin, {certificate, connection}) {
   await initialize();
   const transport = new WorkspaceTransport(pin, certificate, connection);
+  await transport.preconnect();
   return async (path, options = {}) => {
     const signal = options.signal ?? new AbortController().signal;
     signal.throwIfAborted();

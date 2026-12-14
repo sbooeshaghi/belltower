@@ -4,10 +4,6 @@
   const send = body => bridge.postMessage(body);
   let directory, snapshotObserver;
   const sent = new Map();
-  window.setWorkspaceOpening = key => {
-    for (const el of document.querySelectorAll('#tray-controls,#workspace,#direct-view,#chat-draft,#details,#sidebar,#settings-page'))
-      el.inert = Boolean(key);
-  };
   window.renderConversationDirectory = (entries,active,hosts,signedOut) => {
     if (document.getElementById('app')?.hidden || !document.getElementById('chats')) return;
     directory ||= window.mountDesktopDirectory(send,true);

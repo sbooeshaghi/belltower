@@ -27,7 +27,7 @@ const audiences = new Map(), posts = [], roots = [], errors = [], invitations = 
 let subject = owner, failFirstPost = true;
 const guestRequests = new Set();
 const keyTarget = {kind:'model',id:'openrouter',provider:'openrouter',endpoint:'https://openrouter.ai/api/v1'};
-let modelKey = {kind:'model',id:'openrouter',label:'OpenRouter',configured:false,stored:false,writable:true,account_available:true,account_target:keyTarget};
+let modelKey = {scope:'a'.repeat(64),kind:'model',id:'openrouter',label:'OpenRouter',configured:false,stored:false,writable:true,account_available:false,account_target:keyTarget};
 let grants = 0;
 let catalogRequests = 0;
 let duplicateName = false, textOnly = false, pending = [], exactCall, readiness = 'ready', peer, workspaceError;
@@ -90,7 +90,7 @@ try {
       const space = url.searchParams.get('space') || first;
       if (space === first && route === host) members.push({subject:'alice',name:'Alice'});
       return json({live:true,project_root:'/workspace',hosted:{
-        space, text_only:textOnly, project_folders:!textOnly, reasoning_levels:true, connection_id:"openrouter", spaces:spaces.filter(s => sessions[route][s.id]), account:{subject,can_manage_provider_keys:subject===owner}, members,
+        space, text_only:textOnly, project_folders:!textOnly, reasoning_levels:true, connection_id:"openrouter", spaces:spaces.filter(s => sessions[route][s.id]), account:{subject,name:subject === owner ? 'Sina Test' : 'Lior Test',can_manage_provider_keys:subject===owner}, members,
       }});
     }
     if (path === '/api/spaces/'+first+'/invite' && req.method() === 'POST') {
@@ -102,9 +102,9 @@ try {
       const action = path.split('/').at(-1);
       if (action !== 'test') {
         const configured = action === 'set' || action === 'allow';
-        if (action === 'allow') {assert.deepEqual(req.postDataJSON(),{}); grants++;}
+        if (action === 'allow') {assert.deepEqual(req.postDataJSON(),{if_scope:modelKey.scope}); grants++;}
         if (action === 'set') assert.equal(req.postDataJSON().key,'fixture-model-key');
-        modelKey = {...modelKey,configured,stored:configured,account:action === 'allow' ? 'https://orcid.org/'+owner : null};
+        modelKey = {...modelKey,configured,stored:configured,account_available:configured,account:configured ? 'https://orcid.org/'+owner : null};
         readiness = configured ? 'ready' : 'missing_auth';
       }
       return json({credential:modelKey,tested:action === 'test'});
@@ -162,8 +162,12 @@ try {
     if (action === 'task-usage') {
       const sampleReply = pending.some(e => e.payload.MessageAppended?.message.role === 'Assistant');
       const usage = sampleReply
-        ? {calls:1,tokens:486,tool_calls:2,turn_duration_ms:8200,models:['lab/default'],cost:{pending_calls:1}}
+        ? {calls:1,tokens:486,tool_calls:2,turn_duration_ms:8200,models:['lab/default'],cost:{settled_calls:1,usd:'0.0123'}}
         : {calls:0,tokens:0,tool_calls:0,turn_duration_ms:0,models:[]};
+      if (textOnly && !sampleReply) {
+        const child = {calls:1,tokens:42,tool_calls:1,turn_duration_ms:1500,models:['lab/child'],cost:{pending_calls:1}};
+        return json({root_session_id:id,total:child,sessions:[{session_id:id,usage},{session_id:'helper',usage:child}]});
+      }
       return json({root_session_id:id,total:usage,sessions:[{session_id:id,usage}]});
     }
     if (action === 'audience') return json({readers:audiences.get(id)?.map(subject => ({subject})) ?? null});
@@ -198,7 +202,13 @@ try {
   const workspace = (route, space) => route+'?space='+space;
   const open = (route, space, id) => page.goto(site+workspace(route,space)+'&task='+id);
   const choose = async (route, space) => {
-    await page.getByLabel('Choose host').selectOption(workspace(route,space));
+    if (new URL(page.url()).pathname === route) {
+      await page.locator('#draft-project').click();
+      const locations = page.locator('#draft-project-dialog #draft-environment');
+      await locations.getByRole('button',{name:spaces.find(s => s.id === space).name,exact:true}).click();
+    } else {
+      await page.getByLabel('Choose host',{exact:true}).selectOption(workspace(route,space));
+    }
     await page.waitForURL(site+workspace(route,space)+'#new-chat');
   };
   async function checkFiles(name) {
@@ -219,6 +229,15 @@ try {
     await page.goto(site+host);
     await page.locator('#loading').getByText(message,{exact:false}).waitFor();
   }
+  peer = {json:{connection:'active'}};
+  let attempts = 0;
+  const initialChats = '**/w/*/chats?activity_for=*';
+  await page.route(initialChats, route => { attempts++; return route.fulfill({status:401}); });
+  await open(host,first,labChat);
+  await page.locator('#loading').getByRole('button',{name:'Retry'}).waitFor();
+  assert.equal(await page.locator('#loading a').getAttribute('href'),'/connect/account');
+  await page.unroute(initialChats);
+  assert.equal(attempts,1,'An unauthorized first listing must not loop');
   peer = null;
   workspaceError = 'The host is online, but the workspace could not start. Ask the host operator to check Docker.';
   await open(host,first,labChat);
@@ -226,6 +245,66 @@ try {
   workspaceError = null;
   await page.locator('#loading').getByRole('button',{name:'Retry',exact:true}).click();
   await page.locator('#app').waitFor({state:'visible'});
+  await page.goto('about:blank');
+  // Browser history can return to a document first created at #new-chat.
+  await open(host,first,labChat);
+  await page.locator('#new-chat').click();
+  const firstMessage = page.locator('#draft-input');
+  const firstBox = await firstMessage.boundingBox();
+  assert.ok(firstBox.y > page.viewportSize().height*0.65, 'The draft stays at the bottom');
+  for (const control of ['#draft-destination','#draft-project','#draft-audience']) {
+    await page.locator(control).waitFor();
+    const box = await page.locator(control).boundingBox();
+    assert.ok(box.y < firstBox.y && box.y > firstBox.y-100,control+' is on the composer');
+  }
+  assert.equal(await page.locator('#draft-environment').isVisible(),false);
+  await page.locator('#draft-project').click();
+  await page.locator('#draft-environment').getByRole('button',{name:'New sandbox…'}).click();
+  await page.locator('#spaces-dialog #space-name').waitFor();
+  await page.keyboard.press('Escape');
+  await firstMessage.fill('/');
+  if (process.env.BT_COMMANDS_SCREENSHOT) await page.screenshot({path:process.env.BT_COMMANDS_SCREENSHOT});
+  await firstMessage.press('ArrowDown');
+  await firstMessage.press('ArrowUp');
+  await firstMessage.press('Escape');
+  assert.equal(await firstMessage.inputValue(),'/');
+  assert.equal(await page.locator('.commands:visible').count(),0);
+  await firstMessage.fill('/mod');
+  await page.getByRole('option',{name:/Select model/}).waitFor();
+  await firstMessage.press('Enter');
+  await page.locator('#model-list .model-option').first().waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await firstMessage.inputValue(),'');
+  await firstMessage.fill('/tmp/input.csv');
+  assert.equal(await page.locator('.commands:visible').count(),0);
+  await firstMessage.fill('Keep this draft through Settings');
+  await page.locator('#draft-attach').click();
+  await page.locator('.compose-menu').getByText('Attach image').waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await firstMessage.inputValue(),'Keep this draft through Settings');
+  await page.locator('#settings').click();
+  await page.locator('.settings-nav a[href="#settings/keys"]').click();
+  await page.reload();
+  await page.locator('#settings-keys').waitFor();
+  for (const panel of ['#sidebar','#tray-controls','#details','#chat-draft']) {
+    assert.equal(await page.locator(panel).isVisible(),false,'Settings replaces '+panel);
+  }
+  assert.equal(await page.locator('#settings-keys a[target]').count(),0);
+  await page.setViewportSize({width:390,height:740});
+  assert.ok(await page.locator('#settings-filter').isVisible());
+  assert.ok(await page.locator('#settings-keys').isVisible());
+  assert.ok(await page.locator('#settings-page').evaluate(p => p.scrollWidth <= p.clientWidth));
+  await page.setViewportSize({width:1280,height:800});
+  await page.locator('#leave-settings').click();
+  await page.locator('#draft-input').waitFor();
+  assert.equal(await page.locator('#draft-input').inputValue(),'Keep this draft through Settings');
+  await page.locator('#draft-input').fill('');
+  await choose(host,second);
+  await page.goBack();
+  await page.locator('#draft-input').waitFor();
+  await page.goBack();
+  await page.locator('#title').getByText('Lab notes').waitFor();
+  assert.equal(page.url(),site+workspace(host,first)+'&task='+labChat);
   await page.goto('about:blank');
   const approve = {ToolApprovalRequested:{call_id:'observe',tool_name:'read'}};
   const ask = {ToolCallRequested:{call_id:'question',tool_name:'ask',arguments:{question:'Which sample?'}}};
@@ -257,7 +336,15 @@ try {
       assert.equal(await model.isDisabled(),true);
       // The same live turn and measured usage give full collaborators Stop and Limits.
       await page.locator('#agent-activity').getByText('Awaiting approval').waitFor();
-      await page.locator('#usage-metrics').waitFor();
+      await page.locator('#session-usage').click();
+      await page.locator('#usage-details').waitFor();
+      assert.match(await page.locator('#usage-cost').innerText(),/charge pending/);
+      assert.doesNotMatch(await page.locator('#usage-price').innerText(),/charge pending/);
+      assert.equal(await page.locator('#sessions,.agent-tab').count(),0);
+      assert.ok(await page.locator('#composer .chat-context').evaluate(row =>
+        row.scrollWidth <= row.clientWidth && row.getBoundingClientRect().height < 55));
+      assert.match(await page.locator('#usage-sessions').innerText(),/Subagent\s+1 tool call · 42 tokens/);
+      assert.match(await page.locator('#usage-subagents').innerText(),/1 subagent/);
       for (const id of ['stop-turn','edit-budget','add-agent']) assert.equal(await page.locator('#'+id).isVisible(),false,id);
       assert.equal(await page.locator('#chat-folder').isDisabled(),true);
       if (!(await page.locator('#details').isVisible())) await page.locator('#show-details').click();
@@ -296,6 +383,7 @@ try {
       assert.equal(decision.automatic_for_chat,false);
       await actions.getByRole('button',{name:'Deny',exact:true}).waitFor();
       await page.locator('#stop-turn').waitFor();
+      await page.locator('#session-usage').click();
       await page.locator('#edit-budget').waitFor();
     }
     delete sessions[host][first][0].model_id;
@@ -327,15 +415,18 @@ try {
   readiness = 'missing_auth';
   await open(host,first,labChat);
   await page.locator('#change-model').click();
-  await page.locator('#model-readiness').getByText(/Configure credentials for this connection on the host/).waitFor();
-  await page.locator('#close-model').click();
-  const keyCommands = page.locator('#model-key-commands');
+  await page.locator('#model-readiness').getByRole('button',{name:'Manage API keys'}).click();
+  await page.locator('#settings-keys').waitFor();
+  await page.locator('#leave-settings').click();
+  await page.locator('#change-model').waitFor();
+  const keyCommands = page.getByRole('table',{name:'API keys'}).locator('tbody[data-kind=model]');
   async function openModelSettings() {
     await page.locator('#settings').click();
     await page.getByRole('link',{name:'API keys',exact:true}).click();
   }
   async function saveFixtureKey(label) {
     await openModelSettings();
+    await keyCommands.getByRole('cell',{name:'LLM',exact:true}).waitFor();
     await keyCommands.getByRole('button',{name:label,exact:true}).click();
     await keyCommands.getByRole('textbox',{name:'API key for OpenRouter'}).fill('fixture-model-key');
     await keyCommands.getByRole('button',{name:'Save in OpenSci'}).click();
@@ -350,7 +441,7 @@ try {
 
   const effort = page.locator('#chat-reasoning select');
   assert.ok(await effort.isDisabled());
-  await saveFixtureKey('Add host key');
+  await saveFixtureKey('Add key');
   await page.locator('#chat-reasoning select:enabled').waitFor();
   await openReadyPicker();
   await page.locator('#close-model').click();
@@ -366,7 +457,7 @@ try {
   // Hold a successful route lookup across removal of the key that started it.
   let lateRoute;
   await page.route('**/endpoints?*', route => { lateRoute = route; }, {times:1});
-  await saveFixtureKey('Replace host key');
+  await saveFixtureKey('Replace key');
   assert.equal(catalogRequests,warmCatalogRequests,'Saving settings leaves discovery lazy');
   await openReadyPicker();
   assert.equal(catalogRequests,warmCatalogRequests+1,'A replaced credential refreshes discovery');
@@ -379,20 +470,28 @@ try {
   await page.locator('#chat-reasoning select:disabled').waitFor();
   await lateRoute.fulfill({json:{endpoints:[{supported_parameters:['reasoning']}]}});
   await page.locator('#change-model').click();
-  await page.locator('#model-readiness').getByText(/Configure credentials for this connection on the host/).waitFor();
+  await page.locator('#model-readiness').getByRole('button',{name:'Manage API keys'}).waitFor();
   await page.locator('#close-model').click();
   assert.ok(await effort.isDisabled(),'The old route must not re-enable reasoning after key removal');
 
   await page.locator('#new-chat').click();
   await page.locator('#draft-reasoning select:disabled').waitFor();
-  assert.equal(grants,0,'The host requires explicit permission to use the account key');
-  await openModelSettings();
-  await keyCommands.getByText('Allow on this host').click();
-  await keyCommands.getByText(/Shared chats on this host may use it/).waitFor();
   assert.equal(grants,0);
-  await keyCommands.getByRole('button',{name:'Allow',exact:true}).click();
-  await keyCommands.getByText('OpenSci · '+owner).waitFor();
-  assert.equal(grants,1);
+  await openModelSettings();
+  assert.equal(await keyCommands.getByText(/Allow on/).count(),0);
+  let releaseWrite;
+  const delayedWrite = new Promise(resolve => { releaseWrite = resolve; });
+  await page.route('**/api/admin/credentials/model/openrouter/set',releaseWrite,{times:1});
+  await keyCommands.getByRole('button',{name:'Add key'}).click();
+  await keyCommands.getByLabel('API key for OpenRouter').fill('fixture-model-key');
+  await keyCommands.getByRole('button',{name:'Save in OpenSci'}).click();
+  const writing = await delayedWrite;
+  await page.locator('.settings-nav a[href="#settings/general"]').click();
+  await page.locator('.settings-nav a[href="#settings/keys"]').click();
+  await keyCommands.getByText('Add key').waitFor();
+  await writing.fallback();
+  await keyCommands.getByText('OpenSci',{exact:true}).waitFor();
+  assert.equal(grants,0);
   await page.locator('#leave-settings').click();
   await page.locator('#draft-reasoning select:enabled').waitFor();
   await page.goBack();
@@ -402,6 +501,7 @@ try {
   assert.equal(await page.locator('#model-readiness').isVisible(),false);
   const modelDialog = page.locator('#model-dialog'), modelSearch = page.locator('#model-search');
   assert.ok((await modelDialog.boundingBox()).width <= 355);
+  if (process.env.BT_MODEL_SCREENSHOT) await page.screenshot({path:process.env.BT_MODEL_SCREENSHOT});
   assert.ok(await modelSearch.evaluate(el => el === document.activeElement));
   assert.equal(await page.locator('#model-list [aria-current="true"]').textContent(),'lab/default');
   await modelSearch.fill('alternate');
@@ -425,6 +525,7 @@ try {
     {TurnFinished:{status:'completed'}});
   await open(host,first,labChat);
   await page.locator('#title').getByText('Lab notes').waitFor();
+  await page.locator('.message.user .message-meta').getByText('Sina Test',{exact:true}).waitFor();
   const chatList = page.locator('#chats');
   const sibling = chatList.getByRole('button',{name:'Lab notes · Combinatorics',exact:true});
   await sibling.waitFor();
@@ -476,6 +577,9 @@ try {
   const reply = page.getByRole('textbox',{name:'Message',exact:true});
   if (process.env.BT_CHAT_SCREENSHOT) await page.screenshot({path:process.env.BT_CHAT_SCREENSHOT});
   assert.equal(await chatList.getByText('Pinned',{exact:true}).count(),0);
+  await page.locator('#title').click();
+  await page.locator('#chat-menu #rename-chat').waitFor();
+  await page.keyboard.press('Escape');
   await reply.fill('Keep this draft');
   await page.locator('#new-tab').click();
   await page.locator('#browser-recent').getByRole('button',{name:'plate.csv',exact:true}).click();
@@ -488,35 +592,43 @@ try {
   assert.equal(await reply.inputValue(),'Keep this draft');
   await page.locator('#my-profile').click();
   await page.locator('#account-menu').getByRole('menuitem',{name:'Account',exact:true}).click();
-  await page.locator('#account-name').getByText('Sina',{exact:true}).waitFor();
+  await page.locator('#account-name').getByText('Sina Test',{exact:true}).waitFor();
+  assert.equal(await page.locator('#my-profile .profile-name').textContent(),'Sina Test');
   assert.equal(await page.locator('#account-space').textContent(),'Assay');
   await page.locator('.settings-nav').getByRole('link',{name:'Hosts'}).click();
   const settingsWorkspaces = page.locator('#settings-workspaces');
-  await settingsWorkspaces.getByRole('button',{name:/Combinatorics/}).waitFor();
+  const hostsTable = settingsWorkspaces.getByRole('table',{name:'Hosts'});
+  await hostsTable.getByRole('button',{name:/Combinatorics/}).waitFor();
+  await hostsTable.getByRole('columnheader',{name:'Location'}).waitFor();
+  if (process.env.BT_HOSTS_SCREENSHOT) await page.screenshot({path:process.env.BT_HOSTS_SCREENSHOT});
   assert.equal(await settingsWorkspaces.getByRole('button',{name:/Sign in/}).count(),0);
-  await settingsWorkspaces.getByRole('button',{name:'New container'}).click();
+  await settingsWorkspaces.getByRole('button',{name:'New sandbox'}).click();
   await page.locator('#space-name').waitFor();
   await page.keyboard.press('Escape');
   await settingsWorkspaces.getByRole('button',{name:'Join via link'}).click();
   await page.getByLabel('Invitation or chat link').waitFor();
   await page.keyboard.press('Escape');
   const settingsSearch = page.getByRole('searchbox',{name:'Find a setting'});
+  await page.keyboard.press('Meta+k');
+  assert.ok(await settingsSearch.evaluate(input => document.activeElement === input));
   await settingsSearch.fill('not a setting');
   await page.getByText('No matching settings').waitFor();
   await settingsSearch.fill('model key');
   await settingsSearch.press('Enter');
   await page.locator('#settings-keys').waitFor();
+  assert.equal(await settingsSearch.inputValue(),'');
+  assert.equal(await page.locator('.settings-nav a:visible').count(),4);
   await page.locator('#leave-settings').click();
   await fileCell.waitFor();
   assert.equal(await reply.inputValue(),'Keep this draft');
-  pending = [];
   await leftToggle.click();
   assert.equal(await page.locator('.rail,.web-workspaces,.web-scope').count(),0);
   assert.equal(await page.locator('.sidebar-footer').isVisible(),false,'The account controls fold with the sidebar');
   await page.locator('#toolbar-new-chat').click();
   await page.locator('#draft-input').waitFor();
-  await page.locator('#draft-file').setInputFiles({name:'well.png',mimeType:'image/png',
-    buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jkWQAAAAASUVORK5CYII=','base64')});
+  const wellImage = {name:'well.png',mimeType:'image/png',
+    buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jkWQAAAAASUVORK5CYII=','base64')};
+  await page.locator('#draft-file').setInputFiles(wellImage);
   await page.waitForFunction(() => document.querySelector('#draft-remove img')?.naturalWidth === 1);
   await page.locator('#draft-remove').click();
   assert.equal(await page.locator('#draft-remove img').count(),0);
@@ -550,6 +662,7 @@ try {
     assert.ok(width > 710 ? files.x >= chat.x+chat.width-1 : files.y >= chat.y+chat.height-1, 'The browser has its own space');
     assert.ok(chat.width >= 329, 'Chat stays usable with the browser open');
   }
+  if (process.env.BT_NARROW_SCREENSHOT) await page.screenshot({path:process.env.BT_NARROW_SCREENSHOT});
   await page.locator('#participants').click();
   const roster = await page.locator('#task-people .roster').boundingBox();
   assert.ok(roster.x >= 0 && roster.x + roster.width <= 390, 'The participant list fits on a narrow screen');
@@ -572,8 +685,22 @@ try {
   assert.equal(await leftToggle.getAttribute('aria-expanded'),'false', 'Returning to desktop preserves manual collapse');
   await leftToggle.click();
   await reply.fill('');
+  await page.locator('#session-usage').click();
+  const info = page.locator('#usage-details');
+  await info.waitFor();
+  assert.match(await page.locator('#usage-tools').innerText(),/tool call.*model call/);
+  assert.match(await page.locator('#session-usage').innerText(),/486 tokens\s+\(\$0\.0123\)/);
+  await page.locator('#usage-tool-names').getByText('read × 2').waitFor();
+  assert.equal(await info.getByRole('button',{name:'Done'}).count(),0);
+  if (process.env.BT_USAGE_SCREENSHOT) await page.screenshot({path:process.env.BT_USAGE_SCREENSHOT});
+  await reply.click();
+  await info.waitFor({state:'hidden'});
+  await reply.fill('/usage');
+  await reply.press('Enter');
+  await info.waitFor();
   await page.locator('#usage-subagents').click();
   await page.locator('#details #graph-panel').waitFor({state:'visible'});
+  pending = [];
   await page.locator('#new-chat').click();
   await page.getByRole('textbox',{name:'First message',exact:true}).waitFor({state:'visible'});
   assert.equal(await page.locator('#details').isVisible(),false,'A new draft closes the previous chat’s graph');
@@ -582,16 +709,27 @@ try {
   assert.equal(await reply.isVisible(),true,'Returning to the chat restores its composer and graph');
   await page.locator('#new-chat').click();
   assert.equal(await page.locator('#title').isVisible(),false, 'A draft does not display a previous chat title');
+  const management = page.locator('#manage-space');
+  assert.equal(await management.textContent(),'Sandbox');
+  await management.click();
+  if (process.env.BT_SANDBOX_SCREENSHOT) await page.screenshot({path:process.env.BT_SANDBOX_SCREENSHOT});
+  assert.deepEqual(await page.locator('#workspace-menu button').allTextContents(),
+    ['Invite to sandbox…','Rename sandbox','Delete sandbox…']);
+  await page.keyboard.press('Escape');
+  await page.locator('#workspace-menu').waitFor({state:'hidden'});
   await page.getByRole('textbox',{name:'First message',exact:true}).fill('Unsent in Assay');
   const bounds = await page.locator('.draft-form').boundingBox();
-  assert.ok(bounds.y + bounds.height > 750 && bounds.y + bounds.height <= 800, 'Composer docks at the bottom');
-  assert.ok((await page.locator('.draft-welcome').boundingBox()).y < bounds.y - 70);
+  const welcome = await page.locator('.draft-welcome').boundingBox();
+  assert.ok(Math.abs((welcome.y + bounds.y + bounds.height)/2 - 400) < 40, 'Center the draft and heading together');
+  assert.ok(bounds.y >= welcome.y + welcome.height && bounds.y - welcome.y - welcome.height < 12,
+    'Keep the prompt next to the composer on hosted and private drafts');
   await page.locator('#draft-audience').click();
-  await page.getByRole('button',{name:'Invite to host…'}).click();
+  if (process.env.BT_PEOPLE_SCREENSHOT) await page.screenshot({path:process.env.BT_PEOPLE_SCREENSHOT});
+  await page.getByRole('button',{name:'Invite someone…'}).click();
   await page.getByRole('heading',{name:'Invite to Assay'}).waitFor();
   assert.equal(invitations.length,0,'Reviewing the destination does not create an invitation');
   await page.getByRole('button',{name:'Create invite link'}).click();
-  await page.getByLabel('Single-use host invitation').waitFor();
+  await page.getByLabel('Single-use invitation').waitFor();
   assert.deepEqual(invitations,[{route:host,space:first}]);
   await page.locator('#spaces-dialog').getByRole('button',{name:'Close'}).click();
   await page.getByLabel('Choose host').selectOption('join');
@@ -611,14 +749,24 @@ try {
   await choose(host,second);
   await page.locator('#draft-model').getByText('default',{exact:true}).waitFor();
   await page.locator('#draft-project').click();
+  const filter = page.getByRole('searchbox',{name:'Search folders and sandboxes'});
+  if (process.env.BT_FOLDER_SCREENSHOT) {
+    await page.locator('.folder-choice').getByText('Proofs',{exact:true}).waitFor();
+    await page.screenshot({path:process.env.BT_FOLDER_SCREENSHOT});
+  }
+  await filter.fill('roo');
+  await page.locator('.folder-choice').getByText('Proofs',{exact:true}).waitFor();
+  assert.equal(await page.locator('.folder-choice').getByText('Raw data',{exact:true}).isVisible(),false);
   await page.locator('.folder-choice').getByText('Proofs',{exact:true}).click();
+  assert.equal(await filter.inputValue(),'');
+  assert.equal(await page.evaluate(() => document.activeElement.id),'project-filter');
   await page.getByRole('button',{name:'Use this folder'}).click();
   await page.locator('#draft-model').click();
   await page.locator('#model-list').getByRole('button',{name:/lab\/alternate/}).click();
   await page.locator('#automatic-route').click();
   await page.locator('#draft-model').getByText('alternate',{exact:true}).waitFor();
   await page.locator('#draft-audience').click();
-  await page.getByLabel('Specific people').check();
+  await page.locator('#audience-people').getByLabel('Lior').waitFor();
   await page.locator('#audience-people').getByLabel('Lior').check();
   assert.equal(await page.locator('#audience-people').getByText('Alice').count(),0);
   await page.locator('#apply-audience').click();
@@ -632,8 +780,16 @@ try {
   await page.locator('#save-budget').click();
   await page.locator('#draft-reasoning select').selectOption('medium');
   await page.getByRole('textbox',{name:'First message',exact:true}).fill('@Lior hello');
+  await page.locator('#draft-file').setInputFiles(wellImage);
+  await page.locator('#draft-remove img').waitFor();
   await page.locator('#draft-send').click();
   await page.locator('#draft-status').getByText(/Send again/).waitFor();
+  await page.reload();
+  await page.locator('#draft-restore-image').getByText(/Delivery unconfirmed/).waitFor();
+  assert.ok(await page.locator('#draft-send').isDisabled());
+  assert.ok(await page.evaluate(() => !JSON.stringify(sessionStorage).includes('iVBORw0KG')));
+  await page.locator('#draft-file').setInputFiles(wellImage);
+  await page.locator('#draft-remove img').waitFor();
   await page.locator('#draft-send').click();
   await page.waitForURL('**/*task=*');
   assert.equal(roots.length,1);
@@ -644,13 +800,15 @@ try {
   assert.equal(roots[0].root.effort,'medium');
   await page.locator('#chat-reasoning select').selectOption('high');
   await page.waitForFunction(() => document.querySelector('#chat-reasoning select').value === 'high');
-  assert.equal(await page.locator('#chat-folder span').textContent(),'/workspace/Proofs');
+  assert.equal(await page.locator('#chat-folder span').textContent(),'Proofs');
   await page.waitForFunction(() => document.getElementById('participants').textContent === 'Members (2)');
   assert.equal(roots[0].data.model_id,'lab/alternate');
   assert.equal(roots[0].root.provider_endpoint,null);
   assert.equal(posts.length,2);
   assert.equal(posts[0].action,'chat');
   assert.equal(posts[0].data.message_id,posts[1].data.message_id);
+  assert.equal(posts[0].data.images[0].data,wellImage.buffer.toString('base64'));
+  assert.deepEqual(posts[0].data,posts[1].data);
   assert.equal(posts[1].id,roots[0].root.session_id);
   await checkFiles('Proof.lean');
   await page.locator('#participants').click();
@@ -785,8 +943,8 @@ try {
   const group = page.getByRole('button',{name:'Group chats by host'});
   assert.equal(await group.getAttribute('aria-pressed'),'false');
   assert.equal(await page.locator('#chats .dot').count(),0);
-  assert.deepEqual((await chatList.locator('.line[data-label^="Lab notes —"] .origin').allTextContents()).sort(),['Assay','Combinatorics'],
-    'Same-named chats identify their workspace directly in Recents');
+  assert.equal(await chatList.locator('.origin').count(),0);
+  assert.equal(await chatList.locator('.line[data-label^="Lab notes —"]').count(),2);
   await group.click();
   assert.equal(await page.locator('#chats .origin').count(),0,'Grouped chats already have a workspace heading');
   const assay = page.locator('#chats details').filter({hasText:'Assay'});
@@ -911,6 +1069,15 @@ try {
   await page.getByRole('button',{name:'Sign in with ORCID'}).click();
   await waitForReply(host,first,labChat);
   assert.equal(await reply.inputValue(),draftReply);
+  // Failing to sign out leaves the account and unsent message intact.
+  await page.route(site+'/connect/logout',route => route.fulfill({status:503}),{times:1});
+  await page.locator('#my-profile').click();
+  await page.locator('#account-menu').getByRole('menuitem',{name:'Account',exact:true}).click();
+  await page.locator('#signout button').click();
+  await page.getByRole('button',{name:/Sign out failed/}).waitFor();
+  await page.locator('#leave-settings').click();
+  await reply.waitFor();
+  assert.equal(await reply.inputValue(),draftReply);
   subject = lior;
   peer = {json:{connection:'other'}};
   const reopened = page.waitForEvent('load');
@@ -931,6 +1098,32 @@ try {
     await Promise.all([page.waitForRequest(peerURL),focus()]);
     return held;
   }
+  await page.evaluate(() => { document.cookie = '__Host-opensci-view=other; Path=/; Secure'; });
+  await reply.focus();
+  const unchanged = await holdProbe();
+  assert.equal(await reply.isVisible(),true);
+  assert.equal(await reply.inputValue(),'Private to the second account');
+  assert.equal(await reply.evaluate(field => document.activeElement === field),true);
+  assert.equal(await page.locator('.checking-account').count(),0);
+  await unchanged.fulfill(peer);
+  await page.evaluate(() => { document.cookie = '__Host-opensci-view=replaced; Path=/; Secure'; });
+  let checks = 0;
+  const count = req => { if (req.url() === peerURL) checks++; };
+  page.on('request',count);
+  let holdPair;
+  const heldPair = new Promise(resolve => { holdPair = resolve; });
+  await page.route(peerURL,holdPair,{times:1});
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  const paired = await heldPair;
+  await page.getByText('Checking your OpenSci sign-in…').waitFor();
+  assert.equal(await reply.isVisible(),false);
+  await paired.fulfill(peer);
+  await reply.waitFor();
+  page.off('request',count);
+  assert.equal(checks,1,'One return to the window needs one account check');
   const stale = await holdProbe();
   subject = owner;
   const fresh = await holdProbe();
@@ -979,7 +1172,7 @@ try {
   await waitForReply(host,first,labChat);
   await reply.fill(rejectedAgent);
   await reply.press('Enter');
-  await page.locator('#compose-status').getByText('Use a shared container to ask the agent.',{exact:false}).waitFor();
+  await page.locator('#compose-status').getByText('Use a shared sandbox to ask the agent.',{exact:false}).waitFor();
   assert.deepEqual(rejectedPosts,[]);
   page.off('request',watchRejection);
   await open(host,second,otherChat);
@@ -988,6 +1181,14 @@ try {
   await open(host,first,labChat);
   await waitForReply(host,first,labChat);
   assert.equal(await reply.inputValue(),rejectedAgent);
+  // Text-only membership on the default host must not hide another container
+  // the same participant can already access. Never offer its private files.
+  await page.locator('#new-chat').click();
+  await page.locator('#draft-project').click();
+  await page.locator('#draft-environment').getByRole('button',{name:'Combinatorics',exact:true}).waitFor();
+  assert.equal(await page.locator('#project-location').isVisible(),false);
+  assert.equal(await page.locator('#draft-project-dialog ul').isVisible(),false);
+  await page.keyboard.press('Escape');
   textOnly = false;
   await open(host,second,otherChat);
   await waitForReply(host,second,otherChat);
@@ -1044,6 +1245,35 @@ try {
   await page.locator('#loading').getByText(/Sign in with ORCID through OpenSci/).waitFor();
   assert.equal(await page.locator('#new-chat').isVisible(),false,
     'A browser cannot turn a stored participant name into a signed-in session');
+  assert.deepEqual(errors,[]);
+  const target = {id:'test-lab',kind:'search',endpoint:'https://lab.invalid'};
+  const changed = [];
+  await page.route(site+'/connect/**',async route => {
+    const req = route.request(), path = new URL(req.url()).pathname.slice('/connect/'.length);
+    if (path === 'keys' || ['home.mjs','account-keys.mjs'].includes(path)) {
+      const file = path === 'keys' ? 'home.html' : path;
+      return route.fulfill({body:await readFile(new URL('../routed-host/'+file,import.meta.url)),
+        contentType:file.endsWith('html') ? 'text/html' : 'text/javascript'});
+    }
+    const json = data => route.fulfill({json:data});
+    if (path === 'desktop/account') return json({subject:owner,hosts:[
+      {name:'Atlas',online:true,pin:'a'.repeat(64)}, {name:'Laptop',online:false,pin:'b'.repeat(64)}]});
+    if (path === 'keys/list') return json({subject:owner,keys:[{...target,kind:'model'},target]});
+    if (path === 'device/devices') return json({subject:owner,devices:[]});
+    if (path === 'keys/save') { changed.push(req.postDataJSON()); return json({}); }
+    return route.abort();
+  });
+  await page.goto(site+'/connect/keys');
+  const remote = page.getByRole('table',{name:'Your hosts'});
+  await remote.getByRole('link',{name:'Atlas'}).waitFor();
+  assert.equal(await remote.getByRole('link',{name:'Laptop'}).count(),0);
+  const webKey = page.getByRole('table',{name:'API keys'}).getByRole('row').filter({hasText:'Web search'});
+  await webKey.getByRole('button',{name:'Replace key'}).click();
+  await page.locator('#secret').fill('fixture-web');
+  await page.locator('#save').click();
+  await page.getByText('Changes saved.').waitFor();
+  assert.deepEqual(changed,[{subject:owner,target,key:'fixture-web'}]);
+  assert.equal(await page.locator('#secret').inputValue(),'');
   assert.deepEqual(errors,[]);
   console.log('Passed workspace navigation, interleaved direct messages and cross-workspace ordering, tool steps, file previews, browser focus, account settings, image drafts, model selection, first send, retry, DMs and narrow layouts.');
 } finally {

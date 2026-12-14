@@ -74,8 +74,31 @@ pub enum Workspace {
     Container(Container),
 }
 
+/// Docker client and local socket chosen by the trusted host helper. Keep the
+/// selection with the worker so terminals and tools cannot drift to a new context.
+#[derive(Clone, Deserialize)]
+pub struct Engine {
+    pub bin: std::path::PathBuf,
+    pub socket: String,
+}
+
+impl Engine {
+    pub fn docker(engine: Option<&Self>) -> Command {
+        if let Some(engine) = engine {
+            let mut command = Command::new(&engine.bin);
+            command
+                .env_remove("DOCKER_CONTEXT")
+                .env("DOCKER_HOST", &engine.socket);
+            command
+        } else {
+            Command::new("docker")
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Container {
+    engine: Option<Engine>,
     id: String,
     mutations: Arc<Mutex<()>>,
 }
@@ -153,6 +176,10 @@ impl Workspace {
         }
     }
     pub async fn attach(name: &str) -> Result<Self> {
+        Self::attach_on(name, None).await
+    }
+
+    pub async fn attach_on(name: &str, engine: Option<Engine>) -> Result<Self> {
         if name.is_empty()
             || name.starts_with('-')
             || !name
@@ -165,7 +192,7 @@ impl Workspace {
         }
         let result = tokio::time::timeout(
             Duration::from_secs(15),
-            Command::new("docker")
+            Engine::docker(engine.as_ref())
                 .args(["container", "inspect", "--format", "{{.Id}}", name])
                 .kill_on_drop(true)
                 .output(),
@@ -181,6 +208,7 @@ impl Workspace {
             )));
         }
         let container = Container {
+            engine,
             id,
             mutations: Arc::default(),
         };
@@ -339,7 +367,7 @@ impl Container {
     /// All container operations start from a directory opened inside the workspace volume.
     fn command(&self, root: &Utf8Path, program: &str) -> std::io::Result<Command> {
         let root = container_project(root)?;
-        let mut command = Command::new("docker");
+        let mut command = Engine::docker(self.engine.as_ref());
         command.args(["exec", "-i", "--workdir", CONTAINER_ROOT, &self.id]);
         if root != CONTAINER_ROOT {
             command.args([

@@ -104,6 +104,11 @@ struct Args {
     /// Enable installation Settings with a separate administrator token on loopback.
     #[arg(long, requires = "web")]
     manage_keys: bool,
+    /// Enable a distinct owner-only native journal on the signed-in Linux service.
+    #[arg(long, requires_all = ["manage_keys","join_token_file"], conflicts_with = "workspace_container")]
+    owner_folders: bool,
+    #[arg(long, conflicts_with_all = ["desktop","web","join_token_file","workspace_container","database"])]
+    native_only: bool,
     /// App-owned private server. The parent supplies the project directory and a lifetime pipe.
     #[arg(long, requires = "database", conflicts_with_all = ["host", "port", "workspace_container", "connection", "join_token_file", "web", "manage_keys"])]
     desktop: bool,
@@ -208,6 +213,47 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(result?)
 }
 
+fn open_state(
+    session: &bt_auth::account::Session,
+    mut config: BelltowerConfig,
+    database_path: String,
+    workspace: bt_workspace::Workspace,
+    token: Arc<String>,
+) -> Result<AppState, Box<dyn std::error::Error>> {
+    if workspace.model_only() {
+        config.mcp.servers.clear();
+        eprintln!(
+            "Chat only · isolated tools are unavailable. Choose a private host folder to work directly with files."
+        );
+    }
+    if database_path != ":memory:" {
+        let path = std::path::Path::new(&database_path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        session.bind(
+            std::path::Path::new(&format!("{database_path}.owner")),
+            path.metadata().is_ok_and(|m| m.len() > 0),
+        )?;
+    }
+    let runtime = Arc::new(
+        BelltowerRuntime::open_with_workspace(config, database_path, workspace)?
+            .with_replay_sizer_for_profile(bt_providers::reasoning_replay_sizer),
+    );
+    let state = AppState { runtime, token };
+
+    let recovered_agent_turns = agent_tools::recover_pending_agent_turns(state.clone())?;
+    if recovered_agent_turns > 0 {
+        tracing::info!(
+            recovered_agent_turns,
+            "resumed durable related-session wake messages"
+        );
+    }
+    agent_tools::spawn_wake_pump(state.clone());
+    billing::spawn_reconciliation(state.runtime.clone());
+    Ok(state)
+}
+
 async fn serve(
     args: Args,
     session: &bt_auth::account::Session,
@@ -251,19 +297,27 @@ async fn serve(
     let listener = tokio::net::TcpListener::bind(socket).await?;
     trace.mark("listener.bind.done");
     trace.mark("runtime.open.start");
-    let workspace = match args.workspace_container {
-        Some(name) => bt_workspace::Workspace::attach(&name).await?,
+    let workspace = match &args.workspace_container {
+        Some(name) => bt_workspace::Workspace::attach(name).await?,
+        None if args.native_only => bt_workspace::Workspace::Local,
         None if !args.web && std::env::var("BELLTOWER_TRUSTED_NATIVE").as_deref() == Ok("1") => {
             bt_workspace::Workspace::Local
         }
         None => sandbox::open(args.desktop).await?,
     };
-    if workspace.model_only() {
-        eprintln!(
-            "Model-only chat · no tools or files. Start Docker and set up the Belltower worker for isolated execution."
-        );
-        config.mcp.servers.clear();
-    }
+    let native_db = args.database.as_ref().map_or_else(
+        || config_dir().join("native.sqlite").to_string(),
+        |db| {
+            if db == ":memory:" {
+                db.clone()
+            } else {
+                format!("{db}.native")
+            }
+        },
+    );
+    let model_db = args.database.as_ref().map(|db| format!("{db}.model-only"));
+    let owner_folders = args.owner_folders
+        || (!args.web && args.join_token_file.is_none() && args.workspace_container.is_none());
     let database_path = args
         .database
         .map(|db| {
@@ -273,6 +327,9 @@ async fn serve(
             db
         })
         .unwrap_or_else(|| {
+            if args.native_only {
+                return native_db.clone();
+            }
             if workspace.model_only() {
                 return config_dir().join("model-only.sqlite").to_string();
             }
@@ -282,56 +339,65 @@ async fn serve(
             );
             config_dir().join(name).to_string()
         });
-    if database_path != ":memory:" {
-        let path = std::path::Path::new(&database_path);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        session.bind(
-            std::path::Path::new(&format!("{database_path}.owner")),
-            path.metadata().is_ok_and(|m| m.len() > 0),
-        )?;
-    }
-    let runtime = Arc::new(
-        BelltowerRuntime::open_with_workspace(config.clone(), database_path, workspace)?
-            .with_replay_sizer_for_profile(bt_providers::reasoning_replay_sizer),
-    );
+    let token = Arc::new(uuid::Uuid::new_v4().to_string());
+    let state = open_state(
+        session,
+        config.clone(),
+        database_path,
+        workspace,
+        token.clone(),
+    )?;
     trace.mark("runtime.open.done");
     if let Some(path) = args.join_token_file {
         let token = uuid::Uuid::parse_str(fs::read_to_string(path)?.trim())
             .map_err(|_| "gateway token file must contain a UUID")?;
         identity::register_gateway(token.to_string());
     }
-    let token = uuid::Uuid::new_v4().to_string();
     let endpoint_auth_token_path = server_auth_token_path_for_url(&server_url)?;
     if !args.desktop {
         trace.mark("auth_token.write.start");
         write_auth_token(endpoint_auth_token_path.as_std_path(), &token)?;
-        if runtime.workspace().container_id().is_none()
+        if !args.native_only
+            && state.runtime.workspace().container_id().is_none()
             && config.server.auth_token_path != endpoint_auth_token_path
         {
             write_auth_token(&config.server.auth_token_path, &token)?;
         }
         trace.mark("auth_token.write.done");
     }
-    let state = AppState {
-        runtime,
-        token: Arc::new(token),
-    };
-
-    let recovered_agent_turns = agent_tools::recover_pending_agent_turns(state.clone())?;
-    if recovered_agent_turns > 0 {
-        tracing::info!(
-            recovered_agent_turns,
-            "resumed durable related-session wake messages"
-        );
-    }
-    agent_tools::spawn_wake_pump(state.clone());
-    billing::spawn_reconciliation(state.runtime.clone());
     trace.mark("server.ready");
     let mut app = build_app(state.clone(), model_catalog(&state));
+    let mut secondary = Vec::new();
+    if owner_folders && !matches!(state.runtime.workspace(), bt_workspace::Workspace::Local) {
+        let native = open_state(
+            session,
+            config.clone(),
+            native_db,
+            bt_workspace::Workspace::Local,
+            token.clone(),
+        )?;
+        let routes = build_app(native.clone(), model_catalog(&native));
+        app = app.nest("/native", routes.clone());
+        if args.desktop {
+            secondary.push((native, routes));
+        }
+    }
     if args.desktop {
-        return desktop::serve(listener, app, state).await;
+        if !state.runtime.workspace().model_only()
+            && let Some(db) = model_db
+            && std::path::Path::new(&db).is_file()
+        {
+            let history = open_state(
+                session,
+                config,
+                db,
+                bt_workspace::Workspace::ModelOnly,
+                token,
+            )?;
+            let routes = build_app(history.clone(), model_catalog(&history));
+            secondary.push((history, routes));
+        }
+        return desktop::serve(listener, app, state, secondary).await;
     }
     if args.web {
         eprintln!("Private controller ready. Open this host through OpenSci.");
@@ -941,16 +1007,25 @@ struct ChatListQuery {
 
 async fn list_chats(
     State(state): State<AppState>,
+    secondary: Option<axum::Extension<desktop::Journals>>,
     Query(query): Query<ChatListQuery>,
 ) -> Result<Json<ListSessionsResponse>, ApiError> {
-    Ok(Json(ListSessionsResponse {
-        sessions: state.runtime.list_chats()?,
-        incoming: query
-            .activity_for
-            .as_ref()
-            .map(|p| state.runtime.incoming_chat_heads(p))
-            .transpose()?,
-    }))
+    let mut sessions = state.runtime.list_chats()?;
+    let mut incoming = query
+        .activity_for
+        .as_ref()
+        .map(|p| state.runtime.incoming_chat_heads(p))
+        .transpose()?;
+    if let Some(others) = secondary {
+        for (other, _) in others.0.0.iter() {
+            sessions.extend(other.runtime.list_chats()?);
+            if let (Some(map), Some(p)) = (&mut incoming, &query.activity_for) {
+                map.extend(other.runtime.incoming_chat_heads(p)?);
+            }
+        }
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+    }
+    Ok(Json(ListSessionsResponse { sessions, incoming }))
 }
 
 async fn list_sessions(

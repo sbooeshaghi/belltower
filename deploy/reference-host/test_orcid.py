@@ -1,5 +1,6 @@
 """Direct ORCID's documented HTTP exchange, exercised through browser routes."""
 
+from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from aiohttp import web
@@ -64,6 +65,21 @@ class DirectSignIn(HostedCase):
             )
 
         self.provider_routes["POST", "/oauth/token"] = token
+        # The public profile supplies the full name. A private profile
+        # falls back to the sign-in name. Never contact ORCID from the fixture.
+        public = patch.object(self.app["http"], "get")
+        lookup = public.start()
+        self.addCleanup(public.stop)
+        async def details():
+            if lookup.call_args.args[0].endswith("/" + OWNER + "/personal-details"):
+                return {"name": {
+                    "given-names": {"value": "Ada Marie"},
+                    "family-name": {"value": "King Lovelace"},
+                }}
+            return {"name": None}
+        response = lookup.return_value.__aenter__.return_value
+        response.status = 200
+        response.json = AsyncMock(side_effect=details)
         welcome = await (await self.client.get("/")).text()
         self.assertIn("Sign in with ORCID</a>", welcome)
         self.assertNotIn("author.link", welcome)
@@ -87,6 +103,8 @@ class DirectSignIn(HostedCase):
         await login("Q70Y3A")
         self.assertEqual(self.store.workspaces(guest), [])
         owner = await login("AB12CD")
+        self.assertEqual(lookup.call_args.args[0], f"https://pub.orcid.org/v3.0/{OWNER}/personal-details")
+        self.assertEqual(lookup.call_args.kwargs["headers"], {"Accept": "application/json"})
         space = self.store.workspaces(OWNER)[0]["id"]
         invite = await (
             await self.client.post(f"/api/spaces/{space}/invite", headers=owner)
@@ -100,7 +118,7 @@ class DirectSignIn(HostedCase):
                 await (await self.client.get("/api/workspace", headers=browser)).json()
             )["hosted"]
             self.assertEqual(hosted["space"], space)
-            self.assertEqual({u["name"] for u in hosted["members"]}, {"Ada", "Lin"})
+            self.assertEqual({u["name"] for u in hosted["members"]}, {"Ada Marie King Lovelace", "Lin"})
         self.assertEqual(redeemed, list(users))
         self.assertNotIn(b"unused-orcid-token", self.store.path.read_bytes())
 

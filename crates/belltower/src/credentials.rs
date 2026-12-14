@@ -1,7 +1,9 @@
 use bt_auth::CredentialStoreMode;
 use bt_core::{BelltowerConfig, BelltowerError, Result};
 use bt_readiness::installation_keys::account_target;
-use bt_readiness::installation_keys::{KeyAction, KeyError, KeyKind, MAX_KEY_BYTES, manage};
+use bt_readiness::installation_keys::{
+    KeyAction, KeyError, KeyKind, MAX_KEY_BYTES, manage, manage_if_current,
+};
 use clap::{Subcommand, ValueEnum};
 use std::io::{self, IsTerminal, Read};
 
@@ -9,11 +11,17 @@ use std::io::{self, IsTerminal, Read};
 pub(crate) struct Args {
     #[command(subcommand)]
     action: Action,
+    /// Scope from the provider settings row the user reviewed.
+    #[arg(long, hide = true, global = true)]
+    if_scope: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]
 enum Action {
     List,
+    /// Receive a scoped custom key update on standard input from the owner settings panel.
+    #[command(hide = true)]
+    Custom,
     Status(Target),
     /// Read one literal API key from standard input.
     Set(Target),
@@ -52,8 +60,17 @@ pub(crate) async fn run(args: Args) -> Result<()> {
     let config = BelltowerConfig::load(None)
         .map_err(|_| BelltowerError::Config("Could not load installation configuration.".into()))?;
     let key;
+    let body;
     let action = match args.action {
         Action::List => KeyAction::List,
+        Action::Custom => {
+            if io::stdin().is_terminal() {
+                return Err(public_error(KeyError::Invalid));
+            }
+            body = serde_json::from_reader(io::stdin().lock().take(65537))
+                .map_err(|_| public_error(KeyError::Invalid))?;
+            KeyAction::Custom(&body)
+        }
         Action::Status(ref t) => KeyAction::Status(t.kind.into(), &t.id),
         Action::Remove(ref t) => KeyAction::Remove(t.kind.into(), &t.id),
         Action::Test(ref t) => KeyAction::Test(t.kind.into(), &t.id),
@@ -69,24 +86,30 @@ pub(crate) async fn run(args: Args) -> Result<()> {
             KeyAction::Set(t.kind.into(), &t.id, &key)
         }
     };
-    let reply = manage(&config, action).await.map_err(|error| {
-        if let Action::Test(target) = &args.action
-            && matches!(
-                error,
-                KeyError::Missing | KeyError::AccessDenied(_) | KeyError::ProbeFailed
-            )
-        {
-            let login = match target.kind {
-                Kind::Model => "provider connect",
-                Kind::Search => "web connect",
-            };
-            return BelltowerError::Auth(format!(
-                "{error} To enter a key, run `belltower {login} {}`.",
-                target.id
-            ));
-        }
-        public_error(error)
-    })?;
+    let reply = manage_if_current(&config, action, args.if_scope.as_deref())
+        .await
+        .map_err(|error| {
+            if error == KeyError::ApprovalMismatch {
+                // The gateway reads only structured public output, never stderr.
+                println!(r#"{{"error":"scope_changed"}}"#);
+            }
+            if let Action::Test(target) = &args.action
+                && matches!(
+                    error,
+                    KeyError::Missing | KeyError::AccessDenied(_) | KeyError::ProbeFailed
+                )
+            {
+                let login = match target.kind {
+                    Kind::Model => "provider connect",
+                    Kind::Search => "web connect",
+                };
+                return BelltowerError::Auth(format!(
+                    "{error} To enter a key, run `belltower {login} {}`.",
+                    target.id
+                ));
+            }
+            public_error(error)
+        })?;
     println!("{reply}");
     Ok(())
 }

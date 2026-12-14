@@ -11,6 +11,10 @@ from test_native_account import approve_process, command, identity, run
 
 
 async def main():
+    # UI tests exercise the selected helper even when an older CLI sits beside it.
+    desktop = sys.argv[1] == "--desktop"
+    if desktop:
+        sys.argv.pop(1)
     fixture = sys.argv[1] == "--fixture"
     cli = (
         Path(sys.argv[2])
@@ -28,7 +32,7 @@ async def main():
         async with identity(root, env) as authorize:
             # On a case-insensitive Mac, "belltower" also resolves to the app's
             # GUI executable "Belltower". Only launch the exact CLI filename.
-            if cli.name in os.listdir(cli.parent) and cli.is_file():
+            if not desktop and cli.name in os.listdir(cli.parent) and cli.is_file():
                 await approve_process(
                     await command(cli, env, root, "login", "--device-auth"), authorize
                 )

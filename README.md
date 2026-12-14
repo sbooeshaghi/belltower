@@ -12,9 +12,9 @@ Belltower is an open-source Rust harness built around a **session trace**. It re
 
 Find your chip in **Apple menu → About This Mac**. Open the matching ZIP, drag **Belltower.app** into **Applications**, and open it. Both downloads are signed with Developer ID and notarized by Apple.
 
-Open the app and **sign in with ORCID**. Choose **Connect to LLM** to approve a saved API key, enter a new key or choose a local model. Web search is optional. Belltower starts private. Sharing is a separate choice.
+Open the app and **sign in with ORCID**. Choose **Connect to LLM** to use a saved API key, enter a new key or choose a local model. Web search is optional. Belltower starts private. Sharing is a separate choice.
 
-**Terminal chat** uses the same ORCID account. Over SSH, open the link on a trusted device and compare the code before approving. You can chat without Docker. Local tools and files require a working engine and a Belltower worker.
+**Terminal chat** uses the same ORCID account. Over SSH, open the link on a trusted device and compare the code before approving. Belltower prepares isolated folders automatically on supported hosts. To work privately in your current directory with the tools installed there, run `belltower --native`.
 
 - [**Mac CLI**](docs/install.md#install-the-mac-cli) — Download the Apple silicon or Intel archive, expand it and run `./belltower`.
 - [**Windows CLI**](docs/install.md#install-the-windows-cli) — Extract the x64 ZIP, keep all four executables together and run `.\belltower.exe` in PowerShell.

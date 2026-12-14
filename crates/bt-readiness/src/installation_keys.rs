@@ -8,6 +8,7 @@ use bt_core::{
     CredentialKind, WebBackendConfig,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{fmt, time::Duration};
 
 pub const MAX_KEY_BYTES: usize = 8192;
@@ -19,6 +20,7 @@ pub use bt_auth::vault::{AccountTarget, KeyKind};
 // Intentionally no Debug implementation: Set carries the administrator's literal secret.
 pub enum KeyAction<'a> {
     List,
+    Custom(&'a Value),
     Status(KeyKind, &'a str),
     #[cfg(target_os = "macos")]
     Unlock(KeyKind, &'a str),
@@ -32,6 +34,7 @@ pub enum KeyAction<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyError {
     Invalid,
+    InvalidTarget,
     ApprovalMismatch,
     Unknown,
     ReadOnly,
@@ -45,9 +48,10 @@ pub enum KeyError {
 impl fmt::Display for KeyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::InvalidTarget => "Enter a provider ID and a valid HTTPS endpoint without credentials, a query or a fragment.",
             Self::Invalid => "Enter a nonempty, single-line API key of up to 8192 bytes.",
             Self::ApprovalMismatch => {
-                "The provider or endpoint changed. Review this installation in API Keys."
+                "The provider or its access changed. Reopen API keys and review the destination."
             }
             Self::Unknown => "Unknown API-key connection.",
             Self::ReadOnly => "The installation credential store is read-only.",
@@ -83,6 +87,22 @@ struct Target<'a> {
 impl Target<'_> {
     fn account_target(&self) -> Option<AccountTarget> {
         AccountTarget::for_connection(&self.descriptor)
+    }
+
+    // Bind a confirmation to the destination the user saw, including whether
+    // removal affects one installation or the entire account. No key material.
+    fn scope(&self, destination: &Option<AccountTarget>, access: Option<bool>) -> String {
+        let identity = bt_auth::account::active().map(|i| (&i.owner, &i.installation));
+        let fields = json!([
+            self.kind,
+            self.id,
+            self.descriptor.provider,
+            self.descriptor.base_url,
+            destination,
+            access,
+            identity
+        ]);
+        format!("{:x}", Sha256::digest(fields.to_string()))
     }
 }
 
@@ -139,7 +159,95 @@ fn targets(config: &BelltowerConfig) -> impl Iterator<Item = Target<'_>> {
     models.chain(searches)
 }
 
+// Keep keys for providers this host has not configured in the account
+// inventory. Only a matching connection can use one for an actual request.
+fn custom_scope() -> String {
+    let owner = bt_auth::account::active().map(|i| (&i.owner, &i.installation));
+    format!("{:x}", Sha256::digest(json!(["custom", owner]).to_string()))
+}
+
+fn custom_row(target: &AccountTarget) -> Value {
+    let active = vault::permission(target);
+    let scope = format!(
+        "{:x}",
+        Sha256::digest(json!([custom_scope(), target, active]).to_string())
+    );
+    json!({"kind":target.kind, "id":target.id, "label":target.id, "custom":true, "scope":scope,
+        "account_target":target, "account_available":active.is_some(),
+        "stored":active.is_some(), "configured":false, "writable":true,
+        "account":bt_auth::account::active().map(|i|&i.owner), "source":"opensci"})
+}
+
+fn custom_target(value: &Value) -> Result<AccountTarget, KeyError> {
+    let mut target: AccountTarget =
+        serde_json::from_value(value.clone()).map_err(|_| KeyError::InvalidTarget)?;
+    let endpoint = url::Url::parse(&target.endpoint).map_err(|_| KeyError::InvalidTarget)?;
+    if endpoint.scheme() != "https"
+        || !endpoint.has_host()
+        || endpoint.port() == Some(0)
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+        || target.endpoint.contains(['@', '\\'])
+        || target
+            .endpoint
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+        || ![&target.id, &target.provider].iter().all(|v| {
+            !v.is_empty()
+                && v.len() <= 128
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+    {
+        return Err(KeyError::InvalidTarget);
+    }
+    target.endpoint = endpoint.as_str().trim_end_matches('/').to_owned();
+    if target.endpoint.len() > 2048 {
+        return Err(KeyError::InvalidTarget);
+    }
+    Ok(target)
+}
+
+async fn change_custom(config: &BelltowerConfig, body: &Value) -> Result<Value, KeyError> {
+    let target = custom_target(&body["target"])?;
+    let exists = vault::permission(&target).is_some();
+    let previous = custom_row(&target);
+    if bt_auth::account::active().is_none()
+        || targets(config).any(|t| t.account_target().as_ref() == Some(&target))
+        || body["if_scope"]
+            != if exists {
+                previous["scope"].clone()
+            } else {
+                json!(custom_scope())
+            }
+    {
+        return Err(KeyError::ApprovalMismatch);
+    }
+    let change = match (body["action"].as_str(), body.get("key")) {
+        (Some("set"), Some(Value::String(key))) if valid_key(key) => Change::Save(key),
+        (Some("remove"), None) if exists => Change::Delete,
+        _ => return Err(KeyError::Invalid),
+    };
+    vault::change(&target, change)
+        .await
+        .map_err(|_| KeyError::Unavailable)?;
+    Ok(json!({"credential":custom_row(&target)}))
+}
+
 pub async fn manage(config: &BelltowerConfig, action: KeyAction<'_>) -> Result<Value, KeyError> {
+    manage_if_current(config, action, None).await
+}
+
+pub async fn manage_if_current(
+    config: &BelltowerConfig,
+    action: KeyAction<'_>,
+    expected_scope: Option<&str>,
+) -> Result<Value, KeyError> {
+    if let KeyAction::Custom(body) = action {
+        return change_custom(config, body).await;
+    }
     let store = configured_credential_store(None).map_err(|_| KeyError::Unavailable)?;
     let writable = store.mode() != CredentialStoreMode::Ephemeral;
     let resolver = CredentialResolver::with_credential_store(store.store());
@@ -150,26 +258,28 @@ pub async fn manage(config: &BelltowerConfig, action: KeyAction<'_>) -> Result<V
             .map_err(|_| KeyError::Unavailable)
     };
     let row = |target: &Target<'_>, ids: &[String]| -> Result<Value, KeyError> {
-        let resolved = resolver
-            .resolve_with_origin(&target.descriptor)
-            .map_err(|_| KeyError::Unavailable)?
-            .filter(|(c, _)| c.kind == CredentialKind::ApiKey);
-        let source = resolved
-            .as_ref()
-            .map(|(_, managed)| if *managed { "stored" } else { "external" });
         let destination = target.account_target();
         let access = destination.as_ref().and_then(vault::permission);
         let granted = access == Some(true);
+        let source = if granted {
+            Some("opensci")
+        } else {
+            resolver
+                .resolve_with_origin(&target.descriptor)
+                .map_err(|_| KeyError::Unavailable)?
+                .filter(|(c, _)| c.kind == CredentialKind::ApiKey)
+                .map(|(_, managed)| if managed { "stored" } else { "external" })
+        };
         let account = bt_auth::account::active()
             .filter(|_| granted)
             .map(|i| &i.owner);
         let row = json!({ "kind": target.kind, "id": target.id, "label": target.id,
             "stored": granted || ids.contains(&target.descriptor.id.0), "writable": writable || destination.is_some(),
-            "configured": granted || source.is_some(), "source": if granted {Some("opensci")} else {source},
+            "configured": source.is_some(), "source": source,
+            "scope": target.scope(&destination, access),
             "account_target":destination,"account_available":access.is_some(),"account":account });
         #[cfg(target_os = "macos")]
-        if !granted
-            && source.is_none()
+        if source.is_none()
             && bt_auth::KeychainStore::default().needs_unlock(&target.descriptor.id.0)
         {
             let mut row = row;
@@ -182,11 +292,19 @@ pub async fn manage(config: &BelltowerConfig, action: KeyAction<'_>) -> Result<V
     let (kind, id) = match action {
         KeyAction::List => {
             let ids = stored_ids()?;
-            let rows = targets(config)
+            let mut rows = targets(config)
                 .map(|t| row(&t, &ids))
                 .collect::<Result<Vec<_>, _>>()?;
-            return Ok(json!({ "credentials": rows }));
+            for target in vault::inventory() {
+                if !targets(config).any(|t| t.account_target().as_ref() == Some(&target)) {
+                    rows.push(custom_row(&target));
+                }
+            }
+            return Ok(
+                json!({ "credentials": rows, "custom_scope":bt_auth::account::active().map(|_| custom_scope()) }),
+            );
         }
+        KeyAction::Custom(_) => unreachable!(),
         #[cfg(target_os = "macos")]
         KeyAction::Unlock(kind, id) => (kind, id),
         KeyAction::Status(kind, id)
@@ -200,9 +318,12 @@ pub async fn manage(config: &BelltowerConfig, action: KeyAction<'_>) -> Result<V
         .find(|t| t.kind == kind && t.id == id)
         .ok_or(KeyError::Unknown)?;
     let store_id = &target.descriptor.id.0;
-    let destination = target
-        .account_target()
-        .filter(|_| bt_auth::account::active().is_some());
+    let destination = target.account_target();
+    let access = destination.as_ref().and_then(vault::permission);
+    if expected_scope.is_some_and(|scope| scope != target.scope(&destination, access)) {
+        return Err(KeyError::ApprovalMismatch);
+    }
+    let destination = destination.filter(|_| bt_auth::account::active().is_some());
     match action {
         KeyAction::Allow(..) | KeyAction::Disconnect(..) => {
             let change = if matches!(action, KeyAction::Allow(..)) {
@@ -222,7 +343,7 @@ pub async fn manage(config: &BelltowerConfig, action: KeyAction<'_>) -> Result<V
                 .await
                 .map_err(|_| KeyError::Unavailable)?;
         }
-        KeyAction::Remove(..) if destination.as_ref().and_then(vault::permission) == Some(true) => {
+        KeyAction::Remove(..) if access == Some(true) => {
             vault::change(&destination.unwrap(), Change::Delete)
                 .await
                 .map_err(|_| KeyError::Unavailable)?;
@@ -270,7 +391,7 @@ pub async fn manage(config: &BelltowerConfig, action: KeyAction<'_>) -> Result<V
                 .map_err(|_| KeyError::ProbeFailed)??;
             return Ok(json!({ "credential": row(&target, &stored_ids()?)?, "tested": true }));
         }
-        KeyAction::List | KeyAction::Status(_, _) => {}
+        KeyAction::Custom(_) | KeyAction::List | KeyAction::Status(_, _) => {}
     }
     Ok(json!({ "credential": row(&target, &stored_ids()?)? }))
 }
@@ -343,4 +464,31 @@ async fn test_model_key(connection: &ConnectionDescriptor, key: &str) -> Result<
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod custom_tests {
+    use super::*;
+    #[test]
+    fn custom_key_must_have_an_exact_https_destination() {
+        let target = |url: &str| {
+            custom_target(
+                &json!({"id":"lab","kind":"model","provider":"openai-compatible","endpoint":url}),
+            )
+        };
+        assert_eq!(
+            target("https://LAB.example:443/v1/").unwrap().endpoint,
+            "https://lab.example/v1"
+        );
+        for endpoint in [
+            "http://lab.example",
+            "https://user:password@lab.example",
+            "https://lab.example?q=key",
+            "https://lab.example/#fragment",
+            "https://lab.example:0",
+            "https://lab.example\\other",
+        ] {
+            assert!(target(endpoint).is_err());
+        }
+    }
 }

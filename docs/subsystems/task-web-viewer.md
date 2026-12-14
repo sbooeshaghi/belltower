@@ -140,12 +140,12 @@ For local UI development, run the debug server with
 during edits. The same setting works with `bt-record serve --workspace` for a
 recorded example. Release binaries embed the client.
 
-The usage bar below the agent tabs pairs token count with model spend, followed by
-summed turn time, tool calls, and distinct models. **Task total** includes every
-descendant, even when its tab is closed. Selecting a subagent shows its own usage.
-Settled charges keep their recorded decimal precision. Estimates and pending
-charges have explicit labels. Parallel turns can add up to more than wall-clock
-time. **Limits** opens the live budget controls.
+The composer shows the token count and model spend on one line. Open the usage
+breakdown for exact charges, pending or estimated costs, summed turn time, tool
+calls and models. **Task total** includes all descendants. Open the graph from
+the breakdown to inspect a subagent and its usage, then return from the chat
+heading. Parallel turns can add up to more than wall-clock time. **Limits** opens
+the live budget controls.
 
 A stop request names the active turn so a delayed click cannot cancel a subsequent turn.
 

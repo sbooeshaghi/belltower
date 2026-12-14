@@ -28,7 +28,8 @@ window.fixtureAPI = {async json(path,body) {
     sessionStorage.removeItem('failDirectoryOnce');
     throw new Error('Suspended connection');
   }
-  if (localStorage.revokedSpace && path === '/api/workspace?space='+localStorage.revokedSpace)
+  const query = new URL(path, location.href).searchParams;
+  if (localStorage.revokedSpace && query.get('space') === localStorage.revokedSpace)
     throw Object.assign(new Error('Workspace unavailable'), {status:404});
   if (path === '/api/spaces/'+first+'/name' && body) {
     localStorage.firstName = body.name;
@@ -40,10 +41,14 @@ window.fixtureAPI = {async json(path,body) {
     localStorage.createCalls = String(Number(localStorage.createCalls || 0) + 1);
     return {id:created};
   }
-  if (path.startsWith('/w/')) return {sessions:(space === first ? [a1,a2] : [b1]).map(session_id => ({session_id}))};
+  const tasks = space === first ? [a1,a2] : [b1];
+  if (path.startsWith('/w/')) {
+    window.chatReads = (window.chatReads || 0) + 1;
+    return {sessions:tasks.map(session_id => ({session_id}))};
+  }
   const subject = localStorage.account || 'person-a';
   const visible = subject === 'visitor' ? [] : spaces.filter(item => item.id !== localStorage.revokedSpace);
-  return {hosted:{device,space:visible.some(item => item.id === space) ? space : visible[0]?.id, spaces:visible,
+  return {hosted:{device,visible_task:tasks.find(id=>id===query.get('task')),space:visible.some(item => item.id === space) ? space : visible[0]?.id, spaces:visible,
     account:{subject}, members:[{subject:'person-b',name:'Lior'}]}};
 }};
 const module = 'export const workspacePath=location.pathname; export const liveClient=()=>window.fixtureAPI;';

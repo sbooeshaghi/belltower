@@ -1,5 +1,5 @@
 // Runs in an isolated Chromium or Mac WebKit session against the router and a test workspace.
-import {workspaceFetch} from '/connect/transport.mjs';
+import {openWorkspaceSession, workspaceFetch} from '/connect/transport.mjs';
 import {WorkspaceResponse} from '/connect/workspace-tls.js';
 
 function check(condition, message) {
@@ -75,10 +75,11 @@ async function run() {
   }
   const host = await hostInfo(pin);
   await rejects(() => workspaceFetch(other, host), 'Accepted the wrong invitation fingerprint');
-  const wrongPeer = await workspaceFetch(other, await hostInfo(other));
-  await rejects(() => wrongPeer('/identity'), 'Accepted a different TLS peer at the relay');
+  const wrongPeer = await hostInfo(other);
+  await rejects(() => workspaceFetch(other, wrongPeer), 'Accepted a different TLS peer at the relay');
 
-  const request = await workspaceFetch(pin, host);
+  const {request, account} = await openWorkspaceSession(pin, host);
+  check(account.subject, 'Missing signed-in account after the secure connection');
   const response = await request('/stream', {
     method: 'POST', body: marker,
     headers: {'Content-Type': 'text/plain', Authorization: 'ignored', Cookie: 'ignored=yes'}

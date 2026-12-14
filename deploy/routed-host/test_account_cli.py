@@ -36,13 +36,14 @@ class AccountCliTests(unittest.IsolatedAsyncioTestCase):
                         approve,
                     )
 
-                async def change(profile, action, secret=None):
+                async def change(profile, action, secret=None, *, scope=None, rejected=False):
                     proc = await asyncio.create_subprocess_exec(
                         binary,
                         "credentials",
                         action,
                         "search",
                         "exa",
+                        *(["--if-scope", scope] if scope else []),
                         env=profile,
                         cwd=temp,
                         stdin=asyncio.subprocess.PIPE,
@@ -50,16 +51,48 @@ class AccountCliTests(unittest.IsolatedAsyncioTestCase):
                         stderr=asyncio.subprocess.PIPE,
                     )
                     out, err = await asyncio.wait_for(proc.communicate(secret), 15)
-                    self.assertEqual(proc.returncode, 0, err)
                     self.assertNotIn(b"disposable-credential", out + err)
+                    if rejected:
+                        self.assertNotEqual(proc.returncode, 0)
+                        self.assertEqual(json.loads(out), {"error": "scope_changed"})
+                        self.assertIn(b"access changed", err)
+                        return
+                    self.assertEqual(proc.returncode, 0, err)
                     return json.loads(out)["credential"]
 
+                async def custom(profile, body=None, rejected=False):
+                    proc = await asyncio.create_subprocess_exec(
+                        binary, "credentials", "custom" if body else "list", env=profile,
+                        cwd=temp, stdin=asyncio.subprocess.PIPE,
+                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                    out, err = await asyncio.wait_for(proc.communicate(json.dumps(body).encode() if body else b""), 15)
+                    self.assertNotIn(b"disposable-credential", out + err)
+                    self.assertEqual(bool(proc.returncode), rejected, err)
+                    if not rejected:
+                        return json.loads(out)
+
+                target = dict(kind="model", id="lab", provider="openai-compatible", endpoint="https://lab.example/v1")
+                create = dict(target=target, action="set", if_scope=(await custom(one))["custom_scope"],
+                              key="disposable-credential-lab")
+                await custom(one, create)
+                await custom(one, create, rejected=True)
+                listing = (await custom(two))["credentials"]
+                [lab] = [r for r in listing if r.get("custom")]
+                self.assertEqual(lab["account_target"], target)
+                self.assertFalse(lab["configured"])
+                await custom(two, dict(create, if_scope=lab["scope"], key="disposable-credential-next"))
+                await custom(two, dict(target=target, action="remove", if_scope=lab["scope"]))
+                self.assertFalse(any(r.get("custom") for r in (await custom(one))["credentials"]))
                 key = b"disposable-credential-one"
                 self.assertEqual((await change(one, "set", key))["source"], "opensci")
                 row = await change(two, "status")
                 self.assertTrue(row["account_available"])
-                self.assertFalse(row["configured"])
-                self.assertEqual((await change(two, "allow"))["source"], "opensci")
+                self.assertTrue(row["configured"])
+                # Confirmations belong to the reviewed installation and target.
+                other = await change(one, "status")
+                await change(two, "remove", scope=other["scope"], rejected=True)
+                self.assertEqual(row["source"], "opensci")
+                self.assertTrue((await change(two, "status"))["configured"])
                 await change(one, "set", b"disposable-credential-two")
                 self.assertTrue((await change(two, "status"))["configured"])
                 self.assertFalse((await change(two, "disconnect"))["configured"])
@@ -67,7 +100,7 @@ class AccountCliTests(unittest.IsolatedAsyncioTestCase):
                 await change(two, "allow")
 
                 # Revoke only Atlas from a signed-in browser. The original Mac
-                # keeps access, and another login on Atlas needs a new grant.
+                # keeps access, and a new sign-in on Atlas restores access.
                 origin = env["BELLTOWER_ACCOUNT_ORIGIN"]
                 tls = ssl.create_default_context(cafile=env["BELLTOWER_ACCOUNT_CA_FILE"])
                 async with ClientSession(
@@ -96,8 +129,7 @@ class AccountCliTests(unittest.IsolatedAsyncioTestCase):
                 await approve_process(
                     await command(binary, two, root, "login", "--device-auth"), approve
                 )
-                self.assertFalse((await change(two, "status"))["configured"])
-                await change(two, "allow")
+                self.assertTrue((await change(two, "status"))["configured"])
                 await change(one, "remove")
                 self.assertFalse((await change(two, "status"))["configured"])
                 for profile in (one, two):

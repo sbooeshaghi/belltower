@@ -16,14 +16,37 @@ The [implementation plan](../planning/orcid-and-sandbox-audit-20261212.md) recor
 
 The signed-in Mac app opens a private draft with the bundled `bt-server`. Private journals are scoped to an OpenSci issuer and subject. A sandbox uses a persistent volume, with a separate project folder per new Mac chat by default. A new installation without a worker uses a separate model-only journal. This mode has no project discovery, tools, terminals or file access.
 
-The user picks a host, a folder and, when sharing, a chat audience. Workspaces remain internal scopes for membership, execution and storage. The Mac combines local and verified host catalogs in its own navigation layer. Only chat labels and routing metadata need to cross views, never credentials, messages or filesystem access. Each host resolves its own saved providers. Authorizing a new host to use a personal key is a separate decision.
+An explicit **Host folder** runs tools with the host owner's operating-system permissions. It is private to that owner. The folder sets the working directory. Host processes retain their normal access outside it. A separate account-bound journal and runtime serve native sessions through the same authenticated controller. The Linux gateway authorizes that scope only for its verified owner and rejects invitations, direct messages and expanded audiences. The desktop chooses native execution only after folder selection. A missing isolated worker must never switch a chat to native execution.
+
+The installed host manages its local container engine. It prefers a working local endpoint, otherwise it can prepare a private Colima machine on macOS or rootless Docker on Linux. Setup must not switch global contexts, modify system groups or elevate privileges. Engine and volume identity remain pinned across restarts. Client navigation can reuse verified connections while rechecking membership and chat visibility.
+
+On Linux, the remote connector waits for the private controller’s authenticated readiness check before binding to its file service. This includes automatic reconnection while Docker restores a worker.
+
+The user picks a host, then chooses a folder or sandbox on that host and, when sharing, a chat audience. The folder picker lists only locations the selected host makes available. An isolated folder belongs to its worker volume. Opening the browser never grants access to other files. Workspaces remain internal scopes for membership, execution and storage. The Mac combines local and verified host catalogs in its own navigation layer. Only chat labels and routing metadata need to cross views, never credentials, messages or filesystem access. Each host resolves providers for its signed-in owner. A guest uses the host’s permitted capabilities and has no access to its keys.
+
+Chat attribution, account settings and avatar initials use the full name supplied by ORCID when available. The verified subject remains the identifier for permissions, the trace and the account's ORCID iD field.
 
 The desktop may prepare a bounded number of known hosts for a verified
 account. Preparation opens a blank draft. It cannot join a space, send a
 message, change history, or publish a catalog. Switching still verifies the
-account, membership and destination before showing any cached page.
+account, membership and destination before showing any cached page. For a
+known chat the host can confirm its ID against the signed-in member’s visible
+roots in the directory response. An unconfirmed ID still requires a fresh
+authorized listing. This check never grants access to subsequent operations.
 
-API Keys combines local status and the signed-in owner’s account inventory. Status uses metadata. The controller resolves approved HTTPS keys from the encrypted vault at execution time. Each installation grant names a provider and endpoint. Replacing a key affects subsequent lookups. The Mac hosting controller uses a separate grant.
+When focus returns to the same verified account, the client can recheck the
+session in the background. A public login generation can signal a change
+between windows, but cannot authenticate a request. A missing or mismatched
+generation, logout or page-cache restore hides the previous account until
+verification. Sandbox creation can reuse a live connection to the same host.
+It must never retry a creation request automatically.
+
+Agent trace inspection uses the same lineage boundary as agent messaging.
+It reads committed, branch-visible evidence in bounded pages, including
+provider-disclosed reasoning and summaries. Opaque replay data, redacted
+text and raw provider streams are outside the cross-session interface.
+
+A verified installation can use its owner’s encrypted OpenSci keys. Signing in authorizes that computer and its hosting controller. Every lookup verifies the live installation, issuer, subject, provider, connection ID and exact HTTPS endpoint. Rotation takes effect on the next request. Sign-out or device revocation ends that installation’s access. The chat UI receives metadata only. Custom keys stay bound to the destination the owner entered. Saving a key alone does not install a provider or make it ready.
 
 Hosting and collaboration are opt-in. The controller keeps provider credentials and journals outside the worker. Docker provides isolation for workers. Private and shared scopes use different volumes. Losing a previously bound engine, image or volume blocks that scope.
 
@@ -55,7 +78,7 @@ native chat operation journals those messages and their attribution without
 starting a model turn. Reconnecting clients and offline readers see the same
 committed messages. The hosting database contains only the pair and root ID.
 
-A desktop host runs the gateway, worker and journal on the owner's machine. The Mac opens its own workspaces on a private, authenticated loopback connection and loads the workspace UI from that gateway. Sharing a workspace enables OpenSci to verify ORCID identities and relay encrypted connections to it. Guests load the same workspace client from OpenSci and pin the certificate from the invitation. The host manages membership, effective provider credentials, files and execution history. A person can separately save an encrypted model or search key in their OpenSci account and approve a copy for an installation they control. [Desktop setup](../../deploy/desktop/README.md) · [Routed workspace design](../planning/routed-workspaces.md)
+A desktop host runs the gateway, worker and journal on the owner's machine. The Mac opens its own workspaces on a private, authenticated loopback connection and loads the workspace UI from that gateway. Sharing a workspace enables OpenSci to verify ORCID identities and relay encrypted connections to it. Guests load the same workspace client from OpenSci and pin the certificate from the invitation. The host manages membership, effective provider credentials, files and execution history. An owner can save an encrypted key once for all of their signed-in hosts. [Desktop setup](../../deploy/desktop/README.md) · [Routed workspace design](../planning/routed-workspaces.md)
 
 The Mac app uses `bt-hostctl` for the desktop gateway. On Linux, `linux_service.py` supervises the private host and optional OpenSci connection. It calls `bt-hostctl` to prepare container images when the owner enables isolated workspaces. The routed web client uses `bt-routed-client` (Rust compiled to WebAssembly) to carry the same workspace HTTP requests and event stream over a host-pinned TLS connection. The browser keeps the host session cookie inside that connection.
 

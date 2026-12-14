@@ -32,7 +32,7 @@ export function attachmentPreview(control, attachment) {
 }
 
 // Keep contextual choices beside the composer, including when its controls wrap.
-export function showPicker(dialog, anchor, anchored = () => true) {
+export function showPicker(dialog, anchor, anchored = () => true, align = 'start') {
   if (!anchor) { dialog.showModal(); return; }
   const place = () => {
     const atAnchor = anchored();
@@ -44,7 +44,8 @@ export function showPicker(dialog, anchor, anchored = () => true) {
     const box = anchor.getBoundingClientRect(), gap = 6, margin = 8;
     const above = box.top - gap - margin, below = innerHeight - box.bottom - gap - margin;
     dialog.style.maxHeight = Math.max(80, Math.max(above, below)) + 'px';
-    dialog.style.left = Math.max(margin, Math.min(box.left, innerWidth - dialog.offsetWidth - margin)) + 'px';
+    const left = align === 'end' ? box.right - dialog.offsetWidth : box.left;
+    dialog.style.left = Math.max(margin, Math.min(left, innerWidth - dialog.offsetWidth - margin)) + 'px';
     dialog.style.top = (above >= dialog.offsetHeight || above > below ? Math.max(margin, box.top-gap-dialog.offsetHeight) : box.bottom+gap) + 'px';
   };
   dialog.classList.add('context-picker');
@@ -64,19 +65,22 @@ export function showPicker(dialog, anchor, anchored = () => true) {
 }
 
 // Native popovers dismiss on Escape and outside clicks. Anchor them to their row.
-export function dropdown(panel) {
+export function dropdown(panel,{align = 'end'} = {}) {
   let trigger;
   const visible = () => panel.matches(':popover-open');
   function close() { if (visible()) panel.hidePopover(); }
   function position() {
-    if (!trigger?.isConnected) { close(); return; }
+    if (!trigger?.getClientRects().length) { close(); return; }
     const box = trigger.getBoundingClientRect(), gap = 4, margin = 8;
-    const left = Math.max(margin, Math.min(box.right - panel.offsetWidth, innerWidth - panel.offsetWidth - margin));
+    const start = align === 'start' ? box.left : box.right - panel.offsetWidth;
+    const left = Math.max(margin, Math.min(start, innerWidth - panel.offsetWidth - margin));
     const below = box.bottom + gap;
     panel.style.left = left + 'px';
     panel.style.top = (below + panel.offsetHeight <= innerHeight - margin ? below :
       Math.max(margin, box.top - panel.offsetHeight - gap)) + 'px';
   }
+  const observer = new ResizeObserver(() => { if (visible()) position(); });
+  observer.observe(panel);
   panel.addEventListener('toggle', () => {
     if (!visible()) { trigger?.setAttribute('aria-expanded', 'false'); return; }
     position();

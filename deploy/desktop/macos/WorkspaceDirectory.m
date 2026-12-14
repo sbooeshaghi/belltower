@@ -204,6 +204,9 @@ static BOOL isChatItem(NSDictionary *item) {
             @"key" : key,
             @"route" : route.absoluteString,
             @"name" : space[@"name"],
+            @"hostFolders" : @([space[@"hostFolders"] isEqual:@YES]), @"isolated" : @([space[@"isolated"] isEqual:@YES]),
+            @"native" : @([space[@"native"] isEqual:@YES]), @"canCreate" : @([space[@"canCreate"] isEqual:@YES]),
+            @"hostName" : isText(space[@"hostName"]) ? space[@"hostName"] : @"",
             @"owner" : space[@"owner"],
             @"ownerName" : isText(label) ? label : space[@"owner"],
             @"device" : @(device), @"sharing" : @([space[@"sharing"] boolValue])

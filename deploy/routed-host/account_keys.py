@@ -1,4 +1,4 @@
-"""Encrypted personal API keys. Controllers resolve revisions through native grants."""
+"""Encrypted personal API keys. Controllers resolve revisions for the signed-in owner."""
 
 import base64
 import hashlib
@@ -23,7 +23,7 @@ BASE = "/connect/keys"
 def checked_target(value):
     if not isinstance(value, dict) or set(value) != {"kind", "id", "provider", "endpoint"}:
         raise web.HTTPBadRequest(text="Invalid provider.")
-    if value["kind"] not in ("model", "search") or not all(
+    if value["kind"] not in ("model", "search", "other") or not all(
         isinstance(value[k], str) and re.fullmatch(r"[\w.-]{1,128}", value[k], re.ASCII)
         for k in ("id", "provider")
     ):
@@ -105,7 +105,7 @@ class AccountKeys:
 
     def remove(self, subject, target):
         with self.db:
-            self.db.execute("""DELETE FROM native_grants WHERE target=? AND installation IN
+            self.db.execute("""DELETE FROM native_key_exclusions WHERE target=? AND installation IN
                              (SELECT id FROM native_sessions WHERE issuer=? AND subject=?)""",
                             (encoded(target),self.issuer,subject))
             self.db.execute("DELETE FROM account_keys WHERE issuer=? AND subject=? AND target=?",
@@ -172,9 +172,5 @@ def routes(vault, account, same_origin):
             vault.remove(subject, target)
         return web.json_response({"ok":True})
 
-    here = Path(__file__).resolve().parent
-    async def page(request):
-        return web.FileResponse(here / "account-keys.html")
-
-    return [web.get(BASE, page), web.get(BASE + "/list", inventory),
+    return [web.get(BASE + "/list", inventory),
             web.post(BASE + "/{action:save|remove}", change)]

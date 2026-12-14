@@ -24,6 +24,7 @@ import account_keys
 from native_account import NativeAccounts
 
 SESSION = "__Host-opensci-route"
+VIEW = "__Host-opensci-view"
 FLOW = "__Host-opensci-route-login"
 TOKEN = r"[A-Za-z0-9_-]{43}"
 
@@ -105,7 +106,7 @@ def application(config, assets, build, *, signin=None):
         lifetime = min(43200, int(until - time.time()))
         if lifetime < 1:
             raise web.HTTPUnauthorized()
-        token = sessions.put({"sub":subject,"name":subject,"installation":installation,
+        token = sessions.put({"sub":subject,"name":native.names.get(subject, subject),"installation":installation,
                               "connection":secrets.token_urlsafe(16),"ended":asyncio.Event()},lifetime)
         response = web.json_response({"subject":subject})
         set_cookie(response, SESSION, token, lifetime)
@@ -139,7 +140,15 @@ def application(config, assets, build, *, signin=None):
             raise web.HTTPUnauthorized()
         flows.discard(state[6:])
         if "error" in request.query:
-            raise web.HTTPUnauthorized(text="ORCID sign-in was cancelled.")
+            # Retry must be explicit. A pending invitation may otherwise start login again.
+            target = flow["pin"]  # validated route name or a registered host fingerprint
+            response = web.HTTPUnauthorized(content_type="text/html", text=(
+                '<!doctype html><meta charset="utf-8"><title>OpenSci</title>'
+                '<main><h1>Sign-in cancelled</h1>'
+                f'<a href="/connect/login/{target}">Try again with ORCID</a> · '
+                '<a href="/connect/account">Hosts</a></main>'))
+            set_cookie(response, FLOW, "", 0)
+            raise response
         subject, name = await signin.identify(request.app["http"], origin, request.query, "")
         if not isinstance(subject, str) or not re.fullmatch(ORCID_ID, subject):
             raise web.HTTPUnauthorized()
@@ -149,14 +158,18 @@ def application(config, assets, build, *, signin=None):
             if previous:
                 previous["ended"].set()
             sessions.discard(old)
-        token = sessions.put({"sub": subject, "name": name if isinstance(name, str) else subject,
-                              "connection": secrets.token_urlsafe(16), "ended": asyncio.Event()}, 43200)
+        native.names[subject] = name if isinstance(name, str) and name else subject
+        connection = secrets.token_urlsafe(16)
+        token = sessions.put({"sub": subject, "name": native.names[subject],
+                              "connection": connection, "ended": asyncio.Event()}, 43200)
         path = "/connect/" + flow["pin"]
         if flow["pin"] not in ("account", "desktop", "keys", "device"):
             path += "/workspace"
         redirect = web.HTTPSeeOther(path)
         set_cookie(redirect, FLOW, "", 0)
         set_cookie(redirect, SESSION, token, 43200)
+        # Public generation already returned by peer(). It never authorizes a request.
+        redirect.set_cookie(VIEW, connection, secure=True, samesite="Lax", path="/", max_age=43200)
         raise redirect
 
     async def logout(request):
@@ -165,6 +178,7 @@ def application(config, assets, build, *, signin=None):
         sessions.discard(request.cookies[SESSION])
         response = web.Response(text="Signed out of OpenSci.")
         set_cookie(response, SESSION, "", 0)
+        response.set_cookie(VIEW, "", secure=True, samesite="Lax", path="/", max_age=0)
         return response
 
     async def grant(request):
@@ -197,7 +211,11 @@ def application(config, assets, build, *, signin=None):
     # and tool output stay data consumed by that code.
     index = (assets / "index.html").read_text(encoding="utf-8").replace('href="/workspace.css"', 'href="/connect/assets/style.css"').replace(
         'href="/workspace/', 'href="/connect/assets/').replace('src="/workspace/app.mjs"', 'src="/connect/bootstrap.mjs"').replace(
-        'action="/auth/logout"', 'action="/connect/logout"')
+        'action="/auth/logout"', 'action="/connect/logout"').replace(
+        '</head>', '<link rel="modulepreload" href="/connect/transport.mjs">'
+        '<link rel="preload" as="fetch" href="/connect/workspace-tls_bg.wasm" crossorigin>'
+        '<link rel="modulepreload" href="/connect/assets/app.mjs"></head>')
+
     async def workspace(request):
         host_id(request)
         return web.Response(text=index, content_type="text/html")
@@ -248,7 +266,8 @@ def application(config, assets, build, *, signin=None):
     issuer = ORCID_SITES[config.get("environment", "production")]
     path = config.get("host_registry")
     vault = account_keys.AccountKeys(registry.db, config.get("account_key_file", str(path) + ".keys"), issuer) if path else None
-    app.add_routes(NativeAccounts(registry, issuer, vault, end_browser_sessions).routes(account, same_origin, web_session))
+    native = NativeAccounts(registry, issuer, vault, end_browser_sessions)
+    app.add_routes(native.routes(account, same_origin, web_session, getattr(signin, "full_name", None)))
     app.add_routes(account_keys.routes(vault, account, same_origin))
     app.cleanup_ctx.append(resources)
     app.on_response_prepare.append(headers)
@@ -263,7 +282,7 @@ def application(config, assets, build, *, signin=None):
         web.get("/connect/login/device", login),
         web.get("/connect/login/account", login),
         web.get("/connect/login/keys", login),
-        web.get("/connect/account", home),
+        web.get("/connect/account", home), web.get("/connect/keys", home),
         web.get("/auth/callback", callback), web.post("/connect/logout", logout),
         web.post("/connect/grant/{pin:" + PIN + "}", grant),
         web.post("/connect/redeem/{pin:" + PIN + "}", redeem),

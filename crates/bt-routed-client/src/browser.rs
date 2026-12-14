@@ -254,6 +254,14 @@ impl WorkspaceTransport {
         })
     }
 
+    /// Start the pinned channel while the router issues a one-time grant.
+    /// No HTTP request or session credential travels on this connection yet.
+    pub async fn preconnect(&self) -> Result<(), JsValue> {
+        let (channel, _) = self.client.channel(true).await?;
+        self.client.recycle(channel);
+        Ok(())
+    }
+
     pub async fn request(
         &self,
         method: &str,

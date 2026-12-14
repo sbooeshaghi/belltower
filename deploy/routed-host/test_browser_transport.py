@@ -69,6 +69,16 @@ class BrowserTransportTests(unittest.IsolatedAsyncioTestCase):
         cookie = "private=" + secrets.token_hex(16)
         http_cookie = None
 
+        async def session(request):
+            # Exercise the production browser exchange, including redemption
+            # over a second connection bearing the workspace's enrollment.
+            async with http.post(origin + "/connect/redeem/" + pin, data=await request.json(),
+                                 headers={"Authorization": "Bearer " + credential}) as response:
+                if response.status != 200:
+                    raise web.HTTPUnauthorized()
+                person = await response.json()
+            return web.json_response({"subject": person["sub"]})
+
         async def stream(request):
             requests.append(
                 (
@@ -137,6 +147,7 @@ class BrowserTransportTests(unittest.IsolatedAsyncioTestCase):
         workspace = web.Application()
         workspace.add_routes(
             [
+                web.post("/routed/session", session),
                 web.post("/stream", stream),
                 web.get("/private/identity", identity),
                 web.get("/identity", identity),

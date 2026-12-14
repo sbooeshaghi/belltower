@@ -8,13 +8,14 @@ use axum::{
     routing::{get, post},
 };
 use bt_core::BelltowerConfig;
-use bt_readiness::installation_keys::{KeyAction, KeyError, KeyKind, manage};
+use bt_readiness::installation_keys::{KeyAction, KeyError, KeyKind, manage_if_current};
 use serde_json::json;
 use std::{collections::BTreeMap, net::IpAddr, sync::Arc};
 
 pub(super) fn router(token: String, port: u16) -> Router {
     Router::new()
         .route("/api/admin/credentials", get(list))
+        .route("/api/admin/credentials/custom", post(custom))
         .route("/api/admin/credentials/{kind}/{id}/{action}", post(change))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .route_layer(middleware::from_fn_with_state(
@@ -61,9 +62,9 @@ async fn authorize(
     response
 }
 
-async fn execute(action: KeyAction<'_>) -> Response {
+async fn execute(action: KeyAction<'_>, scope: Option<&str>) -> Response {
     let result = match BelltowerConfig::load(None) {
-        Ok(config) => manage(&config, action).await,
+        Ok(config) => manage_if_current(&config, action, scope).await,
         Err(_) => Err(KeyError::Unavailable),
     };
     match result {
@@ -72,7 +73,7 @@ async fn execute(action: KeyAction<'_>) -> Response {
             let status = match error {
                 KeyError::Unknown => StatusCode::NOT_FOUND,
                 KeyError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-                KeyError::ReadOnly => StatusCode::CONFLICT,
+                KeyError::ReadOnly | KeyError::ApprovalMismatch => StatusCode::CONFLICT,
                 _ => StatusCode::BAD_REQUEST,
             };
             (status, Json(json!({"message": error.to_string()}))).into_response()
@@ -81,7 +82,14 @@ async fn execute(action: KeyAction<'_>) -> Response {
 }
 
 async fn list() -> Response {
-    execute(KeyAction::List).await
+    execute(KeyAction::List, None).await
+}
+
+async fn custom(body: Result<Json<serde_json::Value>, JsonRejection>) -> Response {
+    match body {
+        Ok(Json(body)) => execute(KeyAction::Custom(&body), None).await,
+        Err(error) => error.status().into_response(),
+    }
 }
 
 async fn change(
@@ -93,10 +101,11 @@ async fn change(
         "search" => KeyKind::Search,
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
-    let body = match body {
+    let mut body = match body {
         Ok(Json(body)) => body,
         Err(error) => return error.status().into_response(),
     };
+    let scope = body.remove("if_scope");
     let action = match (action.as_str(), body.len(), body.get("key")) {
         ("set", 1, Some(key)) => KeyAction::Set(kind, &id, key),
         ("allow", 0, _) => KeyAction::Allow(kind, &id),
@@ -107,7 +116,7 @@ async fn change(
         ("remove", 0, _) => KeyAction::Remove(kind, &id),
         _ => return StatusCode::BAD_REQUEST.into_response(),
     };
-    execute(action).await
+    execute(action, scope.as_deref()).await
 }
 
 #[cfg(test)]

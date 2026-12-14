@@ -36,6 +36,12 @@ struct SessionSearchTool {
 
 impl SessionSearchTool {
     fn execute_inner(&self, arguments: &Value) -> Result<Value> {
+        let (target, active) = crate::inspection_tools::trace_target(
+            &self.runtime,
+            self.session_id,
+            self.branch_id,
+            arguments,
+        )?;
         let query = required_string(arguments, "query")?;
         let limit = parse_limit(arguments)?;
         let branch_id = if arguments
@@ -45,13 +51,17 @@ impl SessionSearchTool {
         {
             None
         } else {
-            Some(self.branch_id)
+            Some(active)
         };
-        let results =
+        let results = if target == self.session_id {
             self.runtime
-                .search_session_history(self.session_id, branch_id, &query, limit)?;
+                .search_session_history(target, branch_id, &query, limit)?
+        } else {
+            self.runtime
+                .search_agent_trace(target, branch_id, &query, limit)?
+        };
         Ok(json!({
-            "session_id": self.session_id,
+            "session_id": target,
             "branch_id": branch_id,
             "query": query,
             "limit": limit,
@@ -65,13 +75,14 @@ impl ToolExecutor for SessionSearchTool {
         ToolSpec {
             name: "session_search".to_owned(),
             description:
-                "Find a literal phrase in this session’s journal. Open a hit with inspect(query=event), passing its event_id and any part_index and offset."
+                "Search recorded messages, disclosed reasoning and tools for a literal phrase. Use a target_session_id from list_agents to search a related agent. Open a hit with inspect(query=event), same target, event_id, part_index and offset."
                     .to_owned(),
             parameters_schema: json!({
                 "type": "object",
                 "required": ["query", "call_id"],
                 "properties": {
                     "call_id": {"type": "string"},
+                    "target_session_id": {"type":"string", "description":"Session in your agent tree. Defaults to this session."},
                     "query": {
                         "type": "string",
                         "description": "Case-insensitive literal text in the journal."

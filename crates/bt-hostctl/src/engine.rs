@@ -16,6 +16,7 @@ pub struct Container {
 
 pub struct Engine {
     saved: Option<String>,
+    local: Option<crate::provision::Endpoint>,
     container_setup: bool,
 }
 
@@ -47,13 +48,28 @@ impl Engine {
             None
         };
         Self {
+            local: crate::provision::active(),
             saved,
             container_setup,
         }
     }
 
+    pub fn configured(endpoint: crate::provision::Endpoint) -> Self {
+        Self {
+            saved: None,
+            local: Some(endpoint),
+            container_setup: true,
+        }
+    }
+
     fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new("docker");
+        let mut cmd = if let Some(endpoint) = &self.local {
+            let mut cmd = Command::new(&endpoint.bin);
+            endpoint.configure(&mut cmd);
+            cmd
+        } else {
+            Command::new("docker")
+        };
         cmd.args(args).stdin(Stdio::null());
         if let Some(context) = &self.saved {
             cmd.env("DOCKER_CONTEXT", context);
@@ -118,7 +134,10 @@ impl Engine {
         }
     }
 
-    pub fn socket(&self) -> io::Result<PathBuf> {
+    pub fn endpoint(&self) -> io::Result<String> {
+        if let Some(local) = &self.local {
+            return Ok(local.socket.clone());
+        }
         let endpoint = match (env("DOCKER_HOST"), env("DOCKER_CONTEXT")) {
             (Some(host), None) => host,
             _ => self.output(&[
@@ -128,6 +147,16 @@ impl Engine {
                 r#"{{(index .Endpoints "docker").Host}}"#,
             ])?,
         };
+        if !endpoint.starts_with("unix:///") {
+            return Err(Error::other(
+                "Isolated folders need a local Docker socket on the selected host.",
+            ));
+        }
+        Ok(endpoint)
+    }
+
+    pub fn socket(&self) -> io::Result<PathBuf> {
+        let endpoint = self.endpoint()?;
         let path = endpoint
             .strip_prefix("unix://")
             .filter(|p| p.starts_with('/'))

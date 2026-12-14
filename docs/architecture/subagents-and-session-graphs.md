@@ -36,12 +36,20 @@ This keeps branching, delegation, and telemetry understandable instead of collap
 Extended-tool sessions expose four model-facing operations:
 
 - `spawn_agent` creates and starts a child session for one bounded objective.
-  Its optional `display_name` labels the child in the workspace tabs and graph.
+  Its optional `display_name` labels the child in the agent graph.
 - `send_agent_message` sends a typed message to an explicitly addressed branch
   of any distinct same-lineage session
 - `list_agents` reads lineage, runtime status, and recent durable mailbox state.
   Omitting the mailbox ID and passing the caller's own ID read the same mailbox.
 - `wait_agent` explicitly waits for mailbox activity when the caller needs a reply to proceed (30 seconds by default, up to 120 seconds)
+
+Use the IDs from `list_agents` with `inspect(query="trace", target_session_id=…)`
+to page through recorded messages, tool calls, approvals, results and errors
+in either direction within the tree. The target defaults to its active branch.
+`before_seq_id` pages backwards. Use `session_search` with the same target to
+find a phrase, then `inspect(query="event")` with the target, event ID, part
+and offset to read it. Reasoning summaries remain labelled and redactions
+remain empty. Other chats and raw provider replay data are out of scope.
 
 An agent spawns children on its current model, connection and serving route.
 An operator can also select a different connection or model when creating a child.

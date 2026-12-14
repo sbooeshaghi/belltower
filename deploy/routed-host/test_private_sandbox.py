@@ -14,7 +14,7 @@ from test_native_account import approve_process, command, identity, run
 
 @unittest.skipUnless(os.environ.get("BT_SERVER_BIN"), "requires built CLI")
 class PrivateSandbox(unittest.IsolatedAsyncioTestCase):
-    async def task(self, root, env):
+    async def task(self, root, env, native=False):
         cli = Path(os.environ["BT_SERVER_BIN"]).resolve().with_name("belltower")
         return json.loads(
             await run(
@@ -23,6 +23,7 @@ class PrivateSandbox(unittest.IsolatedAsyncioTestCase):
                     env,
                     root,
                     "run",
+                    *(["--native"] if native else []),
                     "--no-setup",
                     "--connection",
                     "openai",
@@ -59,6 +60,19 @@ class PrivateSandbox(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(info["sandbox"], sandbox)
                 self.assertEqual(info["model_only"], not sandbox)
                 self.assertEqual(info["project_root"], "/workspace" if sandbox else "/no-files")
+                self.assertTrue(info["host_folders"])
+                self.assertEqual((await http.post(base + "/native/sessions", json={})).status, 403)
+                native = root / "Private project α"
+                native.mkdir(exist_ok=True)
+                (native / "input.txt").write_text("private")
+                headers = {"X-Belltower-Workspace": "1", "Origin": base}
+                response = await http.post(
+                    base + "/native/sessions", headers=headers,
+                    json={"display_name": "Local files", "project_root": str(native), "connection_id": "openai"},
+                )
+                self.assertEqual(response.status, 200, await response.text())
+                chosen = (await response.json())["session"]
+                self.assertEqual(chosen["project_root"], str(native.resolve()))
                 folders = []
                 for name in ("First task", "Another task"):
                     response = await http.post(
@@ -76,6 +90,12 @@ class PrivateSandbox(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(folders, ["/no-files", "/no-files"])
                     self.assertFalse(scope_file.exists())
                 self.assertFalse(list(root.glob("Chat-*")))
+                listing = await (await http.get(base + "/chats", headers=headers)).json()
+                self.assertEqual(len(listing["sessions"]), 3)
+                self.assertIn(chosen["session_id"], [s["session_id"] for s in listing["sessions"]])
+                response = await http.get(base + "/sessions/" + chosen["session_id"] + "/files", headers=headers)
+                self.assertEqual(response.status, 200, await response.text())
+                self.assertIn("input.txt", await response.text())
         finally:
             process.stdin.close()
             await asyncio.wait_for(process.wait(), 15)
@@ -111,6 +131,10 @@ class PrivateSandbox(unittest.IsolatedAsyncioTestCase):
                         "shell", str(provider.requests[0].get("tools", []))
                     )
                     self.assertFalse(provider.requests[0].get("tools"))
+                    result = await self.task(root, env, native=True)
+                    self.assertEqual(result["assistant_text"], "Fixture reply")
+                    self.assertTrue((config / "native.sqlite").exists())
+                    self.assertIn("shell", str(provider.requests[-1].get("tools", [])))
                     await self.desktop_chats(root, config, env, False)
                 finally:
                     await run(await command(cli, env, root, "logout"))

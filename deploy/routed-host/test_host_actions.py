@@ -1,4 +1,5 @@
 """The terminal shares the gateway's owner binding and one-time invitations."""
+import asyncio
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -26,7 +27,6 @@ class HostActions(unittest.TestCase):
                      dict(owner=self.owner, origin=self.origin, pin=self.pin))
 
     def test_enrollment_is_separate_from_login(self):
-        import asyncio
         self.assertEqual(asyncio.run(service.linked_owner(self.args)), self.owner)
         self.assertFalse((self.state / "remote.json").exists())
         with self.assertRaisesRegex(ValueError, "Start remote access"):
@@ -56,3 +56,26 @@ class HostActions(unittest.TestCase):
         self.assertEqual(store.redeem(fields["invite"][0], guest), store.personal_workspace(self.owner))
         with self.assertRaises(ValueError):
             store.redeem(fields["invite"][0], guest)
+
+    def test_reconnect_waits_for_private_controller_on_cold_start(self):
+        self.args.url = "http://127.0.0.1:7400"
+        self.args.token = self.state / "server.token"
+        self.args.config = self.state
+        self.args.resources = self.state
+        self.args.manifest["version"] = "a" * 64
+        ready = False
+
+        async def starting(url, token):
+            nonlocal ready
+            result, ready = ready, True
+            return result
+
+        async def attach(args, *rest):
+            self.assertTrue(ready)
+            self.assertEqual(args.native_url, self.args.url)
+            args.report("online")
+
+        with patch("linux_service.healthy", starting), patch("linux_service.serve", attach):
+            asyncio.run(service.routed(self.args, "reconnect"))
+        self.assertEqual(service.read(self.state / "headless-status.json"),
+                         dict(stage="online", request_id="reconnect"))

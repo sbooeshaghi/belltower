@@ -89,6 +89,11 @@ async def routed(args, request_id):
     report = reporter(args.state, request_id=request_id)
     try:
         report("starting")
+        # A saved connection may exist before the freshly launched controller
+        # has mounted its private volume. Bind to its authenticated API only
+        # when it's ready. supervise cancels this task on stop or server exit.
+        while not await healthy(args.url, args.token):
+            await asyncio.sleep(.25)
         pin, cert, secret = initialize(args.state)
         args.action = "headless"
         args.report = report
@@ -111,12 +116,12 @@ async def supervise(args):
                 raise ValueError(f"Port {args.port} is already in use. Choose another Belltower server port or stop the process using it.")
         args.token.write_text(str(uuid.uuid4()))
         args.token.chmod(0o600)
-        folder = args.state / "files"
-        folder.mkdir(mode=0o700, exist_ok=True)
+        # A native draft may browse this account's home only via the owner route.
+        folder = Path.home().resolve()
         env = dict(os.environ, BELLTOWER_SERVICE_CONFIG=str(args.config), BELLTOWER_PROJECT_BASE=str(folder), BELLTOWER_DATA_DIR=str(HERE.parents[1] / "data"),
                    BELLTOWER_PARTICIPANT_DIR=str(args.config / "chat-participants"))
         server = await asyncio.create_subprocess_exec(str(args.resources.parent / "bt-server"),
-            "--host", "127.0.0.1", "--port", str(args.port), "--web", "--manage-keys",
+            "--host", "127.0.0.1", "--port", str(args.port), "--web", "--manage-keys", "--owner-folders",
             "--join-token-file", str(args.token), env=env)
         stop = asyncio.Event()
         for sig in (signal.SIGINT, signal.SIGTERM):
@@ -252,7 +257,7 @@ def invite(args):
     owner = asyncio.run(linked_owner(args))
     store = Store(args.state / "access.sqlite")
     native = store.personal_workspace(owner)
-    choices = [s for s in store.workspaces(owner, shared_only=True) if s["owner"] == owner]
+    choices = [s for s in store.workspaces(owner, shared_only=True) if s["owner"] == owner and not store.is_host_folder(s["id"])]
     for i, space in enumerate(choices, 1):
         label = ("Shared messages only · no tools or files on this host" if space["id"] == native
                  else f"{space['name']} · includes tools and all files in this container")
@@ -373,10 +378,10 @@ def main():
                 raise ValueError("The service is still disconnecting from OpenSci.")
         print("Remote access turned off.")
     elif args.action == "containers":
-        subprocess.run([args.resources / "hostctl", "headless-containers", args.resources, args.state], check=True)
+        subprocess.run([args.resources / "hostctl", "headless-containers", args.resources, args.state], check=True, stdout=subprocess.DEVNULL)
         failure = container_status(args) if running(args.state) else None
         if failure:
-            raise ValueError(failure + " If Docker group membership just changed, start a fresh user session and restart the Belltower service.")
+            raise ValueError(failure)
         print("Shared containers are ready.")
     else:
         ready = running(args.state) and asyncio.run(healthy(args.url, args.token))
@@ -385,7 +390,7 @@ def main():
         stage = status.get("stage") if key and status.get("request_id") == key else None
         print("Private server:", "running" if ready else "stopped")
         print("Remote access:", (stage or "connecting") if ready and key else "off")
-        containers = "off"
+        containers = "automatic"
         if (args.state / "container-socket").is_file():
             containers = (container_status(args) or "enabled") if ready else "configured (server stopped)"
         print("Shared containers:", containers)

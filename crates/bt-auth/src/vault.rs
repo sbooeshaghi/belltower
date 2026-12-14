@@ -17,6 +17,7 @@ use std::sync::RwLock;
 pub enum KeyKind {
     Model,
     Search,
+    Other,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,8 +74,20 @@ pub(crate) struct Grant {
 }
 static INVENTORY: RwLock<Vec<Grant>> = RwLock::new(Vec::new());
 
-pub(crate) fn update(keys: &[Grant]) {
-    *INVENTORY.write().expect("grant inventory") = keys.to_vec();
+pub(crate) fn update(keys: &[Grant], other: &[Grant]) {
+    *INVENTORY.write().expect("grant inventory") = keys.iter().chain(other).cloned().collect();
+}
+
+pub fn inventory() -> Vec<AccountTarget> {
+    if active().is_none() {
+        return vec![];
+    }
+    INVENTORY
+        .read()
+        .expect("grant inventory")
+        .iter()
+        .map(|entry| entry.target.clone())
+        .collect()
 }
 
 pub fn permission(target: &AccountTarget) -> Option<bool> {

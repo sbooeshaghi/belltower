@@ -34,6 +34,25 @@ const SEARCH_EVENT_KINDS: &[&str] = &[
     "turn.context_manifest.recorded",
     "turn.instructions.recorded",
 ];
+// The shareable journal is narrower than a session's own inspection surface.
+// In particular, never forward a provider request, manifest or instruction block.
+const TRACE_KINDS: &[&str] = &[
+    "message.appended",
+    "session.related_message.recorded",
+    "tool.call.requested",
+    "tool.operation.recorded",
+    "tool.approval.requested",
+    "tool.approval.resolved",
+    "tool.execution.finished",
+    "session.error",
+    "plan.updated",
+];
+
+fn trace_visible(event: &EventEnvelope) -> bool {
+    TRACE_KINDS.contains(&event.payload.kind())
+        && !matches!(&event.payload, EventPayload::MessageAppended {message} if message.role == Role::System)
+}
+
 const DEFAULT_SNIPPET_RADIUS: usize = 96;
 
 impl SqliteSessionStore {
@@ -174,12 +193,93 @@ impl SqliteSessionStore {
         Ok(Some(event))
     }
 
+    /// Use the same fork cutoffs and mailbox visibility as search. The cursor
+    /// advances across filtered records too, even if the entire page was hidden.
+    pub fn branch_trace_page(
+        &self,
+        session: SessionId,
+        branch: BranchId,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<(Vec<EventEnvelope>, Option<i64>)> {
+        let (scope, mut args) = self.search_scope(session, Some(branch))?;
+        let kinds = vec!["?"; TRACE_KINDS.len()].join(",");
+        args.extend(TRACE_KINDS.iter().map(|s| SqlValue::from((*s).to_owned())));
+        args.push(SqlValue::from(before.unwrap_or(i64::MAX)));
+        args.push(SqlValue::from(limit as i64 + 1));
+        let mut rows = self
+            .connection
+            .prepare(&format!(
+                "SELECT event_json, seq_id FROM events INDEXED BY idx_events_session_seq
+             WHERE {scope} AND event_kind IN ({kinds}) AND seq_id < ? ORDER BY seq_id DESC LIMIT ?"
+            ))
+            .map_err(storage_error)?
+            .query_map(params_from_iter(args), parse_search_event)
+            .map_err(storage_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(storage_error)?;
+        let mut cursor = None;
+        if rows.len() > limit {
+            rows.pop();
+            cursor = rows.last().and_then(|e| e.seq_id);
+        }
+        rows.retain(trace_visible);
+        if rows.iter().any(|e| {
+            matches!(
+                &e.payload,
+                EventPayload::RelatedSessionMessageRecorded { .. }
+            )
+        }) {
+            let receipts = self.visible_related_messages(session, branch)?;
+            rows.retain(|e| {
+                !matches!(
+                    &e.payload,
+                    EventPayload::RelatedSessionMessageRecorded { .. }
+                ) || receipts.iter().any(|r| r.source_event_id == e.event_id)
+            });
+        }
+        rows.reverse();
+        Ok((rows, cursor))
+    }
+
+    pub fn trace_event(
+        &self,
+        session: SessionId,
+        branch: BranchId,
+        id: bt_core::EventId,
+    ) -> Result<Option<EventEnvelope>> {
+        Ok(self
+            .branch_search_event(session, branch, id)?
+            .filter(trace_visible))
+    }
+
     pub fn search_session_history(
         &self,
         session_id: SessionId,
         branch_id: Option<BranchId>,
         query: &str,
         limit: usize,
+    ) -> Result<Vec<SessionSearchMatch>> {
+        self.search_history(session_id, branch_id, query, limit, false)
+    }
+
+    pub fn search_agent_trace(
+        &self,
+        session: SessionId,
+        branch: Option<BranchId>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<SessionSearchMatch>> {
+        self.search_history(session, branch, query, limit, true)
+    }
+
+    fn search_history(
+        &self,
+        session_id: SessionId,
+        branch_id: Option<BranchId>,
+        query: &str,
+        limit: usize,
+        trace: bool,
     ) -> Result<Vec<SessionSearchMatch>> {
         let needle = query.trim();
         if needle.is_empty() {
@@ -198,9 +298,14 @@ impl SqliteSessionStore {
             .into_iter()
             .map(|r| r.source_event_id)
             .collect();
-        let kinds = vec!["?"; SEARCH_EVENT_KINDS.len()].join(", ");
-        params.extend(
+        let allowed = if trace {
+            TRACE_KINDS
+        } else {
             SEARCH_EVENT_KINDS
+        };
+        let kinds = vec!["?"; allowed.len()].join(", ");
+        params.extend(
+            allowed
                 .iter()
                 .map(|kind| SqlValue::from((*kind).to_owned())),
         );
@@ -216,6 +321,9 @@ impl SqliteSessionStore {
         let mut matches = Vec::new();
         for row in rows {
             let event = row.map_err(storage_error)?;
+            if trace && !trace_visible(&event) {
+                continue;
+            }
             if let EventPayload::RelatedSessionMessageRecorded { message, .. } = &event.payload {
                 if visible_receipts.contains(&event.event_id) {
                     push_if_matches(
@@ -587,6 +695,27 @@ fn collect_message_matches(
                 SearchMetadata::text_part(message.role.clone(), index),
                 matches,
             ),
+            MessagePart::Reasoning {
+                text: Some(text),
+                redacted: false,
+                summary,
+                ..
+            } => {
+                let kind = if *summary {
+                    "reasoning_summary"
+                } else {
+                    "reasoning"
+                };
+                push_if_matches(
+                    event,
+                    SessionSearchMatchKind::Message,
+                    &format!("message.parts[{index}].{kind}"),
+                    text,
+                    query,
+                    SearchMetadata::text_part(message.role.clone(), index),
+                    matches,
+                )
+            }
             MessagePart::Refusal {
                 text: Some(text), ..
             } => push_if_matches(

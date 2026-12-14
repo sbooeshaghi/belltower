@@ -197,7 +197,7 @@ async def run_gateway(args, state, pin, cert, secret, report=None):
     worker_factory = gateway.Workers
     if getattr(args, "native_url", None):
         from linux_workers import LinuxWorkspaces
-        worker_factory = partial(LinuxWorkspaces, native_url=args.native_url, store=store, owner=args.owner)
+        worker_factory = partial(LinuxWorkspaces, native_url=args.native_url, store=store, owner=args.owner, resources=getattr(args, "resources", None))
     app = gateway.application(store,
         partial(gateway.worker_resources, state=state, server=server, image=args.image,
                 connection=args.connection, worker_factory=worker_factory),

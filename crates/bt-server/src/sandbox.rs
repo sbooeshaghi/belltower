@@ -1,6 +1,6 @@
 //! A controller owns one private Docker volume, worker and journal. A different
 //! engine, image or missing volume must never silently bind existing history.
-use bt_workspace::Workspace;
+use bt_workspace::{Engine, Workspace};
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
@@ -19,13 +19,10 @@ struct Scope {
     container: String,
 }
 
-async fn docker(args: &[&str]) -> io::Result<String> {
+async fn docker(local: Option<&Engine>, args: &[&str]) -> io::Result<String> {
     let out = tokio::time::timeout(
         Duration::from_secs(20),
-        Command::new("docker")
-            .args(args)
-            .kill_on_drop(true)
-            .output(),
+        Engine::docker(local).args(args).kill_on_drop(true).output(),
     )
     .await
     .map_err(|_| io::Error::other("Docker timed out"))??;
@@ -83,62 +80,77 @@ async fn image(dir: &Path) -> io::Result<Option<String>> {
     Ok(Some(image))
 }
 
-async fn volume_stamp(name: &str) -> io::Result<String> {
-    docker(&["volume", "inspect", "--format", "{{.CreatedAt}}", name]).await
+async fn volume_stamp(local: Option<&Engine>, name: &str) -> io::Result<String> {
+    docker(
+        local,
+        &["volume", "inspect", "--format", "{{.CreatedAt}}", name],
+    )
+    .await
 }
 
 impl Scope {
-    async fn create(engine: String, image: String, path: &Path) -> io::Result<Self> {
+    async fn create(
+        local: Option<&Engine>,
+        engine: String,
+        image: String,
+        path: &Path,
+    ) -> io::Result<Self> {
         let volume = format!("bt-private-{}", uuid::Uuid::new_v4());
-        docker(&[
-            "volume",
-            "create",
-            "--label",
-            "org.belltower.private=true",
-            &volume,
-        ])
+        docker(
+            local,
+            &[
+                "volume",
+                "create",
+                "--label",
+                "org.belltower.private=true",
+                &volume,
+            ],
+        )
         .await?;
-        let created = volume_stamp(&volume).await?;
+        let created = volume_stamp(local, &volume).await?;
         let mount = format!("type=volume,src={volume},dst=/workspace");
-        let result = docker(&[
-            "create",
-            "--name",
-            &volume,
-            "--label",
-            "org.belltower.private=true",
-            "--init",
-            "--network",
-            "none",
-            "--read-only",
-            "--cap-drop",
-            "ALL",
-            "--security-opt",
-            "no-new-privileges:true",
-            "--user",
-            "scientist",
-            "--memory",
-            "512m",
-            "--memory-swap",
-            "512m",
-            "--cpus",
-            "1",
-            "--pids-limit",
-            "128",
-            "--tmpfs",
-            "/tmp:rw,nosuid,nodev,size=128m",
-            "--mount",
-            &mount,
-            "--log-opt",
-            "max-size=5m",
-            "--log-opt",
-            "max-file=2",
-            &image,
-        ])
+        let result = docker(
+            local,
+            &[
+                "create",
+                "--name",
+                &volume,
+                "--label",
+                "org.belltower.private=true",
+                "--init",
+                "--network",
+                "none",
+                "--read-only",
+                "--cap-drop",
+                "ALL",
+                "--security-opt",
+                "no-new-privileges:true",
+                "--user",
+                "scientist",
+                "--memory",
+                "512m",
+                "--memory-swap",
+                "512m",
+                "--cpus",
+                "1",
+                "--pids-limit",
+                "128",
+                "--tmpfs",
+                "/tmp:rw,nosuid,nodev,size=128m",
+                "--mount",
+                &mount,
+                "--log-opt",
+                "max-size=5m",
+                "--log-opt",
+                "max-file=2",
+                &image,
+            ],
+        )
         .await;
         let container = match result {
             Ok(id) => id,
             Err(error) => {
-                let _ = docker(&["volume", "rm", &volume]).await;
+                let _ = docker(local, &["volume", "rm", &volume]).await;
                 return Err(error);
             }
         };
@@ -156,11 +168,16 @@ impl Scope {
         Ok(scope)
     }
 
-    async fn resume(&self, engine: &str, image: &str) -> io::Result<Workspace> {
+    async fn resume(
+        &self,
+        local: Option<&Engine>,
+        engine: &str,
+        image: &str,
+    ) -> io::Result<Workspace> {
         let id = &self.container;
         if engine != self.engine
             || image != self.image
-            || self.created != volume_stamp(&self.volume).await?
+            || self.created != volume_stamp(local, &self.volume).await?
             || id.len() != 64
             || !id.bytes().all(|c| c.is_ascii_hexdigit())
         {
@@ -168,7 +185,11 @@ impl Scope {
                 "The sandbox engine, image or volume has changed. Restore the original sandbox before continuing.",
             ));
         }
-        let inspect = docker(&["container", "inspect", "--format", "{{json .}}", id]).await?;
+        let inspect = docker(
+            local,
+            &["container", "inspect", "--format", "{{json .}}", id],
+        )
+        .await?;
         let info: serde_json::Value = serde_json::from_str(&inspect)?;
         let policy = &info["HostConfig"];
         let mounts = &info["Mounts"];
@@ -196,9 +217,11 @@ impl Scope {
             ));
         }
         if info["State"]["Running"] != true {
-            docker(&["start", id]).await?;
+            docker(local, &["start", id]).await?;
         }
-        Workspace::attach(id).await.map_err(io::Error::other)
+        Workspace::attach_on(id, local.cloned())
+            .await
+            .map_err(io::Error::other)
     }
 }
 
@@ -231,7 +254,35 @@ pub(super) async fn open(desktop: bool) -> io::Result<Workspace> {
     // Hold the lock through engine discovery so callers can distinguish a cold
     // start from an unresponsive server. Recheck binding after taking the lock.
     let bound = path.try_exists()?;
-    let engine = match docker(&["info", "--format", "{{.ID}}"]).await {
+    // Never try a different engine after an explicit operator override.
+    let endpoint = if let Some((tool, resources)) =
+        helper().filter(|_| env::var_os("BELLTOWER_WORKER_IMAGE").is_none())
+    {
+        let output = Command::new(tool)
+            .arg("ensure-engine")
+            .arg(resources)
+            .arg(&dir)
+            .kill_on_drop(true)
+            .output()
+            .await?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr);
+            let reason = detail
+                .lines()
+                .last()
+                .unwrap_or("Unable to start isolated folders.");
+            if bound {
+                return Err(io::Error::other(reason.to_owned()));
+            }
+            eprintln!("{reason}");
+            return Ok(Workspace::ModelOnly);
+        }
+        Some(serde_json::from_slice::<Engine>(&output.stdout)?)
+    } else {
+        None
+    };
+    let local = endpoint.as_ref();
+    let engine = match docker(local, &["info", "--format", "{{.ID}}"]).await {
         Ok(engine) if !engine.is_empty() => engine,
         _ if !bound => return Ok(Workspace::ModelOnly),
         _ => {
@@ -240,15 +291,22 @@ pub(super) async fn open(desktop: bool) -> io::Result<Workspace> {
             ));
         }
     };
-    let image = image(&dir)
-        .await?
-        .ok_or_else(|| io::Error::other("Restore the original worker to reopen this sandbox."))?;
+    let image = match image(&dir).await {
+        Ok(Some(image)) => image,
+        Err(e) if bound => return Err(e),
+        Ok(None) if bound => {
+            return Err(io::Error::other(
+                "Restore the original worker to reopen this sandbox.",
+            ));
+        }
+        _ => return Ok(Workspace::ModelOnly),
+    };
     let scope = match fs::read(&path) {
         Ok(data) => serde_json::from_slice(&data)?,
         Err(e) if e.kind() == io::ErrorKind::NotFound && !bound => {
-            Scope::create(engine.clone(), image.clone(), &path).await?
+            Scope::create(local, engine.clone(), image.clone(), &path).await?
         }
         Err(e) => return Err(e),
     };
-    scope.resume(&engine, &image).await
+    scope.resume(local, &engine, &image).await
 }

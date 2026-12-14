@@ -25,6 +25,28 @@ try {
   await page.locator('#confirm').waitFor();
   assert.equal(await page.locator('#check').textContent(),new URL(url).hash.slice(1,5)+'-'+new URL(url).hash.slice(5));
   assert.equal(new URL(page.url()).hash,'');
+  // Headless users type or paste this code. An incomplete code can be fixed
+  // in place, without consuming a confirmation attempt or losing sign-in.
+  await page.goto(origin+'/connect/device');
+  const input = page.locator('#code');
+  await input.waitFor();
+  let attempts = 0;
+  page.on('request',request => { if (request.url() === origin+'/connect/device/confirm') attempts++; });
+  const complete = new URL(url).hash.slice(1);
+  await input.fill(complete.slice(0,4)+'-'+complete.slice(4,7));
+  await page.getByRole('button',{name:'Continue'}).click();
+  await page.getByText(/One character is missing/).waitFor();
+  assert.equal(attempts,0);
+  assert.equal(await input.getAttribute('aria-invalid'),'true');
+  await input.fill('I0O1-ABCD');
+  await input.press('Enter');
+  await page.getByText(/Enter both groups of four/).waitFor();
+  assert.equal(attempts,0);
+  await input.fill('  '+complete.slice(0,4).toLowerCase()+'–'+complete.slice(4)+' ');
+  await input.press('Enter');
+  await page.locator('#confirm').waitFor();
+  assert.equal(attempts,1);
+  assert.equal(await page.locator('#error').textContent(),'');
   await page.locator('#allow').click();
   await page.getByText('Approved. Return to Belltower.').waitFor();
   // Desktop clients poll for approval. Wait for the installation to be issued.
@@ -36,6 +58,47 @@ try {
   }
   assert.equal(await page.locator('#secret').inputValue(),'');
   assert.equal(await page.locator('#installations button').count(),1);
+  await page.goto(origin+'/connect/account');
+  const account = page.locator('#account-tools');
+  await account.locator('summary').click();
+  await account.locator('#installations button').waitFor();
+  assert.equal(page.url(),origin+'/connect/account');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  // Another installation can save a key while Hosts is open. Reopen in place.
+  const toggle = account.locator('summary');
+  await toggle.click();
+  assert.ok(await page.evaluate(async () => {
+    const {subject} = await (await fetch('/connect/keys/list')).json();
+    const target = {kind:'search',id:'exa',provider:'exa',endpoint:'https://api.exa.ai'};
+    return (await fetch('/connect/keys/save',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({subject,target,key:'disposable-test-key'})})).ok;
+  }));
+  await toggle.click();
+  const row = account.getByRole('row').filter({hasText:'exa'}).filter({hasText:'Web search'});
+  const replace = row.getByRole('button',{name:'Replace key'});
+  await replace.click();
+  await page.locator('#secret').fill('replace-me');
+  await toggle.click();
+  await page.waitForFunction(() => !document.getElementById('secret').value);
+  await toggle.click();
+  await replace.click();
+  await page.locator('#secret').fill('updated-test-key');
+  await page.locator('#save').click();
+  await page.locator('#status, #keys-error').filter({hasText:/./}).first().waitFor();
+  assert.equal(await page.locator('#keys-error').textContent(),'');
+  assert.equal(await page.locator('#status').textContent(),'Changes saved.');
+  assert.equal(await page.locator('#secret').inputValue(),'');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
+  page.once('dialog', dialog => dialog.accept());
+  await row.getByRole('button',{name:'Remove'}).click();
+  await page.getByText(/No saved keys/).waitFor();
+  assert.equal(page.url(),origin+'/connect/account');
+  const logout = page.waitForResponse(r=>new URL(r.url()).pathname === '/connect/logout');
+  await page.locator('#logout button').click();
+  assert.equal((await logout).status(),200);
+  await page.locator('#signin').waitFor();
+  assert.equal(page.url(),origin+'/connect/account');
+  assert.equal(await account.isVisible(),false);
 } finally {
   await browser.close();
 }

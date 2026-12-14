@@ -17,7 +17,7 @@
     .line{position:relative;min-width:0;border-radius:7px;padding-right:23px}
     .line:hover,.line.current{background:var(--tint,#e9ebe7)}
     .line>.globe{position:absolute;right:7px;top:8px;cursor:pointer}
-    .globe,.folder{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round}
+    .globe,.folder,.computer,.container{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round}
     .preview{position:fixed;inset:auto;margin:0;box-sizing:border-box;width:min(304px,calc(100vw - 16px));padding:10px 12px;
       border:1px solid var(--line,#dededb);border-radius:13px;background:var(--paper,Canvas);color:var(--ink,CanvasText);
       box-shadow:0 5px 20px #0001,0 1px 3px #00000008;font:inherit;font-size:13px;line-height:19px;pointer-events:none;z-index:100}
@@ -28,7 +28,29 @@
     .preview time{margin-left:auto;color:var(--muted,#60625e);font-size:12px;align-self:flex-start;flex:none}
     .entry{display:flex;align-items:center;gap:8px;width:100%;min-height:30px;padding:5px 8px;border-radius:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .entry:hover,summary:hover{background:var(--tint,#e9ebe7)}
-    .origin{display:block;margin:-3px 18px 2px 8px;padding-bottom:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--muted,#676a65);cursor:pointer}
+    .line.offline{opacity:.5;filter:grayscale(1);cursor:default}
+    .line.offline:hover{background:transparent}
+    .offline .entry,.offline>.globe{pointer-events:none;cursor:default}
+    .place{box-sizing:border-box;display:flex;align-items:center;gap:9px;width:100%;padding:7px;border-radius:6px;font-size:13px;overflow-wrap:anywhere}
+    .place:hover,.place:focus-visible{background:var(--tint,#e9ebe7)}
+    .place[hidden]{display:none}
+    .place.create::before{content:'+';font-size:18px;width:16px;text-align:center;line-height:16px}
+    .place[aria-current]::after{content:'✓';margin-left:auto;color:var(--brand,#255441)}
+    .place:disabled:not([aria-current]){opacity:.55;cursor:default}
+    .hosts{overflow-x:auto}
+    table{width:100%;border-collapse:collapse;font-size:13px}
+    th,td{text-align:left;border-bottom:1px solid var(--line,#d9dcd7);padding:12px 8px;vertical-align:middle;overflow-wrap:anywhere}
+    tr>:first-child{padding-left:0}tr>:last-child{padding-right:0}
+    th{font-size:12px;font-weight:550;color:var(--muted,#59665e)}
+    .hosts button{padding:0;display:inline-flex;align-items:center;gap:7px;font-weight:550}
+    .hosts button:hover:not(:disabled){color:var(--brand,#295242);text-decoration:underline}
+    .hosts button:disabled{opacity:.6;cursor:default}
+    .hosts button svg{flex:none}
+    .hosts td:nth-child(4){white-space:nowrap;color:var(--muted,#59665e)}
+    .hosts td.online::before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;background:#528575;margin-right:5px;vertical-align:middle}
+    .hosts small{display:block;margin-top:3px;color:var(--muted,#59665e);font-size:12px}
+    .hosts .actions{text-align:right}
+    .hosts .actions button{white-space:nowrap;font-size:12px;font-weight:450;color:var(--muted,#59665e)}
     .entry .name{min-width:0;overflow:hidden;text-overflow:ellipsis}
     .entry[aria-current]{background:var(--tint,#e9ebe7);font-weight:600}
     .entry[data-unread]{font-weight:600}
@@ -39,19 +61,14 @@
     .control.primary{background:var(--action,#295242);border-color:transparent;color:white}
     h3{margin:24px 0 4px;font-size:13px;font-weight:600;color:var(--muted,#59665e)}
     .setting{display:flex;width:100%;box-sizing:border-box;align-items:center;justify-content:space-between;gap:12px;padding:13px 0;border-bottom:1px solid var(--line,#d9dcd7)}
-    button.setting:hover{color:var(--brand,#295242)}
-    .setting span:first-child{min-width:0;overflow-wrap:anywhere}
-    .setting small{display:block;font-size:12px;color:var(--muted,#666);margin-top:2px}
-    .setting .detail{color:var(--muted,#666);text-align:end;font-size:12px}
-    .setting button,.setting .detail{flex:none}
+    .setting button{flex:none}
     summary{cursor:pointer;padding:5px 6px;font-size:12px;color:var(--muted,#5e625e);font-weight:600}
     details{margin-bottom:4px}
     label{display:flex;align-items:center;gap:6px;position:relative;min-width:0;cursor:pointer;border-radius:6px;padding:5px 8px}
     label:hover{background:var(--tint,#e9ebe7)}
     label:focus-within{outline:2px solid var(--brand,#487360);outline-offset:-2px}
-    .symbol{font-size:16px;color:var(--muted,#666a66);line-height:1.2}
     .value::after{content:'⌄';margin-left:5px;color:var(--muted,#686864);font-size:11px}
-    .value{display:block;font-size:13px;font-weight:450;line-height:1.5;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+    .value{display:block;font-size:12px;font-weight:450;line-height:1.5;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
     select{position:absolute;inset:0;width:100%;height:100%;opacity:0}
     select option,select optgroup{color:CanvasText;background:Canvas}
   `;
@@ -66,12 +83,16 @@
     svg.setAttribute('viewBox','0 0 24 24');
     svg.setAttribute('class',kind); svg.setAttribute('aria-hidden','true');
     if (color) svg.style.color = color;
-    svg.innerHTML = kind === 'globe'
+    svg.innerHTML = kind === 'computer'
+      ? '<rect x="4" y="4" width="16" height="12" rx="2"/><path d="M2 20h20"/>'
+      : kind === 'container'
+      ? '<path d="m12 2 9 5v10l-9 5-9-5V7l9-5Zm-9 5 9 5 9-5m-9 5v10"/>'
+      : kind === 'globe'
       ? '<circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M2.5 12h19"/>'
       : '<path d="M2.5 7V6a2 2 0 0 1 2-2h5l2.5 3h7.5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V7h19"/>';
     return svg;
   }
-  const machine = entry => entry.device ? 'local' : entry.route?.match(/\/connect\/([a-f0-9]{64})/)?.[1] || entry.route || entry.key;
+  const machine = entry => entry.device || entry.key === 'private' ? 'local' : entry.route?.match(/\/connect\/([a-f0-9]{64})/)?.[1] || entry.route || entry.key;
   function hostColors(entries) {
     const hues = new Map([['local',158]]);
     for (const id of [...new Set(entries.map(machine))].sort()) {
@@ -102,6 +123,21 @@
     return content;
   }
   // Only the trusted local page and the isolated desktop world can invoke this adapter.
+  let opening;
+  window.setWorkspaceOpening = key => {
+    const app = document.getElementById('app');
+    if (!app) return;
+    app.inert = Boolean(key);
+    clearTimeout(opening);
+    document.getElementById('opening-host')?.remove();
+    // Keep other hosts' details out of this page's DOM.
+    if (key) opening = setTimeout(() => {
+      const status = node('p','Connecting to host…','opening-host');
+      status.id = 'opening-host';
+      status.setAttribute('role','status');
+      app.after(status);
+    }, 180);
+  };
   window.mountDesktopDirectory = (send, isolated) => window.mountChatDirectory({
     isolated,
     openHost:value => send({action:'ownedHost',value}),
@@ -110,20 +146,34 @@
     remember:isolated ? (value,items) => send({action:'recent',value,items}) : null,
     publish:isolated ? null : items => send({action:'privateCatalog',items}),
     manage:() => send({action:'directory'}), join:() => send({action:'joinPage'}),
+    archive:(value,mode) => send({action:'archive',value,mode}),
     create:() => send({action:'newPage'}), hosting:() => send({action:'hosting'}),
     signIn:() => send({action:'signin'}), signOut:() => send({action:'signout'}),
   });
-  window.mountChatDirectory = ({isolated = false, open, openHost, remember, publish, manage, join, create, hosting, signIn, signOut}) => {
+  window.mountChatDirectory = ({isolated = false, open, openHost, remember, publish, manage, join, create, hosting, signIn, signOut, archive}) => {
     const chats = document.getElementById('chats'), contacts = document.getElementById('contacts');
     const destination = document.getElementById('draft-destination');
     if (!chats) return;
     const list = panel(chats,isolated), chooser = destination && panel(destination,isolated);
+    const folderHost = document.getElementById('draft-environment');
+    const environment = folderHost && panel(folderHost,isolated);
+    const filter = document.getElementById('project-filter');
+    function filterPlaces() {
+      if (!environment) return;
+      const term = filter?.value.trim().toLocaleLowerCase() || '';
+      for (const row of environment.querySelectorAll('[data-place]')) {
+        row.hidden = !row.textContent.toLocaleLowerCase().includes(term);
+      }
+    }
+    filter?.addEventListener('input',filterPlaces);
+    filter?.closest('dialog')?.addEventListener('close',() => { filter.value = ''; filterPlaces(); });
+    const offline = e => !e.device && (e.online === false || owned.some(h => h.route === e.route && !h.online));
     const settingsHost = document.getElementById('workspace-directory');
     const settings = settingsHost && panel(settingsHost,isolated);
     const oldHeading = document.getElementById('chats-title');
     if (oldHeading) oldHeading.hidden = true;
     const expanded = new Map();
-    let entries = [], owned = [], active, lastVisit, signature, choices, settingsKey, signedOut, grouped = false;
+    let entries = [], archived = [], owned = [], active, lastVisit, signature, choices, settingsKey, signedOut, grouped = false;
     try { grouped = localStorage.getItem('belltower.chats.grouped') === 'true'; } catch {}
     const press = (label, action, cls) => {
       const button = node('button',label,cls);
@@ -205,7 +255,7 @@
       if (event.isComposing || (isolated && !event.isTrusted)) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setSearch(false); }
       if (event.key === 'ArrowDown' || event.key === 'Enter') {
-        const row = [...results.querySelectorAll('.line')].find(el => el.getClientRects().length);
+        const row = [...results.querySelectorAll('.line')].find(el => el.getClientRects().length && !el.classList.contains('offline'));
         const first = row?.querySelector('slot')?.assignedElements()[0]?.querySelector('.chat-item') || row?.querySelector('.entry');
         if (!first) return;
         event.preventDefault();
@@ -215,9 +265,10 @@
     };
     document.addEventListener('keydown', event => {
       if (event.key.toLowerCase() !== 'k' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey ||
-          event.defaultPrevented || (isolated && !event.isTrusted) || document.querySelector('dialog[open]') ||
-          document.getElementById('settings-page')?.hidden === false) return;
+          event.defaultPrevented || (isolated && !event.isTrusted) || document.querySelector('dialog[open]')) return;
       event.preventDefault();
+      const filter = document.getElementById('settings-filter');
+      if (filter?.getClientRects().length) { filter.select(); filter.focus(); return; }
       if (document.getElementById('sidebar')?.hidden) document.getElementById('show-sidebar')?.click();
       if (document.getElementById('notification-list')?.hidden === false) document.getElementById('back-chats')?.click();
       setSearch(true);
@@ -241,15 +292,19 @@
       }
     }
     function picker(current) {
-      const key = JSON.stringify([active,signedOut,owned,entries.map(e => [e.key,e.name,e.ownerName,e.device])]);
+      const key = JSON.stringify([active,signedOut,owned.map(h => [h.route,h.name,h.online]),entries.map(e => [e.key,e.name,e.host,e.ownerName,e.native,e.hostFolders,e.isolated,e.device,e.online,e.canCreate])]);
       if (choices === key) return;
       choices = key;
       const select = node('select');
       select.setAttribute('aria-label','Choose host');
+      const machines = new Map();
       for (const e of entries) {
-        const offline = owned.some(h => h.route === e.route && !h.online);
-        const option = new Option(e.name + (offline ? ' · Offline' : ''),e.key);
-        option.disabled = offline;
+        const id = machine(e), prior = machines.get(id);
+        if (!prior || e === current || (prior !== current && (e.native || e.key === 'private'))) machines.set(id,e);
+      }
+      for (const e of machines.values()) {
+        const option = new Option(e.host + (offline(e) ? ' · Offline' : ''),e.key);
+        option.disabled = offline(e);
         select.append(option);
       }
       for (const host of owned.filter(h => !entries.some(e => e.route === h.route))) {
@@ -258,9 +313,7 @@
         select.append(option);
       }
       if (signedOut && signIn) select.append(new Option('Sign in with ORCID…','signin'));
-      for (const [value,title,handler] of [['join','Join via link…',join],['create','New container…',create]]) {
-        if (handler) select.append(new Option(title,value));
-      }
+      if (join) select.append(new Option('Join via link…','join'));
       if (manage) {
         const option = node('option','Manage hosts…'); option.value = 'directory'; select.append(option);
       }
@@ -270,50 +323,107 @@
         if (isolated && !event.isTrusted) return;
         if (next === 'signin' && signIn) signIn();
         else if (next === 'join' && join) join();
-        else if (next === 'create' && create) create();
         else if (manage && next === 'directory') manage();
         else if (owned.some(h => h.route === next)) openHost?.(next);
-        else if (next !== current.key) open(next,'new');
+        else if (next !== current.key && entries.some(e => e.key === next && !offline(e))) open(next,'new');
       };
       const label = node('label'); label.title = [current.name,current.ownerName].filter(Boolean).join(' · ');
-      label.append(node('span','▱','symbol'),node('span',current.name,'value'),select);
+      const local = current.device || current.key === 'private';
+      const marker = local ? icon('computer') : icon('globe',hostColors(entries)(current));
+      label.append(marker,node('span',current.host,'value'),select);
+      const caption = document.querySelector('.workspace-caption .glyph');
+      if (caption) caption.style.color = marker.style.color;
       chooser.replaceChildren(label);
+      if (!environment) return;
+      const places = entries.filter(e => machine(e) === machine(current));
+      const localCreation = local && hosting;
+      const canCreate = localCreation || current.canCreate;
+      const choose = action => {
+        folderHost.closest('dialog')?.close();
+        action();
+      };
+      const rows = [];
+      for (const entry of places) {
+        if (entry === current && (entry.native || !document.getElementById('project-location')?.hidden)) continue;
+        const location = entry.hostFolders ? 'Host folders · Only you' : entry.isolated ? 'Private sandbox'
+          : entry.native ? 'Host folders' : entry.place;
+        const row = press(location, () => {
+          if (entry !== current && !offline(entry)) choose(() => open(entry.key,'new'));
+        },'place');
+        row.prepend(icon(entry.hostFolders || (entry.native && !entry.isolated) ? 'folder' : 'container'));
+        row.dataset.place = '';
+        if (entry === current) { row.setAttribute('aria-current','true'); row.disabled = true; }
+        if (offline(entry)) row.disabled = true;
+        rows.push(row);
+      }
+      if (canCreate) rows.push(press('New sandbox…', () => choose(localCreation
+        ? create : () => document.getElementById('draft-new-workspace')?.click()), 'place create'));
+      folderHost.hidden = !rows.length;
+      environment.replaceChildren(...rows);
+      filterPlaces();
     }
     function workspaceSettings(current) {
       if (!settings) return;
-      const key = JSON.stringify([active,signedOut,owned,entries.map(e => [e.key,e.name,e.ownerName,e.device,e.sharing])]);
+      const key = JSON.stringify([active,signedOut,owned,entries.map(e => [e.key,e.name,e.host,e.ownerName,e.hostFolders,e.isolated,e.native,e.device,e.sharing,e.online,e.archivedChats]),archived.map(e => e.key)]);
       if (settingsKey === key) return;
       settingsKey = key;
       const parts = [], actions = node('div',undefined,'workspace-actions');
       if (hosting) actions.append(press('Manage hosting',hosting,'control primary'));
       if (join) actions.append(press('Join via link',join,'control'));
-      if (create) actions.append(press('New container',create,'control'));
+      if (create && (hosting || current.canCreate)) actions.append(press('New sandbox',create,'control'));
       if (actions.childElementCount) parts.push(actions);
-      for (const [local, title] of [[true,hosting ? 'On this Mac' : 'On this computer'],[false,'Connected hosts']]) {
-        const spaces = entries.filter(entry => Boolean(entry.device) === local);
-        if (!spaces.length) continue;
-        parts.push(node('h3',title));
-        for (const e of spaces) {
-          const row = press('',() => open(e.key,'workspace'),'setting');
-          const name = node('span',e.name);
-          if (e.device && typeof e.sharing === 'boolean') name.append(node('small',e.sharing ? 'Shared via OpenSci' : 'Sharing off'));
-          const offline = owned.some(h => h.route === e.route && !h.online);
-          row.disabled = offline;
-          const detail = [e.ownerName && 'Owner · '+e.ownerName, offline ? 'Offline' : e === current && 'Current'].filter(Boolean).join(' · ');
-          row.append(name,node('span',detail,'detail')); parts.push(row);
+      const otherHosts = owned.filter(h => !entries.some(e => e.route === h.route));
+      const wrap = node('div',undefined,'hosts'), table = node('table');
+      table.setAttribute('aria-label','Hosts');
+      const header = table.createTHead().insertRow(), body = table.createTBody();
+      for (const title of ['Host','Location','Owner','Status',...(archive ? ['Actions'] : [])]) {
+        const th = node('th',title,title === 'Actions' ? 'actions' : '');
+        th.scope = 'col';
+        header.append(th);
+      }
+      const color = hostColors([...entries,...otherHosts]);
+      function addHost(e, linked) {
+        const row = body.insertRow();
+        const local = e.device || e.key === 'private';
+        const down = linked ? offline(e) : !e.online;
+        const button = press(linked ? e.host : e.name,() => linked ? open(e.key,'workspace') : openHost?.(e.route));
+        button.prepend(local ? icon('computer') : icon('globe',color(e)));
+        button.disabled = down;
+        if (linked) button.setAttribute('aria-label',[e.host,e.place].filter(Boolean).join(' · '));
+        row.insertCell().append(button);
+        const place = row.insertCell();
+        place.textContent = !linked ? '—' : e.hostFolders ? 'Host folders' : e.isolated ? 'Private sandbox'
+          : e.native ? 'Private' : e.place;
+        if (e.device && typeof e.sharing === 'boolean') place.append(node('small',e.sharing ? 'Shared via OpenSci' : 'Sharing off'));
+        row.insertCell().textContent = linked ? e.ownerName || '—' : 'You';
+        const status = row.insertCell();
+        status.textContent = down ? 'Offline' : e === current ? 'Current' : 'Online';
+        if (!down) status.className = 'online';
+        if (archive) {
+          const cell = row.insertCell();
+          cell.className = 'actions';
+          if (!linked) return;
+          const [label,mode] = e.archivedChats?.length ? ['Restore chats','restore']
+            : e === current || e.native ? ['Archive chats','chats'] : ['Archive','hide'];
+          cell.append(press(label,() => archive(e.key,mode)));
         }
       }
-      const otherHosts = owned.filter(h => !entries.some(e => e.route === h.route));
-      if (otherHosts.length || (signedOut && signIn)) parts.push(node('h3','Remote hosts'));
-      for (const host of otherHosts) {
-        const row = press('',() => openHost?.(host.route),'setting');
-        row.append(node('span',host.name),node('span',host.online ? 'Online' : 'Offline','detail'));
-        row.disabled = !host.online; parts.push(row);
-      }
+      for (const e of entries) addHost(e,true);
+      for (const host of otherHosts) addHost(host,false);
+      wrap.append(table);
+      if (body.rows.length) parts.push(wrap);
       if (signedOut && signIn) {
         const row = node('div',undefined,'setting');
         row.append(node('span','Find hosts linked to your OpenSci account.'),press('Sign in with ORCID',signIn,'control'));
         parts.push(row);
+      }
+      if (archived.length && archive) {
+        parts.push(node('h3','Archived'));
+        for (const e of archived) {
+          const line = node('div',undefined,'setting');
+          line.append(node('span',e.name),press('Restore',() => archive(e.key,'restore'),'control'));
+          parts.push(line);
+        }
       }
       settings.replaceChildren(...parts);
     }
@@ -347,8 +457,10 @@
       const words = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
       const matches = [];
       for (const e of entries) {
+        const hidden = new Set(e.archivedChats || []);
         const activity = e === current ? new Map((e.catalog || []).map(x => [itemKey(x),x.updated])) : null;
         for (const item of (e === current ? local : e.catalog || e.recent || [])) {
+          if (item.kind === 'chat' && hidden.has(item.id)) continue;
           const key = itemKey(item);
           const date = Math.max(item.updated || 0,activity?.get(key) || 0);
           const unread = e === current && (item.kind === 'dm' ? peers.get(item.id) : rows.get(item.id)?.querySelector('.chat-item'))?.hasAttribute('data-unread');
@@ -373,7 +485,7 @@
         button.removeAttribute('title');
         button.setAttribute('aria-description',[button.hasAttribute('data-unread') && 'Unread messages',current.name,item.folder].filter(Boolean).join(' · '));
       }
-      const signatureNext = JSON.stringify([active,grouped,words,items.map(i => [i.e.key,i.e.name,i.e.ownerName,i.kind,i.id,i.title,i.folder,i.date,i.unread])]);
+      const signatureNext = JSON.stringify([active,grouped,words,owned,items.map(i => [i.e.key,i.e.name,i.e.ownerName,offline(i.e),i.kind,i.id,i.title,i.folder,i.date,i.unread])]);
       // A new selection should not rebuild the list, move focus, or close a group.
       const selection = selected && JSON.stringify(selected);
       if (signature === signatureNext) return highlight(localRows.get(selection));
@@ -385,15 +497,11 @@
       heading.textContent = grouped ? 'By host' : 'Recent chats';
       const caption = e => entries.some(other => other.key !== e.key && other.name === e.name)
         ? [e.name,e.device ? 'This computer' : e.ownerName,e.route?.match(/\/connect\/([a-f0-9]{8})/)?.[1]].filter(Boolean).join(' · ') : e.name;
-      const origins = new Map();
-      for (const item of items) {
-        const title = item.title.toLowerCase();
-        if (!origins.has(title)) origins.set(title,new Set());
-        origins.get(title).add(item.e.key);
-      }
       const focused = list.getRootNode().activeElement?.closest('.line')?.dataset.key;
       function itemNode({e,kind,id,title,folder,date,unread}) {
-        const wrap = node('div',undefined,'line'), description = caption(e);
+        const unavailable = offline(e);
+        const wrap = node('div',undefined,'line'), description = caption(e) + (unavailable ? ' · Offline' : '');
+        wrap.classList.toggle('offline',unavailable);
         wrap.dataset.key = JSON.stringify([e.key,kind,id]);
         if (e === current) localRows.set(JSON.stringify([kind,id]),wrap);
         const label = kind === 'dm' ? 'Direct message with '+title : title;
@@ -404,15 +512,16 @@
         wrap.onpointerleave = dismissPreview;
         wrap.addEventListener('focusin',event => { if (event.target.matches(':focus-visible')) show(); });
         wrap.addEventListener('focusout',dismissPreview);
-        if (e === current && kind === 'chat') {
+        if (e === current && kind === 'chat' && !unavailable) {
           const slot = node('slot'); slot.name = 'chat-'+id;
-          openMatch.set(wrap,() => slot.assignedElements()[0]?.querySelector('.chat-item')?.click());
+          openMatch.set(wrap,() => rows.get(id)?.querySelector('.chat-item')?.click());
           wrap.append(slot);
         } else {
           const activate = () => e === current
             ? [...contacts.children].find(el => el.dataset.peer === id)?.click() : open(e.key,kind,id);
           const button = press('',activate,'entry');
-          openMatch.set(wrap,activate);
+          button.disabled = unavailable;
+          openMatch.set(wrap,() => { if (!unavailable) activate(); });
           button.setAttribute('aria-label',label+' · '+description);
           if (kind === 'dm') {
             const initials = title.replace(/ \(you\)$/,'').trim().split(/\s+/u);
@@ -427,11 +536,6 @@
         const globe = icon('globe',color);
         globe.addEventListener('click',event => { if (!isolated || event.isTrusted) openMatch.get(wrap)(); });
         wrap.append(globe);
-        if ((!grouped || words.length) && origins.get(title.toLowerCase()).size > 1) {
-          const origin = node('span',description,'origin'); origin.setAttribute('aria-hidden','true');
-          origin.onclick = event => { if (!isolated || event.isTrusted) openMatch.get(wrap)(); };
-          wrap.append(origin);
-        }
         return wrap;
       }
       const sections = grouped && !words.length ? entries.flatMap(e => {
@@ -469,15 +573,16 @@
     for (const label of labels) labelObserver.observe(label,{childList:true});
     return (next,key,hosts = [],needsSignIn = false) => {
       active = key; owned = hosts; signedOut = needsSignIn;
-      entries = next.map(e => {
-        if (e.key === 'private') return e;
-        const host = owned.find(h => h.route === e.route);
-        const native = e.name === 'Personal';
-        const machine = host?.name || (e.device ? 'This Mac' : '');
-        const name = native ? machine || 'Host ' + (e.route?.match(/\/connect\/([a-f0-9]{8})/)?.[1] || location.hostname)
-          : machine && machine !== e.name ? machine + ' · ' + e.name : e.name;
-        return {...e,name};
+      const all = next.map(e => {
+        const known = owned.find(h => h.route === e.route);
+        const native = Boolean(e.native || e.key === 'private' || e.name === 'Personal' || (e.native == null && known?.name === e.name));
+        const host = e.device || e.key === 'private' ? 'This Mac' : known?.name || e.hostName ||
+          (native && e.name !== 'Personal' ? e.name : 'Host ' + (e.route?.match(/\/connect\/([a-f0-9]{8})/)?.[1] || location.hostname));
+        const name = native ? host : (known || e.device || e.hostName) && host !== e.name ? host + ' · ' + e.name : e.name;
+        return {...e,native,host,name,place:e.name};
       });
+      archived = all.filter(e => e.archived && e.key !== active);
+      entries = all.filter(e => !e.archived || e.key === active);
       const current = entries.find(e => e.key === active);
       hostLabel = next.find(e => e.key === active)?.name === 'Personal' ? current?.name : null;
       showHostName();

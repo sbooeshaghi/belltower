@@ -10,20 +10,19 @@ if (device && connected && document.getElementById("app")?.hidden &&
   catch { throw new Error("Could not load the chat. Select the host to retry."); }
 }
 if (!connected && !checkAccount) return {waiting: true};
-const account = device ? null : fetch("/connect/desktop/account", {cache: "no-store", redirect: "error"});
+const signal = AbortSignal.timeout(8000);
+const account = device ? null : fetch("/connect/desktop/account", {cache: "no-store", redirect: "error", signal});
 const requestedSpace = new URL(location.href).searchParams.get("space");
-const currentPath = "/api/workspace" + (requestedSpace ? "?space=" + encodeURIComponent(requestedSpace) : "");
+const query = new URLSearchParams();
+if (requestedSpace) query.set("space",requestedSpace);
+if (requestedSpace && restoreTask) query.set("task",restoreTask);
+const currentPath = "/api/workspace" + (requestedSpace ? "?" + query : "");
 const previousClient = connected && expectedSubject && !createName
   ? transport.liveClient(null, null) : null;
-function prefetch(path) {
-  if (!previousClient) return null;
-  const read = previousClient.json(path);
-  // An account change discards these reads before the UI can use them.
-  read.catch(() => {});
-  return read;
-}
-const workspace = prefetch(currentPath);
-const chats = requestedSpace && restoreTask ? prefetch("/w/" + requestedSpace + "/chats") : null;
+// Check the current login and host permissions concurrently. Discard the
+// speculative read if this page belongs to a different account.
+const workspace = previousClient?.json(currentPath, undefined, signal);
+workspace?.catch(() => {});
 const identity = await account;
 if (identity?.status === 401) return {signedOut: true};
 if (identity && !identity.ok) throw new Error("Could not verify the OpenSci account.");
@@ -33,7 +32,7 @@ if (!connected) return {waiting: true, subject};
 let api = previousClient || transport.liveClient(null, null);
 let hosted, missing = false;
 try {
-  ({hosted} = await (workspace || api.json(currentPath)));
+  ({hosted} = await (workspace || api.json(currentPath, undefined, signal)));
 } catch (error) {
   if (error.status !== 404 && error.status !== 403) throw error;
   missing = true;
@@ -43,18 +42,13 @@ try {
   }
 }
 if (device) {
-  if (!hosted?.device) throw new Error("Reopen this container on your Mac.");
+  if (!hosted?.device) throw new Error("Reopen this sandbox on your Mac.");
   subject = hosted.account.subject;
 } else if (hosted && (hosted.account.orcid || hosted.account.subject) !== subject) {
   throw new Error("Reconnect to verify your account.");
 }
 if (hosted) api = transport.liveClient(null, null, "", hosted.account.subject);
 if (createName) {
-  if (reuseOwnedSpace && device) {
-    const owned = hosted.spaces.filter(space => space.owner === subject);
-    const workspace = owned.find(space => space.id === hosted.space) || owned[0];
-    if (workspace) return {created:workspace.id};
-  }
   return {created: (await api.json("/api/spaces", {name: createName})).id};
 }
 const spaces = hosted?.spaces || [];
@@ -70,12 +64,14 @@ await Promise.all(Array.from(owners, async ([owner, id]) => {
   } catch { /* The directory still identifies the owner by ORCID. */ }
 }));
 let fallback;
-if (restoreTask && hosted && !missing) {
-  const {sessions} = await ((requestedSpace === hosted.space && chats) || api.json("/w/" + hosted.space + "/chats"));
+if (restoreTask && hosted && !missing && hosted.visible_task !== restoreTask) {
+  // CLI chats may not have been imported into the host directory yet.
+  const {sessions} = await api.json("/w/" + hosted.space + "/chats?view=directory", undefined, signal);
   if (!sessions.some(session => session.session_id === restoreTask)) fallback = sessions[0]?.session_id || "";
 }
 return {subject, ready: document.getElementById("app")?.hidden === false,
   space: hosted?.space || "", members: (hosted?.members || []).map(member => member.subject),
   missing, ...(fallback === undefined ? {} : {fallback}),
-  spaces: spaces.map(({id, name, owner, sharing}) => ({id, name, owner, sharing:Boolean(sharing),
+  spaces: spaces.map(({id, name, owner, sharing, native, host_folders, isolated}) => ({id, name, owner, sharing:Boolean(sharing),
+    native:Boolean(native), hostFolders:Boolean(host_folders), isolated:Boolean(isolated), hostName:hosted.host_name || '', canCreate:hosted.can_create ?? hosted.account.can_manage_provider_keys,
     ownerName: owner === hosted.account.subject ? "You" : names.get(owner) || owner}))};
