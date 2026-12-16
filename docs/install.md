@@ -7,7 +7,7 @@
 
 ## Install the Mac app
 
-Visit [Download Belltower](https://opensci.chat/download/) and choose **Apple silicon** or **Intel**. Apple menu → **About This Mac** identifies your chip. The app requires macOS 13 or later. Open the ZIP, move **Belltower.app** to **Applications**, and open it. Both downloads are signed with Developer ID and notarized by Apple.
+Visit [Belltower for Mac](https://opensci.chat/download/#mac) and choose **Apple silicon** or **Intel**. Apple menu → **About This Mac** identifies your chip. The app requires macOS 13 or later. Open the ZIP, move **Belltower.app** to **Applications**, and open it. Both downloads are signed with Developer ID and notarized by Apple.
 
 Open Belltower, sign in with ORCID in the system browser and confirm the matching code. Choose **Connect to LLM** to connect a model. Web search is optional. To join a host, reopen the invitation and choose **Open in Belltower**. Remote access is separate from sign-in.
 
@@ -25,7 +25,13 @@ Belltower first checks for a working local engine. On a supported Mac it can pre
 
 ## Install the Mac CLI
 
-In the [latest GitHub release](https://github.com/sbooeshaghi/belltower/releases/latest), expand **Assets**. Choose the archive ending in `aarch64-apple-darwin.tar.gz` for Apple silicon or `x86_64-apple-darwin.tar.gz` for Intel. Run `shasum -a 256` on the downloaded file and compare it with its entry in the same release’s `SHA256SUMS`.
+**From Belltower.app** open **Settings → General → Command-line tools → Install…** and confirm. This links `belltower` and `bt-record` in `~/.local/bin` to the copy inside the app. The tools update with the app. Keep the app in the same location. Existing commands are left alone.
+
+Try `~/.local/bin/belltower --version`. If `belltower` alone gives “command not found”, add `export PATH="$PATH:$HOME/.local/bin"` to `~/.zshrc` and open a new terminal.
+
+**Standalone installation** works independently of the app. Use it if you prefer to manage the CLI separately or your version of the app lacks the Install option.
+
+Open [Mac CLI](https://opensci.chat/download/#mac-cli) and choose the archive ending in `aarch64-apple-darwin.tar.gz` for Apple silicon or `x86_64-apple-darwin.tar.gz` for Intel. Run `shasum -a 256` on the downloaded file and compare it with its entry in the same release’s `SHA256SUMS`.
 
 Expand the archive and keep the four executables and the `belltower-host/` directory together. The latter contains the controller and the matching Docker runtime manifest. Run `./belltower` and sign in with ORCID. For a headless terminal use `./belltower login --device-auth`. [Apple’s guidance on opening apps](https://support.apple.com/en-us/102445)
 
@@ -39,7 +45,7 @@ Then run `belltower doctor` to check the launcher, helpers and model configurati
 
 ## Install the Windows CLI
 
-In the [latest GitHub release](https://github.com/sbooeshaghi/belltower/releases/latest), expand **Assets** and download the ZIP ending in `x86_64-pc-windows-msvc.zip` for Windows x64. In PowerShell, run `Get-FileHash -Algorithm SHA256` followed by the ZIP path. Compare the hash with that filename’s entry in the same release’s `SHA256SUMS`.
+Open [Windows](https://opensci.chat/download/#windows) and download the ZIP ending in `x86_64-pc-windows-msvc.zip` for Windows x64. In PowerShell, run `Get-FileHash -Algorithm SHA256` followed by the ZIP path. Compare the hash with that filename’s entry in the same release’s `SHA256SUMS`.
 
 Choose **Extract All** and keep all four `.exe` files together. Open PowerShell in the extracted folder and run
 
@@ -52,7 +58,7 @@ Verify the version and check that both **server binary** and **tui binary** show
 
 ## Host on a Linux server
 
-Run these commands locally or over SSH as the account that will own Belltower. The release includes the server, terminal UI and OpenSci connector for x86-64 and arm64 Linux.
+Use [Copy commands](https://opensci.chat/download/#linux) or run the following lines locally or over SSH as the account that will own Belltower. The release includes the server, terminal UI and OpenSci connector for x86-64 and arm64 Linux.
 
 ```sh
 curl -fsSL https://opensci.chat/install.sh | sh
@@ -78,6 +84,10 @@ The app suggests a short name for each new AI chat using one extra model request
 In **New chat**, choose the host first. Open the folder menu to use a folder there or choose **New isolated folder** for a separate project volume. Leave **New chat folder** selected for a fresh directory. The Mac needs no local Docker installation to open files on a Linux host. The file browser can show the host’s available folders before you send a message. After you start a chat, it shows files in that chat’s folder.
 
 A [rootless Docker engine](https://docs.docker.com/engine/security/rootless/) can run as the Linux user who runs Belltower. Belltower remembers its managed engine. A manually configured service needs access to the same engine on every restart. Check resource controls before sharing a host. If `docker info` reports `Cgroup Driver: none`, rootless Docker ignores the per-container CPU, memory and process limits. See [Docker’s resource requirements](https://docs.docker.com/engine/security/rootless/tips/#limiting-resources).
+
+Isolated folders can download packages and use public APIs through a built-in proxy. Tools that ignore proxy settings cannot connect directly. Commands can send data to public destinations, so review what you share before approving tools or inviting collaborators. [Network options](../deploy/reference-host/README.md#give-workspace-commands-public-web-access)
+
+On the host you own, open **Settings → Hosts → Isolated folder storage** to check usage or adjust the limits. Chats using the same isolated folder share 8 GiB by default. Belltower also aims to keep 1 GiB free on the host. Limits apply to new commands and uploads. Fast or simultaneous writes can exceed them between checks. Reaching a limit preserves files and chat history. Raise the limit or free space before trying again.
 
 The Linux launcher uses a systemd user service when available and otherwise starts a detached process. A private service needs a valid account. Rerunning the installer verifies and repairs the release. Restart a running service when its users are ready.
 

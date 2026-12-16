@@ -118,6 +118,10 @@ fn incoming_heads_use_committed_messages_from_other_speakers_and_visible_agent_r
     let (session, branch) = sample_session();
     store.create_session(&session, &branch).unwrap();
     let lin: bt_core::ParticipantName = "Lin".to_owned().try_into().unwrap();
+    assert_eq!(
+        store.chat_activity(&lin).unwrap().empty,
+        vec![session.session_id]
+    );
     let append = |store: &mut SqliteSessionStore, message: Message| {
         store
             .append_event(&EventEnvelope::new(
@@ -131,6 +135,7 @@ fn incoming_heads_use_committed_messages_from_other_speakers_and_visible_agent_r
     let mut user = Message::text(Role::User, "From Ada");
     user.participant = Some("Ada".to_owned().try_into().unwrap());
     let peer = append(&mut store, user);
+    assert!(store.chat_activity(&lin).unwrap().empty.is_empty());
     let mut own = Message::text(Role::User, "My reply");
     own.participant = Some(lin.clone());
     append(&mut store, own);
@@ -145,12 +150,12 @@ fn incoming_heads_use_committed_messages_from_other_speakers_and_visible_agent_r
     });
     append(&mut store, calling);
     assert_eq!(
-        store.incoming_chat_heads(&lin).unwrap()[&session.session_id],
+        store.chat_activity(&lin).unwrap().incoming[&session.session_id],
         peer
     );
     let reply = append(&mut store, Message::text(Role::Assistant, "Finished"));
     assert_eq!(
-        store.incoming_chat_heads(&lin).unwrap()[&session.session_id],
+        store.chat_activity(&lin).unwrap().incoming[&session.session_id],
         reply
     );
 }

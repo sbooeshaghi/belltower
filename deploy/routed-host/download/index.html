@@ -8,62 +8,101 @@
   <script type="module" src="download.mjs"></script>
 </head>
 <body>
-  <header><a class="brand" href="/">OpenSci</a>
-    <nav aria-label="OpenSci"><a href="/">Connect to a host</a><a href="https://github.com/sbooeshaghi/belltower">GitHub</a></nav>
+  <header>
+    <a class="brand" href="/">OpenSci</a>
+    <a href="/#join">Join with a link</a>
   </header>
   <main>
-    <section class="app" aria-labelledby="app-title">
-      <h1 id="app-title">Belltower for Mac</h1>
-      <p class="intro">Start a local chat or open an invitation from a teammate.</p>
-      <p><a href="#cli">Use the CLI on Mac, Windows or Linux</a></p>
-      <p class="release">v0.1.23 · macOS 13 or later · Signed with Developer ID and notarized by Apple</p>
+    <h1>Get Belltower</h1>
+    <nav class="platforms" aria-label="Install on" id="cli">
+      <a href="#mac">Mac app</a>
+      <a href="#linux">Linux</a>
+      <a href="#mac-cli">Mac CLI</a>
+      <a href="#windows">Windows</a>
+    </nav>
+    <section id="mac" aria-labelledby="mac-title">
+      <h2 id="mac-title">Belltower for Mac</h2>
+      <p class="hint">v0.1.23 · macOS 13 or later · Signed and notarized</p>
       <div class="actions">
-        <a class="button primary" href="v0.1.23-notarized/Belltower-Apple-silicon-notarized.zip" download>Download for Apple silicon</a>
-        <a class="button" href="v0.1.23-notarized/Belltower-Intel-notarized.zip" download>Download for Intel</a>
+        <a class="button primary" href="https://opensci.chat/download/v0.1.23-notarized/Belltower-Apple-silicon-notarized.zip" download>Download for Apple silicon</a>
+        <a class="button" href="https://opensci.chat/download/v0.1.23-notarized/Belltower-Intel-notarized.zip" download>Download for Intel</a>
       </div>
-      <p class="hint">Check Apple menu → About This Mac. An Apple M-series chip uses the Apple silicon download.</p>
       <ol>
-        <li>Open the ZIP and drag <strong>Belltower.app</strong> into <strong>Applications</strong>.</li>
-        <li>Open <strong>Belltower</strong> from Applications.</li>
+        <li>Open the ZIP and drag <strong>Belltower.app</strong> to <strong>Applications</strong>.</li>
+        <li>Open Belltower and sign in with ORCID.</li>
+        <li>Choose <strong>Connect to LLM</strong> or reopen a chat invitation.</li>
       </ol>
-      <p>Sign in with ORCID, then choose <strong>Connect to LLM</strong>. To join a chat, reopen the invitation and choose <strong>Open in Belltower</strong>.</p>
+      <details><summary>Which Mac do I have?</summary>
+        <p>Open the Apple menu → About This Mac. Choose Apple silicon for an M-series chip or Intel for an Intel processor.</p>
+      </details>
       <details><summary>Verify your download</summary>
-        <p>Compare <code>shasum -a 256</code> of your ZIP with its published checksum.</p>
-        <p><a href="v0.1.23-notarized/Belltower-Apple-silicon-notarized.zip.sha256">Apple silicon SHA-256</a> · <a href="v0.1.23-notarized/Belltower-Intel-notarized.zip.sha256">Intel SHA-256</a></p>
+        <p>Compare <code>shasum -a 256</code> of the ZIP with its checksum.</p>
+        <p><a href="https://opensci.chat/download/v0.1.23-notarized/Belltower-Apple-silicon-notarized.zip.sha256">Apple silicon SHA-256</a> · <a href="https://opensci.chat/download/v0.1.23-notarized/Belltower-Intel-notarized.zip.sha256">Intel SHA-256</a></p>
       </details>
     </section>
-
-    <section id="cli" aria-labelledby="cli-title">
-      <h2 id="cli-title">Use the CLI</h2>
-      <p>Run <code>belltower</code> and sign in with ORCID. Chat works without Docker. Tools and files need an isolated worker on this machine or a connected host.</p>
-      <p>For Mac or Windows, open <strong>Assets</strong> on the <a href="https://github.com/sbooeshaghi/belltower/releases/latest">latest GitHub release</a>. Check your archive against <code>SHA256SUMS</code> from that release, then extract it and keep all four executables together.</p>
-      <h3>Mac</h3>
-      <p>Choose <code>aarch64-apple-darwin.tar.gz</code> for Apple silicon or <code>x86_64-apple-darwin.tar.gz</code> for Intel. In Terminal, open the extracted folder and run <code>./belltower</code>. <a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/install.md#install-the-mac-cli">Mac CLI setup</a></p>
-      <h3>Windows x64</h3>
-      <p>Choose the ZIP ending in <code>x86_64-pc-windows-msvc.zip</code>. In PowerShell, open the extracted folder and run <code>.\belltower.exe</code>. <a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/install.md#install-the-windows-cli">Windows CLI setup</a></p>
-      <h3>Linux x86-64 or arm64</h3>
-      <p>Run these commands as your Linux user. Over SSH, open the link on a trusted device and check the code before approving. Use <code>/setup</code> for providers and <code>/host</code> to enable remote access.</p>
-      <pre><code>curl -fsSL https://opensci.chat/install.sh | sh
-"$HOME/.local/bin/belltower"</code></pre>
-      <p><a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/agent-install.md">Linux host setup and optional remote access</a></p>
+    <section id="linux" aria-labelledby="linux-title">
+      <h2 id="linux-title">Install on Linux</h2>
+      <p>Run both commands in your Linux terminal.</p>
+      <pre><code id="commands"><span>curl -fsSL https://opensci.chat/install.sh | sh</span>
+<span>"$HOME/.local/bin/belltower"</span></code></pre>
+      <div class="actions">
+        <button hidden class="primary" data-copy="commands">Copy commands</button>
+        <span class="hint">x86-64 or arm64</span>
+      </div>
+      <ol>
+        <li>Open the link, sign in with ORCID and confirm the code.</li>
+        <li>Use <code>/setup</code> if you need an AI provider.</li>
+        <li>For remote access, use <code>/host</code> and confirm the second code. Then <a href="/connect/account">open your hosts</a>.</li>
+      </ol>
+      <details><summary>Invite someone to a chat</summary>
+        <p>Open a chat on your host. Select the people at the top, then <strong>Invite to chat</strong>. Send the private link to one person. They can join from a browser with ORCID.</p>
+      </details>
+      <details><summary>More Linux options</summary>
+        <p>For private work in the current folder, run <code>belltower --native</code>.</p>
+        <p><a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/agent-install.md">Linux setup and remote access</a></p>
+      </details>
     </section>
-
-    <section id="agent" aria-labelledby="agent-title">
-      <h2 id="agent-title">Ask your agent to install it</h2>
-      <details name="prompts" open><summary>Mac app</summary>
+    <section id="mac-cli" aria-labelledby="cli-title">
+      <h2 id="cli-title">Mac command line</h2>
+      <p>Download the archive for your Mac’s chip.</p>
+      <div class="actions">
+        <a class="button primary" href="https://github.com/sbooeshaghi/belltower/releases/download/v0.1.23/belltower-v0.1.23-aarch64-apple-darwin.tar.gz">Download for Apple silicon</a>
+        <a class="button" href="https://github.com/sbooeshaghi/belltower/releases/download/v0.1.23/belltower-v0.1.23-x86_64-apple-darwin.tar.gz">Download for Intel</a>
+      </div>
+      <ol>
+        <li>Extract the archive. Keep its contents together.</li>
+        <li>In Terminal, open the folder and run <code>./belltower</code>.</li>
+        <li>Sign in with ORCID.</li>
+      </ol>
+      <p><a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/install.md#install-the-mac-cli">Mac CLI setup</a> · <a href="https://github.com/sbooeshaghi/belltower/releases/download/v0.1.23/SHA256SUMS">SHA-256 checksums</a></p>
+    </section>
+    <section id="windows" aria-labelledby="windows-title">
+      <h2 id="windows-title">Windows command line</h2>
+      <div class="actions">
+        <a class="button primary" href="https://github.com/sbooeshaghi/belltower/releases/download/v0.1.23/belltower-v0.1.23-x86_64-pc-windows-msvc.zip">Download for Windows x64</a>
+      </div>
+      <ol>
+        <li>Extract the ZIP. Keep all four executables together.</li>
+        <li>In PowerShell, open the folder and run <code>.\belltower.exe</code>.</li>
+        <li>Sign in with ORCID.</li>
+      </ol>
+      <p><a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/install.md#install-the-windows-cli">Windows CLI setup</a> · <a href="https://github.com/sbooeshaghi/belltower/releases/download/v0.1.23/SHA256SUMS">SHA-256 checksums</a></p>
+    </section>
+    <details id="agent"><summary>Ask your agent to install Belltower</summary>
+      <details name="prompts"><summary>Mac app</summary>
         <p id="app-prompt" class="prompt">Install the notarized Belltower Mac app from https://opensci.chat/download/. Choose the ZIP for my Mac, verify its SHA-256, and put Belltower.app in Applications. Leave any macOS approval to me.</p>
         <button hidden data-copy="app-prompt">Copy Mac app prompt</button>
       </details>
       <details name="prompts"><summary>Mac CLI</summary>
-        <p id="cli-prompt" class="prompt">Install the Belltower Mac CLI from https://opensci.chat/download/#cli under my user account. Match my Mac’s chip, verify the release checksum, and keep the four executables together on my PATH. Run belltower --version and belltower doctor.</p>
+        <p id="cli-prompt" class="prompt">Install the Belltower Mac CLI from https://opensci.chat/download/#mac-cli under my user account. Match my Mac’s chip, verify the release checksum, and keep the four executables and belltower-host folder together on my PATH. Run belltower --version and belltower doctor.</p>
         <button hidden data-copy="cli-prompt">Copy Mac CLI prompt</button>
       </details>
       <details name="prompts"><summary>Ubuntu host</summary>
         <p id="host-prompt" class="prompt">Install Belltower on my Linux server using https://github.com/sbooeshaghi/belltower/blob/main/docs/agent-install.md. Let me sign in with ORCID and approve provider access. Check Docker for isolated tools and ask before enabling remote access.</p>
         <button hidden data-copy="host-prompt">Copy Ubuntu host prompt</button>
       </details>
-      <span id="copy-status" role="status"></span>
-    </section>
+    </details>
+    <footer><a href="https://github.com/sbooeshaghi/belltower">GitHub</a> · <a href="https://github.com/sbooeshaghi/belltower/blob/main/docs/install.md">Installation guide</a></footer>
   </main>
 </body>
 </html>

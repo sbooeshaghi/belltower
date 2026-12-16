@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import gzip
 import hashlib
 import hmac
 import json
@@ -31,6 +32,46 @@ TOKEN = r"[A-Za-z0-9_-]{43}"
 
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def chat_client(assets, build):
+    """Freeze the public module graph together so relative imports share one revision."""
+    files = {"assets/" + p.name: p for p in assets.iterdir()
+             if re.fullmatch(r"[A-Za-z0-9-]+\.(?:mjs|css|woff2)", p.name) and p.is_file()}
+    for name in ("bootstrap.mjs", "home.mjs", "invitation.mjs", "transport.mjs", "account-keys.mjs"):
+        files[name] = HERE / name
+    for name in ("workspace-tls.js", "workspace-tls_bg.wasm"):
+        if (build / name).is_file():
+            files[name] = build / name
+    bodies = {name: path.read_bytes() for name, path in files.items()}
+    version = digest(json.dumps({k: hashlib.sha256(v).hexdigest() for k, v in bodies.items()}, sort_keys=True))
+    base = "/connect/ui/" + version + "/"
+    compressed = {k: gzip.compress(v, compresslevel=5, mtime=0) for k, v in bodies.items() if not k.endswith(".woff2")}
+    types = {".mjs": "text/javascript", ".js": "text/javascript", ".wasm": "application/wasm",
+             ".css": "text/css", ".woff2": "font/woff2"}
+
+    async def serve(request):
+        name = request.match_info["file"]
+        if name not in bodies:
+            raise web.HTTPNotFound()
+        headers = {"Cache-Control": "private, max-age=31536000, immutable", "Vary": "Accept-Encoding"}
+        body = bodies[name]
+        if name in compressed and "gzip" in request.headers.get("Accept-Encoding", "").lower().replace(" ", "").split(","):
+            body = compressed[name]
+            headers["Content-Encoding"] = "gzip"
+        return web.Response(body=body, content_type=types[files[name].suffix], headers=headers)
+
+    # Limit preloads to the bootstrap and entry points. Queuing every module
+    # here pushes the host lookup behind several rounds of downloads in WebKit.
+    early = ("home.mjs", "invitation.mjs", "assets/live.mjs", "assets/thread.mjs",
+             "transport.mjs", "workspace-tls.js")
+    links = ''.join(f'<link rel="modulepreload" href="{base}{name}">' for name in early)
+    index = (assets / "index.html").read_text(encoding="utf-8").replace(
+        'href="/workspace.css"', f'href="{base}assets/style.css"').replace(
+        'href="/workspace/', f'href="{base}assets/').replace(
+        'src="/workspace/app.mjs"', f'src="{base}bootstrap.mjs"').replace(
+        'action="/auth/logout"', 'action="/connect/logout"').replace('</head>', links + '</head>')
+    return base, index, serve
 
 
 def set_cookie(response, name, value, age):
@@ -143,10 +184,13 @@ def application(config, assets, build, *, signin=None):
             # Retry must be explicit. A pending invitation may otherwise start login again.
             target = flow["pin"]  # validated route name or a registered host fingerprint
             response = web.HTTPUnauthorized(content_type="text/html", text=(
-                '<!doctype html><meta charset="utf-8"><title>OpenSci</title>'
-                '<main><h1>Sign-in cancelled</h1>'
-                f'<a href="/connect/login/{target}">Try again with ORCID</a> · '
-                '<a href="/connect/account">Hosts</a></main>'))
+                '<!doctype html><html lang="en"><meta charset="utf-8"><title>Sign-in cancelled · OpenSci</title>'
+                '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                '<link rel="stylesheet" href="/download/style.css">'
+                '<header><a class="brand" href="/">OpenSci</a></header>'
+                '<main class="narrow"><h1>Sign-in cancelled</h1><div class="actions">'
+                f'<a class="button primary" href="/connect/login/{target}">Try again with ORCID</a>'
+                '<a href="/connect/account">Hosts</a></div></main></html>'))
             set_cookie(response, FLOW, "", 0)
             raise response
         subject, name = await signin.identify(request.app["http"], origin, request.query, "")
@@ -209,12 +253,7 @@ def application(config, assets, build, *, signin=None):
 
     # Only installation-owned code reaches the guest's browser. Workspace documents
     # and tool output stay data consumed by that code.
-    index = (assets / "index.html").read_text(encoding="utf-8").replace('href="/workspace.css"', 'href="/connect/assets/style.css"').replace(
-        'href="/workspace/', 'href="/connect/assets/').replace('src="/workspace/app.mjs"', 'src="/connect/bootstrap.mjs"').replace(
-        'action="/auth/logout"', 'action="/connect/logout"').replace(
-        '</head>', '<link rel="modulepreload" href="/connect/transport.mjs">'
-        '<link rel="preload" as="fetch" href="/connect/workspace-tls_bg.wasm" crossorigin>'
-        '<link rel="modulepreload" href="/connect/assets/app.mjs"></head>')
+    base, index, public_asset = chat_client(assets, build)
 
     async def workspace(request):
         host_id(request)
@@ -229,8 +268,17 @@ def application(config, assets, build, *, signin=None):
     async def installer(request):
         raise web.HTTPFound("https://github.com/sbooeshaghi/belltower/releases/latest/download/install.sh")
 
+    # Apache serves /download/ in production. Standalone routers also need the
+    # public pages and their shared stylesheet, never a directory listing.
+    async def download_page(request):
+        return web.FileResponse(HERE / "download" / request.match_info.get("name", "index.html"))
+
     async def asset(request):
         name = request.match_info["name"]
+        if name == "live.mjs":
+            # The installed Mac bridge imports this stable URL in the page.
+            # Re-export the exact module configured by the routed bootstrap.
+            return web.Response(text=f'export * from "{base}assets/live.mjs";', content_type="text/javascript")
         if not re.fullmatch(r"[A-Za-z0-9-]+\.(?:mjs|css|woff2)", name):
             raise web.HTTPNotFound()
         item = assets / name
@@ -253,6 +301,8 @@ def application(config, assets, build, *, signin=None):
 
     async def headers(request, response):
         cache = "no-cache" if isinstance(response, web.FileResponse) else "no-store"
+        if request.match_info.handler is public_asset and response.status == 200:
+            cache = response.headers["Cache-Control"]
         response.headers.update({"Referrer-Policy": "no-referrer", "Cache-Control": cache,
             "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; "
@@ -273,7 +323,10 @@ def application(config, assets, build, *, signin=None):
     app.on_response_prepare.append(headers)
     app.add_routes(relay.routes() + enroll_routes(origin, registry, relay, account, same_origin, Expiring(2048)) + [
         web.get("/", home), web.get("/health", health), web.get("/install.sh", installer),
+        web.get("/download/", download_page),
+        web.get(r"/download/{name:style\.css|download\.mjs}", download_page),
         web.get("/connect/{pin:" + PIN + "}/workspace", workspace),
+        web.get(base + "{file:.+}", public_asset),
         web.get("/connect/assets/{name}", asset),
         web.get(r"/connect/{name:bootstrap\.mjs|invitation\.mjs|home\.mjs|device\.mjs|transport\.mjs|account-keys\.mjs}", client_asset),
         web.get(r"/connect/{name:workspace-tls\.js|workspace-tls_bg\.wasm}", client_asset),

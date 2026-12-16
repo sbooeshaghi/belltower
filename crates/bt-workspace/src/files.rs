@@ -257,7 +257,11 @@ impl Container {
         after: &str,
     ) -> io::Result<Vec<u8>> {
         let mut child = self
-            .command(root, "python3")?
+            .command(
+                root,
+                super::PYTHON,
+                bytes.as_ref().map(|b| super::WriteAccess::File(b.len())),
+            )?
             .args([
                 "-I",
                 "-c",
@@ -274,13 +278,19 @@ impl Container {
             .spawn()?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         let exchange = async move {
-            if let Some(bytes) = bytes {
-                stdin.write_all(&bytes).await?;
-            }
+            let sent = if let Some(bytes) = bytes {
+                stdin.write_all(&bytes).await
+            } else {
+                Ok(())
+            };
             drop(stdin);
             let out = child.wait_with_output().await?;
             match out.status.code() {
-                Some(0) => Ok(out.stdout),
+                Some(0) => sent.map(|_| out.stdout),
+                Some(75) => Err(io::Error::new(
+                    io::ErrorKind::StorageFull,
+                    super::storage::FULL,
+                )),
                 Some(2) => Err(io::ErrorKind::AlreadyExists.into()),
                 Some(3) => Err(io::ErrorKind::NotFound.into()),
                 _ => Err(io::Error::other("Workspace file transfer failed")),

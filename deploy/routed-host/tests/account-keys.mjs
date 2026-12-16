@@ -13,6 +13,52 @@ const browser = await chromium.launch({executablePath:process.env.CHROME_EXECUTA
 const page = await browser.newPage({viewport:{width:390,height:780}});
 page.setDefaultTimeout(8000);
 try {
+  // A visitor can get the installer or open an invitation before signing in.
+  await page.goto(origin+'/');
+  await page.getByRole('heading',{name:'Belltower',exact:true}).waitFor();
+  assert.equal(await page.getByRole('heading',{name:'Your hosts'}).count(),0);
+  assert.equal(await page.getByRole('link',{name:'Sign in with ORCID'}).getAttribute('href'),'/connect/login/account');
+  const link = page.getByLabel('Invitation or chat link');
+  assert.equal(await link.isVisible(),false);
+  await page.getByText('Join with a link').click();
+  await link.fill('https://another.example/connect/'+'a'.repeat(64)+'/workspace');
+  await link.press('Enter');
+  await page.getByText(/Use an invitation or chat link/).waitFor();
+  assert.equal(page.url(),origin+'/');
+  await page.getByText('Set up a Linux host').click();
+  await page.getByRole('heading',{name:'Install on Linux'}).waitFor();
+  await page.waitForLoadState('load');
+  assert.ok(await page.locator('.platforms').evaluate(node => node.getBoundingClientRect().top >= 0));
+  assert.ok(await page.locator('pre').evaluate(node => node.scrollWidth <= node.clientWidth));
+  const commands = 'curl -fsSL https://opensci.chat/install.sh | sh\n"$HOME/.local/bin/belltower"';
+  await page.evaluate(() => Object.defineProperty(navigator,'clipboard',{value:{
+    writeText(text) { window.copied = text; }
+  }}));
+  const copy = page.getByRole('button',{name:'Copy commands'});
+  await copy.click();
+  assert.equal(await page.evaluate(() => window.copied),commands);
+  await page.evaluate(() => { navigator.clipboard.writeText = () => Promise.reject(Error()); });
+  await copy.click();
+  await page.getByText(/Use Copy on your device/).waitFor();
+  assert.equal(await page.evaluate(() => getSelection().toString()),commands);
+  for (const name of ['Mac app','Mac CLI','Windows','Linux']) {
+    const platform = page.getByRole('link',{name,exact:true});
+    await platform.click();
+    await page.locator('nav a[aria-current]').filter({hasText:name}).waitFor();
+    assert.equal(await page.locator('main section:visible').count(),1);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+  await page.goBack();
+  await page.getByRole('heading',{name:'Windows command line'}).waitFor();
+  await page.goto(origin+'/download/#cli');
+  assert.notEqual(await page.locator('nav a[aria-current]').getAttribute('href'),'#mac');
+  await page.goto(origin+'/download/#agent');
+  await page.getByText('Ubuntu host',{exact:true}).waitFor();
+  await page.getByRole('link',{name:'Join with a link'}).click();
+  await page.waitForFunction(() => document.activeElement.id === 'link');
+  await page.goto(origin+'/connect/keys');
+  assert.equal(await page.getByRole('link',{name:'Sign in with ORCID'}).getAttribute('href'),'/connect/login/keys');
+
   await page.route(origin + '/connect/login/device', async route => {
     const response = await route.fetch({maxRedirects:0});
     const destination = new URL(response.headers().location);

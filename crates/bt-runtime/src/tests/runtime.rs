@@ -4267,7 +4267,7 @@ fn reopened_runtime_closes_interrupted_user_message_turns() {
     let error = BelltowerRuntime::open(config.clone(), &db)
         .err()
         .expect("journal already in use");
-    assert!(error.to_string().contains("another Belltower controller"));
+    assert!(matches!(error, BelltowerError::JournalInUse(_)));
     #[cfg(unix)]
     {
         let alias = dir.path().join("alias.sqlite");

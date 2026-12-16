@@ -63,6 +63,8 @@ pub enum BelltowerError {
     Runtime(String),
     #[error("invalid state: {0}")]
     InvalidState(String),
+    #[error("invalid state: another Belltower controller is using journal {0}")]
+    JournalInUse(std::path::PathBuf),
     #[error("unsupported operation: {0}")]
     Unsupported(String),
     #[error("I/O error: {0}")]
@@ -90,9 +92,11 @@ impl BelltowerError {
             Self::Protocol(_) | Self::Json(_) => ErrorClass::Protocol,
             Self::Storage(_) => ErrorClass::Storage,
             Self::NotFound(_) => ErrorClass::NotFound,
-            Self::Runtime(_) | Self::InvalidState(_) | Self::Io(_) | Self::Url(_) => {
-                ErrorClass::Runtime
-            }
+            Self::Runtime(_)
+            | Self::InvalidState(_)
+            | Self::JournalInUse(_)
+            | Self::Io(_)
+            | Self::Url(_) => ErrorClass::Runtime,
             Self::Unsupported(_) => ErrorClass::Unsupported,
         }
     }
@@ -109,7 +113,7 @@ impl BelltowerError {
             Self::Storage(_) => "storage_error",
             Self::NotFound(_) => "not_found",
             Self::Runtime(_) => "runtime_error",
-            Self::InvalidState(_) => "invalid_state",
+            Self::InvalidState(_) | Self::JournalInUse(_) => "invalid_state",
             Self::Unsupported(_) => "unsupported_operation",
             Self::Io(_) => "io_error",
             Self::Json(_) => "json_error",
@@ -128,7 +132,7 @@ impl BelltowerError {
             | Self::Storage(_)
             | Self::Runtime(_) => true,
             Self::NotFound(_) => false,
-            Self::Io(_) | Self::InvalidState(_) => true,
+            Self::Io(_) | Self::InvalidState(_) | Self::JournalInUse(_) => true,
             Self::Config(_)
             | Self::Auth(_)
             | Self::Tool(_)

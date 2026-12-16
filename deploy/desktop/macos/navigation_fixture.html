@@ -1,6 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>Workspace fixture</title>
 <p id="loading" hidden>Connecting</p>
 <button id="new-chat">New chat</button>
+<section id="settings-page" hidden><section id="settings-general"></section></section>
 <div id="app"><button id="show-sidebar">Chats</button><main id="workspace"><textarea id="draft"></textarea></main></div>
 <span id="chat-workspace-label">Personal</span><div id="host-conversations" hidden></div><nav id="chats"></nav><nav id="contacts"></nav><div id="draft-destination"></div><textarea id="draft-input"></textarea>
 <script>
@@ -52,6 +53,14 @@ window.fixtureAPI = {async json(path,body) {
     account:{subject}, members:[{subject:'person-b',name:'Lior'}]}};
 }};
 const module = 'export const workspacePath=location.pathname; export const liveClient=()=>window.fixtureAPI;';
+const contact = document.createElement('button');
+contact.dataset.peer = 'person-b';
+contact.onclick = () => {
+  const url = new URL(location.href);
+  url.hash = 'dm/'+contact.dataset.peer;
+  history.pushState(null,'',url);
+};
+document.getElementById('contacts').append(contact);
 const map = document.createElement('script'); map.type = 'importmap';
 map.textContent = JSON.stringify({imports:{
   [location.origin+(device?'/workspace/live.mjs':'/connect/assets/live.mjs')]:'data:text/javascript,'+encodeURIComponent(module),

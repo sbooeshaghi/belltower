@@ -120,7 +120,7 @@ impl Workspace {
             Self::Container(container) => {
                 let mut file = tempfile::tempfile()?;
                 let status = container
-                    .command(root, WORKER)?
+                    .command(root, WORKER, None)?
                     .args([
                         if folder {
                             "download-folder"

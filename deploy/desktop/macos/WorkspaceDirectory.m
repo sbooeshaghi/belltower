@@ -176,6 +176,7 @@ static BOOL isChatItem(NSDictionary *item) {
             NSString *title = item[@"title"];
             NSString *folder = [item[@"folder"] isKindOfClass:NSString.class] ? [item[@"folder"] lastPathComponent] : @"";
             [catalog addObject:@{@"kind":item[@"kind"], @"id":item[@"id"],
+                                 @"self":@([item[@"self"] isEqual:@YES]),
                                  @"humanCount":@([item[@"humanCount"] isKindOfClass:NSNumber.class] ? MAX(1,[item[@"humanCount"] integerValue]) : 1),
                                  @"agentCount":@([item[@"agentCount"] isKindOfClass:NSNumber.class] ? MAX(1,[item[@"agentCount"] integerValue]) : 1),
                                  @"peopleOnly":@([item[@"peopleOnly"] isEqual:@YES]), @"folder":[folder substringToIndex:MIN(folder.length,256)],

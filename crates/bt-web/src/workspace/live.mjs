@@ -112,11 +112,15 @@ export function liveClient(token, expired, prefix = '', participant) {
       return content ? JSON.parse(content) : undefined;
     },
     async watch(id, cursor, signal, receive, status) {
+      // A task can have more agents than the browser allows outstanding
+      // HTTP connections. Share one SSE reader but resume each child separately.
+      const children = cursor instanceof Map ? new Map(cursor) : null;
       while (!signal.aborted) {
         let reader;
         try {
-          const response = await request(`/sessions/${id}/events/stream`, {
-            headers:cursor == null ? {} : {'Last-Event-ID':String(cursor)},
+          const suffix = children ? 'subagents/stream?' + new URLSearchParams(children) : 'events/stream';
+          const response = await request(`/sessions/${id}/${suffix}`, {
+            headers:children || cursor == null ? {} : {'Last-Event-ID':String(cursor)},
             signal
           });
           status('Live');
@@ -138,9 +142,13 @@ export function liveClient(token, expired, prefix = '', participant) {
                 throw new Error(envelope.data?.message || 'Event stream interrupted.');
               }
               const event = envelope.data;
-              if (cursor != null && event.seq_id <= cursor) continue;
+              if (signal.aborted) return;
+              if (children && !children.has(event.session_id)) continue;
+              const last = children ? children.get(event.session_id) : cursor;
+              if (last != null && event.seq_id <= last) continue;
               receive(event);
-              cursor = event.seq_id;
+              if (children) children.set(event.session_id, event.seq_id);
+              else cursor = event.seq_id;
             }
           }
         } catch (error) {

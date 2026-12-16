@@ -1,4 +1,4 @@
-"""One native Belltower server, journal and analysis container per workspace."""
+"""Isolated analysis controllers and one fileless message journal per host."""
 
 import asyncio
 import json
@@ -15,6 +15,7 @@ from pathlib import Path
 from workspace_network import start_worker
 
 REPO = Path(__file__).resolve().parents[2]
+MESSAGES = "messages"
 
 
 class WorkspaceStartError(RuntimeError):
@@ -29,6 +30,7 @@ class Workers:
         self.active = {}
         self.starting = {}
         self.lock = asyncio.Lock()
+        self.message_lock = asyncio.Lock()
 
     def controller_connection_args(self):
         return ["--connection", self.connection]
@@ -83,7 +85,10 @@ class Workers:
             titles = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_titles'").fetchone()
             title = "COALESCE((SELECT title FROM chat_titles WHERE session_id=sessions.session_id),display_name)" if titles else "display_name"
             return [dict(row) for row in db.execute(
-                f"""SELECT session_id, {title} AS display_name, updated_at, project_root FROM sessions
+                f"""SELECT session_id, {title} AS display_name, updated_at, project_root,
+                    NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id=sessions.session_id
+                                AND e.event_kind='message.appended') AS empty
+                    FROM sessions
                    WHERE parent_session_id IS NULL AND (display_name IS NOT NULL OR EXISTS
                      (SELECT 1 FROM events WHERE events.session_id = sessions.session_id))"""
             )]
@@ -113,57 +118,93 @@ class Workers:
         except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
             raise WorkspaceStartError() from error
 
+    def message_activity(self, roots, subject):
+        """Project activity for authorized pairs only, even when the journal is stopped."""
+        database = self.root / MESSAGES / "journal.sqlite"
+        if not roots or not database.is_file():
+            return []
+        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone():
+                return []
+            return db.execute(
+                """SELECT s.session_id,s.updated_at,
+                   (SELECT e.seq_id FROM events e JOIN message_projection m ON m.event_id=e.event_id
+                    WHERE e.session_id=s.session_id AND e.event_kind='message.appended' AND m.role='User'
+                      AND json_extract(m.content_json,'$.participant') <> ?
+                    ORDER BY e.seq_id DESC LIMIT 1)
+                   FROM sessions s WHERE s.session_id IN (SELECT value FROM json_each(?))
+                   AND EXISTS (SELECT 1 FROM events e WHERE e.session_id=s.session_id
+                               AND e.event_kind='message.appended')""",
+                (subject, json.dumps(list(roots))),
+            ).fetchall()
+
+    async def messages(self):
+        # Never wait for image setup, an engine check or a project worker.
+        try:
+            return await self._open(MESSAGES)
+        except (OSError, RuntimeError, ValueError) as error:
+            raise WorkspaceStartError("The host could not open its message journal.") from error
+
+    async def _container(self, space):
+        container = "bt-space-" + space
+        if await self.docker("container", "inspect", container):
+            result = await self.docker(
+                "create",
+                "--name",
+                container,
+                "--label",
+                "belltower.workspace=" + space,
+                "--init",
+                "--network",
+                "none",
+                "--read-only",
+                "--cap-drop",
+                "ALL",
+                "--security-opt",
+                "no-new-privileges:true",
+                "--memory",
+                "512m",
+                "--memory-swap",
+                "512m",
+                "--cpus",
+                "1",
+                "--pids-limit",
+                "128",
+                "--tmpfs",
+                "/tmp:rw,nosuid,nodev,size=128m",
+                "--mount",
+                "type=volume,src=" + container + "-files,dst=/workspace",
+                "--log-opt",
+                "max-size=5m",
+                "--log-opt",
+                "max-file=2",
+                self.image,
+            )
+            if result:
+                raise RuntimeError("Workspace container could not be created.")
+        network = os.environ.get("BT_WORKSPACE_NETWORK", "controlled")
+        await asyncio.to_thread(start_worker, container, "offline" if network == "controlled" else network)
+        return container
+
     async def _open(self, space):
-        async with self.lock:
+        async with self.message_lock if space == MESSAGES else self.lock:
             current = self.active.get(space)
             if current and current[0].returncode is None:
                 return current[1:]
             folder = self.root / space
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-            config = self.controller_config(space)
+            if space == MESSAGES:
+                config = folder / "config"
+                config.mkdir(mode=0o700, exist_ok=True)
+                args = ["--messages-only"]
+            else:
+                config = self.controller_config(space)
+                args = ["--web", *self.controller_connection_args(), "--workspace-container",
+                        await self._container(space)]
             # A native trace freezes uncompressed evidence before packing the ZIP.
             # Keep controller scratch on the site's private disk, outside /workspace.
             scratch = folder / "tmp"
             scratch.mkdir(mode=0o700, exist_ok=True)
-            container = "bt-space-" + space
-            if await self.docker("container", "inspect", container):
-                result = await self.docker(
-                    "create",
-                    "--name",
-                    container,
-                    "--label",
-                    "belltower.workspace=" + space,
-                    "--init",
-                    "--network",
-                    "none",
-                    "--read-only",
-                    "--cap-drop",
-                    "ALL",
-                    "--security-opt",
-                    "no-new-privileges:true",
-                    "--memory",
-                    "512m",
-                    "--memory-swap",
-                    "512m",
-                    "--cpus",
-                    "1",
-                    "--pids-limit",
-                    "128",
-                    "--tmpfs",
-                    "/tmp:rw,nosuid,nodev,size=128m",
-                    "--mount",
-                    "type=volume,src=" + container + "-files,dst=/workspace",
-                    "--log-opt",
-                    "max-size=5m",
-                    "--log-opt",
-                    "max-file=2",
-                    self.image,
-                )
-                if result:
-                    raise RuntimeError("Workspace container could not be created.")
-            await asyncio.to_thread(
-                start_worker, container, os.environ.get("BT_WORKSPACE_NETWORK", "offline")
-            )
             # Each controller starts with a fresh secret known only to this gateway.
             secret = str(uuid.uuid4())
             token_file = folder / "controller.token"
@@ -181,17 +222,16 @@ class Workers:
                     "127.0.0.1",
                     "--port",
                     str(port),
-                    "--web",
-                    *self.controller_connection_args(),
+                    *args,
                     "--database",
                     str(database),
-                    "--workspace-container",
-                    container,
                     "--join-token-file",
                     str(token_file),
                     env={
                         **os.environ,
                         "TMPDIR": str(scratch),
+                        "BT_WORKSPACE_NETWORK": os.environ.get("BT_WORKSPACE_NETWORK", "controlled"),
+                        "BT_CONTAINER_STATE": str(self.root.resolve()),
                         "BELLTOWER_CONFIG_DIR": str(config),
                         "BELLTOWER_PARTICIPANT_DIR": str(config / "chat-participants"),
                         "BELLTOWER_DATA_DIR": str(REPO / "data"),
@@ -206,7 +246,7 @@ class Workers:
                         break
                     try:
                         async with self.client.get(
-                            url + "/connections",
+                            url + ("/health" if space == MESSAGES else "/connections"),
                             headers={"Authorization": "Bearer " + secret},
                         ) as response:
                             if response.status == 200:

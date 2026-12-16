@@ -95,6 +95,11 @@ fn operation(route: &RouteSpec) -> Value {
     if route.path == "/chats" {
         parameters.push(json!({"name":"activity_for","in":"query","schema":{"type":"string"},"description":"Participant whose own messages are excluded from incoming message heads"}));
     }
+    if route.path.ends_with("/subagents/stream") {
+        parameters.push(json!({"name":"cursors","in":"query","required":true,"style":"form","explode":true,
+            "description":"Each query key is a descendant session UUID. Its value is the last applied journal sequence for that session.",
+            "schema":{"type":"object","minProperties":1,"additionalProperties":{"type":"integer","format":"int64","minimum":0}}}));
+    }
     if route.path.ends_with("/chat/window") {
         parameters.push(json!({"name":"through","in":"query","description":"Inclusive upper journal sequence for backfill","schema":{"type":"integer","format":"int64"}}));
     }
@@ -147,7 +152,7 @@ fn responses(route: &RouteSpec) -> Value {
         json!({"description":"Original file bytes (up to 8 MiB)", "headers":{"X-Workspace-File-Size":{"schema":{"type":"integer"}}},"content":{"application/octet-stream":{"schema":{"type":"string","format":"binary"}}}})
     } else if archive {
         json!({"description":"Portable task archive","content":{"application/zip":{"schema":{"type":"string","format":"binary"}}}})
-    } else if route.path == "/sessions/{session_id}/events/stream" {
+    } else if route.path.ends_with("/stream") {
         json!({
             "description": "Successful response",
             "content": {
@@ -609,6 +614,15 @@ const ROUTES: &[RouteSpec] = &[
     },
     RouteSpec {
         method: HttpMethod::Get,
+        path: "/sessions/{session_id}/subagents/stream",
+        tag: "events",
+        summary: "Subscribe to the requested subagents of this root chat with an independent cursor per session.",
+        request: None,
+        response: Some("RawSseEnvelope"),
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Get,
         path: "/sessions/{session_id}/turns",
         tag: "inspection",
         summary: "Inspect session turns.",
@@ -776,6 +790,24 @@ const ROUTES: &[RouteSpec] = &[
         summary: "Send input, resize or close the operator's workspace PTY.",
         request: Some("ControlTerminalRequest"),
         response: None,
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Get,
+        path: "/storage",
+        tag: "operator",
+        summary: "Inspect the current isolated folder's usage and the host reserve.",
+        request: None,
+        response: Some("StorageStatus"),
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Post,
+        path: "/storage",
+        tag: "operator",
+        summary: "Set the current isolated folder limit and host free-space reserve.",
+        request: Some("StorageLimits"),
+        response: Some("StorageStatus"),
         auth_required: true,
     },
     RouteSpec {

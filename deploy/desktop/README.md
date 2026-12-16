@@ -4,7 +4,7 @@ Belltower on Mac and in the browser uses the same chat interface. Each chat has 
 
 ## Open the app
 
-Choose **Apple silicon** or **Intel** on the [OpenSci download page](https://opensci.chat/download/). Both ZIPs include the workspace runtime. Open the ZIP, move **Belltower.app** to **Applications**, and open it. The app requires macOS 13 or later. Both downloads are signed with Developer ID and notarized by Apple. [Mac CLI](https://opensci.chat/download/#cli) · [Agent installation prompts](https://opensci.chat/download/#agent)
+Choose **Apple silicon** or **Intel** on the [OpenSci download page](https://opensci.chat/download/#mac). Both ZIPs include the workspace runtime. Open the ZIP, move **Belltower.app** to **Applications**, and open it. The app requires macOS 13 or later. Both downloads are signed with Developer ID and notarized by Apple. [Mac CLI](https://opensci.chat/download/#mac-cli) · [Agent installation prompts](https://opensci.chat/download/#agent)
 
 On [GitHub Releases](https://github.com/sbooeshaghi/belltower/releases/latest), choose the ZIP ending in `-notarized.zip` for your chip. The ZIPs without that suffix are the original ad hoc previews. Verify your download against its matching `.zip.sha256` file.
 
@@ -12,11 +12,13 @@ On [GitHub Releases](https://github.com/sbooeshaghi/belltower/releases/latest), 
 
 **Return to a chat** with a valid session. When Docker is unavailable on first use, you can chat without tools, files or local project context. A previously bound sandbox requires the same engine, volume and worker to reopen.
 
+**Switch between Mac builds** by quitting the running copy with ⌘Q before opening another. Belltower runs once per Mac user. Opening it again normally brings the running copy forward.
+
 **Switch hosts** from the selector above the message box in **New chat**. Choose **This Mac** for private work. To connect to another machine, sign in with ORCID from the profile menu or **Settings → Account**, then choose the host by name. You can sign out in either place. Hosts you own use matching account keys automatically. Choose a folder or an existing or new sandbox on that host separately. A dimmed chat belongs to an offline host. **Settings → Hosts** lets you archive old chats and sandboxes on this device and restore them without deleting any files.
 
 **To join**, follow an invitation and choose **Open in Belltower** or **Continue in browser**, or choose **Join via link** in the host menu. Sign in if prompted and accept the invitation. Guests can join without installing Docker or supplying provider keys.
 
-**For shared tools and files on this Mac**, choose **Hosts → New sandbox**. The app loads its bundled Docker runtime the first time you host. Developer builds without that runtime build it locally. Sharing starts off.
+**For shared tools and files on this Mac**, choose **This Mac** and select **New isolated folder** in the folder picker. The app loads its bundled Docker runtime the first time you host. Developer builds without that runtime build it locally. Sharing starts off.
 
 **To return**, choose a chat or person in **Recent chats**. Conversations appear newest first across hosts. Choose **Group chats by host** to organize the same list. Press **⌘K** (**Ctrl+K** on Linux) to search by conversation, person or host. Duplicate names include their host. Profile, notifications and settings are below the chat list.
 
@@ -33,7 +35,7 @@ Choose **Limits** before sending or click the token count during a chat. The amo
 The Mac app keeps the private chat view and up to two recently visited hosted pages in memory alongside the current page. Switching back restores the open chat and its unsent draft after the host confirms access. On a first visit, the current screen stays visible while the host connects.
 
 1. Open **Settings → API keys** on the selected host. Check the model and search connections. Add any missing keys.
-2. Choose **Share via OpenSci** from the Sandbox menu. For a new host, compare the code and approve your Mac with ORCID. Sign in as the host owner and choose **Create invite link**. Send the link to your collaborator. Each person signs in with their own ORCID. **Stop sharing** closes remote access. Existing members can reconnect when you share that sandbox again.
+2. Open the chat’s member list, choose **Invite to chat**, then **Continue to OpenSci**. For a new host, compare the code and approve your Mac with ORCID. Sign in as the host owner and choose **Create invite link**. Send the link to your collaborator. Each person signs in with their own ORCID. Owners can rename the current folder, stop sharing or confirm deletion under **Settings → Hosts → Current folder**. Existing members can reconnect when you share the folder again.
 3. Keep the Mac awake, Docker running, and the host online while collaborating. Closing the window leaves hosting active. Use **Belltower → Hosting…** to stop or reconnect the host.
 4. Use **Download trace (.bttrace)** from a chat's menu to review the session offline.
 
@@ -49,7 +51,9 @@ The Mac shell uses the bundled `desktop-host` helper for gateway start, status, 
 
 The application checks its OpenSci session before loading local history. Sign-out clears the embedded browser session and cached views and stops the private controller. The Mac hosting controller obtains a separate session with a one-use handoff ticket tied to the Mac session. It uses matching keys from the same account and loses access when you revoke the parent session.
 
-While you work locally, the app can prepare up to two previously visited online hosts you own after verifying your identity. Opening a chat checks the account and permissions again. Each host supplies its own membership list. The app identifies a workspace by the host fingerprint and workspace ID and remembers its last chat locally. The routed page has an isolated navigation control. Only the bundled home can start or stop a host.
+While you work locally, the app can prepare up to two pages on online hosts you own after verifying your identity. It prioritizes the last folder you visited on each host. Opening a chat or direct message rechecks the account and permissions before showing the page. Each host supplies its own membership list. The app identifies a workspace by the host fingerprint and workspace ID and remembers its last chat locally. The routed page has an isolated navigation control. Only the bundled home can start or stop a host.
+
+Choose **New chat → Message someone** or search for a name, including **Saved messages** for yourself. Each person has one conversation per host across all shared folders. Recent chats shows conversations after the first message. In a DM, **Start shared chat** opens a separate draft with that person. Choose a folder for the work. Private messages and unsent text stay in the DM.
 
 ## Preview edits to the shared chat client
 
@@ -71,6 +75,12 @@ Run `make ui-check-mac` for the native sign-in gate, host switching, drafts, inv
 After Rust, API or static asset route changes, run `cargo build --locked -p bt-server` to refresh that helper. To use it in Chrome, run `BT_SERVER_BIN="$PWD/target/debug/bt-server" make ui-preview`. Use the packaged build for signing, Docker runtime and distribution checks.
 
 See [the shared UI map](../../docs/development/ui-flows.md) for Mac and browser entry points, transitions and recovery paths.
+
+## Command-line tools
+
+**Settings → General → Command-line tools** offers to link `belltower` and `bt-record` in `~/.local/bin` for the current Mac user. The native confirmation applies even while viewing a remote chat. Opening Settings only checks availability. Installation preserves existing commands and shell files. See [Terminal setup and the independent Mac CLI](../../docs/install.md#install-the-mac-cli).
+
+The launcher, terminal UI and recorder live in `Contents/Helpers` so the launcher and GUI have distinct paths on case-insensitive volumes. The launcher follows its installation link and finds the same signed server and workspace runtime as the app. Sign the nested binaries before signing the app. The standalone archive continues to carry its own helpers.
 
 ## Build from source
 

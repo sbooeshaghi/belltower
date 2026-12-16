@@ -349,6 +349,18 @@ impl Host {
         let runtime = format!("org.belltower.runtime={}", self.config.version);
         let state = format!("type=bind,src={},dst=/state", self.dir.display());
         let worker = self.tag("workspace");
+        let networks = if_addrs::get_if_addrs()?
+            .into_iter()
+            .filter_map(|interface| {
+                if let if_addrs::IfAddr::V4(addr) = interface.addr {
+                    Some(format!("{}/{}", addr.ip, addr.prefixlen))
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let excluded = format!("BT_HOST_NETWORKS={networks}");
         let args = [
             "create",
             "--name",
@@ -378,7 +390,9 @@ impl Host {
             "-e",
             "HOME=/state",
             "-e",
-            "BT_WORKSPACE_NETWORK=offline",
+            "BT_WORKSPACE_NETWORK=controlled",
+            "-e",
+            &excluded,
             "--publish",
             "127.0.0.1::7427",
             host.as_str(),

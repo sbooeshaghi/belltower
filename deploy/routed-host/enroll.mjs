@@ -18,8 +18,8 @@ async function setup() {
   history.replaceState(null, '', location.pathname);
   code.textContent = challenge.slice(0, 8).toUpperCase();
   const response = await fetch('/connect/desktop/account', {cache:'no-store'});
-  button.hidden = false;
   if (response.status === 401) {
+    button.hidden = false;
     status.textContent = `Match this code with the one in ${codeSource}, then sign in.`;
     button.textContent = 'Sign in with ORCID';
     button.onclick = () => location.assign('/connect/login/desktop'); return;
@@ -48,7 +48,11 @@ async function setup() {
   };
   if (intent.has('approved')) return openHost();
   const {name, subject} = await response.json();
-  status.textContent = `If this code matches the one in ${codeSource}, approve hosting as ${name} (${subject}).`;
+  const identity = document.getElementById('identity');
+  identity.textContent = (name && name !== subject ? name : 'Signed in with ORCID')+' · '+subject;
+  identity.hidden = false;
+  status.textContent = `Only enable remote access if this code matches the one in ${codeSource}.`;
+  button.hidden = false;
   button.textContent = headless ? 'Approve server' : 'Approve this computer';
   button.onclick = async () => {
     button.disabled = true;

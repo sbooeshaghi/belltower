@@ -22,6 +22,10 @@ fn file_error(error: io::Error) -> Response {
             StatusCode::PAYLOAD_TOO_LARGE,
             "Folder exceeds the workspace download limit.",
         ),
+        io::ErrorKind::StorageFull => (
+            StatusCode::INSUFFICIENT_STORAGE,
+            "Storage limit reached. The host owner can adjust limits in Settings → Hosts.",
+        ),
         io::ErrorKind::AlreadyExists => (
             StatusCode::CONFLICT,
             "A file with this name already exists.",
@@ -149,6 +153,28 @@ pub(super) struct DirectoryQuery {
     path: String,
     #[serde(default)]
     after: String,
+}
+
+pub(super) async fn storage(State(state): State<AppState>) -> Response {
+    match state.runtime.workspace().storage_status().await {
+        Ok(Some(status)) => Json(status).into_response(),
+        Ok(None) => StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+pub(super) async fn update_storage(
+    State(state): State<AppState>,
+    super::ApiJson(limits): super::ApiJson<bt_core::StorageLimits>,
+) -> Response {
+    match state.runtime.workspace().set_storage_limits(limits).await {
+        Ok(()) => storage(State(state)).await,
+        Err(e) => match e.kind() {
+            io::ErrorKind::InvalidInput => StatusCode::BAD_REQUEST.into_response(),
+            io::ErrorKind::Unsupported => StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+            _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        },
+    }
 }
 
 /// Browse a mounted workspace before the first chat exists. Never expose the controller filesystem.

@@ -1,7 +1,10 @@
 // Evaluated only in the router's main workspace document. Use the same
 // authenticated transport as the chat, including for local workspace creation.
 const device = location.pathname === "/workspace";
-const transport = await import(device ? "/workspace/live.mjs" : "/connect/assets/live.mjs");
+// Reuse the exact module the router loaded, including its in-memory session.
+const revision = document.querySelector('script[src$="/bootstrap.mjs"]')?.getAttribute("src")
+  ?.match(/^\/connect\/ui\/[a-f0-9]{64}\//)?.[0];
+const transport = await import(device ? "/workspace/live.mjs" : (revision || "/connect/") + "assets/live.mjs");
 const connected = transport.workspacePath === location.pathname;
 if (device && connected && document.getElementById("app")?.hidden &&
     document.querySelector('script[type="module"][src="/workspace/app.mjs"]')) {
@@ -17,7 +20,7 @@ const query = new URLSearchParams();
 if (requestedSpace) query.set("space",requestedSpace);
 if (requestedSpace && restoreTask) query.set("task",restoreTask);
 const currentPath = "/api/workspace" + (requestedSpace ? "?" + query : "");
-const previousClient = connected && expectedSubject && !createName
+const previousClient = connected && !createName
   ? transport.liveClient(null, null) : null;
 // Check the current login and host permissions concurrently. Discard the
 // speculative read if this page belongs to a different account.

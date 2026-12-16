@@ -272,7 +272,17 @@ In a hosted installation these tools run in the controller. Both excerpt reads
 and bounded file saves can work when the workspace shell is offline. File saves
 always use direct HTTPS to retrieve original bytes. The configured fetch adapter
 handles excerpt reads. Larger downloads and package installs use the shell's
-network policy. [Workspace networking](../../deploy/reference-host/README.md#give-workspace-commands-public-web-access)
+network policy. Managed workers have an HTTP, HTTPS and SOCKS5h proxy by
+default. The controller checks destinations even if the worker changes
+its own proxy settings. Shell and terminal status distinguish the proxy
+from an explicitly offline worker. For offline work, provide the actual
+toolchain in the worker image or volume. See [workspace networking](../../deploy/reference-host/README.md#give-workspace-commands-public-web-access).
+
+The host checks a shared volume allowance and free disk reserve before
+admitting writes. This includes file uploads, fetch saves, agent tools,
+chat folder creation and terminals. Running commands have a file size
+ceiling and periodic checks for growth across files. Reaching a threshold
+leaves reads and exports available. Limits are measured and can overshoot.
 
 Each excerpt returns bounded content, a digest of the retained source bytes,
 and a `truncated` flag. For Exa, the source bytes are its extracted text.

@@ -12,6 +12,7 @@ import time
 import unittest
 import uuid
 import zipfile
+from contextlib import closing
 from functools import partial
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -85,6 +86,35 @@ class HostedCase(unittest.IsolatedAsyncioTestCase):
 
 
 class HostedTests(HostedCase):
+    async def test_only_host_owner_controls_storage_even_in_another_members_folder(self):
+        def sign_in(subject):
+            return {"Cookie": COOKIE + "=" + self.store.login(subject, subject),
+                    "Origin": ORIGIN, "X-Belltower-Workspace": "1"}
+        owner, member = sign_in(OWNER), sign_in("Member")
+        space = self.store.create("Member", "Research")
+        self.store.redeem(self.store.invite(space, "Member"), OWNER)
+        path = f"/w/{space}/storage"
+        limits = {"folder_mib": 123, "reserve_mib": 25}
+
+        async def measure(request):
+            self.assertEqual(request.headers["Authorization"], "Bearer controller")
+            if request.method == "POST":
+                self.assertEqual(await request.json(), limits)
+            return web.json_response({"limits": limits, "free_bytes": 12345, "used_bytes": 10})
+
+        for method in ("GET", "POST"):
+            self.provider_routes[method, "/storage"] = measure
+        with patch.object(self.app["workers"], "get", return_value=(self.issuer, "controller")) as worker:
+            for method in ("GET", "POST"):
+                response = await self.client.request(method, path, headers=member, json=limits)
+                self.assertEqual(response.status, 403)
+            worker.assert_not_called()
+            for method in ("GET", "POST"):
+                response = await self.client.request(method, path, headers=owner,
+                                                     json=limits if method == "POST" else None)
+                self.assertEqual(response.status, 200)
+                self.assertEqual((await response.json())["limits"], limits)
+
     async def test_chat_link_grants_messages_and_file_reads_in_one_root_without_host_membership(self):
         def login(name):
             return {"Cookie": COOKIE + "=" + self.store.login(name, name), "Origin": ORIGIN,
@@ -131,18 +161,22 @@ class HostedTests(HostedCase):
             data = await (await self.client.get(f"/api/workspace?space={space}&task={root}", headers=guest)).json()
         hosted = data["hosted"]
         self.assertEqual(hosted["visible_task"], root)
+        for unavailable in (hidden, str(uuid.uuid4())):
+            check = await self.client.get(f"/api/workspace?space={space}&task={unavailable}", headers=guest)
+            self.assertNotIn("visible_task", (await check.json())["hosted"])
         self.assertTrue(hosted["chat_only"] and hosted["text_only"])
+        self.assertFalse(hosted["manage_storage"])
         self.assertFalse(hosted["can_create"] or hosted["project_folders"] or hosted["members"])
         path = f"/w/{space}/"
         chat = path + "sessions/" + root
         with patch.object(self.app["workers"], "get") as worker:
-            for url in [api, "/api/spaces", path+"sessions", path+"direct",
+            for url in [api, "/api/spaces", path+"sessions", path+"direct", path+"storage",
                         chat+"/file?path=new.csv", chat+"/terminal", chat+"/approve", chat+"/spawn", chat+"/approval-mode",
                         path+"sessions/"+hidden+"/message"]:
                 self.assertIn((await self.client.post(url, json={}, headers=guest)).status, [403, 404], url)
             private = path+"sessions/"+hidden
-            for url in [path+"projects", private+"/directory", private+"/file?path=sample.csv",
-                        private+"/chat/window", chat+"/task.bttrace"]:
+            for url in [path+"projects", path+"storage", private+"/directory", private+"/file?path=sample.csv",
+                        private+"/chat/window", chat+"/task.bttrace", chat+"/subagents/stream?"+hidden+"=0"]:
                 self.assertIn((await self.client.get(url, headers=guest)).status, [403, 404], url)
             worker.assert_not_called()
 
@@ -336,8 +370,9 @@ class HostedTests(HostedCase):
         shared, private, direct, other_dm = (str(uuid.uuid4()) for _ in range(4))
         self.store.register_chat(space, shared, "owner", None)
         self.store.register_chat(space, private, "owner", [])
-        self.store.direct_root(space, "owner", "guest", register=direct)
-        self.store.direct_root(space, "owner", "owner", register=other_dm)
+        with self.store.connect() as db:
+            db.executemany("INSERT INTO direct_chats VALUES (?,?,?,?)",
+                           [(space,"guest","owner",direct), (space,"owner","owner",other_dm)])
         path = f"/w/{space}/chats?view=directory&activity_for=owner"
         workers = self.app["workers"]
         folder = workers.root / space
@@ -346,9 +381,10 @@ class HostedTests(HostedCase):
             self.assertEqual(empty["sessions"], [])
             self.assertFalse(folder.exists())
             folder.mkdir()
-            with sqlite3.connect(folder / "journal.sqlite") as db:
+            with closing(sqlite3.connect(folder / "journal.sqlite")) as db, db:
                 db.executescript("CREATE TABLE sessions(session_id,display_name,updated_at,parent_session_id,project_root);"
-                                 "CREATE TABLE events(session_id);")
+                                 "CREATE TABLE events(session_id,event_kind);")
+                db.executemany("INSERT INTO events VALUES (?,'message.appended')", [(shared,), (direct,)])
                 db.executemany("INSERT INTO sessions VALUES (?,?,?,NULL,'/workspace/parent/Plots')", [
                     (shared, "Shared", "2026-02-03"), (private, "Private", "2026-02-02"),
                     (direct, "Pair", "2026-02-04"), (other_dm, "Personal", "2026-02-05"),
@@ -361,7 +397,61 @@ class HostedTests(HostedCase):
             self.assertEqual(visible["direct_updated"], {"owner": "2026-02-04"})
             mine = await (await self.client.get(path, headers=owner)).json()
             self.assertEqual({s["session_id"] for s in mine["sessions"]}, {private, shared})
+            self.assertEqual([s["session_id"] for s in mine["sessions"] if s["empty"]], [private])
+            self.assertEqual(mine["direct_updated"], {"guest":"2026-02-04"})
+            self.assertEqual((await self.client.post(f"/w/{space}/sessions/{direct}/chat",
+                              headers={**guest, "Origin": ORIGIN}, json={})).status, 404)
             self.assertEqual((await self.client.get(path, headers=stranger)).status, 404)
+
+    @unittest.skipUnless(os.environ.get("BELLTOWER_ACCOUNT_CA_FILE"), "run with with_account.py")
+    async def test_direct_messages_cross_folders_without_a_project_worker(self):
+        def login(subject):
+            return {"Cookie": COOKIE + "=" + self.store.login(subject, subject),
+                    "X-Belltower-Workspace": "1", "Origin": ORIGIN}
+        lin, mira, owner = map(login, ["Lin", "Mira", "Owner"])
+        first, second = (self.store.create("Owner", label) for label in ("One", "Two"))
+        for space in (first, second):
+            for person in ("Lin", "Mira"):
+                self.store.redeem(self.store.invite(space, "Owner"), person)
+        workers = self.app["workers"]
+        async def open_dm(space, headers, peer):
+            response = await self.client.post(f"/w/{space}/direct", headers=headers, json={"peer":peer})
+            self.assertEqual(response.status, 200, await response.text())
+            return await response.json()
+        async def directory(space, headers):
+            return await (await self.client.get(f"/w/{space}/chats?view=directory", headers=headers)).json()
+        with patch.object(workers, "get", side_effect=AssertionError("DM requested execution")), \
+             patch.object(workers, "docker", side_effect=AssertionError("DM requested Docker")):
+            a, b = await asyncio.gather(open_dm(first, lin, "Mira"), open_dm(second, mira, "Lin"))
+            self.assertEqual(a, b)
+            self.assertEqual((await directory(first, lin))["direct_updated"], {})
+            self.assertEqual(await open_dm(first, lin, "Lin"), await open_dm(second, lin, "Lin"))
+            path = "/sessions/" + a["session_id"]
+            # The controller itself cannot run a model or serve a project,
+            # even independently of the gateway's route restrictions.
+            backend, token = await workers.messages()
+            async with ClientSession(headers={"Authorization":"Bearer " + token}) as http:
+                for route in ("/projects", path + "/file"):
+                    self.assertEqual((await http.get(backend + route)).status, 403, route)
+                self.assertEqual((await http.get(backend + "/connections")).status, 404)
+                self.assertEqual((await http.get(backend + path + "/usage")).status, 404)
+                self.assertEqual((await http.post(backend + path + "/message", json={})).status, 404)
+            note = {"message_id":str(uuid.uuid4()), "branch_id":a["branch_id"], "text":"Hello"}
+            sent = await self.client.post(f"/w/{first}{path}/chat", headers=lin, json=note)
+            self.assertEqual(sent.status, 200, await sent.text())
+            await workers.close()
+            self.assertEqual(set((await directory(second, mira))["direct_incoming"]), {"Lin"})
+            self.assertEqual((await directory(first, owner))["direct_updated"], {})
+            self.assertEqual(a, await open_dm(second, lin, "Mira"))
+            retry = await self.client.post(f"/w/{second}{path}/chat", headers=lin, json=note)
+            self.assertEqual(await retry.json(), await sent.json())
+            for suffix in ("file", "directory", "usage"):
+                self.assertEqual((await self.client.get(f"/w/{second}{path}/{suffix}", headers=mira)).status, 404)
+            self.assertEqual((await self.client.get(f"/w/{first}{path}/chat/window", headers=owner)).status, 404)
+            self.store.delete_space(first, "Owner")
+            history = await self.client.get(f"/w/{second}{path}/chat/history", headers=mira)
+            self.assertEqual(sum("MessageAppended" in e["payload"] for e in (await history.json())["events"]), 1)
+            self.assertEqual((await self.client.get(f"/w/{first}{path}/chat/history", headers=mira)).status, 404)
 
     async def test_window_search_and_event_reads_use_the_chat_audience(self):
         def account(subject):
@@ -377,13 +467,22 @@ class HostedTests(HostedCase):
             if request.match_info["action"] == "location":
                 sid = request.match_info["id"]
                 return web.json_response({"root_session_id": private if sid == child else sid})
+            if request.match_info["action"] == "subagents/stream":
+                return web.Response(content_type="text/event-stream", text=f": {request.query[child]}\n\n")
             return web.json_response({"q": request.query.get("q")})
 
         native = web.Application()
         native.router.add_get("/sessions/{id}/{action:.*}", native_read)
         async with TestServer(native) as upstream:
             endpoint = str(upstream.make_url("/")).rstrip("/")
-            with patch.object(self.app["workers"], "get", return_value=(endpoint, "test-token")):
+            with patch.object(self.app["workers"], "get", return_value=(endpoint, "test-token")), \
+                 patch.object(self.app["workers"], "messages", return_value=(endpoint, "test-token")):
+                stream = f"/w/{space}/sessions/{private}/subagents/stream?{child}=17"
+                response = await self.client.get(stream, headers=owner)
+                self.assertEqual(response.content_type, "text/event-stream")
+                self.assertEqual(await response.text(), ": 17\n\n")
+                self.assertEqual((await self.client.get(stream, headers=guest)).status, 404)
+                self.assertIn((await self.client.get(stream.replace(private, direct), headers=guest)).status, [403, 404])
                 for session, allowed, denied in ((private, owner, guest), (child, owner, guest), (direct, guest, owner)):
                     url = "/w/" + space + "/sessions/" + session + "/"
                     for path in ("chat/window", "chat/search?q=needle", "chat/events/" + evidence):
@@ -909,7 +1008,7 @@ class HostedTests(HostedCase):
         native = web.Application()
         native.router.add_get(route, stream)
         async with TestServer(native) as upstream:
-            with patch.object(self.app["workers"], "get", return_value=(str(upstream.make_url("/")).rstrip("/"), "fixture")):
+            with patch.object(self.app["workers"], "messages", return_value=(str(upstream.make_url("/")).rstrip("/"), "fixture")):
                 try:
                     for expired in (False, True):
                         login = self.store.login("a", "Ada")
@@ -994,7 +1093,11 @@ class HostedTests(HostedCase):
         async with self.client.post("/w/" + space + "/" + terminal, headers=headers,
                                     json={"branch_id": branch, "cols": 80, "rows": 24}) as response:
             self.assertEqual(response.status, 200)
-            handle = json.loads(await response.content.readline())["id"]
+            ready = json.loads(await response.content.readline())
+            mode = os.environ.get("BT_WORKSPACE_NETWORK", "controlled")
+            self.assertEqual(ready["offline"], mode == "offline")
+            self.assertEqual(ready["proxy"], mode == "controlled")
+            handle = ready["id"]
             await request(owner, terminal + "/" + handle, "POST", status=202, json={
                 "branch_id": branch, "action": "input", "text": "pwd; cat answer.txt; exit\n",
             })
@@ -1015,6 +1118,12 @@ class HostedTests(HostedCase):
         self.assertEqual(child["project_root"], session["project_root"])
         child_file = "sessions/" + child["session_id"] + "/file?path=answer.txt"
         self.assertEqual(await request(owner, child_file), b"42\n")
+        stream = "/w/" + space + "/" + chat + "/subagents/stream?" + child["session_id"] + "=0"
+        async with asyncio.timeout(10), self.client.get(stream, headers=headers) as response:
+            self.assertEqual(response.status, 200)
+            frame = await response.content.readuntil(b"\n\n")
+            event = next(json.loads(line[5:]) for line in frame.splitlines() if line.startswith(b"data:"))
+            self.assertEqual(event["data"]["session_id"], child["session_id"])
 
         archive = await request(owner, chat + "/task.bttrace")
         with zipfile.ZipFile(io.BytesIO(archive)) as trace:
@@ -1028,6 +1137,42 @@ class HostedTests(HostedCase):
         os.environ.get("BT_TEST_DOCKER") == "1",
         "set BT_TEST_DOCKER=1 for native Docker workspaces",
     )
+    async def test_live_storage_policy(self):
+        owner = self.store.login(OWNER, "Owner")
+        space = self.store.create(OWNER, "Storage test")
+        workers = self.app["workers"]
+        headers = {"Cookie": COOKIE + "=" + owner, "Origin": ORIGIN, "X-Belltower-Workspace": "1"}
+        base = f"/w/{space}/"
+        try:
+            measured = await self.client.get(base+"storage", headers=headers)
+            self.assertEqual(measured.status, 200, await measured.text())
+            previous = (await measured.json())["limits"]
+            self.assertEqual(previous, {"folder_mib":8192, "reserve_mib":1024})
+            created = await self.client.post(base+"sessions", headers=headers,
+                json={"display_name":"Storage", "audience":[], "project":""})
+            chat = base+"sessions/"+(await created.json())["session"]["session_id"]
+            file = chat + "/file?path=keep"
+            self.assertEqual((await self.client.post(file, headers=headers, data=b"before")).status, 201)
+            for limits in ({"folder_mib":0,"reserve_mib":1}, {**previous, "folder":"other"}):
+                self.assertEqual((await self.client.post(base+"storage",headers=headers,json=limits)).status,400)
+            updated = {"folder_mib":64, "reserve_mib":1048576000}
+            saved = await self.client.post(base+"storage", headers=headers, json=updated)
+            self.assertEqual((await saved.json())["limits"], updated)
+            self.assertEqual((await self.client.get(file, headers=headers)).status, 200)
+            upload = chat + "/file?path=after"
+            self.assertEqual((await self.client.post(upload,headers=headers,data=b"after")).status,507)
+            await workers.close()
+            self.assertEqual((await (await self.client.get(base+"storage",headers=headers)).json())["limits"],updated)
+            restored = await self.client.post(base+"storage",headers=headers,json=previous)
+            self.assertEqual(restored.status,200)
+            self.assertEqual((await self.client.post(upload,headers=headers,data=b"after")).status,201)
+            self.assertEqual(await (await self.client.get(file,headers=headers)).read(),b"before")
+        finally:
+            await workers.close()
+            await workers.docker("rm","-f","bt-space-"+space)
+            await workers.docker("volume","rm","bt-space-"+space+"-files")
+
+    @unittest.skipUnless(os.environ.get("BT_TEST_DOCKER") == "1","requires disposable Docker workers")
     async def test_live_collaboration(self):
         names = {"Test.A": "Ada", "Test.B": "Lin", "Test.C": "Mira"}
         a, b, c = (self.store.login(subject, name) for subject, name in names.items())
@@ -1107,6 +1252,7 @@ class HostedTests(HostedCase):
                     "chat/history",
                     "task.bttrace",
                     "events/stream",
+                    "subagents/stream",
                     "directory",
                 ]:
                     await request(b, path + "/" + suffix, status=404)

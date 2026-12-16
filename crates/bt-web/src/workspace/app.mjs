@@ -405,9 +405,19 @@ async function connect(hosted, desktop, subject) {
   }, hosted ? '/w/'+encodeURIComponent(hosted.space) : '', hosted?.account.subject);
   async function enter(name) {
     const chatListPath = '/chats?' + new URLSearchParams({activity_for:name});
-    const listing = await client.json(chatListPath);
+    const listChats = async () => {
+      const directory = hosted && !hosted.chat_only && (location.hash.startsWith('#dm/') || location.hash === '#new-chat');
+      const listing = await client.json(chatListPath + (directory ? '&view=directory' : ''));
+      const empty = new Set(listing.empty);
+      for (const session of listing.sessions) {
+        if (empty.has(session.session_id)) session.empty = true;
+        if (directory) session.directoryOnly = true;
+      }
+      return listing;
+    };
+    const listing = await listChats();
     connected = true;
-    return {...client, listing, chatListPath, connections:[], name};
+    return {...client, listing, listChats, connections:[], name};
   }
   if (hosted) return enter(hosted.account.subject);
   if (desktop && subject) return enter(subject);
@@ -517,6 +527,8 @@ async function start() {
   });
 
   const noticePrefix = storageKey + '.notices.' + encodeURIComponent(live?.name || '') + '.';
+  const directKey = hosted ? replyDraftPrefix+'dm.'+JSON.stringify([workspacePath,accountId]) : storageKey+'.direct';
+  const directNotices = directKey+'.notices.';
   let noticeStorage;
   try { noticeStorage = window.localStorage; } catch {}
   const baseTitle = document.title;
@@ -532,7 +544,7 @@ async function start() {
       : 'New message in '+chatTitle(latest.slice(5));
     $('notice-open').textContent = label;
     $('notice-announcement').textContent = label;
-  });
+  }, directNotices);
   function visiblePosition() {
     if (!notices || document.hidden || !document.hasFocus() || location.hash === '#new-chat' || location.hash.startsWith('#settings') || !$('settings-page').hidden) return null;
     if (location.hash.startsWith('#dm/') || directContact) return inbox?.position();
@@ -577,7 +589,7 @@ async function start() {
     window.addEventListener('focus', markVisible);
     document.addEventListener('visibilitychange', markVisible);
     window.addEventListener('storage', event => {
-      if (event.key?.startsWith(noticePrefix)) notices.refresh();
+      if (event.key?.startsWith(noticePrefix) || event.key?.startsWith(directNotices)) notices.refresh();
     });
   }
 
@@ -829,6 +841,7 @@ async function start() {
   };
   let switchingTask = 0;
   const streams = new Map();
+  let childStream;
   let connectionStatus = '';
   let actionStatus = '';
   let needsRender = false;
@@ -973,6 +986,7 @@ async function start() {
       // Apply the same route and retention selection as the in-chat picker before dispatch.
       if (view.draftModelApplied) return;
       const {session} = await live.json('/sessions/'+view.session.session_id,{...settings,branch_id:view.branch});
+      session.empty = tasks.get(session.session_id)?.empty;
       view.session = session; view.draftModelApplied = true; tasks.set(session.session_id,session);
     },
     async create(display_name, audience, request_id, project, model, budget, native, peopleOnly) {
@@ -981,6 +995,7 @@ async function start() {
         : {audience, request_id, ...(peopleOnly ? {people_only:true} : {}), ...(project != null ? {project} : {})};
       const {session, branch} = await live.json(native && desktopFolders ? '/native/sessions' : '/sessions', {display_name, ...destination,
         ...(Object.keys(budget).length ? {budget} : {}), ...(model ? {model_id:model.model_id} : {})});
+      session.empty = true;
       tasks.set(session.session_id, session);
       renderChats();
       return chatView(session, branch.branch_id);
@@ -1281,6 +1296,13 @@ async function start() {
     locations = controller;
     const {signal} = controller;
     try {
+      if (tasks.get(id)?.directoryOnly) {
+        const listing = await live.listChats();
+        if (version !== switchingTask) return;
+        for (const chat of listing.sessions) tasks.set(chat.session_id,chat);
+        if (tasks.get(id)?.directoryOnly) return unavailableConversation();
+        void loadConnections().catch(error => setStatus(error.message));
+      }
       const record = tasks.get(id);
       const location = record || sessions.has(id) ? null : await live.json('/sessions/'+encodeURIComponent(id)+'/location', undefined, signal);
       if (version !== switchingTask) return;
@@ -1297,7 +1319,8 @@ async function start() {
       }
       root?.audienceWatch?.abort();
       readers = hosted ? [] : null;
-      for (const stream of streams.values()) stream.abort();
+      childStream?.abort();
+      for (const stream of streams.values()) stream.controller.abort();
       streams.clear();
       if (selected) selected.reply.text = input.value;
       childRequests = [];
@@ -1408,6 +1431,7 @@ async function start() {
       const oldBranch = selected?.branch;
       const oldName = selected?.name;
       mergeWorkflow(inspection.nodes);
+      if (sessions.size !== previousSize) void watchTask();
       drawTaskSummary();
       drawModel();
       drawUsage();
@@ -1417,26 +1441,34 @@ async function start() {
       }
       updateComposer();
     }).catch(error => { if (task === root) setStatus(error.message); })
-      .finally(() => { task.workflowPending = null; });
+      .finally(() => {
+        task.workflowPending = null;
+        if (task.workflowAgain && task === root) {
+          task.workflowAgain = false;
+          void refreshWorkflow(task);
+        }
+      });
     return task.workflowPending;
   }
 
   let workflowTimer;
   function watchTask() {
     if (!selected) return;
-    const watching = new Set([selected,root]);
-    for (const [view, controller] of streams) {
-      if (watching.has(view)) continue;
-      controller.abort();
-      streams.delete(view);
-      view.streamStatus = '';
+    const watching = textOnly ? new Set([root, selected]) : sessions.values();
+    if (textOnly) {
+      for (const [view, stream] of streams) {
+        if (watching.has(view)) continue;
+        stream.controller.abort();
+        streams.delete(view);
+        view.streamStatus = '';
+      }
     }
+    let addedChild = false;
     connectionStatus = selected.streamStatus || 'Connecting…';
     drawStatus();
     for (const view of watching) {
       if (streams.has(view)) continue;
       const controller = new AbortController();
-      streams.set(view, controller);
       const {signal} = controller;
       const receive = (event, historical = false) => {
         if (signal.aborted) return;
@@ -1445,6 +1477,7 @@ async function start() {
         const type = kind(event);
         const payload = event.payload[type];
         const activeBranch = event.branch_id === view.branch;
+        if (type === 'MessageAppended') revealConversation(view.session.session_id);
         if (!historical && type === 'MessageAppended' && view === selected) requestAnimationFrame(markVisible);
         if (!historical && event.seq_id >= (view.agentStatusSeq ?? 0)) {
           const label = eventLabel(event);
@@ -1506,7 +1539,10 @@ async function start() {
           if (primaryRequest) {
             view.liveCall = {turn:event.turn_id, ordinal:payload.llm_call_ordinal, model:callModel(payload)};
           }
-          if (!historical && type === 'SessionSpawned' && !sessions.has(payload.child_session_id)) void refreshWorkflow();
+          if (!historical && type === 'SessionSpawned' && !sessions.has(payload.child_session_id)) {
+            if (root.workflowPending) root.workflowAgain = true;
+            else void refreshWorkflow();
+          }
           if (activeBranch && (type === 'TurnStarted' || type === 'TurnFinished' || primaryRequest || type === 'SessionError'
               || (type === 'MessageAppended' && payload.message.role === 'Assistant'))) view.partial = null;
           if (type === 'ToolCallRequested') view.tools.set(payload.call_id ?? event.event_id, event);
@@ -1540,12 +1576,12 @@ async function start() {
             }
           }
         }
-        if (historical || needsRender) return;
+        if (historical || needsRender || (view !== selected && type === 'CompletionChunk')) return;
         needsRender = true;
         requestAnimationFrame(() => {
           needsRender = false;
           const redraw = selected?.dirty;
-          for (const candidate of new Set([root, selected])) {
+          for (const candidate of sessions.values()) {
             if (!candidate?.dirty) continue;
             candidate.blocks = chatBlocks(candidate);
             candidate.dirty = false;
@@ -1608,12 +1644,31 @@ async function start() {
           return false;
         }
       }
+      streams.set(view,{controller, receive, statusChanged});
       view.recentReady = recent();
-      void view.recentReady.then(ready => {
-        if (ready && !signal.aborted) return live.watch(view.session.session_id, view.cursor, signal, receive, statusChanged);
-      });
+      if (view === root || textOnly) {
+        void view.recentReady.then(ready => {
+          if (ready && !signal.aborted) return live.watch(view.session.session_id, view.cursor, signal, receive, statusChanged);
+        });
+      } else addedChild = true;
     }
     const task = root;
+    if (addedChild) {
+      // Keep the previous stream live while new snapshots load. Restart from
+      // the latest applied positions, including events received during loading.
+      const children = [...sessions.values()].filter(view => view !== task);
+      const version = task.subscription = Promise.all(children.map(view => view.recentReady));
+      void version.then(() => {
+        if (root !== task || version !== task.subscription) return;
+        const cursors = new Map(children.filter(view => streams.has(view)).map(view => [view.session.session_id,view.cursor]));
+        childStream?.abort();
+        if (!cursors.size) return;
+        childStream = new AbortController();
+        return live.watch(task.session.session_id, cursors, childStream.signal,
+          event => streams.get(sessions.get(event.session_id))?.receive(event),
+          status => { for (const id of cursors.keys()) streams.get(sessions.get(id))?.statusChanged(status); });
+      });
+    }
     const opening = selected.recentReady;
     void opening?.then(ready => { if (ready && task === root) startTaskDetails(task); });
     return opening;
@@ -2106,16 +2161,18 @@ async function start() {
     $('draft-status').textContent = 'This conversation is no longer available on this host.';
   }
   function showWorkspacePage() {
-    if (!inbox && !personal && !guest) return;
+    if (!inbox && !draft && !guest) return;
     let id;
     if (location.hash.startsWith('#dm/')) { try { id = decodeURIComponent(location.hash.slice(4)); } catch {} }
-    if (draft && location.hash.startsWith('#dm/') && !roster().includes(id)) return unavailableConversation();
+    if (location.hash.startsWith('#dm/') && (!inbox || !roster().includes(id))) return unavailableConversation();
     directContact = inbox && roster().includes(id) ? id : null;
     $('task-people').open = false; folderMenu.close(); dmPeople.close(); usageMenu.close();
     if (directContact) presence($('dm-members'), [...new Set([state.name,directContact])]);
     inbox?.show(directContact);
+    $('direct-share').hidden = !directContact || !draft?.canShareWith(directContact);
     const composing = Boolean(draft && location.hash === '#new-chat');
     draft?.show(composing);
+    if (composing && hosted && !loadingConnections) void loadConnections().catch(error => setStatus(error.message));
     refreshReasoning();
     if (composing || personal || guest) $('workspace').hidden = composing;
     const nextContext = directContact ? 'dm/'+directContact : composing ? 'draft' : 'chat';
@@ -2146,6 +2203,7 @@ async function start() {
     if (!inbox) return;
     ++switchingTask;
     const url = new URL(location.href);
+    url.searchParams.delete('task');
     url.hash = 'dm/'+encodeURIComponent(id);
     if (url.href !== location.href) history.pushState(null,'',url);
     pageRoute();
@@ -2168,11 +2226,18 @@ async function start() {
     const name = display(id);
     return id !== accountId && hosted?.members.some(row => row.subject !== id && row.name === name) ? name+' · '+id : name;
   }
-  if (!guest && (hosted || !live)) inbox = directMessages({live,storageKey:storageKey+'.direct',roster,own:() => state.name,
+  $('direct-share').onclick = () => {
+    const peer = directContact;
+    if (!peer || !draft?.canShareWith(peer)) return;
+    $('new-chat').click();
+    draft.shareWith(peer);
+  };
+  if (!guest && !mode.host_folders && (hosted || !live)) inbox = directMessages({live,storageKey:directKey,roster,own:() => state.name,
+    onActivity:() => syncChatNames(),
     name:memberLabel,avatar,enterToSend:() => state.enterToSend,onSelect:enterDirect,download:textOnly ? null : saveBlob,notices,onView:markVisible,
     render:(block,peer,readEvent) => messageRow(block, '', mentionOptions([...new Set([state.name,peer])]
       .map(subject => ({subject,name:display(subject)}))), readEvent && (event => readEvent(event.event_id)))});
-  const {route:pageRoute, open:openSettings, accountChanged} = bindSettings({mode,showWorkspace:showWorkspacePage,
+  const {route:pageRoute, open:openSettings, accountChanged} = bindSettings({mode,live,showWorkspace:showWorkspacePage,
     hideWorkspace() {
       inbox?.show(null);
       if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
@@ -2306,7 +2371,7 @@ async function start() {
   new ResizeObserver(sizeTrays).observe(app);
 
   function renderTrays() {
-    const rightVisible = detailsOpen && (browserFocused || !(compactTrays.matches && sidebarOpen));
+    const rightVisible = !directContact && detailsOpen && (browserFocused || !(compactTrays.matches && sidebarOpen));
     $('app').classList.toggle('sidebar-open', sidebarOpen);
     $('app').classList.toggle('details-open', rightVisible);
     $('app').classList.toggle('browser-focused', rightVisible && browserFocused);
@@ -2322,7 +2387,7 @@ async function start() {
     $('show-sidebar').title = sidebarOpen ? 'Close chat list' : 'Open chat list';
     $('show-sidebar').setAttribute('aria-label',$('show-sidebar').title);
     $('show-sidebar').setAttribute('aria-expanded', String(sidebarOpen));
-    $('show-details').hidden = false;
+    $('show-details').hidden = Boolean(directContact);
     $('show-details').title = rightVisible ? 'Close file browser' : 'Open file browser';
     $('show-details').setAttribute('aria-label', $('show-details').title);
     $('show-details').setAttribute('aria-expanded', String(rightVisible));
@@ -2336,6 +2401,7 @@ async function start() {
   }
 
   function toggleDetails(open) {
+    if (directContact) return;
     if (!open) browserFocused = false;
     detailsOpen = open;
     if (open && compactTrays.matches) sidebarBySize.compact = sidebarOpen = false;
@@ -2375,9 +2441,16 @@ async function start() {
     return state.chats.find(chat => chat.id === activeChat);
   }
 
+  function revealConversation(id) {
+    const chat = tasks.get(id);
+    if (!chat?.empty) return;
+    chat.empty = false;
+    renderChats();
+  }
+
   function renderChats() {
     const latest = chat => chat.messages?.at(-1)?.occurred_at || chat.created || '';
-    const list = live ? [...tasks.keys()] : [
+    const list = live ? [...tasks.values()].filter(s => !s.empty).map(s => s.session_id) : [
       ...(workspace.root ? [{id:workspace.root,updated:state.replies.at(-1)?.occurred_at || timestamp(root.session.updated_at).toISOString()}] : []),
       ...state.chats.map(chat => ({id:chat.id,updated:latest(chat)})),
     ].sort((a,b) => b.updated.localeCompare(a.updated)).map(chat => chat.id);
@@ -2686,6 +2759,7 @@ async function start() {
         });
     }
     submission.pendingPost = null;
+    revealConversation(view.session.session_id);
   }
   $('composer').onsubmit = async event => {
     event.preventDefault();
@@ -2879,8 +2953,6 @@ async function start() {
       if (block.author) tint(detail, 'person:' + block.author);
       node.append(detail, time(event));
       if (block.resolution) node.append(eventEvidence(block.resolution, 'Delivery'));
-      const retry = queueRetryButton(block, toolClient, selected, setStatus);
-      if (retry) node.append(retry);
       return node;
     }
     if (block.type === 'handoff') {
@@ -2926,6 +2998,11 @@ async function start() {
     if (!user) meta.append(robot());
     meta.append(name);
     if (event.occurred_at) meta.append(time(event));
+    if (block.queued) {
+      meta.append(element('span', block.queued, 'queue-status'));
+      const retry = queueRetryButton(block, toolClient, selected, setStatus);
+      if (retry) meta.append(retry);
+    }
     if (block.model) meta.append(element('span', block.model, 'reply-model'));
     const body = element('div', null, 'bubble');
     const people = user ? mentions : undefined;
@@ -3259,7 +3336,7 @@ async function start() {
     $('chats-title').textContent = hosted || personal ? 'Chats' : 'Shared chats';
     const warmCatalog = () => {
       const connection = selected?.session.connection_id || (personal ? personal.connection?.id : live.connections[0]?.id);
-      if (!textOnly && connection && !document.hidden) Promise.resolve(live.catalog(connection)).catch(() => {});
+      if (!textOnly && !directContact && connection && !document.hidden) Promise.resolve(live.catalog(connection)).catch(() => {});
     };
     warmCatalog();
     setInterval(warmCatalog, 300_000);
@@ -3341,22 +3418,23 @@ async function start() {
     };
     const requested = new URL(location.href).searchParams.get('task');
     // Restoring Settings over a draft must not select the newest existing chat.
-    const first = location.hash !== '#new-chat' && (requested || (!location.hash && tasks.keys().next().value));
+    const first = location.hash !== '#new-chat' && !location.hash.startsWith('#dm/') &&
+      (requested || (!location.hash && [...tasks.values()].find(s => !s.empty)?.session_id));
     if (draft && !first && !location.hash) history.replaceState(null,'',location.pathname+location.search+'#new-chat');
     notices.update(live.listing, visiblePosition());
     if (first && (!requested || location.hash)) void openLiveTask(first);
     // The sidebar and unread indicators share one poll for the whole workspace.
-    let refreshing = false;
-    syncChatNames = async function discoverChats() {
-      if (refreshing) return;
-      refreshing = true;
+    let refreshing;
+    syncChatNames = () => refreshing ??= discoverChats().finally(() => { refreshing = null; });
+    async function discoverChats() {
       const startVersion = switchingTask;
       try {
-        const listing = await live.json(live.chatListPath), sessions = listing.sessions;
+        const listing = await live.listChats(), sessions = listing.sessions;
         if (startVersion !== switchingTask) return;
         const previous = [...tasks.values()];
         const changed = previous.length !== sessions.length || sessions.some((task, index) =>
           previous[index]?.session_id !== task.session_id || previous[index]?.display_name !== task.display_name ||
+          Boolean(previous[index]?.empty) !== Boolean(task.empty) || previous[index]?.directoryOnly !== task.directoryOnly ||
           previous[index]?.human_count !== task.human_count || previous[index]?.people_only !== task.people_only ||
           chatSummary(previous[index]).updated !== chatSummary(task).updated || previous[index].project_root !== task.project_root);
         if (changed) {
@@ -3378,11 +3456,12 @@ async function start() {
       } catch (error) {
         if (hosted && error.status === 404) location.replace(workspacePath);
         // Transient failures retain the last list until the next refresh.
-      } finally {
-        refreshing = false;
       }
     }
-    void (personal ? personal.refresh() : loadConnections().then(() => warmCatalog()))
+    // A chat created on another device can be newer than a background
+    // page's list. Join its normal poll instead of reconnecting the host.
+    if (hosted) window.refreshHostChats = syncChatNames;
+    if (!location.hash.startsWith('#dm/')) void (personal ? personal.refresh() : loadConnections().then(() => warmCatalog()))
       .catch(error => { if (personal) $('draft-status').textContent = error.message; else setStatus(error.message); });
     setInterval(syncChatNames, 5000);
     document.addEventListener('visibilitychange', syncChatNames);
@@ -3430,7 +3509,7 @@ async function start() {
         const members = space.members || Object.keys(rootNames);
         for (const id of new Set([...members,...activity.keys(),own])) {
           const name = space.id === mode.root ? rootNames[id] || id : id;
-          catalog.push({id,kind:'dm',title:name+(id === own ? ' (you)' : ''),updated:activity.get(id) || 0});
+          catalog.push({id,kind:'dm',self:id === own,title:id === own ? 'Saved messages' : name,updated:activity.get(id) || 0});
         }
       }
       return {key:space.id,name:space.name,catalog,device:true};
@@ -3445,9 +3524,14 @@ async function start() {
   }
 }
 
-$('close').addEventListener('click', () => $('inspector').close());
-start().catch(error => {
-  const loading = $('loading'), exit = loading.querySelector('a');
-  loading.replaceChildren(element('span', error.message), ' ', button('Retry', () => location.reload()));
-  if (exit) loading.append(' ',exit);
-});
+export function openWorkspace() {
+  $('close').addEventListener('click', () => $('inspector').close());
+  start().catch(error => {
+    const loading = $('loading'), exit = loading.querySelector('a');
+    loading.replaceChildren(element('span', error.message), ' ', button('Retry', () => location.reload()));
+    if (exit) loading.append(' ',exit);
+  });
+}
+
+// The router starts the chat explicitly once its host transport is ready.
+if (location.pathname === '/' || location.pathname === workspacePath) openWorkspace();

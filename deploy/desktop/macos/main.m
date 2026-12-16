@@ -1,6 +1,9 @@
 #import <Cocoa/Cocoa.h>
+#import <fcntl.h>
 #import <os/log.h>
+#import <sysexits.h>
 #import <WebKit/WebKit.h>
+#import "CommandLineTools.h"
 #import "WorkspaceDirectory.h"
 
 // Only a workspace that the host has authorized can be resumed in place.
@@ -17,6 +20,7 @@
 @interface Desktop : NSObject <NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler,
                                WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandlerWithReply, NSURLSessionTaskDelegate>
 @property(nonatomic, strong) NSWindow *window;
+@property(nonatomic, strong) NSFileHandle *instanceLock;
 @property(nonatomic, strong) NSView *content;
 @property(nonatomic, strong) WKWebView *home;
 @property(nonatomic, strong) WKWebView *personal;
@@ -44,7 +48,7 @@
 @property(nonatomic, copy) NSString *origin;
 @property(nonatomic, strong) WorkspaceDirectory *directory;
 @property(nonatomic, strong) WKContentWorld *navigationWorld;
-@property(nonatomic, copy) NSString *workspaceScript, *activeKey, *createName, *restoreTask,
+@property(nonatomic, copy) NSString *workspaceScript, *commandLineScript, *activeKey, *createName, *restoreTask,
     *restorePeer;
 @property(nonatomic, copy) NSArray *members;
 @property(nonatomic, strong) NSURL *localDestination;
@@ -78,8 +82,55 @@ static NSString *directPeer(NSURL *url) {
     return [fragment hasPrefix:@"dm/"] ? [fragment substringFromIndex:3] : nil;
 }
 
+// Launch Services normally reuses the running bundle. Also serialize direct
+// executable launches and copies at different paths before either opens a UI.
+static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
+    if (![NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES
+        attributes:@{NSFilePosixPermissions:@0700} error:error]) return nil;
+    NSURL *path = [folder URLByAppendingPathComponent:@"Belltower.lock"];
+    int fd = open(path.fileSystemRepresentation, O_RDWR | O_CREAT | O_EXLOCK | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd >= 0) return [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
+    int code = errno;
+    if (code != EWOULDBLOCK) *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:code userInfo:nil];
+    return nil;
+}
+
 @implementation Desktop
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
+    NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
+                                                          inDomains:NSUserDomainMask].firstObject;
+    NSError *error = nil;
+    self.instanceLock = claimInstance([support URLByAppendingPathComponent:@"OpenSci"], &error);
+    NSRunningApplication *current = NSRunningApplication.currentApplication;
+    for (NSRunningApplication *other in [NSRunningApplication runningApplicationsWithBundleIdentifier:NSBundle.mainBundle.bundleIdentifier]) {
+        if (other.processIdentifier == current.processIdentifier || other.terminated) continue;
+        // Older installed builds do not hold the app lock yet.
+        if (self.instanceLock && (!other.finishedLaunching || [other.launchDate compare:current.launchDate] != NSOrderedAscending)) continue;
+        if (self.pendingURL && other.bundleURL) {
+            [NSWorkspace.sharedWorkspace openURLs:@[self.pendingURL] withApplicationAtURL:other.bundleURL
+                configuration:NSWorkspaceOpenConfiguration.configuration
+                completionHandler:^(NSRunningApplication *running, NSError *failure) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (failure) {
+                            NSAlert *alert = [NSAlert new];
+                            alert.messageText = @"Couldn’t open the link in Belltower";
+                            alert.informativeText = @"Quit the running copy of Belltower and open the link again.";
+                            [alert runModal];
+                        }
+                        [NSApp terminate:nil];
+                    });
+                }];
+        } else {
+            [other activateWithOptions:NSApplicationActivateAllWindows];
+            [NSApp terminate:nil];
+        }
+        return;
+    }
+    if (!self.instanceLock) {
+        if (error) [[NSAlert alertWithError:error] runModal];
+        [NSApp terminate:nil];
+        return;
+    }
     self.resources = NSBundle.mainBundle.resourceURL;
     NSData *manifest =
         [NSData dataWithContentsOfURL:[self.resources URLByAppendingPathComponent:@"runtime.json"]];
@@ -88,9 +139,7 @@ static NSString *directPeer(NSURL *url) {
                                                        defaults:NSUserDefaults.standardUserDefaults];
     self.navigationWorld = [WKContentWorld worldWithName:@"Belltower workspace navigation"];
     self.workspaceScript = [self resourceText:@"workspace.js"];
-    NSURL *support = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory
-                                                          inDomains:NSUserDomainMask]
-                         .firstObject;
+    self.commandLineScript = [self resourceText:@"command-line.js"];
     self.state = [support URLByAppendingPathComponent:@"OpenSci/WorkspaceHost" isDirectory:YES];
     self.homeFile = [self.resources URLByAppendingPathComponent:@"home/index.html"];
     self.window =
@@ -137,6 +186,7 @@ static NSString *directPeer(NSURL *url) {
     self.home = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:local];
     self.home.navigationDelegate = self;
     WKWebViewConfiguration *remote = [WKWebViewConfiguration new];
+    [self addCommandLineTools:remote];
     remote.applicationNameForUserAgent = @"BelltowerDesktop/2";
     // A detached page has to finish its handshake and revalidate access before
     // we can show it. Allow WebKit to throttle those pages without freezing them.
@@ -325,6 +375,7 @@ static NSString *directPeer(NSURL *url) {
         return;
     }
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+    [self addCommandLineTools:config];
     config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     [config.userContentController addScriptMessageHandlerWithReply:self
         contentWorld:WKContentWorld.pageWorld name:@"personal"];
@@ -332,6 +383,9 @@ static NSString *directPeer(NSURL *url) {
     self.personal.navigationDelegate = self;
     self.personal.UIDelegate = self;
     [self display:self.personal];
+    // The sign-in cookie is already installed. Discover and prepare hosts in
+    // parallel with starting the private server and loading its chat UI.
+    [self checkJoinedAccount];
     NSURL *project = [NSFileManager.defaultManager.homeDirectoryForCurrentUser
                       URLByAppendingPathComponent:@"Belltower" isDirectory:YES];
     NSURL *data = [self.state.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"Personal" isDirectory:YES];
@@ -380,6 +434,7 @@ static NSString *directPeer(NSURL *url) {
     task.currentDirectoryURL = project;
     task.arguments = @[@"--desktop", @"--database", [data URLByAppendingPathComponent:@"belltower.sqlite"].path];
     NSMutableDictionary *env = [self controllerEnvironment];
+    env[@"BT_CONTAINER_STATE"] = self.state.path;
     env[@"BELLTOWER_SERVICE_CONFIG"] = @"1";
     env[@"BELLTOWER_DATA_DIR"] = [self.resources URLByAppendingPathComponent:@"data"].path;
     task.environment = env;
@@ -389,9 +444,13 @@ static NSString *directPeer(NSURL *url) {
     task.terminationHandler = ^(NSTask *finished) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.personalServer != finished) return;
-            if (finished.terminationStatus == 77) {
+            if (finished.terminationReason == NSTaskTerminationReasonExit && finished.terminationStatus == EX_NOPERM) {
                 [self lockAccount];
                 [self runAccount:@"status"];
+                return;
+            }
+            if (finished.terminationReason == NSTaskTerminationReasonExit && finished.terminationStatus == EX_TEMPFAIL) {
+                [self personalFailure:@"Another copy of Belltower has your private chats open. Quit that copy with ⌘Q, then choose Try Again here."];
                 return;
             }
             [self personalFailure:@"The local server stopped. Check that your Belltower configuration and chat history are accessible."];
@@ -422,7 +481,8 @@ static NSString *directPeer(NSURL *url) {
         NSMutableData *line = [NSMutableData data];
         while (line.length < 256) {
             NSData *byte = [pipe readDataOfLength:1];
-            if (!byte.length || *(const char *)byte.bytes == '\n') break;
+            if (!byte.length) return; // Let the termination handler report the server's exit status.
+            if (*(const char *)byte.bytes == '\n') break;
             [line appendData:byte];
         }
         NSDictionary *hello = line.length ? [NSJSONSerialization JSONObjectWithData:line options:0 error:NULL] : nil;
@@ -451,9 +511,50 @@ static NSString *directPeer(NSURL *url) {
     [self.preparingLabel removeFromSuperview];
     [[(NSPipe *)task.standardInput fileHandleForWriting] closeFile];
 }
+- (void)addCommandLineTools:(WKWebViewConfiguration *)config {
+    [config.userContentController addScriptMessageHandlerWithReply:self
+        contentWorld:self.navigationWorld name:@"commandLine"];
+    [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:self.commandLineScript
+        injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:YES inContentWorld:self.navigationWorld]];
+}
+- (NSURL *)commandLineHome {
+    return NSFileManager.defaultManager.homeDirectoryForCurrentUser;
+}
+- (void)commandLineRequest:(WKScriptMessage *)message reply:(void (^)(id, NSString *))reply {
+    WKWebView *view = message.webView;
+    NSURL *url = message.frameInfo.request.URL;
+    BOOL personal = view == self.personal && [self personalURL:url] && [self personalURL:view.URL];
+    BOOL hosted = view == self.web && [[self.directory route:url] isEqual:[self.directory route:view.URL]];
+    if (!self.accountProfile || !message.frameInfo.mainFrame || ![message.world isEqual:self.navigationWorld] ||
+        view != self.content.subviews.lastObject || !(personal || hosted) ||
+        !([message.body isEqual:@"status"] || [message.body isEqual:@"install"])) {
+        reply(nil, @"Open Settings in the active Belltower window.");
+        return;
+    }
+    NSURL *home = self.commandLineHome;
+    NSDictionary *status = BTCommandLineTools(self.resources, home, NO);
+    if (![message.body isEqual:@"install"] || ![status[@"state"] isEqual:@"available"] || self.window.attachedSheet) {
+        reply(status, nil);
+        return;
+    }
+    // A web document never grants permission to write to the Mac.
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Install command-line tools on this Mac?";
+    alert.informativeText = @"Link belltower and bt-record in ~/.local/bin to this app. They’ll update with the app. Existing commands and shell settings stay unchanged.";
+    [alert addButtonWithTitle:@"Install"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        BOOL approved = response == NSAlertFirstButtonReturn && view == self.content.subviews.lastObject;
+        reply(approved ? BTCommandLineTools(self.resources, home, YES) : status, nil);
+    }];
+}
 - (void)userContentController:(WKUserContentController *)controller
       didReceiveScriptMessage:(WKScriptMessage *)message
                  replyHandler:(void (^)(id, NSString *))reply {
+    if ([message.name isEqual:@"commandLine"]) {
+        [self commandLineRequest:message reply:reply];
+        return;
+    }
     BOOL catalog = [message.body isKindOfClass:NSDictionary.class] && [message.body[@"action"] isEqual:@"privateCatalog"];
     if (message.webView != self.personal || (!self.personal.superview && !catalog) || !message.frameInfo.mainFrame ||
         ![self personalURL:message.frameInfo.request.URL]) {
@@ -467,7 +568,7 @@ static NSString *directPeer(NSURL *url) {
             self.privateCatalog = body[@"items"];
             [self drawDirectory];
         } else if ([body[@"action"] isEqual:@"ready"]) {
-            [self checkJoinedAccount];
+            [self drawDirectory];
         } else [self directoryAction:body];
     } else if ([message.body isEqual:@"folder"]) {
         NSOpenPanel *panel = NSOpenPanel.openPanel;
@@ -702,20 +803,23 @@ static NSString *directPeer(NSURL *url) {
         if (view.preparation && ![available containsObject:route]) {
             [view stopLoading];
             [self.recentViews removeObject:view];
+            continue;
         }
         if (route && view.workspaceKey) {
             [warmHosts addObject:route];
             [warmKeys addObject:view.workspaceKey];
         }
     }
-    // Prefer distinct online hosts. Spare capacity can warm the other
-    // location on the same host, without ever displacing a user draft.
+    // A host's discovery order is unrelated to where the user works. Prefer
+    // the last visited folder on each host, then fill spare slots with other
+    // recently used folders on that machine. Never displace a user draft.
     NSMutableArray *choices = [NSMutableArray new], *secondary = [NSMutableArray new];
-    for (NSDictionary *entry in self.navigationEntries) {
-        if ([entry[@"archived"] boolValue] || [entry[@"device"] boolValue] ||
+    NSSortDescriptor *recent = [NSSortDescriptor sortDescriptorWithKey:@"opened" ascending:NO];
+    for (NSDictionary *entry in [self.navigationEntries sortedArrayUsingDescriptors:@[recent]]) {
+        if ([entry[@"archived"] boolValue] || [entry[@"device"] boolValue] || [entry[@"chatOnly"] boolValue] ||
             ![available containsObject:entry[@"route"]] || [warmKeys containsObject:entry[@"key"]]) continue;
         if (![warmHosts containsObject:entry[@"route"]]) [choices addObject:entry];
-        else if ([entry[@"hostFolders"] boolValue] || [entry[@"isolated"] boolValue]) [secondary addObject:entry];
+        else if (entry[@"opened"] || [entry[@"hostFolders"] boolValue] || [entry[@"isolated"] boolValue]) [secondary addObject:entry];
         [warmHosts addObject:entry[@"route"]];
     }
     [choices addObjectsFromArray:secondary];
@@ -1158,7 +1262,8 @@ static NSString *directPeer(NSURL *url) {
               self.restoreTask = nil;
               NSString *peer = self.restorePeer;
               self.restorePeer = nil;
-              if (self.explicitConversation && (result[@"fallback"] || (peer && ![self.members containsObject:peer]))) {
+              if ((self.explicitConversation && result[@"fallback"]) ||
+                  ((self.openingKey || self.explicitConversation) && peer && ![self.members containsObject:peer])) {
                   self.web.workspaceKey = nil;
                   [self showHome:nil];
                   [self showError:@"That conversation is no longer available in this host."];
@@ -1196,7 +1301,7 @@ static NSString *directPeer(NSURL *url) {
                       [self openWeb:url];
                   return;
               }
-              if ((!self.onHome || self.openingKey) && peer && [self.members containsObject:peer] && !self.web.URL.fragment.length)
+              if (!reusing && (!self.onHome || self.openingKey) && peer && [self.members containsObject:peer] && !self.web.URL.fragment.length)
                   [self.web callAsyncJavaScript:@"location.hash = 'dm/' + encodeURIComponent(peer)"
                                       arguments:@{@"peer" : peer}
                                         inFrame:nil
@@ -1204,7 +1309,7 @@ static NSString *directPeer(NSURL *url) {
                               completionHandler:nil];
               [self drawDirectory];
               if (reusing && self.openingKey && self.openingDestination &&
-                  (restore || [fragmentOf(self.openingDestination) isEqual:@"new-chat"]) &&
+                  (restore || peer || [fragmentOf(self.openingDestination) isEqual:@"new-chat"]) &&
                   (![fragmentOf(self.web.URL) isEqual:fragmentOf(self.openingDestination)] ||
                    (restore && ![restore isEqual:parameter(self.web.URL,@"task")]))) {
                   [self selectVerifiedDestination:self.openingDestination];
@@ -1222,13 +1327,22 @@ static NSString *directPeer(NSURL *url) {
 // requested chat. A suspended page may not have the new row in its DOM yet.
 - (void)selectVerifiedDestination:(NSURL *)destination {
     NSString *task = parameter(destination, @"task");
+    NSString *peer = directPeer(destination);
     NSUInteger revision = self.documentRevision;
     [self.web callAsyncJavaScript:
-        @"if (!task) document.getElementById('new-chat')?.click();"
-         "else [...document.querySelectorAll('#chats [data-id]')].find(r => r.dataset.id === task)?.querySelector('.chat-item')?.click();"
+        @"if (peer) {"
+         "  [...document.querySelectorAll('#contacts [data-peer]')].find(r => r.dataset.peer === peer)?.click();"
+         "  return location.hash === '#dm/' + encodeURIComponent(peer);"
+         "}"
+         "if (!task) document.getElementById('new-chat')?.click();"
+         "else {"
+         "  const row = () => [...document.querySelectorAll('#chats [data-id]')].find(r => r.dataset.id === task);"
+         "  if (!row()) await window.refreshHostChats?.();"
+         "  row()?.querySelector('.chat-item')?.click();"
+         "}"
          "const url = new URL(location.href);"
          "return task ? !url.hash && url.searchParams.get('task') === task : url.hash === '#new-chat' && !url.searchParams.has('task');"
-                    arguments:@{@"task":task ?: @""} inFrame:nil inContentWorld:WKContentWorld.pageWorld
+                    arguments:@{@"task":task ?: @"", @"peer":peer ?: @""} inFrame:nil inContentWorld:WKContentWorld.pageWorld
             completionHandler:^(id selected, NSError *error) {
                 if (revision != self.documentRevision || self.openingDestination != destination) return;
                 if ([selected boolValue]) {
@@ -1236,7 +1350,8 @@ static NSString *directPeer(NSURL *url) {
                     return;
                 }
                 self.restoreTask = task;
-                self.explicitConversation = task != nil;
+                self.restorePeer = peer;
+                self.explicitConversation = task != nil || peer != nil;
                 self.web.workspaceKey = nil;
                 [self loadWorkspaceTarget:destination];
             }];
@@ -1259,14 +1374,14 @@ static NSString *directPeer(NSURL *url) {
     self.restoreTask = parameter(url, @"task");
     self.restorePeer = directPeer(url);
     [self markOpening:key];
-    self.openingDestination = destination ?: (self.restoreTask ? url : nil);
+    self.openingDestination = destination ?: (self.restoreTask || self.restorePeer ? url : nil);
     NSArray *pages = [(self.recentViews ?: @[]) arrayByAddingObject:self.web];
     BOOL connectedHost = NO;
     for (WorkspaceWebView *view in pages.reverseObjectEnumerator) {
         // If the click races preparation, adopt that navigation and let its
         // normal completion verify the destination instead of reconnecting.
         if (view.preparation && [view.workspaceKey isEqual:key] && [view.subject isEqual:self.directory.accountSubject] &&
-            [self.directory entryURL:key] && (self.restoreTask || [fragmentOf(url) isEqual:@"new-chat"])) {
+            [self.directory entryURL:key] && (self.restoreTask || self.restorePeer || [fragmentOf(url) isEqual:@"new-chat"])) {
             [self useWorkspaceView:view];
             [self watchSwitch:url cached:YES];
             [self readDirectory];
@@ -1280,7 +1395,7 @@ static NSString *directPeer(NSURL *url) {
         NSString *space = parameter(view.URL, @"space");
         BOOL exact = (!self.restoreTask || [self.restoreTask isEqual:parameter(view.URL, @"task")]) &&
                      [fragmentOf(view.URL) isEqual:fragmentOf(url)];
-        BOOL canSelect = self.restoreTask || (destination && [fragmentOf(url) isEqual:@"new-chat"]);
+        BOOL canSelect = self.restoreTask || self.restorePeer || (destination && [fragmentOf(url) isEqual:@"new-chat"]);
         if ([view.workspaceKey isEqual:key] && (!space || [[self.directory keyAt:view.URL space:space] isEqual:key]) &&
             (exact || canSelect)) {
             [self useWorkspaceView:view];

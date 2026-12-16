@@ -18,7 +18,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar, w
 from identity import AuthorLink, Orcid, clean_name
 from site_config import CALLBACK, ORCID_ID, ORCID_SITES, https_origin, load_site, provider_environment
 from store import Store, digest
-from workers import REPO, Workers, WorkspaceStartError
+from workers import MESSAGES, REPO, Workers, WorkspaceStartError
 
 COOKIE = "__Host-bt-user"
 FLOW = "__Host-bt-login"
@@ -26,7 +26,7 @@ ID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 CHAT_READ = r"chat/(?:history|window|search|events/" + ID + ")"
 GET = re.compile(
     r"(?:approval-mode|reasoning|approvals|location|workflow|usage|task-usage|" + CHAT_READ
-    + r"|events/stream|images/sha256:[0-9a-f]{64}|directory|file|task\.bttrace|branches/"
+    + r"|events/stream|subagents/stream|images/sha256:[0-9a-f]{64}|directory|file|task\.bttrace|branches/"
     + ID
     + "/turns/"
     + ID
@@ -281,7 +281,7 @@ async def workspace(request):
     # A warm client can verify one known destination without transferring the
     # entire chat list. Never distinguish a private ID from an unknown one.
     task = request.query.get("task")
-    visible_task = task if task and space and task in store.visible(space, account["subject"]) else None
+    visible_task = task if task and space and store.can_view(space, account["subject"], task) else None
     if refresh := getattr(request.app["signin"], "refresh_names", None):
         refresh(request.app["http"], request.app["store"], members)
     workers = request.app["workers"]
@@ -310,6 +310,7 @@ async def workspace(request):
             "hosted": {
                 "connection_id": workers.configured_connection() if hasattr(workers, "configured_connection") else request.app["connection"],
                 "project_folders": not text_only and not model_only,
+                "manage_storage": account["subject"] == request.app["initial_owner"] and not text_only and isolated(workers, space),
                 "host_name": os.environ.get("BELLTOWER_HOST_NAME"),
                 "host_owner": store.host_owner(request.app["initial_owner"]),
                 "can_create": local or request.app["store"].can_create(account["subject"]),
@@ -608,13 +609,21 @@ async def proxy(request):
 
 def directory_rows(sessions):
     return [dict(session_id=s["session_id"], display_name=s.get("display_name"),
+                 empty=bool(s.get("empty")),
                  updated_at=s.get("updated_at"), folder=Path(s.get("project_root") or "").name)
             for s in sessions]
 
 
-def chat_listing(request, space, sessions, *, activity, incoming=None):
+async def chat_listing(request, space, sessions, *, activity, incoming=None):
     subject = identity(request)["subject"]
     store = request.app["store"]
+    peers = store.direct_peers(space, subject) if activity else {}
+    messages = []
+    if peers:
+        # A busy message journal must not block streams for other users.
+        messages = await asyncio.to_thread(request.app["workers"].message_activity, peers, subject)
+        identity(request)
+        peers = store.direct_peers(space, subject)
     members = store.directory(space, subject)
     roots = store.visible(space, subject)
     humans = store.human_chats(space)
@@ -626,15 +635,20 @@ def chat_listing(request, space, sessions, *, activity, incoming=None):
             row.pop("folder", None)
             row.pop("project_root", None)
     if activity:
-        peers = store.direct_peers(space, subject)
         result["members"] = members
         result["direct_updated"] = {
             peers[s["session_id"]]: s["updated_at"] for s in sessions
-            if s["session_id"] in peers and s.get("updated_at")
+            if s["session_id"] in peers and s.get("updated_at") and not s.get("empty")
         }
+        result["direct_incoming"] = {}
+        for root, updated, seq in messages:
+            if root not in peers:
+                continue
+            result["direct_updated"][peers[root]] = updated
+            if seq is not None:
+                result["direct_incoming"][peers[root]] = seq
         if incoming is not None:
             result["incoming"] = {root: seq for root, seq in incoming.items() if root in roots}
-            result["direct_incoming"] = {peers[root]: seq for root, seq in incoming.items() if root in peers}
     return result
 
 
@@ -676,20 +690,24 @@ async def proxy_workspace(request):
     store = request.app["store"]
     workspace_members = store.directory(space, subject)
     chat_only = not workspace_members
-    roots = store.visible(space, subject)
     path = request.match_info["tail"]
+    # Check only the requested destination. The chat list reads the full set
+    # after reading the worker. Other requests don't need that list at all.
+    target = re.fullmatch(r"sessions/(" + ID + r")(?:/(.*))?", path)
+    visible = target and store.can_view(space, subject, target[1])
     method = request.method
     workers = request.app["workers"]
     host_files = space == getattr(workers, "host_folders", None)
     if host_files and (subject != request.app["initial_owner"] or path == "direct"):
         raise web.HTTPForbidden(text="Host folders are private to the host owner.")
     personal = host_files or space == getattr(workers, "personal", None)
+    if path == "storage" and (method not in ("GET", "POST") or chat_only
+                              or subject != request.app["initial_owner"] or not isolated(workers, space)):
+        raise web.HTTPForbidden()
     text_only = chat_only or (personal and subject != request.app["initial_owner"])
-    connection = workers.configured_connection() if hasattr(workers, "configured_connection") else request.app["connection"]
-    project_base = workers.project(space) if personal else "/workspace"
     if text_only:
-        session = re.fullmatch(r"sessions/(" + ID + r")/(.+)", path)
-        if chat_only and session and session[1] not in roots:
+        session = target if target and target[2] else None
+        if chat_only and session and not visible:
             raise web.HTTPNotFound()
         readable = session and (session[2] in ("audience", "events/stream", "location", "usage", "task-usage", "workflow", "reasoning", "approval-mode")
                                 or re.fullmatch(CHAT_READ, session[2]))
@@ -708,8 +726,34 @@ async def proxy_workspace(request):
     if directory and not personal:
         sessions = await asyncio.to_thread(workers.conversation_rows, space)
         rows = directory_rows(sessions)
-        return web.json_response(chat_listing(request, space, rows, activity=True))
-    backend, token = await request.app["workers"].get(space)
+        return web.json_response(await chat_listing(request, space, rows, activity=True))
+    # The space in the URL is proof of membership, not the location of a DM.
+    # Decide before touching the folder's engine, provider config or controller.
+    opening = (method, path) == ("POST", "direct")
+    direct = store.direct_readers(space, target[1], subject) if target and not visible else []
+    messaging = opening or (target and not visible and store.host_direct(target[1]))
+    if opening:
+        peer = (await request.json())["peer"]
+        root = store.direct_root(space, subject, peer)
+    elif messaging and not direct:
+        raise web.HTTPNotFound()
+    if direct and not (
+        (messaging and method == "POST" and target[2] == "chat") or
+        (method == "GET" and (target[2] in ("events/stream", "task.bttrace")
+                              or re.fullmatch(CHAT_READ, target[2] or "")
+                              or re.fullmatch(r"images/sha256:[0-9a-f]{64}", target[2] or "")))
+    ):
+        raise PermissionError()
+    if messaging:
+        try:
+            backend, token = await workers.messages()
+        except WorkspaceStartError as error:
+            raise web.HTTPServiceUnavailable(text="The host could not open its message journal.") from error
+        connection = "local"
+    else:
+        connection = workers.configured_connection() if hasattr(workers, "configured_connection") else request.app["connection"]
+        project_base = workers.project(space) if personal else "/workspace"
+        backend, token = await workers.get(space)
     http = request.app["http"]
     auth = {"Authorization": "Bearer " + token}
 
@@ -721,6 +765,13 @@ async def proxy_workspace(request):
                 raise web.HTTPNotFound()
             return await res.json()
 
+    if path == "storage":
+        body = await request.json() if method == "POST" else None
+        async with http.request(method, backend + "/storage", headers=auth, json=body,
+                                allow_redirects=False) as response:
+            data = await response.read()
+            identity(request)
+            return web.Response(status=response.status, body=data, content_type="application/json")
     if (method, path) == ("GET", "projects"):
         query = urlencode({k: request.query.get(k, "") for k in ("path", "after")})
         async with http.get(backend + "/projects?" + query, headers=auth, allow_redirects=False) as response:
@@ -730,34 +781,35 @@ async def proxy_workspace(request):
             return web.Response(body=data, status=response.status, content_type="application/json")
     if (method, path) == ("GET", "chats"):
         with_activity = "activity_for" in request.query
-        endpoint = "chats?" + urlencode({"activity_for": subject}) if with_activity and not directory else "chats"
+        endpoint = "chats?" + urlencode({"activity_for": subject}) if with_activity or directory else "chats"
         listing = await native_json(endpoint)
         identity(request)
         if personal and not text_only:
             store.import_personal_chats(space, subject, listing["sessions"])
         sessions = listing["sessions"]
+        empty = set(listing.get("empty", ()))
+        for session in sessions:
+            if session["session_id"] in empty:
+                session["empty"] = True
         if text_only:
             # Both the active chat list and background directory feed the same sidebar.
             for session in sessions:
                 session.pop("project_root", None)
         if directory:
             sessions = directory_rows(sessions)
-        return web.json_response(chat_listing(request, space, sessions, activity=directory or with_activity,
-                                              incoming=listing.get("incoming")))
+        return web.json_response(await chat_listing(request, space, sessions, activity=directory or with_activity,
+                                                    incoming=listing.get("incoming")))
     body = None
-    if (method, path) == ("POST", "direct"):
-        data = await request.json()
-        peer = data["peer"]
-        root = store.direct_root(space, subject, peer)
+    if opening:
         if root is None:
-            key = (space, *sorted((subject, peer)))
+            key = tuple(sorted((subject, peer)))
             lock = request.app["direct_creation"].setdefault(key, asyncio.Lock())
             async with lock:
                 identity(request)
                 root = store.direct_root(space, subject, peer)
                 if root is None:
                     async with http.post(backend + "/sessions", headers=auth, json={
-                        "display_name": "Direct messages", "project_root": project_base,
+                        "display_name": "Direct messages", "project_root": "",
                         "connection_id": connection, "approval_mode": "prompt",
                     }) as res:
                         res.raise_for_status()
@@ -768,7 +820,9 @@ async def proxy_workspace(request):
         identity(request)
         if not store.direct_readers(space, root, subject):
             raise PermissionError()
-        return web.json_response({"session_id": root, "branch_id": location["active_branch_id"]})
+        archives = store.direct_archives(subject, peer, shared_only="device_account" not in request)
+        return web.json_response({"session_id": root, "branch_id": location["active_branch_id"],
+                                  "archives": archives})
     if (method, path) == ("POST", "sessions"):
         data = await request.json()
         if not isinstance(data, dict):
@@ -832,32 +886,25 @@ async def proxy_workspace(request):
         return web.json_response(new)
     catalog = f"models/connections/{connection}"
     if not (method == "GET" and path in ("connections", catalog, catalog + "/endpoints")):
-        match = re.fullmatch(r"sessions/(" + ID + r")(?:/(.*))?", path)
-        if not match:
+        if not target:
             raise web.HTTPNotFound()
-        session, action = match[1], match[2] or ""
-        direct = [] if session in roots else store.direct_readers(space, session, subject)
-        if direct and not (
-            (method == "POST" and action == "chat") or
-            (method == "GET" and (action in ("events/stream", "task.bttrace")
-                                  or re.fullmatch(CHAT_READ, action)
-                                  or re.fullmatch(r"images/sha256:[0-9a-f]{64}", action)))
-        ):
-            raise PermissionError()
+        session, action = target[1], target[2] or ""
         if not (
             (method == "GET" and GET.fullmatch(action))
             or (method == "POST" and POST.fullmatch(action))
         ):
             raise web.HTTPNotFound()
         location = None
-        if (session not in roots and not direct) or (method == "POST" and action != "file"):
+        if (not visible and not direct) or (method == "POST" and action != "file"):
             location = await native_json("sessions/" + session + "/location")
-            if location["root_session_id"] not in roots and not (direct and location["root_session_id"] == session):
+            if direct and location["root_session_id"] != session:
                 raise PermissionError()
+        # A child session resolves to its parent here. Always recheck access to
+        # the actual root after the asynchronous worker lookup.
         root = location["root_session_id"] if location else session
         request.app["workspace_requests"][asyncio.current_task()] = space, root, method
         if (space, root) in request.app["deleting_chats"] or not (
-            store.direct_readers(space, root, subject) if direct else root in store.visible(space, subject)
+            store.direct_readers(space, root, subject) if direct else store.can_view(space, subject, root)
         ):
             raise PermissionError()
         if method == "POST" and action not in ("chat", "name", "file", "terminal") and not action.startswith("terminal/"):
@@ -873,7 +920,7 @@ async def proxy_workspace(request):
             if direct and not readers:
                 raise PermissionError()
             request.app["workers"].set_participants(
-                space, root, workspace_members if readers is None else readers
+                MESSAGES if messaging else space, root, workspace_members if readers is None else readers
             )
             for field in ("branch_id", "parent_branch_id"):
                 if field in body and body[field] != location["active_branch_id"]:

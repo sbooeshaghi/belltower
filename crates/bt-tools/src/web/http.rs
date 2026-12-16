@@ -325,7 +325,7 @@ fn parse_ip_literal(host: &str) -> Option<IpAddr> {
     })
 }
 
-fn is_blocked_ip(ip: IpAddr) -> bool {
+pub fn is_blocked_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => !is_globally_routable_ipv4(ip),
         IpAddr::V6(ip) => {

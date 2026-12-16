@@ -65,10 +65,19 @@ static NSUInteger documentLoads;
 @end
 @interface TestDesktop : Desktop
 @property(nonatomic, copy) NSString *account;
+@property(nonatomic, copy) NSString *privateChatError;
 @property(nonatomic, copy) NSArray *hosts;
 @property(nonatomic, copy) void (^pendingAccount)(NSDictionary *, NSInteger);
 @end
 @implementation TestDesktop
+- (void)personalFailure:(NSString *)reason {
+    self.privateChatError = reason;
+    [super personalFailure:reason];
+}
+- (NSURL *)commandLineHome {
+    NSString *root = NSProcessInfo.processInfo.environment[@"HOME"];
+    return [NSURL fileURLWithPath:[root stringByAppendingPathComponent:@"CLI home Ω"] isDirectory:YES];
+}
 - (WorkspaceWebView *)makeWorkspaceView {
     FixtureView *view = [[FixtureView alloc] initWithFrame:self.content.bounds configuration:self.remoteConfiguration];
     view.html = [self resourceText:@"macos/navigation_fixture.html"];
@@ -113,6 +122,7 @@ static TestDesktop *launch(NSString *base, NSUserDefaults *prefs, NSString *acco
         app.resources = [NSURL fileURLWithPath:base isDirectory:YES];
         app.homeFile = [app.resources URLByAppendingPathComponent:@"home/index.html"];
         app.workspaceScript = [app resourceText:@"macos/workspace.js"];
+        app.commandLineScript = [app resourceText:@"macos/command-line.js"];
         app.bar = [NSStackView new];
         app.content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 900, 640)];
         app.window = [[NSWindow alloc] initWithContentRect:app.content.frame
@@ -127,6 +137,7 @@ static TestDesktop *launch(NSString *base, NSUserDefaults *prefs, NSString *acco
         app.home = [[WKWebView alloc] initWithFrame:app.content.bounds configuration:local];
         app.home.navigationDelegate = app;
         WKWebViewConfiguration *remote = [WKWebViewConfiguration new];
+        [app addCommandLineTools:remote];
         remote.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
         // Inspect the picker inside its own isolated world without opening it to the page.
         NSString *observePicker = @"const attach=Element.prototype.attachShadow;"
@@ -158,12 +169,77 @@ static TestDesktop *launch(NSString *base, NSUserDefaults *prefs, NSString *acco
     }
 }
 
+static void checkCommandLineTools(TestDesktop *app) {
+    WKContentWorld *page = WKContentWorld.pageWorld;
+    NSURL *home = app.commandLineHome;
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSURL *bin = [home URLByAppendingPathComponent:@".local/bin"];
+    js(app.personal, @"const search = document.getElementById('settings-filter'); search.value='CLI';"
+        "search.dispatchEvent(new Event('input'));search.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}))", page);
+    until(^BOOL { return [js(app.personal, @"location.hash==='#settings/general' && "
+          "!!document.getElementById('command-line-tools')?.offsetWidth", page) boolValue]; },
+          @"searching for CLI finds the Mac setting");
+    check([js(app.personal, @"!window.webkit.messageHandlers.commandLine", page) boolValue],
+          @"the page cannot invoke the command installer");
+    if ([NSProcessInfo.processInfo.environment[@"BELLTOWER_WEB_DEV"] boolValue]) {
+        until(^BOOL { return [js(app.personal, @"document.querySelector('#command-line-tools button').hidden", page) boolValue]; },
+              @"a server-only dev preview cannot install missing tools");
+        return;
+    }
+    until(^BOOL { return [js(app.personal, @"!!document.querySelector('#command-line-tools button:enabled:not([hidden])')", page) boolValue]; },
+          @"a packaged app offers installation");
+    js(app.personal, @"document.querySelector('#command-line-tools button').click()", page);
+    check(!app.window.attachedSheet && ![files fileExistsAtPath:bin.path], @"synthetic clicks cannot install");
+    for (NSNumber *response in @[@(NSAlertSecondButtonReturn), @(NSAlertFirstButtonReturn)]) {
+        js(app.personal, @"void webkit.messageHandlers.commandLine.postMessage('install')"
+            ".then(s=>window.cliResult=s.state)", app.navigationWorld);
+        until(^BOOL { return app.window.attachedSheet != nil; }, @"installation requires native confirmation");
+        [app.window endSheet:app.window.attachedSheet returnCode:response.integerValue];
+        BOOL confirmed = response.integerValue == NSAlertFirstButtonReturn;
+        until(^BOOL { return [js(app.personal, @"window.cliResult", app.navigationWorld)
+                                    isEqual:confirmed ? @"installed" : @"available"]; }, @"installation response");
+        check([files fileExistsAtPath:bin.path] == confirmed, @"cancellation leaves the home unchanged");
+    }
+    check([BTCommandLineTools(app.resources, home, YES)[@"state"] isEqual:@"installed"],
+          @"installing twice keeps the same tools");
+    for (NSString *name in @[@"belltower", @"bt-record"]) {
+        NSURL *path = [bin URLByAppendingPathComponent:name];
+        check([files isExecutableFileAtPath:path.path] && [path.URLByResolvingSymlinksInPath.path
+            hasSuffix:[@"Contents/Helpers/" stringByAppendingString:name]], @"public command points inside the app");
+    }
+    js(app.personal, @"document.querySelector('a[href=\"#settings/account\"]').click();"
+        "document.querySelector('a[href=\"#settings/general\"]').click()", page);
+    until(^BOOL { return [js(app.personal, @"document.querySelector('#command-line-tools button').hidden && "
+        "!document.querySelector('#command-line-tools details').hidden", page) boolValue]; },
+        @"reopening General reports the installed tools and offers Terminal setup");
+    // A second command can conflict even if the launcher name is free.
+    NSURL *other = [home URLByAppendingPathComponent:@"standalone"];
+    NSURL *otherBin = [other URLByAppendingPathComponent:@".local/bin"];
+    NSURL *existing = [otherBin URLByAppendingPathComponent:@"bt-record"];
+    check([files createDirectoryAtURL:otherBin withIntermediateDirectories:YES attributes:nil error:NULL] &&
+          [files createSymbolicLinkAtPath:existing.path withDestinationPath:@"missing" error:NULL], @"fixture link");
+    check([BTCommandLineTools(app.resources, other, YES)[@"state"] isEqual:@"conflict"] &&
+          [[files destinationOfSymbolicLinkAtPath:existing.path error:NULL] isEqual:@"missing"] &&
+          ![files fileExistsAtPath:[otherBin URLByAppendingPathComponent:@"belltower"].path],
+          @"a dangling link protects the whole existing install");
+    NSURL *standalone = [otherBin URLByAppendingPathComponent:@"belltower"];
+    NSData *original = [@"standalone launcher" dataUsingEncoding:NSUTF8StringEncoding];
+    check([original writeToURL:standalone options:NSDataWritingWithoutOverwriting error:NULL] &&
+          [BTCommandLineTools(app.resources, other, YES)[@"state"] isEqual:@"conflict"] &&
+          [[NSData dataWithContentsOfURL:standalone] isEqual:original],
+          @"a separately installed launcher stays unchanged");
+    NSLog(@"PASS command-line tools, consent, independent installs and link targets");
+}
+
 static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString *bundle) {
     TestDesktop *app = launch(base, prefs, @"");
     NSString *profile = NSProcessInfo.processInfo.environment[@"BELLTOWER_CONFIG_DIR"];
     check(profile.length && [NSProcessInfo.processInfo.environment[@"BELLTOWER_AUTH_STORE"] isEqual:@"file"],
           @"the private app check needs disposable settings");
-    app.resources = [[NSURL fileURLWithPath:bundle] URLByAppendingPathComponent:@"Contents/Resources"];
+    NSURL *resources = [[NSURL fileURLWithPath:bundle] URLByAppendingPathComponent:@"Contents/Resources"];
+    app.resources = resources;
+    if (![NSProcessInfo.processInfo.environment[@"BELLTOWER_WEB_DEV"] boolValue])
+        app.commandLineScript = [app resourceText:@"command-line.js"];
     app.state = [[NSURL fileURLWithPath:profile] URLByAppendingPathComponent:@"WorkspaceHost"];
     [app showPersonal:nil];
     WKContentWorld *page = WKContentWorld.pageWorld;
@@ -190,6 +266,17 @@ static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString 
     check([js(app.personal, @"!!document.getElementById('settings-filter').offsetWidth && "
         "['sidebar','tray-controls','chat-draft'].every(id=>!document.getElementById(id).getClientRects().length)",page) boolValue],
         @"Settings has its own navigation and hides both conversation trays");
+    checkCommandLineTools(app);
+    js(app.personal, @"document.querySelector('a[href=\"#settings/keys\"]').click()",page);
+    until(^BOOL { return [js(app.personal, @"!!document.querySelector('#key-commands [data-provider=openai] .key-actions button')?.offsetWidth",page) boolValue]; },
+          @"API keys lists OpenAI");
+    js(app.personal, @"const openAI = () => document.querySelector('#key-commands [data-provider=openai]');"
+        "openAI().querySelector('.key-actions button').click()",page);
+    check([js(app.personal, @"document.activeElement === openAI().querySelector('input') && !!document.activeElement.offsetWidth",page) boolValue],
+          @"Add key reveals and focuses the OpenAI key editor on the first click");
+    js(app.personal, @"const apiField = openAI().querySelector('input'); apiField.value='fixture-openai'; apiField.form.requestSubmit()",page);
+    until(^BOOL { return [js(app.personal, @"openAI()?.textContent.includes('Key saved.') && !openAI().querySelector('input')",page) boolValue]; },
+          @"saving an OpenAI key updates the same settings page");
     js(app.personal, @"document.getElementById('leave-settings').click()",page);
     until(^BOOL { return app.personal.superview && [js(app.personal, @"location.hash==='#new-chat' && first.value",page) isEqual:@"Private draft"]; },
           @"return from remote options preserves the private draft");
@@ -236,10 +323,17 @@ static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString 
         @"a real presence change disables the offline host");
     app.hosts = available;
     [app refreshHostPresence];
-    js(app.personal, @"void fetch('/sessions',{method:'POST',headers:{'X-Belltower-Workspace':'1','Content-Type':'application/json'},"
-                     "body:JSON.stringify({project_root:'',display_name:'Local observations',connection_id:'openai'})})"
-                     ".then(()=>document.dispatchEvent(new Event('visibilitychange')))",page);
-    until(^BOOL { return app.privateCatalog.count == 1; }, @"a real private session enters the directory");
+    js(app.personal, @"const postLocal=(path,body)=>fetch(path,{method:'POST',headers:{'X-Belltower-Workspace':'1',"
+                     "'Content-Type':'application/json'},body:JSON.stringify(body)}).then(r=>r.json());"
+                     "void postLocal('/sessions',{project_root:'',display_name:'Local observations',connection_id:'openai'})"
+                     ".then(async created=>{await window.refreshPrivateChat(); window.localDraft=created})",page);
+    until(^BOOL { return [js(app.personal, @"Boolean(window.localDraft?.session)", page) boolValue]; },
+          @"a private draft is available");
+    check(!app.privateCatalog.count, @"an empty session stays out of recent chats");
+    js(app.personal, @"void postLocal('/sessions/'+localDraft.session.session_id+'/chat',"
+                     "{branch_id:localDraft.branch.branch_id,message_id:crypto.randomUUID(),participant:'Ada',text:'First observation'})"
+                     ".then(()=>window.refreshPrivateChat())",page);
+    until(^BOOL { return app.privateCatalog.count == 1; }, @"the first message puts the private session in the directory");
     js(app.personal, @"const pickAtlas=()=>{const s=hostPicker();s.value=[...s.options].find(o=>o.text.startsWith('atlas') && !o.disabled).value;"
                       "s.dispatchEvent(new Event('change'))}; pickAtlas()",page);
     until(^BOOL { return app.web.superview && app.activeKey && app.web.shellReady &&
@@ -281,19 +375,39 @@ static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString 
     until(^BOOL { return app.personal.superview && [js(app.personal,@"location.search.includes('task=')",page) boolValue]; },
           @"a local row from the remote sidebar opens the local chat");
     NSTask *server = app.personalServer;
+    NSString *chatID = app.privateCatalog[0][@"id"];
+    TestDesktop *second = launch(base, prefs, @"");
+    second.resources = resources;
+    second.state = app.state;
+    [second showPersonal:nil];
+    until(^BOOL { return second.window.attachedSheet != nil; }, @"a second copy reports the private chat conflict");
+    check([second.privateChatError containsString:@"Another copy of Belltower"],
+          [NSString stringWithFormat:@"identify the other copy, got %@", second.privateChatError]);
+    check(server.running && app.personalPort && !second.personalServer && !second.personalPort,
+          @"the warning leaves the first server running and closes the second");
     [app lockAccount];
     check(!app.personal && !app.directory.accountSubject && !app.privateCatalog.count &&
           !app.recentViews.count, @"sign-out clears private history and warm remote views");
     [app applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification object:NSApp]];
     until(^BOOL { return !server.running; }, @"the private server exits with the app");
     [app.window orderOut:nil];
+    [second.window endSheet:second.window.attachedSheet returnCode:NSAlertFirstButtonReturn];
+    until(^BOOL {
+        return second.personalPort && !second.personal.loading && second.privateCatalog.count &&
+            [second.privateCatalog[0][@"id"] isEqual:chatID];
+    }, @"Try Again reopens the original chat history after the first copy quits");
+    NSTask *retried = second.personalServer;
+    [second lockAccount];
+    until(^BOOL { return !retried.running; }, @"the retried server stops on sign-out");
+    [second.window orderOut:nil];
+    NSLog(@"PASS duplicate private launch and retry with the same chat history");
     NSLog(@"PASS private first launch and provider setup in WebKit");
 
     // Use the bundled account helper and real ephemeral HTTPS session for the native gate.
     TestDesktop *signedApp = launch(base, prefs, @"0000-0000-0000-0001");
     signedApp.accountProfile = nil;
     signedApp.origin = NSProcessInfo.processInfo.environment[@"BELLTOWER_ACCOUNT_ORIGIN"];
-    signedApp.resources = [[NSURL fileURLWithPath:bundle] URLByAppendingPathComponent:@"Contents/Resources"];
+    signedApp.resources = resources;
     signedApp.state = [[NSURL fileURLWithPath:profile] URLByAppendingPathComponent:@"Verified/WorkspaceHost"];
     [signedApp showPersonal:nil];
     check(!signedApp.personal && !signedApp.personalServer, @"no private view or server before verification");
@@ -317,8 +431,8 @@ static void checkPreparation(NSString *base, NSUserDefaults *prefs) {
     NSString *pin = [@"" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
     NSURL *route = [NSURL URLWithString:[NSString stringWithFormat:@"%@/connect/%@/workspace",app.origin,pin]];
     [app.directory reconcile:@{@"subject":@"person-a", @"spaces":@[
-        @{@"id":A, @"owner":@"person-a", @"name":@"Prior lab"},
-        @{@"id":B, @"owner":@"person-a", @"name":@"Same host"}]} at:route];
+        @{@"id":B, @"owner":@"person-a", @"name":@"Discovered first"},
+        @{@"id":A, @"owner":@"person-a", @"name":@"Last visited"}]} at:route];
     NSString *key = [app.directory keyAt:route space:A];
     [app.directory visit:key task:T2 peer:nil];
     app.personal = [[WKWebView alloc] initWithFrame:app.content.bounds configuration:app.home.configuration];
@@ -334,6 +448,7 @@ static void checkPreparation(NSString *base, NSUserDefaults *prefs) {
         @"verified host is ready before switching");
     [app checkJoinedAccount];
     check(app.personal.superview && !app.activeKey && documentLoads == before+1 && app.recentViews.count == 1 &&
+          [app.recentViews.firstObject.workspaceKey isEqual:key] &&
           !parameter(app.recentViews.firstObject.URL, @"task") &&
           [parameter([app.directory entryURL:key], @"task") isEqual:T2],
           @"one background connection per host leaves the current screen and history alone");
@@ -344,6 +459,21 @@ static void checkPreparation(NSString *base, NSUserDefaults *prefs) {
     NSLog(@"Verified warm host selection in %.0f ms (WebKit fixture)", (CFAbsoluteTimeGetCurrent()-switchStart)*1000);
     check(documentLoads == before+1 && ![js(app.web, @"window.chatReads || 0", WKContentWorld.pageWorld) intValue],
         @"opening a verified chat reuses the prepared document without listing all chats");
+    [app showPersonal:nil];
+    [app.directory visit:key task:nil peer:@"person-b"];
+    [app switchWorkspace:key destination:[app.directory entryURL:key]];
+    until(^BOOL { return app.web.superview && app.synced && !app.openingKey && [directPeer(app.web.URL) isEqual:@"person-b"]; },
+        @"a verified direct message selects its contact on the existing host page");
+    check(documentLoads == before+1, @"switching from a chat to a direct message needs no new document");
+    js(app.web, @"document.querySelector('#chats [data-id]').remove();"
+               "window.refreshHostChats=async()=>{window.refreshed=true; openChat(null)};true", WKContentWorld.pageWorld);
+    [app showPersonal:nil];
+    [app.directory visit:key task:T1 peer:nil];
+    [app switchWorkspace:key destination:[app.directory entryURL:key]];
+    until(^BOOL { return app.web.superview && !app.openingKey && !app.web.URL.fragment.length &&
+        [parameter(app.web.URL,@"task") isEqual:T1]; }, @"a newer chat opens after refreshing the verified list");
+    check(documentLoads == before+1 && [js(app.web, @"window.refreshed", WKContentWorld.pageWorld) boolValue],
+        @"a stale list does not force another host connection");
     [app showPersonal:nil];
     app.account = @"person-b";
     [app checkJoinedAccount];
@@ -429,7 +559,27 @@ static void checkColdLaunch(NSString *base, NSUserDefaults *prefs) {
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
+        if (argc == 3 && !strcmp(argv[1], "--claim-instance")) {
+            NSError *error = nil;
+            NSFileHandle *lock = claimInstance([NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[2]]], &error);
+            return lock ? 0 : error ? EX_OSERR : EX_TEMPFAIL;
+        }
         [NSApplication sharedApplication];
+        NSURL *testSupport = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
+        NSError *error = nil;
+        NSFileHandle *lock = claimInstance(testSupport, &error);
+        check(lock != nil, @"first launch claims this Mac profile");
+        for (NSNumber *expected in @[@(EX_TEMPFAIL), @0]) {
+            NSTask *copy = [NSTask new];
+            copy.executableURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[0]]];
+            copy.arguments = @[@"--claim-instance",testSupport.path];
+            check([copy launchAndReturnError:&error], @"start a second process");
+            [copy waitUntilExit];
+            check(copy.terminationStatus == expected.intValue, @"another copy starts only once the first has quit");
+            if (expected.intValue == EX_TEMPFAIL) [lock closeFile];
+        }
+        [NSFileManager.defaultManager removeItemAtURL:testSupport error:nil];
+        NSLog(@"PASS single Mac instance and relaunch");
         NSString *base = [NSString stringWithUTF8String:argv[1]];
         NSString *suite = [@"org.belltower.navigation-test." stringByAppendingString:NSUUID.UUID.UUIDString];
         NSUserDefaults *prefs = [[NSUserDefaults alloc] initWithSuiteName:suite];
@@ -484,6 +634,8 @@ int main(int argc, const char **argv) {
             @"WebKit recorded an in-page chat selection");
         check([js(app.web,
                   @"!window.webkit?.messageHandlers?.desktop && "
+                  @"!window.webkit?.messageHandlers?.commandLine && "
+                  @"!!document.querySelector('#settings-general #command-line-tools') && "
                   @"!window.webkit?.messageHandlers?.workspaceNavigation && "
                   @"!document.querySelector('[data-key]')",
                   page) boolValue],

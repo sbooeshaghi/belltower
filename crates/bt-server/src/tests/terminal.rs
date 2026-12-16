@@ -32,10 +32,9 @@ async fn terminal_preserves_shell_state_and_records_the_display_on_the_owners_br
         bytes.extend(display.chunk().await.unwrap().unwrap());
     }
     let first = bytes.split(|c| *c == b'\n').next().unwrap();
-    let id = serde_json::from_slice::<Value>(first).unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let ready = serde_json::from_slice::<Value>(first).unwrap();
+    assert_eq!(ready["offline"], false);
+    let id = ready["id"].as_str().unwrap().to_owned();
     let post = |actor: &str, mut action: Value| {
         action["branch_id"] = json!(branch);
         action["participant"] = json!(actor);
@@ -106,6 +105,10 @@ async fn terminal_preserves_shell_state_and_records_the_display_on_the_owners_br
         })
         .collect();
     assert_eq!(ops.first().unwrap().0, "terminal.open");
+    assert_eq!(
+        serde_json::from_str::<Value>(ops[0].1).unwrap()["offline"],
+        ready["offline"]
+    );
     assert_eq!(ops.last().unwrap().0, "terminal.close");
     let evidence: Vec<_> = ops
         .iter()

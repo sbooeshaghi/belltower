@@ -1,7 +1,47 @@
 import {$} from './dom.mjs';
 import {providerKeySettings} from './provider-keys.mjs';
 
-export function bindSettings({mode, showWorkspace, hideWorkspace, loadApproval, modelCredentialsChanged}) {
+function storageSettings(live) {
+  const form = $('storage-settings'), notice = $('storage-notice'), fields = $('storage-fields');
+  const folder = $('storage-limit'), reserve = $('storage-reserve'), save = $('save-storage');
+  const meter = $('storage-used'), summary = $('storage-summary');
+  const mib = 1024 ** 2;
+  const size = bytes => bytes >= 1024*mib ? (bytes/(1024*mib)).toFixed(1)+' GiB' : Math.ceil(bytes/mib)+' MiB';
+  let pending = false;
+  async function refresh(body) {
+    if (pending) return;
+    pending = true;
+    form.hidden = false;
+    save.disabled = folder.disabled = reserve.disabled = true;
+    notice.textContent = body ? 'Saving…' : 'Checking storage…';
+    try {
+      const {limits, used_bytes:used, free_bytes:free} = await live.json('/storage',body);
+      folder.value = limits.folder_mib;
+      reserve.value = limits.reserve_mib;
+      meter.max = limits.folder_mib * mib;
+      meter.value = used;
+      meter.hidden = fields.hidden = false;
+      summary.textContent = size(used)+' of '+size(meter.max)+' used · '+size(free)+' free on host';
+      const full = used >= meter.max || free <= limits.reserve_mib*mib;
+      notice.textContent = full ? 'Writes paused. Free space or adjust the limits to continue.'
+        : used >= meter.max*0.9 ? 'This folder is nearly full.' : body ? 'Limits saved.' : '';
+    } catch {
+      notice.textContent = body ? 'Could not confirm the limits. Reopen Hosts to check them.' : 'Storage information is unavailable. Reopen Hosts to retry.';
+    } finally {
+      pending = false;
+      save.disabled = folder.disabled = reserve.disabled = false;
+    }
+  }
+  form.onsubmit = event => {
+    event.preventDefault();
+    void refresh({folder_mib:folder.valueAsNumber,reserve_mib:reserve.valueAsNumber});
+  };
+  return () => refresh();
+}
+
+export function bindSettings({mode, live, showWorkspace, hideWorkspace, loadApproval, modelCredentialsChanged}) {
+  const canManage = mode.hosted ? mode.hosted.manage_storage : mode.desktop && mode.sandbox;
+  const showStorage = live && canManage ? storageSettings(live) : null;
   const {show:showKeys, accountChanged} = providerKeySettings(mode,modelCredentialsChanged);
   const links = [...$('settings-page').querySelectorAll('.settings-nav a')];
   const locationPath = () => location.pathname+location.search;
@@ -50,6 +90,7 @@ export function bindSettings({mode, showWorkspace, hideWorkspace, loadApproval, 
     }
     $('settings-'+section).querySelector('h2').focus({preventScroll:true});
     if (section === 'general') void loadApproval();
+    if (section === 'workspaces') void showStorage?.();
   }
   $('personal-provider-keys').onclick = event => { event.preventDefault(); open('keys'); };
   for (const link of links) link.onclick = event => {

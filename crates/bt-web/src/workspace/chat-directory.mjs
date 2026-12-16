@@ -21,7 +21,7 @@
     .counts .robot:not(:first-child){margin-left:4px}
     slot{display:contents}
     ::slotted(.chat-row),.line>.entry{flex:1;min-width:0}
-    .members,.robot,.globe,.folder,.computer,.container{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round}
+    .members,.robot,.globe,.folder,.computer,.locked-folder,.bookmark{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round}
     .preview{position:fixed;inset:auto;margin:0;box-sizing:border-box;width:min(304px,calc(100vw - 16px));padding:10px 12px;
       border:1px solid var(--line,#dededb);border-radius:13px;background:var(--paper,Canvas);color:var(--ink,CanvasText);
       box-shadow:0 5px 20px #0001,0 1px 3px #00000008;font:inherit;font-size:13px;line-height:19px;pointer-events:none;z-index:100}
@@ -38,6 +38,9 @@
     .place{box-sizing:border-box;display:flex;align-items:center;gap:9px;width:100%;padding:7px;border-radius:6px;font-size:13px;overflow-wrap:anywhere}
     .place:hover,.place:focus-visible{background:var(--tint,#e9ebe7)}
     .place[hidden]{display:none}
+    .places h3{font-size:12px;margin:6px 7px 3px;font-weight:550}
+    .places:not(:has(.place:not([hidden]))){display:none}
+    .hosts .locked-folder,.hosts .folder{margin-right:6px;vertical-align:-3px;color:var(--muted,#59665e)}
     .place.create::before{content:'+';font-size:18px;width:16px;text-align:center;line-height:16px}
     .place[aria-current]::after{content:'✓';margin-left:auto;color:var(--brand,#255441)}
     .place:disabled:not([aria-current]){opacity:.55;cursor:default}
@@ -93,14 +96,17 @@
       ? '<rect x="4" y="6" width="16" height="14" rx="4"/><path d="M12 6V3M2 11v4m20-4v4M9 11v2m6-2v2m-5 3h4"/>'
       : kind === 'computer'
       ? '<rect x="4" y="4" width="16" height="12" rx="2"/><path d="M2 20h20"/>'
-      : kind === 'container'
-      ? '<path d="m12 2 9 5v10l-9 5-9-5V7l9-5Zm-9 5 9 5 9-5m-9 5v10"/>'
+      : kind === 'locked-folder'
+      ? '<path d="M9 19H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l2 2h8a2 2 0 0 1 2 2v1M2 9h12"/><rect x="12" y="14" width="10" height="7" rx="1.5"/><path d="M14 14v-1a3 3 0 0 1 6 0v1"/>'
+      : kind === 'bookmark'
+      ? '<path d="M6 4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17l-6-4-6 4Z"/>'
       : kind === 'globe'
       ? '<circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M2.5 12h19"/>'
       : '<path d="M2.5 7V6a2 2 0 0 1 2-2h5l2.5 3h7.5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V7h19"/>';
     return svg;
   }
   const machine = entry => entry.device || entry.key === 'private' ? 'local' : entry.route?.match(/\/connect\/([a-f0-9]{64})/)?.[1] || entry.route || entry.key;
+  const hostFolders = e => e.hostFolders || (e.native && !e.isolated);
   function hostColors(entries) {
     const hues = new Map([['local',158]]);
     for (const id of [...new Set(entries.map(machine))].sort()) {
@@ -178,6 +184,7 @@
     const offline = e => !e.device && (e.online === false || owned.some(h => h.route === e.route && !h.online));
     const settingsHost = document.getElementById('workspace-directory');
     const settings = settingsHost && panel(settingsHost,isolated);
+    const folderName = document.querySelector('#folder-settings:not([hidden]) #workspace-name');
     const oldHeading = document.getElementById('chats-title');
     if (oldHeading) oldHeading.hidden = true;
     let entries = [], archived = [], owned = [], active, lastVisit, signature, choices, settingsKey, signedOut, grouped = false;
@@ -201,7 +208,7 @@
       row?.classList.add('current');
       row?.querySelector('.entry')?.setAttribute('aria-current','page');
     }
-    search.type = 'search'; search.placeholder = 'Find a chat'; search.hidden = true;
+    search.type = 'search'; search.placeholder = 'Find chats and people'; search.hidden = true;
     search.setAttribute('aria-label','Find a chat');
     const find = press('',() => setSearch(search.hidden),'group');
     find.title = 'Find a chat (⌘K / Ctrl+K)'; find.setAttribute('aria-label','Find a chat');
@@ -252,9 +259,21 @@
     }
     for (const event of ['scroll','resize','blur','pointerdown']) window.addEventListener(event,dismissPreview,true);
     document.addEventListener('keydown',event => { if (event.key === 'Escape') dismissPreview(); },true);
-    function setSearch(open) {
+    const startMessage = document.getElementById('draft-direct');
+    let findingPeople = false;
+    startMessage?.addEventListener('click', event => {
+      if (isolated && !event.isTrusted) return;
+      const toggle = document.getElementById('show-sidebar');
+      if (toggle?.getAttribute('aria-expanded') === 'false') toggle.click();
+      search.value = '';
+      setSearch(true, true);
+    });
+    function setSearch(open, people = false) {
+      findingPeople = people;
+      search.placeholder = people ? 'Find a person' : 'Find chats and people';
+      search.setAttribute('aria-label',people ? 'Find a person' : 'Find a chat');
       search.hidden = !open; find.setAttribute('aria-expanded',String(open));
-      if (open) { search.focus(); search.select(); }
+      if (open) { render(); search.focus(); search.select(); }
       else { search.value = ''; render(); find.focus(); }
     }
     search.oninput = () => render();
@@ -349,7 +368,8 @@
         folderHost.closest('dialog')?.close();
         action();
       };
-      const rows = [];
+      const rows = [], folders = node('section',undefined,'places');
+      folders.append(node('h3','Isolated folders'));
       for (const entry of places) {
         if (entry === current && (entry.native || !document.getElementById('project-location')?.hidden)) continue;
         const location = entry.hostFolders ? 'Host folders · Only you' : entry.isolated ? 'Isolated folder'
@@ -357,14 +377,16 @@
         const row = press(location, () => {
           if (entry !== current && !offline(entry)) choose(() => open(entry.key,'new'));
         },'place');
-        row.prepend(icon(entry.hostFolders || (entry.native && !entry.isolated) ? 'folder' : 'container'));
+        row.prepend(icon(hostFolders(entry) ? 'folder' : 'locked-folder'));
         row.dataset.place = '';
         if (entry === current) { row.setAttribute('aria-current','true'); row.disabled = true; }
         if (offline(entry)) row.disabled = true;
-        rows.push(row);
+        if (hostFolders(entry)) rows.push(row);
+        else folders.append(row);
       }
-      if (canCreate) rows.push(press('New isolated folder…', () => choose(localCreation
+      if (canCreate) folders.append(press('New isolated folder…', () => choose(localCreation
         ? create : () => document.getElementById('draft-new-workspace')?.click()), 'place create'));
+      if (folders.childElementCount > 1) rows.push(folders);
       folderHost.hidden = !rows.length;
       environment.replaceChildren(...rows);
       filterPlaces();
@@ -401,6 +423,11 @@
         const place = row.insertCell();
         place.textContent = !linked ? '—' : e.chatOnly ? 'Invited chats' : e.hostFolders ? 'Host folders' : e.isolated ? 'Isolated folder'
           : e.native ? 'Private' : e.place;
+        if (linked && !e.chatOnly) {
+          const native = hostFolders(e);
+          place.prepend(icon(native ? 'folder' : 'locked-folder'));
+          place.title = native ? 'Private host folders' : 'Isolated folder · Chats here share files';
+        }
         if (e.device && typeof e.sharing === 'boolean') place.append(node('small',e.sharing ? 'Shared via OpenSci' : 'Sharing off'));
         row.insertCell().textContent = linked ? e.ownerName || '—' : 'You';
         const status = row.insertCell();
@@ -441,6 +468,13 @@
     function render() {
       const current = entries.find(e => e.key === active);
       if (!current || document.getElementById('app')?.hidden) return;
+      // A successful rename reaches both the browser and the isolated Mac
+      // directory through the current folder label, before the next host read.
+      const name = folderName?.textContent;
+      if (name && !current.native && name !== current.place) {
+        current.name = current.name === current.place || current.host === name ? name : current.host + ' · ' + name;
+        current.place = name;
+      }
       if (chooser) picker(current);
       workspaceSettings(current);
       const rows = new Map([...chats.children].filter(el => el.dataset.id).map(el => [el.dataset.id,el]));
@@ -451,7 +485,7 @@
         const json = JSON.stringify(local);
         if (json !== published) { published = json; publish(local); }
       }
-      for (const [id,el] of peers) local.push({kind:'dm',id,title:el.querySelector('span:last-child')?.textContent || el.textContent,updated:Number(el.dataset.updated) || 0});
+      for (const [id,el] of peers) local.push({kind:'dm',id,self:el.hasAttribute('data-self'),title:el.querySelector('span:last-child')?.textContent || el.textContent,updated:Number(el.dataset.updated) || 0});
       const byId = new Map(local.map(item => [itemKey(item),item]));
       const selectedPeer = [...peers].find(([,el]) => el.hasAttribute('aria-current'));
       const selectedChat = [...rows].find(([,el]) => el.querySelector('[aria-current]'));
@@ -465,37 +499,43 @@
       }
       if (visible) lastVisit = token;
       const words = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-      const matches = [];
+      // A folder is an authorized route to a person, never the identity of
+      // the conversation. Choose one route before filtering or grouping.
+      const people = new Map(), conversations = [];
       for (const e of entries) {
         const hidden = new Set(e.archivedChats || []);
         const activity = e === current ? new Map((e.catalog || []).map(x => [itemKey(x),x.updated])) : null;
         for (const item of (e === current ? local : e.catalog || e.recent || [])) {
           if (item.kind === 'chat' && hidden.has(item.id)) continue;
-          const key = itemKey(item);
-          const date = Math.max(item.updated || 0,activity?.get(key) || 0);
+          const date = Math.max(item.updated || 0,activity?.get(itemKey(item)) || 0);
           const unread = e === current && (item.kind === 'dm' ? peers.get(item.id) : rows.get(item.id)?.querySelector('.chat-item'))?.hasAttribute('data-unread');
-          if (words.every(word => [item.title,e.name,e.ownerName].join(' ').toLowerCase().includes(word)))
-            matches.push({...item,e,date,unread});
+          const row = {...item,e,date,unread};
+          if (item.kind !== 'dm') { conversations.push(row); continue; }
+          if (e.chatOnly || e.hostFolders) continue;
+          const key = JSON.stringify([machine(e),item.id]);
+          const prior = people.get(key);
+          const prefer = !prior || (offline(prior.e) !== offline(e) ? !offline(e)
+            : prior.e === current || e === current ? e === current : e.key < prior.e.key);
+          const chosen = prefer ? row : prior;
+          chosen.date = Math.max(prior?.date || 0,date);
+          chosen.unread ||= prior?.unread || unread;
+          people.set(key,chosen);
         }
       }
-      // A person who belongs to several workspaces needs only one invitation to start a DM.
-      // Existing conversations stay distinct. Grouping and search expose every eligible workspace.
-      const people = new Map();
-      for (const item of matches) {
-        if (item.kind !== 'dm') continue;
-        const key = JSON.stringify([item.e.route || '',item.id]);
-        const prior = people.get(key);
-        if (!prior || item.date > prior.date || (!prior.date && item.e.key < prior.e.key)) people.set(key,item);
-      }
-      const items = grouped || words.length ? matches : matches.filter(item => item.kind !== 'dm' || item.date ||
-        people.get(JSON.stringify([item.e.route || '',item.id])) === item);
+      if (startMessage) startMessage.hidden = !people.size;
+      const items = [...(findingPeople ? [] : conversations), ...people.values()].filter(item => {
+        const dm = item.kind === 'dm';
+        if (dm && !item.date && !findingPeople && !words.length) return false;
+        const fields = [item.title, item.e.host, item.e.ownerName, dm ? item.id : item.e.name];
+        return words.every(word => fields.join(' ').toLocaleLowerCase().includes(word));
+      });
       items.sort((a,b) => b.date-a.date || a.title.localeCompare(b.title) || a.e.key.localeCompare(b.e.key) || a.id.localeCompare(b.id));
       for (const item of local.filter(i => i.kind === 'chat')) {
         const button = rows.get(item.id).querySelector('.chat-item');
         button.removeAttribute('title');
         button.setAttribute('aria-description',[button.hasAttribute('data-unread') && 'Unread messages',item.peopleOnly ? 'People only' : 'AI agent',current.name,ownership(current),item.folder].filter(Boolean).join(' · '));
       }
-      const signatureNext = JSON.stringify([active,grouped,words,owned,items.map(i => [i.e.key,i.e.name,i.e.ownerName,offline(i.e),i.kind,i.id,i.title,i.peopleOnly,i.humanCount,i.agentCount,i.folder,i.date,i.unread])]);
+      const signatureNext = JSON.stringify([active,grouped,findingPeople,words,owned,items.map(i => [i.e.key,i.e.name,i.e.ownerName,offline(i.e),i.kind,i.id,i.title,i.peopleOnly,i.humanCount,i.agentCount,i.folder,i.date,i.unread])]);
       // A new selection should not rebuild the list or move focus.
       const selection = selected && JSON.stringify(selected);
       if (signature === signatureNext) return highlight(localRows.get(selection));
@@ -504,13 +544,13 @@
       signature = signatureNext;
       const colorOf = hostColors(entries);
       group.setAttribute('aria-pressed',String(grouped));
-      heading.textContent = grouped ? 'By host' : 'Recent chats';
+      heading.textContent = findingPeople ? 'Message someone' : grouped ? 'By host' : 'Recent chats';
       const caption = e => entries.some(other => other.key !== e.key && other.name === e.name)
         ? [e.name,e.device ? 'This computer' : e.ownerName,e.route?.match(/\/connect\/([a-f0-9]{8})/)?.[1]].filter(Boolean).join(' · ') : e.name;
       const focused = list.getRootNode().activeElement?.closest('.line')?.dataset.key;
-      function itemNode({e,kind,id,title,peopleOnly,humanCount=1,agentCount=1,folder,date,unread}) {
+      function itemNode({e,kind,id,title,self,peopleOnly,humanCount=1,agentCount=1,folder,date,unread}) {
         const unavailable = offline(e);
-        const wrap = node('div',undefined,'line'), description = caption(e) + (unavailable ? ' · Offline' : '');
+        const wrap = node('div',undefined,'line'), description = (kind === 'dm' ? e.host : caption(e)) + (unavailable ? ' · Offline' : '');
         if (kind === 'chat' && (humanCount > 1 || !peopleOnly)) {
           const counts = node('span',undefined,'counts');
           if (humanCount > 1) counts.append(icon('members'), String(humanCount));
@@ -525,7 +565,8 @@
         wrap.classList.toggle('offline',unavailable);
         wrap.dataset.key = JSON.stringify([e.key,kind,id]);
         if (e === current) localRows.set(JSON.stringify([kind,id]),wrap);
-        const label = kind === 'dm' ? 'Direct message with '+title : title;
+        const saved = kind === 'dm' && self;
+        const label = kind === 'dm' && !saved ? 'Direct message with '+title : title;
         const color = colorOf(e);
         wrap.dataset.label = label+' — '+description;
         const show = () => showPreview(wrap,label,folder,[description,ownership(e)].filter(Boolean).join(' · '),color,date);
@@ -538,13 +579,18 @@
           openMatch.set(wrap,() => rows.get(id)?.querySelector('.chat-item')?.click());
           wrap.append(slot);
         } else {
-          const activate = () => e === current
-            ? [...contacts.children].find(el => el.dataset.peer === id)?.click() : open(e.key,kind,id);
+          const activate = () => {
+            if (findingPeople) setSearch(false);
+            if (e === current) [...contacts.children].find(button => button.dataset.peer === id)?.click();
+            else open(e.key,kind,id);
+          };
           const button = press('',activate,'entry');
           button.disabled = unavailable;
           openMatch.set(wrap,() => { if (!unavailable) activate(); });
           button.setAttribute('aria-label',label+' · '+description);
-          if (kind === 'dm') {
+          if (saved) {
+            const avatar = node('span',undefined,'person'); avatar.append(icon('bookmark')); button.append(avatar);
+          } else if (kind === 'dm') {
             const initials = title.replace(/ \(you\)$/,'').trim().split(/\s+/u);
             const avatar = node('span',[...initials[0]][0] + (initials.length > 1 ? [...initials.at(-1)][0] : ''),'person');
             avatar.setAttribute('aria-hidden','true'); button.append(avatar);
@@ -565,7 +611,7 @@
         return wrap;
       }
       const sections = [];
-      if (grouped && !words.length) {
+      if (findingPeople || (grouped && !words.length)) {
         const hosts = new Map();
         for (const item of items) {
           const key = machine(item.e);
@@ -579,7 +625,7 @@
         }
       } else sections.push(...items.map(itemNode));
       if (!sections.length) {
-        const empty = node('p',words.length ? 'No matching chats' : 'No chats yet','empty');
+        const empty = node('p',findingPeople ? 'No matching people' : words.length ? 'No matching chats' : 'No chats yet','empty');
         empty.setAttribute('role','status'); sections.push(empty);
       }
       results.replaceChildren(...sections);
@@ -587,6 +633,7 @@
       if (focused) [...results.querySelectorAll('.line')].find(row => row.dataset.key === focused)?.querySelector('.entry')?.focus({preventScroll:true});
     }
     const observer = new MutationObserver(render);
+    if (folderName) observer.observe(folderName,{childList:true});
     observer.observe(chats,{childList:true,subtree:true,attributes:true,attributeFilter:['data-unread','aria-current','data-updated']});
     if (contacts) observer.observe(contacts,{childList:true,subtree:true,attributes:true,attributeFilter:['data-unread','aria-current','data-updated']});
     const app = document.getElementById('app');

@@ -119,7 +119,7 @@ async def supervise(args):
         # A native draft may browse this account's home only via the owner route.
         folder = Path.home().resolve()
         env = dict(os.environ, BELLTOWER_SERVICE_CONFIG=str(args.config), BELLTOWER_PROJECT_BASE=str(folder), BELLTOWER_DATA_DIR=str(HERE.parents[1] / "data"),
-                   BELLTOWER_PARTICIPANT_DIR=str(args.config / "chat-participants"))
+                   BT_CONTAINER_STATE=str(args.state), BELLTOWER_PARTICIPANT_DIR=str(args.config / "chat-participants"))
         server = await asyncio.create_subprocess_exec(str(args.resources.parent / "bt-server"),
             "--host", "127.0.0.1", "--port", str(args.port), "--web", "--manage-keys", "--owner-folders",
             "--join-token-file", str(args.token), env=env)

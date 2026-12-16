@@ -7,7 +7,7 @@ async function request(url, body) {
     ...(body && {method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
   });
   if (response.status === 401) {
-    $('login').hidden = false;
+    $('logout').dispatchEvent(new Event('signedout'));
     $('logout').hidden = $('devices').hidden = $('settings').hidden = true;
     $('account').textContent = $('secret').value = '';
   }
@@ -59,8 +59,8 @@ async function refresh() {
   $('account').textContent = (inventory.name && inventory.name !== subject ? inventory.name : 'Signed in with ORCID')+' · '+subject;
   const providers = inventory.keys;
   $('settings').hidden = !providers.length;
-  $('key-help').textContent = providers.length ? 'Replacing or removing a key affects all installations that use it.'
-    : 'No saved keys. Open a host above or This Mac in Belltower, then choose Settings → API keys.';
+  $('key-help').textContent = providers.length ? 'Changes apply everywhere you use this key.'
+    : 'No saved keys. In Belltower, go to Settings → API keys.';
   cancelEdit();
   $('keys').replaceChildren();
   providers.forEach(providerRow);

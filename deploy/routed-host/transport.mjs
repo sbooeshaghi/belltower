@@ -1,5 +1,8 @@
 import initialize, {WorkspaceTransport} from './workspace-tls.js';
 
+// Compile the public TLS module once, independently of any user's session.
+await initialize();
+
 function base64url(bytes) {
   return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
@@ -23,7 +26,6 @@ export async function openWorkspaceSession(pin, peer) {
 
 // Adapt the host's encrypted HTTP stream to the same fetch interface used locally.
 export async function workspaceFetch(pin, {certificate, connection}) {
-  await initialize();
   const transport = new WorkspaceTransport(pin, certificate, connection);
   await transport.preconnect();
   return async (path, options = {}) => {

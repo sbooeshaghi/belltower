@@ -41,6 +41,8 @@ The runtime appends events to SQLite. The browser and terminal replay the commit
 
 `GET /sessions/{id}/events` returns `session_id`, up to 500 `events`, and the session's `last_seq_id`. Page forward with the `Last-Event-ID` header set to the last event **you consumed**. The session head can be ahead of that page. The same header resumes `GET /sessions/{id}/events/stream`. An SSE message uses the sequence as its ID, the dotted kind as its event name, and an object with `id`, `event`, `protocol_version`, and the envelope in `data`. Retain the durable event ID for cross-store references. [Event schema](../schema/belltower-event-v3.schema.json) · [HTTP contract](api/openapi.yaml)
 
+`GET /sessions/{root}/subagents/stream?{child_id}=17&{other_child_id}=3` sends the same envelopes for descendants of one task. Each query key is a session UUID and each value is its last consumed sequence. Keep the root on its own stream. On reconnect, send the latest cursor for each child in the query. Replay preserves order within each child and can interleave siblings, so a single `Last-Event-ID` cannot resume the group.
+
 ### What the events mean
 
 - **Optional reasoning.** A `Reasoning` message part or `AppendReasoning` delta with `summary: true` contains a provider-labeled summary. An absent flag is the original text representation. Opaque replay data has no user-facing text. A valid answer or tool call may have no reasoning part. Raw provider records preserve the response as received.

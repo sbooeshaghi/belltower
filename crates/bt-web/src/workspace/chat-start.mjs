@@ -23,9 +23,9 @@ export function chatSummary(s) {
 function conversationItems(listing,members,account) {
   const people = members.map(({subject,name}) => {
     const label = name && members.some(p => p.subject !== subject && p.name === name) ? name+' · '+subject : name || subject;
-    return {kind:'dm',id:subject,title:label+(subject === account ? ' (you)' : ''),updated:timestamp(listing.direct_updated?.[subject]).getTime() || 0};
+    return {kind:'dm',id:subject,self:subject === account,title:subject === account ? 'Saved messages' : label,updated:timestamp(listing.direct_updated?.[subject]).getTime() || 0};
   });
-  return [...listing.sessions.map(chatSummary),...people];
+  return [...listing.sessions.filter(s => !s.empty).map(chatSummary),...people];
 }
 
 // Collect only conversation names and activity from each workspace on this authenticated host.
@@ -221,7 +221,8 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
   const panel = element('main', null, 'workspace new-conversation');
   panel.id = 'chat-draft'; panel.hidden = true;
   panel.setAttribute('aria-labelledby', 'draft-title');
-  panel.innerHTML = `<div class="draft-welcome"><h1 id="draft-title">What are you working on?</h1></div>
+  panel.innerHTML = `<div class="draft-welcome"><h1 id="draft-title">What are you working on?</h1>
+    <button id="draft-direct" type="button" class="home-link" hidden>Message someone</button></div>
     <form class="draft-form"><div class="draft-card">
     <div class="chat-context draft-context" role="group" aria-label="Chat context">
       <div id="draft-destination"></div>
@@ -609,12 +610,28 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
     } finally { busy = false; update(); }
   };
   update();
-  return {panel, update, useFolder(path) {
-    if (busy || created || panel.hidden) return;
-    chooseFolder(path); field.focus();
-  }, show(open) {
-    const entering = open && panel.hidden;
-    panel.hidden = !open;
-    if (entering) { update(); field.focus({preventScroll:true}); }
-  }};
+  return {panel, update,
+    canShareWith(peer) {
+      // Never retarget an existing private draft or an uncertain first post.
+      return hosted && !textOnly && !current?.host_folders && !modelOnly && !busy && !created && !creation &&
+        !peopleOnly && project == null &&
+        !field.value && !attachment && !missingImage && !readers?.length && readers !== null &&
+        peer !== hosted.account.subject && hosted.members.some(p => p.subject === peer);
+    },
+    shareWith(peer) {
+      if (!this.canShareWith(peer)) return;
+      readers = [peer];
+      save(); update();
+      find('draft-project').click();
+    },
+    useFolder(path) {
+      if (busy || created || panel.hidden) return;
+      chooseFolder(path); field.focus();
+    },
+    show(open) {
+      const entering = open && panel.hidden;
+      panel.hidden = !open;
+      if (entering) { update(); field.focus({preventScroll:true}); }
+    },
+  };
 }

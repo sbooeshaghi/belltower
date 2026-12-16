@@ -38,7 +38,7 @@ async def main():
                 )
                 logout = (cli, "logout")
             else:
-                # The signed Mac app ships the login helper without the CLI.
+                # The Mac GUI always signs in via its own server helper.
                 server = Path(os.environ["BT_SERVER_BIN"]).resolve()
                 process = await asyncio.create_subprocess_exec(
                     server,

@@ -2,6 +2,8 @@
 
 Install once on a Linux machine. People sign in directly with ORCID and join workspaces by invitation. Each workspace has a private native controller, SQLite journal, and Docker volume for files shared across its chats.
 
+The host keeps a separate message journal for direct conversations. Two people who share full membership can message each other from any folder they share. A chat invitation alone gives access only to the invited chat. The host starts a message controller on demand without Docker, model credentials, tools or project files. Earlier folder histories remain read-only through the original folder controller, subject to its access rules.
+
 To run the workspace on a collaborator’s computer and let people join through a shared HTTPS address, see [Routed workspaces](../routed-host/README.md).
 
 ## Install
@@ -56,6 +58,7 @@ Each chat shows its task usage above the message box. Select a subagent to see t
 | `host.json` | Site origin, owner, connection, port and ORCID credentials. Owner-readable only. |
 | `provider/` | Native model and tool configuration and credential store. |
 | `access.sqlite` | Verified accounts, browser sessions, invitations and chat audiences. |
+| `container-limits.json` | Per-volume allowances and the host free-space reserve. Only the host owner can manage these settings. |
 | `<workspace-id>/` | The native journal and private controller configuration. |
 | Docker volume `bt-space-<workspace-id>-files` | Project files shared by the people and agents in the workspace. |
 
@@ -65,14 +68,14 @@ Supervise the foreground `bt-host serve` command with your service manager under
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install -r deploy/reference-host/requirements.txt
+.venv/bin/python -m pip install -r deploy/routed-host/requirements.txt
 BT_TEST_INSTALL=1 .venv/bin/python -m unittest discover -v -s deploy/reference-host -p test_installation.py
 BT_TEST_DOCKER=1 BT_SERVER_BIN="$PWD/target/release/bt-server" \
   BT_WORKER_IMAGE="belltower-workspace:$(git rev-parse --short=12 HEAD)" \
-  .venv/bin/python -m unittest discover -v -s deploy/reference-host
+  .venv/bin/python deploy/routed-host/with_account.py .venv/bin/python -m unittest discover -v -s deploy/reference-host
 ```
 
-The first test installs twice into disposable state, configures separate model and search credentials, starts the installed gateway, and checks its ORCID redirect. The remaining tests exercise the token exchange with a controlled identity service, collaboration, chat privacy, shared files, and trace viewing. The Linux installation workflow also compares a known assay in a local directory and a container, then checks the exported evidence byte for byte.
+The first test installs twice into disposable state, configures separate model and search credentials, starts the installed gateway, and checks its ORCID redirect. The account fixture signs the controller into a temporary local router for the collaboration, chat privacy, shared file and trace tests. The Linux installation workflow also compares a known assay in a local directory and a container, then checks the exported evidence byte for byte.
 
 ## Existing author.link integrations
 
@@ -82,7 +85,17 @@ A deployment using the handoff adapter can still start `gateway.py` with `BT_AUT
 
 ## Give workspace commands public web access
 
-On a Linux Docker host with systemd and nftables, install the firewall, provision the bridge once, and run the gateway with the network mode set in its environment.
+Managed workers use `BT_WORKSPACE_NETWORK=controlled` by default. They stay on Docker's `none` network. The host supplies `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and lowercase equivalents to shell tools and terminals. The HTTP proxy supports CONNECT. SOCKS5h supports other public TCP ports with remote name resolution. TLS ends at the client and destination. The controller checks the address set for each new connection, excludes local interfaces, special destinations and private ranges, and connects only to an approved IPv4 address. There is no inbound listener on the host, UDP forwarding or direct DNS inside the worker.
+
+Public access allows commands to upload data as well as download it. Only invite people you trust to run the tools available in the folder. For offline commands, set `BT_WORKSPACE_NETWORK=offline` in the controller and gateway environment and restart them. Separate controller web tools follow the provider settings. An operator-supplied `--workspace-container` with networking disabled stays offline unless explicitly configured for controlled access.
+
+For a disposable check, run `sh scripts/controlled_worker.sh IMAGE` with a Belltower worker image. This tests public access, blocked private destinations, storage and a Lean install on a fresh volume. Set `BT_TEST_LEAN_STABLE=1` to test the current stable Lean release. A custom worker image must include `/usr/local/bin/python3` (3.11 or later) and GNU `du` in `/usr/bin`.
+
+The host owner can change the 8192 MiB per-volume limit and the 1024 MiB free-space reserve under **Settings → Hosts**. The controller checks free space on both the host state directory and worker volume. Each shell or terminal starts with the current limits. File-size limits and periodic usage checks reduce the impact of runaway commands. Concurrent writers, background processes and rapid bursts can exceed the thresholds. Use filesystem quotas when you need a hard bound. Reads, downloads and journal access remain available when writes pause.
+
+### Optional site-managed bridge
+
+For programs that require direct DNS and HTTP on a Linux Docker host with systemd and nftables, install the firewall, provision the bridge once, and run the gateway with the network mode set in its environment.
 
 ```sh
 sudo python3 -I deploy/reference-host/network/install.py
@@ -123,7 +136,7 @@ docker compose -f deploy/reference-host/compose.yaml exec gateway belltower prov
 
 The optional **Team host images** GitHub Actions workflow builds the two Linux amd64 images off-host. Download its artifact, verify it with `sha256sum -c team-images.sha256`, and run `docker load -i team-images.tar.gz` on the site's engine in place of the two build commands. Use the workflow's checkout revision for both image tags.
 
-Point the site's HTTPS reverse proxy to `127.0.0.1:$BT_PORT`. Use the same port in `host.json`. The gateway runs with a read-only root filesystem. Workspace commands start offline. The controller makes model requests and runs the web tools.
+Point the site's HTTPS reverse proxy to `127.0.0.1:$BT_PORT`. Use the same port in `host.json`. The gateway runs with a read-only root filesystem. Workspace commands use the built-in proxy by default. The controller makes model requests and runs the web tools.
 
 ### Public web access with rootless Docker
 

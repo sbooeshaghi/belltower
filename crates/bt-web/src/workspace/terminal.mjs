@@ -60,7 +60,10 @@ export function workspaceTerminals(live, currentRoot, participant) {
           const frame = JSON.parse(line);
           if (frame.id && !shell.id) {
             shell.id = frame.id;
-            shell.status.textContent = 'Terminal output is recorded in this chat.';
+            shell.status.textContent = frame.offline
+              ? 'This terminal has no internet access. Output is recorded in this chat.'
+              : frame.proxy ? 'Public internet via proxy. Terminal output is recorded in this chat.'
+                            : 'Terminal output is recorded in this chat.';
             term.onData(value => { text += value; clearTimeout(timer); timer=setTimeout(flush,12); });
             term.onResize(size => { sizes=size; send({action:'resize',...size}); });
             if (term.cols !== sizes.cols || term.rows !== sizes.rows) send({action:'resize',cols:term.cols,rows:term.rows});

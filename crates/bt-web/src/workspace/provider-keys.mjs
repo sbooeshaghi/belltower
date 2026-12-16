@@ -65,9 +65,18 @@ function providerRow(initial, client, signal, modelCredentialsChanged, desktop, 
   const status = element('span', null, 'key-feedback');
   status.setAttribute('role', 'status');
   summary.insertCell().append(actions);
-  const details = item.insertRow().insertCell();
+  const detailRow = item.insertRow();
+  const details = detailRow.insertCell();
   details.colSpan = 4;
   details.append(editor, status);
+
+  // Set row visibility before moving focus. WebKit can leave a table row
+  // hidden when its display depends on an initially empty descendant.
+  function showEditor(...content) {
+    editor.replaceChildren(...content);
+    detailRow.hidden = !content.length && !status.textContent;
+    item.classList.toggle('editing', Boolean(content.length));
+  }
 
   function draw() {
     const state = row.custom ? 'OpenSci' :
@@ -77,7 +86,7 @@ function providerRow(initial, client, signal, modelCredentialsChanged, desktop, 
     identity.replaceChildren(element('strong', names[row.id] || row.label));
     if (row.custom) identity.append(element('small',row.account_target.endpoint));
     stateCell.textContent = state;
-    editor.replaceChildren();
+    showEditor();
     actions.replaceChildren();
     if (row.account_available && !row.account && !row.custom) {
       actions.append(control('Reconnect', () => act('allow')));
@@ -87,7 +96,7 @@ function providerRow(initial, client, signal, modelCredentialsChanged, desktop, 
       actions.append(control(actionLabel, () => {
         status.textContent = '';
         const form = secretForm('API key for '+row.label, row.account_target ? 'Save in OpenSci' : 'Save locally', key => act('set', {key:key.trim()}), cancel);
-        editor.replaceChildren(form);
+        showEditor(form);
         if (row.account_target) {
           editor.prepend(element('span',row.account_target.endpoint+' · Saved across your hosts.'));
         }
@@ -99,7 +108,7 @@ function providerRow(initial, client, signal, modelCredentialsChanged, desktop, 
     if (row.stored && row.writable) actions.append(button('Remove', () => {
       status.textContent = '';
       const confirm = control('Remove key', () => act('remove'));
-      editor.replaceChildren(element('span', row.account ? 'Delete the OpenSci key for '+row.label+' from all installations?' : 'Remove the stored key for '+row.label+'?'), confirm, control('Cancel', cancel));
+      showEditor(element('span', row.account ? 'Delete the OpenSci key for '+row.label+' from all installations?' : 'Remove the stored key for '+row.label+'?'), confirm, control('Cancel', cancel));
       confirm.focus();
     }, 'text-button remove-key'));
   }
@@ -107,13 +116,13 @@ function providerRow(initial, client, signal, modelCredentialsChanged, desktop, 
     if (event.key === 'Escape') { event.preventDefault(); cancel(); }
   };
   function cancel() {
-    editor.replaceChildren();
+    showEditor();
     actions.querySelector('button')?.focus();
   }
   async function act(action, body = {}) {
-    editor.replaceChildren();
     actions.inert = true;
     status.textContent = ({allow:'Connecting…',test:'Testing…', set:'Saving…', remove:'Removing…', unlock:'Waiting for Keychain…'})[action];
+    showEditor();
     try {
       const changesKeys = !row.custom && action !== 'test' && (desktop || row.kind === 'model');
       // Let a model key write update readiness even if its settings panel closes.

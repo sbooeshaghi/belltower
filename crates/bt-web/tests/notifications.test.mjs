@@ -28,6 +28,23 @@ test('copies of a workspace on two hosts keep separate read positions after reco
   }
 });
 
+test('direct read positions follow the person across folders but stay on the authenticated host', () => {
+  const storage = browserStorage();
+  const open = (folder, host) => messageNotices(folder+'/', storage, () => {}, host+'/user/');
+  const first = open('A','atlas'), second = open('B','atlas'), elsewhere = open('C','evolution');
+  const sent = {direct_incoming:{peer:6}};
+  for (const view of [first,second,elsewhere]) {
+    view.update({incoming:{},direct_incoming:{}});
+    view.update({incoming:{task:4},...sent});
+    view.update(sent);
+    assert.ok(view.isUnread('chat/task'));
+  }
+  first.read('dm/peer', 6);
+  second.refresh(); elsewhere.refresh();
+  assert.equal(second.isUnread('dm/peer'),false);
+  assert.ok(elsewhere.isUnread('dm/peer'));
+});
+
 test('existing history is quiet, later chat and DM heads mark only their conversations', () => {
   const paints = [], storage = browserStorage();
   const tab = messageNotices('space/A/', storage, (unread, notice) => paints.push([[...unread], notice]));

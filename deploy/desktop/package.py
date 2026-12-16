@@ -40,7 +40,8 @@ def inputs():
     # Package the working tree, including source additions and deletions in a development build.
     paths = {name for name in os.fsdecode(tracked).split("\0") if name and os.path.lexists(ROOT / name)}
     extra = subprocess.check_output(["git", "ls-files", "-z", "--others", "--exclude-standard", "--",
-                                     ":(glob)crates/*/src/**/*.rs", "crates/bt-web/src/workspace/*.mjs"], cwd=ROOT)
+                                     ":(glob)crates/*/src/**/*.rs", ":(glob)crates/*/src/**/*.py",
+                                     "crates/bt-web/src/workspace/*.mjs"], cwd=ROOT)
     paths.update(os.fsdecode(n) for n in extra.split(b"\0") if n)
     for name in ("host.py", "relay.py", "enrollment.py", "desktop_host.py", "device.py", "headless.py"):
         paths.add("deploy/routed-host/" + name)
@@ -97,28 +98,27 @@ def bundle_runtime(resources, arch, runtime):
     (resources / "runtime.json").write_text(json.dumps(dict(manifest, origin=ORIGIN)) + "\n")
 
 
-def build_helper(dest, arch, platform_target, package="bt-hostctl"):
+def build_binaries(arch, platform_target, packages):
     machine = {"amd64": "x86_64", "arm64": "aarch64"}[arch]
     target = f"{machine}-{platform_target}"
-    # Cargo reports the executable path even with a custom target directory.
+    # Build the shared dependency graph once per target. Cargo reports the
+    # actual executable names (e.g. bt-recorder builds bt-record) and paths.
     result = subprocess.run(
-        ["cargo", "build", "--locked", "--release", "-p", package, "--bin", package,
+        ["cargo", "build", "--locked", "--release", "--bins",
+         *(arg for package in packages for arg in ("-p", package)),
          "--target", target, "--message-format=json-render-diagnostics"],
         cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True,
     )
-    for line in result.stdout.splitlines():
-        artifact = json.loads(line)
-        if artifact.get("executable") and artifact["target"]["name"] == package:
-            shutil.copy2(artifact["executable"], dest)
-            return
-    raise RuntimeError(f"Cargo did not produce {package} for {target}")
+    return {artifact["target"]["name"]: artifact["executable"]
+            for artifact in map(json.loads, result.stdout.splitlines()) if artifact.get("executable")}
 
 
 def linux(out, arch, runtime=None, libc="gnu"):
     if arch not in ("arm64", "amd64"):
         raise ValueError("Choose arm64 or amd64 for a Linux host.")
     bundle_runtime(out, arch, runtime)
-    build_helper(out / "hostctl", arch, f"unknown-linux-{libc}")
+    binaries = build_binaries(arch, f"unknown-linux-{libc}", ["bt-hostctl"])
+    shutil.copy2(binaries["bt-hostctl"], out / "hostctl")
     with tempfile.TemporaryDirectory() as temp:
         image_id = Path(temp) / "image"
         run("docker", "build", "--platform", f"linux/{arch}", "--iidfile", str(image_id),
@@ -141,13 +141,17 @@ def app(out, arch, runtime, identity):
         contents = bundle / "Contents"
         resources = contents / "Resources"
         macos = contents / "MacOS"
+        # The GUI "Belltower" and the CLI "belltower" collide on default Mac volumes.
+        helpers = contents / "Helpers"
         macos.mkdir(parents=True)
+        helpers.mkdir()
         resources.mkdir()
         bundle_runtime(resources, arch, runtime)
         for directory in ("prompts", "skills"):
             shutil.copytree(ROOT / "data" / directory, resources / "data" / directory)
         shutil.copytree(HERE / "home", resources / "home")
         shutil.copy2(HERE / "macos/navigation.js", resources / "navigation.js")
+        shutil.copy2(HERE / "macos/command-line.js", resources / "command-line.js")
         shutil.copy2(ROOT / "crates/bt-web/src/workspace/chat-directory.mjs", resources / "chat-directory.mjs")
         shutil.copy2(HERE / "macos/workspace.js", resources / "workspace.js")
         shutil.copy2(ROOT / "LICENSE", resources / "LICENSE")
@@ -156,16 +160,11 @@ def app(out, arch, runtime, identity):
         ).strip()
         arches = ["arm64", "amd64"] if arch == "universal" else [arch]
         clang = []
-        helpers = []
-        servers = []
+        builds = []
         for a in arches:
             clang += ["-arch", "x86_64" if a == "amd64" else "arm64"]
-            helper = stage / ("desktop-host-" + a)
-            helpers.append(helper)
-            build_helper(helper, a, "apple-darwin")
-            server = stage / ("bt-server-" + a)
-            servers.append(server)
-            build_helper(server, a, "apple-darwin", "bt-server")
+            builds.append(build_binaries(a, "apple-darwin",
+                          ["bt-hostctl", "bt-server", "belltower", "bt-tui", "bt-recorder"]))
         run(
             "xcrun",
             "clang",
@@ -182,18 +181,19 @@ def app(out, arch, runtime, identity):
             "-framework",
             "Security",
             str(HERE / "macos/main.m"),
+            str(HERE / "macos/CommandLineTools.m"),
             str(HERE / "macos/WorkspaceDirectory.m"),
             "-o",
             str(macos / "Belltower"),
         )
-        run(
-            "lipo",
-            "-create",
-            *map(str, helpers),
-            "-output",
-            str(resources / "desktop-host"),
-        )
-        run("lipo", "-create", *map(str, servers), "-output", str(macos / "bt-server"))
+        cli = ("belltower", "bt-tui", "bt-record")
+        binaries = {"bt-hostctl": resources / "desktop-host", "bt-server": macos / "bt-server",
+                    **{name: helpers / name for name in cli}}
+        for name, dest in binaries.items():
+            run("lipo", "-create", *(build[name] for build in builds), "-output", str(dest))
+        # The launcher finds its server beside it. Both clients use the same
+        # signed server and the runtime it discovers in ../Resources.
+        (helpers / "bt-server").symlink_to("../MacOS/bt-server")
         icon = HERE / "macos/AppIcon.icns"
         if icon.exists():
             shutil.copy2(icon, resources / "AppIcon.icns")
@@ -206,6 +206,7 @@ def app(out, arch, runtime, identity):
             "CFBundleShortVersionString": tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"],
             "CFBundleVersion": "1",
             "LSMinimumSystemVersion": "13.0",
+            "LSMultipleInstancesProhibited": True,
             "LSApplicationCategoryType": "public.app-category.productivity",
             "NSHighResolutionCapable": True,
             "CFBundleURLTypes": [
@@ -222,6 +223,8 @@ def app(out, arch, runtime, identity):
         run(*sign, str(resources / "desktop-host"))
         # Keep the helper's designated requirement stable across Developer ID builds.
         run(*sign, "--identifier", "org.belltower.desktop.server", str(macos / "bt-server"))
+        for name in cli:
+            run(*sign, "--identifier", "org.belltower.desktop." + name, str(helpers / name))
         run(*sign, str(bundle))
         run("codesign", "--verify", "--deep", "--strict", str(bundle))
         dest = out / "Belltower.app"

@@ -137,6 +137,13 @@ use codec::{
 mod admission;
 mod billing;
 pub use billing::{SessionTelemetrySnapshot, UsageCacheUpdates};
+
+/// Distinguish unsent drafts from conversations with no incoming messages.
+#[derive(Default)]
+pub struct ChatActivity {
+    pub incoming: std::collections::BTreeMap<SessionId, i64>,
+    pub empty: Vec<SessionId>,
+}
 mod execution;
 pub use execution::ExecutionWindow;
 pub(crate) use execution::backfill_execution_index;
@@ -198,10 +205,7 @@ impl SqliteSessionStore {
             .open(lock_path)?;
         match lock.try_lock() {
             Ok(()) => Self::from_connection(connection, Some(lock)),
-            Err(std::fs::TryLockError::WouldBlock) => Err(BelltowerError::InvalidState(format!(
-                "another Belltower controller is using journal {}",
-                database.display()
-            ))),
+            Err(std::fs::TryLockError::WouldBlock) => Err(BelltowerError::JournalInUse(database)),
             Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
         }
     }
@@ -2782,10 +2786,7 @@ impl SqliteSessionStore {
 
     /// Latest visible incoming message on each root chat's default branch.
     /// Read heads use canonical event sequences, including after a projection rebuild.
-    pub fn incoming_chat_heads(
-        &self,
-        participant: &bt_core::ParticipantName,
-    ) -> Result<std::collections::BTreeMap<SessionId, i64>> {
+    pub fn chat_activity(&self, participant: &bt_core::ParticipantName) -> Result<ChatActivity> {
         let mut query = self
             .connection
             .prepare(
@@ -2803,24 +2804,32 @@ impl SqliteSessionStore {
                   AND NOT EXISTS (SELECT 1 FROM json_each(m.content_json,'$.parts') p
                                   WHERE json_type(p.value,'$.ToolCall')='object')
                 ORDER BY e.seq_id DESC LIMIT 1
-            ) FROM sessions s WHERE s.parent_session_id IS NULL",
+            ), NOT EXISTS (SELECT 1 FROM events e
+                       WHERE e.session_id=s.session_id AND e.event_kind='message.appended')
+             FROM sessions s WHERE s.parent_session_id IS NULL",
             )
             .map_err(storage_error)?;
         let rows = query
             .query_map([participant.to_string()], |row| {
                 let id: String = row.get(0)?;
                 let seq: Option<i64> = row.get(1)?;
-                Ok((id.parse::<SessionId>().map_err(to_sql_conversion)?, seq))
+                Ok((
+                    id.parse::<SessionId>().map_err(to_sql_conversion)?,
+                    seq,
+                    row.get::<_, bool>(2)?,
+                ))
             })
             .map_err(storage_error)?;
-        let mut heads = std::collections::BTreeMap::new();
+        let mut activity = ChatActivity::default();
         for row in rows {
-            let (id, seq) = row.map_err(storage_error)?;
+            let (id, seq, empty) = row.map_err(storage_error)?;
             if let Some(seq) = seq {
-                heads.insert(id, seq);
+                activity.incoming.insert(id, seq);
+            } else if empty {
+                activity.empty.push(id);
             }
         }
-        Ok(heads)
+        Ok(activity)
     }
 
     pub fn load_branches(&self, session_id: SessionId) -> Result<Vec<BranchRecord>> {

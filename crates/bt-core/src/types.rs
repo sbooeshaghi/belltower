@@ -8,6 +8,31 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use url::Url;
 
+/// Host-owned limits for an isolated volume, shared by all chats using it.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StorageLimits {
+    #[schemars(range(min = 1, max = 1048576000))]
+    pub folder_mib: u64,
+    #[schemars(range(max = 1048576000))]
+    pub reserve_mib: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct StorageStatus {
+    pub limits: StorageLimits,
+    pub used_bytes: u64,
+    /// The smaller of available worker and controller disk space.
+    pub free_bytes: u64,
+}
+
+impl StorageStatus {
+    pub fn full(&self) -> bool {
+        self.used_bytes >= self.limits.folder_mib.saturating_mul(1 << 20)
+            || self.free_bytes <= self.limits.reserve_mib.saturating_mul(1 << 20)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct TokenUsage {

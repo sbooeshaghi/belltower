@@ -9,7 +9,9 @@ impl Workspace {
     pub fn open_terminal(&self, root: &Utf8Path, cols: u16, rows: u16) -> Result<Child> {
         let mut command = match self {
             Self::ModelOnly => return Err(Self::unavailable().into()),
-            Self::Container(container) => container.command(root, "python3")?,
+            Self::Container(container) => {
+                container.command(root, super::PYTHON, Some(super::WriteAccess::Terminal))?
+            }
             Self::Local => {
                 if !cfg!(unix) {
                     return Err(bt_core::BelltowerError::Unsupported(

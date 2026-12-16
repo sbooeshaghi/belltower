@@ -9,10 +9,16 @@ export function timestamp(value) {
 }
 
 function parts(message, name, summary = false) {
-  return message.parts.flatMap(part => {
+  return (message.parts || []).flatMap(part => {
     const value = part[name];
     return value?.text && !value.redacted && Boolean(value.summary) === summary ? [value.text] : [];
   }).join('\n\n');
+}
+
+function messageContent(message) {
+  const text = parts(message, 'Text') || parts(message, 'Refusal');
+  const images = (message.parts || []).flatMap(part => part.Image ? [part.Image.image] : []);
+  return {text, ...(images.length ? {images} : {})};
 }
 
 export function callModel(data, attributes) {
@@ -126,9 +132,8 @@ export function conversation(events, display = id => id, reportSources, queueHea
         const text = parts(message, 'Reasoning', summary);
         if (text) add({type:'reasoning', event, text, summary, ordinal:ordinals.get(event.turn_id)});
       }
-      const text = parts(message, 'Text') || parts(message, 'Refusal');
-      const images = message.parts.flatMap(part => part.Image ? [part.Image.image] : []);
-      if (text || images.length) add({type:'message', event, text, ...(images.length ? {images} : {}), role:message.role, author:message.participant, model:message.role === 'Assistant' ? models.get(event.turn_id) : null});
+      const content = messageContent(message);
+      if (content.text || content.images) add({type:'message', event, ...content, role:message.role, author:message.participant, model:message.role === 'Assistant' ? models.get(event.turn_id) : null});
     } else if (tag === 'ToolCallRequested') {
       const call = {type:'tool', event, data};
       calls.set(data.call_id, calls.has(data.call_id) ? null : call);
@@ -153,7 +158,7 @@ export function conversation(events, display = id => id, reportSources, queueHea
       add({type:'child', event, session:data.child_session_id, text:data.objective});
     } else if (tag === 'SessionQueuedMessageEnqueued') {
       const notice = {type:'notice', event, role:'User', author:data.message.participant,
-        text:`${data.message.participant || 'Participant'} queued a follow-up`};
+        text:`${data.message.participant ? display(data.message.participant) : 'Participant'} queued a follow-up`};
       pending.set(event.event_id, notice);
       add(notice);
     } else if (tag === 'SessionQueuedMessageResolved') {
@@ -203,7 +208,12 @@ export function conversation(events, display = id => id, reportSources, queueHea
       add({type:'finish', event, status:data.status});
     }
   }
-  for (const notice of pending.values()) notice.text += paused ? ' · waiting after failure' : ' · pending';
+  // Only unresolved items need a bubble. Dispatch commits the actual message
+  // separately, so replay must not repeat its text.
+  for (const item of pending.values()) {
+    Object.assign(item, messageContent(item.event.payload.SessionQueuedMessageEnqueued.message),
+      {type:'message', queued:paused ? 'Queued · waiting after failure' : 'Queued'});
+  }
   if (paused) {
     const head = queueHead === undefined ? pending.values().next().value : pending.get(queueHead);
     if (head) head.canDispatch = true;

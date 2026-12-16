@@ -34,7 +34,7 @@ python3 deploy/routed-host/host.py serve --state "$HOME/.belltower-host" \
   --server target/debug/bt-server --image belltower-workspace --connection openrouter
 ```
 
-Open the printed link and sign in as the owner. Use **Members → Invite to host** and give the resulting link to a collaborator privately. They open the link, choose **Open in Belltower** or **Continue in browser**, and sign in with their own ORCID if prompted. Accepting the invitation connects to the selected host or container. After joining, they can bookmark their chat and reconnect with the same account. Model and search keys are managed on the host in Settings.
+Open the printed link and sign in as the owner. For a chat invitation, open the people menu in that chat and choose **Invite to chat**. Give the link to one collaborator privately. They choose **Continue in browser** or **Open in Belltower**, sign in with their own ORCID if prompted, and review the scope before joining. A host invitation grants broader access. After joining, they can bookmark their chat and reconnect with the same account. Model and search keys are managed on the host in Settings.
 
 An existing manually enrolled Mac host can add `--device-port 0` to its usual `serve` command to enable direct desktop access. Keep the same state directory, owner, Docker engine and workspace image. The app verifies the loopback endpoint against the private host certificate before opening a workspace.
 
@@ -47,7 +47,7 @@ rustup target add wasm32-unknown-unknown
 deploy/routed-host/build-browser "$PWD/deploy/routed-host/build"
 ```
 
-Deploy the generated JavaScript and Wasm together with `transport.mjs` and `bootstrap.mjs` from the same release. After replacing the client, reload any open workspace tabs to use the new build.
+Deploy the generated JavaScript and Wasm together with `transport.mjs`, `bootstrap.mjs` and the workspace UI from the same release. Restart the router after changing these files. It takes a snapshot at startup and gives the shipped client a content-based URL so browsers can reuse it between hosts. Reload open chat tabs to use the new build. Account, grant and host responses remain uncached.
 
 Set `BT_ROUTE_CONFIG` to the path of a private JSON file with `origin`, `environment` (`production` or `sandbox`), the ORCID application's `client_id` and `client_secret`, and a `hosts` object containing the enrolled hash pairs. Register `<origin>/auth/callback` with ORCID. Start `python3 deploy/routed-host/router.py` behind HTTPS. The default listener is `127.0.0.1:7426`. The router needs its own code, the built browser client, and the workspace UI assets.
 
@@ -66,7 +66,7 @@ ProxyPassReverse / http://127.0.0.1:7426/
 CustomLog ${APACHE_LOG_DIR}/opensci-router-access.log "%t %m %>s"
 ```
 
-The root page opens a host-issued invitation or chat link. `GET /health` identifies the service as `belltower-router`. ORCID callbacks, host connections and browser connections use that same origin. The host runs the workspace gateway and worker and keeps workspace files, installed credentials and traces locally. Owners manage providers in **Settings → API keys** in the chat window. On the Hosts page, **API keys and devices** also lets a signed-in person rotate saved account keys or revoke installations. `/connect/keys` opens that section directly.
+The root page offers installation, joining via link and ORCID sign-in. Signed-in owners see their hosts first. A direct invitation skips this page. `GET /health` identifies the service as `belltower-router`. ORCID callbacks, host connections and browser connections use that same origin. The host runs the workspace gateway and worker and keeps workspace files, installed credentials and traces locally. Owners manage providers in **Settings → API keys** in the chat window. On the Hosts page, **API keys and devices** also lets a signed-in person rotate saved account keys or revoke installations. `/connect/keys` opens that section directly.
 
 ### OpenSci downloads
 
@@ -74,7 +74,7 @@ OpenSci serves [its public download page](https://opensci.chat/download/) and ve
 
 The [tagged Mac build](../desktop/README.md#build-from-source) attaches ad hoc previews to GitHub after both architectures pass. For public distribution, sign the helper and app with Developer ID, submit each build to Apple, and staple the accepted tickets. Verify the ticket, signature and Gatekeeper assessment on each app after extracting the final ZIP. Publish both `-notarized.zip` files and their matching `.sha256` files as separate assets on the same release.
 
-Fetch the four notarized assets onto the staging host from GitHub. Check free space for both builds with `df -h /srv/opensci-downloads`. Verify both checksums, place the files under `/srv/opensci-downloads/<tag>-notarized/`, then update the links in `index.html`. Keep earlier ZIPs at their original URLs. The router stays online during download updates.
+Fetch the four notarized assets onto the staging host from GitHub. Check free space for both builds with `df -h /srv/opensci-downloads`. Verify both checksums, place the files under `/srv/opensci-downloads/<tag>-notarized/`, then update the links in `index.html`. Keep earlier ZIPs at their original URLs. Update the CLI archive and checksum links for the same release. Deploy the HTML, module and stylesheet together. The router and Apache both serve the same public files from the download directory, including the stylesheet used by sign-in and account pages. The router stays online during download updates.
 
 Installations that share a domain with a separate gateway can use the [path-specific Apache rules](apache.conf). In either configuration, keep OAuth query strings and invitation links out of access logs. The router keeps sign-in sessions in memory. Restarting it requires a fresh browser sign-in and hosts reconnect automatically.
 

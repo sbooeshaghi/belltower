@@ -36,6 +36,30 @@ test('the event stream resumes from the last applied event after disconnect', as
   assert.equal(requests[1].headers['Last-Event-ID'], '4');
 });
 
+test('the subagent stream resumes each agent at its own applied position', async t => {
+  const abort = new AbortController(), requests = [], received = [];
+  const frame = (session_id, seq_id) => 'data: ' + JSON.stringify({
+    data:{session_id,seq_id,payload:{MessageAppended:{}}}
+  }) + '\n\n';
+  t.mock.method(globalThis, 'fetch', async (path, {headers}) => {
+    requests.push([path,headers['Last-Event-ID']]);
+    if (requests.length > 2) abort.abort();
+    return new Response(requests.length === 1
+      ? frame('one', 10) + frame('other', 11) + frame('two', 4)
+      : frame('one', 10) + frame('two', 4) + frame('two', 6));
+  });
+  const cursors = new Map([['one', 7], ['two', 3]]);
+  await liveClient('fixture-token').watch('root', cursors, abort.signal, event => {
+    received.push([event.session_id, event.seq_id]);
+    if (event.seq_id === 6) abort.abort();
+  }, () => {});
+  assert.deepEqual(received, [['one', 10], ['two', 4], ['two', 6]]);
+  assert.deepEqual(requests, [
+    ['/sessions/root/subagents/stream?one=7&two=3',undefined],
+    ['/sessions/root/subagents/stream?one=10&two=4',undefined],
+  ]);
+});
+
 test('wire timestamps use UTC ordinal days and retain fractions', () => {
   assert.deepEqual(wireTime(new Date('2024-03-01T01:02:03.456Z')), [2024, 61, 1, 2, 3, 456000000, 0, 0, 0]);
 });

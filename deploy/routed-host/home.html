@@ -3,66 +3,70 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>OpenSci · Hosts</title>
-  <style>
-    :root { font: 16px/1.5 system-ui, sans-serif; color: #242824; background: #f7f7f3; }
-    * { box-sizing: border-box; }
-    main { width:min(100%,42rem); margin:clamp(2rem,8vh,6rem) auto; padding:0 1.5rem; }
-    header,.actions,#join { display:flex; flex-wrap:wrap; align-items:center; gap:.65rem; }
-    header { justify-content:space-between; color:#254e43; font-weight:650; }
-    a { color:#254e43; text-underline-offset:3px; }
-    h1 { font-size:1.9rem; letter-spacing:-.04em; margin:1.8rem 0 .65rem; }
-    h2 { font-size:1.1rem; margin:1.3rem 0 .5rem; }
-    p { margin:.5rem 0; overflow-wrap:anywhere; }
-    [hidden] { display:none !important; }
-    input,button,select { font:inherit; color:inherit; border-radius:.5rem; padding:.55rem .8rem; background:white; border:1px solid #c7cdc7; }
-    input,select { width:100%; min-width:0; }
-    #join input { flex:1; min-width:min(12rem,100%); }
-    button,summary { cursor:pointer; font-weight:550; }
-    button:disabled { opacity:.55; }
-    #join button,#save { background:#254e43; color:white; border-color:#254e43; }
-    details,section { margin-top:1.8rem; border-top:1px solid #cdd3cd; padding-top:1rem; }
-    fieldset { border:0; margin:0; padding:0; min-width:0; }
-    label { display:block; margin:.8rem 0 .3rem; }
-    .actions { margin-top:.8rem; }
-    .table-scroll { overflow-x:auto; }
-    table { width:100%; border-collapse:collapse; font-size:.9rem; }
-    th,td { text-align:left; padding:.65rem .4rem; border-bottom:1px solid #d9ddd8; overflow-wrap:anywhere; }
-    th { font-size:.8rem; color:#54625b; font-weight:550; }
-    tr > :first-child { padding-left:0; }
-    tr > :last-child { padding-right:0; text-align:right; }
-    td:first-child { min-width:8ch; font-weight:550; }
-    td small { display:block; color:#56635b; font-weight:400; }
-    td:nth-child(2) { white-space:nowrap; }
-    td button { font-size:.84rem; padding:.35rem .6rem; margin:.12rem 0 .12rem .35rem; }
-    #editor { padding:0 0 .9rem; }
-    #account { color:#48594f; overflow-wrap:anywhere; }
-    #installations p { display:flex; align-items:center; justify-content:space-between; gap:.5rem; }
-    [role=alert] { color: #8d3025; }
-  </style>
+  <title>Belltower · OpenSci</title>
+  <link rel="stylesheet" href="/download/style.css">
+  <script type="module" src="/connect/home.mjs"></script>
 </head>
 <body>
-  <main>
-    <header>OpenSci<form id="logout" action="/connect/logout" method="post" hidden><button>Sign out</button></form></header>
-    <h1>Hosts you own</h1>
-    <div class="table-scroll"><table id="host-table" aria-label="Your hosts" hidden>
-      <thead><tr><th scope="col">Host</th><th scope="col">Status</th></tr></thead>
-      <tbody id="hosts"></tbody>
-    </table></div>
-    <p id="empty-hosts" hidden>Your connected hosts will appear here.</p>
-    <p id="login" hidden><a id="signin" href="/connect/login/account">Sign in with ORCID</a> to see your hosts and saved keys.</p>
-    <p id="host-error" role="alert" hidden>Could not load your hosts. <a href="">Try again</a></p>
-    <h2>Join via link</h2>
-    <p>Open the link from your host and sign in with ORCID.</p>
-    <form id="join">
-      <input id="link" aria-label="Invitation or chat link" placeholder="Paste an invitation or chat link" required type="url" autocomplete="off" spellcheck="false">
-      <button>Open link</button>
+  <header>
+    <a class="brand" href="/">OpenSci</a>
+    <div id="login" hidden><a id="signin" class="button" href="/connect/login/account">Sign in with ORCID</a></div>
+    <form id="logout" action="/connect/logout" method="post" hidden>
+      <span id="name"></span><button>Sign out</button>
     </form>
-    <p id="error" role="alert" hidden>Use a host link from this OpenSci site.</p>
+  </header>
+  <main>
+    <noscript>Turn on JavaScript to open a chat or sign in. <a href="/download/">Get Belltower</a></noscript>
+    <p id="loading" role="status" hidden>Opening OpenSci…</p>
+    <section id="welcome" hidden>
+      <h1>Belltower</h1>
+      <p class="intro">A research chat for you and your team. Add an AI agent to work with files and run tools on your computer or server.</p>
+      <div class="actions">
+        <a class="button primary" href="/download/">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+          Get Belltower
+        </a>
+        <span class="hint">Mac, Linux and Windows</span>
+      </div>
+    </section>
+    <section id="directory" hidden>
+      <h1>Your hosts</h1>
+      <table id="host-table" aria-label="Your hosts" hidden>
+        <thead class="visually-hidden"><tr><th scope="col">Host</th><th scope="col">Status</th></tr></thead>
+        <tbody id="hosts"></tbody>
+      </table>
+      <p id="empty-hosts" hidden>No hosts connected yet. To connect a server, use <code>/host</code> in Belltower.</p>
+      <p id="offline" class="hint" hidden>Reconnect offline hosts in Belltower. <a href="">Refresh</a></p>
+    </section>
+    <p id="host-error" role="alert" hidden>Couldn’t load your hosts. <a href="">Try again</a></p>
+    <div id="shortcuts" hidden>
+      <details id="join">
+        <summary class="row">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 15 6-6M10 6l2-2a5.66 5.66 0 0 1 8 8l-3 3M14 18l-2 2a5.66 5.66 0 0 1-8-8l3-3"/></svg>
+          <span>Join with a link<small>Open a chat without installing anything.</small></span>
+        </summary>
+        <form>
+          <input id="link" type="url" aria-label="Invitation or chat link" placeholder="Paste an OpenSci link" aria-describedby="error" required autocomplete="off" autocapitalize="none" spellcheck="false">
+          <button class="primary">Open link</button>
+        </form>
+        <p id="error" role="alert" hidden>Use an invitation or chat link from this OpenSci site.</p>
+      </details>
+      <a class="row" href="/download/#linux">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>
+        <span>Set up a Linux host<small>Run Belltower on your server.</small></span>
+      </a>
+      <a class="row" id="install" href="/download/" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+        Get Belltower
+      </a>
+    </div>
     <details id="account-tools" hidden>
-      <summary>API keys and devices</summary>
+      <summary class="row">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="12" r="5"/><path d="M13 12h9m-2 0v4m-4-4v3"/></svg>
+        API keys and devices
+      </summary>
       <p id="account"></p>
-      <p id="key-help">Add a provider in Belltower under Settings → API keys. Changing a saved key here affects all installations that use it.</p>
+      <p id="key-help">Loading account…</p>
       <form id="settings" hidden>
         <fieldset id="fields">
           <div class="table-scroll"><table aria-label="API keys">
@@ -73,7 +77,7 @@
             <label id="secret-label" for="secret">API key</label>
             <input id="secret" type="password" autocomplete="new-password" autocapitalize="none" spellcheck="false" maxlength="8192">
             <div class="actions">
-              <button id="save" type="submit">Save key</button>
+              <button id="save" class="primary" type="submit">Save key</button>
               <button id="cancel" type="button">Cancel</button>
             </div>
           </div>
@@ -82,11 +86,6 @@
       <section hidden id="devices"><h2>Signed-in devices</h2><div id="installations"></div></section>
       <p id="status" role="status"></p><p id="keys-error" role="alert"></p>
     </details>
-    <section>
-      <h2>Install Belltower</h2>
-      <p><a href="https://opensci.chat/download/">Download Belltower for Mac</a> to start a local chat or open an invitation. For terminal chat, <a href="https://opensci.chat/download/#cli">install the CLI on Mac, Windows or Linux</a>.</p>
-    </section>
   </main>
-  <script type="module" src="/connect/home.mjs"></script>
 </body>
 </html>

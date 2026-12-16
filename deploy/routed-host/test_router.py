@@ -3,6 +3,7 @@ import base64
 from contextlib import closing
 import hashlib
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import tempfile
@@ -59,12 +60,61 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         for path in ("/workspace", "/api/workspaces"):
             self.assertEqual((await self.client.get(path)).status, 404)
 
+    async def test_standalone_router_serves_public_install_page_and_shared_styles_only(self):
+        for path, allowed in (("/download/", {"text/html"}), ("/download/style.css", {"text/css"}),
+                              ("/download/download.mjs", {"text/javascript", "application/javascript"})):
+            response = await self.client.get(path)
+            self.assertEqual(response.status, 200)
+            self.assertIn(response.content_type, allowed)
+        for path in ("/download/README.md", "/download/account-keys.mjs", "/download/router.py"):
+            self.assertEqual((await self.client.get(path)).status, 404)
+
     async def test_router_serves_the_built_rust_client(self):
         for name in ("workspace-tls.js", "workspace-tls_bg.wasm"):
             (self.state / name).write_bytes(name.encode())
             response = await self.client.get("/connect/" + name)
             self.assertEqual(response.status, 200)
             self.assertEqual(await response.read(), name.encode())
+
+    async def test_only_versioned_client_files_are_reused_across_hosts(self):
+        page = await self.client.get("/connect/" + self.pin + "/workspace")
+        self.assertEqual(page.headers["Cache-Control"], "no-store")
+        html = await page.text()
+        base = re.search(r'src="(/connect/ui/[0-9a-f]{64}/)bootstrap\.mjs"', html)[1]
+        for name in ("transport.mjs", "assets/live.mjs", "assets/style.css", "workspace-tls.js"):
+            self.assertIn(base + name, html)
+        self.assertNotIn("katex.mjs", html)
+        self.assertNotIn("xterm.mjs", html)
+        bridge = await self.client.get("/connect/assets/live.mjs")
+        self.assertIn(base + "assets/live.mjs", await bridge.text())
+        self.assertNotIn("immutable", bridge.headers["Cache-Control"])
+        module = await self.client.get(base + "assets/app.mjs", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(module.headers["Content-Encoding"], "gzip")
+        self.assertIn("immutable", module.headers["Cache-Control"])
+        plain = await self.client.get(base + "assets/app.mjs", headers={"Accept-Encoding": "identity"})
+        self.assertNotIn("Content-Encoding", plain.headers)
+        self.assertEqual(await module.read(), await plain.read())
+        for path in (base + "router.py", base + "assets/index.html", base + "desktop/account",
+                     "/connect/ui/" + "0"*64 + "/assets/app.mjs"):
+            error = await self.client.get(path)
+            self.assertEqual(error.status, 404)
+            self.assertEqual(error.headers["Cache-Control"], "no-store")
+
+    async def test_client_revision_tracks_transitive_changes_and_freezes_the_served_bytes(self):
+        assets = self.state / "assets"
+        assets.mkdir()
+        (assets / "index.html").write_text('<script src="/workspace/app.mjs"></script>')
+        leaf = assets / "thread.mjs"
+        leaf.write_text("export const version = 1;")
+        before, _, serve = router.chat_client(assets, self.state)
+        self.assertEqual(before, router.chat_client(assets, self.state)[0])
+        leaf.write_text("export const version = 2;")
+        self.assertNotEqual(before, router.chat_client(assets, self.state)[0])
+        old = await serve(SimpleNamespace(match_info={"file":"assets/thread.mjs"}, headers={}))
+        self.assertEqual(old.body, b"export const version = 1;")
+        revision = router.chat_client(assets, self.state)[0]
+        (self.state / "workspace-tls_bg.wasm").write_bytes(b"new transport")
+        self.assertNotEqual(revision, router.chat_client(assets, self.state)[0])
 
     async def login(self, person, destination=None, *, previous=None):
         first = await self.client.get("/connect/login/" + (destination or self.pin), allow_redirects=False)
@@ -166,6 +216,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         grant = await self.client.post("/connect/grant/"+self.pin, headers=desktop,
                                       data={"challenge": hashed(verifier)})
         self.assertEqual(grant.status, 200)
+        self.assertEqual(grant.headers["Cache-Control"], "no-store")
         fields = {"code": (await grant.json())["code"], "verifier": verifier}
         await post("forget",device,person)
         self.assertEqual((await self.client.post("/connect/redeem/"+self.pin, headers=self.auth, data=fields)).status,401)
@@ -197,6 +248,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         browser = await self.login("first", "account")
         response = await self.client.get("/connect/desktop/account", headers=browser)
         self.assertEqual(response.status, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
         self.assertEqual((await response.json())["subject"], PEOPLE["first"][0])
 
     async def test_personal_keys_are_private_persistent_and_bound_to_one_account(self):
@@ -375,7 +427,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_relay_serves_its_own_client_and_exact_enrollment(self):
         page = await self.client.get("/connect/" + self.pin + "/workspace")
-        self.assertIn("/connect/bootstrap.mjs", await page.text())
+        self.assertRegex(await page.text(), r"/connect/ui/[0-9a-f]{64}/bootstrap\.mjs")
         script = await self.client.get("/connect/invitation.mjs")
         self.assertEqual(script.status, 200)
         self.assertIn("openInvitation", await script.text())

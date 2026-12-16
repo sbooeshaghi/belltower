@@ -18,6 +18,7 @@ use direct_http::DirectHttpFetchBackend;
 pub use direct_http::{DownloadedFile, download_https};
 use exa::ExaBackend;
 use fetch_result::FetchResult;
+pub use http::is_blocked_ip;
 use openai::OpenAiSearchBackend;
 use openai_alpha::OpenAiAlphaBackend;
 use reqwest::Url;

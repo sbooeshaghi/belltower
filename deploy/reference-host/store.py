@@ -73,6 +73,16 @@ CREATE TABLE IF NOT EXISTS direct_chats (
     FOREIGN KEY(workspace,first) REFERENCES members(workspace,subject) ON DELETE CASCADE,
     FOREIGN KEY(workspace,second) REFERENCES members(workspace,subject) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS host_direct_chats (
+    first TEXT NOT NULL REFERENCES accounts, second TEXT NOT NULL REFERENCES accounts,
+    root TEXT NOT NULL UNIQUE, PRIMARY KEY(first,second), CHECK(first<=second)
+);
+-- A folder proves both people are members. It never selects their journal.
+CREATE VIEW IF NOT EXISTS accessible_direct_chats AS
+    SELECT a.workspace, d.first, d.second, d.root FROM host_direct_chats d
+    JOIN members a ON a.subject=d.first
+    JOIN members b ON b.subject=d.second AND b.workspace=a.workspace
+    UNION ALL SELECT workspace, first, second, root FROM direct_chats;
 """
 
 
@@ -334,8 +344,9 @@ class Store:
         try:
             return self.members(workspace, subject)
         except PermissionError:
-            if not self.visible(workspace, subject):
-                raise
+            with self.connect() as db:
+                if not db.execute(self._visible + " LIMIT 1", (subject, workspace, workspace, subject)).fetchone():
+                    raise
             return []
 
     def invite(self, workspace, subject, *, enable_sharing=False, root=None):
@@ -466,7 +477,7 @@ class Store:
 
     def direct_root(self, workspace, subject, peer, *, register=None):
         if not isinstance(peer, str):
-            raise ValueError("Choose a workspace member.")
+            raise ValueError("Choose a person.")
         first, second = sorted((subject, peer))
         with self.connect() as db:
             members = db.execute(
@@ -477,20 +488,20 @@ class Store:
                 raise PermissionError()
             if register is not None:
                 db.execute(
-                    """INSERT INTO direct_chats VALUES (?,?,?,?)
-                    ON CONFLICT(workspace,first,second) DO NOTHING""",
-                    (workspace, first, second, register),
+                    """INSERT INTO host_direct_chats VALUES (?,?,?)
+                    ON CONFLICT(first,second) DO NOTHING""",
+                    (first, second, register),
                 )
             row = db.execute(
-                "SELECT root FROM direct_chats WHERE workspace=? AND first=? AND second=?",
-                (workspace, first, second),
+                "SELECT root FROM host_direct_chats WHERE first=? AND second=?",
+                (first, second),
             ).fetchone()
             return row[0] if row else None
 
     def direct_readers(self, workspace, root, subject):
         with self.connect() as db:
             return [dict(row) for row in db.execute(
-                """SELECT a.subject,a.name FROM direct_chats d
+                """SELECT a.subject,a.name FROM accessible_direct_chats d
                 JOIN accounts a ON a.subject IN (d.first,d.second)
                 WHERE d.workspace=? AND d.root=? AND ? IN (d.first,d.second)
                 ORDER BY a.subject""", (workspace, root, subject),
@@ -499,28 +510,47 @@ class Store:
     def direct_peers(self, workspace, subject):
         with self.connect() as db:
             return dict(db.execute(
-                """SELECT root, CASE WHEN first=? THEN second ELSE first END FROM direct_chats
+                """SELECT root, CASE WHEN first=? THEN second ELSE first END FROM accessible_direct_chats
                    WHERE workspace=? AND ? IN (first,second)""",
                 (subject, workspace, subject),
             ))
 
-    def visible(self, workspace, subject):
+    def host_direct(self, root):
         with self.connect() as db:
-            return {
-                row[0]
-                for row in db.execute(
-                    """SELECT c.root FROM chats c
+            return db.execute("SELECT 1 FROM host_direct_chats WHERE root=?", (root,)).fetchone() is not None
+
+    def direct_archives(self, subject, peer, *, shared_only):
+        # Old roots remain in their original journals. The FK to both memberships
+        # also removes the entry if either person leaves the original folder.
+        with self.connect() as db:
+            return [dict(row) for row in db.execute(
+                """SELECT d.workspace AS space, w.name, d.root AS session_id
+                FROM direct_chats d JOIN workspaces w ON w.id=d.workspace
+                LEFT JOIN local_workspaces l ON l.workspace=d.workspace
+                WHERE d.first=? AND d.second=? AND (NOT ? OR l.workspace IS NULL)
+                ORDER BY w.name,d.workspace""", (*sorted((subject, peer)), shared_only)
+            )]
+
+    # Use the same authorization predicate for a full list and a single
+    # destination. The latter can use the root indexes on both sides.
+    _visible = """SELECT c.root FROM chats c
                 JOIN members m ON m.workspace=c.workspace AND m.subject=?
                 WHERE c.workspace=? AND (c.shared=1 OR EXISTS(
                   SELECT 1 FROM readers r WHERE r.root=c.root AND r.subject=m.subject))
-                UNION SELECT g.root FROM chat_guests g JOIN chats c USING(root)
-                WHERE c.workspace=? AND g.subject=?""",
-                    (subject, workspace, workspace, subject),
-                )
-            }
+                UNION ALL SELECT g.root FROM chat_guests g JOIN chats c USING(root)
+                WHERE c.workspace=? AND g.subject=?"""
+
+    def visible(self, workspace, subject):
+        with self.connect() as db:
+            return {row[0] for row in db.execute(self._visible, (subject, workspace, workspace, subject))}
+
+    def can_view(self, workspace, subject, root):
+        with self.connect() as db:
+            return db.execute("SELECT 1 FROM (" + self._visible + ") WHERE root=?",
+                              (subject, workspace, workspace, subject, root)).fetchone() is not None
 
     def audience(self, workspace, root, subject):
-        if root not in self.visible(workspace, subject):
+        if not self.can_view(workspace, subject, root):
             raise PermissionError()
         with self.connect() as db:
             shared = db.execute("SELECT shared FROM chats WHERE root=?", (root,)).fetchone()[0]

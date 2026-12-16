@@ -27,44 +27,84 @@ export function bindBrowserLogout(form) {
 
 // Invitations stay in the URL fragment until the workspace host accepts them.
 if (typeof document !== 'undefined' && document.getElementById('account-tools')) {
-  bindBrowserLogout(document.getElementById('logout'));
+  const $ = id => document.getElementById(id);
+  bindBrowserLogout($('logout'));
   window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
-  const tools = document.getElementById('account-tools');
+  const tools = $('account-tools');
   const showKeys = location.pathname === '/connect/keys';
-  if (showKeys) document.getElementById('signin').href = '/connect/login/keys';
+  const showAccount = location.pathname === '/connect/account';
+  if (showKeys) $('signin').href = '/connect/login/keys';
   tools.ontoggle = () => {
     if (!tools.open) {
-      document.getElementById('secret').value = '';
-      document.getElementById('settings').hidden = document.getElementById('devices').hidden = true;
+      $('secret').value = '';
+      $('settings').hidden = $('devices').hidden = true;
       return;
     }
     import('./account-keys.mjs').then(keys => keys.showAccountKeys(tools.dataset.subject)).catch(() => {
-      document.getElementById('keys-error').textContent = 'Could not load the key editor. Reload to try again.';
+      $('keys-error').textContent = 'Could not load the key editor. Reload to try again.';
     });
   };
-  fetch('/connect/desktop/account',{cache:'no-store',redirect:'error'}).then(async response => {
-    if (response.status === 401) { document.getElementById('login').hidden = false; return; }
+
+  function signedOut() {
+    $('directory').hidden = $('logout').hidden = tools.hidden = $('install').hidden = true;
+    $('hosts').replaceChildren();
+    $('name').textContent = $('secret').value = '';
+    $('login').hidden = $('welcome').hidden = false;
+    if (showKeys || showAccount) {
+      const title = showKeys ? 'API keys and devices' : 'Your hosts';
+      document.title = title+' · OpenSci';
+      $('welcome').querySelector('h1').textContent = title;
+      $('welcome').querySelector('.intro').textContent = showKeys
+        ? 'Sign in to manage your saved keys and devices.' : 'Sign in to open a connected computer.';
+
+      $('welcome').querySelector('.actions').replaceChildren($('login'));
+      $('signin').classList.add('primary');
+      $('install').hidden = false;
+    }
+  }
+  $('logout').addEventListener('signedout', signedOut);
+  $('loading').hidden = false;
+  fetch('/connect/desktop/account',{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)}).then(async response => {
+    if (response.status === 401) return signedOut();
     if (!response.ok) throw Error();
-    const {hosts = [], subject} = await response.json();
+    const {hosts = [], subject, name} = await response.json();
     tools.dataset.subject = subject;
-    document.getElementById('logout').hidden = tools.hidden = false;
-    tools.open = showKeys;
-    for (const host of hosts) {
+    $('name').textContent = name || subject;
+    document.title = (showKeys ? 'API keys and devices' : 'Your hosts')+' · OpenSci';
+    const list = $('hosts');
+    for (const host of hosts.sort((a,b) => Number(b.online) - Number(a.online))) {
       if (!/^[a-f0-9]{64}$/.test(host.pin)) continue;
-      const row = document.getElementById('hosts').insertRow();
+      const row = list.insertRow();
+      row.className = host.online ? 'online' : 'offline';
       const item = document.createElement(host.online ? 'a' : 'span');
       item.textContent = host.name;
       if (host.online) item.href = '/connect/'+host.pin+'/workspace';
+      else $('offline').hidden = false;
       row.insertCell().append(item);
       row.insertCell().textContent = host.online ? 'Online' : 'Offline';
     }
-    const empty = !document.getElementById('hosts').rows.length;
-    document.getElementById('host-table').hidden = empty;
-    document.getElementById('empty-hosts').hidden = !empty;
-  }).catch(() => { document.getElementById('host-error').hidden = false; });
-  const input = document.querySelector('#link');
-  const error = document.querySelector('#error');
-  document.querySelector('#join').addEventListener('submit', event => {
+    $('host-table').hidden = !list.rows.length;
+    $('empty-hosts').hidden = !!list.rows.length;
+    $('directory').hidden = $('logout').hidden = tools.hidden = $('install').hidden = false;
+    if (showKeys) {
+      $('directory').before(tools);
+      tools.open = true;
+    }
+  }).catch(() => {
+    signedOut();
+    $('host-error').hidden = false;
+  }).finally(() => {
+    $('loading').hidden = true;
+    $('shortcuts').hidden = false;
+    if (location.hash === '#join') $('join').open = true;
+  });
+  const input = $('link');
+  const error = $('error');
+  $('join').ontoggle = () => {
+    if ($('join').open) input.focus();
+    else { input.value = ''; error.hidden = true; }
+  };
+  $('join').querySelector('form').addEventListener('submit', event => {
     event.preventDefault();
     const target = workspaceLink(input.value, location.origin);
     if (target) return location.assign(target);

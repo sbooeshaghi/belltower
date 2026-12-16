@@ -9,6 +9,7 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
     settings.definitions_path = "/components/schemas".into();
     let mut generator = settings.into_generator();
     generator.subschema_for::<bt_core::SessionLocation>();
+    generator.subschema_for::<bt_core::StorageStatus>();
     generator.subschema_for::<crate::CreateSessionRequest>();
     generator.subschema_for::<crate::ConnectionModelsResponse>();
     generator.subschema_for::<crate::ModelEndpointsResponse>();

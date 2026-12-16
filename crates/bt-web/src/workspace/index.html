@@ -76,6 +76,7 @@
       </header>
       <header class="task-header dm-header"><div class="task-heading"><h1 id="direct-title"></h1></div>
         <div class="task-actions">
+          <button type="button" class="home-link" id="direct-share" aria-label="Start shared chat" hidden><span>Start shared chat</span><span aria-hidden="true">+ Shared chat</span></button>
           <button type="button" id="dm-members" class="presence" aria-expanded="false" aria-controls="dm-people-menu"></button>
           <button type="button" id="direct-export" class="icon-control" aria-label="Download direct message trace" title="Download trace (.bttrace)" hidden><svg class="glyph" aria-hidden="true"><use href="#i-download"></use></svg></button>
         </div>
@@ -84,7 +85,7 @@
     </div>
     <aside class="sidebar" id="sidebar" aria-label="Chat navigation">
       <div class="tray-divider" id="chat-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Chat list width" aria-controls="sidebar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="30" title="Drag to resize · Use left and right arrow keys"></div>
-      <header class="sidebar-header"><span id="brand-name">Belltower</span><strong id="workspace-name" hidden></strong><button type="button" id="manage-space" class="text-button" aria-controls="workspace-menu" aria-expanded="false" hidden>Folder</button></header>
+      <header class="sidebar-header"><span id="brand-name">Belltower</span></header>
       <button id="new-chat" class="new-chat" type="button"><svg class="glyph" aria-hidden="true"><use href="#i-edit"></use></svg>New chat</button>
       <div class="sidebar-content">
         <h2 id="chats-title">Chats</h2>
@@ -112,7 +113,7 @@
         <span class="settings-category">App</span>
         <a href="#settings/general" data-keywords="enter send timestamps approval tools"><svg class="glyph" aria-hidden="true"><use href="#i-settings"></use></svg>General</a>
         <a href="#settings/keys" data-keywords="providers models credentials web search fetch OpenSci Keychain"><svg class="glyph" aria-hidden="true"><use href="#i-key"></use></svg>API keys</a>
-        <a href="#settings/workspaces" data-keywords="connections host directory join create"><svg class="glyph" aria-hidden="true"><use href="#i-computer"></use></svg>Hosts</a>
+        <a href="#settings/workspaces" data-keywords="connections host directory join create folder rename delete sharing projects storage disk space limit reserve"><svg class="glyph" aria-hidden="true"><use href="#i-computer"></use></svg>Hosts</a>
         <small id="settings-no-match" role="status" hidden>No matching settings</small>
       </nav>
       <div class="settings-content">
@@ -135,6 +136,22 @@
         <section id="settings-workspaces" hidden><h2 tabindex="-1">Hosts</h2>
           <p class="section-hint">Choose where to run a chat or connect to another host.</p>
           <div id="workspace-directory"><a id="connections-directory" href="https://opensci.chat/connect/account">Open host directory</a></div>
+          <div id="folder-settings" class="settings-row" hidden>
+            <div>Current folder<strong id="workspace-name"></strong></div>
+            <div id="folder-actions"></div>
+          </div>
+          <form id="storage-settings" hidden>
+            <h3>Isolated folder storage</h3>
+            <p id="storage-summary" class="section-hint"></p>
+            <progress id="storage-used" aria-label="Folder storage used" hidden></progress>
+            <div id="storage-fields" hidden>
+              <label>Folder limit (MiB)<input id="storage-limit" type="number" min="1" max="1048576000" required></label>
+              <label>Keep free on this host (MiB)<input id="storage-reserve" type="number" min="0" max="1048576000" required></label>
+              <p class="section-hint">Chats in this folder share the limit. The reserve applies to all isolated folders on this host. Writes may briefly exceed the limit.</p>
+              <button class="control" type="submit" id="save-storage">Save limits</button>
+            </div>
+            <p id="storage-notice" role="status"></p>
+          </form>
         </section>
         <section id="settings-keys" hidden>
           <h2 tabindex="-1">API keys</h2>
@@ -198,8 +215,9 @@
         <div class="thread" id="direct-thread" aria-label="Messages" tabindex="0"></div>
         <form class="composer" id="direct-form">
           <div class="chat-context" role="group" aria-label="Direct message context">
-          <span class="workspace-caption"><svg class="glyph" aria-hidden="true"><use href="#i-computer"></use></svg><span id="dm-workspace-label"></span></span>
-        </div>
+            <span class="workspace-caption"><svg class="glyph" aria-hidden="true"><use href="#i-computer"></use></svg><span id="dm-workspace-label"></span></span>
+            <select id="direct-history" aria-label="Message history" hidden></select>
+          </div>
           <div class="compose-box">
           <textarea id="direct-input" aria-label="Direct message" rows="2"></textarea>
           <div class="compose-actions"><span class="local-note" id="direct-status" role="status"></span><button type="submit" id="direct-send" aria-label="Send direct message" disabled>↑</button></div>
@@ -274,7 +292,6 @@
       </div>
     </aside>
   </div>
-  <div id="workspace-menu" class="dropdown" popover="auto" aria-label="Manage folder"></div>
   <div id="account-menu" class="dropdown" role="menu" popover="auto" aria-label="Your account">
     <div class="account-identity"><strong id="account-menu-name"></strong><small id="account-menu-workspace"></small></div>
     <p id="account-usage" hidden></p>

@@ -1,7 +1,7 @@
 // Browser-local navigation for a recorded workspace and its prototype chats.
 import {messageId, workspacePath} from './live.mjs';
 
-import {$, button, dropdown, element, showPicker} from './dom.mjs';
+import {$, button, element, showPicker} from './dom.mjs';
 
 export function previewSpaces(recording) {
   const root = recording.sessions.find(v => v.session.session_id === recording.root);
@@ -30,16 +30,8 @@ export function previewSpaces(recording) {
 
 export function bindSpaces(current, available, createSpace, {defaultId, invite, remove, rename, deviceShare, guestFiles} = {}) {
   const dialog = $('spaces-dialog'), form = $('space-form'), list = $('space-list'), input = $('space-name');
-  const trigger = $('manage-space'), menu = $('workspace-menu'), actions = dropdown(menu);
+  const actions = $('folder-actions');
   let editing = false;
-  function label() {
-    $('workspace-name').textContent = current.name;
-    $('workspace-name').title = current.name;
-    const action = defaultId ? 'Projects' : current.native ? 'Sharing' : 'Folder';
-    trigger.textContent = action;
-    trigger.title = action+' · '+current.name;
-    trigger.setAttribute('aria-label',trigger.title);
-  }
   function show(title) {
     $('spaces-title').textContent = title;
     if (!dialog.open) dialog.showModal();
@@ -64,29 +56,28 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
   function showList(title,rows) {
     form.hidden = true; list.hidden = false; list.replaceChildren(...rows); show(title);
   }
-  function manage() {
-    const entry = (text, act) => button(text, () => { actions.close(); return act(); }, 'sidebar-item');
-    const rows = defaultId ? available().map(space => {
-      const row = entry(space.name, () => go(space));
+  if (defaultId) actions.append(button('Projects', () => {
+    const rows = available().map(space => {
+      const row = button(space.name, () => go(space), 'sidebar-item');
       if (space.id === current.id) row.setAttribute('aria-current','true');
       return row;
-    }) : [element('strong',current.name,'action-target')];
-    if (defaultId) rows.push(element('hr'), entry('New isolated folder',() => edit(false)));
-    if (deviceShare) {
-      if (current.sharing) rows.push(entry('Stop sharing…', async () => {
-        if (!confirm('Stop sharing “'+current.name+'”? Collaborators can reconnect if you share again.')) return;
-        try { await deviceShare('stop', {}); location.reload(); }
-        catch (error) { showList('Stop sharing',[element('p',error.message)]); }
-      }));
-    }
-    if (rename) rows.push(entry('Rename folder',() => edit(true)));
-    if (remove) rows.push(entry('Delete folder…',async () => {
-      if (!confirm('Delete “'+current.name+'” for everyone? Its chats, traces and shared files will be erased.')) return;
-      try { await remove(); location.assign(workspacePath); }
-      catch (error) { showList('Folder actions',[element('p',error.message)]); }
-    }));
-    menu.replaceChildren(...rows); actions.open(trigger);
-  }
+    });
+    rows.push(element('hr'), button('New isolated folder',() => edit(false),'sidebar-item'));
+    showList('Projects',rows);
+  },'control'));
+  if (deviceShare && current.sharing) actions.append(button('Stop sharing…', async () => {
+    if (!confirm('Stop sharing “'+current.name+'”? Collaborators can reconnect if you share again.')) return;
+    try { await deviceShare('stop', {}); location.reload(); }
+    catch (error) { showList('Stop sharing',[element('p',error.message)]); }
+  },'control'));
+  if (rename) actions.append(button('Rename folder',() => edit(true),'control'));
+  if (remove) actions.append(button('Delete folder…',async () => {
+    if (!confirm('Delete “'+current.name+'” for everyone? Its chats, traces and shared files will be erased.')) return;
+    try { await remove(); location.assign(workspacePath); }
+    catch (error) { showList('Folder actions',[element('p',error.message)]); }
+  },'control danger'));
+  $('folder-settings').hidden = !actions.childElementCount;
+  $('workspace-name').textContent = current.name;
   async function shareFromDevice(root) {
     const status = element('p','Connecting to OpenSci…');
     showList('Share this chat', [status]);
@@ -143,9 +134,6 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
       () => invitePeople(() => resolve(name.value.trim() || 'New chat')), 'control primary'));
     showList('Invite to '+title, rows);
   }
-  trigger.onclick = manage;
-  trigger.hidden = !(defaultId || rename || remove || (deviceShare && current.sharing));
-  $('workspace-name').hidden = true; $('brand-name').hidden = false; label();
   input.oninput = () => input.setCustomValidity('');
   form.onsubmit = async event => {
     event.preventDefault();
@@ -153,7 +141,12 @@ export function bindSpaces(current, available, createSpace, {defaultId, invite, 
     if (!name) { input.setCustomValidity('Enter a folder name.'); input.reportValidity(); return; }
     const submit = form.querySelector('[type=submit]'); submit.disabled = true;
     try {
-      if (editing) { await rename(name); current.name = name; label(); dialog.close(); }
+      if (editing) {
+        await rename(name);
+        current.name = name;
+        $('workspace-name').textContent = name;
+        dialog.close();
+      }
       else go(await createSpace(name));
     } catch (error) { input.setCustomValidity(error.message); input.reportValidity(); }
     finally { submit.disabled = false; }

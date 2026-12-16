@@ -19,12 +19,16 @@ use tokio::{
 mod download;
 mod file_download;
 mod files;
+mod internet;
+mod storage;
 mod terminal;
 pub use file_download::write_download;
 pub use files::{FILE_LIMIT, FilePreview};
 
 pub const CONTAINER_ROOT: &str = "/workspace";
 const WORKER: &str = "/usr/local/bin/bt-workspace";
+// Infrastructure must not resolve interpreters from the project's writable PATH.
+const PYTHON: &str = "/usr/local/bin/python3";
 const MAX_REPLY: u64 = 8 * 1024 * 1024;
 pub const PROJECT_TOOLS: [&str; 6] = ["read", "write", "edit", "list", "search", "shell"];
 
@@ -100,6 +104,9 @@ impl Engine {
 pub struct Container {
     engine: Option<Engine>,
     id: String,
+    offline: bool,
+    internet: Option<Arc<internet::Internet>>,
+    storage: storage::Storage,
     mutations: Arc<Mutex<()>>,
 }
 
@@ -176,10 +183,21 @@ impl Workspace {
         }
     }
     pub async fn attach(name: &str) -> Result<Self> {
-        Self::attach_on(name, None).await
+        // Manually supplied workers keep the operator's network policy.
+        Self::connect(
+            name,
+            None,
+            std::env::var("BT_WORKSPACE_NETWORK").as_deref() == Ok("controlled"),
+        )
+        .await
     }
 
     pub async fn attach_on(name: &str, engine: Option<Engine>) -> Result<Self> {
+        let controlled = std::env::var("BT_WORKSPACE_NETWORK").map_or(true, |v| v == "controlled");
+        Self::connect(name, engine, controlled).await
+    }
+
+    async fn connect(name: &str, engine: Option<Engine>, controlled: bool) -> Result<Self> {
         if name.is_empty()
             || name.starts_with('-')
             || !name
@@ -193,13 +211,25 @@ impl Workspace {
         let result = tokio::time::timeout(
             Duration::from_secs(15),
             Engine::docker(engine.as_ref())
-                .args(["container", "inspect", "--format", "{{.Id}}", name])
+                // Inspect attached networks. Hosts can change them after creation.
+                .args([
+                    "container",
+                    "inspect",
+                    "--format",
+                    r#"{{.Id}} {{if index .NetworkSettings.Networks "none"}}offline{{else}}network{{end}} {{range .Mounts}}{{if eq .Destination "/workspace"}}{{.Name}}{{end}}{{end}}"#,
+                    name,
+                ])
                 .kill_on_drop(true)
                 .output(),
         )
         .await
         .map_err(|_| BelltowerError::Config("container inspection timed out".into()))??;
-        let id = String::from_utf8_lossy(&result.stdout).trim().to_owned();
+        let output = String::from_utf8_lossy(&result.stdout);
+        let output = output.trim();
+        let mut parts = output.split_whitespace();
+        let id = parts.next().unwrap_or_default();
+        let offline = parts.next() == Some("offline");
+        let volume = parts.next().unwrap_or(id);
         if !result.status.success() || id.len() != 64 || !id.bytes().all(|c| c.is_ascii_hexdigit())
         {
             return Err(BelltowerError::Config(format!(
@@ -207,9 +237,24 @@ impl Workspace {
                 String::from_utf8_lossy(&result.stderr).trim()
             )));
         }
+        if controlled && !offline {
+            return Err(BelltowerError::Config(
+                "Controlled internet requires a worker with networking disabled.".into(),
+            ));
+        }
+        let internet = if controlled {
+            Some(Arc::new(
+                internet::Internet::start(engine.as_ref(), id).await?,
+            ))
+        } else {
+            None
+        };
         let container = Container {
             engine,
-            id,
+            id: id.to_owned(),
+            offline,
+            internet,
+            storage: storage::Storage::new(volume),
             mutations: Arc::default(),
         };
         container
@@ -219,6 +264,15 @@ impl Workspace {
                 "Cannot attach to workspace container {name}. It must run a Belltower worker supporting --project . at /workspace. {error}"
             )))?;
         Ok(Self::Container(container))
+    }
+
+    /// True only for an explicitly disconnected worker.
+    pub fn shell_offline(&self) -> bool {
+        matches!(self, Self::Container(c) if c.offline && !c.connected())
+    }
+
+    pub fn shell_proxy(&self) -> bool {
+        matches!(self, Self::Container(c) if c.connected())
     }
 
     pub fn container_id(&self) -> Option<&str> {
@@ -364,14 +418,32 @@ impl Workspace {
 }
 
 impl Container {
+    fn connected(&self) -> bool {
+        self.internet.as_ref().is_some_and(|i| i.active())
+    }
+
     /// All container operations start from a directory opened inside the workspace volume.
-    fn command(&self, root: &Utf8Path, program: &str) -> std::io::Result<Command> {
+    fn command(
+        &self,
+        root: &Utf8Path,
+        program: &str,
+        write: Option<WriteAccess>,
+    ) -> std::io::Result<Command> {
         let root = container_project(root)?;
         let mut command = Engine::docker(self.engine.as_ref());
-        command.args(["exec", "-i", "--workdir", CONTAINER_ROOT, &self.id]);
+        command.args(["exec", "-i", "--workdir", CONTAINER_ROOT]);
+        if matches!(write, Some(WriteAccess::Command | WriteAccess::Terminal))
+            && let Some(internet) = self.internet.as_ref().filter(|i| i.active())
+        {
+            internet.configure(&mut command);
+        }
+        command.arg(&self.id);
+        if let Some(access) = write {
+            self.storage.guard(&mut command, access)?;
+        }
         if root != CONTAINER_ROOT {
             command.args([
-                "python3",
+                PYTHON,
                 "-I",
                 "-c",
                 include_str!("project_dir.py"),
@@ -395,7 +467,20 @@ impl Container {
         request: &WorkspaceRequest,
         cancellation: Option<CancellationSignal>,
     ) -> Result<T> {
-        let mut command = self.command(root, WORKER)?;
+        let write = match request {
+            WorkspaceRequest::Execute { name, .. } if name == "shell" => Some(WriteAccess::Command),
+            WorkspaceRequest::Write { arguments, .. } => Some(WriteAccess::File(
+                arguments["content"].as_str().map_or(0, str::len),
+            )),
+            WorkspaceRequest::Execute {
+                name, arguments, ..
+            } if name == "edit" => Some(WriteAccess::File(
+                arguments["replace"].as_str().map_or(0, str::len),
+            )),
+            WorkspaceRequest::CreateChatFolder => Some(WriteAccess::File(4096)),
+            _ => None,
+        };
+        let mut command = self.command(root, WORKER, write)?;
         let timeout = match request {
             WorkspaceRequest::Execute {
                 timeout_seconds, ..
@@ -421,7 +506,7 @@ impl Container {
         let mut bytes = serde_json::to_vec(request)?;
         bytes.push(b'\n');
         let exchange = async {
-            stdin.write_all(&bytes).await?;
+            let sent = stdin.write_all(&bytes).await;
             let mut reply = Vec::new();
             let mut errors = Vec::new();
             let read = async {
@@ -433,6 +518,10 @@ impl Container {
                     return Err(BelltowerError::Tool("workspace reply too large".into()));
                 }
                 let status = child.wait().await?;
+                if status.code() == Some(75) {
+                    return Err(BelltowerError::Tool(storage::FULL.into()));
+                }
+                sent?;
                 if !status.success() {
                     return Err(BelltowerError::Tool(format!(
                         "workspace worker failed ({status}): {}",
@@ -458,6 +547,12 @@ impl Container {
     }
 }
 
+enum WriteAccess {
+    Command,
+    Terminal,
+    File(usize),
+}
+
 struct ContainerTool {
     inner: Arc<dyn ToolExecutor>,
     container: Container,
@@ -466,7 +561,16 @@ struct ContainerTool {
 
 impl ToolExecutor for ContainerTool {
     fn spec(&self) -> ToolSpec {
-        self.inner.spec()
+        let mut spec = self.inner.spec();
+        if self.container.connected() && spec.name == "shell" {
+            spec.description.push_str(" Public HTTP, HTTPS and SOCKS5h connections use the configured proxy environment. Use proxy-aware clients for package downloads. Direct networking, local networks and direct DNS are unavailable.");
+        } else if self.container.offline && spec.name == "shell" {
+            spec.description.push_str(&format!(
+                " This shell has no internet access. Package downloads and external DNS lookups will fail. If available, web_fetch can save HTTPS files up to {} MiB each. For larger toolchains, check for a local installation or ask the host to provide one.",
+                FILE_LIMIT / (1024 * 1024)
+            ));
+        }
+        spec
     }
     fn approval_requirement(&self, args: &Value) -> ApprovalRequirement {
         self.inner.approval_requirement(args)
@@ -509,6 +613,33 @@ impl ToolExecutor for ContainerTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disconnected_workers_advertise_the_shell_network_limit() {
+        assert!(!Workspace::Local.shell_offline());
+        for offline in [true, false] {
+            let tool = ContainerTool {
+                inner: Arc::new(bt_tools::ShellTool::default()),
+                container: Container {
+                    engine: None,
+                    id: "a".repeat(64),
+                    offline,
+                    internet: None,
+                    storage: storage::Storage::new("test"),
+                    mutations: Arc::default(),
+                },
+                timeout_seconds: 1,
+            };
+            assert_eq!(
+                tool.spec().description.contains("no internet access"),
+                offline
+            );
+            assert_eq!(
+                Workspace::Container(tool.container).shell_offline(),
+                offline
+            );
+        }
+    }
 
     #[test]
     fn a_container_project_must_name_the_volume_or_a_folder_inside_it() {

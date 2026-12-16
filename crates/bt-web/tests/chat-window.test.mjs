@@ -106,6 +106,23 @@ test('closing, clearing or replacing a search restores the live chat and cancels
   search.reset();
 });
 
+test('pending messages show the original text and attachments until dispatch, then render only once', () => {
+  const message = {role:'User', participant:'Pat', parts:[
+    {Text:{text:'Check this figure\nagainst the data.'}}, {Image:{image:{hash:'plot'}}}
+  ]};
+  const pending = event(7, {SessionQueuedMessageEnqueued:{message}});
+  const [bubble] = conversation([pending]);
+  assert.equal(bubble.type, 'message');
+  assert.equal(bubble.queued, 'Queued');
+  assert.equal(bubble.text, message.parts[0].Text.text);
+  assert.equal(bubble.author, 'Pat');
+  assert.deepEqual(bubble.images, [{hash:'plot'}]);
+  const resolved = event(8, {SessionQueuedMessageResolved:{queue_event_id:pending.event_id, outcome:'Dispatched'}});
+  const history = conversation([pending, resolved, event(9, {MessageAppended:{message}})]);
+  assert.deepEqual(history.filter(b => b.type === 'message').map(b => b.text), [bubble.text]);
+  assert.ok(!history.some(b => b.queued));
+});
+
 test('the pending queue anchor offers retry after failure until its resolution arrives', () => {
   const enqueued = event(1, {SessionQueuedMessageEnqueued:{message:{participant:'Pat'}}});
   const failed = event(100, {TurnFinished:{status:'failed'}});

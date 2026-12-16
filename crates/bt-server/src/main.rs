@@ -93,6 +93,9 @@ struct Args {
     /// Execute project tools in this existing Docker container at /workspace.
     #[arg(long)]
     workspace_container: Option<String>,
+    /// Private host journal for direct messages. No execution routes or filesystem.
+    #[arg(long, hide = true, requires_all = ["join_token_file", "database"], conflicts_with_all = ["workspace_container", "native_only", "desktop", "web", "manage_keys", "connection"])]
+    messages_only: bool,
     /// Restrict all sessions and model discovery to this configured connection.
     #[arg(long)]
     connection: Option<String>,
@@ -205,7 +208,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let desktop = args.desktop;
     let result = tokio::select! {
-        result=serve(args,&session)=>return result,
+        result = serve(args, &session) => {
+            // The Mac shell handles a second copy separately from account expiry.
+            if desktop
+                && let Err(error) = &result
+                && let Some(bt_core::BelltowerError::JournalInUse(_)) = error.downcast_ref()
+            {
+                std::process::exit(75);
+            }
+            return result;
+        }
         result=account.watch(&session)=>result,
     };
     if desktop {
@@ -223,9 +235,6 @@ fn open_state(
 ) -> Result<AppState, Box<dyn std::error::Error>> {
     if workspace.model_only() {
         config.mcp.servers.clear();
-        eprintln!(
-            "Chat only · isolated tools are unavailable. Choose a private host folder to work directly with files."
-        );
     }
     if database_path != ":memory:" {
         let path = std::path::Path::new(&database_path);
@@ -241,8 +250,15 @@ fn open_state(
         BelltowerRuntime::open_with_workspace(config, database_path, workspace)?
             .with_replay_sizer_for_profile(bt_providers::reasoning_replay_sizer),
     );
-    let state = AppState { runtime, token };
+    Ok(AppState { runtime, token })
+}
 
+fn start_agent_app(state: &AppState) -> Result<Router, Box<dyn std::error::Error>> {
+    if state.runtime.workspace().model_only() {
+        eprintln!(
+            "Chat only · isolated tools are unavailable. Choose a private host folder to work directly with files."
+        );
+    }
     let recovered_agent_turns = agent_tools::recover_pending_agent_turns(state.clone())?;
     if recovered_agent_turns > 0 {
         tracing::info!(
@@ -252,7 +268,7 @@ fn open_state(
     }
     agent_tools::spawn_wake_pump(state.clone());
     billing::spawn_reconciliation(state.runtime.clone());
-    Ok(state)
+    Ok(build_app(state.clone(), model_catalog(state)))
 }
 
 async fn serve(
@@ -300,6 +316,7 @@ async fn serve(
     trace.mark("runtime.open.start");
     let workspace = match &args.workspace_container {
         Some(name) => bt_workspace::Workspace::attach(name).await?,
+        None if args.messages_only => bt_workspace::Workspace::ModelOnly,
         None if args.native_only => bt_workspace::Workspace::Local,
         None if !args.web && std::env::var("BELLTOWER_TRUSTED_NATIVE").as_deref() == Ok("1") => {
             bt_workspace::Workspace::Local
@@ -355,7 +372,7 @@ async fn serve(
         identity::register_gateway(token.to_string());
     }
     let endpoint_auth_token_path = server_auth_token_path_for_url(&server_url)?;
-    if !args.desktop {
+    if !args.desktop && !args.messages_only {
         trace.mark("auth_token.write.start");
         write_auth_token(endpoint_auth_token_path.as_std_path(), &token)?;
         if !args.native_only
@@ -367,7 +384,19 @@ async fn serve(
         trace.mark("auth_token.write.done");
     }
     trace.mark("server.ready");
-    let mut app = build_app(state.clone(), model_catalog(&state));
+    if args.messages_only {
+        let app = message_routes()
+            .route("/health", get(health))
+            .route("/sessions", post(create_session))
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                require_bearer_token,
+            ))
+            .with_state(state);
+        axum::serve(listener, app).await?;
+        return Ok(());
+    }
+    let mut app = start_agent_app(&state)?;
     let mut secondary = Vec::new();
     if owner_folders && !matches!(state.runtime.workspace(), bt_workspace::Workspace::Local) {
         let native = open_state(
@@ -377,7 +406,7 @@ async fn serve(
             bt_workspace::Workspace::Local,
             token.clone(),
         )?;
-        let routes = build_app(native.clone(), model_catalog(&native));
+        let routes = start_agent_app(&native)?;
         app = app.nest("/native", routes.clone());
         if args.desktop {
             secondary.push((native, routes));
@@ -395,7 +424,7 @@ async fn serve(
                 bt_workspace::Workspace::ModelOnly,
                 token,
             )?;
-            let routes = build_app(history.clone(), model_catalog(&history));
+            let routes = start_agent_app(&history)?;
             secondary.push((history, routes));
         }
         return desktop::serve(listener, app, state, secondary).await;
@@ -446,16 +475,49 @@ fn model_catalog(state: &AppState) -> ModelCatalog {
     )
 }
 
+fn message_routes() -> Router<AppState> {
+    Router::new()
+        .route("/sessions/{session_id}/location", get(session_location))
+        .route("/sessions/{session_id}/images/{hash}", get(session_image))
+        .route("/sessions/{session_id}/chat", post(post_chat))
+        .route("/sessions/{session_id}/chat/search", get(chat_read::search))
+        .route(
+            "/sessions/{session_id}/chat/history",
+            get(chat_read::history),
+        )
+        .route("/sessions/{session_id}/chat/window", get(chat_read::window))
+        .route(
+            "/sessions/{session_id}/chat/events/{event_id}",
+            get(chat_read::source),
+        )
+        .route(
+            "/sessions/{session_id}/task.bttrace",
+            get(exports::task_archive),
+        )
+        .route(
+            "/sessions/{session_id}/events/stream",
+            get(stream_session_events),
+        )
+}
+
 fn build_app(state: AppState, catalogs: ModelCatalog) -> Router {
-    let protected = Router::new()
+    let protected = message_routes()
+        .route(
+            "/sessions/{session_id}/subagents/stream",
+            get(stream_subagents),
+        )
+        .route("/connections", get(connections))
         .route("/chats", get(list_chats))
         .route("/projects", get(workspace_files::projects))
+        .route(
+            "/storage",
+            get(workspace_files::storage).post(workspace_files::update_storage),
+        )
         .route("/sessions", post(create_session).get(list_sessions))
         .route(
             "/sessions/{session_id}",
             get(get_session).post(update_session),
         )
-        .route("/sessions/{session_id}/location", get(session_location))
         .route(
             "/sessions/{session_id}/approvals",
             get(task_pending_approvals),
@@ -475,18 +537,6 @@ fn build_app(state: AppState, catalogs: ModelCatalog) -> Router {
                 )),
         )
         .route("/sessions/{session_id}/budget", post(update_session_budget))
-        .route("/sessions/{session_id}/images/{hash}", get(session_image))
-        .route("/sessions/{session_id}/chat", post(post_chat))
-        .route("/sessions/{session_id}/chat/search", get(chat_read::search))
-        .route(
-            "/sessions/{session_id}/chat/history",
-            get(chat_read::history),
-        )
-        .route("/sessions/{session_id}/chat/window", get(chat_read::window))
-        .route(
-            "/sessions/{session_id}/chat/events/{event_id}",
-            get(chat_read::source),
-        )
         .route("/sessions/{session_id}/usage", get(session_usage))
         .route("/sessions/{session_id}/task-usage", get(task_usage))
         .route("/sessions/{session_id}/message", post(send_message))
@@ -539,10 +589,6 @@ fn build_app(state: AppState, catalogs: ModelCatalog) -> Router {
             "/sessions/{session_id}/export/otlp/push",
             post(push_otlp_export),
         )
-        .route(
-            "/sessions/{session_id}/task.bttrace",
-            get(exports::task_archive),
-        )
         .route("/sessions/{session_id}/events", get(session_events))
         .route("/sessions/{session_id}/turns", get(session_turns))
         .route(
@@ -567,10 +613,6 @@ fn build_app(state: AppState, catalogs: ModelCatalog) -> Router {
         .route("/sessions/{session_id}/lineage", get(session_lineage))
         .route("/sessions/{session_id}/workflow", get(session_workflow))
         .route("/sessions/{session_id}/tree", get(session_tree))
-        .route(
-            "/sessions/{session_id}/events/stream",
-            get(stream_session_events),
-        )
         .route("/sessions/{session_id}/messages", get(session_messages))
         .route("/sessions/{session_id}/cancel", post(cancel_session))
         .merge(terminal::routes())
@@ -583,7 +625,6 @@ fn build_app(state: AppState, catalogs: ModelCatalog) -> Router {
             "/sessions/{session_id}/commands/shell",
             post(run_shell_command),
         )
-        .route("/connections", get(connections))
         .route("/server/info", get(server_info))
         .route("/status/inspect", get(status_inspection))
         .route("/mcp", get(mcp_inventory))
@@ -1012,21 +1053,30 @@ async fn list_chats(
     Query(query): Query<ChatListQuery>,
 ) -> Result<Json<ListSessionsResponse>, ApiError> {
     let mut sessions = state.runtime.list_chats()?;
-    let mut incoming = query
+    let mut activity = query
         .activity_for
         .as_ref()
-        .map(|p| state.runtime.incoming_chat_heads(p))
+        .map(|p| state.runtime.chat_activity(p))
         .transpose()?;
     if let Some(others) = secondary {
         for (other, _) in others.0.0.iter() {
             sessions.extend(other.runtime.list_chats()?);
-            if let (Some(map), Some(p)) = (&mut incoming, &query.activity_for) {
-                map.extend(other.runtime.incoming_chat_heads(p)?);
+            if let (Some(map), Some(p)) = (&mut activity, &query.activity_for) {
+                let more = other.runtime.chat_activity(p)?;
+                map.incoming.extend(more.incoming);
+                map.empty.extend(more.empty);
             }
         }
         sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
     }
-    Ok(Json(ListSessionsResponse { sessions, incoming }))
+    let (incoming, empty) = activity
+        .map(|a| (Some(a.incoming), a.empty))
+        .unwrap_or_default();
+    Ok(Json(ListSessionsResponse {
+        sessions,
+        incoming,
+        empty,
+    }))
 }
 
 async fn list_sessions(
@@ -1036,6 +1086,7 @@ async fn list_sessions(
     Ok(Json(ListSessionsResponse {
         sessions,
         incoming: None,
+        empty: vec![],
     }))
 }
 
@@ -1625,40 +1676,69 @@ async fn stream_session_events(
 ) -> Result<impl IntoResponse, ApiError> {
     let _ = require_session(&state, session_id)?;
 
-    let last_event_id = parse_last_event_id(&headers);
+    let cursor = parse_last_event_id(&headers).unwrap_or_default();
+    Ok(stream_events(state, HashMap::from([(session_id, cursor)])))
+}
+
+async fn stream_subagents(
+    State(state): State<AppState>,
+    Path(root): Path<SessionId>,
+    Query(cursors): Query<HashMap<SessionId, i64>>,
+) -> Result<impl IntoResponse, ApiError> {
+    // The gateway authorized only the root in the path. Check the entire
+    // subscription before sending any events, including nested agents.
+    if cursors.is_empty() || cursors.values().any(|cursor| *cursor < 0) {
+        return Err(bt_core::BelltowerError::Protocol(
+            "Expected subagent IDs and journal cursors".into(),
+        )
+        .into());
+    }
+    for &id in cursors.keys() {
+        let session = require_session(&state, id)?;
+        if id == root || state.runtime.session_location(session)?.root_session_id != root {
+            return Err(not_found_error("session").into());
+        }
+    }
+    Ok(stream_events(state, cursors))
+}
+
+fn stream_events(state: AppState, mut cursors: HashMap<SessionId, i64>) -> impl IntoResponse {
     let mut receiver = state.runtime.subscribe();
 
     let stream = stream! {
-        let mut last_seen = last_event_id;
-        let mut observed = last_event_id.unwrap_or_default();
+        // Broadcast order is journal-wide. Replay order and acknowledgements
+        // belong to each session independently.
+        let mut observed = 0_i64;
         let mut replay_required = true;
 
         loop {
             if replay_required {
-                loop {
-                    let replay = match state.runtime.replay_events_after(session_id, last_seen, 500) {
-                        Ok(replay) => replay,
-                        Err(error) => {
-                            yield Ok::<Event, Infallible>(sse_error_event_for(
-                                last_seen.unwrap_or_default(),
-                                ErrorClass::Runtime,
-                                "replay_failed",
-                                error.to_string(),
-                                true,
-                            ));
-                            return;
+                for (&session_id, last_seen) in &mut cursors {
+                    loop {
+                        let replay = match state.runtime.replay_events_after(session_id, Some(*last_seen), 500) {
+                            Ok(replay) => replay,
+                            Err(error) => {
+                                yield Ok::<Event, Infallible>(sse_error_event_for(
+                                    *last_seen,
+                                    ErrorClass::Runtime,
+                                    "replay_failed",
+                                    error.to_string(),
+                                    true,
+                                ));
+                                return;
+                            }
+                        };
+                        let replay_len = replay.len();
+                        for event in replay {
+                            if let Some(seq) = event.seq_id { *last_seen = seq; }
+                            yield Ok::<Event, Infallible>(sse_event_for(event));
                         }
-                    };
-                    let replay_len = replay.len();
-                    for event in replay {
-                        last_seen = event.seq_id.or(last_seen);
-                        yield Ok::<Event, Infallible>(sse_event_for(event));
-                    }
-                    if replay_len < 500 {
-                        break;
+                        if replay_len < 500 {
+                            break;
+                        }
                     }
                 }
-                observed = observed.max(last_seen.unwrap_or_default());
+                observed = observed.max(cursors.values().copied().min().unwrap_or_default());
                 replay_required = false;
             }
 
@@ -1678,10 +1758,9 @@ async fn stream_session_events(
                         replay_required = true;
                         continue;
                     }
-                    if event.session_id != session_id {
-                        continue;
-                    }
-                    last_seen = Some(seq_id);
+                    let Some(last_seen) = cursors.get_mut(&event.session_id) else { continue; };
+                    if seq_id <= *last_seen { continue; }
+                    *last_seen = seq_id;
                     yield Ok::<Event, Infallible>(sse_event_for(event));
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
@@ -1693,7 +1772,7 @@ async fn stream_session_events(
         }
     };
 
-    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 async fn session_messages(

@@ -13,8 +13,24 @@ if [ "${1:-}" = --dev ]; then
   ln -s "$root/data" "$1/Contents/Resources/data"
 fi
 xcrun clang -fobjc-arc -mmacosx-version-min=13.0 -framework Cocoa -framework WebKit -framework Security \
-  "$here/macos/navigation_test.m" "$here/macos/WorkspaceDirectory.m" -o "$out/test"
+  "$here/macos/navigation_test.m" "$here/macos/WorkspaceDirectory.m" "$here/macos/CommandLineTools.m" -o "$out/test"
 env -i PATH="$PATH" HOME="$out" TMPDIR="$TMPDIR" BELLTOWER_WEB_DEV="$dev" BELLTOWER_AUTH_STORE=file BELLTOWER_TRUSTED_NATIVE=1 \
   BELLTOWER_ACCOUNT_ORIGIN="${BELLTOWER_ACCOUNT_ORIGIN:?use the with_account.py fixture}" \
   BELLTOWER_ACCOUNT_CA_FILE="$BELLTOWER_ACCOUNT_CA_FILE" BELLTOWER_ACCOUNT_DIR="$BELLTOWER_ACCOUNT_DIR" \
   BELLTOWER_CONFIG_DIR="$out/profile" "$out/test" "$here" "$@"
+if [ "$dev" = 0 ] && [ "$#" -gt 0 ]; then
+  # Exercise the links installed by Settings in the disposable home. A fresh
+  # account is needed because the WebKit scenario finishes by signing out.
+  bin="$out/CLI home Ω/.local/bin"
+  "$bin/bt-record" --help >/dev/null
+  "$bin/belltower" --version
+  # Force a failure if the launcher uses helpers near the link, or on PATH.
+  ln -s /usr/bin/false "$bin/bt-server"
+  ln -s /usr/bin/false "$bin/bt-tui"
+  export PATH="$bin:$PATH"
+  # Test the no-engine path without provisioning a VM in the throwaway home.
+  unset DOCKER_CONTEXT BELLTOWER_WORKER_IMAGE
+  export DOCKER_HOST="unix://$out/no-engine.sock"
+  BT_SERVER_BIN="$1/Contents/Helpers/bt-server" python3 "$here/../routed-host/with_account.py" \
+    python3 "$here/../routed-host/test_first_chat.py" "$bin/belltower"
+fi

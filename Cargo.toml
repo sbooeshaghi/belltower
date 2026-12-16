@@ -27,7 +27,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.1.23"
+version = "0.1.24"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/sbooeshaghi/belltower"
@@ -46,6 +46,8 @@ fs2 = "0.4.3"
 flate2 = { version = "1.1.9", default-features = false, features = ["rust_backend"] }
 htmd = "0.7"
 ignore = "0.4.24"
+if-addrs = "0.14"
+ipnet = "2"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 infer = { version = "0.22.0", default-features = false }
 keyring = "3.6.3"

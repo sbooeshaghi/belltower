@@ -114,6 +114,8 @@ async fn open(
         );
         child
     };
+    let offline = state.runtime.workspace().shell_offline();
+    let proxy = state.runtime.workspace().shell_proxy();
     let mut recording = Recording {
         id,
         connections,
@@ -122,11 +124,11 @@ async fn open(
         branch: request.branch_id,
         reason: "Disconnected",
     };
-    recording.record("open", serde_json::json!({"participant":request.participant,"cols":request.cols,"rows":request.rows}).to_string())?;
+    recording.record("open", serde_json::json!({"participant":request.participant,"cols":request.cols,"rows":request.rows,"offline":offline}).to_string())?;
     let mut stdin = child.stdin.take().expect("piped terminal input");
     let mut stdout = child.stdout.take().expect("piped terminal output");
     let output = async_stream::stream! {
-        yield Ok::<String,Infallible>(format!("{{\"id\":\"{id}\"}}\n"));
+        yield Ok::<String,Infallible>(format!("{}\n",serde_json::json!({"id":id, "offline":offline,"proxy":proxy})));
         let mut buffer = [0u8; 16384];
         let mut sent = 0usize;
         let mut heartbeat = tokio::time::interval(Duration::from_secs(5));

@@ -22,8 +22,19 @@ pub(crate) enum TuiLaunchMode {
     ResumePicker,
 }
 
+fn launcher_path() -> std::io::Result<PathBuf> {
+    let path = std::env::current_exe()?;
+    // macOS can report the link in ~/.local/bin. Resolve it before looking
+    // for helpers so a different installation cannot supply the server or TUI.
+    if cfg!(target_os = "macos") {
+        path.canonicalize()
+    } else {
+        Ok(path)
+    }
+}
+
 pub(crate) fn service_available() -> bool {
-    std::env::current_exe().is_ok_and(|path| {
+    launcher_path().is_ok_and(|path| {
         path.with_file_name("belltower-host")
             .join("gateway")
             .is_file()
@@ -31,7 +42,7 @@ pub(crate) fn service_available() -> bool {
 }
 
 pub(crate) fn run_service(action: &str, state: Option<PathBuf>) -> Result<()> {
-    let resources = std::env::current_exe()?.with_file_name("belltower-host");
+    let resources = launcher_path()?.with_file_name("belltower-host");
     let helper = resources.join("gateway");
     if !helper.is_file() {
         return Err(BelltowerError::Config(
@@ -214,7 +225,7 @@ pub(crate) fn binary_filename_for_suffix(name: &str, suffix: &str) -> String {
 }
 
 fn sibling_binary(name: &str) -> Option<PathBuf> {
-    let current = std::env::current_exe().ok()?;
+    let current = launcher_path().ok()?;
     let dir = current.parent()?;
     let candidate = dir.join(binary_filename(name));
     if candidate.exists() {
@@ -399,7 +410,7 @@ pub(crate) fn should_prefer_workspace_helpers() -> bool {
     let Some(workspace_root) = workspace_root() else {
         return false;
     };
-    let Some(current_exe) = std::env::current_exe().ok() else {
+    let Some(current_exe) = launcher_path().ok() else {
         return false;
     };
     should_prefer_workspace_helpers_for(&current_exe, Some(&workspace_root))
@@ -436,7 +447,7 @@ fn workspace_helper_mode_for_current_process(
     let Some(workspace_root) = workspace_root() else {
         return WorkspaceHelperMode::NotWorkspace;
     };
-    let Some(current_exe) = std::env::current_exe().ok() else {
+    let Some(current_exe) = launcher_path().ok() else {
         return WorkspaceHelperMode::NotWorkspace;
     };
     let sibling_usable = sibling_binary(binary_name).as_ref().is_some_and(|path| {

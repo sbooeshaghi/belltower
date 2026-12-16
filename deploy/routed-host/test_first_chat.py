@@ -126,7 +126,9 @@ def first_chat_fixture():
 def check(executable):
     import tomllib
 
-    executable = Path(executable).resolve()
+    # Preserve the user's entry point. On macOS the installed command can be
+    # a symlink and the launcher itself must find the bundled helpers.
+    executable = Path(executable).absolute()
     hosted = (executable.parent / "belltower-host/gateway").is_file()
     if os.environ.get("BT_TEST_LINUX_BUNDLE"):
         assert hosted, "Packaged Linux releases must exercise the host setup path"

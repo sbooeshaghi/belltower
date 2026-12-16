@@ -5776,6 +5776,109 @@ async fn workflow_route_reports_parent_child_runtime_state() {
 }
 
 #[tokio::test]
+async fn subagent_stream_replays_each_cursor_and_rejects_mixed_tasks() {
+    let server = spawn_server(BelltowerConfig::from_embedded().unwrap()).await;
+    let runtime = &server.runtime;
+    let client = Client::new();
+    let create = || {
+        runtime
+            .create_session(
+                "/tmp/project".into(),
+                ConnectionId::new("local"),
+                None,
+                SessionToolMode::Extended,
+                None,
+                None,
+            )
+            .unwrap()
+    };
+    let (root, branch) = create();
+    let (other, _) = create();
+    let (a, first) = runtime
+        .spawn_child_session(
+            root.session_id,
+            branch.branch_id,
+            None,
+            "first".into(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let (b, nested) = runtime
+        .spawn_child_session(
+            a.session_id,
+            first.branch_id,
+            None,
+            "nested".into(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let path = format!("sessions/{}/subagents/stream", root.session_id);
+    let a0 = runtime
+        .append_message(&a, &first, Role::User, "before")
+        .unwrap();
+    let a1 = runtime
+        .append_message(&a, &first, Role::Assistant, "replay")
+        .unwrap();
+    let b0 = runtime
+        .append_message(&b, &nested, Role::User, "already seen")
+        .unwrap();
+    for invalid in [other.session_id, root.session_id] {
+        let response = server
+            .request(
+                &client,
+                Method::GET,
+                &format!("{path}?{}={a0}&{invalid}=0", a.session_id),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+    let response = server
+        .request(
+            &client,
+            Method::GET,
+            &format!("{path}?{}={a0}&{}={b0}", a.session_id, b.session_id),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut reader = SseReader::new(response);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        assert_eq!(reader.next().await.id, a1);
+        runtime
+            .append_message(&root, &branch, Role::User, "parent on its own stream")
+            .unwrap();
+        let b1 = runtime
+            .append_message(&b, &nested, Role::Assistant, "live")
+            .unwrap();
+        let a2 = runtime
+            .append_message(&a, &first, Role::Assistant, "also live")
+            .unwrap();
+        let b2 = runtime
+            .append_message(&b, &nested, Role::Assistant, "later")
+            .unwrap();
+        // Replay can interleave siblings in either order. Within a session
+        // every event must arrive exactly once in journal order.
+        let mut ids = vec![
+            reader.next().await.id,
+            reader.next().await.id,
+            reader.next().await.id,
+        ];
+        assert!(ids.contains(&a2));
+        ids.retain(|id| *id != a2);
+        assert_eq!(ids, [b1, b2]);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn agent_messaging_is_scoped_to_one_lineage_tree() {
     let server = spawn_server(BelltowerConfig::from_embedded().expect("config")).await;
     let runtime = &server.runtime;

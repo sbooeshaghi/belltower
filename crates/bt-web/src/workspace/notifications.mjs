@@ -1,18 +1,19 @@
 // A badge means the conversation has an incoming message after its read position.
 // Only sequence numbers are persisted. Each chat has its own key so two tabs can
 // mark different conversations read without overwriting one another.
-export function messageNotices(prefix, storage, render) {
+export function messageNotices(prefix, storage, render, directPrefix = prefix) {
   let heads = new Map(), unread = new Set(), notice = null, previous = '', loaded = false;
   const memory = new Map();
+  const storageKey = key => (key.startsWith('dm/') || key === 'dm-started' ? directPrefix : prefix) + key;
   function value(key) {
     const known = memory.get(key) || 0;
-    try { return Math.max(known, Number(storage?.getItem(prefix+key)) || 0); }
+    try { return Math.max(known, Number(storage?.getItem(storageKey(key))) || 0); }
     catch { return known; }
   }
   function remember(key, seq) {
     if (seq <= value(key)) return;
     memory.set(key, seq);
-    try { storage?.setItem(prefix+key, String(seq)); } catch {}
+    try { storage?.setItem(storageKey(key), String(seq)); } catch {}
   }
   function refresh() {
     unread = new Set([...heads].filter(([key, seq]) => seq > value(key)).map(([key]) => key));
@@ -30,17 +31,23 @@ export function messageNotices(prefix, storage, render) {
     }
   }
   function update(listing, visible) {
-    if (!listing.incoming) return;
+    if (!listing.incoming && !listing.direct_incoming) return;
     const next = new Map();
     for (const [kind, incoming] of [['chat', listing.incoming], ['dm', listing.direct_incoming || {}]]) {
+      if (!incoming) {
+        for (const [key, seq] of heads) if (key.startsWith(kind+'/')) next.set(key,seq);
+        continue;
+      }
       for (const [id, seq] of Object.entries(incoming)) {
         if (Number.isSafeInteger(seq) && seq > 0) next.set(kind+'/'+id, seq);
       }
+      const start = kind === 'dm' && directPrefix !== prefix ? 'dm-started' : 'started';
+      if (!value(start)) {
+        for (const [key, seq] of next) if (key.startsWith(kind+'/')) remember(key, seq);
+      }
     }
-    if (!loaded && !value('started')) {
-      for (const [key, seq] of next) remember(key, seq);
-      remember('started', 1);
-    }
+    if (listing.incoming) remember('started', 1);
+    if (listing.direct_incoming && directPrefix !== prefix) remember('dm-started', 1);
     if (visible) read(visible.key, visible.through);
     let newest = 0;
     for (const [key, seq] of next) {

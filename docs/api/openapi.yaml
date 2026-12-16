@@ -6706,6 +6706,53 @@
         ],
         "type": "object"
       },
+      "StorageLimits": {
+        "additionalProperties": false,
+        "description": "Host-owned limits for an isolated volume, shared by all chats using it.",
+        "properties": {
+          "folder_mib": {
+            "format": "uint64",
+            "maximum": 1048576000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "reserve_mib": {
+            "format": "uint64",
+            "maximum": 1048576000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "folder_mib",
+          "reserve_mib"
+        ],
+        "type": "object"
+      },
+      "StorageStatus": {
+        "properties": {
+          "free_bytes": {
+            "description": "The smaller of available worker and controller disk space.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/StorageLimits"
+          },
+          "used_bytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "limits",
+          "used_bytes",
+          "free_bytes"
+        ],
+        "type": "object"
+      },
       "TaskApprovalEvents": {
         "items": {
           "$ref": "#/components/schemas/EventEnvelope"
@@ -7282,7 +7329,7 @@
   "info": {
     "description": "Public HTTP and SSE API for Belltower clients.",
     "title": "Belltower Server API",
-    "version": "0.1.23"
+    "version": "0.1.24"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -10285,6 +10332,68 @@
         ]
       }
     },
+    "/sessions/{session_id}/subagents/stream": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Each query key is a descendant session UUID. Its value is the last applied journal sequence for that session.",
+            "explode": true,
+            "in": "query",
+            "name": "cursors",
+            "required": true,
+            "schema": {
+              "additionalProperties": {
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "minProperties": 1,
+              "type": "object"
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/RawSseEnvelope"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Belltower error response"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Subscribe to the requested subagents of this root chat with an independent cursor per session.",
+        "tags": [
+          "events"
+        ]
+      }
+    },
     "/sessions/{session_id}/task-usage": {
       "get": {
         "parameters": [
@@ -10753,6 +10862,86 @@
         "summary": "Inspect readiness status.",
         "tags": [
           "providers"
+        ]
+      }
+    },
+    "/storage": {
+      "get": {
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageStatus"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Belltower error response"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Inspect the current isolated folder's usage and the host reserve.",
+        "tags": [
+          "operator"
+        ]
+      },
+      "post": {
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StorageLimits"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageStatus"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Belltower error response"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Set the current isolated folder limit and host free-space reserve.",
+        "tags": [
+          "operator"
         ]
       }
     }

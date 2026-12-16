@@ -42,12 +42,12 @@ function invalidInvitation() {
 function chooseClient(desktopURL) {
   const entry = document.createElement('main');
   entry.className = 'hosting-entry';
-  entry.innerHTML = `<strong>Belltower</strong><h1>Belltower invitation</h1>
+  entry.innerHTML = `<a class="invitation-home" href="/">OpenSci</a><h1>Belltower invitation</h1>
+    <p>Review before joining. No download needed.</p>
     <div class="invitation-actions">
+      <button type="button" class="control primary">Continue in browser</button>
       <a class="control" data-open-app rel="noreferrer">Open in Belltower</a>
-      <button type="button" class="control">Continue in browser</button>
-    </div>
-    <p><a href="https://opensci.chat/download/" target="_blank" rel="noopener noreferrer">Download Belltower for Mac</a> · <a href="/connect/account">Hosts</a></p>`;
+    </div>`;
   entry.querySelector('[data-open-app]').href = desktopURL;
   page.hidden = true;
   page.before(entry);
@@ -148,7 +148,12 @@ function sessionRequest(request, connection) {
 async function start() {
   const entry = await prepareWorkspaceLink(window, {inviteKey, returnKey, shareKey}, chooseClient);
   if (entry === 'invalid') return invalidInvitation();
-  const peer = await fetch(peerPath, {cache:'no-store'}).catch(() => null);
+  const lookup = fetch(peerPath, {cache:'no-store'}).catch(() => null);
+  const transport = import('./transport.mjs');
+  // Report a loading failure when we await the transport below. A signed-out
+  // or offline visitor can still use the sign-in or recovery screen.
+  transport.catch(() => {});
+  const peer = await lookup;
   if (peer?.status === 401) {
     const signIn = async () => {
       sessionStorage.setItem(returnKey, chatReturnPath(location.search,location.hash));
@@ -178,9 +183,13 @@ async function start() {
   }
   page.textContent = 'Connecting securely to the host…';
   hostsLink();
-  const {openWorkspaceSession} = await import('./transport.mjs');
+  const {openWorkspaceSession} = await transport;
   const host = await peer.json();
-  const {request, account} = await openWorkspaceSession(pin, host);
+  // Load the interface while negotiating the encrypted session. Leave the
+  // chat dormant until authentication and any invitation review are complete.
+  const [{request, account}, {openWorkspace}] = await Promise.all([
+    openWorkspaceSession(pin, host), import('./assets/app.mjs')
+  ]);
   const share = JSON.parse(sessionStorage.getItem(shareKey) || 'null');
   if (share) {
     const [token, space] = share;
@@ -210,7 +219,7 @@ async function start() {
     configureWorkspaceTransport(sessionRequest(request,host.connection), location.pathname, (await directoryAccount)?.subject);
     if (!/BelltowerDesktop\/2\b/.test(navigator.userAgent))
       bindBrowserLogout(document.getElementById('signout'));
-    await import('./assets/app.mjs');
+    openWorkspace();
   }
   // Only this signed-in account can resume a deferred invitation on this host in this tab.
   const pendingKey = 'opensci.pending.'+pin+'.'+encodeURIComponent(account.subject);

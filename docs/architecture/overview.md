@@ -30,6 +30,16 @@ A project invitation still grants broader access. Chat membership is live
 access metadata. A join wakes clients watching the root without adding a
 synthetic turn or changing chat order.
 
+Direct messages belong to one host and an unordered pair of account IDs.
+Messaging yourself opens Saved messages. A common full membership authorizes
+contact, checked on each request. A chat invitation alone never suffices.
+Opening a DM through a different eligible folder resolves the same root.
+The host keeps that journal in a separate controller without a filesystem,
+agent turns or tools. Direct messages grant no file or project access.
+Older folder-bound histories stay readable under their original permissions.
+Starting work together creates a separate chat in an explicitly selected
+folder and never copies the private conversation.
+
 For an automatically named AI chat, the graphical client requests a short
 title with the first message to the agent. After admission the server may
 make one bounded, tool-free model call with only the opening text. It uses
@@ -47,8 +57,19 @@ Multiple participants share one ordered queue per active session. A
 transient upstream HTTP 429 can be retried inside the same completion before
 streaming begins. Each attempt retains its own request and response evidence.
 An exhausted retry leaves queued messages available for explicit dispatch.
+The chat shows the original message while it waits in the queue. Its delivery
+event ends the pending state. Only the first pending item can be retried.
+
+When viewing a task, the client loads each accessible agent’s recent messages
+and keeps them live in the background. A shared subagent stream takes one
+journal cursor per child. The host checks access to the root and the server
+verifies every requested child belongs to it. Each cursor advances independently
+so a busy child cannot skip a sibling’s events on reconnect. Chat-only access
+does not grant a subscription to child sessions.
 
 The signed-in Mac app opens a private draft with the bundled `bt-server`. Private journals are scoped to an OpenSci issuer and subject. A sandbox uses a persistent volume, with a separate project folder per new Mac chat by default. A new installation without a worker uses a separate model-only journal. This mode has no project discovery, tools, terminals or file access.
+
+Only one Mac app runs per user, across installed copies and previews. Launching a second copy brings the running app forward. The journal lock independently protects recovery and writes. If another controller holds it, the desktop server reports exit status 75 so the shell can offer a retry without changing accounts, replacing the journal or stopping the active controller.
 
 An explicit **Host folder** runs tools with the host owner's operating-system permissions. It is private to that owner. The folder sets the working directory. Host processes retain their normal access outside it. A separate account-bound journal and runtime serve native sessions through the same authenticated controller. The Linux gateway authorizes that scope only for its verified owner and rejects invitations, direct messages and expanded audiences. The desktop chooses native execution only after folder selection. A missing isolated worker must never switch a chat to native execution.
 
@@ -68,6 +89,13 @@ known chat the host can confirm its ID against the signed-in member’s visible
 roots in the directory response. An unconfirmed ID still requires a fresh
 authorized listing. This check never grants access to subsequent operations.
 
+The router can reuse a content-addressed copy of its public chat client
+across hosts. This covers only shipped code, styles and fonts. The entry
+document, host lookup, identity, grants and workspace responses stay outside
+that cache. The Mac bridge and the chat must share one transport instance
+per page. Returning to a host must not require a new page solely to change
+the selected chat.
+
 When focus returns to the same verified account, the client can recheck the
 session in the background. A public login generation can signal a change
 between windows, but cannot authenticate a request. A missing or mismatched
@@ -86,7 +114,9 @@ Hosting and collaboration are opt-in. The controller keeps provider credentials 
 
 The `bt-workspace` crate owns the local and container execution adapters and the worker binary. It uses the tool registry and project discovery code. The agent loop depends on the tool registry independently of workspace placement.
 
-The [workspace image](../../containers/workspace/Dockerfile) supplies common shell, data and build tools. Projects install their own scientific libraries and specialist toolchains in the writable workspace. The same agent tools also operate on a local directory using the programs installed there.
+The [workspace image](../../containers/workspace/Dockerfile) supplies common shell, data and build tools. Managed workers keep Docker networking disabled. A loopback HTTP and SOCKS5 proxy carries outbound TCP over the pipes of one Docker exec. The controller resolves names, rejects local and special addresses, and connects to a checked public IPv4 address. The worker has no host socket, inbound port or raw DNS route. Set `BT_WORKSPACE_NETWORK=offline` to withhold the proxy. Explicit site-managed public web access still requires the installed firewall. The controller's web tools retain their own limits. Native projects use the programs and network available on the host.
+
+The host owner manages storage for each isolated volume and a free-space reserve across the host. Chats in a volume share its allowance. The controller stores settings outside the worker. It checks writes, and active commands are subject to a file-size ceiling and a running volume monitor. This is a measured limit, with possible overshoot between checks. Use filesystem quotas for a strict allocation guarantee. Hitting a limit preserves existing files and keeps history, trace export and file reads available.
 
 Collaborators attach to one server and branch. The server commits each turn to
 its SQLite journal. Local execution uses the session's project directory. A
