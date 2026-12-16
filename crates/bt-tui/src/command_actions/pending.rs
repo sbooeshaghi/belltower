@@ -422,6 +422,7 @@ impl ChatApp {
                 });
                 if self.task_status.is_none() || ours_active {
                     self.task_status = Some(TaskStatusState {
+                        retry_at_ms: None,
                         header: "Running".to_owned(),
                         detail: Some(detail.clone()),
                         show_interrupt_hint: false,

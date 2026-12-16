@@ -26,6 +26,7 @@ pub struct OpenAiCompatibleProvider {
     base_url: Url,
     auth_token: Option<String>,
     http: Client,
+    pub(super) routes: crate::ProviderRoutes,
 }
 
 impl OpenAiCompatibleProvider {
@@ -39,6 +40,7 @@ impl OpenAiCompatibleProvider {
             base_url,
             auth_token,
             http: crate::shared_http_client(),
+            routes: crate::ProviderRoutes::default(),
         })
     }
 
@@ -164,6 +166,7 @@ impl Provider for OpenAiCompatibleProvider {
     ) -> BoxFuture<'_, Result<BoxStream<Result<CompletionChunk>>>> {
         Box::pin(async move {
             request.validate_image_inputs()?;
+            let route = self.routes.route(&request);
             if let Some(tag) = &request.provider_endpoint {
                 bt_core::model_capability::validate_provider_endpoint(&self.provider_id, tag)?;
             }
@@ -193,7 +196,7 @@ impl Provider for OpenAiCompatibleProvider {
                 )?;
                 if bt_core::model_capability::openai_uses_responses(&request.model) {
                     let http = self.authorized(self.http.post(self.endpoint("responses")?));
-                    return responses::stream(http, request);
+                    return responses::stream(route, http, request);
                 }
             }
             if self.provider_id == "kimi" {
@@ -217,7 +220,7 @@ impl Provider for OpenAiCompatibleProvider {
             let provider_endpoint = request.provider_endpoint.clone();
             let body = serde_json::to_value(self.build_request(request))?;
             let request = self.authorized(self.http.post(self.chat_completions_url()?));
-            let mut transport = crate::transport::stream_sse(request, body);
+            let mut transport = crate::transport::stream_sse(route, request, body);
             let stream = try_stream! {
                 let mut terminal = false;
                 let mut finish_seen = false;

@@ -163,19 +163,37 @@ impl BelltowerRuntime {
                 ))
             },
             |raw_chunk_index| {
-                Ok(apply_turn_id(
-                    EventEnvelope::new(
-                        session_id,
-                        branch_id,
-                        SpanKind::Llm,
-                        EventPayload::CompletionChunk {
-                            llm_call_ordinal,
-                            deltas: chunk.deltas.clone(),
-                            raw_chunk_index,
-                        },
-                    ),
-                    Some(turn_id),
-                ))
+                let mut event = EventEnvelope::new(
+                    session_id,
+                    branch_id,
+                    SpanKind::Llm,
+                    EventPayload::CompletionChunk {
+                        llm_call_ordinal,
+                        deltas: chunk.deltas.clone(),
+                        raw_chunk_index,
+                    },
+                )
+                .with_turn_id(turn_id);
+                if let Some(raw) = &chunk.raw {
+                    match raw["kind"].as_str() {
+                        Some("http_retry") => {
+                            if let Some(at) = raw["retry_at_ms"].as_i64() {
+                                event = event
+                                    .with_attribute(bt_core::PROVIDER_RETRY_ATTRIBUTE, at.into());
+                            }
+                        }
+                        Some("http_request") => {
+                            if let Some(number) = raw["attempt"].as_u64() {
+                                event = event.with_attribute(
+                                    bt_core::PROVIDER_ATTEMPT_ATTRIBUTE,
+                                    number.into(),
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(event)
             },
         )?;
 

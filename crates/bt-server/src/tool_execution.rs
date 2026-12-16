@@ -14,7 +14,6 @@ use bt_core::{
     ApprovalDecision, ApprovalRequirement, ConnectionDescriptor, Message, MessagePart,
     SessionRecord, ToolCall, ToolContext, ToolResultEnvelope, ToolSpec, TurnId,
 };
-use bt_providers::provider_for_connection as build_provider_for_connection;
 use bt_runtime::{TurnAdapterFuture, TurnExecutionAdapters};
 use bt_tools::{BuiltInToolRegistry, CatalogueTool, WebSearchCredential};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -574,7 +573,9 @@ impl TurnExecutionAdapters for ServerTurnAdapters {
         Box::pin(async move {
             let credential =
                 require_runtime_credential_fresh(&CredentialResolver::new()?, connection).await?;
-            build_provider_for_connection(connection, credential)
+            self.state
+                .routes
+                .provider_for_connection(connection, credential)
         })
     }
 }

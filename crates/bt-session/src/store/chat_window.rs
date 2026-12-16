@@ -35,6 +35,12 @@ pub(crate) const CHAT_INDEX_FILTER: &str = r#"(
 pub(crate) const CHAT_STREAM_FILTER: &str = r#"(event_kind='completion.chunk' AND
     (instr(event_json,'"AppendText":') OR instr(event_json,'"AppendReasoning":') OR instr(event_json,'"AppendRefusal":')))"#;
 
+// Find sparse child failures through the session/kind index. Keep the hot
+// transcript index usable on existing journals without rebuilding it at launch.
+const CHILD_FAILURE: &str = "event_kind='session.related_message.recorded'
+    AND json_extract(event_json,'$.payload.RelatedSessionMessageRecorded.direction')='received'
+    AND json_extract(event_json,'$.payload.RelatedSessionMessageRecorded.message.kind')='error'";
+
 const TOOL_DELTA: &str = "EXISTS (SELECT 1 FROM json_each(event_json,'$.payload.CompletionChunk.deltas') d
     WHERE json_type(d.value,'$.OpenToolCall')='object' OR json_type(d.value,'$.AppendToolCallArguments')='object'
        OR json_type(d.value,'$.Finished')='object')";
@@ -61,6 +67,7 @@ impl SqliteSessionStore {
         let sql = format!(
             "SELECT 1 FROM events e WHERE session_id=?1 AND event_id=?2
             AND (({CHAT_INDEX_FILTER} AND (event_kind!='message.appended' OR {VISIBLE_PART}) AND (event_kind!='completion.chunk' OR {TOOL_DELTA}))
+              OR ({CHILD_FAILURE})
               OR (event_kind='session.related_message.recorded'
                   AND json_extract(event_json,'$.payload.RelatedSessionMessageRecorded.direction')='sent'
                   AND json_extract(event_json,'$.payload.RelatedSessionMessageRecorded.message.kind') IN ('instruction','question'))
@@ -111,6 +118,8 @@ impl SqliteSessionStore {
             "SELECT seq_id FROM events e INDEXED BY idx_events_chat_seq_v2
             WHERE session_id=?1 AND seq_id<=?2 AND {CHAT_INDEX_FILTER}
             AND (event_kind!='message.appended' OR {VISIBLE_PART}) AND (event_kind!='completion.chunk' OR {TOOL_DELTA})
+            UNION ALL SELECT seq_id FROM events
+            WHERE session_id=?1 AND seq_id<=?2 AND {CHILD_FAILURE}
             ORDER BY seq_id DESC LIMIT ?3"
         );
         let mut seqs = read_seqs(&tx, &query, params![id, cursor, (PAGE + 1) as i64])?;
@@ -328,6 +337,15 @@ fn active_partial(
         return Ok(None);
     };
     context.insert(start);
+    // Only the latest chunk can represent a live wait. A subsequent request
+    // supersedes it even before the provider sends the first token.
+    if let Some((seq, true)) = conn.query_row(
+        "SELECT seq_id, json_type(event_json, '$.attributes.\"belltower.provider.retry_at_ms\"') IS NOT NULL
+         FROM events WHERE session_id=?1 AND event_kind='completion.chunk' AND seq_id BETWEEN ?2 AND ?3
+         ORDER BY seq_id DESC LIMIT 1", params![id, start, cursor], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,bool>(1)?))
+    ).optional().map_err(storage_error)? {
+        context.insert(seq);
+    }
     if bt_core::is_context_maintenance(ordinal) {
         // Reconnecting during a summary restores its activity, never its text.
         if let Some(checkpoint) = conn

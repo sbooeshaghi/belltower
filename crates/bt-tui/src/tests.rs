@@ -3130,6 +3130,28 @@ fn completion_requested_updates_task_status_without_overwriting_stable_status() 
 }
 
 #[test]
+fn provider_wait_is_visible_until_the_next_attempt() {
+    let mut app = test_app();
+    let chunk = |seq| {
+        event(
+            seq,
+            EventPayload::CompletionChunk {
+                llm_call_ordinal: Some(1),
+                deltas: vec![],
+                raw_chunk_index: None,
+            },
+        )
+    };
+    let until = (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64 + 32000;
+    app.apply_stream_event(
+        chunk(1).with_attribute(bt_core::PROVIDER_RETRY_ATTRIBUTE, until.into()),
+    );
+    assert!(lines_to_text(&shell_aux_lines(&app, 100)).contains("Provider busy · retrying in"));
+    app.apply_stream_event(chunk(2));
+    assert_eq!(app.task_status.as_ref().unwrap().header, "Working");
+}
+
+#[test]
 fn tool_approval_requested_updates_task_status_without_overwriting_stable_status() {
     let mut app = test_app();
     app.status = "Ready. 3 messages loaded.".to_owned();

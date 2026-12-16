@@ -138,6 +138,12 @@ original error and evidence.
 Native Codex/ChatGPT and Claude Code sessions are capture sources for
 `bt-record`. They are excluded from the runtime provider factory.
 
+## Recovering from a temporary refusal
+
+The native streaming adapters share a controller-owned table keyed by connection, model and endpoint. The host account owns the connection. Keys and prompts stay out of this table. An explicit temporary HTTP 429 or a recognized overload refusal can delay every caller using the same route. Honor the longest valid server wait. A known transient code without timing information uses 2, 4 and 8 seconds plus jitter. Permanent quota, billing, authorization and input failures stop. An interruption or malformed response after acceptance also stops.
+
+The first real caller probes the route after the deadline. Other waiting callers follow in order, spaced by 200 ms after acceptance. Each completion has up to three retries and 180 seconds of cumulative waiting within its task budget. Cancellation drops the waiter. The host never changes endpoints or resends a tool to recover a model call.
+
 ## Auth Model
 
 Connections declare credential sources. The server resolves credentials and

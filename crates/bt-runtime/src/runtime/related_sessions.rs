@@ -349,6 +349,7 @@ impl BelltowerRuntime {
             kind,
             text,
             final_message,
+            false,
         )
     }
 
@@ -366,6 +367,7 @@ impl BelltowerRuntime {
             RelatedSessionMessageKind::Error,
             format!("Related-session turn failed: {error}"),
             None,
+            matches!(error, bt_core::BelltowerError::ProviderBusy(_)),
         )
     }
 
@@ -409,6 +411,43 @@ impl BelltowerRuntime {
         Ok(())
     }
 
+    // The failed turn used its pinned revision. Compare it to the route a
+    // newly admitted recipient turn would use, including default models.
+    fn same_reply_route(
+        &self,
+        sender: SessionId,
+        turn_id: TurnId,
+        recipient: SessionId,
+    ) -> Result<bool> {
+        let (Some(child), Some(parent)) =
+            (self.load_session(sender)?, self.load_session(recipient)?)
+        else {
+            return Ok(false);
+        };
+        let Some(turn) = self
+            .turn_history(sender)?
+            .into_iter()
+            .find(|turn| turn.turn_id == turn_id)
+        else {
+            return Ok(false);
+        };
+        let child = self.session_for_settings_revision(&child, turn.settings_revision_id)?;
+        if child.connection_id != parent.connection_id
+            || child.provider_endpoint != parent.provider_endpoint
+        {
+            return Ok(false);
+        }
+        let parent_model = parent.model_id.or_else(|| {
+            self.configured_connection(&parent.connection_id)
+                .ok()
+                .map(|c| c.default_model)
+        });
+        Ok(parent_model
+            .as_ref()
+            .is_none_or(|model| *model == turn.model))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn record_related_reply_obligations(
         &self,
         session_id: SessionId,
@@ -417,6 +456,7 @@ impl BelltowerRuntime {
         kind: RelatedSessionMessageKind,
         text: String,
         final_message: Option<bt_core::MessageId>,
+        provider_busy: bool,
     ) -> Result<usize> {
         let records = self.controller_mailbox(session_id)?;
         let obligations = records
@@ -467,7 +507,17 @@ impl BelltowerRuntime {
                 obligation.message.source_session_id,
                 obligation.message.source_branch_id,
                 kind,
-                RelatedSessionDeliveryMode::Wake,
+                if provider_busy
+                    && self.same_reply_route(
+                        session_id,
+                        turn_id,
+                        obligation.message.source_session_id,
+                    )?
+                {
+                    RelatedSessionDeliveryMode::Notify
+                } else {
+                    RelatedSessionDeliveryMode::Wake
+                },
                 Some(obligation.message.message_id),
                 text.clone(),
                 Vec::new(),

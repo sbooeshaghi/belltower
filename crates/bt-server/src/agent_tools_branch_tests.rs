@@ -27,6 +27,7 @@ fn fixture() -> (
         .expect("session");
     (
         AppState {
+            routes: Default::default(),
             runtime,
             token: Arc::new("test-token".to_owned()),
         },

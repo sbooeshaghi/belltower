@@ -2,7 +2,9 @@
 
 mod anthropic;
 mod openai;
+mod recovery;
 mod transport;
+pub use recovery::ProviderRoutes;
 
 use bt_core::{BelltowerError, ConnectionDescriptor, Result, RuntimeCredential, traits::Provider};
 use std::sync::Arc;
@@ -54,22 +56,38 @@ pub fn provider_for_connection(
     connection: &ConnectionDescriptor,
     credential: Option<RuntimeCredential>,
 ) -> Result<Arc<dyn Provider>> {
-    match connection.provider.as_str() {
-        "openai-compatible" | "openai" | "ollama" | "kimi" | "openrouter" => {
-            Ok(Arc::new(OpenAiCompatibleProvider::new(
-                connection.provider_profile(),
-                connection.base_url.clone(),
-                openai_auth_token(credential)?,
-            )?))
+    ProviderRoutes::default().provider_for_connection(connection, credential)
+}
+
+impl ProviderRoutes {
+    pub fn provider_for_connection(
+        &self,
+        connection: &ConnectionDescriptor,
+        credential: Option<RuntimeCredential>,
+    ) -> Result<Arc<dyn Provider>> {
+        match connection.provider.as_str() {
+            "openai-compatible" | "openai" | "ollama" | "kimi" | "openrouter" => {
+                let mut provider = OpenAiCompatibleProvider::new(
+                    connection.provider_profile(),
+                    connection.base_url.clone(),
+                    openai_auth_token(credential)?,
+                )?;
+                provider.routes = self.clone();
+                Ok(Arc::new(provider))
+            }
+            "anthropic" => {
+                let mut provider = AnthropicProvider::new(
+                    connection.id.to_string(),
+                    connection.base_url.clone(),
+                    anthropic_api_key(credential)?,
+                )?;
+                provider.routes = self.clone();
+                Ok(Arc::new(provider))
+            }
+            other => Err(BelltowerError::Unsupported(format!(
+                "provider `{other}` is not implemented yet"
+            ))),
         }
-        "anthropic" => Ok(Arc::new(AnthropicProvider::new(
-            connection.id.to_string(),
-            connection.base_url.clone(),
-            anthropic_api_key(credential)?,
-        )?)),
-        other => Err(BelltowerError::Unsupported(format!(
-            "provider `{other}` is not implemented yet"
-        ))),
     }
 }
 

@@ -12,7 +12,7 @@ import {agentNavigation, eventLabel, workflowLabel} from './agent-graph.mjs';
 import {fileView} from './files.mjs';
 import {activitySummary, appendChunk, callModel, conversation, isContextMaintenance, kind, reportExcerpt, timestamp, toolLabel, toolOutcome} from './thread.mjs';
 import {applyQueueWindow, bindChatSearch, materializeOnOpen, mergeChatEvents, queueRetryButton, refreshQueueAnchor, sessionChat, snapshotPartial} from './chat-window.mjs';
-import {agentActivity, mentionsAgent, liveClient, messageId, wireTime} from './live.mjs';
+import {agentActivity, providerWait, recoveryEvent, mentionsAgent, liveClient, messageId, wireTime} from './live.mjs';
 
 import {$, attachmentPreview, button, dropdown, element} from './dom.mjs';
 import {workspaceTerminals} from './terminal.mjs';
@@ -1056,11 +1056,17 @@ async function start() {
       if (selected === view) { setStatus(error.message); drawActivity(); }
     }
   };
+  let retryTimer;
   function drawActivity() {
+    clearTimeout(retryTimer);
     const stop = $('stop-turn');
     stop.hidden = !(live && !textOnly && selected?.activeTurn && selected.streamStatus === 'Live');
     stop.disabled = Boolean(selected?.activeTurn && selected.stopping === selected.activeTurn);
-    const status = selected?.streamStatus === 'Live' && selected.activity;
+    let status = selected?.streamStatus === 'Live' && selected.activity;
+    if (selected?.streamStatus === 'Live' && selected.retryAt != null) {
+      status = providerWait(selected.retryAt);
+      if (selected.retryAt > Date.now()) retryTimer = setTimeout(drawActivity, 1000);
+    }
     const label = $('agent-activity');
     label.hidden = !status;
     if (label.textContent !== (status || '')) label.textContent = status || '';
@@ -1513,7 +1519,11 @@ async function start() {
           if (type === 'TurnFinished' && view.activeTurn === (event.turn_id || payload.turn_id)) view.activeTurn = null;
           if (!historical && selected === view && (type === 'TurnStarted' || type === 'TurnFinished')) drawActivity();
           const status = agentActivity(view.activity || '', event);
-          if (view.activity !== status) {
+          const retryAt = type === 'CompletionChunk' ? event.attributes?.['belltower.provider.retry_at_ms']
+            : ['TurnStarted','TurnFinished','CompletionRequested','CompletionFinished','SessionError','ContextCompacted'].includes(type)
+              ? undefined : view.retryAt;
+          if (view.activity !== status || retryAt !== view.retryAt) {
+            view.retryAt = retryAt;
             view.activity = status;
             if (!historical && view === selected) drawActivity();
           }
@@ -3080,6 +3090,8 @@ async function start() {
     }
     thread.dataset.session = selected?.session.session_id || '';
     const matches = [];
+    const recovery = live && selected && !textOnly && !selected.searchContext && !selected.activeTurn && !selected.queueHead
+      && recoveryEvent(selected.events, selected.branch);
     function entry(block, index) {
       const id = block.event.event_id;
       const ids = block.type === 'activity' ? block.items.flatMap(item =>
@@ -3093,6 +3105,18 @@ async function start() {
       const node = renderBlock(block, match && (!live || chatSearch.current === focus.id) ? query : '',
         prior, activeHit ? focus.id : undefined);
       if (!node.dataset) return node;
+      if (id && id === recovery) {
+        node.append(button('Continue', () => {
+          if (selected.activeTurn || selected.queueHead || selected.reply.sending) return;
+          // Do not send an existing draft, attachment or uncertain prior post.
+          if (!input.value && !selected.reply.attachment && !selected.reply.pendingPost) {
+            input.value = 'Continue from the last saved result. Check completed work before repeating any steps.';
+            editReply();
+            $('composer').requestSubmit();
+          }
+          input.focus();
+        }, 'text-button'), button('Choose provider', () => $('change-model').click(), 'text-button'));
+      }
       node.dataset.record = record;
       if (id) {
         node.dataset.event = id;

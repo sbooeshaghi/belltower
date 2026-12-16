@@ -27,6 +27,7 @@ fn fixture() -> (
         .expect("session");
     (
         AppState {
+            routes: Default::default(),
             runtime,
             token: Arc::new("test-token".to_owned()),
         },
@@ -809,6 +810,7 @@ async fn forked_task_recovers_only_recipient_work_after_reopening_and_repacking(
     )
     .unwrap();
     let open = |db: &std::path::Path| AppState {
+        routes: Default::default(),
         runtime: Arc::new(
             BelltowerRuntime::open(BelltowerConfig::from_embedded().unwrap(), db).unwrap(),
         ),

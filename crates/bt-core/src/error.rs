@@ -49,6 +49,8 @@ pub enum BelltowerError {
     Auth(String),
     #[error("provider timed out {0}")]
     ProviderTimeout(&'static str),
+    #[error("{0}")]
+    ProviderBusy(String),
     #[error("provider error: {0}")]
     Provider(String),
     #[error("tool error: {0}")]
@@ -87,7 +89,9 @@ impl BelltowerError {
                 ErrorClass::Config
             }
             Self::Auth(_) => ErrorClass::Auth,
-            Self::ProviderTimeout(_) | Self::Provider(_) => ErrorClass::Provider,
+            Self::ProviderTimeout(_) | Self::ProviderBusy(_) | Self::Provider(_) => {
+                ErrorClass::Provider
+            }
             Self::Tool(_) => ErrorClass::Tool,
             Self::Protocol(_) | Self::Json(_) => ErrorClass::Protocol,
             Self::Storage(_) => ErrorClass::Storage,
@@ -107,6 +111,7 @@ impl BelltowerError {
             Self::Config(_) => "config_error",
             Self::Auth(_) => "auth_error",
             Self::Provider(_) => "provider_error",
+            Self::ProviderBusy(_) => "provider_busy",
             Self::ProviderTimeout(_) => "provider_timeout",
             Self::Tool(_) => "tool_error",
             Self::Protocol(_) => "protocol_error",
@@ -128,6 +133,7 @@ impl BelltowerError {
         match self {
             Self::Provider(_)
             | Self::ProviderTimeout(_)
+            | Self::ProviderBusy(_)
             | Self::Protocol(_)
             | Self::Storage(_)
             | Self::Runtime(_) => true,

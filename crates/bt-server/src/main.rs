@@ -129,6 +129,7 @@ struct SessionSearchQuery {
 
 #[derive(Clone)]
 struct AppState {
+    routes: bt_providers::ProviderRoutes,
     runtime: Arc<BelltowerRuntime>,
     token: Arc<String>,
 }
@@ -260,7 +261,11 @@ fn open_state(
         BelltowerRuntime::open_with_workspace(config, database_path, workspace)?
             .with_replay_sizer_for_profile(bt_providers::reasoning_replay_sizer),
     );
-    Ok(AppState { runtime, token })
+    Ok(AppState {
+        runtime,
+        token,
+        routes: Default::default(),
+    })
 }
 
 fn start_agent_app(state: &AppState) -> Result<Router, Box<dyn std::error::Error>> {

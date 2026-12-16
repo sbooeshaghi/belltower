@@ -54,8 +54,12 @@ account token. The gateway has a separate service identity. A successful
 gateway check alone cannot establish that the terminal can sign in.
 
 Multiple participants share one ordered queue per active session. A
-transient upstream HTTP 429 can be retried inside the same completion before
-streaming begins. Each attempt retains its own request and response evidence.
+temporary provider refusal before streaming can be retried inside the same
+completion. A controller coordinates the wait for the same connection, model
+and endpoint across turns and agents. Each attempt retains its own request
+and response evidence. Losing a stream, reconnecting a client or restarting
+the controller never authorizes replay. Exhausted same-route child reports
+remain in the parent mailbox without starting another paid turn.
 An exhausted retry leaves queued messages available for explicit dispatch.
 The chat shows the original message while it waits in the queue. Its delivery
 event ends the pending state. Only the first pending item can be retried.

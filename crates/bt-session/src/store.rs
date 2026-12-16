@@ -2240,6 +2240,43 @@ impl SqliteSessionStore {
             None
         };
         let mut chunk_event = build_chunk_event(raw_chunk_index)?;
+        // The transport yields before sleeping and again before sending. Keep
+        // both checks in the owner's transaction without taking another slot.
+        let retry = chunk_event
+            .attributes
+            .get(bt_core::PROVIDER_RETRY_ATTRIBUTE)
+            .and_then(|v| v.as_i64());
+        if retry.is_some()
+            || chunk_event
+                .attributes
+                .contains_key(bt_core::PROVIDER_ATTEMPT_ATTRIBUTE)
+        {
+            if Self::cancel_requested_in_tx(&tx, session_id)? {
+                return Err(BelltowerError::InvalidState(
+                    "turn cancelled before provider dispatch".into(),
+                ));
+            }
+            let now = OffsetDateTime::now_utc();
+            let at = retry
+                .and_then(|ms| {
+                    OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()
+                })
+                .unwrap_or(now)
+                .max(now);
+            for scope in Self::budget_scopes_with(&tx, session_id)? {
+                if scope.exhausted(at) {
+                    if retry.is_some() {
+                        let seconds = (at - now).as_seconds_f64().ceil();
+                        return Err(BelltowerError::ProviderBusy(format!(
+                            "The provider is busy. Retrying in {seconds}s would exceed the task budget."
+                        )));
+                    }
+                    return Err(BelltowerError::InvalidState(
+                        "task budget exhausted before provider dispatch".into(),
+                    ));
+                }
+            }
+        }
         chunk_event.seq_id = Some(Self::append_event_in_tx(&tx, &chunk_event)?);
         events.push(chunk_event);
         tx.commit().map_err(storage_error)?;

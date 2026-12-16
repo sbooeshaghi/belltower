@@ -578,6 +578,7 @@ struct ActiveTurnState {
 
 #[derive(Clone, Debug)]
 struct TaskStatusState {
+    retry_at_ms: Option<i64>,
     header: String,
     detail: Option<String>,
     show_interrupt_hint: bool,

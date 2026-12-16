@@ -8551,3 +8551,156 @@ async fn provider_sees_one_child_final_across_wake_active_delivery_and_reopen() 
         assert_eq!(exact.text_parts().next(), Some(report.as_str()));
     }
 }
+
+#[test]
+fn provider_busy_recovers_wait_and_settles_once_without_a_same_route_wake() {
+    for (different_model, restart) in [(false, false), (false, true), (true, false)] {
+        let config = BelltowerConfig::from_embedded().unwrap();
+        let file = NamedTempFile::new().unwrap();
+        let runtime = BelltowerRuntime::open(config.clone(), file.path()).unwrap();
+        let (parent, branch) = runtime
+            .create_session(
+                "/tmp/project".into(),
+                ConnectionId::new("openai"),
+                Some("o4-mini".into()),
+                SessionToolMode::Extended,
+                None,
+                None,
+            )
+            .unwrap();
+        runtime
+            .configure_session_budget(
+                parent.session_id,
+                branch.branch_id,
+                BudgetConfig {
+                    max_wall_clock_seconds: Some(120),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let (child, child_branch, objective) = runtime
+            .spawn_child_session_with_initial_objective(
+                parent.session_id,
+                branch.branch_id,
+                None,
+                "Count the rows".into(),
+                None,
+                None,
+                different_model.then(|| "gpt-5.4".into()),
+            )
+            .unwrap();
+        let admitted = runtime
+            .claim_next_related_session_message(child.session_id)
+            .unwrap()
+            .unwrap();
+        let turn = admitted.turn_id();
+        let connection = runtime.connection(&child.connection_id).unwrap();
+        let model = child.model_id.clone().unwrap();
+        runtime
+            .record_completion_requested(
+                child.session_id,
+                child_branch.branch_id,
+                1,
+                connection.provider.clone(),
+                model.clone(),
+                1,
+                turn,
+            )
+            .unwrap();
+        let chunk = |raw| {
+            runtime.record_live_completion_chunk(
+                &child,
+                &child_branch,
+                &connection,
+                turn,
+                &bt_core::CompletionChunk {
+                    llm_call_ordinal: Some(1),
+                    raw: Some(raw),
+                    deltas: vec![],
+                    usage: None,
+                    response_model: None,
+                    reported_cost_usd: None,
+                    serving_provider: None,
+                },
+            )
+        };
+        let now = (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
+        chunk(json!({"kind":"http_retry","attempt":2,"retry_at_ms":now+32000})).unwrap();
+        let waiting = || {
+            runtime
+                .chat_window(child.session_id, None)
+                .unwrap()
+                .context
+                .into_iter()
+                .any(|event| {
+                    event
+                        .attributes
+                        .contains_key(bt_core::PROVIDER_RETRY_ATTRIBUTE)
+                })
+        };
+        assert!(waiting());
+        chunk(json!({"kind":"http_request","attempt":2})).unwrap();
+        assert!(!waiting());
+        let error =
+            chunk(json!({"kind":"http_retry","attempt":3,"retry_at_ms":now+160000})).unwrap_err();
+        assert_eq!(error.code(), "provider_busy");
+        if restart {
+            // Simulate a crash after the terminal commit but before reply settlement.
+            runtime
+                .record_turn_failure_transition(
+                    child.session_id,
+                    child_branch.branch_id,
+                    &connection.provider,
+                    &model,
+                    turn,
+                    vec![],
+                    &error,
+                    0,
+                )
+                .unwrap();
+        } else {
+            runtime
+                .fail_admitted_related_turn(&admitted, &error)
+                .unwrap();
+        }
+        drop(runtime);
+        let runtime = BelltowerRuntime::open(config, file.path()).unwrap();
+        assert_eq!(
+            runtime
+                .record_related_turn_failure(child.session_id, child_branch.branch_id, turn, &error)
+                .unwrap(),
+            0
+        );
+        let replies = runtime
+            .related_session_messages(parent.session_id)
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.message.in_reply_to == Some(objective.message_id))
+            .collect::<Vec<_>>();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].message.kind, RelatedSessionMessageKind::Error);
+        assert_eq!(
+            replies[0].message.delivery_mode,
+            if different_model {
+                RelatedSessionDeliveryMode::Wake
+            } else {
+                RelatedSessionDeliveryMode::Notify
+            }
+        );
+        assert!(
+            runtime
+                .chat_window(parent.session_id, None)
+                .unwrap()
+                .events
+                .iter()
+                .any(|e| e.payload["RelatedSessionMessageRecorded"]["message"]["kind"] == "error")
+        );
+        assert_eq!(
+            runtime
+                .claim_next_related_session_message(parent.session_id)
+                .unwrap()
+                .is_some(),
+            different_model
+        );
+    }
+}

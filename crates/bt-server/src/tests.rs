@@ -8474,6 +8474,7 @@ async fn built_system_prompt_includes_runtime_context_instructions_and_plan() {
     config.tools.plan = true;
     let database_path = temp_dir.path().join("sessions.sqlite");
     let open_controller = |config| AppState {
+        routes: Default::default(),
         runtime: Arc::new(BelltowerRuntime::open(config, &database_path).expect("open journal")),
         token: Arc::new("test-token".to_owned()),
     };
@@ -10376,6 +10377,7 @@ async fn cancellation_before_approval_worker_start_never_executes_the_side_effec
 
     run_resumed_approval_turn(
         AppState {
+            routes: Default::default(),
             runtime: Arc::clone(&server.runtime),
             token: Arc::new(server.token.clone()),
         },
@@ -11308,6 +11310,7 @@ async fn a_busy_agent_receives_progress_and_the_childs_final_answer_without_wait
             }
         }
         let state = AppState {
+            routes: Default::default(),
             runtime: server.runtime.clone(),
             token: Arc::new(server.token.clone()),
         };
@@ -12123,6 +12126,7 @@ async fn start_test_server(
     );
     let token = "test-token".to_owned();
     let state = AppState {
+        routes: Default::default(),
         runtime: runtime.clone(),
         token: Arc::new(token.clone()),
     };

@@ -83,6 +83,14 @@ pub(super) fn display_event(
         payload = json!({(tag): thin_payload(tag,data)});
     }
     let mut attributes = BTreeMap::new();
+    if payload.get("CompletionChunk").is_some()
+        && let Some(at) = event
+            .attributes
+            .get(bt_core::PROVIDER_RETRY_ATTRIBUTE)
+            .and_then(Value::as_i64)
+    {
+        attributes.insert(bt_core::PROVIDER_RETRY_ATTRIBUTE.to_owned(), at.into());
+    }
     if payload.get("CompletionFinished").is_some()
         && let Some(model) = event
             .attributes
@@ -212,6 +220,7 @@ fn thin_payload(tag: &str, v: &Value) -> Value {
                     "kind",
                     "message_id",
                     "in_reply_to",
+                    "delivery_mode",
                     "source_session_id",
                     "source_branch_id",
                     "caused_by_turn_id",

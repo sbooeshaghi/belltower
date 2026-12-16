@@ -32,10 +32,11 @@ pub(super) fn replay_chars(target: &bt_core::ReplayTarget, message: &bt_core::Me
 }
 
 pub(super) fn stream(
+    route: std::sync::Arc<crate::recovery::Route>,
     http: reqwest::RequestBuilder,
     request: CompletionRequest,
 ) -> Result<BoxStream<Result<CompletionChunk>>> {
-    let mut transport = stream_sse(http, request::body(&request)?);
+    let mut transport = stream_sse(route, http, request::body(&request)?);
     let mut structured = request
         .structured_output
         .map(StructuredOutputAccumulator::new);

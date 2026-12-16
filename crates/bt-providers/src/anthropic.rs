@@ -21,6 +21,7 @@ pub struct AnthropicProvider {
     base_url: Url,
     api_key: Option<String>,
     http: Client,
+    pub(super) routes: crate::ProviderRoutes,
 }
 
 impl AnthropicProvider {
@@ -34,6 +35,7 @@ impl AnthropicProvider {
             base_url,
             api_key,
             http: crate::shared_http_client(),
+            routes: crate::ProviderRoutes::default(),
         })
     }
 
@@ -149,6 +151,7 @@ impl Provider for AnthropicProvider {
     ) -> BoxFuture<'_, Result<BoxStream<Result<CompletionChunk>>>> {
         Box::pin(async move {
             request.validate_image_inputs()?;
+            let route = self.routes.route(&request);
             if let Some(tag) = &request.provider_endpoint {
                 bt_core::model_capability::validate_provider_endpoint("anthropic", tag)?;
             }
@@ -164,7 +167,8 @@ impl Provider for AnthropicProvider {
             }
             let body = self.build_request(request);
             let request = self.authorized(self.http.post(self.messages_url()?));
-            let mut transport = crate::transport::stream_sse(request, serde_json::to_value(body)?);
+            let mut transport =
+                crate::transport::stream_sse(route, request, serde_json::to_value(body)?);
             let stream = try_stream! {
                 let mut terminal = false;
                 let mut state = AnthropicStreamState::default();

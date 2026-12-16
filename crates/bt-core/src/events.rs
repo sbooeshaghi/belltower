@@ -7,6 +7,10 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use time::OffsetDateTime;
 
+/// Unix millisecond deadline on a committed, pre-stream wait.
+pub const PROVIDER_RETRY_ATTRIBUTE: &str = "belltower.provider.retry_at_ms";
+/// One-based dispatch within an admitted provider call.
+pub const PROVIDER_ATTEMPT_ATTRIBUTE: &str = "belltower.provider.attempt";
 /// Provider-reported model on a finished call. The payload retains the requested model.
 pub const RESPONSE_MODEL_ATTRIBUTE: &str = "gen_ai.response.model";
 

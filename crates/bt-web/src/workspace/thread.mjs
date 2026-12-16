@@ -170,7 +170,7 @@ export function conversation(events, display = id => id, reportSources, queueHea
       }
     } else if (tag === 'RelatedSessionMessageRecorded' && data.direction === 'received') {
       const message = data.message;
-      if (!['instruction', 'result', 'progress'].includes(message.kind)) continue;
+      if (!['instruction', 'result', 'progress', 'error'].includes(message.kind)) continue;
       const block = {type:'handoff', event, session:message.source_session_id, turn:message.caused_by_turn_id,
         text:message.text, report:message.kind === 'result'};
       const proof = block.report && (event.attributes?.['belltower.report'] ?? reportSources?.[event.event_id]);

@@ -349,6 +349,7 @@ impl ChatApp {
 
     pub(super) fn set_task_status(&mut self, header: impl Into<String>, detail: Option<String>) {
         self.task_status = Some(TaskStatusState {
+            retry_at_ms: None,
             header: header.into(),
             detail: detail.filter(|detail| !detail.trim().is_empty()),
             show_interrupt_hint: true,

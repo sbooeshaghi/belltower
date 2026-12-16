@@ -105,6 +105,15 @@ fn render_task_status_lines(app: &ChatApp, width: u16) -> Vec<Line<'static>> {
         .or(app.active_turn.started_at);
 
     let mut header = format!("• {}", task_status.header);
+    if let Some(at) = task_status.retry_at_ms {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+        let seconds = (i128::from(at) - now + 999) / 1000;
+        if seconds > 0 {
+            header.push_str(&format!(" · retrying in {seconds}s"));
+        } else {
+            header = "• Waiting for provider".to_owned();
+        }
+    }
     if let Some(started_at) = started_at {
         if task_status.show_interrupt_hint {
             header.push_str(&format!(

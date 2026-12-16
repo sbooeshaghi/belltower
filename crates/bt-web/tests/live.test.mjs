@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
-import {imageInput, agentActivity, budgetScopes, budgetValues, fixedRate, routeRange, formatRange, tokenPrice, reasoningCoverage, modelRawReasoning, providerReasoning, usagePrice, taskUsage, sortedRows, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
+import {imageInput, agentActivity, providerWait, recoveryEvent, budgetScopes, budgetValues, fixedRate, routeRange, formatRange, tokenPrice, reasoningCoverage, modelRawReasoning, providerReasoning, usagePrice, taskUsage, sortedRows, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
 
 test('the event stream resumes from the last applied event after disconnect', async t => {
   const requests = [];
@@ -405,4 +405,17 @@ test('budget edits preserve other controls and list only applicable ancestor sco
     {session_id:'sibling', parent_session_id:'root', budget:{max_wall_clock_seconds:10}},
   ]};
   assert.deepEqual(budgetScopes(snapshot,'child').map(row => row.session_id),['parent','root']);
+});
+
+test('the host deadline drives a countdown and only the latest paused turn offers recovery', () => {
+  assert.equal(providerWait(32001, 1), 'Provider busy · retrying in 32s');
+  assert.equal(providerWait(32001, 32002), 'Waiting for provider');
+  const events = [{event_id:'busy',branch_id:1,payload:{TurnFinished:{finish_reason:'provider_busy'}}}];
+  assert.equal(recoveryEvent(events, 1), 'busy');
+  assert.equal(recoveryEvent(events, 2), null);
+  events.push({event_id:'reply',branch_id:1,payload:{RelatedSessionMessageRecorded:{
+    direction:'received', message:{kind:'error',delivery_mode:'notify'}}}});
+  assert.equal(recoveryEvent(events, 1), 'reply');
+  events.push({event_id:'next',branch_id:1,payload:{TurnStarted:{}}});
+  assert.equal(recoveryEvent(events, 1), null);
 });

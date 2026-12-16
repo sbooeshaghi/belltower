@@ -167,13 +167,20 @@ impl BelltowerRuntime {
                 }
                 Some(status) => {
                     let reason = terminal.finish_reason.as_deref().unwrap_or("unknown");
+                    let error = if reason == "provider_busy" {
+                        bt_core::BelltowerError::ProviderBusy(
+                            "The provider was busy. Continue when ready.".into(),
+                        )
+                    } else {
+                        bt_core::BelltowerError::Runtime(format!(
+                            "turn recovered with terminal status `{status}` ({reason}); it was not retried because side effects may have occurred"
+                        ))
+                    };
                     self.record_related_turn_failure(
                         obligation.message.destination_session_id,
                         terminal.branch_id,
                         terminal.turn_id,
-                        &bt_core::BelltowerError::Runtime(format!(
-                            "turn recovered with terminal status `{status}` ({reason}); it was not retried because side effects may have occurred"
-                        )),
+                        &error,
                     )?;
                 }
             }

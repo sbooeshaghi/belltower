@@ -615,6 +615,8 @@ If provider-specific `match` arms start accumulating in `bt-runtime`, the abstra
 
 ## Failure And Error Model
 
+A provider wait keeps the turn and its logical completion open. The host checks the turn owner, cancellation and ancestor budgets before dispatch. The journal supplies the current deadline on reconnect. Clients render the countdown locally. If a child exhausts recovery, its terminal error settles the assignment once. A recipient using the same model route receives a visible notification and can explicitly continue. A different route keeps normal wake delivery. This rule also applies during interrupted settlement recovery. User messages keep their existing queue order.
+
 Canonical errors should be durable session events, but they do not all mean the same thing.
 The architecture should continue to distinguish at least:
 

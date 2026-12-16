@@ -1,11 +1,16 @@
 //! The durable evidence boundary shared by native HTTP providers.
-use crate::{SseEvent, SseParser};
+use crate::{
+    SseEvent, SseParser,
+    recovery::{MAX_RETRIES, MAX_WAIT, Route, retry_delay},
+};
 use async_stream::try_stream;
 use bt_core::{
     BelltowerError, CompletionChunk, CompletionDelta, FinishReason, Result, traits::BoxStream,
 };
 use futures_util::StreamExt;
 use serde_json::{Value, json};
+use std::{sync::Arc, time::Duration};
+use tokio::time::{Instant, sleep_until, timeout_at};
 
 pub(crate) enum SseItem {
     Evidence(CompletionChunk),
@@ -39,30 +44,13 @@ pub(crate) fn finished(reason: FinishReason, provider_reason: &str) -> Completio
     }
 }
 
-// An explicit server delay takes precedence, including one too long for an
-// interactive retry. Never guess for quota exhaustion or unknown rate limits.
-fn retry_delay(header: Option<&str>, metadata: &Value, attempt: usize) -> Option<u64> {
-    let seconds = if let Some(header) = header {
-        header.parse::<u64>().ok()?
-    } else if let Some(delay) = metadata
-        .get("retry_after_seconds")
-        .filter(|value| !value.is_null())
-    {
-        delay.as_u64()?
-    } else if metadata["provider_error_code"] == "engine_overloaded" {
-        return [2, 4].get(attempt).copied();
-    } else {
-        return None;
-    };
-    (attempt == 0 && seconds <= 10).then_some(seconds)
-}
-
 /// Yielding suspends before network I/O/parsing. The runtime must commit each
 /// yielded evidence chunk before asking for the next item. Bytes are exact,
 /// including invalid UTF-8, comments, framing and terminal markers. Offsets are
 /// relative to this call's response; call ordinal + ordered deltas link the
 /// derived view to its original stream. Authentication headers are never recorded.
 pub(crate) fn stream_sse(
+    route: Arc<Route>,
     request: reqwest::RequestBuilder,
     body: Value,
 ) -> BoxStream<Result<SseItem>> {
@@ -70,12 +58,56 @@ pub(crate) fn stream_sse(
         let request = request.json(&body).build().map_err(|error| BelltowerError::Provider(error.to_string()))?;
         let mut attempt = request;
         let mut index = 0;
+        let mut remaining = MAX_WAIT;
         loop {
+            let mut probe = None;
+            if let Some(mut deadline) = route.deadline() {
+                let started = Instant::now();
+                let limit = started + remaining;
+                loop {
+                    if deadline > limit || Instant::now() >= limit {
+                        Err(route.busy())?;
+                    }
+                    let wait = deadline.saturating_duration_since(Instant::now());
+                    let retry_at = (time::OffsetDateTime::now_utc() + wait).unix_timestamp_nanos() / 1_000_000;
+                    yield SseItem::Evidence(evidence(json!({"kind":"http_retry","version":1,
+                        "reason":"provider_busy","attempt":index + 1,"retry_at_ms":retry_at as i64})));
+                    if probe.is_none() {
+                        probe = Some(timeout_at(limit, route.probe.lock()).await.map_err(|_| route.busy())?);
+                    }
+                    // After the first acceptance, pace already queued callers.
+                    // Recheck in case another refusal arrived while waiting.
+                    let wake = match route.deadline() {
+                        Some(later) if later > deadline => {
+                            deadline = later;
+                            continue;
+                        }
+                        Some(at) => at,
+                        None => Instant::now() + Duration::from_millis(200),
+                    };
+                    if wake > limit { Err(route.busy())?; }
+                    sleep_until(wake).await;
+                    if let Some(later) = route.deadline().filter(|t| *t > Instant::now()) {
+                        deadline = later;
+                        continue;
+                    }
+                    if route.deadline().is_none() {
+                        drop(probe.take());
+                    }
+                    break;
+                }
+                remaining = remaining.saturating_sub(started.elapsed());
+            }
             let retry = attempt.try_clone();
             yield SseItem::Evidence(evidence(json!({"kind":"http_request", "version":1, "attempt": index + 1,
                 "method":attempt.method().as_str(), "url":attempt.url().as_str(), "body":body})));
+            let dispatched = Instant::now();
             let response = crate::shared_http_client().execute(attempt).await.map_err(|error| provider_error(error, "waiting for response headers"))?;
             let status = response.status();
+            if status.is_success() {
+                route.accepted(dispatched);
+                drop(probe.take());
+            }
             let retry_header = response.headers().get(reqwest::header::RETRY_AFTER)
                 .map(|v| v.to_str().unwrap_or_default().to_owned());
             let mut response_evidence = json!({"kind":"http_response", "version":1, "status":status.as_u16(), "attempt":index + 1});
@@ -106,19 +138,19 @@ pub(crate) fn stream_sse(
             if status.is_success() { parser.finish()?; break; }
             let details = serde_json::from_slice::<Value>(&error_preview).unwrap_or(Value::Null);
             let metadata = &details["error"]["metadata"];
-            if status == reqwest::StatusCode::TOO_MANY_REQUESTS
-                && let Some(seconds) = retry_delay(retry_header.as_deref(), metadata, index)
-                && let Some(next) = retry {
-                tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
-                index += 1;
-                attempt = next;
-                continue;
+            if let Some(delay) = retry_delay(status, retry_header.as_deref(), &details, index) {
+                route.postpone(delay);
+                if index >= MAX_RETRIES || delay > remaining {
+                    Err(route.busy())?;
+                }
+                if let Some(next) = retry {
+                    index += 1;
+                    attempt = next;
+                    continue;
+                }
             }
             let route = metadata["provider_name"].as_str().filter(|s| s.len() <= 80 && !s.chars().any(char::is_control));
             let route = route.map_or(String::new(), |name| format!(" from {name}"));
-            if status == reqwest::StatusCode::TOO_MANY_REQUESTS && metadata["provider_error_code"] == "engine_overloaded" {
-                Err(BelltowerError::Provider(format!("The model{route} is busy (HTTP 429). Try again shortly or choose another model.")))?;
-            }
             Err(BelltowerError::Provider(format!("streaming completion failed with status {status}{route}; response body retained in raw evidence")))?;
             break;
         }
@@ -136,37 +168,117 @@ fn provider_error(error: reqwest::Error, phase: &'static str) -> BelltowerError 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn overload_fallback_respects_explicit_delays_and_quota_errors() {
-        let busy = json!({"provider_error_code":"engine_overloaded","retry_after_seconds":null});
-        assert_eq!(retry_delay(None, &busy, 0), Some(2));
-        assert_eq!(retry_delay(None, &busy, 1), Some(4));
-        assert_eq!(retry_delay(None, &busy, 2), None);
-        assert_eq!(retry_delay(Some("60"), &busy, 0), None);
-        assert_eq!(retry_delay(Some("invalid"), &busy, 0), None);
-        assert_eq!(retry_delay(Some("1"), &busy, 0), Some(1));
-        assert_eq!(
-            retry_delay(None, &json!({"provider_error_code":"quota_exceeded"}), 0),
-            None
-        );
-    }
-
     #[tokio::test]
     async fn a_short_upstream_429_retries_once_and_keeps_both_responses() {
         check_retry(
-            r#"{"error":{"metadata":{"provider_name":"fixture","retry_after_seconds":0}}}"#,
+            r#"{"error":{"metadata":{"provider_name":"fixture","retry_after_seconds":0}}}"#.into(),
+            None,
         )
         .await;
     }
 
     #[tokio::test]
     async fn shared_provider_overload_with_no_delay_recovers_before_streaming() {
-        check_retry(r#"{"error":{"metadata":{"provider_name":"DeepInfra","provider_error_code":"engine_overloaded","limit_source":"upstream_provider_shared_pool"}}}"#).await;
+        check_retry(r#"{"error":{"metadata":{"provider_name":"DeepInfra","provider_error_code":"engine_overloaded","limit_source":"upstream_provider_shared_pool"}}}"#.into(), None).await;
     }
 
-    async fn check_retry(busy: &'static str) {
+    #[tokio::test]
+    async fn atlas_shared_pool_refusals_preserve_the_original_body_and_wait() {
+        for seconds in [32, 19, 15, 6, 60, 53, 54, 53, 46, 46, 39, 33] {
+            let error = json!({"error":{"code":429,"metadata":{
+                "provider_name":"Fireworks","provider_error_code":"RATE_LIMIT_EXCEEDED",
+                "limit_source":"upstream_provider_shared_pool","is_byok":false,
+                "retry_after_seconds":seconds}}});
+            check_retry(error.to_string(), Some(seconds)).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_probe_frees_the_queue_and_rejections_extend_the_deadline() {
+        use futures_util::FutureExt;
+        let route = Arc::<Route>::default();
+        let start = Instant::now();
+        route.postpone(Duration::from_secs(32));
+        let call = |route| {
+            stream_sse(
+                route,
+                reqwest::Client::new().post("http://127.0.0.1:1"),
+                json!({}),
+            )
+        };
+        let mut parent = call(route.clone());
+        let mut child = call(route.clone());
+        let mut other = call(Arc::default());
+        let kind = |item: Option<Result<SseItem>>| match item.unwrap().unwrap() {
+            SseItem::Evidence(chunk) => chunk.raw.unwrap()["kind"].clone(),
+            _ => panic!("unexpected content"),
+        };
+        assert_eq!(kind(parent.next().await), "http_retry");
+        assert!(parent.next().now_or_never().is_none());
+        assert_eq!(kind(child.next().await), "http_retry");
+        assert!(child.next().now_or_never().is_none());
+        assert_eq!(kind(other.next().await), "http_request");
+        route.postpone(Duration::from_secs(6));
+        tokio::time::advance(Duration::from_secs(32)).await;
+        assert_eq!(kind(parent.next().await), "http_request");
+        assert!(child.next().now_or_never().is_none());
+        route.postpone(Duration::from_secs(60));
+        route.accepted(start);
+        drop(parent);
+        assert_eq!(kind(child.next().await), "http_retry");
+        assert_eq!(kind(child.next().await), "http_request");
+        assert!(start.elapsed() >= Duration::from_secs(92));
+        drop(child);
+        route.postpone(Duration::from_secs(181));
+        let mut long = call(route);
+        assert!(matches!(
+            long.next().await,
+            Some(Err(BelltowerError::ProviderBusy(_)))
+        ));
+    }
+
+    #[tokio::test]
+    async fn persistent_refusal_ends_after_four_requests_without_changing_the_call() {
+        use axum::{Router, http::StatusCode, routing::post};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route(
+            "/",
+            post(|| async {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    [("retry-after", "0")],
+                    r#"{"error":{"type":"rate_limit_error"}}"#,
+                )
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut stream = stream_sse(
+            Arc::default(),
+            reqwest::Client::new().post(url),
+            json!({"model":"fixture"}),
+        );
+        let mut tries = vec![];
+        loop {
+            match stream.next().await.unwrap() {
+                Ok(SseItem::Evidence(chunk)) => {
+                    let raw = chunk.raw.unwrap();
+                    if raw["kind"] == "http_response" {
+                        tries.push(raw["attempt"].as_u64().unwrap());
+                    }
+                }
+                Err(err) => {
+                    assert_eq!(err.code(), "provider_busy");
+                    break;
+                }
+                _ => panic!("unexpected provider content"),
+            }
+        }
+        assert_eq!(tries, [1, 2, 3, 4]);
+        server.abort();
+    }
+
+    async fn check_retry(busy: String, seconds: Option<u64>) {
         use axum::{Router, extract::State, http::StatusCode, routing::post};
         use std::sync::{
             Arc,
@@ -174,31 +286,58 @@ mod tests {
         };
         const OK: &str = "data: accepted\n\n";
         async fn reply(
-            State((count, busy)): State<(Arc<AtomicUsize>, &'static str)>,
-        ) -> (StatusCode, &'static str) {
+            State((count, busy, seconds)): State<(Arc<AtomicUsize>, String, Option<u64>)>,
+        ) -> (StatusCode, axum::http::HeaderMap, String) {
+            let mut headers = axum::http::HeaderMap::new();
             if count.fetch_add(1, Ordering::SeqCst) == 0 {
-                (StatusCode::TOO_MANY_REQUESTS, busy)
+                if let Some(seconds) = seconds {
+                    headers.insert("retry-after", seconds.into());
+                }
+                (StatusCode::TOO_MANY_REQUESTS, headers, busy)
             } else {
-                (StatusCode::OK, OK)
+                (StatusCode::OK, headers, OK.to_owned())
             }
         }
         let count = Arc::new(AtomicUsize::new(0));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let app = Router::new()
-            .route("/", post(reply))
-            .with_state((count.clone(), busy));
+        let app = Router::new().route("/", post(reply)).with_state((
+            count.clone(),
+            busy.clone(),
+            seconds,
+        ));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let mut stream = stream_sse(reqwest::Client::new().post(url), json!({"model":"fixture"}));
+        let mut stream = stream_sse(
+            Arc::default(),
+            reqwest::Client::new().post(url),
+            json!({"model":"fixture"}),
+        );
         let mut bodies = [Vec::new(), Vec::new()];
         let mut statuses = Vec::new();
         let mut parsed = Vec::new();
+        let mut waits = 0;
         while let Some(item) = stream.next().await {
             match item.unwrap() {
                 SseItem::Event(event) => parsed.push(event.data),
                 SseItem::Evidence(chunk) => {
                     let raw = chunk.raw.unwrap();
                     match raw["kind"].as_str().unwrap() {
+                        "http_request" => assert_eq!(raw["body"]["model"], "fixture"),
+                        "http_retry" => {
+                            waits += 1;
+                            assert_eq!(raw["attempt"], 2);
+                            if let Some(seconds) = seconds {
+                                let now = time::OffsetDateTime::now_utc().unix_timestamp_nanos()
+                                    / 1_000_000;
+                                assert!(
+                                    i128::from(raw["retry_at_ms"].as_i64().unwrap()) - now
+                                        >= i128::from(seconds) * 1000 - 1000
+                                );
+                                tokio::time::pause();
+                                tokio::time::advance(Duration::from_secs(seconds)).await;
+                                tokio::time::resume();
+                            }
+                        }
                         "http_response" => statuses.push(raw["status"].as_u64().unwrap()),
                         "http_response_bytes" => {
                             let attempt = raw["attempt"].as_u64().unwrap() as usize;
@@ -213,6 +352,7 @@ mod tests {
         }
         server.abort();
         assert_eq!(count.load(Ordering::SeqCst), 2);
+        assert_eq!(waits, 1);
         assert_eq!(statuses, [429, 200]);
         assert_eq!(bodies, [busy.as_bytes(), OK.as_bytes()]);
         assert_eq!(parsed, ["accepted"]);

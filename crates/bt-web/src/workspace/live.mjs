@@ -192,6 +192,22 @@ export function mentionsAgent(text) {
   return /(?:^|\s)@agent(?=$|\s|[,:;!?.](?=\s|$))/iu.test(prose);
 }
 
+export function providerWait(until, now = Date.now()) {
+  const seconds = Math.ceil((until - now) / 1000);
+  return seconds > 0 ? `Provider busy · retrying in ${seconds}s` : 'Waiting for provider';
+}
+
+export function recoveryEvent(events, branch) {
+  const last = events.findLast(e => e.branch_id === branch && (e.payload.TurnStarted || e.payload.TurnFinished
+    || e.payload.SessionError || deferredFailure(e)));
+  return last && (last.payload.TurnFinished?.finish_reason === 'provider_busy' || deferredFailure(last)) ? last.event_id : null;
+}
+
+function deferredFailure(event) {
+  const receipt = event.payload.RelatedSessionMessageRecorded;
+  return receipt?.direction === 'received' && receipt.message.kind === 'error' && receipt.message.delivery_mode === 'notify';
+}
+
 export function agentActivity(previous, event) {
   const p = event.payload;
   const completion = p.CompletionRequested || p.CompletionChunk || p.CompletionFinished;

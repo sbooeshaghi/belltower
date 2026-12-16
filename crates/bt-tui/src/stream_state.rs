@@ -699,6 +699,22 @@ impl ChatApp {
                 ..
             } if !llm_call_ordinal.is_some_and(is_context_maintenance) => {
                 self.mark_live_turn_start();
+                if let Some(at) = event
+                    .attributes
+                    .get(bt_core::PROVIDER_RETRY_ATTRIBUTE)
+                    .and_then(|v| v.as_i64())
+                {
+                    self.set_task_status("Provider busy", None);
+                    if let Some(status) = &mut self.task_status {
+                        status.retry_at_ms = Some(at);
+                    }
+                } else if self
+                    .task_status
+                    .as_ref()
+                    .is_some_and(|status| status.retry_at_ms.is_some())
+                {
+                    self.set_task_status("Working", None);
+                }
                 let mut live_output_changed = false;
 
                 for delta in &deltas {
