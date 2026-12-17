@@ -224,6 +224,35 @@ fn headless_output_uses_latest_assistant_text() {
     assert_eq!(render_headless_assistant_output(&messages), "second");
 }
 
+#[test]
+fn headless_refusal_explains_only_a_missing_answer() {
+    use bt_core::MessagePart;
+    let refusal = |text| MessagePart::Refusal {
+        text,
+        provider_reason: Some("refusal".into()),
+        opaque_metadata: None,
+    };
+    for (parts, expected) in [
+        (vec![refusal(None)], "The model declined the request."),
+        (
+            vec![refusal(Some("Cannot comply.".into()))],
+            "Cannot comply.",
+        ),
+        (
+            vec![
+                MessagePart::Text {
+                    text: "Explanation.".into(),
+                },
+                refusal(None),
+            ],
+            "Explanation.",
+        ),
+    ] {
+        let reply = Message::new(Role::Assistant, parts);
+        assert_eq!(render_headless_assistant_output(&[reply]), expected);
+    }
+}
+
 #[tokio::test]
 async fn explicit_server_owns_the_model_connection() {
     let connection = ConnectionId::new("lab-gateway");
