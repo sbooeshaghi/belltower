@@ -98,10 +98,6 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                 response = await http.post(origin+"/connect/device/confirm",headers=owner,
                     json={"code":code,"approve":True,"subject":PEOPLE["first"][0]})
                 self.assertEqual(response.status,200)
-        self.published_without_receipts = (
-            os.getenv("INSTALLER_URL") == "https://opensci.chat/install.sh"
-            and (await checked(await cli_command(bundle/"belltower", env, root, "--version"))).strip() == b"belltower 0.1.28"
-        )
         await approve_process(await cli_command(bundle/"belltower",env,root,"login","--device-auth"),authorize)
         async def logout():
             await checked(await cli_command(bundle/"belltower",env,root,"logout"))
@@ -317,12 +313,8 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(by_id[event_id][field], live[field], (event_id, field))
 
     def check_plot_tools(self, events, approved_id, uploads):
-        # The published installer predates upload journaling. Always require
-        # receipts from candidates, including builds with the same version.
         calls = [e["payload"]["ToolCallRequested"] for e in events if "ToolCallRequested" in e["payload"]]
         results = [e["payload"]["ToolExecutionFinished"] for e in events if "ToolExecutionFinished" in e["payload"]]
-        if self.published_without_receipts:
-            uploads = ()
         recorded = [c for c in calls if c["tool_name"] == "upload_file"]
         self.assertEqual([c["arguments"] for c in recorded], [
             {"participant": PEOPLE["first"][0], "path": path, "size_bytes": len(data),

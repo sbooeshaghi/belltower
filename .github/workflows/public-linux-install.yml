@@ -41,7 +41,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/test-env"
           "$RUNNER_TEMP/test-env/bin/pip" install -r deploy/routed-host/requirements.txt
-          "$RUNNER_TEMP/test-env/bin/python" scripts/systemd_service_acceptance.py "$RUNNER_TEMP/public-install/share/belltower/cli/current" --published
+          "$RUNNER_TEMP/test-env/bin/python" scripts/systemd_service_acceptance.py "$RUNNER_TEMP/public-install/share/belltower/cli/current"
       - name: Start the installed server without Docker on Oracle Linux 9
         run: |
           docker run --rm --read-only --tmpfs /tmp:exec --user "$(id -u):$(id -g)" \
