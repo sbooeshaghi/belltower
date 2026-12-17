@@ -26,6 +26,27 @@ class HostActions(unittest.TestCase):
         service.save(self.state / "desktop-binding.json",
                      dict(owner=self.owner, origin=self.origin, pin=self.pin))
 
+    def test_systemd_unit_uses_account_and_ca_paths_without_copying_secrets(self):
+        command = (self.state / "bundle space" / "belltower", "service", "run", "--state", self.state)
+        env = {
+            "BELLTOWER_CONFIG_DIR": "/profile/$user",
+            "BELLTOWER_ACCOUNT_DIR": "/profile/account",
+            "BELLTOWER_ACCOUNT_ORIGIN": self.origin,
+            "BELLTOWER_ACCOUNT_CA_FILE": "/ca files/router.pem",
+            "BELLTOWER_PROVIDER_CA_FILE": "/ca files/provider%2026.pem",
+            "BELLTOWER_AUTH_STORE": "file",
+            "LAB_MODEL_KEY": "fixture-secret",
+        }
+        lines = service.service_unit(command, env).splitlines()
+        self.assertIn('Environment="BELLTOWER_CONFIG_DIR=/profile/$user"', lines)
+        self.assertIn('Environment="BELLTOWER_ACCOUNT_DIR=/profile/account"', lines)
+        self.assertIn(f'Environment="BELLTOWER_ACCOUNT_ORIGIN={self.origin}"', lines)
+        self.assertIn('Environment="BELLTOWER_ACCOUNT_CA_FILE=/ca files/router.pem"', lines)
+        self.assertIn('Environment="BELLTOWER_PROVIDER_CA_FILE=/ca files/provider%%2026.pem"', lines)
+        self.assertIn('Environment="BELLTOWER_AUTH_STORE=file"', lines)
+        self.assertIn(f'ExecStart="{command[0]}" "service" "run" "--state" "{self.state}"', lines)
+        self.assertFalse(any("LAB_MODEL_KEY" in line or "fixture-secret" in line for line in lines))
+
     def test_enrollment_is_separate_from_login(self):
         self.assertEqual(asyncio.run(service.linked_owner(self.args)), self.owner)
         self.assertFalse((self.state / "remote.json").exists())

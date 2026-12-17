@@ -81,7 +81,7 @@ def check(mode, root, server_bin, cli_bin):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     base = f"http://127.0.0.1:{port}"
-    env = {**os.environ, "BELLTOWER_CONFIG_DIR": str(config)}
+    env = {**os.environ, "BELLTOWER_CONFIG_DIR": str(config), "BELLTOWER_AUTH_STORE": "file"}
     token = config / "server-auth" / f"http_127_0_0_1_{port}.token"
     command = [str(server_bin), "--host", "127.0.0.1", "--port", str(port), "--database", str(db)]
 

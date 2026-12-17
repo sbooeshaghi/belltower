@@ -167,8 +167,32 @@ async def supervise(args):
                 await server.wait()
 
 
-def systemd_quote(value):
-    return '"' + str(value).replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%').replace('$', '$$') + '"'
+def systemd_quote(value, *, expand_env=False):
+    value = str(value).replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%')
+    value = value.replace('\n', r'\n').replace('\r', r'\r').replace('\t', r'\t')
+    if expand_env:
+        value = value.replace('$', '$$')
+    return '"' + value + '"'
+
+
+def service_unit(command, env):
+    # The account and TLS settings are needed before the launcher can run
+    # the controller. Provider credentials stay in their configured sources.
+    lines = [
+        "[Unit]", "Description=Belltower user server",
+        "StartLimitIntervalSec=60", "StartLimitBurst=3",
+        "[Service]", "UMask=0077",
+    ]
+    for name in ("BELLTOWER_CONFIG_DIR", "BELLTOWER_ACCOUNT_DIR", "BELLTOWER_ACCOUNT_ORIGIN",
+                 "BELLTOWER_ACCOUNT_CA_FILE", "BELLTOWER_PROVIDER_CA_FILE", "BELLTOWER_AUTH_STORE"):
+        if name in env:
+            lines.append("Environment=" + systemd_quote(f"{name}={env[name]}"))
+    lines.extend([
+        "ExecStart=" + " ".join(systemd_quote(arg, expand_env=True) for arg in command),
+        "Restart=on-failure", "RestartSec=3",
+        "[Install]", "WantedBy=default.target",
+    ])
+    return "\n".join(lines) + "\n"
 
 
 def unit_name(state):
@@ -188,17 +212,17 @@ def start(args):
             ctl = ["systemctl", "--user"]
             managed = shutil.which("systemctl") and subprocess.run(
                 [*ctl, "show-environment"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+            command = (launcher.absolute(), "service", "run", "--state", args.state)
+            env = os.environ.copy()
+            for name in ("BELLTOWER_CONFIG_DIR", "BELLTOWER_ACCOUNT_DIR",
+                         "BELLTOWER_ACCOUNT_CA_FILE", "BELLTOWER_PROVIDER_CA_FILE"):
+                if env.get(name):
+                    env[name] = str(Path(env[name]).absolute())
             if managed:
                 name = unit_name(args.state)
                 units = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd/user"
                 units.mkdir(parents=True, exist_ok=True)
-                command = " ".join(systemd_quote(v) for v in (launcher, "service", "run", "--state", args.state))
-                unit = ("[Unit]\nDescription=Belltower user server\nStartLimitIntervalSec=60\nStartLimitBurst=3\n"
-                        + "[Service]\nUMask=0077\n"
-                        + "Environment=" + systemd_quote("BELLTOWER_CONFIG_DIR=" + str(args.config)) + "\n"
-                        + "Environment=" + systemd_quote("BELLTOWER_ACCOUNT_DIR=" + os.environ["BELLTOWER_ACCOUNT_DIR"]) + "\n"
-                        + "ExecStart=" + command + "\nRestart=on-failure\nRestartSec=3\n"
-                        + "[Install]\nWantedBy=default.target\n")
+                unit = service_unit(command, env)
                 path = units / name
                 if not path.exists() or path.read_text() != unit:
                     path.write_text(unit)
@@ -208,8 +232,8 @@ def start(args):
                 subprocess.run([*ctl, "enable", "--now", name], check=True)
             else:
                 with (args.state / "service.log").open("ab") as log:
-                    subprocess.Popen([launcher, "service", "run", "--state", args.state],
-                                     stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+                    subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
+                                     stdout=log, stderr=log, start_new_session=True)
         started = time.monotonic()
         deadline = started + 10
         announced = False

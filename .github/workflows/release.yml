@@ -297,12 +297,21 @@ jobs:
           elif [[ "$RUNNER_OS" == macOS ]]; then
             cd "dist/Mac CLI/belltower-$VERSION-$TARGET"
           else
-            cd "dist/belltower-$VERSION-$TARGET"
+            mkdir -p "dist/Linux CLI"
+            tar -xzf "dist/belltower-$VERSION-$TARGET.tar.gz" -C "dist/Linux CLI"
+            cd "dist/Linux CLI/belltower-$VERSION-$TARGET"
           fi
           "./belltower$EXE" --version | grep -Fx "belltower ${VERSION#v}"
           "./bt-record$EXE" --version | grep -Fx "bt-record ${VERSION#v}"
           "./bt-server$EXE" --help >/dev/null
           "./bt-tui$EXE" --help >/dev/null
+          profile="$(mktemp -d)"
+          trap 'rm -rf "$profile"' EXIT
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            export BELLTOWER_CONFIG_DIR="$(cygpath -w "$profile")"
+          else
+            export BELLTOWER_CONFIG_DIR="$profile"
+          fi
           doctor_output="$("./belltower$EXE" doctor)"
           grep -F '[ok] server binary: resolved next to the launcher binary' <<<"$doctor_output"
           grep -F '[ok] tui binary: resolved next to the launcher binary' <<<"$doctor_output"
@@ -341,9 +350,11 @@ jobs:
         run: bash .github/scripts/release-checks.sh verify "$SOURCE_SHA" "$CI_RUN" "$TEAM_RUN"
 
   release:
-    name: Publish complete release
+    name: Assemble and verify complete release
     needs: [candidate, confirm]
-    if: ${{ !cancelled() && needs.confirm.result == 'success' && (github.event_name == 'push' || inputs.release_tag != '') }}
+    if: ${{ !cancelled() && needs.confirm.result == 'success' }}
+    outputs:
+      published: ${{ steps.publish.outcome == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -351,7 +362,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ format('refs/tags/{0}', needs.candidate.outputs.release_version) }}
+          ref: ${{ (github.event_name == 'push' || inputs.release_tag != '') && format('refs/tags/{0}', needs.candidate.outputs.release_version) || needs.candidate.outputs.source_sha }}
       - name: Download every platform artifact
         uses: actions/download-artifact@v4
         with:
@@ -363,20 +374,23 @@ jobs:
         shell: bash
         env:
           SOURCE_SHA: ${{ needs.candidate.outputs.source_sha }}
+          VERSION: ${{ needs.candidate.outputs.release_version }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$(find dist -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | wc -l | tr -d ' ')" = "7"
           for cpu in x86_64 aarch64; do
             # Mac CLI uses the same verified Linux worker as the Mac app.
-            python3 deploy/desktop/pair-runtime.py "dist/belltower-$RELEASE_TAG" "$cpu"
+            python3 deploy/desktop/pair-runtime.py "dist/belltower-$VERSION" "$cpu"
           done
           cd dist
-          sed "s/^release_tag=''$/release_tag='$RELEASE_TAG'/" ../deploy/routed-host/install.sh > install.sh
-          grep -Fxq "release_tag='$RELEASE_TAG'" install.sh
+          sed "s/^release_tag=''$/release_tag='$VERSION'/" ../deploy/routed-host/install.sh > install.sh
+          grep -Fxq "release_tag='$VERSION'" install.sh
           sha256sum ./*.tar.gz ./*.zip install.sh > SHA256SUMS
 
       - name: Upload complete GitHub release
+        id: publish
+        if: ${{ env.RELEASE_TAG != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -386,14 +400,14 @@ jobs:
 
   public-install:
     needs: [candidate, release]
-    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.published == 'true' }}
     uses: ./.github/workflows/public-linux-install.yml
     with:
       release_tag: ${{ needs.candidate.outputs.release_version }}
 
   mac-previews:
     needs: [candidate, release]
-    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.published == 'true' }}
     permissions:
       contents: write
     uses: ./.github/workflows/desktop.yml

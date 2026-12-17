@@ -58,7 +58,8 @@ esac
 cp "$BT_TEST_ASSETS/$name" "$2"
 """)
         self.env = dict(os.environ, PATH=str(tools), BELLTOWER_INSTALL_PREFIX=str(self.prefix), HOME=str(self.root),
-                        BELLTOWER_CONFIG_DIR=str(self.root / "config"), BT_HOST_STATE=str(self.root / "host"),
+                        BELLTOWER_CONFIG_DIR=str(self.root / "config"), BELLTOWER_ACCOUNT_DIR=str(self.root / "account"),
+                        BELLTOWER_AUTH_STORE="file", BT_HOST_STATE=str(self.root / "host"),
                         XDG_RUNTIME_DIR=str(self.root), BT_TEST_ASSETS=str(self.assets),
                         BT_TEST_LOG=str(self.root / "launches"))
         for key in ("DOCKER_CONTEXT", "DOCKER_HOST"):
@@ -239,7 +240,8 @@ if __name__ == "__main__":
             print(outcome.stdout)
             subprocess.run([install.prefix / "bin/belltower", "service", "stop"], env=install.env, check=True)
             cli = install.prefix / "bin/belltower"
-            subprocess.run([cli, "--version"], cwd=tmp, check=True)
-            subprocess.run([cli, "host", "status", "--state", Path(tmp) / "unused"], cwd=tmp, check=True)
+            subprocess.run([cli, "--version"], cwd=tmp, env=install.env, check=True)
+            subprocess.run([cli, "host", "status", "--state", Path(tmp) / "unused"],
+                           cwd=tmp, env=install.env, check=True)
     else:
         unittest.main()
