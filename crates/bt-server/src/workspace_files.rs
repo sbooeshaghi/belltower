@@ -126,6 +126,39 @@ pub(super) async fn preview(
     }
 }
 
+// An interrupted worker exchange can lose the acknowledgment after publication.
+// A known rejection (including a name conflict) is safe to report as such.
+fn upload_result(result: io::Result<()>, path: &str) -> (Response, serde_json::Value) {
+    let mut response = match result {
+        Ok(()) => StatusCode::CREATED.into_response(),
+        Err(error) => file_error(error),
+    };
+    let status = response.status();
+    let mut output = serde_json::json!({"status":status.as_u16(), "path":path});
+    if status == StatusCode::INTERNAL_SERVER_ERROR {
+        output["outcome"] = "unknown".into();
+        response = (
+            status,
+            Json(serde_json::json!({
+                "message":"Upload unconfirmed. Check the folder before trying again.",
+                "outcome":"unknown"
+            })),
+        )
+            .into_response();
+    }
+    (response, output)
+}
+
+#[test]
+fn lost_upload_acknowledgment_is_distinct_from_a_rejected_write() {
+    let (reply, output) = upload_result(Err(io::ErrorKind::TimedOut.into()), "a.csv");
+    assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(output["outcome"], "unknown");
+    let (reply, output) = upload_result(Err(io::ErrorKind::AlreadyExists.into()), "a.csv");
+    assert_eq!(reply.status(), StatusCode::CONFLICT);
+    assert!(output.get("outcome").is_none());
+}
+
 pub(super) async fn upload(
     State(state): State<AppState>,
     Path(id): Path<SessionId>,
@@ -166,21 +199,18 @@ pub(super) async fn upload(
     )?;
     // The HTTP client may disappear while the worker is publishing the file.
     tokio::spawn(async move {
-        let response = match state
+        let write = state
             .runtime
             .workspace()
             .create_file(&session.project_root, &query.path, body.to_vec())
-            .await
-        {
-            Ok(()) => StatusCode::CREATED.into_response(),
-            Err(error) => file_error(error),
-        };
+            .await;
+        let (response, output) = upload_result(write, &query.path);
         let status = response.status();
         let result = ToolResultEnvelope {
             call_id: call,
             tool_name: name.into(),
             is_error: !status.is_success(),
-            output: serde_json::json!({"status":status.as_u16(), "path":query.path}),
+            output,
             images: Vec::new(),
             duration_ms: None,
         };

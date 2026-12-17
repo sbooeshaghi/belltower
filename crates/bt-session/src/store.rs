@@ -3346,6 +3346,8 @@ impl SqliteSessionStore {
             .map_err(storage_error)
     }
 
+    /// A short page need not be the last. Advance by the last returned sequence
+    /// until the head or an empty page. Never truncate or split a journal event.
     pub fn load_events_after(
         &self,
         session_id: SessionId,
@@ -3363,21 +3365,30 @@ impl SqliteSessionStore {
              LIMIT ?3",
             )
             .map_err(storage_error)?;
-        let rows = statement
-            .query_map(
-                params![session_id.to_string(), after, limit as i64],
-                |row| {
-                    let raw: String = row.get(0)?;
-                    let seq_id: i64 = row.get(1)?;
-                    let mut event: EventEnvelope =
-                        serde_json::from_str(&raw).map_err(to_sql_conversion)?;
-                    event.seq_id = Some(seq_id);
-                    Ok(event)
-                },
-            )
+        let mut rows = statement
+            .query(params![session_id.to_string(), after, limit as i64])
             .map_err(storage_error)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(storage_error)
+        let mut page = Vec::new();
+        let mut remaining = 4 * 1024 * 1024;
+        while let Some(row) = rows.next().map_err(storage_error)? {
+            let raw = row
+                .get_ref(0)
+                .map_err(storage_error)?
+                .as_bytes()
+                .map_err(|e| storage_error(to_sql_conversion(e)))?;
+            if !page.is_empty() && raw.len() > remaining {
+                break;
+            }
+            let mut event: EventEnvelope =
+                serde_json::from_slice(raw).map_err(|e| storage_error(to_sql_conversion(e)))?;
+            event.seq_id = Some(row.get(1).map_err(storage_error)?);
+            page.push(event);
+            remaining = remaining.saturating_sub(raw.len());
+            if remaining == 0 {
+                break;
+            }
+        }
+        Ok(page)
     }
 
     /// Read one window of chat activity, in journal order. Page only between

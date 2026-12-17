@@ -43,7 +43,9 @@ Owns the canonical wire contract:
 - typed error envelopes
 - SSE envelope shape
 - protocol version negotiation
-- replay semantics via `Last-Event-ID`
+- replay semantics via `Last-Event-ID`. Catch-up reads stop at 500 rows or
+  4 MiB of journal JSON. A single larger event travels intact. Continue from
+  the last received sequence through the reported head or an empty page.
 
 Design rule:
 
@@ -233,7 +235,9 @@ A host can read a dormant journal in SQLite read-only mode through two
 activity times, project paths and empty flags. `host_message_activity`
 exposes human message sequences and subjects for direct-message read
 heads. The gateway filters by authorized roots and rechecks access before
-returning results. Neither operation requires a running worker.
+returning results. Neither operation requires a running worker. A journal
+created before these views existed must be opened by its controller once
+before its chats appear in dormant discovery.
 
 The internal gateway operation `PUT /sessions/{session_id}` creates or
 recovers the root reserved by the host access database. Only the gateway
@@ -432,7 +436,9 @@ and exclusive `after` cursor. Names ending in a slash are directories.
 `POST /sessions/{id}/file?path=…` creates a file from raw request bytes.
 The controller records an attributed `upload_file` operation on the active
 branch before publishing the file. The receipt includes the project-relative
-path, size and hash. Publication is atomic and an existing name returns 409. The upload limit is
+path, size and hash. Publication is atomic and an existing name returns 409.
+A worker may lose its acknowledgment after publishing. A 500 with
+`outcome: unknown` means to check the folder before retrying. The upload limit is
 8 MiB. `GET` on the same URL returns up to 8 MiB of the original bytes and
 the full size in `X-Workspace-File-Size`. Open previews use the response ETag with
 `If-None-Match`. An unchanged file returns 304 without reading or sending its contents.

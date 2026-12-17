@@ -240,3 +240,28 @@ fn branch_window_caps_records_and_backfills_the_original_lineage() {
         assert_eq!(full.payload, source.payload);
     }
 }
+
+#[test]
+fn byte_limited_replay_delivers_an_oversized_event_once_and_advances() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+    let sid = session.session_id;
+    let rows = [32, 4 * 1024 * 1024 + 1, 42].map(|len| tool_message(&branch, len));
+    store.append_events(&rows).unwrap();
+    let mut cursor = None;
+    for expected in rows {
+        let page = store.load_events_after(sid, cursor, 500).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].event_id, expected.event_id);
+        assert_eq!(page[0].payload, expected.payload);
+        assert!(page[0].seq_id > cursor);
+        cursor = page[0].seq_id;
+    }
+    assert!(
+        store
+            .load_events_after(sid, cursor, 500)
+            .unwrap()
+            .is_empty()
+    );
+}

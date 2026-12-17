@@ -1627,7 +1627,7 @@ fn stream_events(state: AppState, mut cursors: HashMap<SessionId, i64>) -> impl 
                             if let Some(seq) = event.seq_id { *last_seen = seq; }
                             yield Ok::<Event, Infallible>(sse_event_for(event));
                         }
-                        if replay_len < 500 {
+                        if replay_len == 0 {
                             break;
                         }
                     }
