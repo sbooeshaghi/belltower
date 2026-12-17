@@ -3,13 +3,27 @@ use bt_core::{
     ApprovalRequirement, BelltowerError, CancellationSignal, Result, ToolContext, ToolExecutor,
     ToolFuture, ToolResultEnvelope, ToolSpec,
 };
-use bt_tools::download_https;
+use bt_tools::{DownloadedFile, download_https, wait_for_cancellation};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 pub(super) struct WorkspaceFetch {
     pub reader: Arc<dyn ToolExecutor>,
     pub workspace: Workspace,
+}
+
+async fn read_until_cancelled<T>(
+    signal: Option<&CancellationSignal>,
+    read: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    let Some(signal) = signal else {
+        return read.await;
+    };
+    tokio::select! {
+        biased;
+        () = wait_for_cancellation(signal) => Err(BelltowerError::Tool("Web fetch cancelled".into())),
+        result = read => result,
+    }
 }
 
 impl WorkspaceFetch {
@@ -29,20 +43,30 @@ impl WorkspaceFetch {
         // Explicit ./null designates a real file. Keep the original spelling in retry instructions.
         let path = path.strip_prefix("./").unwrap_or(path);
         files::validate(path, true)?;
-        let check_cancelled = || {
-            if context
-                .cancellation
-                .as_ref()
-                .is_some_and(CancellationSignal::is_cancelled)
-            {
-                Err(BelltowerError::Tool("Download cancelled".into()))
-            } else {
-                Ok(())
-            }
-        };
-        check_cancelled()?;
-        let download = download_https(url, FILE_LIMIT).await?;
-        check_cancelled()?;
+        let download = read_until_cancelled(
+            context.cancellation.as_ref(),
+            download_https(url, FILE_LIMIT),
+        )
+        .await?;
+        self.publish(url, path, context, download).await
+    }
+
+    async fn publish(
+        &self,
+        url: &str,
+        path: &str,
+        context: &ToolContext,
+        download: DownloadedFile,
+    ) -> Result<Value> {
+        if context
+            .cancellation
+            .as_ref()
+            .is_some_and(CancellationSignal::is_cancelled)
+        {
+            return Err(BelltowerError::Tool("Download cancelled".into()));
+        }
+        // Once handed off, the worker can publish even if the caller drops
+        // its future. Always await the receipt or the actual write error.
         let size = download.bytes.len();
         self.workspace
             .create_file(&context.project_root, path, download.bytes)
@@ -62,6 +86,7 @@ impl ToolExecutor for WorkspaceFetch {
         spec.parameters_schema["properties"]["save_to"] = json!({
             "type":["string","null"], "description":format!("A new workspace-relative file, such as paper.pdf, for the original HTTPS bytes (up to {FILE_LIMIT} bytes). Use visible directories. For a download, supply url and save_to alone. Omit save_to for an excerpt. Use ./null for a file literally named null.")
         });
+        spec.metadata.interrupt_behavior = bt_core::ToolInterruptBehavior::WaitForCompletion;
         spec.metadata.is_read_only = false;
         spec.metadata.is_concurrency_safe = false;
         spec
@@ -81,7 +106,9 @@ impl ToolExecutor for WorkspaceFetch {
             args["save_to"] = Value::Null;
         }
         if args["save_to"].is_null() {
-            return self.reader.execute(args, context);
+            let signal = context.cancellation.clone();
+            let excerpt = self.reader.execute(args, context);
+            return Box::pin(async move { read_until_cancelled(signal.as_ref(), excerpt).await });
         }
         Box::pin(async move {
             let result = self.save(&args, &context).await;
@@ -177,6 +204,55 @@ mod tests {
             );
         }
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn cancellation_during_publication_preserves_the_file_receipt() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            // Occupy the only worker until the file creation has been queued.
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let blocker = tokio::task::spawn_blocking(move || {
+                let _ = held.recv();
+            });
+            let root = tempfile::tempdir().unwrap();
+            let tool = WorkspaceFetch {
+                reader: BuiltInToolRegistry::new().get("web_fetch").unwrap(),
+                workspace: Workspace::Local,
+            };
+            assert_eq!(
+                tool.spec().metadata.interrupt_behavior,
+                bt_core::ToolInterruptBehavior::WaitForCompletion
+            );
+            let stop = CancellationSignal::new();
+            let context = ToolContext::new(
+                root.path().to_str().unwrap().into(),
+                bt_core::ToolCallId::new("save"),
+            )
+            .with_cancellation(stop.clone());
+            let download = DownloadedFile {
+                bytes: b"abc".to_vec(),
+                sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+                verified_https: vec![],
+            };
+            let publish = tool.publish("https://example.org/data", "data", &context, download);
+            tokio::pin!(publish);
+            // The first poll hands file creation to the blocking worker.
+            tokio::select! {
+                biased;
+                done = &mut publish => panic!("publication did not yield: {done:?}"),
+                () = std::future::ready(()) => stop.cancel(),
+            }
+            drop(release);
+            blocker.await.unwrap();
+            let receipt = publish.await.unwrap();
+            assert_eq!(receipt["saved_to"], "data");
+            assert_eq!(receipt["bytes"], 3);
+            assert_eq!(std::fs::read(root.path().join("data")).unwrap(), b"abc");
+        });
     }
 
     #[tokio::test]

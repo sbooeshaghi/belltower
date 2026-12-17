@@ -92,6 +92,9 @@ discovery result. Healthy servers and built-in tools remain available. An
 interrupted stdio exchange closes its transport and terminates the managed
 child process. The next discovery request can reconnect and retry.
 
+Configure the final HTTP endpoint directly. MCP rejects all 3xx responses
+to keep credentials and tool arguments at the approved destination.
+
 Calls have a 120-second deadline including the wait for the server. A
 timeout after dispatch leaves the outcome unknown. Check the remote state
 before retrying. Stdio frames, HTTP JSON responses and individual SSE

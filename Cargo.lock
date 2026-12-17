@@ -616,6 +616,7 @@ dependencies = [
  "axum",
  "bt-core",
  "camino",
+ "cap-std",
  "htmd",
  "ignore",
  "infer",
