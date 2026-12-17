@@ -10,7 +10,8 @@ const publicKey = new X509Certificate(readFileSync(cert)).publicKey.export({type
 const pin = createHash('sha256').update(publicKey).digest('base64');
 const browser = await chromium.launch({executablePath:process.env.CHROME_EXECUTABLE,
   args:['--ignore-certificate-errors-spki-list=' + pin]});
-const page = await browser.newPage({viewport:{width:390,height:780}});
+const context = await browser.newContext({viewport:{width:390,height:780}});
+const page = await context.newPage();
 page.setDefaultTimeout(8000);
 try {
   // A visitor can get the installer or open an invitation before signing in.
@@ -139,6 +140,64 @@ try {
   await row.getByRole('button',{name:'Remove'}).click();
   await page.getByText(/No saved keys/).waitFor();
   assert.equal(page.url(),origin+'/connect/account');
+  await toggle.click();
+  assert.ok(await page.evaluate(async () => {
+    const {subject} = await (await fetch('/connect/keys/list')).json();
+    const target = {kind:'search',id:'exa',provider:'exa',endpoint:'https://api.exa.ai'};
+    return (await fetch('/connect/keys/save',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({subject,target,key:'disposable-test-key'})})).ok;
+  }));
+  await toggle.click();
+  await replace.click();
+  await page.locator('#secret').fill('unsubmitted-key');
+  let hold, release, outage = false;
+  const stale = new Promise(resolve => { hold = resolve; });
+  const delayedReply = new Promise(resolve => { release = resolve; });
+  const directoryPath = origin+'/connect/desktop/account';
+  await page.route(directoryPath, async route => {
+    if (outage) return route.abort();
+    if (!hold) return route.continue();
+    const ready = hold;
+    hold = null;
+    const response = await route.fetch();
+    ready();
+    await delayedReply;
+    await route.fulfill({response});
+  });
+  try {
+    const other = await context.newPage();
+    await other.route(origin+'/connect/login/account', async route => {
+      const response = await route.fetch({maxRedirects:0});
+      const destination = new URL(response.headers().location);
+      const callback = new URL('/auth/callback',origin);
+      callback.search = new URLSearchParams({state:destination.searchParams.get('state'),code:'second'});
+      await route.fulfill({response,headers:{...response.headers(),location:callback.href}});
+    });
+    await page.bringToFront();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await stale;
+    outage = true;
+    await other.goto(origin+'/connect/login/account');
+    await other.locator('#name').filter({hasText:'Lin'}).waitFor();
+    await page.bringToFront();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.locator('#host-error').waitFor();
+    assert.equal(await page.locator('#name').textContent(),'');
+    assert.equal(await account.isVisible(),false);
+    assert.equal(await page.locator('#secret').inputValue(),'');
+    assert.equal(await page.locator('#installations button').count(),0);
+    const previousReply = page.waitForResponse(directoryPath);
+    release();
+    await previousReply;
+    assert.equal(await page.locator('#name').textContent(),'');
+    outage = false;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.locator('#name').filter({hasText:'Lin'}).waitFor();
+    await account.locator('summary').click();
+    await page.getByText('No active installations.').waitFor();
+    assert.equal(await row.count(),0);
+    await other.close();
+  } finally { release(); }
   const logout = page.waitForResponse(r=>new URL(r.url()).pathname === '/connect/logout');
   await page.locator('#logout button').click();
   assert.equal((await logout).status(),200);

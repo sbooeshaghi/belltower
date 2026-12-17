@@ -620,16 +620,16 @@ async function start() {
   }
   // The desktop list spans several journals. Capabilities follow the open chat.
   const peopleOnly = () => Boolean(tasks.get(activeChat)?.people_only);
-  const guestAgent = guest && hosted.guest_agent;
-  const canMentionAgent = () => !peopleOnly() && (!textOnly || guestAgent);
+  const guestAgent = id => Boolean(tasks.get(id)?.guest_agent);
+  const canMentionAgent = () => !peopleOnly() && (!textOnly || guestAgent(activeChat));
   const chatOnly = () => desktopFolders && root?.session ? root.session.project_root === '/no-files' : mode.model_only;
-  const hasFiles = (!textOnly || (guest && mode.sandbox === true)) && (!mode.model_only || desktopFolders);
-  // Guest listings omit the host path. Scope their tabs to the chat even
+  const hasFiles = () => (!textOnly || Boolean(tasks.get(activeChat)?.guest_files)) && (!mode.model_only || desktopFolders);
+  // Restricted listings omit the host path. Scope their tabs to the chat even
   // when a later workflow snapshot includes a directory name.
-  const fileScope = session => guest ? session.session_id : session.project_root;
-  const canListProjects = !textOnly && hasFiles && (mode.desktop ? mode.sandbox : hosted?.project_folders);
+  const fileScope = session => textOnly ? session.session_id : session.project_root;
+  const canListProjects = !textOnly && hasFiles() && (mode.desktop ? mode.sandbox : hosted?.project_folders);
   function browserBase() {
-    if (!live || guest) return '/';
+    if (!live || textOnly) return '/';
     const directory = (browsingContext === 'chat' && root?.session.project_root) || mode.project_root || '/';
     return directory.replaceAll('\\','/').replace(/\/+$/,'')+'/';
   }
@@ -641,13 +641,14 @@ async function start() {
       const result = await live.json('/projects?'+query);
       return {entries:result.folders.map(name => name+'/'),next:result.after};
     }
-    if (browsingContext !== 'chat' || !hasFiles || chatOnly() || !root?.workspaceReady)
+    if (browsingContext !== 'chat' || !hasFiles() || chatOnly() || !root?.workspaceReady)
       throw new Error('This folder is unavailable.');
     const {entries,more} = await live.json('/sessions/'+root.session.session_id+'/directory?'+query);
     return {entries,next:more && entries.at(-1)};
   }
   function browserHome() {
-    const available = hasFiles && (browsingContext === 'chat' ? !chatOnly() : !live || canListProjects);
+    if (live) $('workspace-scope').hidden = !hasFiles();
+    const available = hasFiles() && (browsingContext === 'chat' ? !chatOnly() : !live || canListProjects);
     $('file-location').hidden = $('browser-home').querySelector('[data-page=files]').hidden = !available;
     const hint = $('browser-empty');
     hint.hidden = available;
@@ -738,7 +739,7 @@ async function start() {
     if (graph) browser.openGraph();
   }
   async function loadFiles(force = false) {
-    if (!hasFiles || chatOnly() || browsingContext !== 'chat' || !live || !root?.workspaceReady) return;
+    if (!hasFiles() || chatOnly() || browsingContext !== 'chat' || !live || !root?.workspaceReady) return;
     const id = root.session.session_id;
     const directory = fileScope(root.session) || mode.project_root;
     if (!directory) return;
@@ -2525,8 +2526,8 @@ async function start() {
   function renderHeader() {
     const chat = live ? null : localChat();
     countBadges(root?.audienceReady ? people.length : tasks.get(activeChat)?.human_count || 1, peopleOnly() ? 0 : sessions.size);
-    if (live) input.placeholder = personal ? 'Message the agent…' : guest ? (canMentionAgent() ? 'Message people or ask @agent to run tools…' : 'Message this chat…') :
-      textOnly || peopleOnly() ? 'Message a teammate…' : 'Ask the agent, or @mention a teammate…';
+    if (live) input.placeholder = personal ? 'Message the agent…' : textOnly ? (canMentionAgent() ? 'Message people or ask @agent to run tools…' : 'Message this chat…') :
+      peopleOnly() ? 'Message a teammate…' : 'Ask the agent, or @mention a teammate…';
     $('title').disabled = !activeChat;
     $('title').textContent = activeChat ? chatTitle(activeChat) : 'Chats';
     $('recording').hidden = Boolean(live || chat);
@@ -2766,7 +2767,7 @@ async function start() {
       const agent = mentionsAgent(outgoing);
       const human = tasks.get(view.session.session_id)?.people_only;
       if (human && agent) throw new Error('There is no AI agent in this chat.');
-      if (textOnly && !guestAgent && agent) throw new Error('Your invitation allows messages to people only.');
+      if (textOnly && !guestAgent(view.session.session_id) && agent) throw new Error('Your invitation allows messages to people only.');
       const chat = human || (!agent && (textOnly || addressesPerson(parts)));
       if (audienceRoot && hosted && !agent && !chat && text.trimStart().startsWith('@')) {
         // A name may be unique in this chat even when it is ambiguous in the workspace.
@@ -2780,7 +2781,7 @@ async function start() {
       submission.pendingPost = {text, attachment, participant, branch, chat, outgoing, id:messageId(), at:wireTime()};
     }
     const {id, at, chat, outgoing} = submission.pendingPost;
-    if (!chat && textOnly && !guestAgent) throw new Error('This host only allows messages to people.');
+    if (!chat && textOnly && !guestAgent(view.session.session_id)) throw new Error('This host only allows messages to people.');
     beforeDispatch?.();
     const path = '/sessions/'+view.session.session_id;
     if (chat) {
@@ -3345,8 +3346,6 @@ async function start() {
     updateComposer();
   }
   if (live) {
-    const scope = $('workspace-scope');
-    scope.hidden = !hasFiles;
     const picker = $('file-input'), upload = $('upload-file');
     upload.onclick = () => picker.click();
     picker.onchange = async () => {
@@ -3488,6 +3487,7 @@ async function start() {
           previous[index]?.session_id !== task.session_id || previous[index]?.display_name !== task.display_name ||
           Boolean(previous[index]?.empty) !== Boolean(task.empty) || previous[index]?.directoryOnly !== task.directoryOnly ||
           previous[index]?.human_count !== task.human_count || previous[index]?.people_only !== task.people_only ||
+          previous[index]?.guest_files !== task.guest_files || previous[index]?.guest_agent !== task.guest_agent ||
           chatSummary(previous[index]).updated !== chatSummary(task).updated || previous[index].project_root !== task.project_root);
         if (changed) {
           for (const task of sessions) task.agent_count = tasks.get(task.session_id)?.agent_count;
@@ -3501,6 +3501,12 @@ async function start() {
           }
           const current = tasks.get(activeChat);
           if (current && root) { root.name = current.display_name || 'New chat'; root.session.display_name = current.display_name; }
+          if (textOnly) {
+            if (current && previous.find(task => task.session_id === activeChat)?.guest_files !== current.guest_files) {
+              resetFileListing();
+              resetBrowserFolder();
+            } else browserHome();
+          }
           renderChats(); renderHeader();
         }
         updateDirectory?.(listing);

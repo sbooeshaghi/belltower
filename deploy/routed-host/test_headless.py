@@ -96,7 +96,7 @@ class HeadlessTests(unittest.IsolatedAsyncioTestCase):
                         # The host is enrolled only after its owner approves the code.
                         self.assertEqual((await http.get(origin + "/connect/hosts/" + pin, headers=owner)).status, 404)
                         self.assertEqual((await http.post(origin + "/connect/desktop/approve", headers=owner,
-                                                         data=fields)).status, 200)
+                                                         data=fields | {"subject": PEOPLE["first"][0]})).status, 200)
                         await stage("online")
                         with self.assertRaisesRegex(ValueError, "already runs this host"):
                             await host.serve(options, state, *host.initialize(state))

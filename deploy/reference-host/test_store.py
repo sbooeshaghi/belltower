@@ -1,4 +1,5 @@
 import tempfile
+from unittest.mock import patch
 import unittest
 from pathlib import Path
 from store import Store
@@ -44,6 +45,35 @@ class AccessTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 store.join(link, "member")
 
+
+    def test_workspace_invitation_receipt_is_scoped_to_its_recipient(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Store(Path(directory) / "host.db")
+            for subject in ("owner", "member", "other"):
+                store.login(subject, subject)
+            space = store.create("owner", "Study")
+            for subject in ("member", "other"):
+                store.join(store.invite(space, "owner"), subject)
+            with patch("store.time.time", return_value=1_000_000):
+                link = store.invite(space, "owner")
+                self.assertIsNone(store.invitation(link, "member")["recipient"])
+                self.assertEqual(store.join(link, "member"), (space, None))
+                self.assertEqual(Store(store.path).invitation(link, "member")["recipient"], "member")
+                for subject in ("member", "other"):
+                    with self.assertRaises(ValueError):
+                        store.join(link, subject)
+                with self.assertRaises(ValueError):
+                    store.invitation(link, "other")
+                self.assertCountEqual([person["subject"] for person in store.members(space, "member")],
+                                      ["owner", "member", "other"])
+            with patch("store.time.time", return_value=1_000_000 + 86_400):
+                with self.assertRaises(ValueError):
+                    store.invitation(link, "member")
+            link = store.invite(space, "owner")
+            store.join(link, "member")
+            store.stop_sharing(space, "owner")
+            with self.assertRaises(ValueError):
+                store.invitation(link, "member")
 
     def test_workspace_membership_and_chat_readers(self):
         with tempfile.TemporaryDirectory() as directory:

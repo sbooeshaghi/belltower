@@ -17,9 +17,12 @@ async function setup() {
   sessionStorage.setItem(key, intent.toString());
   history.replaceState(null, '', location.pathname);
   code.textContent = challenge.slice(0, 8).toUpperCase();
+  const identity = document.getElementById('identity');
+  identity.hidden = button.hidden = true;
+  code.hidden = false;
   const response = await fetch('/connect/desktop/account', {cache:'no-store'});
   if (response.status === 401) {
-    button.hidden = false;
+    button.hidden = button.disabled = false;
     status.textContent = `Match this code with the one in ${codeSource}, then sign in.`;
     button.textContent = 'Sign in with ORCID';
     button.onclick = () => location.assign('/connect/login/desktop'); return;
@@ -48,16 +51,19 @@ async function setup() {
   };
   if (intent.has('approved')) return openHost();
   const {name, subject} = await response.json();
-  const identity = document.getElementById('identity');
   identity.textContent = (name && name !== subject ? name : 'Signed in with ORCID')+' · '+subject;
   identity.hidden = false;
   status.textContent = `Only enable remote access if this code matches the one in ${codeSource}.`;
-  button.hidden = false;
+  button.hidden = button.disabled = false;
   button.textContent = headless ? 'Approve server' : 'Approve this computer';
   button.onclick = async () => {
     button.disabled = true;
     try {
-      const result = await fetch('/connect/desktop/approve', {method:'POST', body:new URLSearchParams({pin, challenge}), redirect:'error'});
+      const result = await fetch('/connect/desktop/approve', {method:'POST', body:new URLSearchParams({pin, challenge, subject}), redirect:'error'});
+      if ([401, 409].includes(result.status)) {
+        status.textContent = 'Checking which account is signed in…';
+        return await setup();
+      }
       if (!result.ok) throw Error();
       if (headless) {
         intent.set('approved', '1');

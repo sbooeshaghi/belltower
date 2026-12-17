@@ -330,6 +330,28 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
                                                       data={"code":code, "verifier":verifier})
                     self.assertEqual(response.status, 401)
 
+    async def test_enrollment_rejects_consent_for_a_previous_account(self):
+        from desktop_host import pairing
+
+        state = self.state / "new-host"
+        pin, cert, secret = initialize(state)
+        url, proof = pairing(ORIGIN, state, pin, cert, secret)
+        browser = await self.login("first", "desktop")
+        directory = "/connect/desktop/account"
+        preview = await (await self.client.get(directory, headers=browser)).json()
+        fields = dict(parse_qs(urlparse(url).fragment))
+        approval = {k: fields[k][0] for k in ("pin", "challenge")} | {"subject": preview["subject"]}
+        self.assertEqual(approval["subject"], PEOPLE["first"][0])
+        active = await self.login("second", "desktop", previous=browser)
+        approve, claim = "/connect/desktop/approve", "/connect/desktop/claim"
+        self.assertEqual((await self.client.post(approve, headers=active, data=approval)).status, 409)
+        self.assertEqual((await self.client.post(claim, data=proof)).status, 202)
+        original = await self.login("first", "desktop", previous=active)
+        self.assertEqual((await self.client.post(approve, headers=original, data=approval)).status, 200)
+        result = await self.client.post(claim, data=proof)
+        self.assertEqual(result.status, 200)
+        self.assertEqual((await result.json())["owner"], PEOPLE["first"][0])
+
     async def test_desktop_registers_two_hosts_and_keeps_their_owners_separate(self):
         from desktop_host import pairing
         import sqlite3
@@ -344,6 +366,8 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             claim, approve = "/connect/desktop/claim", "/connect/desktop/approve"
             self.assertEqual((await self.client.post(claim, data=proof)).status, 202)
             self.assertEqual((await self.client.post(approve, data=fields)).status, 403)
+            self.assertEqual((await self.client.post(approve, data=fields, headers=browser)).status, 409)
+            fields["subject"] = owner
             self.assertEqual((await self.client.post(approve, data=fields, headers=browser)).status, 200)
             self.assertEqual((await self.client.post(claim, data=proof | {"credential":"0"*64})).status, 403)
             self.assertEqual((await (await self.client.post(claim, data=proof)).json())["owner"], owner)
@@ -353,7 +377,9 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
             auth = {"Authorization":"Bearer "+secret}
             self.assertEqual((await (await self.client.get(path, headers=auth)).json())["owner"], owner)
             other = await self.login("second" if person == "first" else "first", "desktop")
-            self.assertEqual((await self.client.post(approve, data=fields, headers=other)).status, 200)
+            other_subject = PEOPLE["second" if person == "first" else "first"][0]
+            self.assertEqual((await self.client.post(approve, data=fields, headers=other)).status, 409)
+            self.assertEqual((await self.client.post(approve, data=fields | {"subject": other_subject}, headers=other)).status, 200)
             self.assertEqual((await self.client.post(claim, data=proof)).status, 409)
             with closing(sqlite3.connect(self.state/"hosts.sqlite")) as db:
                 self.assertEqual(db.execute("SELECT owner,credential FROM hosts WHERE pin=?", (pin,)).fetchone(),

@@ -34,7 +34,7 @@ python3 deploy/routed-host/host.py serve --state "$HOME/.belltower-host" \
   --server target/debug/bt-server --image belltower-workspace --connection openrouter
 ```
 
-Open the printed link and sign in as the owner. For a chat invitation, open the people menu in that chat and choose **Invite to chat**. Give the link to one collaborator privately. They choose **Continue in browser** or **Open in Belltower**, sign in with their own ORCID if prompted, and review the scope before joining. A host invitation grants broader access. After joining, they can bookmark their chat and reconnect with the same account. Model and search keys are managed on the host in Settings.
+Open the printed link and sign in as the owner. If the signed-in account changes before approval, review the new identity and confirm again. For a chat invitation, open the people menu in that chat and choose **Invite to chat**. Give the link to one collaborator privately. They choose **Continue in browser** or **Open in Belltower**, sign in with their own ORCID if prompted, and review the scope before joining. A host invitation grants broader access. If the confirmation reply is lost, they can reopen the same link under the account that accepted it until the link expires or sharing stops. After joining, they can bookmark their chat and reconnect with the same account. Model and search keys are managed on the host in Settings.
 
 An existing manually enrolled Mac host can add `--device-port 0` to its usual `serve` command to enable direct desktop access. Keep the same state directory, owner, Docker engine and workspace image. The app verifies the loopback endpoint against the private host certificate before opening a workspace.
 
@@ -66,7 +66,7 @@ ProxyPassReverse / http://127.0.0.1:7426/
 CustomLog ${APACHE_LOG_DIR}/opensci-router-access.log "%t %m %>s"
 ```
 
-The root page offers installation, joining via link and ORCID sign-in. Signed-in owners see their hosts first. A direct invitation skips this page. `GET /health` identifies the service as `belltower-router`. ORCID callbacks, host connections and browser connections use that same origin. The host runs the workspace gateway and worker and keeps workspace files, installed credentials and traces locally. Owners manage providers in **Settings → API keys** in the chat window. On the Hosts page, **API keys and devices** also lets a signed-in person rotate saved account keys or revoke installations. `/connect/keys` opens that section directly.
+The root page offers installation, joining via link and ORCID sign-in. Signed-in owners see their hosts first. A direct invitation skips this page. `GET /health` identifies the service as `belltower-router`. ORCID callbacks, host connections and browser connections use that same origin. The host runs the workspace gateway and worker and keeps workspace files, installed credentials and traces locally. Owners manage providers in **Settings → API keys** in the chat window. On the Hosts page, **API keys and devices** also lets a signed-in person rotate saved account keys or revoke installations. `/connect/keys` opens that section directly. When you return to a Hosts tab after switching accounts, it clears the previous account’s host list, devices and any API key you were editing before loading the current account.
 
 ### OpenSci downloads
 

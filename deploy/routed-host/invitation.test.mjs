@@ -144,12 +144,12 @@ test('a host outage before or during acceptance leaves the invitation usable', a
   assert.equal(view.destination, null);
 });
 
-test('an existing host member sees the chat before joining and can recover a lost acknowledgement', async () => {
+for (const root of [task, null]) test('a lost '+(root ? 'chat' : 'workspace')+' acknowledgement can be recovered', async () => {
   let accepted = false, attempts = 0;
   const request = async (path, options) => {
     if (path === '/api/invitations/preview') {
       assert.deepEqual(JSON.parse(options.body), {token:invite[0]});
-      return Response.json({space, task, title:'Assay', accepted});
+      return Response.json({space, task:root, title:'Assay', accepted});
     }
     assert.equal(path, '/join/' + invite[0]);
     attempts++;
@@ -162,7 +162,7 @@ test('an existing host member sees the chat before joining and can recover a los
   await assert.rejects(first.view.accept(), /Disconnected/);
   const second = browser();
   await openInvitation(request, invite, second.handlers);
-  assert.deepEqual(second.view.destination, [space, task]);
+  assert.deepEqual(second.view.destination, [space, root]);
   assert.equal(second.view.accept, null);
   assert.equal(attempts, 1);
 });

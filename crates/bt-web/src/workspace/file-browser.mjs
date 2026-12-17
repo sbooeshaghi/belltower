@@ -224,7 +224,7 @@ export function fileBrowser(show, {dispose, allowWorkspaceTools, base, directory
     if (focusTab) visible.focus({preventScroll:true});
     const home = active.kind === 'home';
     const recentFiles = $('browser-recent');
-    recentFiles.hidden = !home || !allowWorkspaceTools || !recent.length;
+    recentFiles.hidden = !home || !allowWorkspaceTools() || !recent.length;
     recentFiles.querySelector('ul').replaceChildren(...(recentFiles.hidden ? [] : recent).map(path => {
       const row = element('li');
       row.append(link(path,path));
@@ -250,7 +250,7 @@ export function fileBrowser(show, {dispose, allowWorkspaceTools, base, directory
     }
   }
   function navigate(target) {
-    if (!allowWorkspaceTools && target.kind !== 'home' && target.kind !== 'graph') return;
+    if (!allowWorkspaceTools() && target.kind !== 'home' && target.kind !== 'graph') return;
     if (!current) { newTab(target); return; }
     if (target.kind !== page().kind || target.path !== page().path || target.kind === 'matches') {
       for (const entry of current.history.splice(++current.index,Infinity,target)) dispose(entry);
@@ -258,7 +258,7 @@ export function fileBrowser(show, {dispose, allowWorkspaceTools, base, directory
     redraw();
   }
   function open(path, separate = false) {
-    if (!allowWorkspaceTools) return;
+    if (!allowWorkspaceTools()) return;
     const target = {kind:'files',path};
     if (separate) newTab(target);
     else navigate(target);

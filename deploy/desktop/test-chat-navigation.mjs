@@ -24,7 +24,7 @@ const sessions = {
 const file = (route, space) => route === clone ? 'clone.csv' : space === first ? 'plate.csv' : 'coefficients.txt';
 const plate = 'well,condition,count\nA01,Control,12\nA02,Control,14\nB01,Treated,19\nB02,Treated,23\n';
 const audiences = new Map(), posts = [], roots = [], errors = [], invitations = [];
-let subject = owner, failFirstPost = true, chatGuest = false;
+let subject = owner, failFirstPost = true, chatGuest = false, personalMember = false;
 const guestRequests = new Set(), invitedChats = new Set([labChat]);
 const keyTarget = {kind:'model',id:'openrouter',provider:'openrouter',endpoint:'https://openrouter.ai/api/v1'};
 let modelKey = {scope:'a'.repeat(64),kind:'model',id:'openrouter',label:'OpenRouter',configured:false,stored:false,writable:true,account_available:false,account_target:keyTarget};
@@ -101,9 +101,9 @@ try {
     if (path === '/api/workspace') {
       const space = url.searchParams.get('space') || first;
       if (space === first && route === host) members.push({subject:'alice',name:'Alice'});
-      return json({live:true,sandbox:chatGuest,project_root:'/workspace',hosted:{
+      return json({live:true,sandbox:chatGuest || personalMember,project_root:'/workspace',hosted:{
         manage_storage:subject===owner && !chatGuest && !textOnly,
-        space, host_name:chatGuest ? 'Atlas' : undefined, host_owner:chatGuest ? {subject:owner,name:'Sina'} : undefined, chat_only:chatGuest, guest_agent:chatGuest, text_only:textOnly || chatGuest, project_folders:!textOnly && !chatGuest, reasoning_levels:true, connection_id:"openrouter", spaces:spaces.filter(s => sessions[route][s.id] && (!chatGuest || s.id === first)).map(s => ({...s,chat_only:chatGuest,owner_name:chatGuest ? 'Folder creator' : 'Sina'})), account:{subject,name:subject === owner ? 'Sina Test' : 'Lior Test',can_manage_provider_keys:subject===owner}, members:chatGuest ? [] : members,
+        space, host_name:chatGuest ? 'Atlas' : undefined, host_owner:chatGuest ? {subject:owner,name:'Sina'} : undefined, chat_only:chatGuest, text_only:textOnly || chatGuest || personalMember, project_folders:!textOnly && !chatGuest && !personalMember, reasoning_levels:true, connection_id:"openrouter", spaces:spaces.filter(s => sessions[route][s.id] && (!chatGuest || s.id === first)).map(s => ({...s,chat_only:chatGuest,owner_name:chatGuest ? 'Folder creator' : 'Sina'})), account:{subject,name:subject === owner ? 'Sina Test' : 'Lior Test',can_manage_provider_keys:subject===owner}, members:chatGuest ? [] : members,
       }});
     }
     if (path === '/api/spaces/'+first+'/name' && req.method() === 'POST') {
@@ -140,8 +140,12 @@ try {
     }
     if (part === 'chats' && workspaceError) return intercept.fulfill({status:503,contentType:'text/plain',body:workspaceError});
     if (part === 'chats') {
-      if (chatGuest) return json({sessions:chats.filter(s => invitedChats.has(s.session_id))
-        .map(({project_root,...chat}) => chat),members:[],incoming:{}});
+      if (chatGuest || personalMember) {
+        const rows = chats.filter(chat => personalMember || invitedChats.has(chat.session_id))
+          .map(({project_root,...chat}) => invitedChats.has(chat.session_id)
+            ? {...chat,guest_files:true,guest_agent:!chat.people_only} : chat);
+        return json({sessions:rows,members:personalMember ? members : [],incoming:{}});
+      }
       if (space === first && route === host) members.push({subject:'alice',name:'Alice'});
       return json({sessions:chats.map(chat => ({updated_at:space === first ? '2026-12-01' : '2026-12-03',...chat})),
         members,incoming:{},direct_incoming:{},direct_updated:{[lior]:'2026-12-02'}});
@@ -1607,7 +1611,22 @@ try {
   await rightToggle.click();
   await page.locator('#project-files').getByText('Proof.lean',{exact:true}).waitFor();
   await resize(1280);
-  chatGuest = false; subject = owner; peer = null;
+  // Broader personal-workspace membership preserves an explicit chat grant.
+  chatGuest = false; personalMember = true;
+  const workspaceOnly = session(randomUUID(),'Workspace conversation');
+  sessions[host][first].push(workspaceOnly);
+  await open(host,first,labChat);
+  await waitForReply(host,first,labChat);
+  assert.match(await reply.getAttribute('placeholder'), /ask @agent/);
+  if (!await page.locator('#details').isVisible()) await rightToggle.click();
+  await checkFiles('plate.csv');
+  await page.locator('#chats .chat-item').getByText(workspaceOnly.display_name,{exact:true}).click();
+  await waitForReply(host,first,workspaceOnly.session_id);
+  await page.locator('#browser-home').waitFor();
+  assert.equal(await page.locator('#file-location').isVisible(),false);
+  assert.equal(await reply.getAttribute('placeholder'),'Message this chat…');
+  sessions[host][first].pop();
+  personalMember = false; subject = owner; peer = null;
   await open(host,second,otherChat);
   await waitForReply(host,second,otherChat);
 
@@ -1676,13 +1695,14 @@ try {
         contentType:file.endsWith('html') ? 'text/html' : 'text/javascript'});
     }
     const json = data => route.fulfill({json:data});
-    if (path === 'desktop/account') return json({subject:owner,hosts:[
+    if (path === 'desktop/account') return json({subject:owner,connection:'account-preview',hosts:[
       {name:'Laptop',online:false,pin:'b'.repeat(64)}, {name:'Atlas',online:true,pin:'a'.repeat(64)}]});
     if (path === 'keys/list') return json({subject:owner,keys:[{...target,kind:'model'},target]});
     if (path === 'device/devices') return json({subject:owner,devices:[]});
     if (path === 'keys/save') { changed.push(req.postDataJSON()); return json({}); }
     return route.abort();
   });
+  await page.context().addCookies([{name:'__Host-opensci-view',value:'account-preview',url:site,secure:true}]);
   await page.goto(site+'/connect/keys');
   const remote = page.getByRole('table',{name:'Your hosts'});
   await remote.getByRole('link',{name:'Atlas'}).waitFor();
