@@ -20,6 +20,7 @@ base64.workspace = true
 axum.workspace = true
 clap.workspace = true
 fs2.workspace = true
+# Select the Rust backend for zip's deflate-flate2 feature in standalone builds.
 flate2.workspace = true
 regex.workspace = true
 serde.workspace = true

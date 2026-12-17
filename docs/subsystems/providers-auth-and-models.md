@@ -232,7 +232,8 @@ At minimum Belltower should detect:
 
 `bt-models` matches the local connection URL to the first configured
 backend after ignoring the query, fragment, trailing slash, and a trailing
-`/v1`. Setup and readiness both use that backend's available models.
+`/v1`. `bt-readiness` owns model selection against the observed inventory.
+The launcher displays the choices and asks for a selection when appropriate.
 A connection inventory uses one backend observation for its model list and
 readiness result. The CLI's status and doctor commands share a fresh discovery
 pass across their readiness, connection inventory, and local backend sections.

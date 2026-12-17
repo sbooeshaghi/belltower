@@ -115,6 +115,24 @@ async fn local_model_selection_uses_discovery_when_models_are_available() {
             .contains("not available on Ollama; choose one of: second, first")
     );
 
+    assert_eq!(
+        resolve_local_model_selection(
+            &config,
+            &config.connections[0],
+            Some(" second ".into()),
+            true
+        )
+        .await
+        .unwrap()
+        .0,
+        "second"
+    );
+    assert!(
+        resolve_local_model_selection(&config, &config.connections[0], Some(" ".into()), true)
+            .await
+            .is_err()
+    );
+
     config.connections[0].base_url = format!("http://{addr}/custom/v1")
         .parse()
         .expect("custom connection url");
