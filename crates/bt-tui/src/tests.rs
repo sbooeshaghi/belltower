@@ -3777,6 +3777,82 @@ fn nonterminal_turn_event_preserves_waiting_runtime_projection() {
 }
 
 #[test]
+fn ctrl_c_targets_streamed_turn_before_queue_refresh_then_quits_when_idle() {
+    let mut app = test_app();
+    let key = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    let turn_id = bt_core::TurnId::new();
+    app.apply_queue_inspection(SessionQueueInspection {
+        session_id: app.session_id,
+        runtime_state: SessionRuntimeState::Idle,
+        cancel_requested: false,
+        pending_steer_count: 0,
+        queued_messages: vec![],
+        pending_approvals: vec![],
+        pending_inputs: vec![],
+    });
+    let message = Message::text(Role::User, "start");
+    app.active_turn.pending_user_message_id = Some(message.message_id);
+    assert_eq!(app.handle_key(key), Some(ChatAction::Cancel));
+    app.cancel_active_turn(None);
+    assert!(
+        app.active_notice()
+            .unwrap()
+            .contains("Waiting for the turn")
+    );
+    assert!(!app.should_quit);
+
+    app.apply_stream_event(
+        event(1, EventPayload::MessageAppended { message }).with_turn_id(turn_id),
+    );
+    assert_eq!(app.active_turn.turn_id, Some(turn_id));
+    assert_eq!(app.handle_key(key), Some(ChatAction::Cancel));
+    assert!(!app.should_quit);
+    app.apply_stream_event(event(
+        2,
+        EventPayload::TurnStarted {
+            turn_id,
+            provider: "fixture".into(),
+            model: "fixture".into(),
+            message_count: 1,
+            settings_revision_id: default_settings_revision_id(),
+            source: Default::default(),
+            resumed_from_call_id: None,
+        },
+    ));
+    assert_eq!(app.active_turn.turn_id, Some(turn_id));
+    assert_eq!(app.handle_key(key), Some(ChatAction::Cancel));
+    assert!(!app.should_quit);
+    app.apply_stream_event(event(
+        3,
+        EventPayload::TurnFinished {
+            turn_id,
+            provider: "fixture".into(),
+            model: "fixture".into(),
+            status: "cancelled".into(),
+            finish_reason: Some("Cancelled".into()),
+            latency_ms: 0,
+        },
+    ));
+    app.handle_key(key);
+    assert!(app.should_quit);
+}
+
+#[test]
+fn session_cancel_releases_an_optimistic_message_without_a_turn() {
+    let mut app = test_app();
+    app.active_turn.pending_user_message_id = Some(bt_core::MessageId::new());
+    assert!(app.turn_is_busy());
+    app.apply_stream_event(event(
+        1,
+        EventPayload::SessionCancelled {
+            reason: "cancelled by another participant".into(),
+        },
+    ));
+    assert!(!app.turn_is_busy());
+    assert!(!app.active_turn_is_live());
+}
+
+#[test]
 fn ctrl_c_cancels_when_runtime_reports_active_turn() {
     let mut app = test_app();
     app.apply_queue_inspection(SessionQueueInspection {
@@ -5639,7 +5715,8 @@ async fn stream_retries_once_per_disconnect_and_replays_only_new_text() {
         });
         format!("data: {frame}\n\n")
     };
-    let first = chunk(11, "First.\n");
+    let first = chunk(11, "First.\n\n");
+    let mut printed = String::new();
     let second = chunk(12, "Second.\n");
 
     // Let each response finish before the UI can poll. Even on a slow terminal
@@ -5651,6 +5728,7 @@ async fn stream_retries_once_per_disconnect_and_replays_only_new_text() {
         ("", 10, 5),
         ("", 10, 5),
         (&first, 10, 1),
+        ("", 11, 2),
         (&format!("{first}{second}"), 11, 1),
     ] {
         app.stream_retry_at = app.stream_retry_at.map(|_| Instant::now());
@@ -5666,7 +5744,11 @@ async fn stream_retries_once_per_disconnect_and_replays_only_new_text() {
                 }
             }
             assert_eq!(last_event_id, Some(cursor));
-            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}");
+            let response = if cursor == 11 && body.is_empty() {
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+            } else {
+                format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}")
+            };
             socket.write_all(response.as_bytes()).await.unwrap();
             drop(socket);
             while !app.event_stream.as_ref().unwrap().task.is_finished() {
@@ -5676,6 +5758,11 @@ async fn stream_retries_once_per_disconnect_and_replays_only_new_text() {
 
         let before = Instant::now();
         app.poll_background().await.unwrap();
+        if cursor == 10 && app.last_event_id == Some(11) {
+            app.run_stream_commit_tick();
+            printed = lines_to_text(&app.take_new_history_lines().expect("streamed prefix"));
+            assert!(printed.contains("First."));
+        }
         let wait = Duration::from_secs(delay);
         let deadline = app
             .stream_retry_at
@@ -5697,13 +5784,19 @@ async fn stream_retries_once_per_disconnect_and_replays_only_new_text() {
             latency_ms: 10,
         },
     ));
-    let printed = lines_to_text(&app.take_new_history_lines().expect("committed output"));
-    assert_eq!(printed.matches("First.").count(), 1);
-    assert_eq!(printed.matches("Second.").count(), 1);
+    printed.push_str(&lines_to_text(
+        &app.take_new_history_lines().expect("remaining output"),
+    ));
+    let redraw = lines_to_text(&app.compose_scrollback_reset_lines());
+    for text in [printed, redraw] {
+        assert_eq!(text.matches("First.").count(), 1, "{text}");
+        assert_eq!(text.matches("Second.").count(), 1, "{text}");
+        assert!(text.contains("503"), "{text}");
+    }
     assert_eq!(
         app.operator_commands.len(),
-        1,
-        "show the malformed frame error once"
+        2,
+        "one error for each failed read"
     );
 }
 

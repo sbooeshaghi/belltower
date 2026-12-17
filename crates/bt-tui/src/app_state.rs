@@ -236,6 +236,14 @@ impl ChatApp {
         let pending_tail_len =
             Self::pending_assistant_stream_tail_len(&self.pending_history_entries);
         let committed_start = self.committed_history_entries.len() - committed_tail_len;
+        // A diagnostic or another intervening entry can split one stream.
+        // Replacing only the continuation with the full source repeats the prefix.
+        if self.committed_history_entries[committed_start]
+            .cell
+            .is_stream_continuation()
+        {
+            return false;
+        }
         let separator = self.committed_history_entries[committed_start].separator;
         let replacement = self.assistant_markdown_entry(source, separator);
         self.committed_history_entries.truncate(committed_start);
@@ -626,17 +634,13 @@ impl ChatApp {
         self.pending_send_started_at = None;
         self.pending_send_message_id = None;
         self.pending_shell_command = None;
-        self.active_turn.live = false;
-        self.clear_live_turn_boundary();
-        self.clear_live_turn_items();
-        self.active_turn.cells.clear();
-        self.active_turn.stream_controller = None;
-        self.active_turn.streaming_tool_arguments.clear();
-        self.active_turn.completion_text.clear();
-        self.active_turn.truncated_partial = false;
-        self.active_turn.deferred_streaming_assistant_text.clear();
-        self.active_turn.deferred_canonical_assistant_text = None;
-        self.active_turn.committed_tool_result_call_ids.clear();
+        // Drop the whole turn, including any unacknowledged optimistic row.
+        // The original request stays in unconfirmed_messages for exact retry.
+        self.active_turn = ActiveTurnState {
+            revision: self.active_turn.revision.wrapping_add(1),
+            ..Default::default()
+        };
+        self.clear_task_status();
         self.adaptive_chunking.reset();
         self.cancel_requested = false;
         self.request_queue_refresh();
@@ -646,19 +650,23 @@ impl ChatApp {
     }
 
     pub(super) fn runtime_busy_for_controls(&self) -> bool {
-        self.queue_inspection.as_ref().is_some_and(|inspection| {
-            matches!(
-                inspection.runtime_state,
-                SessionRuntimeState::Working
-                    | SessionRuntimeState::WaitingOnInput
-                    | SessionRuntimeState::WaitingOnApproval
-                    | SessionRuntimeState::CancelRequested
-            )
-        })
+        // TurnStarted can arrive before the next queue snapshot. Its exact
+        // turn ID also scopes cancellation if the host moves on meanwhile.
+        self.active_turn.turn_id.is_some()
+            || self.queue_inspection.as_ref().is_some_and(|inspection| {
+                matches!(
+                    inspection.runtime_state,
+                    SessionRuntimeState::Working
+                        | SessionRuntimeState::WaitingOnInput
+                        | SessionRuntimeState::WaitingOnApproval
+                        | SessionRuntimeState::CancelRequested
+                )
+            })
     }
 
     pub(super) fn turn_is_busy(&self) -> bool {
         self.has_pending_request()
+            || self.active_turn.pending_user_message_id.is_some()
             || self.runtime_busy_for_controls()
             || !self.pending_approvals.is_empty()
             || !self.pending_inputs.is_empty()
@@ -678,11 +686,7 @@ impl ChatApp {
 
     pub(super) fn active_turn_is_live(&self) -> bool {
         self.active_turn.live
-            || self.active_turn.pending_user_message_id.is_some()
-            || self.has_pending_request()
-            || self.runtime_busy_for_controls()
-            || !self.pending_approvals.is_empty()
-            || !self.pending_inputs.is_empty()
+            || self.turn_is_busy()
             || !self.active_turn.cells.is_empty()
             || !self.active_stream_tail_lines().is_empty()
             || pending_chat_placeholder(self).is_some()
