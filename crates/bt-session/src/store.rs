@@ -284,6 +284,21 @@ impl SqliteSessionStore {
         directory: &Path,
         root_options: &crate::SessionBundleExportOptions,
     ) -> Result<()> {
+        self.freeze_task_bundles(root, directory, root_options, false)
+    }
+
+    /// Repackage a task offline, retaining checkpoint assets from unchanged imports.
+    pub fn repack_task_evidence(&self, root: SessionId, directory: &Path) -> Result<()> {
+        self.freeze_task_bundles(root, directory, &Default::default(), true)
+    }
+
+    fn freeze_task_bundles(
+        &self,
+        root: SessionId,
+        directory: &Path,
+        root_options: &crate::SessionBundleExportOptions,
+        preserve_imported_assets: bool,
+    ) -> Result<()> {
         let trace_only = crate::SessionBundleExportOptions::default();
         let snapshot = self
             .connection
@@ -318,7 +333,7 @@ impl SqliteSessionStore {
                 } else {
                     &trace_only
                 },
-                false,
+                preserve_imported_assets,
             )?;
             for row in children
                 .query_map([id.to_string()], |row| row.get::<_, String>(0))

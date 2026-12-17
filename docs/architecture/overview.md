@@ -199,7 +199,7 @@ The internal rule is:
 - SSE is a projection of committed events
 - `tracing` and OTel are mirrors or export layers over committed events, not the primary source of truth
 - the runtime tracing bridge mirrors committed events after `seq_id` assignment and truncates large payload fields instead of replacing the canonical store
-- the live execution and export views are derived from the canonical event log: Belltower sessions contain turns, and OTLP/OpenInference export emits one trace per turn with `llm_call` and `tool_execution` spans underneath it
+- the live execution and export views are derived from the canonical event log: OTLP/OpenInference export emits one trace per turn with `llm_call` and `tool_execution` spans underneath it, plus a session-scoped trace for related-session messages and tool operations outside turns
 
 The write path is sacred:
 

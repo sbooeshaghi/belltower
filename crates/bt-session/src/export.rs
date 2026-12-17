@@ -1297,37 +1297,41 @@ fn emit_session_bundle(
     } else {
         None
     };
-    let original_encoding = imported_assets.as_ref().and_then(|a| a.original_encoding);
+    let original_encoding = imported_assets
+        .as_ref()
+        .and_then(|a| a.original_encoding)
+        .filter(|original| original.event_count == event_records.len());
     let original_writer = imported_assets
         .as_mut()
         .and_then(|a| a.original_writer.take());
-    let (artifact_mode, exported_artifacts) =
-        if let Some(assets) = imported_assets.filter(|_| preserve_imported_assets) {
-            let mut exported = Vec::new();
-            for artifact in assets.artifacts {
-                let path = artifact
-                    .content
-                    .path
-                    .as_deref()
-                    .ok_or_else(|| invalid_bundle("imported artifact path missing"))?;
-                validate_bundle_relative_path(path)?;
-                if hash_bytes(&artifact.bytes) != artifact.content.hash {
-                    return Err(invalid_bundle("imported artifact bytes changed"));
-                }
-                checksums.push(write_bundle_file(emit, path, &artifact.bytes)?);
-                exported.push(ExportedArtifact {
-                    artifact_id: artifact.artifact_id,
-                    kind: artifact.kind,
-                    content: artifact.content,
-                });
+    let (artifact_mode, exported_artifacts) = if let Some(assets) =
+        imported_assets.filter(|_| preserve_imported_assets && original_encoding.is_some())
+    {
+        let mut exported = Vec::new();
+        for artifact in assets.artifacts {
+            let path = artifact
+                .content
+                .path
+                .as_deref()
+                .ok_or_else(|| invalid_bundle("imported artifact path missing"))?;
+            validate_bundle_relative_path(path)?;
+            if hash_bytes(&artifact.bytes) != artifact.content.hash {
+                return Err(invalid_bundle("imported artifact bytes changed"));
             }
-            (assets.mode, exported)
-        } else {
-            (
-                options.artifact_mode.clone(),
-                export_artifacts(emit, &session, options, &mut checksums)?,
-            )
-        };
+            checksums.push(write_bundle_file(emit, path, &artifact.bytes)?);
+            exported.push(ExportedArtifact {
+                artifact_id: artifact.artifact_id,
+                kind: artifact.kind,
+                content: artifact.content,
+            });
+        }
+        (assets.mode, exported)
+    } else {
+        (
+            options.artifact_mode.clone(),
+            export_artifacts(emit, &session, options, &mut checksums)?,
+        )
+    };
 
     let events_bytes = jsonl_bytes(&event_records)?;
     checksums.push(write_bundle_file(emit, SESSION_BT_EVENTS, &events_bytes)?);
@@ -1365,9 +1369,7 @@ fn emit_session_bundle(
     }
     // A verified, unchanged import keeps its original encoding, even when an
     // early writer assigned too low a version for an image or checkpoint.
-    if let Some(original) =
-        original_encoding.filter(|original| original.event_count == event_records.len())
-    {
+    if let Some(original) = original_encoding {
         schema_version = original.version;
     }
     let checksum_tree = SessionBundleChecksums {
