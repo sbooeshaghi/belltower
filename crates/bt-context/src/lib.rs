@@ -1830,17 +1830,8 @@ fn normalize_messages(messages: Vec<Message>, max_lines: usize, max_bytes: usize
 }
 
 /// Apply the same model-facing limits and authorship at admission and between tool calls.
-pub fn model_message(mut message: Message, max_lines: usize, max_bytes: usize) -> Message {
-    if message.role == Role::User
-        && let Some(participant) = &message.participant
-    {
-        message.parts.insert(
-            0,
-            MessagePart::Text {
-                text: format!("[{participant}] "),
-            },
-        );
-    }
+pub fn model_message(message: Message, max_lines: usize, max_bytes: usize) -> Message {
+    let mut message = message.with_participant_label();
     for part in &mut message.parts {
         if let MessagePart::ToolResult { result } = part {
             result.output = truncate_tool_output(&result.output, max_lines, max_bytes);

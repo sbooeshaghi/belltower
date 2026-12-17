@@ -20,6 +20,7 @@ import urllib.request
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--bin-dir', type=Path, default=Path(__file__).resolve().parents[1] / 'target/debug')
     parser.add_argument('--live', action='store_true')
     parser.add_argument('--resume-live', action='store_true', help='Finish missing live checks without rerunning completed trials or graders')
     args = parser.parse_args()
@@ -28,8 +29,8 @@ def main():
         parser.error('--resume-live requires --live')
     root.mkdir(parents=True, exist_ok=args.resume_live)
     repo = Path(__file__).resolve().parents[1]
-    cli = repo / 'target/debug/belltower'
-    server_bin = repo / 'target/debug/bt-server'
+    cli = args.bin_dir.resolve() / 'belltower'
+    server_bin = args.bin_dir.resolve() / 'bt-server'
     requests = []
     release = threading.Event()
     request_lock = threading.Lock()
@@ -287,8 +288,7 @@ reserve_tokens = 4096
                 command(['session', 'export', inspection['evidence']['session']['session_id'], '--database', imported, '--out', trial_dir / 'roundtrip.bt'])
                 assert json.loads((trial_dir / 'roundtrip.bt/manifest.json').read_text())['bundle_hash'] == inspection['snapshot']['bundle_hash']
             # Kill the controller while a native check (not a model turn) runs.
-            # Recovery waits for its original terminal, records unknown, and never
-            # reruns the command or accepts a score from the interrupted controller.
+            # Recovery must use the original committed terminal and never rerun the check.
             definition['id'] = 'interrupted-check'
             definition['rubric'][0]['check'] = {'kind': 'command', 'command': 'python3 -c "import time; time.sleep(3); print(42)"', 'timeout_seconds': 5}
             task_path = root / 'interrupted-check-task.json'
@@ -311,8 +311,12 @@ reserve_tokens = 4096
             process.wait()
             command(['eval', 'recover', check_run, *host])
             checked = compare(check_run)['trials'][0]['checks'][0]
-            assert checked['score'] is None and checked['detail']['status'] == 'error', checked
-            assert checked['detail']['event_id'] and checked['detail']['output']['status'] == 0, checked
+            assert checked['score'] == 1 and checked['detail']['status'] == 'passed', checked
+            assert checked['detail']['output']['status'] == 0 and checked['detail']['output']['stdout'] == '42', checked
+            frozen = next(check_run.glob('*/frozen/trace.bt/events.jsonl'))
+            terminal = [entry['event'] for entry in map(json.loads, frozen.read_text().splitlines())
+                        if entry['event_kind'] == 'tool.execution.finished']
+            assert [event['event_id'] for event in terminal] == [checked['detail']['event_id']], checked
             with sqlite3.connect(database) as db:
                 events = [json.loads(row[0]) for row in db.execute("SELECT event_json FROM events WHERE event_kind='tool.call.requested'")]
             assert sum(e['payload']['ToolCallRequested']['arguments'].get('command') == prepared for e in events) == 1

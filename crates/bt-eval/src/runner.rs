@@ -282,7 +282,13 @@ async fn run_trial(
             capture_result(client, &session, &workspace, task, "interrupted".into()).await?
         }
     } else {
-        let outcome = dispatch(client, &session, task.runner_prompt()?, timeout).await?;
+        let outcome = dispatch(
+            client,
+            &session,
+            Message::text(Role::User, task.runner_prompt()?),
+            timeout,
+        )
+        .await?;
         let result = capture_result(client, &session, &workspace, task, outcome).await?;
         storage::write_new(&result_path, &result)?;
         result
@@ -293,7 +299,12 @@ async fn run_trial(
             .await?
             .messages
             .len();
-        let status = dispatch(client, &session, format!("The task attempt is finished. Now self-assess your outcome against the rubric. Do not change files or redo the task.\nCAPTURED TASK ANSWER (JSON): {}\n{}", serde_json::to_string(&result.answer)?, grading_prompt(task)?), timeout).await?;
+        let prompt = format!(
+            "The task attempt is finished. Now self-assess your outcome against the rubric. Do not change files or redo the task.\nCAPTURED TASK ANSWER (JSON): {}\n{}",
+            serde_json::to_string(&result.answer)?,
+            grading_prompt(task)?
+        );
+        let status = dispatch(client, &session, Message::text(Role::User, prompt), timeout).await?;
         let messages = client.session_messages(session.session_id).await?.messages;
         let raw = answer(messages.get(before..).unwrap_or(&[]));
         if status == "completed" {
@@ -459,7 +470,7 @@ pub(crate) async fn stop(
 pub(crate) async fn dispatch(
     client: &BelltowerClient,
     session: &SessionRef,
-    prompt: String,
+    message: Message,
     timeout: Duration,
 ) -> Result<String> {
     // Persisted message admission precedes the turn; an uncertain response is recovered, never retried.
@@ -468,7 +479,7 @@ pub(crate) async fn dispatch(
             session.session_id,
             &SendMessageRequest {
                 branch_id: session.branch_id,
-                message: Message::text(Role::User, prompt),
+                message,
             },
         )
         .await?;
