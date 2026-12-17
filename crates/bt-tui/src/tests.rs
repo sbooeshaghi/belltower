@@ -1491,6 +1491,52 @@ async fn stalled_refreshes_and_model_check_leave_the_draft_editable() {
 }
 
 #[tokio::test]
+async fn endpoint_change_invalidates_readiness_even_with_the_same_model() {
+    let mut app = test_app();
+    app.setup.active = true;
+    app.apply_selection(
+        2,
+        ConnectionId::new("local"),
+        Some("model".into()),
+        SessionToolMode::Extended,
+    );
+    app.handle_paste("keep this draft");
+    let host = stalled_host(&mut app).await;
+    assert!(!app.model_ready_to_send());
+    let (_path, _socket) = tokio::time::timeout(Duration::from_secs(5), accept_read(&host))
+        .await
+        .unwrap();
+    app.apply_stream_event(event(
+        3,
+        EventPayload::SessionSettingsUpdated {
+            settings_revision_id: 3,
+            connection_id: "local".into(),
+            model_id: Some("model".into()),
+            provider_endpoint: Some("different-provider".into()),
+            tool_mode: "extended".into(),
+        },
+    ));
+    // Late metadata from the previous selection cannot restore it.
+    app.apply_selection(
+        2,
+        ConnectionId::new("stale"),
+        None,
+        SessionToolMode::Extended,
+    );
+    assert_eq!(app.connection_id, ConnectionId::new("local"));
+    assert_eq!(app.composer.input, "keep this draft");
+    assert!(app.pending_send.is_none());
+    assert!(app.active_notice().unwrap().contains("settings changed"));
+    // A deliberate retry must start a fresh check even while the first
+    // socket remains open.
+    assert!(!app.model_ready_to_send());
+    let (path, _) = tokio::time::timeout(Duration::from_secs(5), accept_read(&host))
+        .await
+        .unwrap();
+    assert_eq!(path, "/models/connections/local");
+}
+
+#[tokio::test]
 async fn first_send_checks_the_selected_model_against_the_host_inventory() {
     use ConnectionModelSource::{Discovered, Fallback};
     use ConnectionReadinessState::*;
@@ -1545,6 +1591,7 @@ async fn first_send_checks_the_selected_model_against_the_host_inventory() {
             }],
         });
         app.connection_model = Some(selected.into());
+        app.settings_revision_id = 2;
         app.setup.local = true;
         app.setup.active = true;
         app.queue_refresh_requested = false;
@@ -1555,6 +1602,18 @@ async fn first_send_checks_the_selected_model_against_the_host_inventory() {
             assert_eq!(app.composer.input, "first draft");
             let (path, mut socket) = accept_read(&host).await;
             assert_eq!(path, "/models/connections/chatgpt");
+            // The setup response has selected the model. Its journal event can
+            // arrive after the user presses Enter on the restored draft.
+            app.apply_stream_event(event(
+                2,
+                EventPayload::SessionSettingsUpdated {
+                    settings_revision_id: 2,
+                    connection_id: "chatgpt".into(),
+                    model_id: Some(selected.into()),
+                    provider_endpoint: None,
+                    tool_mode: "extended".into(),
+                },
+            ));
             respond_json(
                 &mut socket,
                 &bt_protocol::ConnectionModelsResponse {

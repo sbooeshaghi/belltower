@@ -25,6 +25,7 @@ impl ChatApp {
             branch_id,
             connection_id,
             connection_model: None,
+            settings_revision_id: 0,
             tool_mode: SessionToolMode::Extended,
             project_root,
             messages: Vec::new(),

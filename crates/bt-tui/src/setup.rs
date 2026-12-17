@@ -19,6 +19,13 @@ struct ModelCheck {
 }
 
 impl ChatSetup {
+    pub(super) fn reset_selection(&mut self) -> bool {
+        let pending = self.checking.is_some();
+        self.cancel_check();
+        self.checked = None;
+        pending
+    }
+
     pub(super) fn cancel_check(&mut self) {
         if let Some(check) = self.checking.take() {
             check.task.abort();
