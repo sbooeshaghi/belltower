@@ -514,13 +514,19 @@ async fn resolve_credential_for_readiness(
     resolver: &CredentialResolver,
     connection: &ConnectionDescriptor,
 ) -> ReadinessCredential {
+    if !connection_supported(connection) {
+        return ReadinessCredential {
+            credential: None,
+            error: None,
+        };
+    }
     match resolver.resolve_fresh(connection).await {
         Ok(credential) => ReadinessCredential {
             credential,
             error: None,
         },
         Err(error) => ReadinessCredential {
-            credential: resolver.resolve(connection).ok().flatten(),
+            credential: None,
             error: Some(error.to_string()),
         },
     }
@@ -858,7 +864,7 @@ mod tests {
     use bt_core::{
         AuthMethodKind, BelltowerConfig, ConnectionAuthMethodDescriptor, ConnectionDescriptor,
         ConnectionId, ConnectionModelSelector, ConnectionModelSource, ConnectionReadinessState,
-        CredentialKind, CredentialMetadata, Credentials,
+        CredentialKind,
     };
     use serde_json::json;
     use std::sync::{
@@ -1113,56 +1119,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn inspect_connection_reports_chatgpt_refresh_failure_without_failing_inspection() {
-        let (_temp, store) = temp_store();
-        store
-            .store_credentials_sync(
-                "chatgpt",
-                Credentials {
-                    provider: "chatgpt".to_owned(),
-                    kind: CredentialKind::OAuthToken,
-                    secret: "not-a-jwt".to_owned(),
-                    refresh_secret: Some("refresh-token".to_owned()),
-                    metadata: CredentialMetadata {
-                        api_key_target: None,
-                        account_id: Some("acct-123".to_owned()),
-                        plan_type: Some("plus".to_owned()),
-                        workspace_id: None,
-                    },
-                },
-            )
-            .expect("store credential");
+    async fn readiness_reports_unreadable_credentials_only_for_supported_connections() {
+        let (temp, store) = temp_store();
         let resolver = CredentialResolver::with_store(store);
-        let config = BelltowerConfig::from_embedded().expect("config");
-        let connection = ConnectionDescriptor {
-            id: ConnectionId::new("chatgpt"),
-            provider: "openai-chatgpt".to_owned(),
-            base_url: "https://chatgpt.com/backend-api".parse().expect("url"),
-            default_model: "gpt-5.4-mini".to_owned(),
+        let config = BelltowerConfig::from_embedded().unwrap();
+        let path = temp.path().join("invalid-credential");
+        std::fs::write(&path, [0xff]).unwrap();
+        let mut connection = ConnectionDescriptor {
+            id: ConnectionId::new("lab"),
+            provider: "openai-compatible".to_owned(),
+            base_url: "http://127.0.0.1:1/v1".parse().unwrap(),
+            default_model: "lab-model".to_owned(),
             auth_methods: Vec::new(),
-            auth_sources: vec!["auth_store".to_owned()],
+            auth_sources: vec![format!("file:{}", path.display())],
             model_fallbacks: Vec::new(),
             discoverable_model_selectors: Vec::new(),
         };
 
         let inspection = inspect_connection(&config, &connection, &resolver)
             .await
-            .expect("inspection should degrade, not fail");
-
-        assert_eq!(
-            inspection.auth_state,
-            bt_core::ConnectionAuthState::Configured
-        );
+            .unwrap();
         assert_eq!(
             inspection.readiness_state,
             ConnectionReadinessState::ValidationFailed
         );
         assert!(!inspection.is_ready());
-        assert!(
-            inspection
-                .probe_status
-                .contains("auth resolution failed: authentication error")
+        assert!(inspection.probe_status.contains("auth resolution failed"));
+
+        connection.provider = "openai-chatgpt".into();
+        let unsupported = inspect_connection(&config, &connection, &resolver)
+            .await
+            .unwrap();
+        assert_eq!(
+            unsupported.readiness_state,
+            ConnectionReadinessState::RuntimeUnsupported
         );
+        assert!(!unsupported.is_ready());
     }
 
     #[tokio::test]
