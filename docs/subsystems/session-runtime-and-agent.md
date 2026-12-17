@@ -332,6 +332,11 @@ request instance. It never retries a potentially side-effecting tool
 automatically. A durably denied request receives a deterministic denied result;
 calls still waiting for an approval decision or user input remain explicitly
 pending rather than being misclassified as interrupted execution.
+If a detached worker fails while the controller is still running, its watchdog
+recovers the exact claim most recently assigned to that worker, including a
+queued, steered or related-session continuation. The turn records
+`interrupted_worker`. An unconfirmed tool records the non-retryable
+`tool_outcome_unknown_after_worker_failure` result.
 The same unknown, non-retryable terminalization applies to interrupted unbound
 human operator requests. Recovery preserves their operator origin and never
 silently promotes them into agent transcript context or retries them.

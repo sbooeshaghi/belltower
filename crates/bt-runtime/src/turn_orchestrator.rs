@@ -44,11 +44,12 @@ pub trait TurnExecutionAdapters: Send + Sync {
     ) -> TurnAdapterFuture<'a, Arc<dyn Provider>>;
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct TurnRunRequest {
     session: SessionRecord,
     branch: BranchRecord,
     admitted_turn: AdmittedTurn,
+    claim_updates: Option<tokio::sync::watch::Sender<(BranchId, TurnId)>>,
 }
 
 impl TurnRunRequest {
@@ -69,7 +70,18 @@ impl TurnRunRequest {
             session,
             branch,
             admitted_turn,
+            claim_updates: None,
         })
+    }
+
+    /// Keep a detached worker's watchdog on the exact turn it owns.
+    #[must_use]
+    pub fn with_claim_updates(
+        mut self,
+        updates: tokio::sync::watch::Sender<(BranchId, TurnId)>,
+    ) -> Self {
+        self.claim_updates = Some(updates);
+        self
     }
 }
 
@@ -1255,36 +1267,12 @@ impl TurnOrchestrator<'_> {
                 .instrument(turn_span)
                 .await?;
 
-                match post_turn_action.0 {
-                    PostTurnControlAction::ContinueQueuedBranch(dispatch) => {
-                        next_turn_id = Some(dispatch.turn_id);
-                        next_settings_revision_id = dispatch.settings_revision_id;
-                        current_branch = self
-                            .runtime
-                            .load_branch(turn_session.session_id, dispatch.branch_id)?
-                            .ok_or_else(|| {
-                                BelltowerError::InvalidState("queued branch not found".to_owned())
-                            })?;
-                        continue;
+                let (dispatch, switch_branch) = match post_turn_action.0 {
+                    PostTurnControlAction::ContinueQueuedBranch(dispatch)
+                    | PostTurnControlAction::ContinueRelatedSessionBranch(dispatch) => {
+                        (dispatch, true)
                     }
-                    PostTurnControlAction::ContinueRelatedSessionBranch(dispatch) => {
-                        next_turn_id = Some(dispatch.turn_id);
-                        next_settings_revision_id = dispatch.settings_revision_id;
-                        current_branch = self
-                            .runtime
-                            .load_branch(turn_session.session_id, dispatch.branch_id)?
-                            .ok_or_else(|| {
-                                BelltowerError::InvalidState(
-                                    "related-session branch not found".to_owned(),
-                                )
-                            })?;
-                        continue;
-                    }
-                    PostTurnControlAction::ContinueCurrentBranch(dispatch) => {
-                        next_turn_id = Some(dispatch.turn_id);
-                        next_settings_revision_id = dispatch.settings_revision_id;
-                        continue;
-                    }
+                    PostTurnControlAction::ContinueCurrentBranch(dispatch) => (dispatch, false),
                     PostTurnControlAction::Stop => {
                         return Ok(TurnRunOutcome {
                             session_id: request.session.session_id,
@@ -1292,7 +1280,22 @@ impl TurnOrchestrator<'_> {
                             stop_reason: post_turn_action.1,
                         });
                     }
+                };
+                // The claim is durable. Hand it to the watchdog before any
+                // fallible work on the new branch or turn.
+                if let Some(updates) = &request.claim_updates {
+                    updates.send_replace((dispatch.branch_id, dispatch.turn_id));
                 }
+                if switch_branch {
+                    current_branch = self
+                        .runtime
+                        .load_branch(request.session.session_id, dispatch.branch_id)?
+                        .ok_or_else(|| {
+                            BelltowerError::InvalidState("continuation branch not found".to_owned())
+                        })?;
+                }
+                next_turn_id = Some(dispatch.turn_id);
+                next_settings_revision_id = dispatch.settings_revision_id;
             }
         }
         .instrument(session_span)
