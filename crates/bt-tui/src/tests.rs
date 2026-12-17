@@ -5929,6 +5929,40 @@ async fn backfill_sparse_history() {
 }
 
 #[test]
+fn older_page_shows_split_questions_and_calls_reusing_a_live_id() {
+    let mut app = test_app();
+    app.apply_loaded_transcript(LoadedTranscript {
+        messages: vec![tool_result_message(
+            "ask",
+            "question",
+            json!({"response":"Safe mode"}),
+        )],
+        message_seq_ids: vec![Some(11)],
+        older: Some(10),
+        last_event_id: Some(14),
+        ..Default::default()
+    });
+    app.show_notice("Switched branch");
+    assert!(lines_to_text(&app.compose_scrollback_reset_lines()).contains("/history older"));
+    app.printed_tool_call_ids.insert("reused".into());
+    app.prepend_history(LoadedTranscript {
+        messages: vec![
+            assistant_tool_call_message("write", "reused", json!({"path":"first.txt"})),
+            tool_result_message("write", "reused", json!({"path":"first.txt"})),
+            assistant_tool_call_message("ask", "question", json!({"question":"Which mode?"})),
+        ],
+        message_seq_ids: vec![Some(3), Some(4), Some(9)],
+        ..Default::default()
+    });
+    let history = lines_to_text(&app.compose_scrollback_reset_lines());
+    assert_eq!(history.matches("Which mode?").count(), 1, "{history}");
+    assert_eq!(history.matches("Safe mode").count(), 1, "{history}");
+    assert!(history.contains("first.txt"), "{history}");
+    assert!(!history.contains("/history older"));
+    assert_eq!(app.last_event_id, Some(14));
+}
+
+#[test]
 fn partial_window_merges_replay_once_even_when_the_snapshot_was_truncated() {
     for truncated in [false, true] {
         let mut app = test_app();

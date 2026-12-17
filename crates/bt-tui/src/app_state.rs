@@ -545,6 +545,7 @@ impl ChatApp {
             self.show_reasoning,
             self.transcript_density(),
             self.transcript_output_width.max(1),
+            false,
         );
         self.queue_transcript_entries(entries)
     }
@@ -561,12 +562,8 @@ impl ChatApp {
             let Some(key) = entry.key.as_deref() else {
                 continue;
             };
-            if let Some(call_id) = entry.tool_call_id.as_deref()
-                && self.printed_tool_call_ids.contains(call_id)
-            {
-                self.printed_message_ids.insert(key.to_owned());
-                continue;
-            }
+            // Snapshot rows already have canonical print keys. A provider
+            // call ID can belong to a different, later live invocation.
             if let Some(source) = entry.assistant_markdown_source {
                 queued |= self.queue_assistant_markdown_scrollback_entry(key, source);
             } else {

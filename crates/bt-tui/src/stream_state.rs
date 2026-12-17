@@ -565,6 +565,7 @@ impl ChatApp {
             self.show_reasoning,
             self.transcript_density(),
             self.transcript_output_width.max(1),
+            true,
         );
         let pending = self.pending_history_entries.len();
         self.queue_transcript_entries(entries);
