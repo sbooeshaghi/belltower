@@ -373,3 +373,16 @@ test('an unlinked result on a fork never claims the parent branch request', () =
   assert.equal(rows[0].result, result);
   assert.equal(rows[1].event, orphan);
 });
+
+test('a provider refusal remains visible after reload without displaying internal reasons', () => {
+  const reply = parts => conversation([event(1, {MessageAppended:{message:{role:'Assistant', parts}}})])
+    .filter(block => block.type === 'message').map(block => block.text);
+  const refusal = {Refusal:{text:null, provider_reason:'internal'}};
+  assert.deepEqual(reply([refusal]), ['The model declined the request.']);
+  assert.deepEqual(reply([{Refusal:{text:'Unavailable.'}}]), ['Unavailable.']);
+  assert.deepEqual(reply([{Text:{text:'Explanation'}},refusal]), ['Explanation']);
+  const reason = {Refusal:{text:'Unavailable.'}};
+  assert.deepEqual(reply([{Text:{text:' '}}, reason]), ['Unavailable.']);
+  assert.deepEqual(reply([reason, {Text:{text:'Try again later.'}}]), ['Unavailable.\n\nTry again later.']);
+  assert.deepEqual(reply([{Reasoning:{text:'Analysis'}}]), []);
+});

@@ -21,7 +21,7 @@ Relevant product and subsystem references:
 - [`../subsystems/launcher-and-tui.md`](../subsystems/launcher-and-tui.md)
 - [`../subsystems/tui-architecture.md`](../subsystems/tui-architecture.md)
 - [`../subsystems/providers-auth-and-models.md`](../subsystems/providers-auth-and-models.md)
-- [`tui-reference-review-20260402.md`](../development/tui-reference-review-20260402.md)
+- [`tui-reference-review-20260402.md`](tui-reference-review-20260402.md)
 
 ## Current Command Inventory
 

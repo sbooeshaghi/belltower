@@ -9,7 +9,7 @@ hardening stack that runs from `codex/p1-safety` through
 Treat this as a dated reference audit.
 It explains why the later hardening plan existed, but it is not the source of
 truth for current post-hardening behavior.
-Use [`./current-sprint.md`](./current-sprint.md) for the active release gate
+Use [`foundation-sprint-20260729.md`](foundation-sprint-20260729.md) for the active release gate
 and [`../development/source-of-truth-matrix.md`](../development/source-of-truth-matrix.md)
 for conflict resolution.
 
@@ -17,7 +17,7 @@ This review consolidates:
 
 - the earlier repo audit findings
 - the earlier harness landscape work in
-  [`./harness-landscape-review-20260408.md`](./harness-landscape-review-20260408.md)
+  [`harness-landscape-review-20260408.md`](harness-landscape-review-20260408.md)
 - subsystem-by-subsystem source inspection against
   [`../development/developer-guidelines.md`](../development/developer-guidelines.md),
   [`../development/source-of-truth-matrix.md`](../development/source-of-truth-matrix.md),

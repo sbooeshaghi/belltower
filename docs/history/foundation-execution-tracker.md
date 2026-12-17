@@ -1,9 +1,9 @@
 # Foundation Execution Tracker
 
 This tracker coordinates active work on
-[`self-hosting-foundation-plan.md`](./self-hosting-foundation-plan.md)
+[`self-hosting-foundation-plan.md`](self-hosting-foundation-plan.md)
 and
-[`scientific-workflow-foundation-plan.md`](./scientific-workflow-foundation-plan.md).
+[`scientific-workflow-foundation-plan.md`](scientific-workflow-foundation-plan.md).
 It is not a replacement for the plan, architecture docs, or subsystem
 docs. It records who owns an active lane, which write set is reserved,
 and what must be reviewed before merge.

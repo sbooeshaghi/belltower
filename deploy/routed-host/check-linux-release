@@ -11,6 +11,8 @@ for bin in belltower bt-server bt-tui bt-record belltower-host/hostctl; do
 done
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
+views=crates/bt-session/src/store/host_views.sql
+cmp "$repo/$views" "$bundle/belltower-host/gateway-lib/app/$views"
 docker run --rm --network none --read-only --tmpfs /tmp --user "$(id -u):$(id -g)" \
     -e HOME=/tmp --mount "type=bind,src=$bundle,dst=/opt/belltower,readonly" \
     --mount "type=bind,src=$repo/deploy,dst=/source/deploy,readonly" \

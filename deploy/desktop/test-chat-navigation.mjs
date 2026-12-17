@@ -31,7 +31,7 @@ let modelKey = {scope:'a'.repeat(64),kind:'model',id:'openrouter',label:'OpenRou
 let grants = 0;
 let catalogRequests = 0, gatewayRegistered = false;
 let duplicateName = false, textOnly = false, pending = [], exactCall, readiness = 'ready', peer, workspaceError;
-let archives = [];
+let archives = [], labBranch = branch;
 let limits = {folder_mib:8192,reserve_mib:1024};
 const index = await readFile(new URL('index.html', assets), 'utf8');
 const browser = await chromium.launch({
@@ -192,8 +192,9 @@ try {
       selected.effort = change.effort; selected.settings_revision_id++;
       return json({session:selected});
     }
-    if (action === 'location') return json({root_session_id:id,active_branch_id:branch});
-    if (action === 'workflow') return json({inspection:{nodes:[{session:selected,active_branch_id:branch,runtime_state:'Idle'}]}});
+    const activeBranch = id === labChat ? labBranch : branch;
+    if (action === 'location') return json({root_session_id:id,active_branch_id:activeBranch});
+    if (action === 'workflow') return json({inspection:{nodes:[{session:selected,active_branch_id:activeBranch,runtime_state:'Idle'}]}});
     if (action === 'task-usage') {
       const sampleReply = pending.some(e => e.payload.MessageAppended?.message.role === 'Assistant');
       const usage = sampleReply
@@ -1165,6 +1166,30 @@ try {
   await acknowledged.fulfill({json:{outcome:'dispatched'}});
   await page.waitForFunction(() => document.getElementById('message-input').value === '');
 
+  // A rejected first POST leaves an editable draft, including its attachment.
+  const rejectedText = 'Review the chart';
+  await reply.fill(rejectedText);
+  await page.locator('#image-file').setInputFiles(wellImage);
+  await page.locator('#remove-image img').waitFor();
+  const oversized = await sendReply();
+  await oversized.fulfill({status:413,json:{message:'The reply exceeds the host limit.'}});
+  await page.locator('#compose-status').getByText('The reply exceeds the host limit.',{exact:false}).waitFor();
+  assert.equal(await reply.inputValue(),rejectedText);
+  assert.ok(await page.locator('#remove-image img').isVisible());
+  await page.getByRole('button',{name:'Send message',exact:true}).waitFor();
+  await page.reload();
+  await page.locator('#attach-image').waitFor();
+  assert.equal(await reply.inputValue(),rejectedText);
+  await page.getByText('Reattach '+wellImage.name).waitFor();
+  await page.locator('#remove-image').click();
+  await reply.fill('Review the summary instead');
+  const corrected = await sendReply();
+  const rejectedBody = oversized.request().postDataJSON(), correctedBody = corrected.request().postDataJSON();
+  assert.notEqual(correctedBody.message.message_id,rejectedBody.message.message_id);
+  assert.deepEqual(correctedBody.message.parts,[{Text:{text:'Review the summary instead'}}]);
+  await corrected.fulfill({json:{outcome:'dispatched'}});
+  await page.waitForFunction(() => document.getElementById('message-input').value === '');
+
   // A delayed directory refresh must not turn an addressed note into an agent request.
   const sharedId = roots[0].root.session_id;
   await openRoot(sharedId);
@@ -1532,20 +1557,69 @@ try {
   await waitForReply(host,first,labChat);
   assert.equal(await reply.inputValue(),draftReply);
 
-  // Submission removes both stored draft parts before a response, while same-view
-  // retries still use the original request ID.
+  // An interrupted POST can fail before admission. Reload never posts by
+  // itself, and an explicit retry keeps the original route, ID and image.
   await page.locator('#image-file').setInputFiles(draftImage);
   await page.locator('#remove-image img').waitFor();
   const lostReply = await sendReply(labChat,first);
-  assert.equal((await replyDrafts()).some(([,value]) => value === draftReply || value.includes('draft-only.png')),false);
-  await lostReply.fulfill({status:503,json:{message:'Response missing after submission'}});
-  await page.locator('#compose-status').getByText('Response missing after submission',{exact:false}).waitFor();
-  assert.equal(await reply.inputValue(),draftReply);
+  const original = lostReply.request().postDataJSON();
+  const storedSubmission = await replyDrafts();
+  assert.equal(storedSubmission.some(([,value]) => value === draftReply),false);
+  assert.ok(storedSubmission.some(([key,value]) => key.endsWith('.submission') && value.includes(original.message.message_id)));
+  assert.ok(storedSubmission.every(([,value]) => !value.includes(wellImage.buffer.toString('base64'))));
+  await lostReply.abort();
+  await page.locator('#compose-status').getByText('Delivery unconfirmed.',{exact:false}).waitFor();
+  const postedBeforeReload = posts.length;
   await page.reload();
   await waitForReply(host,first,labChat);
-  assert.equal(await reply.inputValue(),'');
-  assert.equal(await page.locator('#remove-image').isVisible(),false);
+  assert.equal(await reply.inputValue(),draftReply);
+  await page.getByText('Reattach draft-only.png').waitFor();
+  assert.ok(await page.getByRole('button',{name:'Retry message',exact:true}).isDisabled());
+  labBranch = randomUUID();
+  await page.reload();
+  await waitForReply(host,first,labChat);
+  await page.locator('#compose-status').getByText('Delivery unconfirmed on another branch.',{exact:false}).waitFor();
+  assert.ok(await page.getByRole('button',{name:'Retry message',exact:true}).isDisabled());
+  labBranch = branch;
+  await page.reload();
+  await waitForReply(host,first,labChat);
+  const wrongImage = {...draftImage,buffer:Buffer.concat([draftImage.buffer,Buffer.from([0])])};
+  await page.locator('#image-file').setInputFiles(wrongImage);
+  await page.locator('#compose-status').getByText('Choose the original image',{exact:false}).waitFor();
+  assert.ok(await page.getByRole('button',{name:'Retry message',exact:true}).isDisabled());
+  await page.locator('#image-file').setInputFiles(draftImage);
+  await page.locator('#remove-image img').waitFor();
+  await reply.press('Enter');
+  assert.equal(posts.length,postedBeforeReload);
+  const recovered = await sendReply(labChat,first);
+  assert.equal(recovered.request().url(),lostReply.request().url());
+  assert.deepEqual(recovered.request().postDataJSON(),original);
+
+  // Denial of a retry does not settle earlier delivery. A committed journal
+  // record resolves it on reload and leaves a newer edit alone.
+  const nextDraft = 'Next analysis after the image';
+  await reply.fill(nextDraft);
+  await recovered.fulfill({status:403,json:{message:'Access changed before retry.'}});
+  await page.locator('#compose-status').getByText('Restore the original text',{exact:false}).waitFor();
+  subject = lior;
+  await open(host,first,labChat);
+  await waitForReply(host,first,labChat);
+  assert.notEqual(await reply.inputValue(),nextDraft);
+  assert.equal(await page.getByRole('button',{name:'Retry message',exact:true}).count(),0);
+  subject = owner;
+  pending = history({MessageAppended:{message:original.message}});
+  await open(host,first,labChat);
+  await waitForReply(host,first,labChat);
+  await page.getByText(draftReply,{exact:true}).waitFor();
+  assert.equal(await reply.inputValue(),nextDraft);
+  assert.equal(await page.getByRole('button',{name:'Retry message',exact:true}).count(),0);
+  assert.equal((await replyDrafts()).some(([key]) => key.endsWith('.submission')),false);
+  pending = [];
   await reply.fill('Clear stored text on sign out');
+  const abandoned = await sendReply(labChat,first);
+  await abandoned.abort();
+  await page.locator('#compose-status').getByText('Delivery unconfirmed.',{exact:false}).waitFor();
+  assert.ok((await replyDrafts()).some(([key]) => key.endsWith('.submission')));
   await page.route(site+'/auth/logout',route => route.fulfill({contentType:'text/html',body:'<p>Signed out</p>'}),{times:1});
   await page.locator('#my-profile').click();
   await page.locator('#account-menu').getByRole('menuitem',{name:'Account',exact:true}).click();
@@ -1808,6 +1882,75 @@ try {
   await page.locator('#loading').getByText(/Sign in with ORCID through OpenSci/).waitFor();
   assert.equal(await page.locator('#new-chat').isVisible(),false,
     'A browser cannot turn a stored participant name into a signed-in session');
+  assert.deepEqual(errors,[]);
+  // Model the private Mac controller with two disposable origins. A reload
+  // can restore a verified account's branch draft without carrying it to
+  // another branch, identity, or controller port.
+  const privateBase = 'http://127.0.0.1:32518', nextBase = 'http://127.0.0.1:32519';
+  let privateSubject = owner, privateBranch = branch, privatePosts = [];
+  await page.route(/^http:\/\/127\.0\.0\.1:3251[89]\//,async route => {
+    const req = route.request(), {pathname:path} = new URL(req.url());
+    const json = data => route.fulfill({json:data});
+    const chat = {...session(labChat,'Local lab'),connection_id:'local'};
+    if (path === '/workspace') return route.fulfill({contentType:'text/html',body:index});
+    if (path === '/workspace.css' || path.startsWith('/workspace/')) {
+      const name = path === '/workspace.css' ? 'style.css' : path.split('/').at(-1);
+      const type = name.endsWith('.css') ? 'text/css' : name.endsWith('.woff2') ? 'font/woff2' : 'text/javascript';
+      return route.fulfill({contentType:type,body:await readFile(new URL(name,assets))});
+    }
+    if (path === '/api/workspace') return json({live:true,desktop:true,subject:privateSubject,
+      project_root:'/no-files',model_only:true,default_connection:'local'});
+    if (path === '/api/admin/credentials') return json({credentials:[]});
+    if (path === '/connections') return json({connections:[{id:'local',default_model:'lab/model'}]});
+    if (path === '/models/connections/local') return json({connections:[{probe_ready:true}]});
+    if (path === '/chats') return json({sessions:[chat],empty:[]});
+    if (path.endsWith('/location')) return json({active_branch_id:privateBranch,root_session_id:labChat});
+    if (path.endsWith('/workflow'))
+      return json({inspection:{nodes:[{session:chat,active_branch_id:privateBranch,runtime_state:'Idle'}]}});
+    if (path.endsWith('/task-usage')) return json({root_session_id:labChat,total:{calls:0,tokens:0,tool_calls:0,models:[]},sessions:[]});
+    if (path.endsWith('/chat/window')) return json({events:[],context:[],older:null,cursor:0});
+    if (path.endsWith('/events/stream')) return route.fulfill({contentType:'text/event-stream',body:': heartbeat\n\n'});
+    if (path.endsWith('/message')) {
+      privatePosts.push(req.postDataJSON());
+      if (privatePosts.length === 1) return route.abort();
+      return json({outcome:'dispatched'});
+    }
+    return json({});
+  });
+  const openPrivate = async (base = privateBase) => {
+    await page.goto(base+'/workspace?task='+labChat);
+    await page.locator('#message-input:not([readonly])').waitFor({state:'visible'});
+    await page.locator('#attach-image').waitFor();
+  };
+  const privateReply = 'Keep this private follow-up';
+  await openPrivate();
+  await reply.fill(privateReply);
+  await openPrivate();
+  assert.equal(await reply.inputValue(),privateReply);
+  await reply.press('Enter');
+  await page.locator('#compose-status').getByText('Delivery unconfirmed.',{exact:false}).waitFor();
+  privateBranch = randomUUID();
+  await openPrivate();
+  assert.equal(await reply.inputValue(),'');
+  privateBranch = branch;
+  privateSubject = lior;
+  await openPrivate();
+  assert.equal(await reply.inputValue(),'');
+  privateSubject = owner;
+  await openPrivate(nextBase);
+  assert.equal(await reply.inputValue(),'');
+  await openPrivate();
+  assert.equal(await reply.inputValue(),privateReply);
+  assert.equal(privatePosts.length,1);
+  await page.getByRole('button',{name:'Retry message',exact:true}).click();
+  await page.waitForFunction(() => document.getElementById('message-input').value === '');
+  assert.deepEqual(privatePosts,[privatePosts[0],privatePosts[0]]);
+  await openPrivate();
+  assert.equal(await reply.inputValue(),'');
+  privateSubject = undefined;
+  await page.goto(privateBase+'/workspace?task='+labChat);
+  await page.locator('#loading').getByText(/Sign in with ORCID through OpenSci/).waitFor();
+  assert.equal(await reply.isVisible(),false);
   assert.deepEqual(errors,[]);
   const target = {id:'test-lab',kind:'search',endpoint:'https://lab.invalid'};
   const changed = [];

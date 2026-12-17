@@ -1,7 +1,7 @@
 # Spoke Schemas: Observed Session Formats of Foreign Harnesses
 
 Belltower is the hub; other agent harnesses are spokes
-([plan](../../docs/planning/harness-interop-plan-20260725.md)). Each file in
+([plan](../../docs/history/harness-interop-plan-20260725.md)). Each file in
 this directory is the **defined truth** for one spoke's on-disk session
 format, and the contract the corresponding Belltower ingress/egress adapter
 is built and tested against.

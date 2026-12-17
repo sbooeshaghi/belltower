@@ -926,6 +926,11 @@ impl TurnLoop {
             tool_calls.extend(finish_open_tool_calls(open_tool_calls)?);
         }
 
+        if provider_finish == Some(FinishReason::ToolUse) && tool_calls.is_empty() {
+            return Err(bt_core::BelltowerError::Provider(
+                "model reported tool use without a tool call".into(),
+            ));
+        }
         let finish_reason = provider_finish.unwrap_or({
             if tool_calls.is_empty() {
                 FinishReason::Stop
@@ -1216,6 +1221,29 @@ fn finalize_tool_call(accumulator: StreamingToolCallAccumulator) -> Result<ToolC
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn empty_tool_use_fails_after_recording_the_terminal_chunk() {
+        let turn_loop = TurnLoop::new(
+            Arc::new(MockProvider::new(Vec::new())),
+            BuiltInToolRegistry::new(),
+            Arc::new(AlwaysApproveEvaluator),
+        );
+        let mut terminal = text_chunk("I will check.");
+        terminal.deltas.push(CompletionDelta::Finished {
+            reason: bt_core::FinishReason::ToolUse,
+            provider_reason: "tool_calls".into(),
+        });
+        let mut recorded = Vec::new();
+        let response = turn_loop
+            .collect_response(Box::pin(stream::iter([Ok(terminal)])), 1, &mut |chunk| {
+                recorded.push(chunk.clone());
+                Ok(())
+            })
+            .await;
+        assert!(matches!(response, Err(BelltowerError::Provider(_))));
+        assert_eq!(recorded.len(), 1);
+    }
+
     #[tokio::test]
     async fn token_limit_never_finalizes_or_executes_partial_tools() {
         let turn_loop = TurnLoop::new(

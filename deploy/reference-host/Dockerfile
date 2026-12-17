@@ -15,6 +15,7 @@ RUN python -m pip install --no-cache-dir -r /tmp/bt-requirements.txt
 COPY --from=cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=build /src/target/release/bt-server /src/target/release/bt-record /src/target/release/belltower /usr/local/bin/
 COPY data ./data
+COPY crates/bt-session/src/store/host_views.sql ./crates/bt-session/src/store/host_views.sql
 COPY crates/bt-web/src/workspace ./crates/bt-web/src/workspace
 COPY crates/bt-recorder/src/web ./crates/bt-recorder/src/web
 COPY deploy/reference-host/gateway.py deploy/reference-host/identity.py deploy/reference-host/site_config.py deploy/reference-host/store.py deploy/reference-host/workers.py deploy/reference-host/workspace_network.py ./deploy/reference-host/

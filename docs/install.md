@@ -166,7 +166,7 @@ Expected result:
 
 Sign in on each machine with the same ORCID. Opening a chat and publishing a host are separate choices.
 
-1. In **Settings → API keys**, add a key for the intended provider and check its endpoint. You can also use [OpenSci API keys](https://opensci.chat/connect/keys).
+1. In **Settings → API keys**, add a key for the intended provider and check its endpoint. Use [OpenSci API keys](https://opensci.chat/connect/keys) to replace or remove existing keys.
 2. Your other signed-in hosts automatically use saved keys for the same provider ID, type and HTTPS endpoint. **Add another provider** saves a key for a service outside the list. Using it requires a matching provider on the host.
 3. Check the connection with `belltower credentials status search exa`. Use `belltower credentials disconnect search exa` to withdraw this installation’s access and `belltower credentials allow search exa` to reconnect it. Removing a saved account key affects every installation using it. To invalidate an exposed key, revoke it with its provider.
 
@@ -262,7 +262,7 @@ This path still auto-starts `bt-server`, creates a normal Belltower
 session, sends the prompt through `bt-client`, and records the same
 runtime/session telemetry as the TUI. Use `--json` when a caller needs
 the session id, branch id, selected connection/model, and assistant
-text as structured output. After argument parsing, `run --json` skips interactive setup and prints one JSON error on stderr for failures, including startup errors. Check `error.code` for `login_required` or `account_unavailable`. Check the session before resubmitting an interrupted task.
+text as structured output. After argument parsing, `run --json` skips interactive setup and prints one JSON error on stderr for failures, including startup errors. Check `error.code` for `login_required` or `account_unavailable`. An interrupted turn exits with failure and reports `turn_cancelled` for cancellation or `budget_exhausted` when the session budget stops the turn. Check the session before resubmitting an interrupted task.
 
 For a direct OpenAI or OpenRouter connection, add `--reasoning-effort medium`
 to request that effort for the full session. Each subsequent call after a tool

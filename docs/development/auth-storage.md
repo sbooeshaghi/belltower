@@ -1,12 +1,12 @@
 # Auth Storage
 
-OpenSci sign-in establishes who can work. Provider credentials determine which services the controller can use. Logging in alone never grants a second installation access to an account key.
+OpenSci sign-in establishes who can work. Provider credentials determine which services the controller can use. Signed-in installations of the same owner can use matching account keys by default. Disconnect a target to deny that installation access.
 
 ## Purpose
 
 `bt-auth::account` serializes login and renewal per installation. The native client keeps an opaque session locator in the account directory. macOS and Windows use the OS credential store. Linux keeps the secret in a private, randomly named file in `/dev/shm` and requires a new login after that storage disappears. A disposable loopback issuer with a test CA uses the test directory on other platforms. Local provider storage settings never choose session storage.
 
-`bt-auth::vault` resolves an approved account key before consulting local credential sources. Failure to fetch an approved key fails that lookup. An unavailable OpenSci vault never redirects a save to a local file.
+`bt-auth::vault` resolves a connected account key before consulting local credential sources. Failure to fetch a connected key fails that lookup. An unavailable OpenSci vault never redirects a save to a local file.
 
 ## Local provider storage
 
@@ -55,7 +55,7 @@ If a previous CLI saved an unusable command reference, repeat
 `belltower provider connect <id> --storage file --api-key-command '<command>'`
 with the corrected CLI, then run `belltower credentials test model <id>`.
 Use a trusted command that prints only the key. Keep the key itself out of
-the command line. A matching approved OpenSci key takes precedence over local
+the command line. A matching connected OpenSci key takes precedence over local
 references.
 
 ## Operator Truth
@@ -68,7 +68,7 @@ references.
   - reports the same canonical auth-storage summary and per-connection source
     truth
 
-Use `belltower credentials list` to distinguish an approved account key from local and external sources. Signed-out diagnostics only report basic availability.
+Use `belltower credentials list` to distinguish an connected account key from local and external sources. Signed-out diagnostics only report basic availability.
 
 ## Installation Settings contract
 
@@ -89,7 +89,7 @@ The `status`, `set`, `allow`, `disconnect`, `test` and `remove` verbs take `mode
 `search <id>`. Successful commands write JSON metadata to standard output.
 `stored` identifies removable entries, `configured` identifies an effective
 API key, and `source` describes the effective credential as `opensci`, `stored` or
-`external`. A saved account key can be available before access is granted.
+`external`. A disconnected target can still appear in the account inventory.
 An external fallback can remain after disconnection. `test` adds `tested: true`
 on success and reports a fixed error message on failure.
 
@@ -106,6 +106,6 @@ share an OS-account lock for updates to the credential index.
 
 Sign in with ORCID before changing credentials. OpenSci stores saved API keys encrypted under the issuer, subject, provider kind, configured ID, provider profile and HTTPS endpoint. Inventory requests return only descriptors and authorization state. Local model endpoints, OAuth credentials and environment references stay outside the vault.
 
-On a second installation, choose the saved provider in `/setup` or run `belltower credentials allow model openrouter` or `belltower credentials allow search exa`. The grant belongs to the signed-in installation and exact target. A desktop hosting controller requires a separate grant. A changed endpoint needs a new approval.
+On a second installation, sign in with the same account and choose the configured provider in `/setup`. Belltower uses its matching saved key automatically. Changing the endpoint or adapter changes the target. A disconnected target stays disconnected on that installation until you run, for example, `belltower credentials allow search exa`.
 
 The controller requests the current secret for execution. After rotation the next resolution receives the replacement key. Use `belltower credentials disconnect search exa` to revoke access for that installation. Removing the account key stops retrieval everywhere. Revoke a compromised key with its provider as well. OpenSci and the authorized controller can read the key during use. Shared chats use the host’s configured services.

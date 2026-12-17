@@ -495,7 +495,8 @@ fn create_schema(connection: &Connection) -> rusqlite::Result<()> {
          ON events(session_id, json_extract(event_json, '$.payload.MessageAppended.message.role'), seq_id) WHERE {}",
         crate::store::CHAT_INDEX_FILTER, crate::store::CHAT_STREAM_FILTER, crate::store::CHAT_MESSAGE_FILTER
     ))?;
-    connection.execute_batch(include_str!("store/controller_views.sql"))
+    connection.execute_batch(include_str!("store/controller_views.sql"))?;
+    connection.execute_batch(include_str!("store/host_views.sql"))
 }
 
 pub fn apply_migrations(connection: &Connection) -> rusqlite::Result<()> {

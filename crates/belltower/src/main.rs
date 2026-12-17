@@ -36,7 +36,7 @@ use launcher::{
 use std::fs;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command as ProcessCommand};
+use std::process::{Child, Command as ProcessCommand, ExitCode};
 use std::time::Duration;
 use url::Url;
 
@@ -387,9 +387,16 @@ struct StatusArgs {
     probe: bool,
 }
 
+fn report_error(error: bt_protocol::ErrorEnvelope, json: bool) {
+    if json {
+        eprintln!("{}", serde_json::json!({"error": error}));
+    } else {
+        eprintln!("Error: {}", error.message);
+    }
+}
+
 #[tokio::main]
-async fn main() -> std::process::ExitCode {
-    use std::process::ExitCode;
+async fn main() -> ExitCode {
     let cli = Cli::parse();
     let json = matches!(&cli.command, Some(CommandSet::Run(args)) if args.json);
     let status = matches!(
@@ -400,14 +407,9 @@ async fn main() -> std::process::ExitCode {
         })
     );
     match dispatch(cli).await {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(exit) => exit,
         Err(error) => {
-            if json {
-                let envelope = bt_protocol::ErrorEnvelope::from_core(&error);
-                eprintln!("{}", serde_json::json!({"error": envelope}));
-            } else {
-                eprintln!("Error: {error}");
-            }
+            report_error(bt_protocol::ErrorEnvelope::from_core(&error), json);
             if status && !matches!(error, BelltowerError::LoginRequired) {
                 return ExitCode::from(2);
             }
@@ -416,7 +418,7 @@ async fn main() -> std::process::ExitCode {
     }
 }
 
-async fn dispatch(cli: Cli) -> Result<()> {
+async fn dispatch(cli: Cli) -> Result<ExitCode> {
     let mut command = cli.command.unwrap_or(CommandSet::Chat(ChatArgs::default()));
     if cli.native {
         match &mut command {
@@ -426,7 +428,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
         }
     }
     if !sign_in::authorize(&command).await? {
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
     match command {
         CommandSet::Login { .. } | CommandSet::Logout => Ok(()),
@@ -434,7 +436,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
         CommandSet::Service { action, state } => launcher::run_service(&action, state),
         CommandSet::Chat(args) => run_chat(args).await,
         CommandSet::Resume(args) => run_resume(args).await,
-        CommandSet::Run(args) => run_headless(args).await,
+        CommandSet::Run(args) => return run_headless(args).await,
         CommandSet::Session(args) => run_session(args).await,
         CommandSet::Eval(args) => eval::execute(args).await,
         CommandSet::Setup(args) => onboarding::setup(args).await,
@@ -450,6 +452,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
         CommandSet::Doctor => run_doctor().await,
         CommandSet::Status(args) => run_status(args).await,
     }
+    .map(|()| ExitCode::SUCCESS)
 }
 
 async fn run_chat(args: ChatArgs) -> Result<()> {
@@ -1071,7 +1074,7 @@ fn shutdown_launched_server(launched_server: Option<Child>, detached: bool) {
     }
 }
 
-async fn run_headless(args: RunArgs) -> Result<()> {
+async fn run_headless(args: RunArgs) -> Result<ExitCode> {
     let prompt = read_headless_prompt(&args)?;
     let launch_args = ChatArgs {
         native: args.native,
@@ -1109,7 +1112,11 @@ fn headless_client(server: &str, token_file: Option<&Path>) -> Result<BelltowerC
     .map_err(client_error)
 }
 
-async fn run_headless_turn(args: &RunArgs, prompt: &str, launch: &PreparedLaunch) -> Result<()> {
+async fn run_headless_turn(
+    args: &RunArgs,
+    prompt: &str,
+    launch: &PreparedLaunch,
+) -> Result<ExitCode> {
     let client = headless_client(&launch.server_url, args.token_file.as_deref())?;
     let create_response = client
         .create_session(&CreateSessionRequest {
@@ -1168,6 +1175,7 @@ async fn run_headless_turn(args: &RunArgs, prompt: &str, launch: &PreparedLaunch
         .map(|turn| turn.model.as_str())
         .or(create_response.session.model_id.as_deref());
     let turn_failed = last_turn_status == Some("failed");
+    let turn_cancelled = last_turn_status == Some("cancelled");
     let session_errors = if turn_failed {
         collect_session_error_lines(&client, create_response.session.session_id).await
     } else {
@@ -1215,7 +1223,7 @@ async fn run_headless_turn(args: &RunArgs, prompt: &str, launch: &PreparedLaunch
             };
             eprintln!("{resume} and select the session above to {action}.");
         }
-        if !turn_failed {
+        if !turn_failed && !turn_cancelled {
             if assistant_text.trim().is_empty() {
                 if !matches!(
                     last_turn_status,
@@ -1244,7 +1252,27 @@ async fn run_headless_turn(args: &RunArgs, prompt: &str, launch: &PreparedLaunch
         )));
     }
 
-    Ok(())
+    if turn_cancelled {
+        let session = create_response.session.session_id;
+        let (code, message) = match last_turn.and_then(|turn| turn.finish_reason.as_deref()) {
+            Some("BudgetExhausted") => (
+                "budget_exhausted",
+                format!(
+                    "Session {session} budget exhausted. Adjust the session budget before resuming work."
+                ),
+            ),
+            _ => (
+                "turn_cancelled",
+                format!("Turn cancelled in session {session}."),
+            ),
+        };
+        report_error(
+            bt_protocol::ErrorEnvelope::new(bt_core::ErrorClass::Runtime, code, message, false),
+            args.json,
+        );
+        return Ok(ExitCode::FAILURE);
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn collect_session_error_lines(
@@ -1299,12 +1327,22 @@ fn read_headless_prompt(args: &RunArgs) -> Result<String> {
 }
 
 fn render_headless_assistant_output(messages: &[Message]) -> String {
-    messages
+    let Some(message) = messages
         .iter()
-        .rev()
-        .find(|message| message.role == Role::Assistant)
-        .map(|message| message.text_parts().collect::<Vec<_>>().join(""))
-        .unwrap_or_default()
+        .rfind(|message| message.role == Role::Assistant)
+    else {
+        return String::new();
+    };
+    let text: String = message.text_parts().collect();
+    if text.trim().is_empty()
+        && message
+            .parts
+            .iter()
+            .any(|part| matches!(part, bt_core::MessagePart::Refusal { .. }))
+    {
+        return "The model declined the request.".to_owned();
+    }
+    text
 }
 
 fn headless_display_name(prompt: &str) -> String {

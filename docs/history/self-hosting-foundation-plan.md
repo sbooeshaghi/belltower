@@ -78,9 +78,9 @@ Read these before starting any work in this plan:
 - [`../../AGENTS.md`](../../AGENTS.md) — hard architectural rules
 - [`../development/developer-guidelines.md`](../development/developer-guidelines.md)
 - [`../development/source-of-truth-matrix.md`](../development/source-of-truth-matrix.md)
-- [`./target-implementation-goals.md`](./target-implementation-goals.md)
+- [`../planning/target-implementation-goals.md`](../planning/target-implementation-goals.md)
   — FR-1..FR-19 and IR-1..IR-15 release-bar requirements
-- [`./platform-roadmap.md`](./platform-roadmap.md)
+- [`../planning/platform-roadmap.md`](../planning/platform-roadmap.md)
 - [`../architecture/overview.md`](../architecture/overview.md)
 - [`../development/consumer-modes.md`](../development/consumer-modes.md)
   — the three-mode consumer seam definition
@@ -198,7 +198,7 @@ before proceeding.
   (the Gemini context window row).
 - `bt-tui` is already modularized (~29 source modules); the TUI
   follows the Codex reference via
-  [`../development/codex-tui-cutover-note-20260407.md`](../development/codex-tui-cutover-note-20260407.md).
+  [`codex-tui-cutover-note-20260407.md`](codex-tui-cutover-note-20260407.md).
   Real invariant coverage lives in `crates/bt-tui/src/tests.rs` and
   `crates/bt-tui/src/custom_terminal.rs`.
 - Protocol fixtures are grouped by concern at
@@ -339,7 +339,7 @@ before proceeding.
 - **4.2b design gate is documented and the initial relocation has
   landed:** the required interface sketch
   lives at
-  [`../development/turn-orchestrator-interface-sketch.md`](../development/turn-orchestrator-interface-sketch.md).
+  [`turn-orchestrator-interface-sketch.md`](turn-orchestrator-interface-sketch.md).
   It records the proposed `bt-runtime::TurnOrchestrator` public seam,
   adapter boundary, caller rewiring, what moves out of `bt-server`,
   and the post-relocation verification gates. The runtime now owns the
@@ -883,7 +883,7 @@ through the shared `bt-session` reprojection seam. The task body below
 is retained as the original acceptance contract.
 
 **Problem.** FR-9 in
-[`./target-implementation-goals.md`](./target-implementation-goals.md)
+[`../planning/target-implementation-goals.md`](../planning/target-implementation-goals.md)
 requires a minimal markdown instruction system with core + global +
 project scopes, deterministic composition, and reconstructable active
 set per turn. The `MarkdownInstructionResolver` at
@@ -1539,7 +1539,7 @@ a design sketch is high-risk because turn orchestration is the
 plan's most semantically consequential move.
 
 Current status: the design sketch has landed in
-[`../development/turn-orchestrator-interface-sketch.md`](../development/turn-orchestrator-interface-sketch.md).
+[`turn-orchestrator-interface-sketch.md`](turn-orchestrator-interface-sketch.md).
 The initial relocation has also landed: `bt-runtime::TurnOrchestrator`
 owns the turn loop, while `bt-server` remains a transport/adapters
 consumer. Future runtime/server decomposition must still reserve the
@@ -1613,7 +1613,7 @@ remain green after 4.2b lands.
 `tests.rs` and `custom_terminal.rs`. The foundation bar required two
 explicit coverage surfaces: (a) mechanical enforcement of specific
 cutover invariants from
-[`../development/codex-tui-cutover-note-20260407.md`](../development/codex-tui-cutover-note-20260407.md)
+[`codex-tui-cutover-note-20260407.md`](codex-tui-cutover-note-20260407.md)
 and (b) tests that assert operator-facing surface output (`/doctor`,
 `/status`, `/model`,
 `/inspect`, slash-command help, approval prompts) is *readable* —
@@ -1705,7 +1705,7 @@ on 2026-04-24; evidence is recorded in
 operational work is the M9 dogfood gate.
 
 **Problem.** Milestones M0–M9 in
-[`./target-implementation-goals.md`](./target-implementation-goals.md)
+[`../planning/target-implementation-goals.md`](../planning/target-implementation-goals.md)
 are manual acceptance gates. None are scripted.
 
 **Seam.** Workspace-level acceptance harness (a new `tests/acceptance/`

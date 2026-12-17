@@ -53,7 +53,7 @@ pub(crate) const CHAT_MESSAGE_FILTER: &str = r#"(event_kind='message.appended' A
 const VISIBLE_PART: &str =
     "EXISTS (SELECT 1 FROM json_each(e.event_json,'$.payload.MessageAppended.message.parts') p
     WHERE length(json_extract(p.value,'$.Text.text'))>0
-       OR length(json_extract(p.value,'$.Refusal.text'))>0
+       OR json_type(p.value,'$.Refusal')='object'
        OR json_type(p.value,'$.Image.image.hash')='text'
        OR (length(json_extract(p.value,'$.Reasoning.text'))>0 AND
            COALESCE(json_extract(p.value,'$.Reasoning.redacted'),0)=0))";
@@ -295,7 +295,7 @@ fn latest_context(
         AND {CHAT_MESSAGE_FILTER} AND seq_id<=?2
         AND json_extract(event_json,'$.payload.MessageAppended.message.role')='Assistant'
         AND EXISTS (SELECT 1 FROM json_each(event_json,'$.payload.MessageAppended.message.parts') p
-            WHERE length(json_extract(p.value,'$.Text.text'))>0 OR length(json_extract(p.value,'$.Refusal.text'))>0
+            WHERE length(json_extract(p.value,'$.Text.text'))>0 OR json_type(p.value,'$.Refusal')='object'
             OR json_type(p.value,'$.Image.image.hash')='text')
         ORDER BY seq_id DESC LIMIT 1"),params![id,cursor])?);
     // Seek only pending rows. A terminal turn can leave historical

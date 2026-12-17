@@ -3,7 +3,7 @@
 ## Purpose
 
 This plan defines the next foundation layer after
-[`self-hosting-foundation-plan.md`](./self-hosting-foundation-plan.md).
+[`self-hosting-foundation-plan.md`](self-hosting-foundation-plan.md).
 The self-hosting foundation made Belltower usable as a standalone
 multi-provider harness. This plan hardens the parts that matter when
 Belltower becomes scientific infrastructure:
@@ -231,7 +231,7 @@ Tasks:
 
 - Refresh current-state claims in this plan before assigning writers.
 - Add or update a lightweight tracker row in
-  [`foundation-execution-tracker.md`](./foundation-execution-tracker.md)
+  [`foundation-execution-tracker.md`](foundation-execution-tracker.md)
   for any active writer branch.
 - Identify old SQLite migration compatibility assumptions that can be
   dropped. Since this is active development, use explicit cutover notes

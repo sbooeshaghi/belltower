@@ -2,7 +2,7 @@
 
 Companion to [`codex-session.v1.schema.json`](./codex-session.v1.schema.json).
 The schema is the defined truth the Belltower Codex adapter is built against
-([interop plan](../../docs/planning/harness-interop-plan-20260725.md), Phase 1
+([interop plan](../../docs/history/harness-interop-plan-20260725.md), Phase 1
 ingress / Phase 2 egress). This file records where that truth came from, the
 invariants an importer may lean on, and the places the format will bite.
 

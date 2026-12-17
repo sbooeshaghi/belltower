@@ -6,6 +6,7 @@
 - (NSURL *)workspaceURL:(NSString *)input;
 - (NSURL *)route:(NSURL *)url;
 - (NSURL *)entryURL:(NSString *)key;
+- (void)useDeviceProfile:(NSString *)profile;
 - (void)setDeviceURL:(NSURL *)url route:(NSURL *)route;
 - (BOOL)isDeviceURL:(NSURL *)url;
 - (BOOL)isDeviceKey:(NSString *)key;
