@@ -31,7 +31,7 @@ let modelKey = {scope:'a'.repeat(64),kind:'model',id:'openrouter',label:'OpenRou
 let grants = 0;
 let catalogRequests = 0, gatewayRegistered = false;
 let duplicateName = false, textOnly = false, pending = [], exactCall, readiness = 'ready', peer, workspaceError;
-let archives = [];
+let archives = [], labBranch = branch;
 let limits = {folder_mib:8192,reserve_mib:1024};
 const index = await readFile(new URL('index.html', assets), 'utf8');
 const browser = await chromium.launch({
@@ -192,8 +192,9 @@ try {
       selected.effort = change.effort; selected.settings_revision_id++;
       return json({session:selected});
     }
-    if (action === 'location') return json({root_session_id:id,active_branch_id:branch});
-    if (action === 'workflow') return json({inspection:{nodes:[{session:selected,active_branch_id:branch,runtime_state:'Idle'}]}});
+    const activeBranch = id === labChat ? labBranch : branch;
+    if (action === 'location') return json({root_session_id:id,active_branch_id:activeBranch});
+    if (action === 'workflow') return json({inspection:{nodes:[{session:selected,active_branch_id:activeBranch,runtime_state:'Idle'}]}});
     if (action === 'task-usage') {
       const sampleReply = pending.some(e => e.payload.MessageAppended?.message.role === 'Assistant');
       const usage = sampleReply
@@ -1532,20 +1533,69 @@ try {
   await waitForReply(host,first,labChat);
   assert.equal(await reply.inputValue(),draftReply);
 
-  // Submission removes both stored draft parts before a response, while same-view
-  // retries still use the original request ID.
+  // An interrupted POST can fail before admission. Reload never posts by
+  // itself, and an explicit retry keeps the original route, ID and image.
   await page.locator('#image-file').setInputFiles(draftImage);
   await page.locator('#remove-image img').waitFor();
   const lostReply = await sendReply(labChat,first);
-  assert.equal((await replyDrafts()).some(([,value]) => value === draftReply || value.includes('draft-only.png')),false);
-  await lostReply.fulfill({status:503,json:{message:'Response missing after submission'}});
-  await page.locator('#compose-status').getByText('Response missing after submission',{exact:false}).waitFor();
-  assert.equal(await reply.inputValue(),draftReply);
+  const original = lostReply.request().postDataJSON();
+  const storedSubmission = await replyDrafts();
+  assert.equal(storedSubmission.some(([,value]) => value === draftReply),false);
+  assert.ok(storedSubmission.some(([key,value]) => key.endsWith('.submission') && value.includes(original.message.message_id)));
+  assert.ok(storedSubmission.every(([,value]) => !value.includes(wellImage.buffer.toString('base64'))));
+  await lostReply.abort();
+  await page.locator('#compose-status').getByText('Delivery unconfirmed.',{exact:false}).waitFor();
+  const postedBeforeReload = posts.length;
   await page.reload();
   await waitForReply(host,first,labChat);
-  assert.equal(await reply.inputValue(),'');
-  assert.equal(await page.locator('#remove-image').isVisible(),false);
+  assert.equal(await reply.inputValue(),draftReply);
+  await page.getByText('Reattach draft-only.png').waitFor();
+  assert.ok(await page.getByRole('button',{name:'Retry message',exact:true}).isDisabled());
+  labBranch = randomUUID();
+  await page.reload();
+  await waitForReply(host,first,labChat);
+  await page.locator('#compose-status').getByText('Delivery unconfirmed on another branch.',{exact:false}).waitFor();
+  assert.ok(await page.getByRole('button',{name:'Retry message',exact:true}).isDisabled());
+  labBranch = branch;
+  await page.reload();
+  await waitForReply(host,first,labChat);
+  const wrongImage = {...draftImage,buffer:Buffer.concat([draftImage.buffer,Buffer.from([0])])};
+  await page.locator('#image-file').setInputFiles(wrongImage);
+  await page.locator('#compose-status').getByText('Choose the original image',{exact:false}).waitFor();
+  assert.ok(await page.getByRole('button',{name:'Retry message',exact:true}).isDisabled());
+  await page.locator('#image-file').setInputFiles(draftImage);
+  await page.locator('#remove-image img').waitFor();
+  await reply.press('Enter');
+  assert.equal(posts.length,postedBeforeReload);
+  const recovered = await sendReply(labChat,first);
+  assert.equal(recovered.request().url(),lostReply.request().url());
+  assert.deepEqual(recovered.request().postDataJSON(),original);
+
+  // A second lost acknowledgment follows admission. The committed journal
+  // record resolves delivery on reload and leaves a newer edit alone.
+  const nextDraft = 'Next analysis after the image';
+  await reply.fill(nextDraft);
+  await recovered.abort();
+  await page.locator('#compose-status').getByText('Restore the original text',{exact:false}).waitFor();
+  subject = lior;
+  await open(host,first,labChat);
+  await waitForReply(host,first,labChat);
+  assert.notEqual(await reply.inputValue(),nextDraft);
+  assert.equal(await page.getByRole('button',{name:'Retry message',exact:true}).count(),0);
+  subject = owner;
+  pending = history({MessageAppended:{message:original.message}});
+  await open(host,first,labChat);
+  await waitForReply(host,first,labChat);
+  await page.getByText(draftReply,{exact:true}).waitFor();
+  assert.equal(await reply.inputValue(),nextDraft);
+  assert.equal(await page.getByRole('button',{name:'Retry message',exact:true}).count(),0);
+  assert.equal((await replyDrafts()).some(([key]) => key.endsWith('.submission')),false);
+  pending = [];
   await reply.fill('Clear stored text on sign out');
+  const abandoned = await sendReply(labChat,first);
+  await abandoned.abort();
+  await page.locator('#compose-status').getByText('Delivery unconfirmed.',{exact:false}).waitFor();
+  assert.ok((await replyDrafts()).some(([key]) => key.endsWith('.submission')));
   await page.route(site+'/auth/logout',route => route.fulfill({contentType:'text/html',body:'<p>Signed out</p>'}),{times:1});
   await page.locator('#my-profile').click();
   await page.locator('#account-menu').getByRole('menuitem',{name:'Account',exact:true}).click();

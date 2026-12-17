@@ -501,6 +501,12 @@ async function start() {
       reply.text = sessionStorage.getItem(key) || '';
       const image = JSON.parse(sessionStorage.getItem(key+'.image'));
       if (typeof image?.name === 'string') reply.missingImage = image;
+      const pending = JSON.parse(sessionStorage.getItem(key+'.submission'));
+      if (pending?.participant === state.name && pending.id && pending.branch) {
+        reply.pendingPost = pending;
+        reply.text ||= pending.text;
+        reply.missingImage ||= pending.image;
+      }
     } catch {}
     return reply;
   }
@@ -508,14 +514,26 @@ async function start() {
     if (!hosted || clearedWorkspaceDrafts) return;
     try {
       const key = replyDraftKey(id);
-      const {text, attachment, checking, missingImage} = reply;
-      const image = missingImage || checking || (attachment && {name:attachment.name, hash:attachment.image.hash});
-      if (text?.trim() && text.trim() !== reply.submittedText) sessionStorage.setItem(key,text);
+      const {text, attachment, checking, missingImage, pendingPost} = reply;
+      const image = missingImage || checking || attachmentDescriptor(attachment);
+      if (text?.trim() && text.trim() !== pendingPost?.text) sessionStorage.setItem(key,text);
       else sessionStorage.removeItem(key);
-      if (image && (checking || missingImage || attachment !== reply.submittedImage))
+      if (image && (checking || !sameAttachment(image, pendingPost?.image)))
         sessionStorage.setItem(key+'.image',JSON.stringify(image));
       else sessionStorage.removeItem(key+'.image');
+      if (pendingPost) {
+        // Retain the exact admission request separately from the editable draft.
+        // Only its image digest and type survive a reload.
+        const {attachment:bytes, ...receipt} = pendingPost;
+        sessionStorage.setItem(key+'.submission',JSON.stringify(receipt));
+      } else sessionStorage.removeItem(key+'.submission');
     } catch {}
+  }
+  function attachmentDescriptor(attachment) {
+    if (attachment) return {name:attachment.name, hash:attachment.image.hash, type:attachment.image.media_type};
+  }
+  function sameAttachment(first, second) {
+    return first?.hash === second?.hash && first?.type === second?.type;
   }
   if (preview && !root && !state.chats.length) {
     state.chats.push({id:messageId(), title:'New chat', messages:[]});
@@ -1076,7 +1094,16 @@ async function start() {
 
   function drawStatus() {
     if (!live) return;
-    $('compose-status').textContent = [connectionStatus === 'Live' ? '' : connectionStatus, actionStatus].filter(Boolean).join(' · ');
+    const reply = selected?.reply;
+    const pending = hosted && reply?.pendingPost;
+    const delivery = !pending || reply.sending ? '' : pending.branch !== selected.branch
+      ? 'Delivery unconfirmed on another branch.'
+      : pending.image && !sameAttachment(pending.image, attachmentDescriptor(reply.attachment))
+        ? 'Delivery unconfirmed. Reattach the original image to retry.'
+        : reply.text.trim() !== pending.text
+          ? 'Delivery unconfirmed. Restore the original text to retry.'
+          : 'Delivery unconfirmed. Retry message.';
+    $('compose-status').textContent = [connectionStatus === 'Live' ? '' : connectionStatus, actionStatus, delivery].filter(Boolean).join(' · ');
     $('workspace-status').hidden = Boolean(selected) || !actionStatus;
     $('workspace-status').textContent = actionStatus;
   }
@@ -1550,6 +1577,14 @@ async function start() {
         const type = kind(event);
         const payload = event.payload[type];
         const activeBranch = event.branch_id === view.branch;
+        const pending = view.reply.pendingPost;
+        if (hosted && pending && pending.branch === event.branch_id &&
+            ['MessageAppended','SessionQueuedMessageEnqueued'].includes(type) &&
+            payload.message.message_id === pending.id) {
+          pending.confirmed = true;
+          view.reply.pendingPost = null;
+          finishReply(view, pending);
+        }
         if (type === 'MessageAppended') revealConversation(view.session.session_id);
         if (!historical && type === 'MessageAppended' && view === selected) requestAnimationFrame(markVisible);
         if (!historical && event.seq_id >= (view.agentStatusSeq ?? 0)) {
@@ -2770,9 +2805,26 @@ async function start() {
       remove.setAttribute('aria-label',remove.title);
       remove.replaceChildren(element('span',label),element('span','×'));
     }
-    $('send-message').disabled = (!input.value.trim() && !attachment) ||
-      (live && (!selected?.branch || sending || Boolean(checking || missingImage)));
+    const pending = hosted && reply?.pendingPost;
+    const matches = !pending || (pending.branch === selected.branch && pending.text === input.value.trim() &&
+      sameAttachment(pending.image, attachmentDescriptor(attachment)));
+    const send = $('send-message');
+    send.disabled = (!input.value.trim() && !attachment) ||
+      (live && (!selected?.branch || sending || checking || missingImage || !matches));
+    send.textContent = pending ? '↻' : '↑';
+    send.title = pending ? 'Retry message' : 'Send message';
+    send.setAttribute('aria-label',send.title);
+    $('discard-reply-retry').hidden = !pending || sending;
+    if (pending) drawStatus();
   }
+  $('discard-reply-retry').onclick = () => {
+    const {reply,session} = selected;
+    if (reply.sending || !reply.pendingPost) return;
+    const pending = reply.pendingPost;
+    reply.pendingPost = null;
+    finishReply(selected,pending);
+    input.focus();
+  };
   $('reply-enable-search').onclick = async event => {
     const control = event.currentTarget;
     control.disabled = true;
@@ -2794,9 +2846,11 @@ async function start() {
     try {
       const image = await imageInput(file);
       if (reply.checking !== checking) return;
-      if (missing?.hash && missing.hash !== image.hash)
+      if (missing?.hash && (missing.hash !== image.hash || (missing.type && missing.type !== image.media_type)))
         throw new Error('Choose the original image or remove it from this draft.');
       reply.attachment = {name:file.name,image};
+      if (hosted && reply.pendingPost && sameAttachment(reply.pendingPost.image, attachmentDescriptor(reply.attachment)))
+        reply.pendingPost.attachment = reply.attachment;
       delete reply.missingImage;
       reply.error = '';
     } catch (error) {
@@ -2834,7 +2888,7 @@ async function start() {
   input.addEventListener('keydown', event => {
     if (!event.defaultPrevented && event.key === 'Enter' && !event.shiftKey && !event.isComposing && state.enterToSend) {
       event.preventDefault();
-      $('composer').requestSubmit();
+      if (!hosted || !selected?.reply?.pendingPost) $('composer').requestSubmit();
     }
   });
   async function postLiveMessage(view, text, attachment, people, submission = view, {audienceRoot,beforeDispatch} = {}) {
@@ -2859,26 +2913,40 @@ async function start() {
         const aliases = hosted.members.flatMap(member => mentionOptions([member]));
         if (addressesPerson(mentionParts(text,aliases))) throw new Error('Choose a person from the chat’s mention menu.');
       }
-      submission.pendingPost = {text, attachment, participant, branch, chat, outgoing, id:messageId(), at:wireTime()};
+      const suggestTitle = Boolean(outgoing && !view.session.parent_session_id && (!audienceRoot ||
+        (!view.session.display_name || view.session.display_name === 'New chat') && !view.blocks.some(b => b.role === 'User')));
+      submission.pendingPost = {text, attachment, participant, branch, chat, outgoing, id:messageId(), at:wireTime(), suggestTitle};
     }
-    const {id, at, chat, outgoing} = submission.pendingPost;
+    const dispatched = submission.pendingPost;
+    const {id, at, chat, outgoing, suggestTitle} = dispatched;
     if (!chat && textOnly && !guestAgent(view.session.session_id)) throw new Error('This host only allows messages to people.');
-    beforeDispatch?.();
+    beforeDispatch?.(dispatched);
     const path = '/sessions/'+view.session.session_id;
     if (chat) {
       await live.json(path+'/chat', {branch_id:branch, message_id:id, participant, text:outgoing, ...(attachment ? {images:[attachment.image]} : {})});
     } else {
-      const suggestTitle = outgoing && !view.session.parent_session_id && (!audienceRoot ||
-        (!view.session.display_name || view.session.display_name === 'New chat') && !view.blocks.some(b => b.role === 'User'));
       await live.json(path+'/message'+(suggestTitle ? '?auto_title=true' : ''), {branch_id:branch, message:{role:'User', message_id:id, created_at:at, participant,
         parts:[...(outgoing ? [{Text:{text:outgoing}}] : []), ...(attachment ? [{Image:{image:attachment.image}}] : [])]}})
         .catch(error => {
-          if (error.code === 'message_dropped') submission.pendingPost = null;
+          if (error.code === 'message_dropped' && submission.pendingPost === dispatched) submission.pendingPost = null;
           throw error;
         });
     }
-    submission.pendingPost = null;
+    if (submission.pendingPost === dispatched) submission.pendingPost = null;
     revealConversation(view.session.session_id);
+  }
+  function finishReply(view, pending) {
+    const {reply,session} = view;
+    if (reply.text.trim() === pending.text) reply.text = '';
+    if (reply.attachment === pending.attachment) delete reply.attachment;
+    if (sameAttachment(reply.missingImage, pending.image)) delete reply.missingImage;
+    reply.error = '';
+    storeReplyDraft(session.session_id,reply);
+    if (selected?.reply === reply) {
+      input.value = reply.text;
+      setStatus('');
+      updateComposer();
+    }
   }
   $('composer').onsubmit = async event => {
     event.preventDefault();
@@ -2888,7 +2956,11 @@ async function start() {
     if (live) {
       const view = selected;
       if (!view?.branch || view.reply.sending || view.reply.checking || view.reply.missingImage) return;
-      const {reply} = view, submitted = input.value, id = view.session.session_id;
+      const {reply} = view, id = view.session.session_id;
+      const pending = hosted && reply.pendingPost;
+      if (pending && (pending.branch !== view.branch || pending.text !== text ||
+          !sameAttachment(pending.image, attachmentDescriptor(attachment)))) return;
+      let dispatched;
       reply.sending = true;
       reply.error = '';
       setStatus('');
@@ -2898,25 +2970,19 @@ async function start() {
         if (personal && !reply.pendingPost) await personal.prepare(view.session.connection_id);
         await postLiveMessage(view, text, attachment, mentions, reply, {
           audienceRoot,
-          beforeDispatch() {
-            reply.submittedText = text;
-            reply.submittedImage = attachment;
-            // A lost acknowledgment must not turn a submitted message into a fresh draft on reload.
+          beforeDispatch(post) {
+            dispatched = post;
+            post.image = attachmentDescriptor(attachment);
             storeReplyDraft(id,reply);
           },
         });
-        delete reply.submittedText;
-        delete reply.submittedImage;
-        if (reply.attachment === attachment) delete reply.attachment;
-        if (reply.text === submitted) reply.text = '';
-        if (selected?.reply === reply && input.value === submitted) input.value = '';
+        if (!dispatched.confirmed) finishReply(view,dispatched);
       } catch (error) {
-        if (error.code === 'message_dropped') {
-          delete reply.submittedText;
-          delete reply.submittedImage;
+        // A committed message or queue entry may arrive before the failed HTTP reply.
+        if (!dispatched || reply.pendingPost === dispatched || error.code === 'message_dropped') {
+          reply.error = error.message;
+          if (selected?.reply === reply) setStatus(reply.error);
         }
-        reply.error = error.message;
-        if (selected?.reply === reply) setStatus(reply.error);
       } finally {
         reply.sending = false;
         storeReplyDraft(id,reply);
