@@ -857,6 +857,15 @@
         },
         "type": "object"
       },
+      "BudgetLimit": {
+        "enum": [
+          "tokens",
+          "turns",
+          "spend",
+          "time"
+        ],
+        "type": "string"
+      },
       "CancelSessionRequest": {
         "additionalProperties": false,
         "properties": {
@@ -6771,12 +6780,28 @@
               }
             ]
           },
+          "last_prompt_tokens": {
+            "description": "Input size of this agent's last completed primary call. Never a sum.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "parent_session_id": {
             "format": "uuid",
             "type": [
               "string",
               "null"
             ]
+          },
+          "reached_limits": {
+            "description": "Limits reached at this level. Descendants inherit only spend and time.",
+            "items": {
+              "$ref": "#/components/schemas/BudgetLimit"
+            },
+            "type": "array"
           },
           "session_id": {
             "format": "uuid",
@@ -7329,7 +7354,7 @@
   "info": {
     "description": "Public HTTP and SSE API for Belltower clients.",
     "title": "Belltower Server API",
-    "version": "0.1.26"
+    "version": "0.1.27"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -7380,7 +7405,17 @@
     },
     "/connections": {
       "get": {
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "Check the signed-in account for changes to its model connections before listing them.",
+            "in": "query",
+            "name": "refresh",
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

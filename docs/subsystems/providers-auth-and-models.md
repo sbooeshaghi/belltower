@@ -138,9 +138,16 @@ original error and evidence.
 Native Codex/ChatGPT and Claude Code sessions are capture sources for
 `bt-record`. They are excluded from the runtime provider factory.
 
-## Recovering from a temporary refusal
+## Provider limits and recovery
 
 The native streaming adapters share a controller-owned table keyed by connection, model and endpoint. The host account owns the connection. Keys and prompts stay out of this table. An explicit temporary HTTP 429 or a recognized overload refusal can delay every caller using the same route. Honor the longest valid server wait. A known transient code without timing information uses 2, 4 and 8 seconds plus jitter. Permanent quota, billing, authorization and input failures stop. An interruption or malformed response after acceptance also stops.
+
+| What the provider reports | What Belltower does |
+| --- | --- |
+| Rate limit or overload | Wait on this model route, then retry. This includes `model_at_capacity` and OpenRouter HTTP 429 with matching code and `limit_source = upstream_provider_shared_pool`, even without a wait header. A generic HTTP 503 needs a matching structured error code and a valid [Retry-After](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3). Routing or policy refusals and a provider veto (`x-should-retry: false`) prevent resending. |
+| Stream accepted, then failed | Stop without resending. For a Chat Completions stream with a structured error, show the numeric failure status when available. Keep the provider's original message in the recorded evidence. |
+| Credits reserved by other requests | Wait across models on this connection. Only [OpenRouter](https://openrouter.ai/docs/api_reference/limits) HTTP 402 with `in_flight_budget_exhausted`, `openrouter_in_flight_budget` and a positive `Retry-After` authorizes a retry. |
+| Insufficient credit or spending limit | Stop and show the relevant action. For `openrouter_key_limit`, identify the OpenRouter API key limit without displaying account spending in chat. This also covers [OpenAI](https://developers.openai.com/api/docs/guides/error-codes) quota and spend codes and [Claude](https://platform.claude.com/docs/en/api/errors) billing errors or `error.details.error_code = enforced_spend_limit_reached`, even on HTTP 429. Unknown 402 responses prompt a billing check. |
 
 The first real caller probes the route after the deadline. Other waiting callers follow in order, spaced by 200 ms after acceptance. Each completion has up to three retries and 180 seconds of cumulative waiting within its task budget. Cancellation drops the waiter. The host never changes endpoints or resends a tool to recover a model call.
 
@@ -170,6 +177,10 @@ the current private server process. Replacing or removing it invalidates
 the grant. The CLI retains its normal interactive access.
 
 **Settings → API keys** lists both model and search credentials. The owner can approve access for the selected installation. A private Mac and its hosted controller have distinct grants. Guest accounts cannot administer the host’s keys.
+
+**Add provider** registers an HTTPS OpenAI-compatible Chat Completions or Anthropic Messages gateway with a default model. The host uses the selected adapter for discovery, and accepts a manual model ID when listing is restricted. Only an explicit registration adds a connection. A saved key by itself still requires a matching configured target.
+
+The account inventory projects public connection metadata into configuration and the running host’s catalog. A host pinned with `--connection` keeps that restriction. Built-ins and operator definitions take precedence. A registered provider can use only its matching account grant, even if a same-named local key exists. Key replacement preserves the provider and model. Removal withdraws the registration. The hosted client requests `/connections?refresh=true` after changes made by the separate credential command.
 
 ## Provider Validation
 

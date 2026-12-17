@@ -3,6 +3,7 @@
 #import <os/log.h>
 #import <sysexits.h>
 #import <WebKit/WebKit.h>
+#import <UserNotifications/UserNotifications.h>
 #import "CommandLineTools.h"
 #import "WorkspaceDirectory.h"
 
@@ -17,7 +18,7 @@
 @end
 
 // Host controls belong to the bundled home. A separate WebKit world handles conversation navigation.
-@interface Desktop : NSObject <NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler,
+@interface Desktop : NSObject <NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, WKScriptMessageHandler,
                                WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandlerWithReply, NSURLSessionTaskDelegate>
 @property(nonatomic, strong) NSWindow *window;
 @property(nonatomic, strong) NSFileHandle *instanceLock;
@@ -48,7 +49,10 @@
 @property(nonatomic, copy) NSString *origin;
 @property(nonatomic, strong) WorkspaceDirectory *directory;
 @property(nonatomic, strong) WKContentWorld *navigationWorld;
-@property(nonatomic, copy) NSString *workspaceScript, *commandLineScript, *activeKey, *createName, *restoreTask,
+@property(nonatomic, strong) UNUserNotificationCenter *notifications;
+@property(nonatomic, strong) NSMapTable<WKWebView *, NSString *> *noticeIDs;
+@property(nonatomic, copy) NSString *openingNotice;
+@property(nonatomic, copy) NSString *workspaceScript, *commandLineScript, *notificationScript, *activeKey, *createName, *restoreTask,
     *restorePeer;
 @property(nonatomic, copy) NSArray *members;
 @property(nonatomic, strong) NSURL *localDestination;
@@ -140,6 +144,10 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
     self.navigationWorld = [WKContentWorld worldWithName:@"Belltower workspace navigation"];
     self.workspaceScript = [self resourceText:@"workspace.js"];
     self.commandLineScript = [self resourceText:@"command-line.js"];
+    self.notificationScript = [self resourceText:@"message-notifications.js"];
+    self.notifications = UNUserNotificationCenter.currentNotificationCenter;
+    self.notifications.delegate = self;
+    [self clearMessageNotifications];
     self.state = [support URLByAppendingPathComponent:@"OpenSci/WorkspaceHost" isDirectory:YES];
     self.homeFile = [self.resources URLByAppendingPathComponent:@"home/index.html"];
     self.window =
@@ -186,12 +194,8 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
     self.home = [[WKWebView alloc] initWithFrame:NSZeroRect configuration:local];
     self.home.navigationDelegate = self;
     WKWebViewConfiguration *remote = [WKWebViewConfiguration new];
-    [self addCommandLineTools:remote];
+    [self addDesktopScripts:remote];
     remote.applicationNameForUserAgent = @"BelltowerDesktop/2";
-    // A detached page has to finish its handshake and revalidate access before
-    // we can show it. Allow WebKit to throttle those pages without freezing them.
-    if (@available(macOS 14.0, *))
-        remote.preferences.inactiveSchedulingPolicy = WKInactiveSchedulingPolicyThrottle;
     [remote.userContentController addScriptMessageHandler:self
                                              contentWorld:self.navigationWorld
                                                      name:@"workspaceNavigation"];
@@ -261,6 +265,7 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
     } else [self runAccount:@"login"];
 }
 - (void)lockAccount {
+    [self clearMessageNotifications];
     [self markOpening:nil];
     [self.directorySession invalidateAndCancel];
     self.directorySession = nil;
@@ -339,6 +344,11 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
                 self.accountHelper = nil;
                 self.accountProfile = result[@"profile"];
                 self.accountSubject = result[@"subject"];
+                [self.notifications requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
+                    completionHandler:^(BOOL granted, NSError *error) {
+                        // The in-app bell works independently of macOS permissions.
+                        if (error) os_log_error(OS_LOG_DEFAULT, "Could not request message notifications");
+                    }];
                 if (self.pendingURL) {
                     NSURL *url = self.pendingURL;
                     self.pendingURL = nil;
@@ -375,7 +385,7 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
         return;
     }
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
-    [self addCommandLineTools:config];
+    [self addDesktopScripts:config];
     config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     [config.userContentController addScriptMessageHandlerWithReply:self
         contentWorld:WKContentWorld.pageWorld name:@"personal"];
@@ -503,7 +513,11 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
         });
     });
 }
-- (void)applicationWillTerminate:(NSNotification *)notification { [self.directorySession invalidateAndCancel]; [self stopPersonalServer]; }
+- (void)applicationWillTerminate:(NSNotification *)notification {
+    [self clearMessageNotifications];
+    [self.directorySession invalidateAndCancel];
+    [self stopPersonalServer];
+}
 - (void)stopPersonalServer {
     NSTask *task = self.personalServer;
     self.personalServer = nil;
@@ -511,11 +525,91 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
     [self.preparingLabel removeFromSuperview];
     [[(NSPipe *)task.standardInput fileHandleForWriting] closeFile];
 }
-- (void)addCommandLineTools:(WKWebViewConfiguration *)config {
+- (void)addDesktopScripts:(WKWebViewConfiguration *)config {
+    // Background pages still need their usual chat updates and host handshakes.
+    if (@available(macOS 14.0, *))
+        config.preferences.inactiveSchedulingPolicy = WKInactiveSchedulingPolicyThrottle;
     [config.userContentController addScriptMessageHandlerWithReply:self
         contentWorld:self.navigationWorld name:@"commandLine"];
     [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:self.commandLineScript
         injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:YES inContentWorld:self.navigationWorld]];
+    [config.userContentController addScriptMessageHandler:self contentWorld:self.navigationWorld name:@"messageNotification"];
+    [config.userContentController addUserScript:[[WKUserScript alloc] initWithSource:self.notificationScript
+        injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:YES inContentWorld:self.navigationWorld]];
+}
+- (BOOL)verifiedWorkspaceView:(WorkspaceWebView *)view {
+    if (!view.workspaceKey || view.preparation || (!view.device && ![view.subject isEqual:self.directory.accountSubject])) return NO;
+    if (view == self.web) return self.synced && [view.workspaceKey isEqual:self.activeKey];
+    return [self.recentViews containsObject:view] && view.shellReady && !view.loading &&
+        [[self.directory route:view.URL] isEqual:[self.directory route:[NSURL URLWithString:view.workspaceKey]]];
+}
+- (BOOL)canNotifyFrom:(WKWebView *)view {
+    if (!self.accountProfile || !view) return NO;
+    if (view == self.personal) return [self personalURL:view.URL];
+    return [view isKindOfClass:WorkspaceWebView.class] && [self verifiedWorkspaceView:(WorkspaceWebView *)view];
+}
+- (void)clearMessageNotifications {
+    [self.noticeIDs removeAllObjects];
+    [self.notifications removeAllPendingNotificationRequests];
+    [self.notifications removeAllDeliveredNotifications];
+}
+- (BOOL)chatWindowInFront {
+    return NSApp.active && self.window.visible && !self.window.miniaturized;
+}
+- (void)messageNotification:(WKScriptMessage *)message {
+    WKWebView *view = message.webView;
+    NSURL *url = message.frameInfo.request.URL;
+    if (!message.frameInfo.mainFrame || ![message.world isEqual:self.navigationWorld] ||
+        ![message.body isKindOfClass:NSString.class] || ![self canNotifyFrom:view] ||
+        !(view == self.personal ? [self personalURL:url] :
+          [[self.directory route:url] isEqual:[self.directory route:view.URL]])) return;
+
+    // Each page has one current notice. Retire the previous action as soon as
+    // the message is read, dismissed or superseded. Never persist a chat URL.
+    NSString *previous = [self.noticeIDs objectForKey:view];
+    if (previous) {
+        [self.noticeIDs removeObjectForKey:view];
+        [self.notifications removePendingNotificationRequestsWithIdentifiers:@[previous]];
+        [self.notifications removeDeliveredNotificationsWithIdentifiers:@[previous]];
+    }
+    NSString *identifier = message.body;
+    if (!identifier.length || self.chatWindowInFront) return;
+    if (!self.noticeIDs) self.noticeIDs = NSMapTable.weakToStrongObjectsMapTable;
+    [self.noticeIDs setObject:identifier forKey:view];
+    UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+    content.title = @"New message";
+    content.sound = UNNotificationSound.defaultSound;
+    [self.notifications addNotificationRequest:[UNNotificationRequest requestWithIdentifier:identifier
+        content:content trigger:nil] withCompletionHandler:nil];
+}
+- (void)openMessageNotification:(NSString *)identifier {
+    for (WKWebView *view in self.noticeIDs) {
+        if (![[self.noticeIDs objectForKey:view] isEqual:identifier] || ![self canNotifyFrom:view]) continue;
+        if (!view.superview && view != self.personal) {
+            // Revalidate this host before asking its own notice to open the chat.
+            NSString *key = ((WorkspaceWebView *)view).workspaceKey;
+            if (![self.directory entryURL:key]) return;
+            [self switchWorkspace:key destination:view.URL];
+            if ([self.openingKey isEqual:key]) self.openingNotice = identifier;
+            return;
+        }
+        if (!view.superview) [self showPersonal:nil];
+        [view callAsyncJavaScript:@"window.openMessageNotification?.(id)"
+            arguments:@{@"id":identifier} inFrame:nil inContentWorld:self.navigationWorld completionHandler:nil];
+        break;
+    }
+}
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+ didReceiveNotificationResponse:(UNNotificationResponse *)response
+          withCompletionHandler:(void (^)(void))completion {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([response.actionIdentifier isEqual:UNNotificationDefaultActionIdentifier]) {
+            [self openMessageNotification:response.notification.request.identifier];
+            [self.window makeKeyAndOrderFront:nil];
+            [NSApp activateIgnoringOtherApps:YES];
+        }
+        completion();
+    });
 }
 - (NSURL *)commandLineHome {
     return NSFileManager.defaultManager.homeDirectoryForCurrentUser;
@@ -631,6 +725,7 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
     [self.switchTimer invalidate];
     self.switchTimer = nil;
     self.openingKey = key;
+    self.openingNotice = nil;
     if (key) self.switchStarted = NSProcessInfo.processInfo.systemUptime;
     if (!key) self.openingDestination = nil;
     NSDictionary *args = @{@"key" : key ?: @""};
@@ -668,6 +763,7 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
 - (void)revealWorkspace {
     if (!self.openingKey || !self.web.shellReady || !self.synced || ![self.activeKey isEqual:self.openingKey])
         return;
+    NSString *notice = self.openingNotice;
     [self markOpening:nil];
     [self display:self.web];
     os_log_info(OS_LOG_DEFAULT, "Belltower host selection verified in %.0f ms",
@@ -675,6 +771,7 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
     self.bar.hidden = YES;
     if ([fragmentOf(self.web.URL) isEqual:@"new-chat"]) [self focusDraft];
     [self recordChat];
+    if (notice && [[self.noticeIDs objectForKey:self.web] isEqual:notice]) [self openMessageNotification:notice];
 }
 - (void)focusDraft {
     [self.window makeFirstResponder:self.web];
@@ -1507,6 +1604,10 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
 }
 - (void)userContentController:(WKUserContentController *)controller
       didReceiveScriptMessage:(WKScriptMessage *)m {
+    if ([m.name isEqual:@"messageNotification"]) {
+        [self messageNotification:m];
+        return;
+    }
     if ([m.webView isKindOfClass:WorkspaceWebView.class] && [m.name isEqual:@"workspaceNavigation"] &&
         [m.world isEqual:self.navigationWorld] && m.frameInfo.mainFrame &&
         [[self.directory route:m.frameInfo.request.URL] isEqual:[self.directory route:m.webView.URL]] &&
@@ -1534,10 +1635,7 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
             [self markOpening:nil];
             [self display:self.web];
         } else if ([action isEqual:@"catalog"]) {
-            BOOL verified = source == self.web ? self.synced && [source.workspaceKey isEqual:self.activeKey] :
-                [self.recentViews containsObject:source] && source.workspaceKey && !source.loading && source.shellReady &&
-                [[self.directory route:source.URL] isEqual:[self.directory route:[NSURL URLWithString:source.workspaceKey]]];
-            if (verified && (source.device || (source.subject && [source.subject isEqual:self.directory.accountSubject])) &&
+            if ([self verifiedWorkspaceView:source] &&
                 [self.directory updateCatalog:m.body[@"items"] space:m.body[@"space"] at:source.URL])
                 [self drawDirectory];
         } else if ([action isEqual:@"recent"]) {

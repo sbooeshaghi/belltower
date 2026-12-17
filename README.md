@@ -14,6 +14,8 @@ Find your chip in **Apple menu → About This Mac**. Open the matching ZIP, drag
 
 Open the app and **sign in with ORCID**. Choose **Connect to LLM** to use a saved API key, enter a new key or choose a local model. Web search is optional. Belltower starts private. Sharing is a separate choice.
 
+Using a lab gateway such as LiteLLM? Select a host that can reach it and open **Settings → API keys → Add provider**. Enter the HTTPS base URL and key, then choose or enter a model. [Connect a custom provider](docs/install.md#custom-model-providers)
+
 **Terminal chat** uses the same ORCID account. Over SSH, open the link on a trusted device and compare the code before approving. Belltower prepares isolated folders automatically on supported hosts. To work privately in your current directory with the tools installed there, run `belltower --native`.
 
 - [**Mac CLI**](docs/install.md#install-the-mac-cli) — Download the Apple silicon or Intel archive, expand it and run `./belltower`.
@@ -25,6 +27,8 @@ Open the app and **sign in with ORCID**. Choose **Connect to LLM** to use a save
 > Install the notarized Belltower Mac app linked in the sbooeshaghi/belltower README. Choose the ZIP for my Mac, verify its published SHA-256, and put Belltower.app in Applications. Leave the first-open approval to me.
 
 [Copy a prompt for the Mac app, Mac CLI, or Ubuntu host](https://opensci.chat/download/#agent)
+
+Belltower waits for temporary rate limits and reported credit holds. If a provider requires a top-up or a spending limit change, check the account and continue the chat. [Provider recovery](docs/subsystems/providers-auth-and-models.md#provider-limits-and-recovery)
 
 ## How it fits together
 

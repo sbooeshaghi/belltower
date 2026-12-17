@@ -349,7 +349,7 @@ impl BelltowerRuntime {
             kind,
             text,
             final_message,
-            false,
+            None,
         )
     }
 
@@ -367,7 +367,7 @@ impl BelltowerRuntime {
             RelatedSessionMessageKind::Error,
             format!("Related-session turn failed: {error}"),
             None,
-            matches!(error, bt_core::BelltowerError::ProviderBusy(_)),
+            bt_core::ProviderLimit::from_code(error.code()),
         )
     }
 
@@ -418,6 +418,7 @@ impl BelltowerRuntime {
         sender: SessionId,
         turn_id: TurnId,
         recipient: SessionId,
+        limit: bt_core::ProviderLimit,
     ) -> Result<bool> {
         let (Some(child), Some(parent)) =
             (self.load_session(sender)?, self.load_session(recipient)?)
@@ -432,9 +433,13 @@ impl BelltowerRuntime {
             return Ok(false);
         };
         let child = self.session_for_settings_revision(&child, turn.settings_revision_id)?;
-        if child.connection_id != parent.connection_id
-            || child.provider_endpoint != parent.provider_endpoint
-        {
+        if child.connection_id != parent.connection_id {
+            return Ok(false);
+        }
+        if limit != bt_core::ProviderLimit::Busy {
+            return Ok(true);
+        }
+        if child.provider_endpoint != parent.provider_endpoint {
             return Ok(false);
         }
         let parent_model = parent.model_id.or_else(|| {
@@ -456,7 +461,7 @@ impl BelltowerRuntime {
         kind: RelatedSessionMessageKind,
         text: String,
         final_message: Option<bt_core::MessageId>,
-        provider_busy: bool,
+        provider_limit: Option<bt_core::ProviderLimit>,
     ) -> Result<usize> {
         let records = self.controller_mailbox(session_id)?;
         let obligations = records
@@ -507,11 +512,12 @@ impl BelltowerRuntime {
                 obligation.message.source_session_id,
                 obligation.message.source_branch_id,
                 kind,
-                if provider_busy
+                if let Some(limit) = provider_limit
                     && self.same_reply_route(
                         session_id,
                         turn_id,
                         obligation.message.source_session_id,
+                        limit,
                     )?
                 {
                     RelatedSessionDeliveryMode::Notify

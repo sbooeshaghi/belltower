@@ -177,6 +177,9 @@ impl BelltowerRuntime {
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
         let committed = store.commit_budget_configuration(&configuration, &cancellation)?;
         self.publish_committed_event(&store, configuration, committed.configuration_seq_id);
+        if let Some((event, seq)) = committed.cleared {
+            self.publish_committed_event(&store, event, seq);
+        }
         if let Some(seq_id) = committed.cancellation_seq_id {
             self.publish_committed_event(&store, cancellation, seq_id);
         }

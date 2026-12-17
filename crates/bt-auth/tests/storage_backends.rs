@@ -1,5 +1,6 @@
 use bt_auth::{
-    AutoStore, CredentialStore, EphemeralStore, ResolvedCredential, ephemeral_env_names,
+    AutoStore, CredentialInput, CredentialStore, EphemeralStore, FileAuthStore, ResolvedCredential,
+    ephemeral_env_names,
 };
 use bt_core::{BelltowerError, CredentialKind, CredentialMetadata, Credentials, Result};
 use std::path::PathBuf;
@@ -322,6 +323,32 @@ fn keychain_store_round_trips_credentials_when_enabled() {
             .expect("load after delete")
             .is_none()
     );
+}
+
+#[test]
+fn auto_file_fallback_keeps_references_and_observes_rotation() {
+    let home = tempfile::tempdir().unwrap();
+    let file = FileAuthStore::new(home.path().join("auth.json"));
+    let store: Arc<dyn CredentialStore> = Arc::new(AutoStore::with_backends(
+        Arc::new(StubStore::missing("ephemeral")),
+        #[cfg(feature = "keychain-backend")]
+        Arc::new(StubStore::unavailable("keychain", "unavailable")),
+        Arc::new(file.clone()),
+    ));
+    let name = "BT_TEST_ROTATING_CREDENTIAL";
+    temp_env::with_var(name, Some("before-rotation"), || {
+        store
+            .store_input("openai", CredentialInput::EnvReference(name.to_owned()))
+            .unwrap();
+    });
+    let saved = std::fs::read_to_string(file.path()).unwrap();
+    assert!(!saved.contains("before-rotation"));
+    temp_env::with_var(name, Some("after-rotation"), || {
+        assert_eq!(
+            store.load("openai").unwrap().unwrap().secret,
+            "after-rotation"
+        );
+    });
 }
 
 #[test]

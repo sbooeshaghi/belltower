@@ -398,12 +398,8 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
     folder.setAttribute('aria-label',textOnly || unavailable ? pickerLabel : [pickerLabel,place,label].filter(Boolean).join(' · '));
     folder.disabled = busy || Boolean(created);
     find('draft-clear-folder').hidden = folder.hidden || folder.disabled || project == null;
-    const picker = find('draft-model'), conn = connection();
+    const picker = find('draft-model'), conn = connection(model?.connection_id);
     if (personal) {
-      if (!created && model && conn && model.connection_id !== conn.id) {
-        model = effort = creation = null;
-        save();
-      }
       const hint = find('connect-hint');
       panel.classList.toggle('needs-model',!conn && !personal.checking && !personal.failed);
       hint.hidden = Boolean(conn || personal.checking) && !personal.modelLocked && !personal.failed;
@@ -423,14 +419,14 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
     }
     const id = model?.model_id || conn?.default_model;
     picker.textContent = id ? id.split('/').at(-1) : 'Choose model';
-    picker.title = ['Select model',id,model?.provider_endpoint].filter(Boolean).join(' · ');
+    picker.title = ['Select model',conn?.id || model?.connection_id,id,model?.provider_endpoint].filter(Boolean).join(' · ');
     picker.setAttribute('aria-label',picker.title);
     picker.disabled = !canPickModel();
     find('draft-limits').textContent = Object.keys(budget).length ? 'Limits set' : 'Limits';
     find('draft-limits').disabled = busy || Boolean(created);
     reasoningOptions(find('draft-reasoning'),conn?.id,id,model?.provider_endpoint,effort,
       value => { effort = value; save(); update(); },busy || Boolean(created));
-    picker.hidden = Boolean(peopleOnly || (personal && !conn));
+    picker.hidden = Boolean(peopleOnly || (personal && !conn && !model));
     find('draft-limits').hidden = picker.hidden;
     if (peopleOnly) find('draft-reasoning').hidden = true;
     field.placeholder = peopleOnly ? 'Write a message…' : 'Ask a question or describe a task…';
@@ -485,7 +481,7 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
   find('draft-model').onclick = async () => {
     try {
       await pickModel({session:model, active:() => !panel.hidden && canPickModel(),
-        choose(settings) { if (model?.model_id !== settings.model_id || model?.provider_endpoint !== settings.provider_endpoint) effort = null; model = settings; save(); update(); }});
+        choose(settings) { if (model?.connection_id !== settings.connection_id || model?.model_id !== settings.model_id || model?.provider_endpoint !== settings.provider_endpoint) effort = null; model = settings; save(); update(); }});
     } catch (error) { status.textContent = error.message; }
   };
   composerCommands(field,find('draft-attach'),[
@@ -570,7 +566,7 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
   }
   async function ensureChat(title) {
     if (!created) {
-      const signature = JSON.stringify([title,readers,project,native,peopleOnly,model,budget,effort,...(personal ? [connection().id] : [])]);
+      const signature = JSON.stringify([title,readers,project,native,peopleOnly,model,budget,effort,connection(model?.connection_id)?.id]);
       if (creation?.signature !== signature) creation = {id:messageId(),signature,modelId:model?.model_id || connection()?.default_model};
       const firstModel = model || (creation.modelId ? {model_id:creation.modelId} : null);
       save();
@@ -588,7 +584,7 @@ export function newChatComposer({hosted, personal, modelOnly=false, hostFolders=
     try {
       if (personal && !created) {
         if (personal.modelLocked) status.textContent = 'Waiting for Keychain…';
-        if (!await personal.prepare()) {
+        if (!await personal.prepare(model?.connection_id)) {
           status.textContent = '';
           return personal.open('model');
         }

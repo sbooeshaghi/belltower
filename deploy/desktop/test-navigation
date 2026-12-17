@@ -12,7 +12,7 @@ if [ "${1:-}" = --dev ]; then
   ln -s "$root/target/debug/bt-server" "$1/Contents/MacOS/bt-server"
   ln -s "$root/data" "$1/Contents/Resources/data"
 fi
-xcrun clang -fobjc-arc -mmacosx-version-min=13.0 -framework Cocoa -framework WebKit -framework Security \
+xcrun clang -fobjc-arc -mmacosx-version-min=13.0 -framework Cocoa -framework WebKit -framework Security -framework UserNotifications \
   "$here/macos/navigation_test.m" "$here/macos/WorkspaceDirectory.m" "$here/macos/CommandLineTools.m" -o "$out/test"
 env -i PATH="$PATH" HOME="$out" TMPDIR="$TMPDIR" BELLTOWER_WEB_DEV="$dev" BELLTOWER_AUTH_STORE=file BELLTOWER_TRUSTED_NATIVE=1 \
   BELLTOWER_ACCOUNT_ORIGIN="${BELLTOWER_ACCOUNT_ORIGIN:?use the with_account.py fixture}" \

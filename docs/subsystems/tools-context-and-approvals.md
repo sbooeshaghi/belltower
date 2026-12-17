@@ -374,6 +374,14 @@ Important invariants copied from `pi` in spirit:
 - summaries must preserve actionable work state
 - the compacted request must actually fit the target budget
 
+The runtime supplies message IDs from committed inputs and related-session
+receipts. These distinguish an active instruction or assignment from reports
+and progress even when a provider encodes them all as user messages. Keep the
+task, human corrections and the latest complete tool exchange in the working
+context. Agent excerpts share at most one eighth of the remaining input, capped
+by the tool-result allowance. Short references can outlive the excerpts.
+Use the recipient's message ID with `inspect` to read the original evidence.
+
 For an explicitly selected provider route, the runtime uses the context window
 advertised for the admitted connection, concrete model and exact endpoint tag.
 The picker and runtime share the endpoint catalog cache. The runtime holds the

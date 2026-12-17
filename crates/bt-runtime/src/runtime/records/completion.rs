@@ -180,6 +180,15 @@ impl BelltowerRuntime {
                             if let Some(at) = raw["retry_at_ms"].as_i64() {
                                 event = event
                                     .with_attribute(bt_core::PROVIDER_RETRY_ATTRIBUTE, at.into());
+                                if let Some(reason) = raw["reason"]
+                                    .as_str()
+                                    .and_then(bt_core::ProviderLimit::from_code)
+                                {
+                                    event = event.with_attribute(
+                                        bt_core::PROVIDER_RETRY_REASON_ATTRIBUTE,
+                                        reason.code().into(),
+                                    );
+                                }
                             }
                         }
                         Some("http_request") => {

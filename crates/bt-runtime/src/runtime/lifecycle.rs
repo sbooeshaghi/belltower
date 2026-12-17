@@ -162,15 +162,27 @@ impl BelltowerRuntime {
                         obligation.message.destination_session_id,
                         terminal.branch_id,
                         terminal.turn_id,
-                        TurnRunStopReason::Cancelled,
+                        if terminal.finish_reason.as_deref() == Some("BudgetExhausted") {
+                            TurnRunStopReason::BudgetExhausted
+                        } else {
+                            TurnRunStopReason::Cancelled
+                        },
                     )?;
                 }
                 Some(status) => {
                     let reason = terminal.finish_reason.as_deref().unwrap_or("unknown");
-                    let error = if reason == "provider_busy" {
-                        bt_core::BelltowerError::ProviderBusy(
-                            "The provider was busy. Continue when ready.".into(),
-                        )
+                    let error = if let Some(limit) = bt_core::ProviderLimit::from_code(reason) {
+                        limit.error(match limit {
+                            bt_core::ProviderLimit::Busy => {
+                                "The provider was busy. Continue when ready."
+                            }
+                            bt_core::ProviderLimit::CreditWait => {
+                                "Continue when provider charges settle."
+                            }
+                            bt_core::ProviderLimit::Billing => {
+                                "Check provider credits and spending limits before continuing."
+                            }
+                        })
                     } else {
                         bt_core::BelltowerError::Runtime(format!(
                             "turn recovered with terminal status `{status}` ({reason}); it was not retried because side effects may have occurred"

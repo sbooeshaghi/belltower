@@ -138,12 +138,24 @@ impl AppState {
     /// An installed host stays up while its owner changes provider preferences in setup.
     fn provider_settings(&self) -> Result<std::borrow::Cow<'_, BelltowerConfig>, ApiError> {
         let original = self.runtime.config();
-        if std::env::var_os("BELLTOWER_SERVICE_CONFIG").is_none() {
+        let service = std::env::var_os("BELLTOWER_SERVICE_CONFIG").is_some();
+        let gateways: Vec<_> = self
+            .runtime
+            .connections()
+            .into_iter()
+            .filter(|c| c.account_only())
+            .collect();
+        if !service && gateways.is_empty() && !original.connections.iter().any(|c| c.account_only())
+        {
             return Ok(std::borrow::Cow::Borrowed(original));
         }
-        let latest = BelltowerConfig::load(None)?;
         let mut config = original.clone();
-        config.web = latest.web;
+        config.connections.retain(|c| !c.account_only());
+        config.connections.extend(gateways);
+        let latest = BelltowerConfig::load(None)?;
+        if service {
+            config.web = latest.web;
+        }
         for connection in &mut config.connections {
             if let Some(current) = latest.connections.iter().find(|c| c.id == connection.id) {
                 connection.default_model.clone_from(&current.default_model);
@@ -240,6 +252,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 fn open_state(
     session: &bt_auth::account::Session,
     mut config: BelltowerConfig,
+    follow_account: bool,
     database_path: String,
     workspace: bt_workspace::Workspace,
     token: Arc<String>,
@@ -259,6 +272,7 @@ fn open_state(
     }
     let runtime = Arc::new(
         BelltowerRuntime::open_with_workspace(config, database_path, workspace)?
+            .with_account_models(follow_account)
             .with_replay_sizer_for_profile(bt_providers::reasoning_replay_sizer),
     );
     Ok(AppState {
@@ -307,6 +321,7 @@ async fn serve(
         config.server.host = "127.0.0.1".into();
         config.server.port = 0;
     }
+    let follow_account = args.connection.is_none() && !args.messages_only;
     if let Some(id) = args.connection {
         config
             .connections
@@ -376,6 +391,7 @@ async fn serve(
     let state = open_state(
         session,
         config.clone(),
+        follow_account,
         database_path,
         workspace,
         token.clone(),
@@ -417,6 +433,7 @@ async fn serve(
         let native = open_state(
             session,
             config.clone(),
+            follow_account,
             native_db,
             bt_workspace::Workspace::Local,
             token.clone(),
@@ -435,6 +452,7 @@ async fn serve(
             let history = open_state(
                 session,
                 config,
+                follow_account,
                 db,
                 bt_workspace::Workspace::ModelOnly,
                 token,
@@ -2229,7 +2247,21 @@ fn compaction_dto(report: bt_runtime::ContextCompactionReport) -> ContextCompact
     }
 }
 
-async fn connections(State(state): State<AppState>) -> Result<Json<ConnectionsResponse>, ApiError> {
+#[derive(Deserialize, Default)]
+struct ConnectionQuery {
+    #[serde(default)]
+    refresh: bool,
+}
+
+async fn connections(
+    State(state): State<AppState>,
+    Query(query): Query<ConnectionQuery>,
+) -> Result<Json<ConnectionsResponse>, ApiError> {
+    // The hosted settings writer can be a separate CLI process. Acknowledge
+    // its change without waiting for the controller's background refresh.
+    if query.refresh {
+        bt_auth::account::Account::open()?.require().await?;
+    }
     Ok(Json(ConnectionsResponse {
         connections: state.provider_settings()?.connections.clone(),
     }))
@@ -2290,18 +2322,24 @@ async fn connection_model_inventory(
     Path(connection_id): Path<bt_core::ConnectionId>,
     axum::Extension(catalogs): axum::Extension<ModelCatalog>,
 ) -> Result<Json<ConnectionModelsResponse>, ApiError> {
-    let slot = catalogs.get(&connection_id).ok_or_else(|| {
-        bt_core::BelltowerError::Config(format!("connection `{connection_id}` not found"))
-    })?;
     let config = state.provider_settings()?;
-    let configured_model = config
+    let descriptor = config
         .connections
         .iter()
         .find(|c| c.id == connection_id)
-        .map(|c| &c.default_model);
+        .ok_or_else(|| {
+            bt_core::BelltowerError::Config(format!("connection `{connection_id}` not found"))
+        })?;
+    // Account connections can appear, be rotated or disappear while this
+    // controller runs. Their inventory is cached only by the live client.
+    let uncached = tokio::sync::Mutex::new(None);
+    let slot = catalogs
+        .get(&connection_id)
+        .filter(|_| !descriptor.account_only())
+        .unwrap_or(&uncached);
     let mut cache = slot.lock().await;
     if let Some((stamp, value)) = cache.as_ref()
-        && Some(&value.default_model) == configured_model
+        && value.default_model == descriptor.default_model
         && stamp.elapsed() < std::time::Duration::from_secs(300)
     {
         return Ok(Json(ConnectionModelsResponse {
@@ -2334,11 +2372,12 @@ async fn model_endpoints(
     Path(connection): Path<bt_core::ConnectionId>,
     Query(query): Query<ModelQuery>,
 ) -> Result<Json<bt_protocol::ModelEndpointsResponse>, ApiError> {
+    let config = state.provider_settings()?;
     let endpoints = state
         .runtime
         .endpoint_cache()
         .picker_endpoints(&connection, &query.model, || {
-            bt_readiness::inspect_model_endpoints(state.runtime.config(), &connection, &query.model)
+            bt_readiness::inspect_model_endpoints(config.as_ref(), &connection, &query.model)
         })
         .await?;
     Ok(Json(bt_protocol::ModelEndpointsResponse {

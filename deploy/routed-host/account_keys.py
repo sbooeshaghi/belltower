@@ -51,6 +51,9 @@ class AccountKeys:
             db.execute("""CREATE TABLE IF NOT EXISTS account_keys (
                 issuer TEXT, subject TEXT, target TEXT, revision TEXT NOT NULL, sealed BLOB NOT NULL,
                 PRIMARY KEY (issuer, subject, target))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS account_model_connections (
+                issuer TEXT, subject TEXT, name TEXT COLLATE NOCASE, target TEXT NOT NULL,
+                default_model TEXT NOT NULL, PRIMARY KEY (issuer, subject, name))""")
 
     def cipher(self, *, create=False):
         # The host-only bundle also runs a fixture router without the optional vault.
@@ -89,7 +92,12 @@ class AccountKeys:
             "SELECT target FROM account_keys WHERE issuer=? AND subject=? ORDER BY target",
             (self.issuer, subject))]
 
-    def save(self, subject, target, key):
+    def models(self, subject):
+        return dict(self.db.execute(
+            "SELECT target, default_model FROM account_model_connections WHERE issuer=? AND subject=?",
+            (self.issuer, subject)))
+
+    def save(self, subject, target, key, default_model=None):
         if (not isinstance(key, str) or not key or key.strip() != key or not key.isprintable()
                 or len(key.encode()) > 8192):
             raise web.HTTPBadRequest(text="Enter a single-line API key.")
@@ -99,12 +107,29 @@ class AccountKeys:
             targets = self.targets(subject)
             if len(targets) >= 128 and target not in targets:
                 raise web.HTTPConflict(text="Remove an unused account key first.")
+            if default_model is not None:
+                if (target["kind"] != "model" or target["provider"] not in ("openai-compatible", "anthropic")
+                        or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", target["id"])
+                        or not isinstance(default_model, str) or not default_model.isprintable()
+                        or not default_model.strip() or default_model.strip() != default_model
+                        or len(default_model.encode()) > 512):
+                    raise web.HTTPBadRequest(text="Invalid model connection.")
+                # A replacement key keeps the same connection. Never redirect a
+                # connection to a different endpoint as a side effect of saving.
+                changed = self.db.execute("""INSERT INTO account_model_connections VALUES (?,?,?,?,?)
+                    ON CONFLICT(issuer,subject,name) DO UPDATE SET default_model=excluded.default_model
+                    WHERE target=excluded.target""",
+                    (self.issuer, subject, target["id"], encoded(target), default_model))
+                if not changed.rowcount:
+                    raise web.HTTPConflict(text="Choose a different provider name.")
             ciphertext = self.cipher(create=True).encrypt(nonce, key.encode(), encoded((*identity, revision)).encode())
             self.db.execute("INSERT OR REPLACE INTO account_keys VALUES (?,?,?,?,?)",
                             (*identity, revision, nonce + ciphertext))
 
     def remove(self, subject, target):
         with self.db:
+            self.db.execute("DELETE FROM account_model_connections WHERE issuer=? AND subject=? AND target=?",
+                            (self.issuer, subject, encoded(target)))
             self.db.execute("""DELETE FROM native_key_exclusions WHERE target=? AND installation IN
                              (SELECT id FROM native_sessions WHERE issuer=? AND subject=?)""",
                             (encoded(target),self.issuer,subject))

@@ -158,11 +158,11 @@
           <p id="key-location" role="status"></p>
           <div id="key-access"></div>
           <div id="key-groups" hidden>
+            <div class="key-tools"><div id="key-new"></div>
+              <button type="button" class="home-link" id="browse-models" hidden>Browse models</button></div>
             <div class="table-scroll"><table id="key-commands" aria-label="API keys">
               <thead><tr><th scope="col">Provider</th><th scope="col">Use</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
             </table></div>
-            <div class="key-tools"><div id="key-new"></div>
-              <button type="button" class="home-link" id="browse-models" hidden>Browse models</button></div>
             <p class="key-note"><span id="search-test-note">Testing a web search key runs one search. </span>Direct web fetch needs no key.</p>
           </div>
         </section>
@@ -316,6 +316,8 @@
     <header><strong id="usage-scope"></strong><button id="edit-budget" class="text-button" type="button" aria-haspopup="dialog" hidden>Limits</button></header>
     <div id="usage-totals">
       <span id="usage-cost"></span>
+      <span id="usage-context"></span>
+      <span id="usage-limit" role="status" hidden></span>
       <span id="usage-time" title="Sum of recorded turn durations, including concurrent turns"></span>
       <span id="usage-tools"></span>
       <span id="usage-tool-names"></span>
@@ -375,6 +377,8 @@
         <div class="budget-fields">
           <label>Spend limit (USD)<input id="setup-budget-cost" type="number" min="0" step="any"></label>
           <label>Time limit (seconds)<input id="setup-budget-time" type="number" min="0" step="1"></label>
+          <label>Tokens for this agent<input id="setup-budget-tokens" type="number" min="0" step="1"></label>
+          <label>Turns for this agent<input id="setup-budget-turns" type="number" min="0" step="1"></label>
           <label id="setup-descendants-field" hidden>Further subagents (total)<input id="setup-descendants" type="number" min="0" step="1" placeholder="Inherit"></label>
         </div>
       </details>
@@ -393,8 +397,10 @@
       <div class="budget-fields">
         <label>Spend limit (USD)<input id="budget-cost" type="number" min="0" step="any"></label>
         <label>Time limit (seconds)<input id="budget-time" type="number" min="0" step="1"></label>
+        <label>Tokens for this agent<input id="budget-tokens" type="number" min="0" step="1"></label>
+        <label>Turns for this agent<input id="budget-turns" type="number" min="0" step="1"></label>
       </div>
-      <p class="budget-note">Leave a field blank for no limit at this level. The last admitted model call may cross the spend limit.</p>
+      <p class="budget-note">Blank means unlimited. A call already in progress can exceed a limit. After raising a limit, send a message to continue.</p>
       <button class="control" id="save-budget" type="submit">Save limits</button>
       <p id="budget-error" role="alert"></p>
     </form>
@@ -407,6 +413,7 @@
     </header>
     <div class="preferences" id="model-form">
       <section id="model-choice" aria-label="Models">
+        <label id="model-connection-row" hidden>Provider<select id="model-connection" aria-label="Model provider"></select></label>
         <input type="search" id="model-search" aria-label="Search models" placeholder="Search models…" autocomplete="off" spellcheck="false" autofocus>
         <p id="model-readiness" role="status" hidden></p>
         <div id="model-list"></div>

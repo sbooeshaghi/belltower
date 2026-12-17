@@ -186,9 +186,19 @@ If your key has OpenAI alpha access, enable `openai_alpha` in `config.toml` to s
 Direct HTTP fetch is the default and needs no key. On a team installation the administrator
 configures the providers on the controller. [Team credential setup](../deploy/reference-host/README.md#provider-keys) · [Web adapters](subsystems/tools-context-and-approvals.md#web-retrieval-providers)
 
-To use a compatible internal gateway such as LiteLLM, add a named connection
-to your Belltower `config.toml` and set the named environment variable for
-the controller. Supply your own endpoint and model ID.
+### Custom model providers
+
+1. Choose a host that can reach the gateway. Open **Settings → API keys → Add provider** as the host owner.
+2. Choose **OpenAI compatible** for a LiteLLM gateway that accepts streaming Chat Completions, or **Anthropic Messages**. Give the provider a unique name such as `lab`.
+3. Enter the HTTPS base URL and API key. For OpenAI-compatible APIs use the address before `/chat/completions`, often ending in `/v1`. For Anthropic use the address before `/v1/messages`.
+4. Choose **Find models** or type the exact model ID your gateway accepts. **Save provider** adds the connection and its encrypted key to your OpenSci account. Your signed-in hosts can use it where the network allows.
+5. Open the model picker in a chat, choose the provider and model, then send a short message. **Test** checks access to the model list. Some gateways permit chat but restrict listing.
+
+For a gateway with a private certificate authority, the host operator can set `BELLTOWER_PROVIDER_CA_FILE` to a trusted PEM bundle before starting the controller and CLI. Use a trusted bundle only. Model requests verify TLS and do not follow redirects.
+
+For a host-specific connection managed outside OpenSci, add a connection to
+`config.toml` and set the named environment variable for the controller.
+Supply your own endpoint and model ID.
 
 ```toml
 [connections.lab]

@@ -228,6 +228,69 @@ fn turn_finished_event(
     .with_turn_id(turn_id)
 }
 
+#[test]
+fn only_a_completed_turn_advances_the_incoming_reply_past_progress_and_tools() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+    let reader = "Lin".to_owned().try_into().unwrap();
+    let head = |store: &SqliteSessionStore| {
+        store
+            .chat_activity(&reader)
+            .unwrap()
+            .incoming
+            .get(&session.session_id)
+            .copied()
+    };
+    let mut expected = None;
+    for status in [
+        "completed",
+        "failed",
+        "cancelled",
+        "awaiting_approval",
+        "completed",
+    ] {
+        let turn = TurnId::new();
+        store
+            .append_event(&turn_started_event(&session, &branch, turn))
+            .unwrap();
+        let message = |role, text| {
+            EventEnvelope::new(
+                session.session_id,
+                branch.branch_id,
+                SpanKind::Agent,
+                EventPayload::MessageAppended {
+                    message: Message::text(role, text),
+                },
+            )
+            .with_turn_id(turn)
+        };
+        store
+            .append_event(&message(Role::Assistant, "Checking the file"))
+            .unwrap();
+        store
+            .append_event(&message(Role::Tool, "File contents"))
+            .unwrap();
+        assert_eq!(head(&store), expected);
+        let reply = store
+            .append_event(&message(Role::Assistant, "Result"))
+            .unwrap();
+        assert_eq!(head(&store), expected);
+        let mut finished = turn_finished_event(&session, &branch, turn);
+        if let EventPayload::TurnFinished {
+            status: outcome, ..
+        } = &mut finished.payload
+        {
+            *outcome = status.into();
+        }
+        store.append_event(&finished).unwrap();
+        if status == "completed" {
+            expected = Some(reply);
+        }
+        assert_eq!(head(&store), expected);
+    }
+}
+
 fn queued_message_event(
     session: &SessionRecord,
     branch: &BranchRecord,
@@ -5243,6 +5306,28 @@ fn exhausted_budget_configuration_records_its_reason_after_operator_cancel() {
     assert_eq!(
         cancellation_reasons,
         vec!["operator_request".to_owned(), "budget_exhausted".to_owned()]
+    );
+    let raised = EventEnvelope::new(
+        session.session_id,
+        branch.branch_id,
+        SpanKind::Agent,
+        EventPayload::BudgetConfigured {
+            budget: BudgetConfig {
+                max_turns: Some(2),
+                ..Default::default()
+            },
+        },
+    );
+    let renewed = store
+        .commit_budget_configuration(&raised, &budget_cancellation)
+        .unwrap();
+    assert!(!renewed.exhausted && renewed.cleared.is_none());
+    assert!(
+        store
+            .load_session_control(session.session_id)
+            .unwrap()
+            .unwrap()
+            .cancel_requested
     );
 }
 

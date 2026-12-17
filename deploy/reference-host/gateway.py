@@ -360,6 +360,8 @@ async def run_credential_command(launcher, state, args, key):
         public = {field: value[field] for field in fields}
         if value.get("custom") is True:
             public["custom"] = True
+        if value.get("gateway") is True:
+            public["gateway"] = True
         if "scope" in value:
             public["scope"] = value["scope"]
         target = value.get("account_target")
@@ -372,6 +374,11 @@ async def run_credential_command(launcher, state, args, key):
 
     try:
         data = json.loads(output)
+        if args[0] == "custom" and "models" in data:
+            models = data["models"]
+            if not isinstance(models, list) or not all(isinstance(m, str) for m in models):
+                raise ValueError()
+            return {"models": models}
         if args[0] == "list":
             result = {"credentials": [row(value) for value in data["credentials"]]}
             if "custom_scope" in data:
@@ -409,7 +416,7 @@ async def admin_credentials(request):
             raise web.HTTPBadRequest(text="Invalid request.")
         if not request.match_info.get("kind"):
             # Custom endpoint details and the key are private stdin, never argv.
-            if set(body) not in ({"target", "action", "if_scope"}, {"target", "action", "if_scope", "key"}):
+            if set(body) - {"key", "default_model"} != {"target", "action", "if_scope"}:
                 raise web.HTTPBadRequest(text="Invalid custom provider.")
             identity(request)
             result = await request.app["credential_command"](["custom"], json.dumps(body).encode())
@@ -765,6 +772,24 @@ async def proxy_workspace(request):
                 raise web.HTTPNotFound()
             return await res.json()
 
+    owner = subject == request.app["initial_owner"]
+
+    def selected_connection(value):
+        if value is None or value == connection:
+            return connection
+        # An owner may select one of the controller's registered providers.
+        # The runtime still checks membership in its (possibly pinned) catalog.
+        if (not owner or not isinstance(value, str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", value)):
+            raise web.HTTPBadRequest(text="Choose a provider available on this host.")
+        return value
+
+    if (method, path) == ("GET", "connections") and not owner:
+        # Only the host owner should see private provider names and addresses.
+        data = await native_json("connections")
+        identity(request)
+        return web.json_response({"connections": [c for c in data["connections"] if c["id"] == connection]})
+
     if path == "storage":
         body = await request.json() if method == "POST" else None
         async with http.request(method, backend + "/storage", headers=auth, json=body,
@@ -856,7 +881,7 @@ async def proxy_workspace(request):
         body.update(
             # Absence requests a new chat folder. An explicit empty relative path selects the base.
             project_root=(project_base + ("/" + project if project else "")) if "project" in data or text_only else "",
-            connection_id=connection,
+            connection_id=selected_connection(data.get("connection_id")),
             approval_mode="prompt",
         )
         fingerprint = digest(json.dumps([body, readers, people_only], sort_keys=True))
@@ -884,8 +909,8 @@ async def proxy_workspace(request):
             store.register_chat(space, new["session"]["session_id"], subject, readers,
                                 receipt=receipt, people_only=people_only)
         return web.json_response(new)
-    catalog = f"models/connections/{connection}"
-    if not (method == "GET" and path in ("connections", catalog, catalog + "/endpoints")):
+    catalog = re.fullmatch(r"models/connections/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(?:/endpoints)?", path)
+    if not (method == "GET" and (path == "connections" or catalog and (owner or catalog[1] == connection))):
         if not target:
             raise web.HTTPNotFound()
         session, action = target[1], target[2] or ""
@@ -968,11 +993,8 @@ async def proxy_workspace(request):
                 detail.update(
                     decided_by=subject, source={"kind": "human"}, scope="Once"
                 )
-            if "connection_id" in body and body["connection_id"] not in (
-                None,
-                connection,
-            ):
-                raise web.HTTPBadRequest()
+            if "connection_id" in body:
+                selected_connection(body["connection_id"])
     for name in ("If-None-Match", "Last-Event-ID"):
         if name in request.headers:
             auth[name] = request.headers[name]

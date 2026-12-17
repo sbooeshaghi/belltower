@@ -166,7 +166,7 @@ impl Provider for OpenAiCompatibleProvider {
     ) -> BoxFuture<'_, Result<BoxStream<Result<CompletionChunk>>>> {
         Box::pin(async move {
             request.validate_image_inputs()?;
-            let route = self.routes.route(&request);
+            let route = self.routes.route(&request, &self.provider_id);
             if let Some(tag) = &request.provider_endpoint {
                 bt_core::model_capability::validate_provider_endpoint(&self.provider_id, tag)?;
             }
@@ -452,6 +452,27 @@ fn completion_chunks_from_sse_event(
     }
 
     let raw_json: Value = serde_json::from_str(data)?;
+    // A gateway may accept the HTTP request, then fail inside the stream.
+    // Keep the original event in transport evidence. Never retry from here
+    // or copy the provider's untrusted message into the chat.
+    if let Some(error) = raw_json.get("error").filter(|v| !v.is_null()).or_else(|| {
+        raw_json["choices"]
+            .as_array()?
+            .iter()
+            .find_map(|choice| choice.get("error").filter(|v| !v.is_null()))
+    }) {
+        let code = &error["code"];
+        let status = code
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .or_else(|| code.as_str()?.parse::<u16>().ok())
+            .and_then(|n| reqwest::StatusCode::from_u16(n).ok())
+            .filter(|s| s.is_client_error() || s.is_server_error());
+        let reason = status.map_or_else(|| "an error".to_owned(), |s| s.to_string());
+        return Err(BelltowerError::Provider(format!(
+            "Provider reported {reason} during streaming. See the recorded provider evidence."
+        )));
+    }
     let parsed: OpenAiStreamResponse = serde_json::from_value(raw_json.clone())?;
     let usage = parsed.usage.as_ref().and_then(token_usage_from_openai);
     let mut chunks = Vec::new();
@@ -727,6 +748,26 @@ mod tests {
     use std::convert::Infallible;
     use tokio::net::TcpListener;
     use url::Url;
+
+    #[test]
+    fn in_stream_failures_report_only_the_status_and_never_finish_the_call() {
+        for event in [
+            json!({"error":{"code":502,"message":"PRIVATE"}}),
+            json!({"choices":[{"error":{"code":"502","message":"PRIVATE"},"finish_reason":"error"}]}),
+        ] {
+            let error = completion_chunks_from_sse_event(&event.to_string(), &mut vec![], None)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("502") && !error.contains("PRIVATE"));
+        }
+        let unknown = r#"{"error":{"code":"PRIVATE"}}"#;
+        let error = completion_chunks_from_sse_event(unknown, &mut vec![], None).unwrap_err();
+        assert!(!error.to_string().contains("PRIVATE"));
+        assert!(
+            completion_chunks_from_sse_event(r#"{"error":null,"choices":[]}"#, &mut vec![], None)
+                .is_ok()
+        );
+    }
 
     #[test]
     fn only_openrouter_account_cost_is_a_reported_charge() {

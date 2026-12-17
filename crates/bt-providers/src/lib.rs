@@ -16,15 +16,28 @@ use std::time::Duration;
 /// paying a TLS handshake per turn. Streaming responses are read
 /// incrementally, so only connect/read-stall guards are set here — never a
 /// total request timeout, which would kill long completions.
-pub(crate) fn shared_http_client() -> reqwest::Client {
+pub fn shared_http_client() -> reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            reqwest::Client::builder()
+            let mut builder = reqwest::Client::builder()
+                // A gateway key and the request body are scoped to the selected base URL.
+                .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(10))
                 .read_timeout(Duration::from_secs(300))
                 .pool_idle_timeout(Duration::from_secs(90))
-                .tcp_keepalive(Duration::from_secs(60))
+                .tcp_keepalive(Duration::from_secs(60));
+            // A site may use an internal certificate authority. Only the host
+            // operator can add trust roots. TLS verification stays enabled.
+            if let Some(path) = std::env::var_os("BELLTOWER_PROVIDER_CA_FILE")
+                && let Ok(pem) = std::fs::read(path)
+                && let Ok(certs) = reqwest::Certificate::from_pem_bundle(&pem)
+            {
+                for cert in certs {
+                    builder = builder.add_root_certificate(cert);
+                }
+            }
+            builder
                 .build()
                 .expect("default TLS-capable HTTP client must construct")
         })

@@ -192,15 +192,16 @@ export function mentionsAgent(text) {
   return /(?:^|\s)@agent(?=$|\s|[,:;!?.](?=\s|$))/iu.test(prose);
 }
 
-export function providerWait(until, now = Date.now()) {
+export function providerWait(until, now = Date.now(), reason) {
   const seconds = Math.ceil((until - now) / 1000);
-  return seconds > 0 ? `Provider busy · retrying in ${seconds}s` : 'Waiting for provider';
+  const label = reason === 'provider_credit_wait' ? 'Waiting for credits to settle' : 'Provider busy';
+  return seconds > 0 ? `${label} · retrying in ${seconds}s` : 'Waiting for provider';
 }
 
 export function recoveryEvent(events, branch) {
   const last = events.findLast(e => e.branch_id === branch && (e.payload.TurnStarted || e.payload.TurnFinished
     || e.payload.SessionError || deferredFailure(e)));
-  return last && (last.payload.TurnFinished?.finish_reason === 'provider_busy' || deferredFailure(last)) ? last.event_id : null;
+  return last && (['provider_busy', 'provider_credit_wait', 'provider_billing'].includes(last.payload.TurnFinished?.finish_reason) || deferredFailure(last)) ? last.event_id : null;
 }
 
 function deferredFailure(event) {
@@ -383,7 +384,24 @@ export function sessionUsage(usage) {
   };
 }
 
-export function budgetValues(cost, seconds, previous = {}) {
+export function promptSize(row) {
+  if (!row?.usage?.calls) return '';
+  const n = row.last_prompt_tokens;
+  return n == null ? 'Last prompt size unavailable' : 'Last prompt · ' + counted(n,'token');
+}
+
+export function limitNotice(snapshot, selected) {
+  for (const row of budgetScopes(snapshot,selected)) {
+    const inherited = row.session_id !== selected;
+    const kind = row.reached_limits?.find(k => !inherited || k === 'spend' || k === 'time');
+    if (!kind) continue;
+    const label = {tokens:'Token',turns:'Turn',spend:'Spend',time:'Time'}[kind];
+    if (label) return inherited ? 'Inherited ' + label.toLowerCase() + ' limit reached' : label + ' limit reached';
+  }
+  return '';
+}
+
+export function budgetValues(cost, seconds, previous = {}, {tokens, turns} = {}) {
   const budget = {...previous};
   delete budget.max_cost_usd;
   delete budget.max_wall_clock_seconds;
@@ -397,16 +415,26 @@ export function budgetValues(cost, seconds, previous = {}) {
     if (!Number.isSafeInteger(value) || value < 0) throw new Error('Enter a nonnegative whole number of seconds.');
     budget.max_wall_clock_seconds = value;
   }
+  for (const [field, text] of Object.entries({tokens,turns})) {
+    if (text === undefined) continue;
+    const key = 'max_' + field;
+    if (text === '') { delete budget[key]; continue; }
+    const value = Number(text);
+    if (!Number.isSafeInteger(value) || value < 0 || (field === 'turns' && value > 4294967295))
+      throw new Error('Enter a nonnegative whole number of ' + field + ' within the supported range.');
+    budget[key] = value;
+  }
   return budget;
 }
 
-export function budgetScopes(snapshot, selected) {
+export function budgetScopes(snapshot, selected, inheritedOnly = false) {
   const rows = new Map(snapshot?.sessions.map(row => [row.session_id, row]));
   const scopes = [];
   let row = rows.get(selected);
   while (row) {
     const budget = row.budget;
-    if (budget?.max_cost_usd != null || budget?.max_wall_clock_seconds != null) scopes.push(row);
+    const local = !inheritedOnly && row.session_id === selected && (budget?.max_tokens != null || budget?.max_turns != null);
+    if (local || budget?.max_cost_usd != null || budget?.max_wall_clock_seconds != null) scopes.push(row);
     rows.delete(row.session_id);
     row = rows.get(row.parent_session_id);
   }

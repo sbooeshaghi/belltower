@@ -69,6 +69,14 @@ That dependency closure is worth enforcing mechanically, not just by convention.
 
 The agent loop may emit runtime-facing turn results, but it must not write directly to SQLite or any other canonical store.
 
+A repeated read is a new action when the model issues a new request. Reopening
+a journal does not execute prior calls. The session store checks the current
+turn's recorded token usage against the configured session allowance at
+provider admission, including summary requests. An in-flight response can
+exceed the remaining tokens. Subsequent calls wait for a renewed allowance.
+Only the terminal checkpoint increments the turn count. Deadline and cost
+limits retain their existing subtree scope.
+
 ## Storage Model
 
 Tool and approval projections use the session ID and provider call ID as their
@@ -103,7 +111,9 @@ used-so-far counters:
   configuration update while a turn owns the active slot; an idle update that
   is already exhausted by persisted counters records its configuration and
   resulting cancellation atomically. A prior cancellation for another reason
-  does not suppress the distinct `budget_exhausted` event
+  does not suppress the distinct `budget_exhausted` event. Increasing a limit
+  clears a budget stop in the same transaction. An explicit operator stop
+  still takes precedence
 - active-time checkpoints retain their original meaning. A wall-clock limit expires
   at the configuration event's timestamp plus the specified duration. This
   deadline includes idle time and server downtime. Each active turn observes
@@ -387,7 +397,7 @@ The clean model is:
   chain state as inputs
 - the runtime checks at turn admission and after every completed tool batch,
   once new user and agent messages have been admitted. A resumed batch uses
-  the same path. It compares the last primary call's reported usage plus
+  the same path. It compares the last measured primary call's usage plus
   intervening input with `context.compaction_trigger_fraction` (default 0.9)
   of the selected route's advertised window, falling back to the model window
   when routing is automatic or the limit is unavailable. The measured total
@@ -395,7 +405,12 @@ The clean model is:
   difference in estimated schema cost when the offered definitions change.
   Its independent prompt estimate includes the current system prompt, messages,
   and tool definitions, with the output reserve held back. A checkpoint starts
-  a fresh window for those observations
+  a fresh window for those observations. An interrupted request with unknown
+  usage leaves the last measurement in effect
+- automatic compaction targets seven eighths of the smaller of the trigger
+  and the prompt budget. If the provider counted more tokens than the local
+  estimate, retention shrinks proportionally. This leaves room for subsequent
+  tool results even when the current prompt still fits the hard limit
 - retention is a sliding window on the canonical substrate: pinned system
   prefix, then older real user messages verbatim (newest-first within
   `context.compaction_user_message_budget_tokens`, default 20k), then the
@@ -417,10 +432,9 @@ The clean model is:
   `context.compacted` event, plus any marker-prefixed summary message
   found in history) is folded into the new summarization input and never
   retained alongside the new summary. Manual `/compact` uses the synchronous
-  deterministic-digest path. It records `context.compacted` only when the
-  replacement reduces Belltower's estimated normalized context footprint;
-  otherwise it returns the normalized original context as a no-op, with no
-  false success event
+  deterministic-digest path. Both automatic and manual compaction record
+  `context.compacted` only when the replacement reduces the estimated size of
+  the normalized prompt. Otherwise the original normalized context stays intact
 - provider/auth/model preflight happens before runtime records model-visible
   context mutations such as `context.compacted`; a provider path that cannot
   execute records a durable failure instead of leaving a successful compaction
@@ -557,7 +571,12 @@ delivery or claim. A `wake` message starts work through the same admitted-turn
 path as other continuations, and queued wakes are considered after cancel and
 steer but before ordinary queued user follow-ups. A busy recipient can also
 claim mail between tool batches and the next provider call. Progress arrives
-at that same boundary without waking an idle recipient.
+at that same boundary without waking an idle recipient. Context rebuilds
+order each report by the sequence at which it became visible. Subsequent
+tool results stay after that report, including during the turn that claimed it.
+Each distinct report or update has one share of the report allowance. Repeated
+mailbox pages point to the same receipt. If compaction drops the inline message,
+a surviving mailbox row can carry its excerpt. The journal retains the full text.
 
 Every new related-session message names its destination branch explicitly.
 The model-facing tool obtains that identity from `list_agents`; runtime never
@@ -615,7 +634,7 @@ If provider-specific `match` arms start accumulating in `bt-runtime`, the abstra
 
 ## Failure And Error Model
 
-A provider wait keeps the turn and its logical completion open. The host checks the turn owner, cancellation and ancestor budgets before dispatch. The journal supplies the current deadline on reconnect. Clients render the countdown locally. If a child exhausts recovery, its terminal error settles the assignment once. A recipient using the same model route receives a visible notification and can explicitly continue. A different route keeps normal wake delivery. This rule also applies during interrupted settlement recovery. User messages keep their existing queue order.
+A provider wait keeps the turn and its logical completion open. The host checks the turn owner, cancellation and ancestor budgets before dispatch. The journal supplies the current deadline on reconnect. Clients render the countdown locally. If a child exhausts recovery, its terminal error settles the assignment once. A rate limit defers automatic replies on the same model route. Credit holds and billing stops defer them across models on the same connection. The recipient sees a notification and can explicitly continue. Other connections keep normal wake delivery. On a branch paused for billing or settlement, later wake messages stay pending until an explicit turn or a connection change. This rule also applies during interrupted settlement recovery. User messages keep their existing queue order.
 
 Canonical errors should be durable session events, but they do not all mean the same thing.
 The architecture should continue to distinguish at least:

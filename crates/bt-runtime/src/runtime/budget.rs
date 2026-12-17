@@ -3,6 +3,13 @@ use super::support::*;
 use super::*;
 
 impl BelltowerRuntime {
+    pub(crate) fn active_budget_exhausted(&self, session: SessionId) -> Result<bool> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .active_budget_exhausted(session)
+    }
+
     pub(super) fn turn_budget_window(
         &self,
         session_id: SessionId,

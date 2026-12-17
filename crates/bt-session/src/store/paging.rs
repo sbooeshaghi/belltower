@@ -29,6 +29,32 @@ pub(super) fn visible_branch_ranges(
 }
 
 impl SqliteSessionStore {
+    /// Include the initiating request and all human steering, regardless of
+    /// whether the message or turn.started was committed first.
+    pub fn active_input_ids(
+        &self,
+        session: SessionId,
+        branch: BranchId,
+    ) -> Result<std::collections::BTreeSet<bt_core::MessageId>> {
+        let mut query = self
+            .connection
+            .prepare_cached(
+                "SELECT m.message_id FROM active_turn_projection a
+             JOIN execution_event_index i ON i.session_id=a.session_id AND i.turn_id=a.turn_id
+             JOIN events e ON e.seq_id=i.seq_id
+             JOIN message_projection m ON m.event_id=e.event_id
+             WHERE a.session_id=?1 AND a.branch_id=?2 AND m.role='User'",
+            )
+            .map_err(storage_error)?;
+        query
+            .query_map(params![session.to_string(), branch.to_string()], |row| {
+                row.get::<_, String>(0)?.parse().map_err(to_sql_conversion)
+            })
+            .map_err(storage_error)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(storage_error)
+    }
+
     /// Newest event of this kind visible from the branch, including each
     /// ancestor only up to the fork that the child actually inherited.
     pub fn latest_lineage_event_of_kind(

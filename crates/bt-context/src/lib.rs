@@ -36,8 +36,34 @@ const SUMMARY_BUDGET_MAX_TOKENS: u64 = 4_096;
 /// Estimated prompt overhead reserved when sizing the summarization input.
 const SUMMARIZATION_PROMPT_OVERHEAD_TOKENS: u64 = 768;
 
+/// Provider roles alone cannot distinguish a person's request from a child report.
+/// These IDs are supplied by the journal, never inferred from message text.
+#[derive(Clone, Debug, Default)]
+pub struct ContextInputs {
+    pub active: BTreeSet<MessageId>,
+    pub assignments: BTreeSet<MessageId>,
+    pub evidence: BTreeSet<MessageId>,
+}
+
+impl ContextInputs {
+    pub fn is_task(&self, m: &Message) -> bool {
+        m.role == Role::User && !self.evidence.contains(&m.message_id)
+    }
+
+    fn agent_label(&self, m: &Message) -> Option<&'static str> {
+        if self.assignments.contains(&m.message_id) {
+            Some("agent assignment")
+        } else if self.evidence.contains(&m.message_id) {
+            Some("agent update")
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ContextAssembler {
+    inputs: ContextInputs,
     config: BelltowerConfig,
     windows: ContextWindowCatalog,
     route: Option<RouteLimits>,
@@ -143,10 +169,17 @@ impl ContextAssembler {
     pub fn new(config: BelltowerConfig) -> Result<Self> {
         Ok(Self {
             config,
+            inputs: ContextInputs::default(),
             route: None,
             replay: None,
             windows: BelltowerConfig::context_window_catalog()?,
         })
+    }
+
+    #[must_use]
+    pub fn with_inputs(mut self, inputs: ContextInputs) -> Self {
+        self.inputs = inputs;
+        self
     }
 
     #[must_use]
@@ -213,7 +246,20 @@ impl ContextAssembler {
                 }
             }
         }
-        ReplayCosts(costs)
+        let mut inputs = self.inputs.clone();
+        // Approval continuations may have no new human message. Preserve the
+        // task that led to the unfinished tool exchange across these turns.
+        if let Some(last) = messages.iter().rposition(|m| inputs.is_task(m))
+            && messages[last + 1..]
+                .iter()
+                .any(|m| m.role == Role::Tool || inputs.evidence.contains(&m.message_id))
+        {
+            inputs.active.insert(messages[last].message_id);
+        }
+        ReplayCosts {
+            reasoning: costs,
+            inputs,
+        }
     }
 
     fn route_limits(&self, provider: &str, model: &str) -> Option<&RouteLimits> {
@@ -225,6 +271,34 @@ impl ContextAssembler {
     fn max_output_for(&self, provider: &str, model: &str) -> Option<u64> {
         self.route_limits(provider, model)
             .and_then(|r| r.max_output)
+    }
+
+    /// Share a single allowance across incoming agent reports. Leave space
+    /// for the task, the current tool exchange and the model's answer.
+    pub fn report_budget(
+        &self,
+        provider: &str,
+        model: &str,
+        system: Option<&str>,
+        tools: &[ToolSpec],
+        messages: &[Message],
+    ) -> u64 {
+        let mut available = self
+            .context_window_for(provider, model)
+            .saturating_sub(self.output_reserve_for(provider, model))
+            .saturating_sub(estimate_fixed_input(system, tools));
+        let task = messages.iter().rposition(|m| self.inputs.is_task(m));
+        let exchange = messages.iter().rposition(|m| m.role == Role::Assistant);
+        for (i, m) in messages.iter().enumerate() {
+            if Some(i) == task
+                || self.inputs.active.contains(&m.message_id)
+                || (exchange.is_some_and(|start| i >= start)
+                    && matches!(m.role, Role::Assistant | Role::Tool))
+            {
+                available = available.saturating_sub(estimate_message_tokens(m));
+            }
+        }
+        (available / 8).min(self.config.context.max_tool_result_bytes as u64 / 4)
     }
 
     fn output_reserve_for(&self, provider: &str, model: &str) -> u64 {
@@ -270,7 +344,7 @@ impl ContextAssembler {
         let output_tokens = self.output_reserve_for(provider, model);
         let max_prompt_tokens = window_tokens.saturating_sub(output_tokens);
         let fixed_tokens = estimate_fixed_input(system_prompt.as_deref(), &tools);
-        let mut normalized_messages = normalize_messages(
+        let normalized_messages = normalize_messages(
             messages,
             self.config.context.max_tool_result_lines,
             self.config.context.max_tool_result_bytes,
@@ -280,7 +354,7 @@ impl ContextAssembler {
             .messages(&normalized_messages)
             .saturating_add(fixed_tokens);
 
-        let trigger = compaction_trigger(
+        let plan = compaction_budget(
             options.force_compaction,
             tokens_before,
             max_prompt_tokens,
@@ -290,47 +364,41 @@ impl ContextAssembler {
                 self.config.context.compaction_trigger_fraction,
             ),
         );
-        let trigger = trigger.filter(|_| fixed_tokens < max_prompt_tokens);
-        let mut tool_previews = Vec::new();
-        let (selected_messages, compaction) = if let Some(trigger) = trigger {
-            let effective_budget = effective_prompt_budget(
-                max_prompt_tokens,
-                tokens_before,
-                options.observed_context_tokens,
-            );
-            tool_previews = bound_recent_tool_batch(
-                &costs,
-                &mut normalized_messages,
-                effective_budget.saturating_sub(fixed_tokens),
-            );
-            let (candidate_messages, candidate_compaction) = compact_messages(
-                &costs,
-                normalized_messages.clone(),
-                effective_budget.saturating_sub(fixed_tokens),
-                trigger,
-                self.config.context.compaction_user_message_budget_tokens,
-                options.previous_summary.as_deref(),
-                options.summary_override.as_deref(),
-                !tool_previews.is_empty(),
-            );
-            let candidate_tokens = costs
-                .messages(&candidate_messages)
-                .saturating_add(fixed_tokens);
-            match candidate_compaction {
-                Some(mut compaction)
-                    if trigger != ContextCompactionTrigger::Forced
-                        || candidate_tokens < tokens_before =>
-                {
-                    compaction.tokens_before = tokens_before;
-                    compaction.tokens_after = candidate_tokens;
-                    compaction.messages_after = candidate_messages.len() as u32;
-                    (candidate_messages, Some(compaction))
+        let plan = plan.filter(|_| fixed_tokens < max_prompt_tokens);
+        let (selected_messages, compaction, tool_previews) =
+            if let Some((trigger, effective_budget)) = plan {
+                // Preview pointers and the shortened results belong to the same checkpoint.
+                let mut candidate = normalized_messages.clone();
+                let previews = bound_recent_tool_batch(
+                    &costs,
+                    &mut candidate,
+                    effective_budget.saturating_sub(fixed_tokens),
+                );
+                let (candidate_messages, candidate_compaction) = compact_messages(
+                    &costs,
+                    candidate,
+                    effective_budget.saturating_sub(fixed_tokens),
+                    trigger,
+                    self.config.context.compaction_user_message_budget_tokens,
+                    options.previous_summary.as_deref(),
+                    options.summary_override.as_deref(),
+                    !previews.is_empty(),
+                );
+                let candidate_tokens = costs
+                    .messages(&candidate_messages)
+                    .saturating_add(fixed_tokens);
+                match candidate_compaction {
+                    Some(mut compaction) if candidate_tokens < tokens_before => {
+                        compaction.tokens_before = tokens_before;
+                        compaction.tokens_after = candidate_tokens;
+                        compaction.messages_after = candidate_messages.len() as u32;
+                        (candidate_messages, Some(compaction), previews)
+                    }
+                    _ => (normalized_messages, None, Vec::new()),
                 }
-                _ => (normalized_messages, None),
-            }
-        } else {
-            (normalized_messages, None)
-        };
+            } else {
+                (normalized_messages, None, Vec::new())
+            };
         let profile = self
             .config
             .connections
@@ -443,7 +511,7 @@ impl ContextAssembler {
         let tokens_before = costs
             .messages(&normalized_messages)
             .saturating_add(fixed_tokens);
-        let trigger = compaction_trigger(
+        let (trigger, effective_budget) = compaction_budget(
             force_compaction,
             tokens_before,
             max_prompt_tokens,
@@ -453,8 +521,6 @@ impl ContextAssembler {
                 self.config.context.compaction_trigger_fraction,
             ),
         )?;
-        let effective_budget =
-            effective_prompt_budget(max_prompt_tokens, tokens_before, observed_context_tokens);
         bound_recent_tool_batch(
             &costs,
             &mut normalized_messages,
@@ -495,6 +561,7 @@ impl ContextAssembler {
             return None;
         }
         let transcript = render_summarization_transcript(
+            &costs.inputs,
             &selection.folded_summaries,
             &selection.dropped,
             input_budget.min(transcript_limit),
@@ -537,7 +604,7 @@ impl ContextAssembler {
     ) -> bool {
         let window = self.context_window_for(provider, &request.model);
         let estimate = estimate_request_input(request, &self.replay_costs(&request.messages));
-        compaction_trigger(
+        compaction_budget(
             false,
             estimate,
             window.saturating_sub(
@@ -596,44 +663,33 @@ fn trigger_tokens(window_tokens: u64, fraction: f64) -> u64 {
     (window_tokens as f64 * fraction).floor() as u64
 }
 
-/// Decides whether compaction fires. Provider-observed usage beats the local
-/// estimate for the proactive check; the whole-history estimate remains the
-/// hard fit guarantee.
-fn compaction_trigger(
+/// Make the same decision for preflight, summary planning and request assembly.
+/// Target below the trigger: fitting the full window can leave a long turn
+/// above the trigger even immediately after paying for a summary.
+fn compaction_budget(
     force_compaction: bool,
     estimated_tokens: u64,
     max_prompt_tokens: u64,
     observed_context_tokens: Option<u64>,
     trigger_tokens: u64,
-) -> Option<ContextCompactionTrigger> {
-    if force_compaction {
-        return Some(ContextCompactionTrigger::Forced);
-    }
-    if estimated_tokens > max_prompt_tokens {
-        return Some(ContextCompactionTrigger::TokenBudget);
-    }
-    if observed_context_tokens.is_some_and(|observed| observed > trigger_tokens) {
-        return Some(ContextCompactionTrigger::TokenBudget);
-    }
-    None
-}
-
-/// Retention budget in estimated-token space. When the provider observed
-/// more tokens than the local estimate for the same content, the estimator
-/// undercounts; scale the budget down proportionally so retention fits the
-/// real window. An observation below the estimate never grows the budget.
-fn effective_prompt_budget(
-    max_prompt_tokens: u64,
-    estimated_tokens: u64,
-    observed_context_tokens: Option<u64>,
-) -> u64 {
-    match observed_context_tokens {
-        Some(observed) if observed > estimated_tokens && observed > 0 => {
-            ((u128::from(max_prompt_tokens) * u128::from(estimated_tokens.max(1)))
-                / u128::from(observed)) as u64
-        }
-        _ => max_prompt_tokens,
-    }
+) -> Option<(ContextCompactionTrigger, u64)> {
+    let observed = observed_context_tokens.unwrap_or(0);
+    let (trigger, target) = if force_compaction {
+        (ContextCompactionTrigger::Forced, max_prompt_tokens)
+    } else if estimated_tokens > max_prompt_tokens || observed > trigger_tokens {
+        let ceiling = max_prompt_tokens.min(trigger_tokens);
+        (ContextCompactionTrigger::TokenBudget, ceiling - ceiling / 8)
+    } else {
+        return None;
+    };
+    // Convert the target to local estimates without expanding it if the
+    // estimate was conservative. Use the provider's full count, including cache.
+    let budget = if observed > estimated_tokens {
+        (u128::from(target) * u128::from(estimated_tokens) / u128::from(observed)) as u64
+    } else {
+        target
+    };
+    Some((trigger, budget))
 }
 
 fn effective_thinking_config(
@@ -1029,7 +1085,12 @@ fn render_plan_status(status: &PlanStatus) -> &'static str {
 pub fn summarize_messages(messages: &[Message], max_tokens: u64) -> Option<BranchSummary> {
     let normalized = normalize_messages(messages.to_vec(), 2_000, 51_200);
     let file_activity = collect_file_activity(&normalized);
-    let summary = build_summary(&normalized, &file_activity, max_tokens)?;
+    let summary = build_summary(
+        &ContextInputs::default(),
+        &normalized,
+        &file_activity,
+        max_tokens,
+    )?;
     Some(BranchSummary {
         summary,
         files_read: file_activity.files_read.into_iter().collect(),
@@ -1082,15 +1143,14 @@ fn resolve_retention_selection(
     }
 
     let (pinned_prefix, remainder) = split_system_prefix(messages);
-    let active_user = remainder
+    let active = &costs.inputs.active;
+    // Message timestamps can precede claim time. Preserve journal visibility
+    // order even when a provisional retention decision is reversed.
+    let order: BTreeMap<_, _> = remainder
         .iter()
-        .rposition(|m| m.role == Role::User)
-        .and_then(|i| {
-            remainder[i + 1..]
-                .iter()
-                .any(|m| m.role == Role::Tool)
-                .then_some(remainder[i].message_id)
-        });
+        .enumerate()
+        .map(|(i, m)| (m.message_id, i))
+        .collect();
     let prefix_tokens = costs.messages(&pinned_prefix);
     let units = build_message_units(remainder, costs);
 
@@ -1103,12 +1163,20 @@ fn resolve_retention_selection(
 
     // Tail: walk backward from the newest unit, cutting only at unit
     // boundaries; the last unit is always kept.
+    // A report arriving after a tool result does not supersede that exchange.
+    let last_exchange = units
+        .iter()
+        .rposition(|unit| unit.messages.iter().any(|m| m.role == Role::Assistant))
+        .filter(|&i| units[i].messages.iter().any(|m| m.tool_call().is_some()));
+    let required_tail = last_exchange.map_or(1, |i| units.len() - i);
     let mut tail_units: Vec<MessageUnit> = Vec::new();
     let mut tail_tokens = 0u64;
     let mut cut_index = units.len();
     for (index, unit) in units.iter().enumerate().rev() {
         let unit_tokens = costs.messages(&unit.messages);
-        if tail_units.is_empty() || tail_tokens.saturating_add(unit_tokens) <= tail_budget {
+        if tail_units.len() < required_tail
+            || tail_tokens.saturating_add(unit_tokens) <= tail_budget
+        {
             tail_units.insert(0, unit.clone());
             tail_tokens = tail_tokens.saturating_add(unit_tokens);
             cut_index = index;
@@ -1133,14 +1201,14 @@ fn resolve_retention_selection(
     let mut retained_user_ids = BTreeSet::new();
     let mut user_tokens = 0u64;
     for message in dropped_messages.iter().rev() {
-        if message.role != Role::User {
+        if !costs.inputs.is_task(message) {
             continue;
         }
-        if message.text_parts().next().is_none() {
+        if message.text_parts().next().is_none() && !active.contains(&message.message_id) {
             continue;
         }
         let message_tokens = costs.message(message);
-        if Some(message.message_id) != active_user
+        if !active.contains(&message.message_id)
             && user_tokens.saturating_add(message_tokens) > user_budget
         {
             continue;
@@ -1158,12 +1226,18 @@ fn resolve_retention_selection(
         .filter(|message| !retained_user_ids.contains(&message.message_id))
         .collect();
 
-    // Forced compaction must summarize something even when everything
-    // fits: age the oldest tail unit(s) into the dropped set. Forced drops
-    // are not re-offered verbatim user retention.
-    while force_compaction && dropped.is_empty() && tail_units.len() > 1 {
-        let unit = tail_units.remove(0);
-        dropped.extend(unit.messages);
+    // Moving a tail boundary must not discard the active task or steering.
+    let split = |unit: MessageUnit, retained: &mut Vec<Message>, dropped: &mut Vec<Message>| {
+        for message in unit.messages {
+            if active.contains(&message.message_id) && costs.inputs.is_task(&message) {
+                retained.push(message);
+            } else {
+                dropped.push(message);
+            }
+        }
+    };
+    while force_compaction && dropped.is_empty() && tail_units.len() > required_tail {
+        split(tail_units.remove(0), &mut retained_users, &mut dropped);
     }
 
     // Deterministic shrink until the placeholder-estimated total fits.
@@ -1178,21 +1252,35 @@ fn resolve_retention_selection(
         }
         if let Some(index) = retained_users
             .iter()
-            .position(|m| Some(m.message_id) != active_user)
+            .position(|m| !active.contains(&m.message_id))
         {
             let removed = retained_users.remove(index);
             dropped.push(removed);
-            dropped.sort_by_key(|message| message.created_at);
+
             continue;
         }
-        if tail_units.len() > 1 {
-            let unit = tail_units.remove(0);
-            dropped.extend(unit.messages);
+        if tail_units.len() > required_tail {
+            split(tail_units.remove(0), &mut retained_users, &mut dropped);
+            continue;
+        }
+        // When a mailbox burst follows the last tool result, keep the
+        // exchange and newest input, but earlier updates may be summarized.
+        if let Some(i) = tail_units
+            .iter()
+            .take(tail_units.len().saturating_sub(1))
+            .position(|u| {
+                u.messages
+                    .iter()
+                    .all(|m| costs.inputs.evidence.contains(&m.message_id))
+            })
+        {
+            dropped.extend(tail_units.remove(i).messages);
             continue;
         }
         break;
     }
 
+    dropped.sort_by_key(|m| order[&m.message_id]);
     RetentionSelection {
         pinned_prefix,
         retained_users,
@@ -1237,7 +1325,7 @@ fn compact_messages(
         original.extend(selection.tail);
         return (original, None);
     }
-    let sources = source_pointers(&selection.dropped, summary_token_room);
+    let sources = source_pointers(&costs.inputs, &selection.dropped, summary_token_room);
     let prose_room = if sources.is_empty() {
         summary_token_room
     } else {
@@ -1248,6 +1336,7 @@ fn compact_messages(
     let summary_body = match summary_override {
         Some(text) if !text.trim().is_empty() => Some(text.trim().to_owned()),
         _ => compose_fallback_summary_body(
+            &costs.inputs,
             &selection.dropped,
             &selection.folded_summaries,
             &file_activity,
@@ -1353,6 +1442,7 @@ fn normalize_summary_body(text: &str) -> String {
 /// messages first (legacy shape), then previous summaries carried forward so
 /// the chain never loses its accumulated state.
 fn compose_fallback_summary_body(
+    inputs: &ContextInputs,
     dropped: &[Message],
     folded_summaries: &[String],
     file_activity: &FileActivity,
@@ -1371,6 +1461,7 @@ fn compose_fallback_summary_body(
         .map(|section| estimate_text_tokens(section))
         .sum::<u64>();
     if let Some(digest) = build_summary(
+        inputs,
         dropped,
         file_activity,
         budget_tokens.saturating_sub(folded_tokens).max(64),
@@ -1392,18 +1483,18 @@ fn truncate_to_token_estimate(text: &str, budget_tokens: u64) -> String {
 
 /// A small set of real IDs gives even a fallback digest a route back to
 /// original evidence. Leave most of the handoff budget for its prose.
-fn source_pointers(dropped: &[Message], room: u64) -> String {
+fn source_pointers(inputs: &ContextInputs, dropped: &[Message], room: u64) -> String {
     let mut sources = String::new();
     let limit = room / 3;
     for message in dropped
         .iter()
         .rev()
-        .filter(|m| m.role == Role::User)
+        .filter(|m| inputs.is_task(m))
         .chain(
             dropped
                 .iter()
                 .rev()
-                .filter(|m| matches!(m.role, Role::Assistant | Role::Tool)),
+                .filter(|m| m.role != Role::System && !inputs.is_task(m)),
         )
         .take(4)
     {
@@ -1428,6 +1519,7 @@ fn source_pointers(dropped: &[Message], room: u64) -> String {
 /// the oldest dropped messages are elided (they are covered by the previous
 /// summary chain) and the elision is stated.
 fn render_summarization_transcript(
+    inputs: &ContextInputs,
     folded_summaries: &[String],
     dropped: &[Message],
     input_budget_tokens: u64,
@@ -1441,7 +1533,10 @@ fn render_summarization_transcript(
         header.push_str("\n\n");
     }
 
-    let lines: Vec<String> = dropped.iter().map(render_message_for_transcript).collect();
+    let lines: Vec<String> = dropped
+        .iter()
+        .map(|m| render_message_for_transcript(inputs, m))
+        .collect();
     let line_tokens: Vec<u64> = lines
         .iter()
         .map(|line| estimate_text_tokens(line))
@@ -1484,10 +1579,10 @@ fn render_summarization_transcript(
     transcript
 }
 
-fn render_message_for_transcript(message: &Message) -> String {
+fn render_message_for_transcript(inputs: &ContextInputs, message: &Message) -> String {
     let role = match message.role {
         Role::System => "system",
-        Role::User => "user",
+        Role::User => inputs.agent_label(message).unwrap_or("user"),
         Role::Assistant => "assistant",
         Role::Tool => "tool",
     };
@@ -1556,7 +1651,7 @@ fn build_message_units(messages: Vec<Message>, costs: &ReplayCosts) -> Vec<Messa
     let mut index = 0usize;
     while index < messages.len() {
         let mut unit_messages = Vec::new();
-        if costs.0.contains_key(&messages[index].message_id)
+        if costs.reasoning.contains_key(&messages[index].message_id)
             && messages[index].role == Role::Assistant
             && messages[index + 1..]
                 .first()
@@ -1615,7 +1710,8 @@ fn bound_recent_tool_batch(
     let start = first_call
         .checked_sub(1)
         .filter(|&i| {
-            messages[i].role == Role::Assistant && costs.0.contains_key(&messages[i].message_id)
+            messages[i].role == Role::Assistant
+                && costs.reasoning.contains_key(&messages[i].message_id)
         })
         .unwrap_or(first_call);
     let (history, batch) = messages.split_at_mut(start);
@@ -1625,15 +1721,11 @@ fn bound_recent_tool_batch(
         .take_while(|m| m.role == Role::System && summary_message_body(m).is_none())
         .map(|m| costs.message(m))
         .sum::<u64>();
-    let user = if batch.iter().any(|m| m.role == Role::User) {
-        0
-    } else {
-        history
-            .iter()
-            .rev()
-            .find(|m| m.role == Role::User)
-            .map_or(0, |m| costs.message(m))
-    };
+    let user: u64 = history
+        .iter()
+        .filter(|m| costs.inputs.is_task(m) && costs.inputs.active.contains(&m.message_id))
+        .map(|m| costs.message(m))
+        .sum();
     let available = budget.saturating_sub(prefix);
     let summary = (available / 8).clamp(SUMMARY_BUDGET_MIN_TOKENS, SUMMARY_BUDGET_MAX_TOKENS);
     let batch_budget = available.saturating_sub(summary).saturating_sub(user);
@@ -1832,6 +1924,7 @@ fn collect_file_activity(messages: &[Message]) -> FileActivity {
 }
 
 fn build_summary(
+    inputs: &ContextInputs,
     dropped_messages: &[Message],
     file_activity: &FileActivity,
     max_tokens: u64,
@@ -1871,7 +1964,7 @@ fn build_summary(
         .iter()
         .rev()
         .take(8)
-        .map(summary_line)
+        .map(|m| summary_line(inputs, m))
         .collect::<Vec<_>>();
     message_lines.reverse();
     lines.extend(message_lines);
@@ -1900,7 +1993,7 @@ fn build_summary(
     None
 }
 
-fn summary_line(message: &Message) -> String {
+fn summary_line(inputs: &ContextInputs, message: &Message) -> String {
     if let Some(call) = message.tool_call() {
         return format!(
             "- Assistant requested tool {} with {}",
@@ -1918,8 +2011,11 @@ fn summary_line(message: &Message) -> String {
 
     let rendered = render_message_parts_for_summary(&message.parts);
     format!(
-        "- {:?}: {}",
-        message.role,
+        "- {}: {}",
+        inputs
+            .agent_label(message)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{:?}", message.role)),
         truncate_text(&rendered, 4, 240).replace('\n', " ")
     )
 }
@@ -1951,12 +2047,19 @@ fn estimate_fixed_input(system_prompt: Option<&str>, tools: &[ToolSpec]) -> u64 
 }
 
 #[derive(Default)]
-struct ReplayCosts(BTreeMap<MessageId, u64>);
+struct ReplayCosts {
+    reasoning: BTreeMap<MessageId, u64>,
+    inputs: ContextInputs,
+}
 
 impl ReplayCosts {
     fn message(&self, message: &Message) -> u64 {
-        estimate_message_tokens(message)
-            .saturating_add(self.0.get(&message.message_id).copied().unwrap_or_default())
+        estimate_message_tokens(message).saturating_add(
+            self.reasoning
+                .get(&message.message_id)
+                .copied()
+                .unwrap_or_default(),
+        )
     }
 
     fn messages(&self, messages: &[Message]) -> u64 {
@@ -2400,6 +2503,100 @@ mod tests {
     }
 
     #[test]
+    fn agent_updates_do_not_displace_the_task_or_the_latest_tool_exchange() {
+        let human = Message::text(
+            Role::User,
+            "[Agent report] is part of my actual request. ".repeat(60),
+        );
+        let assignment = Message::text(Role::User, "Check the lemma.");
+        let steer = Message::text(Role::User, "Do not change its statement.");
+        let mut inputs = super::ContextInputs::default();
+        inputs
+            .active
+            .extend([human.message_id, assignment.message_id, steer.message_id]);
+        inputs.assignments.insert(assignment.message_id);
+        let call = Message::from_part(
+            Role::Assistant,
+            MessagePart::ToolCall {
+                call: ToolCall {
+                    tool_name: "read".into(),
+                    call_id: "read-1".into(),
+                    arguments: json!({}),
+                },
+            },
+        );
+        let result = Message::from_part(
+            Role::Tool,
+            MessagePart::ToolResult {
+                result: ToolResultEnvelope {
+                    tool_name: "read".into(),
+                    call_id: bt_core::ToolCallId::new("read-1"),
+                    is_error: false,
+                    images: vec![],
+                    duration_ms: None,
+                    output: json!("newest evidence"),
+                },
+            },
+        );
+        let mut messages = vec![
+            human.clone(),
+            assignment.clone(),
+            steer.clone(),
+            call.clone(),
+            result.clone(),
+        ];
+        for i in 0..16 {
+            let update = Message::text(Role::User, format!("update {i} {}", "study ".repeat(380)));
+            inputs.evidence.insert(update.message_id);
+            messages.push(update);
+        }
+        let newest = messages.last().unwrap().message_id;
+        let mut cfg = bt_core::BelltowerConfig::from_embedded().unwrap();
+        cfg.context.compaction_user_message_budget_tokens = 80;
+        let ctx = ContextAssembler::new(cfg)
+            .unwrap()
+            .with_route_limits("local", "fixture", Some(8192), Some(1024))
+            .with_inputs(inputs);
+        for force in [false, true] {
+            let plan = ctx
+                .plan_compaction(
+                    "local", "fixture", "fixture", None, &messages, force, None, None,
+                )
+                .unwrap();
+            assert!(plan.summarization_transcript.contains("[agent update]"));
+            assert!(!plan.summarization_transcript.contains("actual request"));
+            let after = ctx.build_request_with_options(
+                ConnectionId::new("local"),
+                "local",
+                "fixture",
+                None,
+                messages.clone(),
+                vec![],
+                None,
+                super::ContextBuildOptions {
+                    force_compaction: force,
+                    ..Default::default()
+                },
+            );
+            let kept = after.request.messages;
+            assert!(estimate_messages_tokens(&kept) < 7168);
+            let ids = kept.iter().map(|m| m.message_id).collect::<Vec<_>>();
+            for id in [
+                human.message_id,
+                assignment.message_id,
+                steer.message_id,
+                call.message_id,
+                result.message_id,
+                newest,
+            ] {
+                assert!(ids.contains(&id));
+            }
+            assert_eq!(ids.last(), Some(&newest));
+            assert!(after.compaction.unwrap().summary.contains("agent update"));
+        }
+    }
+
+    #[test]
     fn assembler_compacts_when_over_budget() {
         let mut config = bt_core::BelltowerConfig::from_embedded().expect("config");
         config.context.reserve_tokens = 32_700;
@@ -2612,31 +2809,36 @@ mod tests {
     }
 
     #[test]
-    fn forced_compaction_is_a_noop_when_summary_would_grow_context() {
+    fn compaction_is_a_noop_when_summary_would_grow_context() {
         let config = bt_core::BelltowerConfig::from_embedded().expect("config");
         let assembler = ContextAssembler::new(config).expect("assembler");
         let messages = vec![
-            Message::text(Role::User, "first task context"),
-            Message::text(Role::Assistant, "acknowledged"),
-            Message::text(Role::User, "latest request"),
+            Message::text(Role::User, "Hi"),
+            Message::text(Role::Assistant, "Hi"),
+            Message::text(Role::User, "Next?"),
         ];
 
-        let output = assembler.build_request_with_options(
-            ConnectionId::new("local"),
-            "openai-compatible",
-            "qwen3:latest",
-            None,
-            messages.clone(),
-            Vec::new(),
-            None,
+        for options in [
             super::ContextBuildOptions {
                 force_compaction: true,
                 ..Default::default()
             },
-        );
+            compaction_options(Some(31_000), None),
+        ] {
+            let output = assembler.build_request_with_options(
+                ConnectionId::new("local"),
+                "openai-compatible",
+                "qwen3:latest",
+                None,
+                messages.clone(),
+                Vec::new(),
+                None,
+                options,
+            );
 
-        assert!(output.compaction.is_none());
-        assert_eq!(output.request.messages, messages);
+            assert!(output.compaction.is_none());
+            assert_eq!(output.request.messages, messages);
+        }
     }
 
     fn compaction_options(
@@ -2950,6 +3152,56 @@ mod tests {
             compaction_options(Some(20_000), None),
         );
         assert!(under.compaction.is_none());
+    }
+
+    #[test]
+    fn long_tool_turn_reclaims_room_below_the_observed_trigger() {
+        let config = bt_core::BelltowerConfig::from_embedded().unwrap();
+        let window = 1_048_576;
+        let assembler = ContextAssembler::new(config).unwrap().with_route_limits(
+            "gateway",
+            "large",
+            Some(window),
+            None,
+        );
+        // Measured prompt is larger than our estimate but still fits the hard
+        // window. Previously we would keep everything or remove just one unit.
+        let mut messages: Vec<_> = (0..700)
+            .map(|_| Message::text(Role::Assistant, "abcd".repeat(1000)))
+            .collect();
+        let latest = Message::text(Role::User, "Check the next lemma.");
+        messages.push(latest.clone());
+        let estimate = estimate_messages_tokens(&messages);
+        let observed = 995_000;
+        let plan = assembler.plan_compaction(
+            "gateway",
+            "large",
+            "large",
+            None,
+            &messages,
+            false,
+            Some(observed),
+            None,
+        );
+        assert!(plan.is_some());
+        let output = assembler.build_request_with_options(
+            ConnectionId::new("test"),
+            "gateway",
+            "large",
+            None,
+            messages,
+            vec![],
+            None,
+            compaction_options(Some(observed), None),
+        );
+        let stats = output.compaction.unwrap();
+        let projected = stats.tokens_after * observed / estimate;
+        assert!(
+            projected < window * 85 / 100,
+            "still near the limit: {projected}"
+        );
+        assert_eq!(output.request.messages.last(), Some(&latest));
+        assert!(!assembler.needs_compaction("gateway", &output.request, Some(projected + 20_000)));
     }
 
     #[test]

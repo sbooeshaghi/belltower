@@ -83,6 +83,18 @@ class AccountCliTests(unittest.IsolatedAsyncioTestCase):
                 await custom(two, dict(create, if_scope=lab["scope"], key="disposable-credential-next"))
                 await custom(two, dict(target=target, action="remove", if_scope=lab["scope"]))
                 self.assertFalse(any(r.get("custom") for r in (await custom(one))["credentials"]))
+                # A registered connection follows the account to another live installation.
+                register = dict(create, default_model="lab/chat")
+                await custom(one, dict(register, default_model="  "), rejected=True)
+                await custom(one, dict(register, target=dict(target, id="OpenAI")), rejected=True)
+                await custom(one, register)
+                await custom(two, dict(register, if_scope=(await custom(two))["custom_scope"],
+                                       target=dict(target, endpoint="https://elsewhere.example/v1")), rejected=True)
+                [gateway] = [r for r in (await custom(two))["credentials"] if r.get("gateway")]
+                self.assertEqual(gateway["account_target"], target)
+                self.assertTrue(gateway["configured"])
+                self.assertEqual(gateway["source"], "opensci")
+                self.assertNotIn("custom", gateway)
                 key = b"disposable-credential-one"
                 self.assertEqual((await change(one, "set", key))["source"], "opensci")
                 row = await change(two, "status")

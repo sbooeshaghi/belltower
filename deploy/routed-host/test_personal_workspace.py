@@ -1,16 +1,18 @@
 """Exercise the native journal across an owner client and an invited text-only client."""
 import asyncio
+import json
 import os
 from functools import partial
 from pathlib import Path
 import socket
+import ssl
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import uuid
 
-from aiohttp import ClientSession
+from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
 from host import RouterIdentity
 from test_native_account import identity, approve_process, command, run
@@ -39,6 +41,8 @@ class PersonalWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         env = dict(os.environ)
         authorize = await self.enterAsyncContext(identity(self.root,env))
         env["BELLTOWER_TRUSTED_NATIVE"] = "1"
+        env.update(BELLTOWER_PROVIDER_CA_FILE=str(self.root / "router.pem"),
+                   BELLTOWER_SERVICE_CONFIG=str(config), BELLTOWER_AUTH_STORE="file")
         self.enterContext(patch.dict(os.environ,env))
         launcher = SERVER.with_name("belltower")
         await approve_process(await command(launcher, env, self.root,"login","--device-auth"),authorize)
@@ -66,7 +70,8 @@ class PersonalWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         resources = partial(gateway.worker_resources, state=self.root, server=SERVER, image="unused",
                             connection="local", worker_factory=factory)
         app = gateway.application(self.store, resources, origin=ORIGIN, signin=RouterIdentity(ORIGIN, "a"*64, ""),
-                                  initial_owner=OWNER, connection="local", credential_command=None)
+                                  initial_owner=OWNER, connection="local",
+                                  credential_command=partial(gateway.run_credential_command, launcher, self.root))
         self.client = TestClient(TestServer(app))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
@@ -74,6 +79,101 @@ class PersonalWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         self.guest = self.headers(GUEST)
         self.space = self.store.workspaces(OWNER)[0]["id"]
         self.base = "/w/" + self.space
+
+    async def test_owner_registers_gateway_on_running_host(self):
+        key = "fixture-gateway-key"
+        calls = []
+        redirected = []
+
+        async def provider(request):
+            if request.headers.get("Authorization") != "Bearer " + key:
+                raise web.HTTPUnauthorized()
+            if request.method == "GET":
+                return web.json_response({"data": [{"id": "lab/model"}, {"id": "lab/other"}]})
+            data = await request.json()
+            calls.append(data["model"])
+            chunk = {"choices": [{"index": 0, "delta": {"content": "Lab model answered"}, "finish_reason": "stop"}]}
+            return web.Response(text="data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n",
+                                content_type="text/event-stream")
+
+        async def anthropic(request):
+            if request.headers.get("x-api-key") != key or not request.headers.get("anthropic-version"):
+                raise web.HTTPUnauthorized()
+            if request.path.startswith("/redirect/"):
+                raise web.HTTPTemporaryRedirect(location="/unexpected")
+            return web.json_response({"data": [{"id": "lab/claude", "type": "model"}]})
+
+        async def unexpected(request):
+            redirected.append(request.path)
+            return web.json_response({"data": []})
+
+        api = web.Application()
+        api.router.add_get("/proxy/v1/models", provider)
+        api.router.add_post("/proxy/v1/chat/completions", provider)
+        api.router.add_get("/messages-api/v1/models", anthropic)
+        api.router.add_get("/redirect/v1/models", anthropic)
+        api.router.add_get("/unexpected", unexpected)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(self.root / "router.pem", self.root / "router.key")
+        upstream = TestServer(api)
+        await upstream.start_server(ssl=tls)
+        self.addAsyncCleanup(upstream.close)
+        target = dict(kind="model", id="Janelia", provider="openai-compatible",
+                      endpoint=str(upstream.make_url("/proxy/v1")))
+
+        async def request(path, body=None):
+            response = (await self.client.get(path, headers=self.owner) if body is None
+                        else await self.client.post(path, headers=self.owner, json=body))
+            self.assertNotIn(key, await response.text())
+            self.assertLess(response.status, 300, await response.text())
+            return await response.json() if response.status != 202 else None
+
+        admin = "/api/admin/credentials"
+        catalog = self.base + "/connections?refresh=true"
+        self.assertNotIn("Janelia", [c["id"] for c in (await request(catalog))["connections"]])
+        add = dict(target=target, if_scope=(await request(admin))["custom_scope"], key=key)
+        denied = await self.client.post(admin + "/custom", headers=self.guest, json=dict(add, action="discover"))
+        self.assertEqual(denied.status, 404)
+        alt = dict(target, id="Messages", provider="anthropic", endpoint=str(upstream.make_url("/messages-api")))
+        self.assertEqual((await request(admin + "/custom", dict(add, target=alt, action="discover")))["models"],
+                         ["lab/claude"])
+        alt["endpoint"] = str(upstream.make_url("/redirect"))
+        failed = await self.client.post(admin + "/custom", headers=self.owner,
+                                        json=dict(add, target=alt, action="discover"))
+        self.assertGreaterEqual(failed.status, 400)
+        self.assertNotIn(key, await failed.text())
+        self.assertFalse(redirected)
+        self.assertFalse(any(row["id"] == "Messages" for row in (await request(admin))["credentials"]))
+        found = await request(admin + "/custom", dict(add, action="discover"))
+        self.assertEqual(found["models"], ["lab/model", "lab/other"])
+        self.assertEqual(calls, [])
+        saved = await request(admin + "/custom", dict(add, action="set", default_model="lab/other"))
+        self.assertTrue(saved["credential"]["gateway"])
+        [connection] = [c for c in (await request(catalog))["connections"] if c["id"] == "Janelia"]
+        self.assertEqual(connection["default_model"], "lab/other")
+        inventory = await request(self.base + "/models/connections/Janelia")
+        self.assertTrue(inventory["connections"][0]["probe_ready"])
+        created = await request(self.base + "/sessions", dict(connection_id="Janelia", audience=[],
+                                display_name="Private model", model_id="lab/model"))
+        self.assertEqual(created["session"]["connection_id"], "Janelia")
+        path = self.base + "/sessions/" + created["session"]["session_id"]
+        message = {"role": "User", "parts": [{"Text": {"text": "Hello"}}], "message_id": str(uuid.uuid4()),
+                   "created_at": [2026, 1, 0, 0, 0, 0, 0, 0, 0]}
+        await request(path + "/message", dict(branch_id=created["branch"]["branch_id"], message=message))
+        for _ in range(100):
+            if "Lab model answered" in json.dumps(await request(path + "/chat/window")):
+                break
+            await asyncio.sleep(.05)
+        else:
+            self.fail("Expected the streamed gateway reply in the hosted chat")
+        self.assertEqual(set(calls), {"lab/model"})
+        manage = admin + "/model/Janelia/"
+        key = "fixture-rotated-key"
+        updated = await request(manage + "set", dict(if_scope=saved["credential"]["scope"], key=key))
+        scope = dict(if_scope=updated["credential"]["scope"])
+        self.assertTrue((await request(manage + "test", scope))["tested"])
+        await request(manage + "remove", scope)
+        self.assertNotIn("Janelia", [c["id"] for c in (await request(catalog))["connections"]])
 
     @unittest.skipUnless(SERVER.with_name("bt-tui").is_file(), "Build the terminal client")
     async def test_terminal_and_service_check_independent_access_to_the_same_server(self):

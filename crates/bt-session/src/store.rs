@@ -1354,8 +1354,25 @@ impl SqliteSessionStore {
         let cancellation_seq_id = exhausted
             .then(|| Self::append_event_in_tx(&tx, cancellation))
             .transpose()?;
+        // A larger allowance releases only budget stops. An operator stop,
+        // even one preceding a budget marker, still requires explicit action.
+        let id = configuration.session_id;
+        let cleared = if !exhausted && Self::cancel_requested_in_tx(&tx, id)? && !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events
+                WHERE session_id=?1 AND event_kind='session.cancelled'
+                AND seq_id > COALESCE((SELECT MAX(seq_id) FROM events
+                    WHERE session_id=?1 AND event_kind='session.cancel.cleared'), 0)
+                AND json_extract(event_json,'$.payload.SessionCancelled.reason') IS NOT 'budget_exhausted')",
+            [id.to_string()], |row| row.get::<_,bool>(0)
+        ).map_err(storage_error)? {
+            let clear = EventEnvelope::new(id, configuration.branch_id, SpanKind::Agent,
+                EventPayload::SessionCancelCleared {reason: "budget renewed".into()});
+            let seq = Self::append_event_in_tx(&tx,&clear)?;
+            Some((clear,seq))
+        } else { None };
         tx.commit().map_err(storage_error)?;
         Ok(CommittedBudgetConfiguration {
+            cleared,
             configuration_seq_id,
             cancellation_seq_id,
             exhausted,
@@ -1920,6 +1937,28 @@ impl SqliteSessionStore {
             return Ok(ContinuationClaim::Stale);
         }
         let message: RelatedSessionMessage = serde_json::from_str(&message_json)?;
+        // A late sibling report must not restart paid work after a billing
+        // stop, including after restart. Keep it pending for an explicit turn.
+        let stopped = tx.query_row(
+            "SELECT t.finish_reason, old.connection_id = current.connection_id
+             FROM turn_projection t
+             JOIN session_settings_revision_projection old
+               ON old.session_id = t.session_id AND old.settings_revision_id = t.settings_revision_id
+             JOIN session_settings_revision_projection current
+               ON current.session_id = t.session_id AND current.settings_revision_id = ?3
+             WHERE t.session_id = ?1 AND t.branch_id = ?2
+             ORDER BY t.event_seq_start DESC LIMIT 1",
+            params![session_id.to_string(), message.destination_branch_id.to_string(), expected_settings_revision_id],
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?)),
+        ).optional().map_err(storage_error)?;
+        if let Some((Some(code), true)) = stopped
+            && matches!(
+                bt_core::ProviderLimit::from_code(&code),
+                Some(bt_core::ProviderLimit::Billing | bt_core::ProviderLimit::CreditWait)
+            )
+        {
+            return Ok(ContinuationClaim::Busy);
+        }
         let claimed_turn_id = events.first().and_then(|event| match &event.payload {
             EventPayload::RelatedSessionMessageResolved {
                 message_id: event_message_id,
@@ -2267,8 +2306,19 @@ impl SqliteSessionStore {
                 if scope.exhausted(at) {
                     if retry.is_some() {
                         let seconds = (at - now).as_seconds_f64().ceil();
-                        return Err(BelltowerError::ProviderBusy(format!(
-                            "The provider is busy. Retrying in {seconds}s would exceed the task budget."
+                        let reason = chunk_event
+                            .attributes
+                            .get(bt_core::PROVIDER_RETRY_REASON_ATTRIBUTE)
+                            .and_then(|v| v.as_str())
+                            .and_then(bt_core::ProviderLimit::from_code)
+                            .unwrap_or(bt_core::ProviderLimit::Busy);
+                        let why = if reason == bt_core::ProviderLimit::CreditWait {
+                            "Waiting for provider credits to settle"
+                        } else {
+                            "Waiting for the provider"
+                        };
+                        return Err(reason.error(format!(
+                            "{why} for {seconds}s would exceed the task budget."
                         )));
                     }
                     return Err(BelltowerError::InvalidState(
@@ -2823,6 +2873,8 @@ impl SqliteSessionStore {
 
     /// Latest visible incoming message on each root chat's default branch.
     /// Read heads use canonical event sequences, including after a projection rebuild.
+    /// An assistant can write progress and tool calls as separate messages.
+    /// Only a successful turn makes its final reply eligible for notification.
     pub fn chat_activity(&self, participant: &bt_core::ParticipantName) -> Result<ChatActivity> {
         let mut query = self
             .connection
@@ -2831,8 +2883,13 @@ impl SqliteSessionStore {
                 SELECT e.seq_id FROM events e
                 JOIN message_projection m ON m.event_id=e.event_id
                 JOIN branches b ON b.branch_id=e.branch_id AND b.is_default=1
+                JOIN execution_event_index i ON i.seq_id=e.seq_id
                 WHERE e.session_id=s.session_id AND e.event_kind='message.appended'
-                  AND (m.role='Assistant' OR
+                  AND ((m.role='Assistant' AND (i.turn_id IS NULL OR EXISTS (
+                           SELECT 1 FROM turn_projection t
+                           WHERE t.session_id=e.session_id AND t.turn_id=i.turn_id
+                             AND t.status='completed'
+                       ))) OR
                        (m.role='User' AND json_extract(m.content_json,'$.participant') <> ?1))
                   AND EXISTS (SELECT 1 FROM json_each(m.content_json,'$.parts') p
                               WHERE length(trim(json_extract(p.value,'$.Text.text'))) > 0

@@ -1,4 +1,5 @@
 use super::{CredentialStore, EphemeralStore, FileStore};
+use crate::CredentialInput;
 use bt_core::{Credentials, Result};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -59,6 +60,23 @@ impl AutoStore {
         Self { ephemeral, file }
     }
 
+    fn writer(&self, connection_id: &str) -> Result<&dyn CredentialStore> {
+        #[cfg(feature = "keychain-backend")]
+        if let Ok(entries) = self.keychain.list()
+            && (entries.iter().any(|id| id == connection_id)
+                || !self
+                    .file
+                    .list_stored()?
+                    .iter()
+                    .any(|id| id == connection_id))
+        {
+            return Ok(self.keychain.as_ref());
+        }
+        #[cfg(not(feature = "keychain-backend"))]
+        let _ = connection_id;
+        Ok(self.file.as_ref())
+    }
+
     fn preferred_write_label(&self) -> String {
         #[cfg(feature = "keychain-backend")]
         if self.keychain.list().is_ok() {
@@ -109,23 +127,13 @@ impl CredentialStore for AutoStore {
     }
 
     fn store(&self, connection_id: &str, credentials: Credentials) -> Result<()> {
-        #[cfg(feature = "keychain-backend")]
-        {
-            let keychain_entries = self.keychain.list();
-            if keychain_entries
-                .as_ref()
-                .is_ok_and(|entries| entries.iter().any(|entry| entry == connection_id))
-            {
-                return self.keychain.store(connection_id, credentials);
-            }
-            if self.file.list()?.iter().any(|entry| entry == connection_id) {
-                return self.file.store(connection_id, credentials);
-            }
-            if keychain_entries.is_ok() {
-                return self.keychain.store(connection_id, credentials);
-            }
-        }
-        self.file.store(connection_id, credentials)
+        self.writer(connection_id)?
+            .store(connection_id, credentials)
+    }
+
+    fn store_input(&self, connection_id: &str, input: CredentialInput) -> Result<()> {
+        self.writer(connection_id)?
+            .store_input(connection_id, input)
     }
 
     fn delete(&self, connection_id: &str) -> Result<bool> {

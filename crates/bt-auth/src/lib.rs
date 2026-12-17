@@ -74,33 +74,12 @@ pub enum CredentialInput {
     CommandReference(String),
 }
 
-impl CredentialInput {
-    #[must_use]
-    pub fn into_spec(self) -> String {
-        match self {
-            Self::Literal(secret) => secret,
-            Self::EnvReference(env_var) => env_var,
-            Self::CommandReference(command) => format!("!{command}"),
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum StoredSecretSource {
     Literal,
     EnvReference,
     CommandReference,
-}
-
-impl StoredSecretSource {
-    fn from_input(input: &CredentialInput) -> Self {
-        match input {
-            CredentialInput::Literal(_) => Self::Literal,
-            CredentialInput::EnvReference(_) => Self::EnvReference,
-            CredentialInput::CommandReference(_) => Self::CommandReference,
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -144,6 +123,9 @@ impl CredentialResolver {
         &self,
         connection: &ConnectionDescriptor,
     ) -> Result<Option<(ResolvedCredential, bool)>> {
+        if connection.account_only() {
+            return Ok(None);
+        }
         if let Some(credential) = self.store.load_with_origin(connection.id.0.as_str())?
             && credential.0.is_local()
         {
@@ -163,8 +145,9 @@ impl CredentialResolver {
         &self,
         connection: &ConnectionDescriptor,
     ) -> Result<Option<ResolvedCredential>> {
-        if let Some(credential) = vault::resolve(connection).await? {
-            return Ok(Some(credential));
+        let account_key = vault::resolve(connection).await?;
+        if connection.account_only() || account_key.is_some() {
+            return Ok(account_key);
         }
         if let Some(credential) = self.resolve_from_auth_store_fresh(connection).await? {
             return Ok(Some(credential));
@@ -228,6 +211,9 @@ impl CredentialResolver {
         &self,
         connection: &ConnectionDescriptor,
     ) -> Result<Option<ResolvedCredential>> {
+        if connection.account_only() {
+            return Ok(None);
+        }
         Ok(self
             .store
             .load(connection.id.0.as_str())?
@@ -388,10 +374,16 @@ impl From<Credentials> for StoredCredential {
 
 impl StoredCredential {
     fn from_input(input: CredentialInput) -> Self {
-        let source = StoredSecretSource::from_input(&input);
+        // The source tag already identifies commands. Only untagged entries
+        // use a leading '!' to distinguish commands from literal secrets.
+        let (source, secret) = match input {
+            CredentialInput::Literal(value) => (StoredSecretSource::Literal, value),
+            CredentialInput::EnvReference(name) => (StoredSecretSource::EnvReference, name),
+            CredentialInput::CommandReference(cmd) => (StoredSecretSource::CommandReference, cmd),
+        };
         Self {
             kind: CredentialKind::ApiKey,
-            secret: input.into_spec(),
+            secret,
             refresh_secret: None,
             metadata: CredentialMetadata::default(),
             source: Some(source),
@@ -499,34 +491,7 @@ pub fn store_credential(
     explicit_mode: Option<CredentialStoreMode>,
 ) -> Result<String> {
     let configured = configured_credential_store(explicit_mode)?;
-    match configured.mode() {
-        CredentialStoreMode::File => {
-            let file = FileAuthStore::default();
-            file.store_credential_input_sync(provider, input)?;
-        }
-        _ => {
-            let secret = match input {
-                CredentialInput::Literal(secret) => resolve_literal_secret(&secret)?,
-                CredentialInput::EnvReference(name) => resolve_env_var(&name)?,
-                CredentialInput::CommandReference(command) => resolve_command_reference(&command)?,
-            };
-            let Some(secret) = secret else {
-                return Err(BelltowerError::Auth(format!(
-                    "no secret value resolved for `{provider}`"
-                )));
-            };
-            configured.store().store(
-                provider,
-                Credentials {
-                    provider: provider.to_owned(),
-                    kind: CredentialKind::ApiKey,
-                    secret,
-                    refresh_secret: None,
-                    metadata: CredentialMetadata::default(),
-                },
-            )?;
-        }
-    }
+    configured.store().store_input(provider, input)?;
     Ok(configured.summary().to_owned())
 }
 
@@ -880,6 +845,43 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn account_gateway_never_inherits_a_local_key_by_name() {
+        let (_temp, store) = temp_store();
+        store
+            .store(
+                "lab",
+                Credentials {
+                    provider: "lab".into(),
+                    kind: CredentialKind::ApiKey,
+                    secret: "only-for-the-old-local-connection".into(),
+                    refresh_secret: None,
+                    metadata: CredentialMetadata::default(),
+                },
+            )
+            .unwrap();
+        let resolver = CredentialResolver::with_store(store);
+        let mut target = super::vault::AccountTarget {
+            kind: super::vault::KeyKind::Model,
+            id: "lab".into(),
+            provider: "openai-compatible".into(),
+            endpoint: "https://models.example.org/institute/v1".into(),
+        };
+        let connection = target.model_connection(Some("lab/chat")).unwrap();
+        assert!(resolver.resolve(&connection).unwrap().is_none());
+        assert!(resolver.resolve_fresh(&connection).await.unwrap().is_none());
+        assert!(!resolver.detect(&connection).unwrap().found);
+        assert!(target.model_connection(Some("bad\nmodel")).is_none());
+        for endpoint in [
+            "http://lab.example",
+            "https://user@lab.example",
+            "https://lab.example?key=value",
+        ] {
+            target.endpoint = endpoint.into();
+            assert!(target.model_connection(Some("lab/chat")).is_none());
+        }
+    }
+
     fn chatgpt_connection() -> ConnectionDescriptor {
         ConnectionDescriptor {
             id: ConnectionId::new("chatgpt"),
@@ -994,6 +996,28 @@ mod tests {
             .expect("credential");
         assert!(!credential.secret.is_empty());
         assert!(credential.source.contains("env:HOME"));
+    }
+
+    #[test]
+    fn file_store_round_trips_a_command_reference() {
+        let (temp, store) = temp_store();
+        let executable = if cfg!(windows) { "echo" } else { "printf" };
+        let command = format!("{executable} test-key");
+        store_credential_for_test(
+            &store,
+            "openai",
+            CredentialInput::CommandReference(command.clone()),
+        );
+
+        let reopened = FileAuthStore::new(temp.path().join("auth.json"));
+        let credential = reopened
+            .load("openai")
+            .expect("load")
+            .expect("command output");
+        assert_eq!(credential.secret, "test-key");
+        assert!(credential.source.contains("command"));
+        let stored = reopened.get_credentials_sync("openai").unwrap().unwrap();
+        assert_eq!(stored.secret, command);
     }
 
     #[test]
@@ -1244,7 +1268,7 @@ mod tests {
 
     fn store_credential_for_test(store: &FileAuthStore, provider: &str, input: CredentialInput) {
         store
-            .store_credential_input_sync(provider, input)
+            .store_input(provider, input)
             .expect("store credential");
     }
 }

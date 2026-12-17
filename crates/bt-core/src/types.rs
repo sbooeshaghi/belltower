@@ -1287,6 +1287,11 @@ pub struct ConnectionDescriptor {
 }
 
 impl ConnectionDescriptor {
+    /// A gateway registered through OpenSci must never inherit local secrets by name.
+    pub fn account_only(&self) -> bool {
+        self.auth_sources == ["special:opensci"]
+    }
+
     /// Use the official OpenAI profile on its API origin; compatible servers retain their own.
     pub fn provider_profile(&self) -> &str {
         if self.provider == "openai-compatible"
@@ -1729,13 +1734,21 @@ pub struct SessionBudgetScope {
 
 impl SessionBudgetScope {
     pub fn exhausted(&self, now: OffsetDateTime) -> bool {
-        self.deadline.is_some_and(|deadline| now >= deadline)
-            || self.max_cost_usd.is_some_and(|limit| {
+        self.reached_limit(now).is_some()
+    }
+
+    pub fn reached_limit(&self, now: OffsetDateTime) -> Option<crate::BudgetLimit> {
+        if self.deadline.is_some_and(|deadline| now >= deadline) {
+            return Some(crate::BudgetLimit::Time);
+        }
+        self.max_cost_usd
+            .is_some_and(|limit| {
                 limit
                     .to_string()
                     .parse::<crate::Decimal>()
                     .map_or(true, |limit| self.settled_usd >= limit)
             })
+            .then_some(crate::BudgetLimit::Spend)
     }
 }
 

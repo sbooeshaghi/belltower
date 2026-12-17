@@ -29,7 +29,7 @@ const guestRequests = new Set(), invitedChats = new Set([labChat]);
 const keyTarget = {kind:'model',id:'openrouter',provider:'openrouter',endpoint:'https://openrouter.ai/api/v1'};
 let modelKey = {scope:'a'.repeat(64),kind:'model',id:'openrouter',label:'OpenRouter',configured:false,stored:false,writable:true,account_available:false,account_target:keyTarget};
 let grants = 0;
-let catalogRequests = 0;
+let catalogRequests = 0, gatewayRegistered = false;
 let duplicateName = false, textOnly = false, pending = [], exactCall, readiness = 'ready', peer, workspaceError;
 let archives = [];
 let limits = {folder_mib:8192,reserve_mib:1024};
@@ -146,8 +146,11 @@ try {
       return json({sessions:chats.map(chat => ({updated_at:space === first ? '2026-12-01' : '2026-12-03',...chat})),
         members,incoming:{},direct_incoming:{},direct_updated:{[lior]:'2026-12-02'}});
     }
-    if (part === 'connections') return json({connections:[{id:'openrouter',default_model:'lab/default'}]});
+    if (part === 'connections') return json({connections:[{id:'openrouter',default_model:'lab/default'},
+      ...(gatewayRegistered && subject === owner ? [{id:'Janelia',default_model:'lab/managed'}] : [])]});
     if (part === 'models') {
+      if (path.endsWith('/connections/Janelia')) return json({connections:[{provider:'openai-compatible',
+        default_model:'lab/managed',probe_ready:true,models:[{model_id:'lab/managed'}]}]});
       if (path.endsWith('/endpoints')) {
         if (readiness === 'missing_auth') return intercept.fulfill({status:403});
         return json({endpoints:[{provider:'Test provider',tag:'test-provider',supported_parameters:['reasoning']}]});
@@ -432,7 +435,7 @@ try {
     if (guest) {
       await actions.getByText('Waiting for the host owner to review the tool request.').waitFor();
       assert.equal(await actions.getByRole('button').count(),0);
-      const model = page.getByRole('button',{name:'Model: lab/default'});
+      const model = page.getByRole('button',{name:'Model: openrouter · lab/default'});
       assert.equal(await model.isDisabled(),true);
       // The same live turn and measured usage give full collaborators Stop and Limits.
       await page.locator('#agent-activity').getByText('Awaiting approval').waitFor();
@@ -1084,6 +1087,18 @@ try {
   assert.equal(roots.at(-1).root.provider_endpoint,'test-provider');
   assert.equal(posts.at(-1).space,second);
   assert.deepEqual(roots.at(-1).data.audience,[],'A fresh draft is private by default');
+
+  gatewayRegistered = true; // Added on another machine after this hosted page was loaded.
+  await page.locator('#new-chat').click();
+  await page.locator('#draft-input').fill('Compare measurements');
+  await page.locator('#draft-model').click();
+  await page.locator('#model-connection').selectOption('Janelia');
+  await page.locator('#model-list').getByRole('button',{name:'lab/managed'}).click();
+  await page.locator('#draft-send').click();
+  await page.waitForURL('**/*task=*');
+  assert.equal(roots.at(-1).data.connection_id,'Janelia','The first request must select the gateway');
+  assert.equal(roots.at(-1).data.model_id,'lab/managed');
+  assert.equal(roots.at(-1).root.provider_endpoint,null,'A gateway never inherits the previous OpenRouter route');
 
   // Hold acknowledgments while the author moves between roots in the same workspace.
   const submittedId = roots.at(-1).root.session_id;

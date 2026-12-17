@@ -3147,7 +3147,19 @@ fn provider_wait_is_visible_until_the_next_attempt() {
         chunk(1).with_attribute(bt_core::PROVIDER_RETRY_ATTRIBUTE, until.into()),
     );
     assert!(lines_to_text(&shell_aux_lines(&app, 100)).contains("Provider busy · retrying in"));
-    app.apply_stream_event(chunk(2));
+    app.apply_stream_event(
+        chunk(2)
+            .with_attribute(bt_core::PROVIDER_RETRY_ATTRIBUTE, until.into())
+            .with_attribute(
+                bt_core::PROVIDER_RETRY_REASON_ATTRIBUTE,
+                "provider_credit_wait".into(),
+            ),
+    );
+    assert!(
+        lines_to_text(&shell_aux_lines(&app, 100))
+            .contains("Waiting for credits to settle · retrying in")
+    );
+    app.apply_stream_event(chunk(3));
     assert_eq!(app.task_status.as_ref().unwrap().header, "Working");
 }
 
@@ -4119,6 +4131,8 @@ fn usage_distinguishes_task_charges_from_a_single_session() {
             parent_session_id: None,
             usage: usage.clone(),
             budget: None,
+            last_prompt_tokens: None,
+            reached_limits: Vec::new(),
         }],
     };
     usage.calls = 2;
@@ -4135,6 +4149,8 @@ fn usage_distinguishes_task_charges_from_a_single_session() {
         parent_session_id: Some(root),
         usage,
         budget: None,
+        last_prompt_tokens: None,
+        reached_limits: Vec::new(),
     });
     let execution = SessionExecutionInspection {
         session_id: root,

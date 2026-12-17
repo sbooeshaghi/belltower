@@ -30,6 +30,47 @@ pub struct AccountTarget {
 }
 
 impl AccountTarget {
+    /// A key saved for a matching, externally configured endpoint is not by
+    /// itself permission to add a provider. Registration includes a model.
+    pub fn valid_model(model: &str) -> bool {
+        !model.is_empty()
+            && model.len() <= 512
+            && model.trim() == model
+            && !model.chars().any(char::is_control)
+    }
+
+    pub fn model_connection(&self, model: Option<&str>) -> Option<ConnectionDescriptor> {
+        if self.kind != KeyKind::Model
+            || !matches!(self.provider.as_str(), "openai-compatible" | "anthropic")
+            || !self
+                .id
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            || model.is_some_and(|m| !Self::valid_model(m))
+            || self.endpoint.contains(['@', '\\'])
+        {
+            return None;
+        }
+        let connection = ConnectionDescriptor {
+            id: bt_core::ConnectionId::new(self.id.clone()),
+            provider: self.provider.clone(),
+            base_url: url::Url::parse(&self.endpoint).ok()?,
+            default_model: model.unwrap_or_default().to_owned(),
+            auth_methods: vec![bt_core::ConnectionAuthMethodDescriptor {
+                id: "api_key".into(),
+                kind: AuthMethodKind::ApiKey,
+                label: "API key".into(),
+                source_hint: None,
+                supports_refresh: false,
+            }],
+            auth_sources: vec!["special:opensci".to_owned()],
+            model_fallbacks: vec![],
+            discoverable_model_selectors: vec![],
+        };
+        (Self::for_connection(&connection).as_ref() == Some(self)).then_some(connection)
+    }
+
     pub fn for_connection(connection: &ConnectionDescriptor) -> Option<Self> {
         let target = ApiKeyTarget::for_connection(connection)?;
         if connection.id.0 == "local"
@@ -71,11 +112,24 @@ impl AccountTarget {
 pub(crate) struct Grant {
     target: AccountTarget,
     allowed: bool,
+    default_model: Option<String>,
 }
 static INVENTORY: RwLock<Vec<Grant>> = RwLock::new(Vec::new());
 
 pub(crate) fn update(keys: &[Grant], other: &[Grant]) {
     *INVENTORY.write().expect("grant inventory") = keys.iter().chain(other).cloned().collect();
+    bt_core::register_account_models(|| {
+        INVENTORY
+            .read()
+            .expect("grant inventory")
+            .iter()
+            .filter_map(|grant| {
+                grant
+                    .target
+                    .model_connection(Some(grant.default_model.as_deref()?))
+            })
+            .collect()
+    });
 }
 
 pub fn inventory() -> Vec<AccountTarget> {
@@ -106,6 +160,7 @@ pub fn allowed(connection: &ConnectionDescriptor) -> bool {
 
 pub enum Change<'a> {
     Save(&'a str),
+    Register { key: &'a str, model: &'a str },
     Allow,
     Disconnect,
     Delete,
@@ -116,6 +171,11 @@ pub async fn change(target: &AccountTarget, change: Change<'_>) -> Result<()> {
     let session = account.require().await?;
     let mut body = json!({"target":target});
     let action = match change {
+        Change::Register { key, model } => {
+            body["key"] = json!(key);
+            body["default_model"] = json!(model);
+            "register"
+        }
         Change::Save(key) => {
             body["key"] = json!(key);
             "save"

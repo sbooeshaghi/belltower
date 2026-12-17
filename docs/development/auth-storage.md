@@ -43,6 +43,21 @@ In `auto` mode, writes follow the available local store.
 - otherwise writes go to file storage
 - auto mode does not silently migrate an existing file credential into keychain
 
+When file storage is selected, including through automatic fallback,
+`--api-key-command` stores the command and `--api-key-env` stores the variable
+name. The file records the source type separately. Only older entries without
+a source type use `!` to identify a command. The controller caches command
+results for its process lifetime. Restart it after rotating the underlying key.
+Use `--storage file` explicitly when the credential must remain a reference
+on a machine with a keychain. Keychain storage saves the resolved value.
+
+If a previous CLI saved an unusable command reference, repeat
+`belltower provider connect <id> --storage file --api-key-command '<command>'`
+with the corrected CLI, then run `belltower credentials test model <id>`.
+Use a trusted command that prints only the key. Keep the key itself out of
+the command line. A matching approved OpenSci key takes precedence over local
+references.
+
 ## Operator Truth
 
 - `belltower doctor`

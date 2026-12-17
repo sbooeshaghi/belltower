@@ -151,7 +151,7 @@ impl Provider for AnthropicProvider {
     ) -> BoxFuture<'_, Result<BoxStream<Result<CompletionChunk>>>> {
         Box::pin(async move {
             request.validate_image_inputs()?;
-            let route = self.routes.route(&request);
+            let route = self.routes.route(&request, &self.provider_id);
             if let Some(tag) = &request.provider_endpoint {
                 bt_core::model_capability::validate_provider_endpoint("anthropic", tag)?;
             }

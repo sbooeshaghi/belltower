@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
-import {imageInput, agentActivity, providerWait, recoveryEvent, budgetScopes, budgetValues, fixedRate, routeRange, formatRange, tokenPrice, reasoningCoverage, modelRawReasoning, providerReasoning, usagePrice, taskUsage, sortedRows, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
+import {limitNotice, promptSize, imageInput, agentActivity, providerWait, recoveryEvent, budgetScopes, budgetValues, fixedRate, routeRange, formatRange, tokenPrice, reasoningCoverage, modelRawReasoning, providerReasoning, usagePrice, taskUsage, sortedRows, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
 
 test('the event stream resumes from the last applied event after disconnect', async t => {
   const requests = [];
@@ -410,6 +410,12 @@ test('budget edits preserve other controls and list only applicable ancestor sco
 test('the host deadline drives a countdown and only the latest paused turn offers recovery', () => {
   assert.equal(providerWait(32001, 1), 'Provider busy · retrying in 32s');
   assert.equal(providerWait(32001, 32002), 'Waiting for provider');
+  assert.equal(providerWait(120001, 1, 'provider_credit_wait'), 'Waiting for credits to settle · retrying in 120s');
+  for (const reason of ['provider_credit_wait', 'provider_billing']) {
+    const end = {event_id:'paused', branch_id:1, payload:{TurnFinished:{finish_reason:reason}}};
+    assert.equal(recoveryEvent([end], 1), 'paused');
+    assert.equal(recoveryEvent([end, {branch_id:1,payload:{TurnStarted:{}}}], 1), null);
+  }
   const events = [{event_id:'busy',branch_id:1,payload:{TurnFinished:{finish_reason:'provider_busy'}}}];
   assert.equal(recoveryEvent(events, 1), 'busy');
   assert.equal(recoveryEvent(events, 2), null);
@@ -418,4 +424,23 @@ test('the host deadline drives a countdown and only the latest paused turn offer
   assert.equal(recoveryEvent(events, 1), 'reply');
   events.push({event_id:'next',branch_id:1,payload:{TurnStarted:{}}});
   assert.equal(recoveryEvent(events, 1), null);
+});
+
+test('last prompt size stays per agent, and only spend and time reach children', () => {
+  const root = {session_id:'main',usage:{calls:3,tokens:4000},last_prompt_tokens:133,
+    budget:{max_tokens:10},reached_limits:['tokens']};
+  const child = {session_id:'child',parent_session_id:'main',usage:{calls:1,tokens:2000}};
+  const snapshot = {sessions:[root,child]};
+  assert.equal(promptSize(root), 'Last prompt · 133 tokens');
+  assert.equal(promptSize(child), 'Last prompt size unavailable');
+  assert.equal(limitNotice(snapshot,'main'), 'Token limit reached');
+  assert.equal(limitNotice(snapshot,'child'), '');
+  assert.deepEqual(budgetScopes(snapshot,'main',true), []);
+  root.budget.max_cost_usd = 1;
+  root.reached_limits.push('spend');
+  assert.equal(limitNotice(snapshot,'child'), 'Inherited spend limit reached');
+  assert.deepEqual(budgetValues('1','',root.budget,{tokens:'',turns:'3'}),{max_cost_usd:1,max_turns:3});
+  assert.deepEqual(budgetValues('','',null,{tokens:'0',turns:''}),{max_tokens:0});
+  assert.throws(() => budgetValues('','',{}, {tokens:'2.1'}),/whole number/);
+  assert.throws(() => budgetValues('','',{}, {turns:'4294967296'}),/whole number/);
 });

@@ -10,7 +10,7 @@ pub use file::FileStore;
 #[cfg(feature = "keychain-backend")]
 pub use keychain::KeychainStore;
 
-use crate::ResolvedCredential;
+use crate::{CredentialInput, ResolvedCredential, StoredCredential};
 use bt_core::{BelltowerError, CredentialMetadata, Credentials, Result};
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -103,6 +103,23 @@ pub trait CredentialStore: Send + Sync {
         self.list()
     }
     fn store(&self, connection_id: &str, credentials: Credentials) -> Result<()>;
+    /// Defer resolving a reference until the selected backend needs its value.
+    fn store_input(&self, connection_id: &str, input: CredentialInput) -> Result<()> {
+        let entry = StoredCredential::from_input(input);
+        let secret = entry.resolve_secret()?.ok_or_else(|| {
+            BelltowerError::Auth(format!("no secret value resolved for `{connection_id}`"))
+        })?;
+        self.store(
+            connection_id,
+            Credentials {
+                provider: connection_id.to_owned(),
+                kind: entry.kind,
+                secret,
+                refresh_secret: None,
+                metadata: CredentialMetadata::default(),
+            },
+        )
+    }
     fn delete(&self, connection_id: &str) -> Result<bool>;
     fn list(&self) -> Result<Vec<String>>;
     fn label(&self) -> String;
@@ -234,6 +251,10 @@ where
 
     fn store(&self, connection_id: &str, credentials: Credentials) -> Result<()> {
         self.as_ref().store(connection_id, credentials)
+    }
+
+    fn store_input(&self, connection_id: &str, input: CredentialInput) -> Result<()> {
+        self.as_ref().store_input(connection_id, input)
     }
 
     fn delete(&self, connection_id: &str) -> Result<bool> {

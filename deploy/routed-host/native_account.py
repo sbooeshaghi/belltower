@@ -79,10 +79,15 @@ class NativeAccounts:
                 "SELECT target FROM native_key_exclusions WHERE installation=?", (installation,)
             )
         }
-        return [
-            dict(target=t, allowed=encoded(t) not in excluded)
-            for t in self.vault.targets(subject)
-        ]
+        models = self.vault.models(subject)
+        rows = []
+        for target in self.vault.targets(subject):
+            name = encoded(target)
+            row = dict(target=target, allowed=name not in excluded)
+            if name in models:
+                row["default_model"] = models[name]
+            rows.append(row)
+        return rows
 
     def session_keys(self, subject, installation):
         # Only model and search keys belong to the runtime provider schema.
@@ -360,7 +365,7 @@ class NativeAccounts:
             web.get(BASE, page),
             web.post(
                 BASE
-                + "/{action:start|poll|cancel|confirm|status|refresh|logout|devices|forget|web|handoff|claim|list|save|allow|disconnect|remove|key}",
+                + "/{action:start|poll|cancel|confirm|status|refresh|logout|devices|forget|web|handoff|claim|list|save|register|allow|disconnect|remove|key}",
                 native,
             ),
         ]
@@ -393,7 +398,9 @@ class NativeAccounts:
         if action == "remove":
             self.vault.remove(subject, target)
         else:
-            if action == "save":
+            if action == "register":
+                self.vault.save(subject, target, body.get("key"), body.get("default_model") or "")
+            elif action == "save":
                 self.vault.save(subject, target, body.get("key"))
             else:
                 self.vault.revision(subject, target)

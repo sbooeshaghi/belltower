@@ -128,6 +128,16 @@ impl Drop for ActiveTurnCancellation<'_> {
 pub(crate) use context::TurnContextSummarizationPlan;
 
 impl BelltowerRuntime {
+    /// Unrestricted controllers follow account registrations while running.
+    /// A pinned controller keeps its startup catalog.
+    #[must_use]
+    pub fn with_account_models(mut self, follow: bool) -> Self {
+        if follow {
+            self.connections.follow_account();
+        }
+        self
+    }
+
     /// Supply the adapter projection for offline context preparation.
     #[must_use]
     pub fn with_replay_sizer_for_profile(

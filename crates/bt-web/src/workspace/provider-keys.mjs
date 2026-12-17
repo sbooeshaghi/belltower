@@ -48,6 +48,7 @@ function secretForm(label, submitLabel, onSubmit, onCancel) {
 
 const names = {openai:'OpenAI', anthropic:'Anthropic', openrouter:'OpenRouter', kimi:'Kimi',
   local:'Local server', ollama:'Ollama', exa:'Exa'};
+export const providerName = id => Object.hasOwn(names,id) ? names[id] : id;
 function providerRow(initial, client, signal, modelCredentialsChanged, desktop, reload) {
   let row = initial;
   const item = element('tbody', null, 'provider-key-row');
@@ -83,8 +84,8 @@ function providerRow(initial, client, signal, modelCredentialsChanged, desktop, 
       row.account ? 'OpenSci' : row.source === 'external' ? 'Managed externally' :
       row.configured ? (desktop ? 'On this Mac' : 'On this host') : row.locked ? 'Saved in Keychain' :
       row.stored ? 'Unavailable' : row.account_available ? 'Disconnected on this device' : 'Not set';
-    identity.replaceChildren(element('strong', names[row.id] || row.label));
-    if (row.custom) identity.append(element('small',row.account_target.endpoint));
+    identity.replaceChildren(element('strong', providerName(row.id)));
+    if (row.custom || row.gateway) identity.append(element('small',row.account_target.endpoint));
     stateCell.textContent = state;
     showEditor();
     actions.replaceChildren();
@@ -107,8 +108,10 @@ function providerRow(initial, client, signal, modelCredentialsChanged, desktop, 
     if (row.configured) actions.append(button('Test', () => act('test'), 'text-button'));
     if (row.stored && row.writable) actions.append(button('Remove', () => {
       status.textContent = '';
-      const confirm = control('Remove key', () => act('remove'));
-      showEditor(element('span', row.account ? 'Delete the OpenSci key for '+row.label+' from all installations?' : 'Remove the stored key for '+row.label+'?'), confirm, control('Cancel', cancel));
+      const confirm = control(row.gateway ? 'Remove provider' : 'Remove key', () => act('remove'));
+      const question = row.gateway ? 'Remove '+row.label+' and its key from all your hosts?' :
+        row.account ? 'Delete the OpenSci key for '+row.label+' from all installations?' : 'Remove the stored key for '+row.label+'?';
+      showEditor(element('span', question), confirm, control('Cancel', cancel));
       confirm.focus();
     }, 'text-button remove-key'));
   }
@@ -131,7 +134,7 @@ function providerRow(initial, client, signal, modelCredentialsChanged, desktop, 
       // A write can finish after the user reopens the panel. Refresh the
       // current account's inventory without applying the old response to it.
       if (signal.aborted) { if (action !== 'test') reload(); return; }
-      if (row.custom && action === 'remove') return reload();
+      if ((row.custom || row.gateway) && action === 'remove') return reload();
       row = result.credential;
       if (action === 'test') status.textContent = result.tested ? 'Connection verified.' : 'Key verification unavailable.';
       else {
@@ -167,7 +170,7 @@ export function desktopProviders(mode, live, loadConnections, changed) {
   // A silent Keychain check can establish that a key exists without reading it.
   // Never switch away from the preferred provider just because it needs consent.
   function refresh({preferences = false} = {}) {
-    const sources = [live.json(base),loadConnections(),preferences ? live.json('/api/workspace') : mode];
+    const sources = [live.json(base),loadConnections(preferences),preferences ? live.json('/api/workspace') : mode];
     const request = Promise.all(sources).then(async ([result,connections,defaults]) => {
       const preferred = defaults.default_connection;
       const current = connections.find(c => c.id === preferred);
@@ -220,6 +223,9 @@ export function desktopProviders(mode, live, loadConnections, changed) {
     await ready();
     const row = credential('model',id || connection?.id);
     if (row?.locked) await unlock(row);
+    if (id && row && !saved(row)) {
+      throw new Error('Check the key for '+providerName(id)+' in Settings → API keys or choose another model.');
+    }
     return Boolean(id || connection);
   }
   const dialog = element('dialog',null,'project-picker connect-provider');
@@ -259,7 +265,8 @@ export function desktopProviders(mode, live, loadConnections, changed) {
       }
       if (!options.length) throw new Error('No providers available.');
     } catch (error) { if (!signal.aborted) feedback.textContent = error.message; return; }
-    for (const {id} of options) select.add(new Option(names[id] || id,id));
+    for (const {id} of options) select.add(new Option(providerName(id),id));
+    if (model) select.add(new Option('Manage API keys…',''));
     select.disabled = false;
     const current = model ? connection?.id : search;
     if (current && options.some(row => row.id === current)) select.value = current;
@@ -267,7 +274,12 @@ export function desktopProviders(mode, live, loadConnections, changed) {
     if (!current && existing) select.value = existing.id;
     function draw() {
       const row = options[select.selectedIndex];
-      const label = names[row.id] || row.id;
+      if (!row) {
+        dialog.close();
+        $('personal-provider-keys').click();
+        return;
+      }
+      const label = providerName(row.id);
       const noKey = model && local(row.id);
       feedback.textContent = '';
       footer.replaceChildren(cancel);
@@ -333,7 +345,7 @@ export function desktopProviders(mode, live, loadConnections, changed) {
   return {refresh, open, prepare,
     accountChanged() {
       if (!dialog.open) return;
-      for (const option of select.options) option.text = names[option.value] || option.value;
+      for (const option of select.options) option.text = providerName(option.value);
     },
     enableSearch:() => unlock(credential('search',search)),
     get checking() { return !credentials && !failed; },
@@ -341,49 +353,147 @@ export function desktopProviders(mode, live, loadConnections, changed) {
     get modelLocked() { return credential('model',connection?.id)?.locked; },
     get searchLocked() { return credential('search',search)?.locked; },
     get connection() { return connection; },
-    get modelName() { return connection && (names[connection.id] || connection.id); },
-    get search() { return search && (names[search] || search); }};
+    get modelName() { return connection && providerName(connection.id); },
+    get search() { return search && providerName(search); }};
 }
 
-function addCustomKey(host, client, signal, scope, reload) {
-  const add = control('Add another provider', () => {
+function addCustomKey(host, client, signal, scope, rows, saved) {
+  const add = control('Add provider', () => {
     host.innerHTML = `<form class="custom-key">
-      <label>Provider ID<input name="provider" placeholder="lab-api" pattern="[a-zA-Z0-9._\\-]{1,128}" required autocomplete="off" spellcheck="false"></label>
-      <label>Type<select name="kind"><option value="model">OpenAI-compatible model</option><option value="search">Search</option><option value="other">Other API</option></select></label>
-      <label>HTTPS endpoint<input type="url" name="endpoint" pattern="https://.+" placeholder="https://api.example.org/v1" autocomplete="off" required></label>
-      <label>API key<input type="password" name="secret" maxlength="8192" autocomplete="new-password" required></label>
-      <small>The key is available when a host has a matching provider and endpoint.</small>
-      <div class="key-actions"><button type="submit" class="control primary">Save in OpenSci</button></div>
+      <label>API format<select name="kind">
+        <option value="openai-compatible">OpenAI compatible · LiteLLM and others</option>
+        <option value="anthropic">Anthropic Messages</option>
+        <option value="search">Search</option><option value="other">Other API</option>
+      </select></label>
+      <label>Provider name<input name="provider" placeholder="Janelia" pattern="[a-zA-Z0-9][a-zA-Z0-9._\\-]{0,127}"
+        title="Start with a letter or number. Use letters, numbers, dots, dashes or underscores." required autocomplete="off" spellcheck="false"></label>
+      <label>Base URL<input type="url" name="endpoint" maxlength="2048" placeholder="https://models.example.org/v1" autocomplete="off" spellcheck="false" required></label>
+      <label>API key<input type="password" name="secret" maxlength="8192" autocomplete="new-password" spellcheck="false" required></label>
+      <div class="gateway-model">
+        <label for="gateway-model">Default model</label>
+        <div><input name="model" id="gateway-model" placeholder="Enter a model ID" autocomplete="off" spellcheck="false" maxlength="512" required>
+          <select name="discovered" hidden aria-label="Available models"></select>
+          <button type="button" class="control">Find models</button></div>
+      </div>
+      <small></small>
       <span class="key-feedback" role="status"></span>
+      <div class="key-actions"><button type="submit" class="control primary">Save provider</button></div>
     </form>`;
     const form = host.querySelector('form'), fields = form.elements;
-    const feedback = form.querySelector('[role=status]');
-    const cancel = () => { host.replaceChildren(add); add.focus(); };
+    const feedback = form.querySelector('[role=status]'), modelRow = form.querySelector('.gateway-model');
+    const find = modelRow.querySelector('button'), submit = form.querySelector('[type=submit]');
+    const isModel = () => ['openai-compatible','anthropic'].includes(fields.kind.value);
+    const cancel = () => { fields.secret.value = ''; host.replaceChildren(add); add.focus(); };
     form.querySelector('.key-actions').append(control('Cancel', cancel));
     form.onkeydown = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); } };
+    function resetModels() {
+      fields.discovered.hidden = true;
+      fields.discovered.replaceChildren();
+      fields.model.hidden = false;
+      fields.model.required = isModel();
+      find.textContent = 'Find models';
+      feedback.textContent = '';
+    }
+    fields.kind.onchange = () => {
+      resetModels();
+      fields.model.value = '';
+      modelRow.hidden = !isModel();
+      fields.endpoint.placeholder = fields.kind.value === 'anthropic' ? 'https://models.example.org' : 'https://models.example.org/v1';
+      submit.textContent = isModel() ? 'Save provider' : 'Save key';
+      form.querySelector('small').textContent = isModel()
+        ? 'Use the API base URL. This host will contact the provider. OpenSci encrypts the key for your signed-in hosts.'
+        : 'The key is available on hosts with a matching provider and endpoint.';
+    };
+    fields.kind.onchange();
+    fields.endpoint.oninput = () => { resetModels(); fields.model.value = ''; };
+    fields.secret.oninput = resetModels;
+    fields.discovered.onchange = () => { fields.model.value = fields.discovered.value; };
+    function target() {
+      if (![fields.provider, fields.endpoint, fields.secret].every(input => input.reportValidity())) return;
+      const id = fields.provider.value, type = fields.kind.value;
+      const raw = fields.endpoint.value;
+      const url = URL.canParse(raw) && new URL(raw);
+      if (!url || url.protocol !== 'https:' || /[@?#\\\s]/.test(raw) || !fields.secret.value.trim()) {
+        feedback.textContent = 'Enter a key and an HTTPS base URL without credentials, query or fragment.';
+        return;
+      }
+      const endpoint = url.href.replace(/\/+$/,'');
+      if (isModel() && (/\/(?:chat\/completions|messages|models|responses)$/i.test(endpoint) ||
+          (type === 'anthropic' && endpoint.endsWith('/v1')))) {
+        feedback.textContent = type === 'anthropic' ? 'Use the base URL before /v1/messages.' : 'Use the base URL before /chat/completions, often ending in /v1.';
+        fields.endpoint.focus();
+        return;
+      }
+      const target = {kind:isModel() ? 'model' : type, id, endpoint, provider:isModel() ? type : id};
+      const existing = rows.find(row => row.kind === target.kind && row.id.toLowerCase() === id.toLowerCase());
+      // An owner may already have saved this exact key before adding a model.
+      if (existing?.custom && Object.entries(target).every(([k,v]) => existing.account_target[k] === v)) {
+        return existing;
+      }
+      if (existing && isModel()) {
+        feedback.textContent = 'This name is in use. Choose another name or replace the saved key.';
+        fields.provider.focus();
+        return;
+      }
+      return {custom:true,account_target:target,scope};
+    }
+    find.onclick = async () => {
+      if (!fields.discovered.hidden) {
+        resetModels();
+        fields.model.focus();
+        return;
+      }
+      const destination = target();
+      if (!destination) return;
+      form.inert = true;
+      feedback.textContent = 'Looking up models from this host…';
+      try {
+        const {models} = await changeKey(client,destination,'discover',{key:fields.secret.value.trim()},signal);
+        if (signal.aborted) return;
+        if (!models.length) {
+          feedback.textContent = 'No models listed. Enter a model ID from your provider.';
+          return;
+        }
+        fields.discovered.replaceChildren(...models.map(id => new Option(id,id)));
+        if (models.includes(fields.model.value)) fields.discovered.value = fields.model.value;
+        fields.discovered.onchange();
+        fields.discovered.hidden = false;
+        fields.model.hidden = true;
+        find.textContent = 'Enter ID';
+        feedback.textContent = '';
+      } catch {
+        feedback.textContent = 'Could not list models. Check the URL and key, or enter a model ID if the provider does not list models.';
+      } finally {
+        form.inert = false;
+        if (!signal.aborted) (fields.discovered.hidden ? fields.model : fields.discovered).focus();
+      }
+    };
     fields.provider.focus();
     form.onsubmit = async e => {
       e.preventDefault();
-      const id = fields.provider.value.trim(), type = fields.kind.value;
-      const url = new URL(fields.endpoint.value);
-      if (url.username || url.password || url.search || url.hash || url.protocol !== 'https:' || !fields.secret.value.trim()) {
-        feedback.textContent = 'Enter a key and a plain HTTPS endpoint without credentials, query or fragment.';
-        return;
+      const destination = target();
+      if (!destination) return;
+      const body = {key:fields.secret.value.trim()};
+      if (isModel()) {
+        body.default_model = fields.model.value.trim();
+        if (!body.default_model) { feedback.textContent = 'Choose or enter a model ID.'; return; }
       }
-      const target = {kind:type, id, endpoint:url.href.replace(/\/+$/,''),
-        provider:type === 'model' ? 'openai-compatible' : id};
-      const key = fields.secret.value.trim();
       fields.secret.value = '';
       form.inert = true;
       feedback.textContent = 'Saving…';
       try {
-        await changeKey(client,{custom:true,account_target:target,scope},'set',{key});
-        reload();
+        const result = await changeKey(client,destination,'set',body);
+        if (isModel() && !result.credential.gateway) {
+          feedback.textContent = 'The key was saved. Update this host to enable the model connection.';
+          form.inert = false;
+          return;
+        }
+        saved(destination.account_target);
       } catch (error) {
         if (signal.aborted) return;
         form.inert = false;
         feedback.textContent = error.status === 409 ? 'This provider already exists or changed. Review the saved keys.' :
-          'Could not save the key. Check its ID and endpoint and try again.';
+          'Could not save the provider. Check the name, base URL and key and try again.';
       }
     };
   });
@@ -413,7 +523,7 @@ export function providerKeySettings(mode, modelCredentialsChanged) {
       info.textContent = 'The host owner manages provider keys.';
       return;
     }
-    async function load() {
+    async function load(added) {
       pending?.abort();
       const {signal} = pending = new AbortController();
       $('key-groups').hidden = true;
@@ -433,9 +543,13 @@ export function providerKeySettings(mode, modelCredentialsChanged) {
           empty.textContent = 'No providers configured.';
         }
         $('search-test-note').hidden = !rows.some(row => row.kind === 'search');
-        if (result.custom_scope) addCustomKey($('key-new'),client,signal,result.custom_scope,() => refreshAccount?.());
+        if (result.custom_scope) addCustomKey($('key-new'),client,signal,result.custom_scope,rows,destination => {
+          if (destination.kind === 'model') modelCredentialsChanged?.();
+          refreshAccount?.(destination);
+        });
         $('key-groups').hidden = false;
-        info.textContent = 'OpenSci encrypts your keys and makes them available on all your signed-in hosts.';
+        info.textContent = added?.kind === 'model' ? added.id+' saved. Choose it in the chat’s model picker.' :
+          'OpenSci encrypts your keys and makes them available on all your signed-in hosts.';
       } catch {
         if (signal.aborted) return;
         access.replaceChildren(control('Retry', load));

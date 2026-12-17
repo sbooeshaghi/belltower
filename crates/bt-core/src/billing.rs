@@ -44,6 +44,21 @@ pub struct TaskSessionUsage {
     pub parent_session_id: Option<SessionId>,
     pub usage: SessionUsageSummary,
     pub budget: Option<BudgetConfig>,
+    /// Input size of this agent's last completed primary call. Never a sum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_prompt_tokens: Option<u64>,
+    /// Limits reached at this level. Descendants inherit only spend and time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reached_limits: Vec<BudgetLimit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetLimit {
+    Tokens,
+    Turns,
+    Spend,
+    Time,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]

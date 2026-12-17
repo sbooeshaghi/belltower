@@ -152,6 +152,7 @@ def app(out, arch, runtime, identity):
         shutil.copytree(HERE / "home", resources / "home")
         shutil.copy2(HERE / "macos/navigation.js", resources / "navigation.js")
         shutil.copy2(HERE / "macos/command-line.js", resources / "command-line.js")
+        shutil.copy2(HERE / "macos/message-notifications.js", resources / "message-notifications.js")
         shutil.copy2(ROOT / "crates/bt-web/src/workspace/chat-directory.mjs", resources / "chat-directory.mjs")
         shutil.copy2(HERE / "macos/workspace.js", resources / "workspace.js")
         shutil.copy2(ROOT / "LICENSE", resources / "LICENSE")
@@ -178,6 +179,8 @@ def app(out, arch, runtime, identity):
             "Cocoa",
             "-framework",
             "WebKit",
+            "-framework",
+            "UserNotifications",
             "-framework",
             "Security",
             str(HERE / "macos/main.m"),

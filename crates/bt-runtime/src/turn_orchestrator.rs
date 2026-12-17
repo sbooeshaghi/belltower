@@ -127,6 +127,7 @@ struct RuntimeToolLifecycleObserver<'runtime> {
     compaction_attachment: Option<bt_core::ContextAttachment>,
     pending_terminal: Option<ToolResultEnvelope>,
     last_tool_tokens: Option<u64>,
+    budget_blocked: bool,
 }
 
 impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
@@ -138,10 +139,15 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
         appended_from: usize,
     ) -> futures_util::future::BoxFuture<'a, Result<bool>> {
         Box::pin(async move {
+            if self.budget_blocked {
+                return Ok(false);
+            }
             self.runtime.project_final_reports(
                 self.session_id,
                 self.branch_id,
-                &mut request.messages,
+                self.context,
+                &self.connection.provider,
+                request,
             )?;
             let observed = previous_total.map(|total| {
                 let baseline = crate::runtime::ObservedContextSize {
@@ -167,14 +173,14 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
             {
                 return Ok(true);
             }
-            let mut frame =
-                self.runtime
-                    .context_frame(self.session_id, self.branch_id, Some(self.turn_id))?;
+            let mut frame = self
+                .runtime
+                .context_frame(self.session_id, self.branch_id)?;
             if self.last_tool_tokens.is_none()
                 && !self.context.needs_compaction(
                     &self.connection.provider,
                     request,
-                    frame.observed_for(&request.tools),
+                    frame.observed_for(&request.tools, &request.messages),
                 )
             {
                 return Ok(true);
@@ -240,6 +246,10 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
         call: &'a bt_agent::LlmCallStarted,
     ) -> futures_util::future::BoxFuture<'a, Result<bool>> {
         Box::pin(async move {
+            // A maintenance completion may have used the remaining allowance.
+            if self.runtime.active_budget_exhausted(self.session_id)? {
+                return Ok(false);
+            }
             self.context
                 .check_request_fit(&self.connection.provider, &call.request)?;
             self.last_tool_tokens = Some(bt_context::estimate_tool_tokens(&call.request.tools));
@@ -307,6 +317,10 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
     }
 
     fn followups_before_next_call(&mut self) -> Result<Vec<Message>> {
+        if self.runtime.active_budget_exhausted(self.session_id)? {
+            self.budget_blocked = true;
+            return Ok(Vec::new());
+        }
         self.runtime.active_followups(
             self.session_id,
             self.branch_id,
@@ -486,6 +500,9 @@ impl TurnOrchestrator<'_> {
         model: String,
         latency_ms: u64,
     ) -> Result<TurnRunStopReason> {
+        // Interrupted before dispatch (including maintenance). Persist why
+        // so repairing a child's obligation after a crash yields the same reply.
+        let exhausted = self.runtime.active_budget_exhausted(session.session_id)?;
         let outcome = self
             .runtime
             .record_active_turn_finished_with_cancel_precedence(
@@ -495,11 +512,17 @@ impl TurnOrchestrator<'_> {
                 provider,
                 model,
                 "cancelled".to_owned(),
-                Some("Cancelled".to_owned()),
+                Some(
+                    if exhausted {
+                        "BudgetExhausted"
+                    } else {
+                        "Cancelled"
+                    }
+                    .to_owned(),
+                ),
                 latency_ms,
             )?;
-        let reason = if outcome.budget == BudgetEnforcementOutcome::Exhausted && !outcome.cancelled
-        {
+        let reason = if exhausted && !outcome.cancelled {
             TurnRunStopReason::BudgetExhausted
         } else {
             TurnRunStopReason::Cancelled
@@ -510,7 +533,9 @@ impl TurnOrchestrator<'_> {
             turn_id,
             reason,
         )?;
-        self.runtime.consume_post_turn_controls(session, branch)?;
+        if reason == TurnRunStopReason::Cancelled {
+            self.runtime.consume_post_turn_controls(session, branch)?;
+        }
         Ok(reason)
     }
 
@@ -863,7 +888,7 @@ impl TurnOrchestrator<'_> {
                     // freezes the provider-observed context size so the
                     // recorded summarization completion cannot shift the
                     // trigger decision for the build below.
-                    let frame = self.runtime.context_frame(turn_session.session_id, current_branch.branch_id, Some(turn_id))?;
+                    let frame = self.runtime.context_frame(turn_session.session_id, current_branch.branch_id)?;
                     let tool_specs = frame.tool_specs(&tools);
                     let built_system_prompt = build_turn_system_prompt(
                         self.runtime,
@@ -1056,6 +1081,7 @@ impl TurnOrchestrator<'_> {
                         compaction_attachment: context_compaction,
                         pending_terminal: None,
                         last_tool_tokens: None,
+                        budget_blocked: false,
                     };
                     let result = match turn_loop
                         .run_turn_with_tool_observer_and_cancellation(
@@ -1133,6 +1159,15 @@ impl TurnOrchestrator<'_> {
                     };
 
                     let latency_ms = started.elapsed().as_millis() as u64;
+                    if result.finish_reason == FinishReason::Cancelled
+                        && result.approval_requests.is_empty() && result.input_requests.is_empty()
+                    {
+                        let reason = self.finish_cancelled_turn(
+                            &turn_session, &current_branch, turn_id,
+                            connection.provider.clone(), model_id.clone(), latency_ms,
+                        )?;
+                        return Ok((PostTurnControlAction::Stop, reason));
+                    }
                     let persisted = self.runtime.record_turn_result(
                         &turn_session,
                         &current_branch,
@@ -1164,18 +1199,6 @@ impl TurnOrchestrator<'_> {
                             &current_branch,
                         )?;
                         return Ok((PostTurnControlAction::Stop, TurnRunStopReason::Cancelled));
-                    }
-                    if finish_outcome.budget == BudgetEnforcementOutcome::Exhausted {
-                        self.runtime.record_related_turn_outcome(
-                            turn_session.session_id,
-                            current_branch.branch_id,
-                            turn_id,
-                            TurnRunStopReason::BudgetExhausted,
-                        )?;
-                        return Ok((
-                            PostTurnControlAction::Stop,
-                            TurnRunStopReason::BudgetExhausted,
-                        ));
                     }
                     if persisted.persistence.awaits_operator() {
                         let stop_reason = match persisted.persistence {
@@ -1209,6 +1232,11 @@ impl TurnOrchestrator<'_> {
                         turn_id,
                         stop_reason,
                     )?;
+                    // Preserve an answer delivered on the final allowed call, but
+                    // do not start queued work after the allowance is exhausted.
+                    if finish_outcome.budget == BudgetEnforcementOutcome::Exhausted {
+                        return Ok((PostTurnControlAction::Stop, stop_reason));
+                    }
                     self.runtime
                         .consume_post_turn_controls(&turn_session, &current_branch)
                         .map(|action| (action, stop_reason))

@@ -142,10 +142,15 @@ recorded example. Release binaries embed the client.
 
 The composer shows the token count and model spend on one line. Open the usage
 breakdown for exact charges, pending or estimated costs, summed turn time, tool
-calls and models. **Task total** includes all descendants. Open the graph from
+calls and models. Each agent shows its own last prompt size when reported.
+**Task total** includes all descendants. Open the graph from
 the breakdown to inspect a subagent and its usage, then return from the chat
-heading. Parallel turns can add up to more than wall-clock time. **Limits** opens
-the live budget controls.
+heading. Parallel turns can add up to more than wall-clock time.
+
+In a live chat, open **Limits** while the agent is idle. Spend and time include
+descendants. Token and turn limits apply only to the selected agent. A call
+can cross a limit. After raising it, send a message to continue or respond
+to the outstanding approval.
 
 A stop request names the active turn so a delayed click cannot cancel a subsequent turn.
 
@@ -212,10 +217,13 @@ bt-record serve --port 8788 --workspace \
 The command prints the local workspace URL. It imports the selected native
 session directories into an in-memory canonical store and uses committed
 message, tool, approval, queue, turn, and handoff events to render the recorded
-conversation. One row above the composer shows tokens and USD, summed turn time,
-tool calls, distinct models, and the number of subagents across the task. The
-colored session buttons above it switch conversations. Both live and recorded
-workspaces use journal usage. Concurrent turns each contribute their duration.
+conversation. Open the token and cost display above the composer for cumulative
+usage, summed turn time, tools, models and subagents. Each agent shows its
+last reported primary prompt size separately. Summaries count toward usage
+but do not replace the primary prompt measurement. Use the agent graph to
+switch conversations. Both live and recorded views use journal usage.
+Concurrent turns each contribute their duration.
+
 Missing provider costs stay visible as unavailable or partially priced.
 The workspace name and its ellipsis menu share the sidebar header. This menu
 switches workspaces, creates one, and offers the owner's invite, rename and
@@ -227,11 +235,17 @@ yourself when creating a chat.
 
 The live sidebar can request the latest incoming message sequence alongside the
 chat list. The native journal supplies one sequence per root conversation for
-another person's message or a visible agent reply. The team host filters the
+another person's message or a visible agent reply. An assistant's text can
+precede a separate tool request in the same turn. Only a completed turn makes
+its reply eligible, using the message sequence for the read position. The team host filters the
 result by chat audience and translates existing direct conversations to their
 recipient. Opening the workspace starts notifications from its current history.
 New messages in other conversations show a browser notice and an unread marker.
 Read positions belong to the browser profile and signed-in participant.
+While the Mac app is in the background, its isolated WebKit script follows the
+same notice. Notification Center receives a generic alert and an opaque ID.
+Opening the alert uses that page's current notice after checking host access.
+Signing out or quitting clears the alerts.
 
 The plus beside the session tabs starts a named child with an objective. The
 child belongs to the main chat even when the user is reading a sibling. The

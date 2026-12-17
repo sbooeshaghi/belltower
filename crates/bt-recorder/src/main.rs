@@ -380,6 +380,8 @@ mod tests {
                 parent_session_id: None,
                 usage: Default::default(),
                 budget: None,
+                last_prompt_tokens: None,
+                reached_limits: Vec::new(),
             }],
         };
         task.sessions[0].usage.calls = 1;

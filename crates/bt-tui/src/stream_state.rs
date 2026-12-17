@@ -704,7 +704,19 @@ impl ChatApp {
                     .get(bt_core::PROVIDER_RETRY_ATTRIBUTE)
                     .and_then(|v| v.as_i64())
                 {
-                    self.set_task_status("Provider busy", None);
+                    let credit_wait = event
+                        .attributes
+                        .get(bt_core::PROVIDER_RETRY_REASON_ATTRIBUTE)
+                        .and_then(|v| v.as_str())
+                        == Some(bt_core::ProviderLimit::CreditWait.code());
+                    self.set_task_status(
+                        if credit_wait {
+                            "Waiting for credits to settle"
+                        } else {
+                            "Provider busy"
+                        },
+                        None,
+                    );
                     if let Some(status) = &mut self.task_status {
                         status.retry_at_ms = Some(at);
                     }

@@ -342,13 +342,13 @@ try {
     await page.locator('#settings').click();
     await page.getByRole('link',{name:'API keys',exact:true}).click();
     const other = page.getByRole('table',{name:'API keys'}).locator('tbody[data-provider="lab-api"]');
-    await page.getByRole('button',{name:'Add another provider'}).click();
+    await page.getByRole('button',{name:'Add provider'}).click();
     const form = page.locator('.custom-key');
     await form.locator('[name=provider]').fill('lab-api');
     await form.locator('[name=kind]').selectOption('other');
     await form.locator('[name=endpoint]').fill('https://api.example.org/v1');
     await form.locator('[name=secret]').fill('fixture-other-key');
-    await form.getByRole('button',{name:'Save in OpenSci'}).click();
+    await form.getByRole('button',{name:'Save key'}).click();
     await other.getByText('lab-api',{exact:true}).waitFor();
     await other.getByRole('cell',{name:'Other API'}).waitFor();
     if (process.env.BT_KEY_SCREENSHOT) await page.screenshot({path:process.env.BT_KEY_SCREENSHOT});
@@ -369,6 +369,26 @@ try {
     assert.equal(row.source,'opensci');
     assert.ok(row.account_available);
     assert.doesNotMatch(JSON.stringify(rows),/fixture-search-key/);
+    assert.equal(await preserved.inputValue(),'Keep this draft while choosing a key');
+    // A gateway may allow completions without advertising a model list.
+    // Use a closed loopback port so this failure is deterministic and private.
+    await page.locator('#settings').click();
+    await page.getByRole('link',{name:'API keys',exact:true}).click();
+    await page.getByRole('button',{name:'Add provider'}).click();
+    await form.locator('[name=provider]').fill('Lab');
+    await form.locator('[name=endpoint]').fill('https://127.0.0.1:1/v1');
+    await form.locator('[name=secret]').fill('fixture-lab-key');
+    await form.getByRole('button',{name:'Find models'}).click();
+    await form.getByText(/Could not list models/).waitFor();
+    await form.locator('[name=model]').fill('lab/alias');
+    await form.getByRole('button',{name:'Save provider'}).click();
+    await page.locator('tbody[data-provider=Lab]').getByText('Lab',{exact:true}).waitFor();
+    assert.doesNotMatch(JSON.stringify(await get('/connections')),/fixture-lab-key/);
+    await page.locator('#leave-settings').click();
+    await page.locator('#draft-model').click();
+    await page.locator('#model-connection').selectOption('Lab');
+    await page.locator('#model-list').getByText('lab/alias',{exact:true}).click();
+    assert.match(await page.locator('#draft-model').getAttribute('title'),/Lab · lab\/alias/);
     assert.equal(await preserved.inputValue(),'Keep this draft while choosing a key');
   });
   assert.equal(await readFile(join(tmp,'auth_token'),'utf8'),'existing-cli-token');

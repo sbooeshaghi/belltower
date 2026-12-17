@@ -1,7 +1,7 @@
 //! The durable evidence boundary shared by native HTTP providers.
 use crate::{
     SseEvent, SseParser,
-    recovery::{MAX_RETRIES, MAX_WAIT, Route, retry_delay},
+    recovery::{MAX_RETRIES, MAX_WAIT, Route, classify},
 };
 use async_stream::try_stream;
 use bt_core::{
@@ -61,37 +61,42 @@ pub(crate) fn stream_sse(
         let mut remaining = MAX_WAIT;
         loop {
             let mut probe = None;
-            if let Some(mut deadline) = route.deadline() {
+            if let Some(mut wait) = route.wait() {
                 let started = Instant::now();
                 let limit = started + remaining;
                 loop {
+                    let (reason, deadline) = wait;
+                    let gate = route.gate(reason);
                     if deadline > limit || Instant::now() >= limit {
-                        Err(route.busy())?;
+                        Err(gate.stopped(reason))?;
                     }
-                    let wait = deadline.saturating_duration_since(Instant::now());
-                    let retry_at = (time::OffsetDateTime::now_utc() + wait).unix_timestamp_nanos() / 1_000_000;
+                    let delay = deadline.saturating_duration_since(Instant::now());
+                    let retry_at = (time::OffsetDateTime::now_utc() + delay).unix_timestamp_nanos() / 1_000_000;
                     yield SseItem::Evidence(evidence(json!({"kind":"http_retry","version":1,
-                        "reason":"provider_busy","attempt":index + 1,"retry_at_ms":retry_at as i64})));
+                        "reason":reason.code(),"attempt":index + 1,"retry_at_ms":retry_at as i64})));
                     if probe.is_none() {
-                        probe = Some(timeout_at(limit, route.probe.lock()).await.map_err(|_| route.busy())?);
+                        probe = Some(timeout_at(limit, gate.probe.lock()).await.map_err(|_| gate.stopped(reason))?);
                     }
-                    // After the first acceptance, pace already queued callers.
-                    // Recheck in case another refusal arrived while waiting.
-                    let wake = match route.deadline() {
-                        Some(later) if later > deadline => {
-                            deadline = later;
+                    // Never hold two probes. A concurrent refusal can change
+                    // both the deadline and the scope of the next probe.
+                    let wake = match route.wait() {
+                        Some(next) if next.0 != reason || next.1 > deadline => {
+                            if next.0 != reason { drop(probe.take()); }
+                            wait = next;
                             continue;
                         }
-                        Some(at) => at,
+                        Some((_, at)) => at,
                         None => Instant::now() + Duration::from_millis(200),
                     };
-                    if wake > limit { Err(route.busy())?; }
+                    if wake > limit { Err(gate.stopped(reason))?; }
                     sleep_until(wake).await;
-                    if let Some(later) = route.deadline().filter(|t| *t > Instant::now()) {
-                        deadline = later;
-                        continue;
-                    }
-                    if route.deadline().is_none() {
+                    if let Some(next) = route.wait() {
+                        if next.0 != reason || next.1 > Instant::now() {
+                            if next.0 != reason { drop(probe.take()); }
+                            wait = next;
+                            continue;
+                        }
+                    } else {
                         drop(probe.take());
                     }
                     break;
@@ -110,7 +115,10 @@ pub(crate) fn stream_sse(
             }
             let retry_header = response.headers().get(reqwest::header::RETRY_AFTER)
                 .map(|v| v.to_str().unwrap_or_default().to_owned());
+            let retry_allowed = !response.headers().get("x-should-retry")
+                .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"false"));
             let mut response_evidence = json!({"kind":"http_response", "version":1, "status":status.as_u16(), "attempt":index + 1});
+            if !retry_allowed { response_evidence["retry_allowed"] = Value::Bool(false); }
             if let Some(seconds) = retry_header.as_deref().and_then(|v| v.parse::<u64>().ok()) {
                 response_evidence["retry_after_seconds"] = Value::from(seconds);
             }
@@ -138,10 +146,11 @@ pub(crate) fn stream_sse(
             if status.is_success() { parser.finish()?; break; }
             let details = serde_json::from_slice::<Value>(&error_preview).unwrap_or(Value::Null);
             let metadata = &details["error"]["metadata"];
-            if let Some(delay) = retry_delay(status, retry_header.as_deref(), &details, index) {
-                route.postpone(delay);
+            if let Some((reason, delay)) = classify(route.openrouter, status, retry_header.as_deref(), &details, index, retry_allowed)? {
+                let gate = route.gate(reason);
+                gate.postpone(delay);
                 if index >= MAX_RETRIES || delay > remaining {
-                    Err(route.busy())?;
+                    Err(gate.stopped(reason))?;
                 }
                 if let Some(next) = retry {
                     index += 1;
@@ -178,6 +187,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn capacity_refusals_honor_the_requested_wait_before_a_single_stream() {
+        for (status, code, seconds) in [(429, "model_at_capacity", 2), (503, "503", 5)] {
+            let body = json!({"error":{"code":status,"message":"Provider returned error",
+                "metadata":{"provider_error_code":code,"retry_after_seconds":seconds}}});
+            check_recovery(body.to_string(), Some(seconds), status).await;
+        }
+    }
+
+    #[tokio::test]
     async fn shared_provider_overload_with_no_delay_recovers_before_streaming() {
         check_retry(r#"{"error":{"metadata":{"provider_name":"DeepInfra","provider_error_code":"engine_overloaded","limit_source":"upstream_provider_shared_pool"}}}"#.into(), None).await;
     }
@@ -198,7 +216,7 @@ mod tests {
         use futures_util::FutureExt;
         let route = Arc::<Route>::default();
         let start = Instant::now();
-        route.postpone(Duration::from_secs(32));
+        route.rate.postpone(Duration::from_secs(32));
         let call = |route| {
             stream_sse(
                 route,
@@ -218,22 +236,25 @@ mod tests {
         assert_eq!(kind(child.next().await), "http_retry");
         assert!(child.next().now_or_never().is_none());
         assert_eq!(kind(other.next().await), "http_request");
-        route.postpone(Duration::from_secs(6));
+        route.rate.postpone(Duration::from_secs(6));
         tokio::time::advance(Duration::from_secs(32)).await;
         assert_eq!(kind(parent.next().await), "http_request");
         assert!(child.next().now_or_never().is_none());
-        route.postpone(Duration::from_secs(60));
+        route.rate.postpone(Duration::from_secs(60));
         route.accepted(start);
         drop(parent);
         assert_eq!(kind(child.next().await), "http_retry");
         assert_eq!(kind(child.next().await), "http_request");
         assert!(start.elapsed() >= Duration::from_secs(92));
         drop(child);
-        route.postpone(Duration::from_secs(181));
+        route.rate.postpone(Duration::from_secs(181));
         let mut long = call(route);
         assert!(matches!(
             long.next().await,
-            Some(Err(BelltowerError::ProviderBusy(_)))
+            Some(Err(BelltowerError::ProviderLimit(
+                bt_core::ProviderLimit::Busy,
+                _
+            )))
         ));
     }
 
@@ -278,7 +299,19 @@ mod tests {
         server.abort();
     }
 
+    #[tokio::test]
+    async fn atlas_in_flight_refusal_waits_for_settlement_before_sending_again() {
+        let error = json!({"error":{"code":402,"metadata":{
+            "reason":"in_flight_budget_exhausted",
+            "limit_source":"openrouter_in_flight_budget"}}});
+        check_recovery(error.to_string(), Some(120), 402).await;
+    }
+
     async fn check_retry(busy: String, seconds: Option<u64>) {
+        check_recovery(busy, seconds, 429).await;
+    }
+
+    async fn check_recovery(busy: String, seconds: Option<u64>, status: u16) {
         use axum::{Router, extract::State, http::StatusCode, routing::post};
         use std::sync::{
             Arc,
@@ -286,14 +319,19 @@ mod tests {
         };
         const OK: &str = "data: accepted\n\n";
         async fn reply(
-            State((count, busy, seconds)): State<(Arc<AtomicUsize>, String, Option<u64>)>,
+            State((count, busy, seconds, status)): State<(
+                Arc<AtomicUsize>,
+                String,
+                Option<u64>,
+                u16,
+            )>,
         ) -> (StatusCode, axum::http::HeaderMap, String) {
             let mut headers = axum::http::HeaderMap::new();
             if count.fetch_add(1, Ordering::SeqCst) == 0 {
                 if let Some(seconds) = seconds {
                     headers.insert("retry-after", seconds.into());
                 }
-                (StatusCode::TOO_MANY_REQUESTS, headers, busy)
+                (StatusCode::from_u16(status).unwrap(), headers, busy)
             } else {
                 (StatusCode::OK, headers, OK.to_owned())
             }
@@ -305,10 +343,14 @@ mod tests {
             count.clone(),
             busy.clone(),
             seconds,
+            status,
         ));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let mut stream = stream_sse(
-            Arc::default(),
+            Arc::new(Route {
+                openrouter: true,
+                ..Default::default()
+            }),
             reqwest::Client::new().post(url),
             json!({"model":"fixture"}),
         );
@@ -325,6 +367,14 @@ mod tests {
                         "http_request" => assert_eq!(raw["body"]["model"], "fixture"),
                         "http_retry" => {
                             waits += 1;
+                            assert_eq!(
+                                raw["reason"],
+                                if status == 402 {
+                                    "provider_credit_wait"
+                                } else {
+                                    "provider_busy"
+                                }
+                            );
                             assert_eq!(raw["attempt"], 2);
                             if let Some(seconds) = seconds {
                                 let now = time::OffsetDateTime::now_utc().unix_timestamp_nanos()
@@ -353,7 +403,7 @@ mod tests {
         server.abort();
         assert_eq!(count.load(Ordering::SeqCst), 2);
         assert_eq!(waits, 1);
-        assert_eq!(statuses, [429, 200]);
+        assert_eq!(statuses, [u64::from(status), 200]);
         assert_eq!(bodies, [busy.as_bytes(), OK.as_bytes()]);
         assert_eq!(parsed, ["accepted"]);
     }

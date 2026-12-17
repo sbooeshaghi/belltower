@@ -488,14 +488,38 @@ impl SqliteSessionStore {
             }
             let usage = Self::usage_view(&tx, member.session_id, &mut updates)?.summary;
             task.total.add_session(&usage)?;
-            let budget = self
-                .load_session_budget(member.session_id)?
-                .map(|record| record.budget);
+            let mut reached_limits = Vec::new();
+            let record = self.load_session_budget(member.session_id)?;
+            if let Some(ref record) = record {
+                use bt_core::BudgetLimit;
+                let limits = &record.budget;
+                if limits
+                    .max_tokens
+                    .is_some_and(|max| record.tokens_used >= max)
+                    || Self::active_token_limit_reached(&tx, member.session_id)?
+                {
+                    reached_limits.push(BudgetLimit::Tokens);
+                }
+                if limits.max_turns.is_some_and(|max| record.turns_used >= max) {
+                    reached_limits.push(BudgetLimit::Turns);
+                }
+                if limits.max_wall_clock_seconds.is_some() || limits.max_cost_usd.is_some() {
+                    reached_limits.extend(
+                        Self::budget_scopes_with(&tx, member.session_id)?
+                            .iter()
+                            .filter(|s| s.session_id == member.session_id)
+                            .filter_map(|s| s.reached_limit(time::OffsetDateTime::now_utc())),
+                    );
+                }
+            }
+            let budget = record.map(|r| r.budget);
             task.sessions.push(TaskSessionUsage {
                 session_id: member.session_id,
                 parent_session_id: member.parent_session_id,
                 usage,
                 budget,
+                last_prompt_tokens: Self::last_prompt_tokens(&tx, member.session_id)?,
+                reached_limits,
             });
             todo.extend(
                 self.load_child_sessions(member.session_id)?
@@ -505,6 +529,32 @@ impl SqliteSessionStore {
         }
         tx.commit().map_err(storage_error)?;
         Ok((task, updates))
+    }
+
+    // The usage accumulator reconciles retries by call identity, not time.
+    // Use commit order for the last primary prompt, excluding summarization.
+    fn last_prompt_tokens(db: &Connection, session: SessionId) -> Result<Option<u64>> {
+        let mut stmt = db
+            .prepare_cached(
+                "SELECT event_json FROM events
+            WHERE session_id=?1 AND event_kind='completion.finished' ORDER BY seq_id DESC",
+            )
+            .map_err(storage_error)?;
+        let mut rows = stmt.query([session.to_string()]).map_err(storage_error)?;
+        while let Some(row) = rows.next().map_err(storage_error)? {
+            let event: EventEnvelope =
+                serde_json::from_str(&row.get::<_, String>(0).map_err(storage_error)?)?;
+            if let EventPayload::CompletionFinished {
+                llm_call_ordinal,
+                usage,
+                ..
+            } = event.payload
+                && !bt_core::is_context_maintenance(llm_call_ordinal)
+            {
+                return Ok(usage.is_reported().then_some(usage.prompt_tokens));
+            }
+        }
+        Ok(None)
     }
 
     pub fn billing_rate(

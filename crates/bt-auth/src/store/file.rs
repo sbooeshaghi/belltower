@@ -50,14 +50,6 @@ impl FileStore {
         self.store_entry_sync(provider, StoredCredential::from(credentials))
     }
 
-    pub(crate) fn store_credential_input_sync(
-        &self,
-        provider: &str,
-        input: CredentialInput,
-    ) -> Result<()> {
-        self.store_entry_sync(provider, StoredCredential::from_input(input))
-    }
-
     pub fn clear_credentials_sync(&self, provider: &str) -> Result<bool> {
         self.with_locked_store(true, |store| Ok(store.providers.remove(provider).is_some()))
     }
@@ -157,6 +149,10 @@ impl CredentialStore for FileStore {
 
     fn store(&self, connection_id: &str, credentials: Credentials) -> Result<()> {
         self.store_credentials_sync(connection_id, credentials)
+    }
+
+    fn store_input(&self, connection_id: &str, input: CredentialInput) -> Result<()> {
+        self.store_entry_sync(connection_id, StoredCredential::from_input(input))
     }
 
     fn delete(&self, connection_id: &str) -> Result<bool> {

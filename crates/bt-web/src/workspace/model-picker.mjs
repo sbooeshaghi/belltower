@@ -1,4 +1,5 @@
 import {$, button, element, showPicker} from './dom.mjs';
+import {providerName} from './provider-keys.mjs';
 import {catalogNumber, fixedRate, formatRange, modelFeatures, modelLatency, modelModality, modelRate,
   modelRawReasoning, providerReasoning, reasoningCoverage, routeRange, sortedRows, tokenPrice} from './live.mjs';
 
@@ -265,7 +266,7 @@ function modelList({options, current, hasProviders, live, connection, active, ch
   return {resume:filter, pause() { observer.disconnect(); queue.clear(); }};
 }
 
-export function bindModelPicker({live, hosted, sessions, currentView, mainSession, select, drawModel, manageKeys}) {
+export function bindModelPicker({live, hosted, sessions, currentView, mainSession, select, drawModel, manageKeys, refreshProviders}) {
   $('close-model').onclick = () => $('model-dialog').close();
   let compare = $('compare-models');
   if (!compare) {
@@ -278,7 +279,7 @@ export function bindModelPicker({live, hosted, sessions, currentView, mainSessio
   browse.hidden = !live?.connections?.length;
   browse.onclick = () => open(true);
   $('change-model').onclick = () => open(false);
-  async function open(readOnly, draft = null) {
+  async function open(readOnly, draft = null, providerId = null) {
     const request = ++modelRequest;
     const view = currentView();
     if (!draft && !view && !readOnly) return;
@@ -298,11 +299,36 @@ export function bindModelPicker({live, hosted, sessions, currentView, mainSessio
     compare.hidden = true;
     readiness.hidden = true;
     const branch = view?.branch;
-    const choiceSession = draft ? draft.session : view?.session;
-    const connection = choiceSession?.connection_id ?? live?.connections?.[0]?.id;
+    const original = draft ? draft.session : view?.session;
+    const connection = providerId ?? original?.connection_id ?? hosted?.connection_id ?? live?.connections?.[0]?.id;
+    const choiceSession = connection === original?.connection_id ? original : null;
     const active = () => request === modelRequest && dialog.open && (readOnly || (draft ? draft.active() : currentView() === view && view.branch === branch));
     let current, hasProviders, saving = false, lookup;
     let models, fromRow;
+    const providers = $('model-connection');
+    function showProviders() {
+      providers.removeAttribute('title');
+      const ids = (live?.connections || []).map(c => c.id);
+      $('model-connection-row').hidden = !manageKeys || ids.length < 2;
+      if (ids.length !== providers.length || ids.some((id,i) => providers.options[i].value !== id)) {
+        providers.replaceChildren(...ids.map(id => new Option(providerName(id),id)));
+      }
+      providers.value = connection || '';
+    }
+    showProviders();
+    // A preloaded remote window can predate a provider added on another host.
+    // Keep the current list usable while checking for account changes.
+    if (!providerId && refreshProviders) {
+      void refreshProviders().then(() => { if (active()) showProviders(); }).catch(() => {
+        if (active()) providers.title = 'Could not refresh providers. Reopen the picker to try again.';
+      });
+    }
+    providers.onchange = () => {
+      if (!active() || saving) { providers.value = connection; return; }
+      models?.pause();
+      lookup?.abort();
+      void open(readOnly,draft,providers.value);
+    };
     function showModelList() {
       lookup?.abort();
       choice.hidden = false;
@@ -398,7 +424,7 @@ export function bindModelPicker({live, hosted, sessions, currentView, mainSessio
     showModelList();
     error.textContent = 'Loading models…';
     const anchor = !readOnly && (draft ? $('draft-model') : $('change-model'));
-    showPicker(dialog,anchor,() => dialog.classList.contains('model-quick'),'end');
+    if (!dialog.open) showPicker(dialog,anchor,() => dialog.classList.contains('model-quick'),'end');
     search.focus();
     try {
       let options;

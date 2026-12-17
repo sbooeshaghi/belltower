@@ -3845,6 +3845,40 @@ fn exhausted_budget_blocks_resumed_approval_without_resolving_pending_work() {
             .len(),
         event_count
     );
+    runtime
+        .configure_session_budget(
+            session.session_id,
+            branch.branch_id,
+            BudgetConfig {
+                max_turns: Some(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        !runtime
+            .inspect_queue(session.session_id)
+            .unwrap()
+            .unwrap()
+            .cancel_requested
+    );
+    runtime
+        .bootstrap_resumed_approval_turn(
+            &resumable,
+            &approval_request(
+                session.session_id,
+                "call-budgeted-shell",
+                "shell",
+                json!({"command":"printf approved"}),
+            ),
+            ApprovalDecision::Approved {
+                decided_at: OffsetDateTime::now_utc(),
+                decided_by: "test".to_owned(),
+                scope: ApprovalScope::Once,
+                source: ApprovalDecisionSource::Human,
+            },
+        )
+        .expect("renewed allowance releases the original pending approval");
 }
 
 #[test]
@@ -6008,6 +6042,31 @@ fn related_session_wake_uses_child_settings_and_enters_model_context() {
         })
     }));
 
+    // A later instruction in the same turn must stay after the claimed wake.
+    let steer = Message::text(Role::User, "Check the boundary case first.");
+    runtime
+        .append_raw_message(
+            &child,
+            &child_branch,
+            steer.clone(),
+            Some(admitted.turn_id()),
+        )
+        .unwrap();
+    let rebuilt = runtime
+        .prepare_turn_context(
+            &child,
+            &child_branch,
+            None,
+            vec![],
+            None,
+            Some(admitted.turn_id()),
+            admitted.settings_revision_id(),
+        )
+        .unwrap();
+    let mut expected = prepared.request.messages;
+    expected.push(steer);
+    assert_eq!(rebuilt.request.messages, expected);
+
     let alternate_parent_branch = runtime
         .create_branch(
             parent.session_id,
@@ -7315,7 +7374,12 @@ fn observed_provider_usage_triggers_proactive_compaction_with_window_chain() {
         .append_message(&session, &branch, Role::User, "seed question")
         .expect("seed question");
     runtime
-        .append_message(&session, &branch, Role::Assistant, "seed answer")
+        .append_message(
+            &session,
+            &branch,
+            Role::Assistant,
+            "seed answer ".repeat(300),
+        )
         .expect("seed answer");
     let admitted = match runtime
         .admit_user_message(
@@ -7358,6 +7422,28 @@ fn observed_provider_usage_triggers_proactive_compaction_with_window_chain() {
         )
         .expect("record observed usage");
 
+    // A stop during the next request leaves its usage unknown. Reopening
+    // must still respect the measured pressure from the completed request.
+    runtime
+        .record_completion_finished(
+            session.session_id,
+            branch.branch_id,
+            CompletionSummary {
+                response_model: None,
+                reported_cost_usd: None,
+                serving_provider: None,
+                provider: "openai-compatible".into(),
+                model: "qwen3:latest".into(),
+                finish_reason: FinishReason::Cancelled,
+                usage: TokenUsage::unavailable(),
+                cost: None,
+                latency_ms: 1,
+            },
+            2,
+            admitted.turn_id(),
+        )
+        .unwrap();
+
     let prepared = runtime
         .prepare_turn_context(
             &session,
@@ -7372,6 +7458,7 @@ fn observed_provider_usage_triggers_proactive_compaction_with_window_chain() {
     let compaction = prepared
         .compaction
         .expect("observed usage beats the small estimate and triggers compaction");
+    assert!(compaction.tokens_after < compaction.tokens_before);
     assert_eq!(compaction.trigger, ContextCompactionTrigger::TokenBudget);
     assert_eq!(compaction.window_number, Some(1));
     assert_eq!(compaction.previous_compaction_id, None);
@@ -7583,7 +7670,7 @@ fn compaction_trigger_fraction_accounts_for_changed_schemas_on_reopen() {
         )
         .expect("session creation");
     runtime
-        .append_message(&session, &branch, Role::User, "seed question")
+        .append_message(&session, &branch, Role::User, "seed question ".repeat(300))
         .expect("seed question");
     let admitted = match runtime
         .admit_user_message(
@@ -7700,7 +7787,7 @@ fn model_downshift_triggers_pre_turn_compaction_under_new_window() {
         )
         .expect("session creation");
     runtime
-        .append_message(&session, &branch, Role::User, "seed question")
+        .append_message(&session, &branch, Role::User, "seed question ".repeat(300))
         .expect("seed question");
     let admitted = match runtime
         .admit_user_message(
@@ -8155,6 +8242,8 @@ fn new_ancestor_deadline_interrupts_active_child_and_survives_restart() {
 struct ReportCaptureProvider {
     catalog_lookups: std::sync::atomic::AtomicUsize,
     requests: std::sync::Mutex<Vec<CompletionRequest>>,
+    extra_reads: usize,
+    measured_prompt: Option<(usize, u64)>,
 }
 
 impl Provider for ReportCaptureProvider {
@@ -8186,19 +8275,29 @@ impl Provider for ReportCaptureProvider {
     ) -> BoxFuture<'_, bt_core::Result<BoxStream<bt_core::Result<bt_core::CompletionChunk>>>> {
         use bt_core::CompletionDelta;
         let mut requests = self.requests.lock().unwrap();
-        let first = requests.is_empty();
+        let read = request.system_prompt.as_deref() != Some(bt_core::COMPACTION_SUMMARY_PROMPT)
+            && requests.len() <= self.extra_reads;
+        let id = format!("read-fixture-{}", requests.len());
         requests.push(request);
-        let (mut deltas, reason) = if first {
+        let usage = self
+            .measured_prompt
+            .filter(|(call, _)| *call == requests.len())
+            .map(|(_, prompt_tokens)| TokenUsage {
+                reported: Some(true),
+                prompt_tokens,
+                completion_tokens: 10,
+                total_tokens: prompt_tokens + 10,
+                ..TokenUsage::unavailable()
+            });
+        let (mut deltas, reason) = if read {
             (
                 vec![
                     CompletionDelta::OpenToolCall {
-                        call_id: "read-fixture".into(),
+                        call_id: id.clone(),
                         tool_name: "read".into(),
-                        arguments: Some(json!({"path":"fixture.txt","call_id":"read-fixture"})),
+                        arguments: Some(json!({"path":"fixture.txt","call_id":id})),
                     },
-                    CompletionDelta::CloseToolCall {
-                        call_id: "read-fixture".into(),
-                    },
+                    CompletionDelta::CloseToolCall { call_id: id },
                 ],
                 FinishReason::ToolUse,
             )
@@ -8222,7 +8321,7 @@ impl Provider for ReportCaptureProvider {
                     reported_cost_usd: None,
                     serving_provider: None,
                     llm_call_ordinal: None,
-                    usage: None,
+                    usage,
                     raw: None,
                 })])) as BoxStream<_>,
             )
@@ -8251,6 +8350,227 @@ impl TurnExecutionAdapters for ReportCaptureAdapters {
     ) -> TurnAdapterFuture<'a, Arc<dyn Provider>> {
         let provider: Arc<dyn Provider> = self.0.clone();
         Box::pin(async move { Ok(provider) })
+    }
+}
+
+#[tokio::test]
+async fn summary_tokens_can_exhaust_the_allowance_before_the_first_agent_call() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("session.sqlite");
+    let config = BelltowerConfig::from_embedded().unwrap();
+    let runtime = BelltowerRuntime::open(config.clone(), &db).unwrap();
+    let (session, branch) = runtime
+        .create_session(
+            directory.path().to_str().unwrap().into(),
+            ConnectionId::new("openai"),
+            Some("o4-mini".into()),
+            SessionToolMode::Standard,
+            None,
+            None,
+        )
+        .unwrap();
+    let id = session.session_id;
+    for _ in 0..8 {
+        runtime
+            .append_message(
+                &session,
+                &branch,
+                Role::Assistant,
+                "Prior analysis. ".repeat(8000),
+            )
+            .unwrap();
+    }
+    runtime
+        .configure_session_budget(
+            id,
+            branch.branch_id,
+            BudgetConfig {
+                max_tokens: Some(100),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let UserMessageAdmission::Started(turn) = runtime
+        .admit_user_message(&session, &branch, Message::text(Role::User, "Continue."))
+        .unwrap()
+    else {
+        panic!("turn must be idle")
+    };
+    let adapter = ReportCaptureAdapters(Arc::new(ReportCaptureProvider {
+        measured_prompt: Some((1, 100)),
+        ..Default::default()
+    }));
+    let outcome = runtime
+        .turn_orchestrator()
+        .run_session_turns(
+            &adapter,
+            TurnRunRequest::new(session, branch, turn).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.stop_reason,
+        crate::TurnRunStopReason::BudgetExhausted
+    );
+    let requests = adapter.0.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].system_prompt.as_deref(),
+        Some(bt_core::COMPACTION_SUMMARY_PROMPT)
+    );
+    drop(runtime);
+    let runtime = BelltowerRuntime::open(config, &db).unwrap();
+    let budget = runtime.session_budget(id).unwrap().unwrap();
+    assert_eq!((budget.tokens_used, budget.turns_used), (110, 1));
+    assert_eq!(
+        runtime
+            .events_of_kind(id, "completion.requested", None)
+            .unwrap()
+            .len(),
+        1
+    );
+    let manifests = runtime
+        .events_of_kind(id, "turn.context_manifest.recorded", None)
+        .unwrap();
+    assert!(matches!(&manifests[..], [event] if matches!(&event.payload,
+        EventPayload::TurnContextManifestRecorded {manifest} if bt_core::is_context_maintenance(manifest.llm_call_ordinal))));
+    let task = runtime.task_usage(id).unwrap();
+    assert_eq!(task.sessions[0].last_prompt_tokens, None);
+    assert_eq!(
+        task.sessions[0].reached_limits,
+        [bt_core::BudgetLimit::Tokens]
+    );
+}
+
+#[tokio::test]
+async fn repeated_reads_can_finish_and_measured_tokens_stop_only_the_next_request() {
+    // The fixture asks for four independent reads of the same file, then answers.
+    for (cap, reported_call, expected_calls, stop) in [
+        (None, 1, 5, crate::TurnRunStopReason::Complete),
+        (Some(100), 1, 1, crate::TurnRunStopReason::BudgetExhausted),
+        (Some(110), 3, 3, crate::TurnRunStopReason::BudgetExhausted),
+        (Some(110), 5, 5, crate::TurnRunStopReason::Complete),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory.path().join("session.sqlite");
+        std::fs::write(directory.path().join("fixture.txt"), "unchanged").unwrap();
+        let config = BelltowerConfig::from_embedded().unwrap();
+        let runtime = BelltowerRuntime::open(config.clone(), &db).unwrap();
+        let (session, branch) = runtime
+            .create_session(
+                directory.path().to_str().unwrap().into(),
+                ConnectionId::new("openai"),
+                Some("o4-mini".into()),
+                SessionToolMode::Standard,
+                None,
+                None,
+            )
+            .unwrap();
+        let adapter = ReportCaptureAdapters(Arc::new(ReportCaptureProvider {
+            extra_reads: 3,
+            measured_prompt: Some((reported_call, 100)),
+            ..Default::default()
+        }));
+        let start = |rt: &BelltowerRuntime| {
+            let UserMessageAdmission::Started(turn) = rt
+                .admit_user_message(
+                    &session,
+                    &branch,
+                    Message::text(Role::User, "Check the file."),
+                )
+                .unwrap()
+            else {
+                panic!("turn must be idle")
+            };
+            TurnRunRequest::new(session.clone(), branch.clone(), turn).unwrap()
+        };
+        if let Some(max) = cap {
+            runtime
+                .configure_session_budget(
+                    session.session_id,
+                    branch.branch_id,
+                    BudgetConfig {
+                        max_tokens: Some(max),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        let outcome = runtime
+            .turn_orchestrator()
+            .run_session_turns(&adapter, start(&runtime))
+            .await
+            .unwrap();
+        assert_eq!(outcome.stop_reason, stop);
+        assert_eq!(adapter.0.requests.lock().unwrap().len(), expected_calls);
+        drop(runtime);
+        let runtime = BelltowerRuntime::open(config, &db).unwrap();
+        if cap.is_some() {
+            let budget = runtime.session_budget(session.session_id).unwrap().unwrap();
+            assert_eq!((budget.tokens_used, budget.turns_used), (110, 1));
+        }
+        for kind in [
+            "completion.requested",
+            "completion.finished",
+            "tool.call.requested",
+            "tool.execution.finished",
+        ] {
+            let count = runtime
+                .events_of_kind(session.session_id, kind, None)
+                .unwrap()
+                .len();
+            assert_eq!(
+                count,
+                if kind.starts_with("tool.") {
+                    expected_calls.min(4)
+                } else {
+                    expected_calls
+                },
+                "{kind}"
+            );
+        }
+        let terminal = runtime
+            .events_of_kind(session.session_id, "turn.finished", None)
+            .unwrap();
+        let EventPayload::TurnFinished {
+            status,
+            finish_reason,
+            ..
+        } = &terminal[0].payload
+        else {
+            panic!()
+        };
+        let task = runtime.task_usage(session.session_id).unwrap();
+        assert_eq!(
+            task.sessions[0].last_prompt_tokens,
+            (reported_call == expected_calls).then_some(100)
+        );
+        if stop == crate::TurnRunStopReason::BudgetExhausted {
+            assert_eq!(status, "cancelled");
+            assert_eq!(finish_reason.as_deref(), Some("BudgetExhausted"));
+            runtime
+                .configure_session_budget(
+                    session.session_id,
+                    branch.branch_id,
+                    BudgetConfig {
+                        max_tokens: Some(500),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                runtime
+                    .turn_orchestrator()
+                    .run_session_turns(&adapter, start(&runtime))
+                    .await
+                    .unwrap()
+                    .stop_reason,
+                crate::TurnRunStopReason::Complete
+            );
+            assert_eq!(adapter.0.requests.lock().unwrap().len(), 5);
+        } else {
+            assert_eq!(status, "completed");
+        }
     }
 }
 
@@ -8365,6 +8685,14 @@ async fn provider_sees_one_child_final_across_wake_active_delivery_and_reopen() 
             None,
         )
         .unwrap();
+    runtime
+        .append_message(
+            &parent,
+            &parent_branch,
+            Role::Assistant,
+            "Prior analysis. ".repeat(4000),
+        )
+        .unwrap();
     let (child, child_branch) = runtime
         .spawn_child_session(
             parent.session_id,
@@ -8444,7 +8772,13 @@ async fn provider_sees_one_child_final_across_wake_active_delivery_and_reopen() 
         .claim_next_related_session_message(parent.session_id)
         .unwrap()
         .unwrap();
-    let adapter = ReportCaptureAdapters(Arc::new(ReportCaptureProvider::default()));
+    // The second report is claimed after read 1. Pressure during read 2
+    // forces a post-tool rebuild before the model can respond.
+    let adapter = ReportCaptureAdapters(Arc::new(ReportCaptureProvider {
+        extra_reads: 1,
+        measured_prompt: Some((2, 190_000)),
+        ..Default::default()
+    }));
     let outcome = runtime
         .turn_orchestrator()
         .run_session_turns(
@@ -8462,11 +8796,28 @@ async fn provider_sees_one_child_final_across_wake_active_delivery_and_reopen() 
             .filter(|part| part.contains(&report))
             .count()
     };
+    assert_eq!(
+        runtime
+            .events_of_kind(parent.session_id, "context.compacted", None)
+            .unwrap()
+            .len(),
+        1
+    );
     {
         let requests = adapter.0.requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
+        assert_eq!(requests.len(), 4);
         assert_eq!(body(&requests[0]), 1);
         assert_eq!(body(&requests[1]), 1);
+        assert_eq!(
+            requests[2].system_prompt.as_deref(),
+            Some(bt_core::COMPACTION_SUMMARY_PROMPT)
+        );
+        assert_eq!(body(&requests[3]), 1);
+        let last = requests[3].messages.last().unwrap();
+        assert_eq!(
+            last.tool_result().unwrap().call_id,
+            ToolCallId::new("read-fixture-1")
+        );
         let report_context = requests[1]
             .messages
             .iter()
@@ -8525,8 +8876,12 @@ async fn provider_sees_one_child_final_across_wake_active_delivery_and_reopen() 
         .await
         .unwrap();
     let requests = adapter.0.requests.lock().unwrap();
-    assert_eq!(requests.len(), 3);
-    assert_eq!(body(&requests[2]), 1);
+    assert_eq!(requests.len(), 5);
+    assert_eq!(body(&requests[4]), 1);
+    assert_eq!(
+        requests[4].messages.last().unwrap().text_parts().next(),
+        Some("Follow up.")
+    );
     let (hits, _) = reopened
         .search_chat_page(parent.session_id, "exact finding", None)
         .unwrap();
@@ -8553,8 +8908,18 @@ async fn provider_sees_one_child_final_across_wake_active_delivery_and_reopen() 
 }
 
 #[test]
-fn provider_busy_recovers_wait_and_settles_once_without_a_same_route_wake() {
-    for (different_model, restart) in [(false, false), (false, true), (true, false)] {
+fn provider_limits_recover_wait_and_settle_once_without_a_same_scope_wake() {
+    use bt_core::ProviderLimit::{Billing, Busy, CreditWait};
+    for (limit, different_model, restart) in [
+        (Busy, false, false),
+        (Busy, false, true),
+        (Busy, true, false),
+        (CreditWait, true, true),
+        (CreditWait, false, false),
+        (Billing, true, false),
+        (Billing, true, true),
+    ] {
+        let wait = if limit == Billing { CreditWait } else { limit };
         let config = BelltowerConfig::from_embedded().unwrap();
         let file = NamedTempFile::new().unwrap();
         let runtime = BelltowerRuntime::open(config.clone(), file.path()).unwrap();
@@ -8625,7 +8990,10 @@ fn provider_busy_recovers_wait_and_settles_once_without_a_same_route_wake() {
             )
         };
         let now = (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
-        chunk(json!({"kind":"http_retry","attempt":2,"retry_at_ms":now+32000})).unwrap();
+        chunk(
+            json!({"kind":"http_retry","attempt":2,"reason":wait.code(),"retry_at_ms":now+32000}),
+        )
+        .unwrap();
         let waiting = || {
             runtime
                 .chat_window(child.session_id, None)
@@ -8635,15 +9003,25 @@ fn provider_busy_recovers_wait_and_settles_once_without_a_same_route_wake() {
                 .any(|event| {
                     event
                         .attributes
-                        .contains_key(bt_core::PROVIDER_RETRY_ATTRIBUTE)
+                        .get(bt_core::PROVIDER_RETRY_REASON_ATTRIBUTE)
+                        .and_then(|v| v.as_str())
+                        == Some(wait.code())
                 })
         };
         assert!(waiting());
         chunk(json!({"kind":"http_request","attempt":2})).unwrap();
         assert!(!waiting());
-        let error =
-            chunk(json!({"kind":"http_retry","attempt":3,"retry_at_ms":now+160000})).unwrap_err();
-        assert_eq!(error.code(), "provider_busy");
+        let error = chunk(
+            json!({"kind":"http_retry","attempt":3,"reason":wait.code(),"retry_at_ms":now+160000}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), wait.code());
+        let error = if limit == Billing {
+            Billing.error("Check provider credits.")
+        } else {
+            error
+        };
+        let wakes = different_model && limit == Busy;
         if restart {
             // Simulate a crash after the terminal commit but before reply settlement.
             runtime
@@ -8681,7 +9059,7 @@ fn provider_busy_recovers_wait_and_settles_once_without_a_same_route_wake() {
         assert_eq!(replies[0].message.kind, RelatedSessionMessageKind::Error);
         assert_eq!(
             replies[0].message.delivery_mode,
-            if different_model {
+            if wakes {
                 RelatedSessionDeliveryMode::Wake
             } else {
                 RelatedSessionDeliveryMode::Notify
@@ -8700,7 +9078,54 @@ fn provider_busy_recovers_wait_and_settles_once_without_a_same_route_wake() {
                 .claim_next_related_session_message(parent.session_id)
                 .unwrap()
                 .is_some(),
-            different_model
+            wakes
         );
+        if limit != Busy {
+            // A late wake cannot bypass the pause on the failed branch.
+            let late = runtime
+                .send_related_session_message(
+                    parent.session_id,
+                    branch.branch_id,
+                    None,
+                    child.session_id,
+                    child_branch.branch_id,
+                    RelatedSessionMessageKind::Instruction,
+                    RelatedSessionDeliveryMode::Wake,
+                    None,
+                    "Check the count".into(),
+                    vec![],
+                )
+                .unwrap();
+            assert!(
+                runtime
+                    .claim_next_related_session_message(child.session_id)
+                    .unwrap()
+                    .is_none()
+            );
+            let resume = TurnId::new();
+            runtime
+                .record_turn_started(
+                    child.session_id,
+                    child_branch.branch_id,
+                    resume,
+                    connection.provider.clone(),
+                    model,
+                    1,
+                    child.settings_revision_id,
+                    TurnStartSource::UserMessage,
+                    None,
+                )
+                .unwrap();
+            assert!(
+                runtime
+                    .claim_related_messages_for_active_turn(
+                        child.session_id,
+                        child_branch.branch_id,
+                        resume,
+                        &[late.message_id]
+                    )
+                    .unwrap()
+            );
+        }
     }
 }

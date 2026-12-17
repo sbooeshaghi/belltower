@@ -85,6 +85,9 @@ fn operation(route: &RouteSpec) -> Value {
     operation.insert("tags".to_owned(), json!([route.tag]));
     let mut parameters = path_parameters(route.path);
     let file = route.path.ends_with("/file");
+    if route.path == "/connections" {
+        parameters.push(json!({"name":"refresh","in":"query","schema":{"type":"boolean","default":false},"description":"Check the signed-in account for changes to its model connections before listing them."}));
+    }
     if route.path.ends_with("/chat/search") {
         parameters.push(json!({"name":"q","in":"query","required":true,"schema":{"type":"string","minLength":1,"maxLength":512}}));
         parameters.push(json!({"name":"before","in":"query","description":"Exclusive journal sequence from the preceding response","schema":{"type":"integer","format":"int64"}}));

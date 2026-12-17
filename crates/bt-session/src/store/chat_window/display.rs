@@ -90,6 +90,17 @@ pub(super) fn display_event(
             .and_then(Value::as_i64)
     {
         attributes.insert(bt_core::PROVIDER_RETRY_ATTRIBUTE.to_owned(), at.into());
+        if let Some(reason) = event
+            .attributes
+            .get(bt_core::PROVIDER_RETRY_REASON_ATTRIBUTE)
+            .and_then(Value::as_str)
+            .and_then(bt_core::ProviderLimit::from_code)
+        {
+            attributes.insert(
+                bt_core::PROVIDER_RETRY_REASON_ATTRIBUTE.to_owned(),
+                reason.code().into(),
+            );
+        }
     }
     if payload.get("CompletionFinished").is_some()
         && let Some(model) = event

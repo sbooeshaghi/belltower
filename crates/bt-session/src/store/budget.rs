@@ -119,6 +119,37 @@ impl SqliteSessionStore {
         Ok(scopes)
     }
 
+    /// Before consuming followups check the same limits as provider admission.
+    /// Only this session's active turn can have receipts beyond its checkpoint.
+    pub fn active_budget_exhausted(&self, session: SessionId) -> Result<bool> {
+        Ok(Self::active_token_limit_reached(&self.connection, session)?
+            || self
+                .budget_scopes(session)?
+                .iter()
+                .any(|s| s.exhausted(OffsetDateTime::now_utc())))
+    }
+
+    pub(super) fn active_token_limit_reached(db: &Connection, session: SessionId) -> Result<bool> {
+        // The session/kind index skips streaming chunks. A budget can be set
+        // after earlier turns, so lifetime totals are not the allowance used.
+        db.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM session_budget_projection b
+                JOIN active_turn_projection a USING (session_id)
+                WHERE b.session_id=?1 AND b.max_tokens IS NOT NULL
+                AND b.tokens_used + COALESCE((
+                    SELECT SUM(json_extract(event_json, '$.payload.CompletionFinished.usage.total_tokens'))
+                    FROM events WHERE session_id=?1 AND event_kind='completion.finished'
+                    AND seq_id > MAX(a.started_seq_id, COALESCE((
+                        SELECT MAX(seq_id) FROM events
+                        WHERE session_id=?1 AND event_kind='budget.checkpoint'
+                    ), 0))
+                ), 0) >= b.max_tokens
+            )",
+            [session.to_string()], |row| row.get(0)
+        ).map_err(storage_error)
+    }
+
     /// Check and acquire all overlapping cost scopes in the request append
     /// transaction. A completed call with a missing price releases its slot.
     /// Recovery releases abandoned requests by terminalizing their turn owner.
@@ -138,6 +169,9 @@ impl SqliteSessionStore {
         Self::ensure_active_turn_owner_in_tx(&tx, request.session_id, request.branch_id, turn)?;
         if Self::cancel_requested_in_tx(&tx, request.session_id)? {
             return Ok(CompletionAdmission::Cancelled);
+        }
+        if Self::active_token_limit_reached(&tx, request.session_id)? {
+            return Ok(CompletionAdmission::Exhausted(request.session_id));
         }
         let scopes = Self::budget_scopes_with(&tx, request.session_id)?;
         let now = OffsetDateTime::now_utc();

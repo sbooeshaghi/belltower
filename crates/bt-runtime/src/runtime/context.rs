@@ -87,6 +87,7 @@ pub(crate) struct ContextFrame {
     through: Option<ContextFrontier>,
     previous: Option<PreviousCompactionState>,
     observed: Option<ObservedContextSize>,
+    appended: std::collections::HashSet<bt_core::MessageId>,
 }
 
 /// The measured total already includes the tools on that call. Apply only
@@ -133,11 +134,22 @@ impl ContextFrame {
         specs
     }
 
-    pub(crate) fn observed_for(&self, tools: &[ToolSpec]) -> Option<u64> {
-        self.observed.map(|size| size.with_tools(tools))
+    pub(crate) fn observed_for(&self, tools: &[ToolSpec], messages: &[Message]) -> Option<u64> {
+        let total = self.observed?.with_tools(tools);
+        Some(
+            messages
+                .iter()
+                .filter(|m| self.appended.contains(&m.message_id))
+                .fold(total, |n, m| {
+                    n.saturating_add(bt_context::estimate_messages_tokens(std::slice::from_ref(
+                        m,
+                    )))
+                }),
+        )
     }
 
     pub(crate) fn set_observed(&mut self, total: u64) {
+        self.appended.clear();
         self.observed = Some(ObservedContextSize {
             total,
             tool_tokens: None,
@@ -153,7 +165,7 @@ impl BelltowerRuntime {
         request: &bt_core::CompletionRequest,
     ) -> Result<(Option<i64>, Vec<bt_core::ContextMessageSourceRef>)> {
         let context_messages =
-            self.load_context_messages_with_related_sessions(session_id, branch_id, None)?;
+            self.load_context_messages_with_related_sessions(session_id, branch_id)?;
         let ids = request
             .messages
             .iter()
@@ -329,22 +341,20 @@ impl BelltowerRuntime {
             } else {
                 bt_core::ContextCompactionPhase::PreTurn
             },
-            self.context_frame(session.session_id, branch.branch_id, turn_id)?,
+            self.context_frame(session.session_id, branch.branch_id)?,
             TurnContextCompactionInputs::default(),
         )
     }
 
     /// Provider-observed context size for the branch: the usage total of the
-    /// last real (non-maintenance) `completion.finished` on this branch plus
-    /// an estimate of the messages appended after it. `None` when no prior
-    /// real completion exists.
+    /// last measured primary completion plus subsequent input. An interrupted
+    /// stream with no usage must not erase the preceding measurement.
     fn observed_context_tokens(
         &self,
         session_id: SessionId,
         branch_id: bt_core::BranchId,
-        context_messages: &[ContextMessageRecord],
         after: Option<i64>,
-    ) -> Result<Option<ObservedContextSize>> {
+    ) -> Result<Option<(ObservedContextSize, Option<i64>)>> {
         let finished = self.events_of_kind(session_id, "completion.finished", Some(branch_id))?;
         let last = finished
             .iter()
@@ -354,7 +364,8 @@ impl BelltowerRuntime {
                     llm_call_ordinal,
                     usage,
                     ..
-                } if !bt_core::is_context_maintenance(*llm_call_ordinal)
+                } if usage.is_reported()
+                    && !bt_core::is_context_maintenance(*llm_call_ordinal)
                     && event.seq_id > after =>
                 {
                     Some((event.seq_id, event.turn_id, *llm_call_ordinal, usage))
@@ -364,9 +375,6 @@ impl BelltowerRuntime {
         let Some((boundary_seq_id, turn, ordinal, usage)) = last else {
             return Ok(None);
         };
-        if usage.reported == Some(false) {
-            return Ok(None);
-        }
         let tool_tokens = if let Some(turn) = turn {
             self.store
                 .lock()
@@ -376,23 +384,13 @@ impl BelltowerRuntime {
         } else {
             None
         };
-        let appended_tokens: u64 = context_messages
-            .iter()
-            .filter(|record| {
-                record.message.role != Role::Assistant
-                    && record
-                        .visible_seq_id
-                        .zip(boundary_seq_id)
-                        .is_some_and(|(seq, boundary)| seq > boundary)
-            })
-            .map(|record| {
-                bt_context::estimate_messages_tokens(std::slice::from_ref(&record.message))
-            })
-            .sum();
-        Ok(Some(ObservedContextSize {
-            total: usage.total_tokens.saturating_add(appended_tokens),
-            tool_tokens,
-        }))
+        Ok(Some((
+            ObservedContextSize {
+                total: usage.total_tokens,
+                tool_tokens,
+            },
+            boundary_seq_id,
+        )))
     }
 
     /// Chain state from the most recent `context.compacted` event on the
@@ -438,11 +436,9 @@ impl BelltowerRuntime {
         &self,
         session: SessionId,
         branch: BranchId,
-        turn: Option<TurnId>,
     ) -> Result<ContextFrame> {
         let previous = self.previous_compaction_state(session, branch)?;
-        let mut records =
-            self.load_context_messages_with_related_sessions(session, branch, turn)?;
+        let mut records = self.load_context_messages_with_related_sessions(session, branch)?;
         let sources = records
             .iter()
             .filter_map(|r| {
@@ -487,9 +483,22 @@ impl BelltowerRuntime {
             .and_then(|prev| prev.seq_id);
         let reports =
             self.final_report_projection(session, branch, records.iter().map(|r| &r.message))?;
-        reports.render(records.iter_mut().map(|r| &mut r.message));
-        let observed = self.observed_context_tokens(session, branch, &records, after)?;
+        let measured = self.observed_context_tokens(session, branch, after)?;
+        let observed = measured.map(|(size, _)| size);
+        let boundary = measured.and_then(|(_, seq)| seq);
+        // Charge the excerpt actually delivered, not the full journal body.
+        let appended = records
+            .iter()
+            .filter(|r| {
+                r.message.role != Role::Assistant
+                    && r.visible_seq_id
+                        .zip(boundary)
+                        .is_some_and(|(seq, prior)| seq > prior)
+            })
+            .map(|r| r.message.message_id)
+            .collect();
         Ok(ContextFrame {
+            appended,
             reports,
             records,
             sources,
@@ -515,9 +524,8 @@ impl BelltowerRuntime {
         tools: &[ToolSpec],
         force_compaction: bool,
     ) -> Result<TurnContextPlan> {
-        let observed = frame.observed_for(tools);
         let previous = &frame.previous;
-        let messages = frame
+        let mut messages = frame
             .records
             .iter()
             .map(|record| record.message.clone())
@@ -528,6 +536,16 @@ impl BelltowerRuntime {
             .summarizer_model
             .clone()
             .unwrap_or_else(|| model_id.to_owned());
+        let assembler = assembler.clone().with_inputs(frame.reports.inputs.clone());
+        frame.reports.project(
+            &assembler,
+            &connection.provider,
+            model_id,
+            system_prompt,
+            tools,
+            &mut messages,
+        );
+        let observed = frame.observed_for(tools, &messages);
         let plan = assembler.plan_compaction_with_tools(
             &connection.provider,
             model_id,
@@ -574,21 +592,29 @@ impl BelltowerRuntime {
         // Only its actual successor may change the branch's working context.
         for _ in 0..3 {
             let force_compaction = phase == bt_core::ContextCompactionPhase::Manual;
+            let mut messages = std::mem::take(&mut frame.records)
+                .into_iter()
+                .map(|record| record.message)
+                .collect::<Vec<_>>();
+            let build_started = Instant::now();
+            let assembler = context.clone().with_inputs(frame.reports.inputs.clone());
+            frame.reports.project(
+                &assembler,
+                &connection.provider,
+                &model_id,
+                system_prompt.as_deref(),
+                &tools,
+                &mut messages,
+            );
             let observed_context_tokens = match compaction_inputs.observed_context_tokens {
-                ObservedContextTokensInput::Compute => frame.observed_for(&tools),
+                ObservedContextTokensInput::Compute => frame.observed_for(&tools, &messages),
                 ObservedContextTokensInput::Provided(value) => value,
             };
             let previous_compaction = frame.previous;
             let context_boundary_seq_id = frame.through.map(|r| r.seq);
             let message_sources = frame.sources;
             let file_versions = frame.file_versions;
-            let messages = frame
-                .records
-                .into_iter()
-                .map(|record| record.message)
-                .collect::<Vec<_>>();
-            let build_started = Instant::now();
-            let mut output = context.build_request_with_options(
+            let mut output = assembler.build_request_with_options(
                 connection.id.clone(),
                 &connection.provider,
                 &model_id,
@@ -605,8 +631,6 @@ impl BelltowerRuntime {
                     summary_override: compaction_inputs.summary_override,
                 },
             );
-            // A new checkpoint may discard the occurrence that carried the report body.
-            frame.reports.render(output.request.messages.iter_mut());
             output
                 .request
                 .provider_endpoint
@@ -707,7 +731,7 @@ impl BelltowerRuntime {
                     turn_id,
                 )?;
                 let Some((_, event_id)) = recorded else {
-                    frame = self.context_frame(session.session_id, branch.branch_id, turn_id)?;
+                    frame = self.context_frame(session.session_id, branch.branch_id)?;
                     compaction_inputs = TurnContextCompactionInputs {
                         reason_suffix: Some("digest after concurrent checkpoint".into()),
                         ..Default::default()
@@ -777,7 +801,6 @@ impl BelltowerRuntime {
         &self,
         session_id: SessionId,
         branch_id: bt_core::BranchId,
-        turn_id: Option<TurnId>,
     ) -> Result<Vec<ContextMessageRecord>> {
         let store = self
             .store
@@ -786,14 +809,7 @@ impl BelltowerRuntime {
         let mut records = store.load_context_messages(session_id, branch_id)?;
         // A wake can arrive during another turn. It enters the model conversation
         // when claimed. Its source reference still points at the original receipt.
-        let mut trigger = None;
         for receipt in store.visible_related_messages(session_id, branch_id)? {
-            if receipt.message.delivery_mode == RelatedSessionDeliveryMode::Wake
-                && turn_id.is_some()
-                && receipt.resulting_turn_id == turn_id
-            {
-                trigger = Some(receipt.message.context_message_id);
-            }
             records.push(ContextMessageRecord {
                 visible_event_id: Some(receipt.visible_event_id),
                 visible_seq_id: Some(receipt.visible_seq_id),
@@ -802,12 +818,8 @@ impl BelltowerRuntime {
                 message: related_context_message(&receipt.message),
             });
         }
-        records.sort_by_key(|record| {
-            (
-                Some(record.message.message_id) == trigger,
-                record.visible_seq_id,
-            )
-        });
+        // A claimed wake must stay before subsequent tool results on every rebuild.
+        records.sort_by_key(|record| record.visible_seq_id);
         drop(store);
         if let Some(record) = records.iter_mut().rfind(|r| r.message.role == Role::User)
             && let Some(names) = self.participant_directory(session_id)?

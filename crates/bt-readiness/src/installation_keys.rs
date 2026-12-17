@@ -225,14 +225,65 @@ async fn change_custom(config: &BelltowerConfig, body: &Value) -> Result<Value, 
     {
         return Err(KeyError::ApprovalMismatch);
     }
-    let change = match (body["action"].as_str(), body.get("key")) {
-        (Some("set"), Some(Value::String(key))) if valid_key(key) => Change::Save(key),
-        (Some("remove"), None) if exists => Change::Delete,
+    let change = match (
+        body["action"].as_str(),
+        body.get("key"),
+        body.get("default_model"),
+    ) {
+        (Some("discover"), Some(Value::String(key)), None) if valid_key(key) => {
+            let descriptor = target
+                .model_connection(None)
+                .ok_or(KeyError::InvalidTarget)?;
+            let provider = bt_providers::provider_for_connection(
+                &descriptor,
+                Some(bt_core::RuntimeCredential::ApiKey {
+                    secret: key.clone(),
+                }),
+            )
+            .map_err(|_| KeyError::InvalidTarget)?;
+            let models = tokio::time::timeout(TEST_TIMEOUT, provider.list_models())
+                .await
+                .map_err(|_| KeyError::ProbeFailed)?
+                .map_err(|_| KeyError::ProbeFailed)?;
+            let models: std::collections::BTreeSet<_> = models
+                .into_iter()
+                .filter(|id| !id.contains(key) && AccountTarget::valid_model(id))
+                .take(4096)
+                .collect();
+            return Ok(json!({"models":models}));
+        }
+        (Some("set"), Some(Value::String(key)), Some(Value::String(model))) if valid_key(key) => {
+            target
+                .model_connection(Some(model))
+                .ok_or(KeyError::InvalidTarget)?;
+            if config
+                .connections
+                .iter()
+                .any(|c| c.id.0.eq_ignore_ascii_case(&target.id))
+            {
+                return Err(KeyError::ApprovalMismatch);
+            }
+            Change::Register { key, model }
+        }
+        (Some("set"), Some(Value::String(key)), None) if valid_key(key) => Change::Save(key),
+        (Some("remove"), None, None) if exists => Change::Delete,
         _ => return Err(KeyError::Invalid),
     };
     vault::change(&target, change)
         .await
         .map_err(|_| KeyError::Unavailable)?;
+    if body.get("default_model").is_some() {
+        let config = BelltowerConfig::load(None).map_err(|_| KeyError::Unavailable)?;
+        let id = &target.id;
+        if !config
+            .connections
+            .iter()
+            .any(|c| c.account_only() && AccountTarget::for_connection(c).as_ref() == Some(&target))
+        {
+            return Err(KeyError::Unavailable);
+        }
+        return manage_configured(&config, KeyAction::Status(KeyKind::Model, id), None).await;
+    }
     Ok(json!({"credential":custom_row(&target)}))
 }
 
@@ -248,6 +299,14 @@ pub async fn manage_if_current(
     if let KeyAction::Custom(body) = action {
         return change_custom(config, body).await;
     }
+    manage_configured(config, action, expected_scope).await
+}
+
+async fn manage_configured(
+    config: &BelltowerConfig,
+    action: KeyAction<'_>,
+    expected_scope: Option<&str>,
+) -> Result<Value, KeyError> {
     let store = configured_credential_store(None).map_err(|_| KeyError::Unavailable)?;
     let writable = store.mode() != CredentialStoreMode::Ephemeral;
     let resolver = CredentialResolver::with_credential_store(store.store());
@@ -273,13 +332,16 @@ pub async fn manage_if_current(
         let account = bt_auth::account::active()
             .filter(|_| granted)
             .map(|i| &i.owner);
+        let gateway = target.descriptor.account_only();
         let row = json!({ "kind": target.kind, "id": target.id, "label": target.id,
-            "stored": granted || ids.contains(&target.descriptor.id.0), "writable": writable || destination.is_some(),
+            "stored": granted || (!gateway && ids.contains(&target.descriptor.id.0)), "writable": writable || destination.is_some(),
             "configured": source.is_some(), "source": source,
+            "gateway":gateway,
             "scope": target.scope(&destination, access),
             "account_target":destination,"account_available":access.is_some(),"account":account });
         #[cfg(target_os = "macos")]
-        if source.is_none()
+        if !gateway
+            && source.is_none()
             && bt_auth::KeychainStore::default().needs_unlock(&target.descriptor.id.0)
         {
             let mut row = row;
@@ -344,12 +406,19 @@ pub async fn manage_if_current(
                 .map_err(|_| KeyError::Unavailable)?;
         }
         KeyAction::Remove(..) if access == Some(true) => {
-            vault::change(&destination.unwrap(), Change::Delete)
+            vault::change(&destination.ok_or(KeyError::Unknown)?, Change::Delete)
                 .await
                 .map_err(|_| KeyError::Unavailable)?;
         }
+        // A disconnected gateway must not mutate a matching local store entry.
+        KeyAction::Set(..) | KeyAction::Remove(..) if target.descriptor.account_only() => {
+            return Err(KeyError::ApprovalMismatch);
+        }
         #[cfg(target_os = "macos")]
         KeyAction::Unlock(_, _) => {
+            if target.descriptor.account_only() {
+                return Err(KeyError::ApprovalMismatch);
+            }
             bt_auth::KeychainStore::default()
                 .unlock(store_id)
                 .map_err(|_| KeyError::Unavailable)?;
@@ -408,10 +477,7 @@ async fn test_model_key(connection: &ConnectionDescriptor, key: &str) -> Result<
         .map_err(|_| KeyError::ProbeUnsupported)?
         .pop_if_empty()
         .extend(route.split('/'));
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| KeyError::ProbeFailed)?;
+    let client = bt_providers::shared_http_client();
     let mut request = client.get(url);
     if profile == "anthropic" {
         request = request.header("anthropic-version", "2023-06-01");

@@ -41,6 +41,34 @@ impl std::fmt::Display for ErrorClass {
     }
 }
 
+/// The provider's reason for refusing a request determines recovery and scope.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProviderLimit {
+    Busy,
+    CreditWait,
+    Billing,
+}
+
+impl ProviderLimit {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Busy => "provider_busy",
+            Self::CreditWait => "provider_credit_wait",
+            Self::Billing => "provider_billing",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        [Self::Busy, Self::CreditWait, Self::Billing]
+            .into_iter()
+            .find(|limit| limit.code() == code)
+    }
+
+    pub fn error(self, message: impl Into<String>) -> BelltowerError {
+        BelltowerError::ProviderLimit(self, message.into())
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum BelltowerError {
     #[error("configuration error: {0}")]
@@ -49,8 +77,8 @@ pub enum BelltowerError {
     Auth(String),
     #[error("provider timed out {0}")]
     ProviderTimeout(&'static str),
-    #[error("{0}")]
-    ProviderBusy(String),
+    #[error("{1}")]
+    ProviderLimit(ProviderLimit, String),
     #[error("provider error: {0}")]
     Provider(String),
     #[error("tool error: {0}")]
@@ -89,7 +117,7 @@ impl BelltowerError {
                 ErrorClass::Config
             }
             Self::Auth(_) => ErrorClass::Auth,
-            Self::ProviderTimeout(_) | Self::ProviderBusy(_) | Self::Provider(_) => {
+            Self::ProviderTimeout(_) | Self::ProviderLimit(..) | Self::Provider(_) => {
                 ErrorClass::Provider
             }
             Self::Tool(_) => ErrorClass::Tool,
@@ -111,7 +139,7 @@ impl BelltowerError {
             Self::Config(_) => "config_error",
             Self::Auth(_) => "auth_error",
             Self::Provider(_) => "provider_error",
-            Self::ProviderBusy(_) => "provider_busy",
+            Self::ProviderLimit(limit, _) => limit.code(),
             Self::ProviderTimeout(_) => "provider_timeout",
             Self::Tool(_) => "tool_error",
             Self::Protocol(_) => "protocol_error",
@@ -133,11 +161,11 @@ impl BelltowerError {
         match self {
             Self::Provider(_)
             | Self::ProviderTimeout(_)
-            | Self::ProviderBusy(_)
+            | Self::ProviderLimit(ProviderLimit::Busy | ProviderLimit::CreditWait, _)
             | Self::Protocol(_)
             | Self::Storage(_)
             | Self::Runtime(_) => true,
-            Self::NotFound(_) => false,
+            Self::NotFound(_) | Self::ProviderLimit(ProviderLimit::Billing, _) => false,
             Self::Io(_) | Self::InvalidState(_) | Self::JournalInUse(_) => true,
             Self::Config(_)
             | Self::Auth(_)

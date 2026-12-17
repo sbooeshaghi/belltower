@@ -55,8 +55,11 @@ gateway check alone cannot establish that the terminal can sign in.
 
 Multiple participants share one ordered queue per active session. A
 temporary provider refusal before streaming can be retried inside the same
-completion. A controller coordinates the wait for the same connection, model
-and endpoint across turns and agents. Each attempt retains its own request
+completion. Rate limits coordinate turns and agents on the same connection,
+model and endpoint. A temporary credit hold with an explicit retry time
+coordinates all models on that connection. Both use one bounded wait budget.
+Exhausted credit or a spending cap needs user action. Background agent reports
+cannot restart a billing-stopped turn. Each attempt retains its own request
 and response evidence. Losing a stream, reconnecting a client or restarting
 the controller never authorizes replay. Exhausted same-route child reports
 remain in the parent mailbox without starting another paid turn.
@@ -388,6 +391,16 @@ provider context, and context manifests retain that identity for later
 inspection. The observer is implemented by `bt-runtime`; `bt-agent` never
 writes to or depends on the canonical store.
 
+A model may request the same observation again. Execution identity comes from
+the committed request. Reconnecting must never replay completed work. Before
+each provider request the host checks cancellation and configured limits,
+including usage already recorded during the active turn.
+
+Each agent has its own history. Delegated assignments are task inputs. Replies
+and progress are evidence, even on provider APIs that carry them in user
+messages. The working context can shorten reports while keeping references to
+the original journal entries.
+
 The runtime binds approval reuse and inspection to the current request instance,
 not merely a provider-supplied call identifier. A repeated identifier with
 different arguments has a different request fingerprint and cannot inherit a
@@ -407,6 +420,11 @@ Owns request shaping:
 - provider prompt overlays
 - token-budgeting heuristics
 - compaction algorithms and summaries
+
+Automatic compaction budgets the retained history below the trigger so that
+the next tool result has room. Rebuilding the context preserves the delivery
+order of messages, including reports claimed during a turn. Their original
+receipt events remain the sources of record.
 
 v1 prompt assembly is intentionally small and explicit:
 
@@ -444,6 +462,17 @@ The native server loads the configured join token or generates one at startup an
 The native API listens on loopback. The private bearer identifies a signed-in controller. An enrolled gateway uses a separate credential to proxy authorized human participants. Browser users authenticate through the gateway. The native API has no bearer-to-browser login exchange.
 
 ## Catalog And Config
+
+An owner can register an HTTPS model gateway from API keys. OpenSci keeps
+the default model alongside the exact key target as account metadata. The
+host projects these registrations into the same connection catalog used by
+discovery, chat creation and execution. A key by itself cannot introduce an
+execution route. Installation configuration takes precedence and a controller
+pinned to one connection stays pinned. Only the owner can choose another
+connection on a hosted chat. The controller resolves gateway keys exclusively
+through the account vault and sends model traffic directly to the chosen base
+URL using an existing provider adapter. No provider secret belongs in the
+catalog, journal, browser storage or worker.
 
 Belltower ships embedded data files for:
 

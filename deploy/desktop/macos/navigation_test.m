@@ -63,13 +63,35 @@ static NSUInteger documentLoads;
     return [self loadHTMLString:self.html baseURL:request.URL];
 }
 @end
+// Capture real notification requests without prompting for permission or posting
+// test messages to the developer's Notification Center.
+@interface TestNotifications : NSObject
+@property(nonatomic, strong) UNNotificationRequest *latest;
+@property(nonatomic) NSUInteger deliveries;
+@end
+@implementation TestNotifications
+- (void)addNotificationRequest:(UNNotificationRequest *)request withCompletionHandler:(void (^)(NSError *))completion {
+    self.latest = request;
+    self.deliveries++;
+    if (completion) completion(nil);
+}
+- (void)removePendingNotificationRequestsWithIdentifiers:(NSArray *)identifiers {}
+- (void)removeDeliveredNotificationsWithIdentifiers:(NSArray *)identifiers {
+    if ([identifiers containsObject:self.latest.identifier]) self.latest = nil;
+}
+- (void)removeAllPendingNotificationRequests {}
+- (void)removeAllDeliveredNotifications { self.latest = nil; }
+@end
+
 @interface TestDesktop : Desktop
+@property(nonatomic) BOOL foreground;
 @property(nonatomic, copy) NSString *account;
 @property(nonatomic, copy) NSString *privateChatError;
 @property(nonatomic, copy) NSArray *hosts;
 @property(nonatomic, copy) void (^pendingAccount)(NSDictionary *, NSInteger);
 @end
 @implementation TestDesktop
+- (BOOL)chatWindowInFront { return self.foreground; }
 - (void)personalFailure:(NSString *)reason {
     self.privateChatError = reason;
     [super personalFailure:reason];
@@ -123,6 +145,7 @@ static TestDesktop *launch(NSString *base, NSUserDefaults *prefs, NSString *acco
         app.homeFile = [app.resources URLByAppendingPathComponent:@"home/index.html"];
         app.workspaceScript = [app resourceText:@"macos/workspace.js"];
         app.commandLineScript = [app resourceText:@"macos/command-line.js"];
+        app.notificationScript = [app resourceText:@"macos/message-notifications.js"];
         app.bar = [NSStackView new];
         app.content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 900, 640)];
         app.window = [[NSWindow alloc] initWithContentRect:app.content.frame
@@ -137,7 +160,7 @@ static TestDesktop *launch(NSString *base, NSUserDefaults *prefs, NSString *acco
         app.home = [[WKWebView alloc] initWithFrame:app.content.bounds configuration:local];
         app.home.navigationDelegate = app;
         WKWebViewConfiguration *remote = [WKWebViewConfiguration new];
-        [app addCommandLineTools:remote];
+        [app addDesktopScripts:remote];
         remote.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
         // Inspect the picker inside its own isolated world without opening it to the page.
         NSString *observePicker = @"const attach=Element.prototype.attachShadow;"
@@ -233,13 +256,17 @@ static void checkCommandLineTools(TestDesktop *app) {
 
 static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString *bundle) {
     TestDesktop *app = launch(base, prefs, @"");
+    TestNotifications *alerts = [TestNotifications new];
+    app.notifications = (id)alerts;
     NSString *profile = NSProcessInfo.processInfo.environment[@"BELLTOWER_CONFIG_DIR"];
     check(profile.length && [NSProcessInfo.processInfo.environment[@"BELLTOWER_AUTH_STORE"] isEqual:@"file"],
           @"the private app check needs disposable settings");
     NSURL *resources = [[NSURL fileURLWithPath:bundle] URLByAppendingPathComponent:@"Contents/Resources"];
     app.resources = resources;
-    if (![NSProcessInfo.processInfo.environment[@"BELLTOWER_WEB_DEV"] boolValue])
+    if (![NSProcessInfo.processInfo.environment[@"BELLTOWER_WEB_DEV"] boolValue]) {
         app.commandLineScript = [app resourceText:@"command-line.js"];
+        app.notificationScript = [app resourceText:@"message-notifications.js"];
+    }
     app.state = [[NSURL fileURLWithPath:profile] URLByAppendingPathComponent:@"WorkspaceHost"];
     [app showPersonal:nil];
     WKContentWorld *page = WKContentWorld.pageWorld;
@@ -330,10 +357,29 @@ static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString 
     until(^BOOL { return [js(app.personal, @"Boolean(window.localDraft?.session)", page) boolValue]; },
           @"a private draft is available");
     check(!app.privateCatalog.count, @"an empty session stays out of recent chats");
+    check(!alerts.deliveries && [js(app.personal, @"!window.webkit.messageHandlers.messageNotification && "
+          "!window.openMessageNotification",page) boolValue], @"launch is quiet and the notification bridge is isolated");
     js(app.personal, @"void postLocal('/sessions/'+localDraft.session.session_id+'/chat',"
                      "{branch_id:localDraft.branch.branch_id,message_id:crypto.randomUUID(),participant:'Ada',text:'First observation'})"
                      ".then(()=>window.refreshPrivateChat())",page);
     until(^BOOL { return app.privateCatalog.count == 1; }, @"the first message puts the private session in the directory");
+    check(!alerts.deliveries, @"sending your own message is quiet");
+    // Simulate the server committing an assistant reply without calling a paid model.
+    js(app.personal, @"const origFetch=window.fetch;window.fetch=async (...args)=>{const response=await origFetch(...args);"
+        "if(!String(args[0]).startsWith('/chats?'))return response;"
+        "const listing=await response.json();listing.incoming[localDraft.session.session_id]=42;return Response.json(listing)};"
+        "void window.refreshPrivateChat()",page);
+    until(^BOOL { return alerts.latest != nil; }, @"an incoming message on the private page alerts a background reader");
+    UNNotificationRequest *firstAlert = alerts.latest;
+    check(alerts.deliveries == 1 && [firstAlert.content.title isEqual:@"New message"] &&
+          !firstAlert.content.body.length && !firstAlert.content.userInfo.count &&
+          [[NSUUID alloc] initWithUUIDString:firstAlert.identifier], @"an alert never includes chat text, title or destination");
+    js(app.personal, @"void window.refreshPrivateChat().then(()=>window.refreshed=true)",page);
+    until(^BOOL { return [js(app.personal, @"window.refreshed",page) boolValue]; }, @"repeat listing");
+    check(alerts.deliveries == 1, @"refreshing the same message does not notify twice");
+    js(app.personal, @"void (window.fetch=origFetch)",page);
+    js(app.personal, @"document.getElementById('notice-dismiss').click()",page);
+    until(^BOOL { return !alerts.latest; }, @"dismissing the in-app notice clears the Mac alert");
     js(app.personal, @"const pickAtlas=()=>{const s=hostPicker();s.value=[...s.options].find(o=>o.text.startsWith('atlas') && !o.disabled).value;"
                       "s.dispatchEvent(new Event('change'))}; pickAtlas()",page);
     until(^BOOL { return app.web.superview && app.activeKey && app.web.shellReady &&
@@ -364,6 +410,30 @@ static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString 
         !parameter(app.web.URL,@"task"); },
           @"a second new chat can select the same remote host");
     check(documentLoads == loads, @"switching between a chat and a draft reuses the authenticated Atlas page");
+    app.foreground = YES;
+    js(app.web, @"const notice=document.getElementById('message-notice'), showNotice=task=>{"
+        "notice.hidden=false;const button=document.getElementById('notice-open');"
+        "button.onclick=()=>openChat(task);button.textContent='New message in Lab notes'};showNotice(a1)",page);
+    check([js(app.web, @"!notice.hidden",page) boolValue] && alerts.deliveries == 1,
+          @"while reading Belltower the in-app notice is enough");
+    app.foreground = NO;
+    js(app.web, @"openChat(a1);const stopButton=document.getElementById('stop-turn');stopButton.hidden=false;"
+        "document.querySelector('#chats .chat-item[aria-current]').setAttribute('data-unread','');showNotice(a1)",page);
+    js(app.web, @"void (stopButton.hidden=true)",page);
+    check([js(app.web, @"stopButton.hidden",page) boolValue] && alerts.deliveries == 1,
+          @"progress during a solo run and stopping it are both quiet");
+    js(app.web, @"showNotice(a1)",page);
+    until(^BOOL { return alerts.deliveries == 2; }, @"a hosted page can alert in the background");
+    NSString *superseded = alerts.latest.identifier;
+    js(app.web, @"showNotice(a2)",page);
+    until(^BOOL { return alerts.deliveries == 3; }, @"another reply with the same title replaces the action");
+    [app openMessageNotification:superseded];
+    check([js(app.web, @"new URL(location).searchParams.get('task')===a1",page) boolValue], @"stale alerts cannot open a different chat");
+    [app showPersonal:nil];
+    [app openMessageNotification:alerts.latest.identifier];
+    until(^BOOL { return app.web.superview && !app.openingKey && [parameter(app.web.URL,@"task") isEqual:T2]; },
+          @"a click returns to the verified host and opens the correct conversation");
+    NSLog(@"PASS private and hosted message notifications, privacy, focus, deduplication and click-through");
     js(app.web, @"openChat('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1');sessionStorage.failDirectoryOnce='1'", page);
     [app showPersonal:nil];
     js(app.personal, @"pickAtlas()",page);
@@ -386,6 +456,7 @@ static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString 
     check(server.running && app.personalPort && !second.personalServer && !second.personalPort,
           @"the warning leaves the first server running and closes the second");
     [app lockAccount];
+    check(!alerts.latest && !app.noticeIDs.count, @"sign-out clears notifications and their actions");
     check(!app.personal && !app.directory.accountSubject && !app.privateCatalog.count &&
           !app.recentViews.count, @"sign-out clears private history and warm remote views");
     [app applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification object:NSApp]];

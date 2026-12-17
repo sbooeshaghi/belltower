@@ -34,7 +34,7 @@ pub use usage::CompletionCharge;
 pub use branches::*;
 pub use bundle::*;
 pub use config::*;
-pub use error::{BelltowerError, ErrorClass, Result};
+pub use error::{BelltowerError, ErrorClass, ProviderLimit, Result};
 pub use events::*;
 pub use ids::*;
 pub use messages::*;

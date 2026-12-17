@@ -1,5 +1,5 @@
 import {composerCommands} from './composer.mjs';
-import {budgetScopes, budgetValues, durationText, formatUsd, imageInput, sessionUsage, taskUsage, workspaceFetch, workspacePath, workspaceStorageScope} from './live.mjs';
+import {budgetScopes, budgetValues, limitNotice, promptSize, durationText, formatUsd, imageInput, sessionUsage, taskUsage, workspaceFetch, workspacePath, workspaceStorageScope} from './live.mjs';
 import {renderProse, renderStreamingProse} from './prose.mjs';
 import {addressesPerson, bindMentions, mentionOptions, mentionParts} from './mentions.mjs';
 import {previewSpaces, bindSpaces, chooseAudience} from './preview.mjs';
@@ -901,7 +901,8 @@ async function start() {
     return directoryRequest;
   }
 
-  function draftConnection() {
+  function draftConnection(selectedId) {
+    if (selectedId) return live.connections?.find(c => c.id === selectedId);
     if (personal) return personal.connection;
     const id = hosted?.connection_id || root?.session.connection_id;
     return live.connections?.find(connection => connection.id === id) || live.connections?.[0];
@@ -974,13 +975,13 @@ async function start() {
     personal,
     hosted, hostFolders:desktopFolders, modelOnly:mode.model_only, sandbox:mode.sandbox, projectBase:mode.project_root, workspaceActions, storageKey, name:memberLabel, refresh:refreshDirectory, enterToSend:() => state.enterToSend,
     connection:draftConnection, reasoningOptions, setEffort,
-    editLimits:(budget,save) => budgetEditor('Task limits','Applies to this chat and its subagents.',budget,[],save),
+    editLimits:(budget,save) => budgetEditor('Task limits','Time and spend include this chat and its subagents.',budget,[],save),
     listProjects:(path,after) => live.json('/projects?'+new URLSearchParams({path,after:after || ''})),
     async pickModel(target) {
       const connections = await loadConnections();
       if (!target.active()) return;
       if (!connections.length) throw new Error('Set up a model connection in Settings to choose a model.');
-      return chooseDraftModel({...target,session:{...target.session,connection_id:draftConnection().id}});
+      return chooseDraftModel({...target,session:{connection_id:draftConnection()?.id,...target.session}});
     },
     async configure(view, settings) {
       // Apply the same route and retention selection as the in-chat picker before dispatch.
@@ -991,10 +992,11 @@ async function start() {
     },
     async create(display_name, audience, request_id, project, model, budget, native, peopleOnly) {
       const destination = personal
-        ? {project_root:native ? project : mode.model_only || project == null ? '' : mode.sandbox ? mode.project_root+(project ? '/'+project : '') : project, connection_id:draftConnection().id, approval_mode:'prompt'}
+        ? {project_root:native ? project : mode.model_only || project == null ? '' : mode.sandbox ? mode.project_root+(project ? '/'+project : '') : project, connection_id:model?.connection_id || draftConnection().id, approval_mode:'prompt'}
         : {audience, request_id, ...(peopleOnly ? {people_only:true} : {}), ...(project != null ? {project} : {})};
       const {session, branch} = await live.json(native && desktopFolders ? '/native/sessions' : '/sessions', {display_name, ...destination,
-        ...(Object.keys(budget).length ? {budget} : {}), ...(model ? {model_id:model.model_id} : {})});
+        ...(Object.keys(budget).length ? {budget} : {}), ...(model ? {model_id:model.model_id} : {}),
+        ...(hosted && model?.connection_id ? {connection_id:model.connection_id} : {})});
       session.empty = true;
       tasks.set(session.session_id, session);
       renderChats();
@@ -1064,7 +1066,7 @@ async function start() {
     stop.disabled = Boolean(selected?.activeTurn && selected.stopping === selected.activeTurn);
     let status = selected?.streamStatus === 'Live' && selected.activity;
     if (selected?.streamStatus === 'Live' && selected.retryAt != null) {
-      status = providerWait(selected.retryAt);
+      status = providerWait(selected.retryAt, Date.now(), selected.retryReason);
       if (selected.retryAt > Date.now()) retryTimer = setTimeout(drawActivity, 1000);
     }
     const label = $('agent-activity');
@@ -1136,6 +1138,18 @@ async function start() {
     $('usage-price').textContent = '(' + fields.compactPrice + ')';
     panel.title = panel.getAttribute('aria-label');
     $('usage-cost').textContent = fields.tokens+' · '+fields.price;
+    const selectedRow = snapshot.sessions.find(row => row.session_id === id);
+    const limit = limitNotice(snapshot,id);
+    $('usage-limit').textContent = limit;
+    $('usage-limit').hidden = !limit;
+    if (limit) {
+      notice.textContent = limit;
+      notice.hidden = false;
+      panel.title = panel.title + ' · ' + limit;
+      panel.setAttribute('aria-label',panel.title);
+    }
+    $('usage-context').textContent = wholeTask && snapshot.sessions.length > 1 ? '' : promptSize(selectedRow);
+    $('usage-context').hidden = !$('usage-context').textContent;
     $('usage-time').textContent = fields.time+' across turns';
     $('usage-tools').textContent = fields.tools+' · '+fields.calls;
     usageToolCount = fields.toolCount;
@@ -1149,6 +1163,7 @@ async function start() {
         const report = sessionUsage(row.usage);
         const name = row.session_id === id ? 'Main chat' : sessions.get(row.session_id)?.name || 'Subagent';
         rows.append(element('strong',name),element('span',report.tools+' · '+report.tokens+' · '+report.price));
+        if (promptSize(row)) rows.append(element('span',promptSize(row)));
       }
     }
   }
@@ -1197,13 +1212,17 @@ async function start() {
     if (!row) return;
     const outer = budgetScopes(task.usage, id).filter(scope => scope !== row).map(scopeLimit);
     budgetEditor(view === task ? 'Task limits' : 'Limits for '+view.name,
-      view === task ? 'Applies to this chat and its subagents.' : 'Applies to this subagent and its descendants.',
+      view === task ? 'Time and spend include this chat and its subagents.' : 'Time and spend include this subagent and its descendants.',
       row.budget,outer,async budget => {
         if (task !== root || view !== selected) throw new Error('Reopen Limits in the chat you want to edit.');
         await live.json('/sessions/'+id+'/budget', {branch_id:view.branch,budget});
         refreshUsage(task);
       });
   };
+  function readLimits(prefix, initial) {
+    const field = name => $(prefix + 'budget-' + name).value;
+    return budgetValues(field('cost'),field('time'),initial,{tokens:field('tokens'),turns:field('turns')});
+  }
   function budgetEditor(title, description, initial, outer, apply) {
     const form = $('budget-form'), dialog = $('budget-dialog'), saveBudget = $('save-budget');
     $('budget-title').textContent = title;
@@ -1213,13 +1232,15 @@ async function start() {
     inherited.hidden = !outer.length;
     $('budget-cost').value = initial?.max_cost_usd ?? '';
     $('budget-time').value = initial?.max_wall_clock_seconds ?? '';
+    $('budget-tokens').value = initial?.max_tokens ?? '';
+    $('budget-turns').value = initial?.max_turns ?? '';
     $('budget-error').textContent = '';
     form.onsubmit = async event => {
       event.preventDefault();
       saveBudget.disabled = true;
       $('budget-error').textContent = '';
       try {
-        await apply(budgetValues($('budget-cost').value, $('budget-time').value, initial));
+        await apply(readLimits('',initial));
         dialog.close();
       } catch (error) { $('budget-error').textContent = error.message; }
       finally { saveBudget.disabled = false; }
@@ -1251,7 +1272,7 @@ async function start() {
       reasoningOptions($('chat-reasoning'),session.connection_id,session.model_id || fallback,session.provider_endpoint,
         setting?.effort, value => setEffort(view,value), !setting || setting.pinned);
     }
-    const label = [id, session.provider_endpoint].filter(Boolean).join(' · ');
+    const label = [session.connection_id,id, session.provider_endpoint].filter(Boolean).join(' · ');
     button.textContent = id.split('/').pop();
     const action = textOnly ? 'Model' : live ? 'Change model' : 'Browse recorded models';
     button.title = action + ' · ' + label;
@@ -1522,7 +1543,10 @@ async function start() {
           const retryAt = type === 'CompletionChunk' ? event.attributes?.['belltower.provider.retry_at_ms']
             : ['TurnStarted','TurnFinished','CompletionRequested','CompletionFinished','SessionError','ContextCompacted'].includes(type)
               ? undefined : view.retryAt;
-          if (view.activity !== status || retryAt !== view.retryAt) {
+          const retryReason = type === 'CompletionChunk' ? event.attributes?.['belltower.provider.retry_reason']
+            : retryAt == null ? undefined : view.retryReason;
+          if (view.activity !== status || retryAt !== view.retryAt || retryReason !== view.retryReason) {
+            view.retryReason = retryReason;
             view.retryAt = retryAt;
             view.activity = status;
             if (!historical && view === selected) drawActivity();
@@ -1887,7 +1911,7 @@ async function start() {
     form.reset();
     $('setup-limits').open = false;
     $('setup-descendants-field').hidden = !agent;
-    const inherited = agent ? budgetScopes(parent?.usage, parent?.session.session_id) : [];
+    const inherited = agent ? budgetScopes(parent?.usage, parent?.session.session_id, true) : [];
     $('setup-inherited-limits').hidden = !inherited.length;
     $('setup-inherited-limits').textContent = inherited.map(scope => `Inherited · ${scopeLimit(scope)}`).join(' · ');
     $('setup-title').textContent = agent ? 'New subagent' : 'New chat';
@@ -1921,7 +1945,7 @@ async function start() {
       submit.disabled = true;
       $('setup-error').textContent = '';
       try {
-        const limits = budgetValues($('setup-budget-cost').value, $('setup-budget-time').value);
+        const limits = readLimits('setup-');
         const budget = Object.keys(limits).length ? limits : undefined;
         if (agent) {
           if (root !== parent) throw new Error('Reopen the chat to start a subagent.');
@@ -2254,6 +2278,7 @@ async function start() {
     }, loadApproval:loadApprovalSetting,
     modelCredentialsChanged() {
       live.invalidateModelCatalog();
+      void loadConnections(true).catch(error => setStatus(error.message));
       if (personal) void personal.refresh().catch(error => setStatus(error.message));
       ++modelKeyRevision;
       refreshReasoning(); // The write may have completed after leaving Settings.
@@ -2535,18 +2560,20 @@ async function start() {
   }
 
   let loadingConnections;
-  function loadConnections() {
+  function loadConnections(refresh = false) {
     if (textOnly) return Promise.resolve([]);
-    loadingConnections ??= live.json('/connections').then(({connections}) => {
+    if (loadingConnections && !refresh) return loadingConnections;
+    const pending = live.json('/connections'+(refresh && hosted ? '?refresh=true' : '')).then(({connections}) => {
+      if (loadingConnections !== pending) return loadingConnections;
       live.connections = connections;
       $('browse-models').hidden = !connections.length;
       draft?.update(); drawModel();
       return connections;
     }).catch(error => {
-      loadingConnections = null;
+      if (loadingConnections === pending) loadingConnections = null;
       throw error;
     });
-    return loadingConnections;
+    return loadingConnections = pending;
   }
 
   $('new-chat').hidden = guest;
@@ -3252,6 +3279,7 @@ async function start() {
     $('agent-tree').querySelector('[aria-current="true"]')?.focus({preventScroll:true});
   };
   const chooseDraftModel = bindModelPicker({live, hosted, sessions, currentView:() => selected, mainSession:() => root, select, drawModel,
+    refreshProviders:hosted?.account.can_manage_provider_keys ? () => loadConnections(true) : null,
     manageKeys:mode.desktop || hosted?.account.can_manage_provider_keys ? () => openSettings('keys') : null});
   document.addEventListener('pointerdown',event => {
     if (!$('task-people').contains(event.target)) $('task-people').open = false;

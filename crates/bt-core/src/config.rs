@@ -413,9 +413,33 @@ struct PartialBelltowerConfig {
     connections: Option<BTreeMap<String, PartialConnectionDescriptor>>,
 }
 
+// Installed once by the verified account. Only public connection descriptors
+// cross this boundary. The supplier reads the same snapshot as key resolution.
+static ACCOUNT_MODELS: std::sync::OnceLock<fn() -> Vec<ConnectionDescriptor>> =
+    std::sync::OnceLock::new();
+
+pub fn register_account_models(source: fn() -> Vec<ConnectionDescriptor>) {
+    let _ = ACCOUNT_MODELS.set(source);
+}
+
+pub fn account_models() -> Vec<ConnectionDescriptor> {
+    ACCOUNT_MODELS
+        .get()
+        .map_or_else(Vec::new, |source| source())
+}
+
 impl BelltowerConfig {
     pub fn load(project_root: Option<&Utf8Path>) -> Result<Self> {
         let mut config = Self::from_embedded()?;
+        for model in account_models() {
+            if !config
+                .connections
+                .iter()
+                .any(|c| c.id.0.eq_ignore_ascii_case(&model.id.0))
+            {
+                config.connections.push(model);
+            }
+        }
         let global_path = config_path();
         if global_path.exists() {
             config.apply_overrides(&fs::read_to_string(&global_path)?)?;
@@ -778,12 +802,24 @@ impl BelltowerConfig {
 
         if let Some(connections) = partial.connections {
             for (id, override_entry) in connections {
+                // A complete operator definition owns its name, regardless of
+                // whether an account later adds a gateway with the same name.
+                if override_entry.provider.is_some() || override_entry.base_url.is_some() {
+                    self.connections
+                        .retain(|c| !c.account_only() || !c.id.0.eq_ignore_ascii_case(&id));
+                }
                 let descriptor = self
                     .connections
                     .iter_mut()
                     .find(|descriptor| descriptor.id.0 == id);
 
                 if let Some(descriptor) = descriptor {
+                    if descriptor.account_only() {
+                        if let Some(model) = override_entry.default_model {
+                            descriptor.default_model = model;
+                        }
+                        continue;
+                    }
                     if let Some(provider) = override_entry.provider {
                         descriptor.provider = provider;
                     }
@@ -811,6 +847,14 @@ impl BelltowerConfig {
                         descriptor.discoverable_model_selectors = discoverable_model_selectors;
                     }
                 } else {
+                    // A remembered model preference can outlive its account key.
+                    if override_entry
+                        .auth_sources
+                        .as_deref()
+                        .is_some_and(|sources| sources == ["special:opensci"])
+                    {
+                        continue;
+                    }
                     // Older installations can have partial overrides for former built-ins.
                     if override_entry.provider.is_none()
                         && matches!(id.as_str(), "chatgpt" | "claude-code" | "vertex")
@@ -1283,6 +1327,12 @@ fn persist_connection_default_model_at(
         let connection = connection.as_table_mut().ok_or_else(|| {
             BelltowerError::Config("connection override must be a table".to_owned())
         })?;
+        if connection.is_empty() && account_models().iter().any(|c| &c.id == connection_id) {
+            connection.insert(
+                "auth_sources".into(),
+                toml::Value::Array(vec!["special:opensci".into()]),
+            );
+        }
         connection.insert(
             "default_model".to_owned(),
             toml::Value::String(model.to_owned()),
