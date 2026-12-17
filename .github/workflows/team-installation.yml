@@ -86,6 +86,18 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/navigation" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/navigation/node_modules/playwright-core/index.mjs" \
             CHROME_EXECUTABLE="$(command -v google-chrome)" python deploy/routed-host/with_account.py node deploy/desktop/test-personal-chat.mjs "$BT_SERVER_BIN"
+      - name: Check public web access, peer isolation, restart and offline mode
+        if: github.event_name == 'workflow_dispatch' && runner.environment == 'github-hosted'
+        env:
+          BT_TEST_WEB_NETWORK: "1"
+        run: |
+          if ! command -v nft; then
+            sudo apt-get update
+            sudo apt-get install -y nftables
+          fi
+          sudo python3 deploy/reference-host/network/install.py --dns 1.1.1.1
+          python deploy/reference-host/workspace_network.py provision
+          python -m unittest discover -v -s deploy/reference-host -p test_workspace_network.py
 
   browser:
     name: Routed workspace in Chromium
