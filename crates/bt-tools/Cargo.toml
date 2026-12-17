@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 bt-core = { version = "0.1.0", path = "../bt-core" }
 camino.workspace = true
+cap-std = "3"
 htmd.workspace = true
 ignore.workspace = true
 infer.workspace = true

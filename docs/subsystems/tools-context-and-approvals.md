@@ -423,8 +423,11 @@ The workspace prompt tells the agent to read an existing file and preserve
 collaborators' edits. If the target text is missing or occurs more than once,
 the `edit` tool asks the agent to reread the current file. Successful `read`
 and `write` results record a `content_hash` over the exact file bytes, even
-when the read returns a line range. Text reads within the output limit retain
-the file's line endings. A whole-file `write` checks the version
+when the read returns a line range. The read worker opens a regular file
+relative to the workspace and hashes it in chunks, checking cancellation
+between chunks. It retains up to 50 KiB of the selected text for display.
+Long excerpts also have a 2,000-line budget. A shortened result includes
+`truncated: true`. Text within the output limits keeps its line endings. A whole-file `write` checks the version
 recorded in that branch before the model requested the change. A new path
 can be created immediately. If the file exists without a recorded version,
 or its contents changed, the tool returns a conflict and asks for a fresh
