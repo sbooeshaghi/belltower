@@ -979,6 +979,7 @@ fn sample_workflow_response() -> SessionWorkflowResponse {
 
 fn sample_connections_response() -> ConnectionsResponse {
     ConnectionsResponse {
+        default_connection: ConnectionId::new("openai"),
         connections: vec![ConnectionDescriptor {
             id: ConnectionId::new("openai"),
             provider: "openai".to_owned(),

@@ -670,7 +670,7 @@ async fn terminal_probe_distinguishes_slow_start_from_missing_or_rejected_creden
         match headers.get("authorization").and_then(|v| v.to_str().ok()) {
             Some("Bearer owner") => {
                 tokio::time::sleep(Duration::from_millis(850)).await;
-                Json(json!({"connections":[]})).into_response()
+                Json(json!({"default_connection":"lab","connections":[]})).into_response()
             }
             Some("Bearer redirect") => {
                 axum::response::Redirect::temporary("/elsewhere").into_response()

@@ -2234,8 +2234,10 @@ async fn connections(
     if query.refresh {
         bt_auth::account::Account::open()?.require().await?;
     }
+    let settings = state.provider_settings()?;
     Ok(Json(ConnectionsResponse {
-        connections: state.provider_settings()?.connections.clone(),
+        default_connection: settings.defaults.default_connection.clone(),
+        connections: settings.connections.clone(),
     }))
 }
 

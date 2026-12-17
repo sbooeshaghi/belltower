@@ -821,10 +821,9 @@ async fn prepare_runtime(
             Some(connection_id) => connection_id,
             None => {
                 headless_client(&server_url, args.token_file.as_deref())?
-                    .status_inspection()
+                    .connections()
                     .await
                     .map_err(client_error)?
-                    .inspection
                     .default_connection
             }
         };

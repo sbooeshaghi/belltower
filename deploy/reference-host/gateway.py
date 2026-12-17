@@ -817,7 +817,10 @@ async def proxy_workspace(request):
         # Only the host owner should see private provider names and addresses.
         data = await native_json("connections")
         identity(request)
-        return web.json_response({"connections": [c for c in data["connections"] if c["id"] == connection]})
+        return web.json_response({
+            "default_connection": connection,
+            "connections": [c for c in data["connections"] if c["id"] == connection],
+        })
 
     if path == "storage":
         body = await request.json() if method == "POST" else None

@@ -1,5 +1,6 @@
 {
   "connections_response": {
+    "default_connection": "openai",
     "connections": [
       {
         "id": "openai",

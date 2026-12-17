@@ -393,7 +393,11 @@ async fn health_is_public_and_protected_routes_require_auth() {
 
 #[tokio::test]
 async fn server_info_reports_versions_and_capabilities() {
-    let server = spawn_server(BelltowerConfig::from_embedded().expect("config")).await;
+    let mut config = BelltowerConfig::from_embedded().expect("config");
+    config.defaults.default_connection = ConnectionId::new("local");
+    let server = spawn_server(config).await;
+    let connections = api_client(&server).connections().await.unwrap();
+    assert_eq!(connections.default_connection, ConnectionId::new("local"));
     let client = Client::new();
 
     let info: ServerInfoResponse = server

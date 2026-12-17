@@ -1313,6 +1313,9 @@ async fn first_send_checks_the_selected_model_against_the_host_inventory() {
         (Unreachable, alternative, Discovered, false),
         // The host can validate a default alias against a concrete model family.
         (Ready, "gpt-5.4", Discovered, true),
+        (Ready, alternative, Discovered, true),
+        (Ready, "missing", Discovered, false),
+        (CatalogUnavailable, "private-model", Fallback, true),
     ] {
         let mut inventory = inventory.clone();
         inventory.readiness_state = state;
