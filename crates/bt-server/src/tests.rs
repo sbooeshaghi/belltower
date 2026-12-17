@@ -3381,7 +3381,8 @@ async fn compact_route_runs_runtime_owned_compaction() {
     assert!(after.iter().any(|e| matches!(&e.payload,
         EventPayload::TurnContextManifestRecorded { manifest }
             if manifest.turn_id == provenance.turn_id
-                && manifest.system_prompt.char_count == prompt.chars().count() as u64)));
+                && manifest.system_prompt.char_count == prompt.chars().count() as u64
+                && manifest.messages.iter().any(|m| Some(m.message_id) == compaction.summary_message_id))));
     let requests = mock.requests.as_ref().unwrap().lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert_eq!(

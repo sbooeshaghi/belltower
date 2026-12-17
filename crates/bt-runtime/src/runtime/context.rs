@@ -201,36 +201,45 @@ impl BelltowerRuntime {
         turn_id: Option<TurnId>,
         settings_revision_id: u64,
     ) -> Result<PreparedTurnContext> {
-        self.prepare_turn_context_with_options(
-            session,
+        let session = self.session_for_settings_revision(session, settings_revision_id)?;
+        let frame = self.context_frame(session.session_id, branch.branch_id)?;
+        self.prepare_branch_context(
+            &session,
             branch,
             system_prompt,
             tools,
             thinking,
             turn_id,
             settings_revision_id,
-            false,
+            bt_core::ContextCompactionPhase::PreTurn,
+            frame,
         )
     }
 
-    pub fn compact_branch_context(
+    pub async fn compact_branch_context(
         &self,
         session: &SessionRecord,
         branch: &BranchRecord,
-        system_prompt: Option<String>,
-        tools: Vec<ToolSpec>,
-        thinking: Option<ThinkingConfig>,
+        registry: &bt_tools::BuiltInToolRegistry,
+        instructions: &[InstructionDocument],
     ) -> Result<PreparedTurnContext> {
-        let settings_revision_id = self.current_settings_revision(session.session_id)?;
-        self.prepare_turn_context_with_options(
-            session,
+        let revision = self.current_settings_revision(session.session_id)?;
+        let session = self.session_for_settings_revision(session, revision)?;
+        let frame = self.context_frame(session.session_id, branch.branch_id)?;
+        let tools = frame.tool_specs(registry);
+        let built = self
+            .session_prompt(&session, branch.branch_id, None, &tools, instructions)
+            .await?;
+        self.prepare_branch_context(
+            &session,
             branch,
-            system_prompt,
+            Some(built.prompt),
             tools,
-            thinking,
             None,
-            settings_revision_id,
-            true,
+            None,
+            revision,
+            bt_core::ContextCompactionPhase::Manual,
+            frame,
         )
     }
 
@@ -328,7 +337,7 @@ impl BelltowerRuntime {
         })
     }
 
-    pub(super) fn prepare_turn_context_with_options(
+    fn prepare_branch_context(
         &self,
         session: &SessionRecord,
         branch: &BranchRecord,
@@ -337,12 +346,12 @@ impl BelltowerRuntime {
         thinking: Option<ThinkingConfig>,
         turn_id: Option<TurnId>,
         settings_revision_id: u64,
-        force_compaction: bool,
+        phase: bt_core::ContextCompactionPhase,
+        frame: ContextFrame,
     ) -> Result<PreparedTurnContext> {
-        let session = self.session_for_settings_revision(session, settings_revision_id)?;
         let (connection, model_id) =
             self.resolve_model(&session.connection_id, session.model_id.as_deref())?;
-        let execution = self.execution_for_settings(&session)?;
+        let execution = self.execution_for_settings(session)?;
         execution.validate_model(&connection, &model_id)?;
         let route = session.provider_endpoint.as_deref().and_then(|tag| {
             self.endpoint_cache()
@@ -365,7 +374,7 @@ impl BelltowerRuntime {
             );
         self.prepare_turn_context_for_resolved_settings(
             &assembler,
-            &session,
+            session,
             branch,
             connection,
             model_id,
@@ -374,12 +383,8 @@ impl BelltowerRuntime {
             thinking,
             turn_id,
             settings_revision_id,
-            if force_compaction {
-                bt_core::ContextCompactionPhase::Manual
-            } else {
-                bt_core::ContextCompactionPhase::PreTurn
-            },
-            self.context_frame(session.session_id, branch.branch_id)?,
+            phase,
+            frame,
             TurnContextCompactionInputs::default(),
         )
     }

@@ -1238,18 +1238,10 @@ async fn compact_session(
     } else {
         Vec::new()
     };
-    let tool_specs = tools.specs();
-    let system_prompt = Some(
-        state
-            .runtime
-            .session_prompt(&session, branch.branch_id, None, &tool_specs, &instructions)
-            .await?
-            .prompt,
-    );
-    let prepared =
-        state
-            .runtime
-            .compact_branch_context(&session, &branch, system_prompt, tool_specs, None)?;
+    let prepared = state
+        .runtime
+        .compact_branch_context(&session, &branch, &tools, &instructions)
+        .await?;
 
     Ok(Json(CompactSessionResponse {
         session_id,
