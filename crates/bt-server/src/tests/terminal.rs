@@ -70,8 +70,9 @@ async fn terminal_preserves_shell_state_and_records_the_display_on_the_owners_br
         );
     }
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while let Some(chunk) = display.chunk().await.unwrap() {
-            bytes.extend(chunk);
+        // Inspect the journal as soon as the close frame arrives, before EOF.
+        while !bytes.ends_with(b"\"Shell exited\"}\n") {
+            bytes.extend(display.chunk().await.unwrap().expect("close frame"));
         }
     })
     .await
@@ -109,7 +110,12 @@ async fn terminal_preserves_shell_state_and_records_the_display_on_the_owners_br
         serde_json::from_str::<Value>(ops[0].1).unwrap()["offline"],
         ready["offline"]
     );
-    assert_eq!(ops.last().unwrap().0, "terminal.close");
+    assert_eq!(ops.last().unwrap(), &("terminal.close", "Shell exited"));
+    assert_eq!(
+        ops.iter().filter(|(k, _)| *k == "terminal.close").count(),
+        1
+    );
+    assert!(display.chunk().await.unwrap().is_none());
     let evidence: Vec<_> = ops
         .iter()
         .filter_map(|(k, v)| (*k == "terminal.output").then_some(*v))
