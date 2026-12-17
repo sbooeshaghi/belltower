@@ -623,6 +623,7 @@ pub struct ToolResultEnvelope {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ApprovalRequest {
+    pub registry_schema_hash: Option<String>,
     pub session_id: SessionId,
     pub call_id: ToolCallId,
     pub tool_name: String,
@@ -639,7 +640,10 @@ impl ApprovalRequest {
     }
 
     fn fingerprint_for(&self, arguments_hash: &str) -> String {
-        format!("{}:{arguments_hash}", self.tool_name)
+        match &self.registry_schema_hash {
+            Some(binding) => format!("{}:{binding}:{arguments_hash}", self.tool_name),
+            None => format!("{}:{arguments_hash}", self.tool_name),
+        }
     }
 
     fn arguments_hash(&self) -> String {
@@ -654,7 +658,6 @@ impl ApprovalRequest {
         &self,
         initiator: ToolOperationInitiator,
         surface: impl Into<String>,
-        registry_schema_hash: Option<String>,
         policy_rule: Option<String>,
     ) -> ApprovalRequestSnapshot {
         let arguments_hash = self.arguments_hash();
@@ -669,7 +672,7 @@ impl ApprovalRequest {
             tool_metadata: self.tool_metadata.clone(),
             initiator,
             surface: surface.into(),
-            registry_schema_hash,
+            registry_schema_hash: self.registry_schema_hash.clone(),
             policy_rule,
             requested_at: self.requested_at,
         }
@@ -681,6 +684,7 @@ impl ApprovalRequest {
         arguments: Value,
     ) -> Self {
         Self {
+            registry_schema_hash: snapshot.registry_schema_hash.clone(),
             session_id: snapshot.session_id,
             call_id: snapshot.call_id.clone(),
             tool_name: snapshot.tool_name.clone(),
@@ -2177,6 +2181,7 @@ mod tests {
     #[test]
     fn approval_request_snapshot_hashes_and_redacts_arguments() {
         let request = ApprovalRequest {
+            registry_schema_hash: None,
             session_id: SessionId::new(),
             call_id: ToolCallId::new("call-one"),
             tool_name: "shell".to_owned(),
@@ -2191,7 +2196,7 @@ mod tests {
             requested_at: OffsetDateTime::UNIX_EPOCH,
         };
 
-        let snapshot = request.snapshot(ToolOperationInitiator::Agent, "agent_turn", None, None);
+        let snapshot = request.snapshot(ToolOperationInitiator::Agent, "agent_turn", None);
 
         assert!(snapshot.request_fingerprint.starts_with("shell:sha256:"));
         assert!(snapshot.arguments_hash.starts_with("sha256:"));
@@ -2218,7 +2223,7 @@ mod tests {
         for pointer in ["/call_id", "/samples/0/call_id", "/samples/0/secret"] {
             let mut changed = next.clone();
             *changed.arguments.pointer_mut(pointer).unwrap() = json!("B");
-            let changed = changed.snapshot(ToolOperationInitiator::Agent, "agent_turn", None, None);
+            let changed = changed.snapshot(ToolOperationInitiator::Agent, "agent_turn", None);
             assert_ne!(changed.request_fingerprint, snapshot.request_fingerprint);
             assert_ne!(changed.arguments_hash, snapshot.arguments_hash);
         }

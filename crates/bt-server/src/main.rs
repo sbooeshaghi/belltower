@@ -1330,6 +1330,7 @@ async fn approve_tool(
             })?;
             let tool_spec = tool.spec();
             ApprovalRequest {
+                registry_schema_hash: None,
                 session_id: session.session_id,
                 call_id: call_id.clone(),
                 tool_name: tool_name.clone(),

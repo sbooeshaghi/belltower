@@ -226,6 +226,7 @@ mod tests {
         arguments: serde_json::Value,
     ) -> ApprovalRequest {
         ApprovalRequest {
+            registry_schema_hash: None,
             session_id,
             call_id: ToolCallId::new(format!("call-{tool_name}")),
             tool_name: tool_name.to_owned(),
@@ -423,6 +424,7 @@ mod tests {
         let state = Arc::new(ApprovalState::default());
         let session_id = SessionId::new();
         let approval_request = ApprovalRequest {
+            registry_schema_hash: None,
             session_id,
             call_id: ToolCallId::new("call-shell"),
             tool_name: "shell".to_owned(),
@@ -466,11 +468,12 @@ mod tests {
         ] {
             let state = ApprovalState::default();
             let session = SessionId::new();
-            let original = request(
+            let mut original = request(
                 session,
                 "lookup",
                 json!({"call_id":"batch","samples":[{"call_id":"A"}]}),
             );
+            original.registry_schema_hash = Some("original".into());
             state
                 .seed_reusable_decision(
                     session,
@@ -492,6 +495,9 @@ mod tests {
             next.session_id = SessionId::new();
             assert_eq!(authorized(&next), scope == ApprovalScope::Always);
 
+            let mut changed = original.clone();
+            changed.registry_schema_hash = Some("other".into());
+            assert!(!authorized(&changed));
             for pointer in ["/call_id", "/samples/0/call_id"] {
                 let mut changed = original.clone();
                 *changed.arguments.pointer_mut(pointer).unwrap() = json!("B");

@@ -326,7 +326,6 @@ impl BelltowerRuntime {
                     bt_core::ToolOperationInitiator::Agent,
                     "agent_turn",
                     None,
-                    None,
                 )),
             },
         );

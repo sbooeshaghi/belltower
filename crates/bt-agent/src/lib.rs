@@ -726,8 +726,12 @@ impl TurnLoop {
                 return Ok(Some(FinishReason::ToolUse));
             }
 
-            let approval_outcome = match self.approval_outcome(&parsed, requirement, spec.metadata)
-            {
+            let approval_outcome = match self.approval_outcome(
+                &parsed,
+                requirement,
+                spec.metadata,
+                tool.registry_schema_hash(),
+            ) {
                 Ok(outcome) => outcome,
                 Err(error) => {
                     observe_tool_lifecycle_failure(tool_lifecycle, &parsed, &error)?;
@@ -990,12 +994,14 @@ impl TurnLoop {
         tool_call: &ParsedToolCall,
         requirement: ApprovalRequirement,
         tool_metadata: bt_core::ToolMetadata,
+        registry_schema_hash: Option<String>,
     ) -> Result<ApprovalOutcome> {
         if matches!(requirement, ApprovalRequirement::Never) {
             return Ok(ApprovalOutcome::NotNeeded);
         }
 
         let request = ApprovalRequest {
+            registry_schema_hash,
             session_id: tool_call.session_id,
             call_id: tool_call.call_id.clone(),
             tool_name: tool_call.tool_name.clone(),

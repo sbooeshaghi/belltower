@@ -39,6 +39,10 @@ pub(super) async fn resolve_tool_after_approval(
                 turn_id,
                 tool_call,
                 pending.expected_file_hash.clone(),
+                pending
+                    .approval_request_snapshot
+                    .as_ref()
+                    .and_then(|s| s.registry_schema_hash.as_deref()),
             )
             .await
         }
@@ -63,10 +67,19 @@ pub(super) async fn execute_tool_call(
     turn_id: Option<TurnId>,
     tool_call: &ToolCall,
     expected_file_hash: Option<bt_core::PortableHash>,
+    approved_binding: Option<&str>,
 ) -> Result<ToolResultEnvelope, ApiError> {
     let tool_span = tool_scope_span(session, branch_id, turn_id, tool_call);
     async {
         let tools = build_tool_registry(state, session, branch_id).await?;
+        // Check the same immutable registry that will dispatch this continuation.
+        let binding = tools.get(&tool_call.tool_name).and_then(|tool| tool.registry_schema_hash());
+        if binding.as_deref() != approved_binding {
+            return Err(bt_core::BelltowerError::Tool(format!(
+                "Tool `{}` changed or disappeared since approval was requested. Request a new call.",
+                tool_call.tool_name
+            )).into());
+        }
         let cancellation = turn_id
             .map(|turn_id| {
                 state.runtime.active_turn_cancellation_signal(
@@ -403,6 +416,13 @@ pub(super) async fn build_tool_registry(
         register_agent_tools(&mut tools, state.clone(), session.session_id, branch_id);
     }
     for tool in state.runtime.mcp_registered_tools().await? {
+        if tools.get(&tool.descriptor.qualified_name).is_some() {
+            return Err(bt_core::BelltowerError::Tool(format!(
+                "Duplicate MCP tool name `{}`",
+                tool.descriptor.qualified_name
+            ))
+            .into());
+        }
         tools.register_arc(tool.executor);
     }
     install_validation_preflight_tools(&mut tools, state, session, branch_id).await?;

@@ -32,6 +32,7 @@ fn approval_request(
     arguments: serde_json::Value,
 ) -> ApprovalRequest {
     ApprovalRequest {
+        registry_schema_hash: None,
         session_id,
         call_id: ToolCallId::new(call_id),
         tool_name: tool_name.to_owned(),
@@ -3699,7 +3700,7 @@ fn resumed_approval_turn_keeps_paused_settings_revision_after_later_change() {
         source: ApprovalDecisionSource::Human,
     };
     let mut stale = resumable.clone();
-    let mut snapshot = request.snapshot(ToolOperationInitiator::Agent, "agent_turn", None, None);
+    let mut snapshot = request.snapshot(ToolOperationInitiator::Agent, "agent_turn", None);
     snapshot.request_fingerprint = "shell:fnv1a64:old".into();
     stale.approval_request_snapshot = Some(snapshot);
     let error = runtime

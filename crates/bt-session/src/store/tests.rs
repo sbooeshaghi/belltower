@@ -2937,6 +2937,7 @@ fn approval_projection_preserves_request_snapshot_and_resolution() {
     let call_id = ToolCallId::new("call-approval-snapshot");
     let requested_at = OffsetDateTime::UNIX_EPOCH;
     let request = bt_core::ApprovalRequest {
+        registry_schema_hash: Some("registry:test".to_owned()),
         session_id: session.session_id,
         call_id: call_id.clone(),
         tool_name: "shell".to_owned(),
@@ -2960,7 +2961,6 @@ fn approval_projection_preserves_request_snapshot_and_resolution() {
     let snapshot = request.snapshot(
         bt_core::ToolOperationInitiator::Agent,
         "agent_turn",
-        Some("registry:test".to_owned()),
         Some("requires_approval:shell".to_owned()),
     );
     let decision = bt_core::ApprovalDecision::Approved {

@@ -7831,6 +7831,15 @@ async fn same_turn_continuation_manifest_uses_committed_tool_messages() {
 
 #[tokio::test]
 async fn inspection_contract_min_reconstructs_canonical_session_truth() {
+    inspect_resumed_mcp(false).await;
+}
+
+#[tokio::test]
+async fn resumed_mcp_approval_cannot_change_destinations() {
+    inspect_resumed_mcp(true).await;
+}
+
+async fn inspect_resumed_mcp(change_destination: bool) {
     let mock_provider = spawn_mock_inspection_contract_provider().await;
     let mcp_fixture = spawn_mock_http_mcp_server().await;
     let mut config = config_for_mock_provider(&mock_provider.base_url);
@@ -7963,7 +7972,25 @@ async fn inspection_contract_min_reconstructs_canonical_session_truth() {
         Some(&expected)
     );
 
+    assert!(
+        snapshot
+            .registry_schema_hash
+            .as_deref()
+            .unwrap()
+            .starts_with("sha256:")
+    );
     drop(server);
+    let replacement = if change_destination {
+        Some(spawn_mock_http_mcp_server().await)
+    } else {
+        None
+    };
+    if let Some(server) = &replacement {
+        config.mcp.servers[0].transport = McpTransportConfig::StreamableHttp {
+            base_url: server.base_url.parse().unwrap(),
+            headers: BTreeMap::new(),
+        };
+    }
     let restarted = spawn_server_with_database_path(config, &database).await;
     let client = api_client(&restarted);
     let mcp_approval = client
@@ -7986,6 +8013,19 @@ async fn inspection_contract_min_reconstructs_canonical_session_truth() {
         .expect("approve mcp tool");
     assert_eq!(mcp_approval.status(), StatusCode::ACCEPTED);
     settle(&client, created.session.session_id).await;
+    if let Some(server) = replacement {
+        let events = client
+            .all_session_events(created.session.session_id)
+            .await
+            .unwrap();
+        assert!(events.iter().any(|event| matches!(&event.payload,
+            EventPayload::ToolExecutionFinished { result, .. }
+            if result.call_id == ToolCallId::new("call-mcp-approval") && result.is_error &&
+            result.output["error"]["message"].as_str().unwrap().contains("changed or disappeared")
+        )));
+        assert_eq!(server.calls.load(Ordering::SeqCst), 0);
+        return;
+    }
 
     let inspection = client
         .inspect_session(created.session.session_id)
@@ -9834,6 +9874,7 @@ async fn failed_approved_tool_resume_records_one_terminal_transition() {
         arguments: arguments.clone(),
     };
     let approval_request = bt_core::ApprovalRequest {
+        registry_schema_hash: None,
         session_id: session.session_id,
         call_id: call_id.clone(),
         tool_name: tool_name.clone(),
@@ -10101,6 +10142,7 @@ async fn approved_tool_resume_closes_turn_when_initial_terminal_append_fails() {
         arguments: arguments.clone(),
     };
     let approval_request = bt_core::ApprovalRequest {
+        registry_schema_hash: None,
         session_id: session.session_id,
         call_id: call_id.clone(),
         tool_name: "shell".to_owned(),
@@ -10296,6 +10338,7 @@ async fn cancellation_interrupts_approval_resumed_shell_and_records_one_terminal
         arguments: arguments.clone(),
     };
     let approval_request = bt_core::ApprovalRequest {
+        registry_schema_hash: None,
         session_id: session.session_id,
         call_id: call_id.clone(),
         tool_name: "shell".to_owned(),
@@ -10491,6 +10534,7 @@ async fn cancellation_before_approval_worker_start_never_executes_the_side_effec
         arguments: arguments.clone(),
     };
     let approval_request = bt_core::ApprovalRequest {
+        registry_schema_hash: None,
         session_id: session.session_id,
         call_id: call_id.clone(),
         tool_name: "shell".to_owned(),
@@ -13043,6 +13087,7 @@ struct MockInspectionProviderState {
 }
 
 struct MockHttpMcpServer {
+    calls: Arc<AtomicUsize>,
     base_url: String,
     handle: JoinHandle<()>,
 }
@@ -13054,7 +13099,10 @@ impl Drop for MockHttpMcpServer {
 }
 
 async fn spawn_mock_http_mcp_server() -> MockHttpMcpServer {
-    async fn rpc(Json(request): Json<Value>) -> Json<Value> {
+    async fn rpc(
+        axum::extract::State(calls): axum::extract::State<Arc<AtomicUsize>>,
+        Json(request): Json<Value>,
+    ) -> Json<Value> {
         let id = request.get("id").cloned();
         let method = request
             .get("method")
@@ -13087,6 +13135,7 @@ async fn spawn_mock_http_mcp_server() -> MockHttpMcpServer {
                 }]
             }),
             "tools/call" => {
+                calls.fetch_add(1, Ordering::SeqCst);
                 let text = request["params"]["arguments"]["text"]
                     .as_str()
                     .unwrap_or_default();
@@ -13111,7 +13160,10 @@ async fn spawn_mock_http_mcp_server() -> MockHttpMcpServer {
         }))
     }
 
-    let app = Router::new().route("/", post(rpc));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let app = Router::new()
+        .route("/", post(rpc))
+        .with_state(calls.clone());
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind mock http mcp");
@@ -13123,6 +13175,7 @@ async fn spawn_mock_http_mcp_server() -> MockHttpMcpServer {
     });
 
     MockHttpMcpServer {
+        calls,
         base_url: format!("http://{addr}/"),
         handle,
     }
