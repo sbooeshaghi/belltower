@@ -440,29 +440,42 @@ impl bt_tools::WebCredentials for AppState {
         selected: Option<&'a str>,
     ) -> bt_core::traits::BoxFuture<'a, bt_core::Result<Vec<WebSearchCredential>>> {
         Box::pin(async move {
-            crate::identity::check_dispatch()?;
-            if &self.provider_settings().map_err(|e| e.0)?.web != config {
-                return Err(bt_core::BelltowerError::Tool(
-                    "Web provider settings changed. Retry with the current settings.".into(),
-                ));
-            }
+            let check_settings = || {
+                crate::identity::check_dispatch()?;
+                if &self.provider_settings().map_err(|e| e.0)?.web != config {
+                    return Err(bt_core::BelltowerError::Tool(
+                        "Web provider settings changed. Retry with the current settings.".into(),
+                    ));
+                }
+                Ok(())
+            };
+            check_settings()?;
             let resolver = CredentialResolver::new()?;
             let mut keys = Vec::new();
+            let mut first_error = None;
             for backend in config.backends.iter().filter(|backend| {
                 backend.enabled && selected.is_none_or(|key| key.eq_ignore_ascii_case(&backend.id))
             }) {
-                if let Some(credential) = resolver
+                match resolver
                     .resolve_fresh(&backend.credential_descriptor())
-                    .await?
-                    && credential.kind == bt_core::CredentialKind::ApiKey
+                    .await
                 {
-                    keys.push(WebSearchCredential {
-                        backend_id: backend.id.clone(),
-                        api_key: credential.secret,
-                    });
+                    Ok(Some(credential)) if credential.kind == bt_core::CredentialKind::ApiKey => {
+                        keys.push(WebSearchCredential {
+                            backend_id: backend.id.clone(),
+                            api_key: credential.secret,
+                        });
+                    }
+                    Err(error) if first_error.is_none() => first_error = Some(error),
+                    _ => {}
                 }
             }
-            crate::identity::check_dispatch()?;
+            check_settings()?;
+            if keys.is_empty()
+                && let Some(error) = first_error
+            {
+                return Err(error);
+            }
             Ok(keys)
         })
     }
@@ -542,6 +555,23 @@ impl bt_core::traits::Provider for TurnProvider {
         Box::pin(async move { self.current().await?.validate().await })
     }
 
+    fn list_models(&self) -> bt_core::traits::BoxFuture<'_, bt_core::Result<Vec<String>>> {
+        Box::pin(async move { self.current().await?.list_models().await })
+    }
+
+    fn model_options(
+        &self,
+    ) -> bt_core::traits::BoxFuture<'_, bt_core::Result<Vec<bt_core::ConnectionModelOption>>> {
+        Box::pin(async move { self.current().await?.model_options().await })
+    }
+
+    fn model_endpoints<'a>(
+        &'a self,
+        model: &'a str,
+    ) -> bt_core::traits::BoxFuture<'a, bt_core::Result<Vec<bt_core::ModelEndpoint>>> {
+        Box::pin(async move { self.current().await?.model_endpoints(model).await })
+    }
+
     fn stream_completion(
         &self,
         request: bt_core::CompletionRequest,
@@ -598,6 +628,52 @@ mod tests {
     use camino::Utf8PathBuf;
     use serde_json::json;
     use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn turn_provider_preserves_catalog_and_endpoint_discovery() {
+        use axum::{Json, Router, routing::get};
+        use bt_core::traits::Provider;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1/", listener.local_addr().unwrap());
+        let router = Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data":[{"id":"lab/model"}]})) }),
+            )
+            .route(
+                "/v1/models/lab/model/endpoints",
+                get(|| async {
+                    Json(json!({"data":{"endpoints":[{"provider_name":"Lab","tag":"lab"}]}}))
+                }),
+            );
+        let service = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("fixture.key");
+        std::fs::write(&key, "fixture").unwrap();
+        let mut connection = bt_core::BelltowerConfig::from_embedded()
+            .unwrap()
+            .connections
+            .into_iter()
+            .find(|c| c.provider == "openrouter")
+            .unwrap();
+        connection.id = bt_core::ConnectionId::new("lab-fixture");
+        connection.base_url = url.parse().unwrap();
+        connection.auth_sources = vec![format!("file:{}", key.display())];
+        let provider = super::TurnProvider {
+            routes: Default::default(),
+            connection,
+        };
+        assert_eq!(provider.list_models().await.unwrap(), ["lab/model"]);
+        assert_eq!(
+            provider.model_options().await.unwrap()[0].model_id,
+            "lab/model"
+        );
+        assert_eq!(
+            provider.model_endpoints("lab/model").await.unwrap()[0].provider,
+            "Lab"
+        );
+        service.abort();
+    }
 
     #[test]
     fn validation_preflight_recognizes_read_validation_surface() {
