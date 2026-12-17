@@ -128,6 +128,7 @@ async fn each_completion_and_web_dispatch_uses_the_current_key() {
     let api = api_client(&server);
     let chat = api
         .create_session(&CreateSessionRequest {
+            request_id: None,
             project_root: server.project_root.clone(),
             connection_id: ConnectionId::new("local"),
             execution: None,
@@ -186,6 +187,7 @@ async fn two_clients_resume_weather_batch_after_restart_and_export_both_results(
     let first_server = spawn_server_with_database_path(config.clone(), &db).await;
     let api = api_client(&first_server);
     let create = CreateSessionRequest {
+        request_id: None,
         project_root: directory.path().display().to_string(),
         connection_id: ConnectionId::new("local"),
         execution: None,

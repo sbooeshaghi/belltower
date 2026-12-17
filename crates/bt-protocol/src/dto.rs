@@ -89,6 +89,10 @@ impl ExportFormat {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct CreateSessionRequest {
+    /// Reuse the same UUID and creation inputs to recover a lost response.
+    /// The host chooses the session ID independently.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<uuid::Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execution: Option<bt_core::SessionExecutionConfig>,
     /// An absolute directory, or empty to allocate a new chat folder on a host with a managed base.

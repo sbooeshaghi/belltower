@@ -56,11 +56,23 @@ CREATE TABLE IF NOT EXISTS sessions (
     parent_turn_id    TEXT
 );
 
--- Sequence of the latest independently relocated workspace branch for each member.
+-- Reservations must survive interruption between folder allocation and session commit.
+CREATE TABLE IF NOT EXISTS private_chat_requests (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    fingerprint BLOB NOT NULL,
+    session_id TEXT UNIQUE NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS chat_titles (
     session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
     title TEXT
 );
+CREATE TABLE IF NOT EXISTS chat_title_usage (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+    usage_json TEXT NOT NULL
+);
+
+-- Sequence of the latest independently relocated workspace branch for each member.
 CREATE TABLE IF NOT EXISTS workspace_fork_boundary (
     session_id TEXT PRIMARY KEY REFERENCES sessions(session_id),
     seq_id INTEGER NOT NULL
@@ -451,6 +463,18 @@ fn validate_journal(db: &Connection) -> rusqlite::Result<bool> {
     {
         expected.remove("execution_event_index");
         expected.remove("execution_span_counts");
+    }
+    // Older journals have no private reservations or title receipts.
+    // Install the new tables and read-only host views together on open.
+    for name in [
+        "private_chat_requests",
+        "chat_title_usage",
+        "host_chat_directory",
+        "host_message_activity",
+    ] {
+        if !actual.contains_key(name) {
+            expected.remove(name);
+        }
     }
     if actual != expected {
         return Err(unsupported("journal"));

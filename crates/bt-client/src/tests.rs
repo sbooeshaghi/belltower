@@ -867,6 +867,7 @@ async fn control_surface_methods_cover_current_release_candidate_routes() {
 
     let created = client
         .create_session(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: "/tmp/project".to_owned(),

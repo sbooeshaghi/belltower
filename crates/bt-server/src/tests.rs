@@ -593,6 +593,7 @@ async fn error_envelope_matrix_pins_client_visible_error_classes() {
     let storage_api = api_client(&storage_server);
     let created = storage_api
         .create_session(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: storage_server.project_root.clone(),
@@ -693,12 +694,78 @@ async fn native_admission_binds_an_existing_directory_before_creating_the_chat()
 }
 
 #[tokio::test]
+async fn private_creation_retries_survive_concurrent_delivery_and_restart() {
+    let tmp = TempDir::new().unwrap();
+    let db = tmp.path().join("chat.sqlite");
+    let open = || spawn_server_with_database_path(BelltowerConfig::from_embedded().unwrap(), &db);
+    let server = open().await;
+    let api = api_client(&server);
+    let request_id = uuid::Uuid::new_v4();
+    let request: CreateSessionRequest = serde_json::from_value(json!({
+        "request_id": request_id, "project_root": server.project_root,
+        "connection_id": "local", "approval_mode": "auto"
+    }))
+    .unwrap();
+    let (a, b) = tokio::join!(api.create_session(&request), api.create_session(&request));
+    let first = a.unwrap();
+    let other = b.unwrap();
+    let id = first.session.session_id;
+    assert_ne!(id.0, request_id);
+    assert_eq!(other.session.session_id, id);
+    assert_eq!(other.branch.branch_id, first.branch.branch_id);
+    assert!(server.runtime.session_approval_is_auto(id));
+    let active = server
+        .runtime
+        .create_branch(id, first.branch.branch_id, None, true, None)
+        .unwrap();
+    let history = api.session_events(id, None).await.unwrap().events;
+    drop(server);
+
+    let server = open().await;
+    let api = api_client(&server);
+    let retry = api.create_session(&request).await.unwrap();
+    assert_eq!(retry.session.session_id, id);
+    assert_eq!(retry.branch.branch_id, first.branch.branch_id);
+    assert_eq!(
+        server
+            .runtime
+            .default_branch(id)
+            .unwrap()
+            .unwrap()
+            .branch_id,
+        active.branch_id
+    );
+    assert!(!server.runtime.session_approval_is_auto(id));
+    assert_eq!(api.session_events(id, None).await.unwrap().events, history);
+    let client = Client::new();
+    for (field, value) in [
+        ("project_root", json!(tmp.path())),
+        ("approval_mode", json!("prompt")),
+        ("model_id", json!("changed")),
+    ] {
+        let mut changed = serde_json::to_value(&request).unwrap();
+        changed[field] = value;
+        let response = server
+            .request(&client, Method::POST, "sessions")
+            .json(&changed)
+            .send()
+            .await
+            .unwrap();
+        let error =
+            assert_error_response(response, StatusCode::CONFLICT, ErrorClass::Protocol).await;
+        assert_eq!(error.code, "chat_request_conflict");
+    }
+    assert_eq!(server.runtime.list_chats().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn unnamed_chats_share_project_files_and_rename_without_changing_identity() {
     let project = tempfile::tempdir().unwrap();
     std::fs::write(project.path().join("measurements.csv"), "signal\n2\n4\n9\n").unwrap();
     let server = spawn_server(BelltowerConfig::from_embedded().unwrap()).await;
     let api = api_client(&server);
     let request = CreateSessionRequest {
+        request_id: None,
         execution: None,
         approval_mode: None,
         project_root: project.path().to_str().unwrap().into(),
@@ -870,6 +937,7 @@ async fn shared_chat_posts_are_attributed_and_retryable_without_starting_a_turn(
     let api = api_client(&server);
     let created = api
         .create_session(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -1013,6 +1081,7 @@ async fn approve_missing_tool_call_returns_not_found() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -1066,6 +1135,7 @@ async fn approve_with_wrong_tool_name_returns_not_found_and_keeps_pending_approv
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -1148,6 +1218,7 @@ async fn route_inventory_sanity_covers_current_release_candidate_surface() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -1555,6 +1626,7 @@ async fn session_round_trip_persists_messages_events_and_raw_chunks() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
@@ -2022,6 +2094,7 @@ async fn failed_streaming_turn_records_session_error_and_failed_turn_finish() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -2143,6 +2216,7 @@ async fn pre_turn_failure_closes_prestarted_turn() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -2262,6 +2336,7 @@ async fn storage_failure_during_turn_records_error_and_halts() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -2397,6 +2472,7 @@ async fn wall_clock_budget_exhaustion_records_checkpoint_and_persists_cancel_sta
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -2549,6 +2625,7 @@ async fn wall_clock_budget_accounting_survives_server_restart() {
     let created: CreateSessionResponse = first_server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: first_server.project_root.clone(),
@@ -2673,6 +2750,7 @@ async fn session_settings_can_be_updated() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -2819,6 +2897,7 @@ async fn session_budget_route_configures_runtime_budget() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -2892,6 +2971,7 @@ async fn settings_and_budget_updates_preserve_explicit_branch_provenance_across_
     let created: CreateSessionResponse = first_server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: first_server.project_root.clone(),
@@ -3059,6 +3139,7 @@ async fn settings_and_budget_updates_preserve_explicit_branch_provenance_across_
     let unrelated: CreateSessionResponse = first_server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: first_server.project_root.clone(),
@@ -3237,6 +3318,7 @@ async fn compact_route_runs_runtime_owned_compaction() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -3463,6 +3545,7 @@ async fn compact_route_returns_truthful_noop_without_compaction_event() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -3546,6 +3629,7 @@ async fn proactive_compaction_records_model_summary_and_session_continues() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -3756,6 +3840,7 @@ async fn degraded_mcp_servers_do_not_break_turn_execution() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -3828,6 +3913,7 @@ async fn session_export_returns_legacy_bundle_jsonl_html_sharegpt_and_otlp() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -4094,6 +4180,7 @@ async fn otlp_push_uploads_real_protobuf_to_collector() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -4510,6 +4597,7 @@ async fn otlp_push_reports_protobuf_partial_success_details() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -4573,6 +4661,7 @@ async fn otlp_push_reports_json_warning_only_partial_success() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -4632,6 +4721,7 @@ async fn otlp_push_keeps_success_when_collector_returns_unreadable_success_body(
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -4696,6 +4786,7 @@ async fn live_otlp_push_to_arize_preserves_session_correlation_across_turn_trace
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
@@ -5248,6 +5339,7 @@ async fn operator_commands_are_recorded_in_session_events() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -5375,6 +5467,7 @@ async fn clear_queue_route_drains_runtime_queue_and_records_drops() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -5487,6 +5580,7 @@ async fn spawn_route_creates_child_session_with_lineage_and_events() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -5716,6 +5810,7 @@ async fn workflow_route_reports_parent_child_runtime_state() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -5998,6 +6093,7 @@ async fn operator_spawn_dispatches_child_objective_and_wakes_parent() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -6417,6 +6513,7 @@ async fn operator_shell_commands_record_tool_and_command_events() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
@@ -6667,6 +6764,7 @@ async fn operator_shell_terminal_survives_client_disconnect() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: root.path().display().to_string(),
@@ -6743,6 +6841,7 @@ async fn operator_shell_request_admission_is_atomic_on_storage_failure() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
@@ -6803,6 +6902,7 @@ async fn operator_shell_route_recovers_terminal_batch_after_storage_failure() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
@@ -6931,6 +7031,7 @@ async fn branch_create_and_activate_preserve_handoff_context() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -7047,6 +7148,7 @@ async fn branch_create_can_fork_from_explicit_event_boundary() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -7150,6 +7252,7 @@ async fn event_stream_replays_from_last_event_id_and_delivers_live_updates() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -7328,6 +7431,7 @@ async fn event_stream_delivers_completion_chunks_before_turn_finishes() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -7429,6 +7533,7 @@ async fn event_stream_recovers_from_broadcast_lag_by_replaying_store_events() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -7530,6 +7635,7 @@ async fn event_stream_replays_across_process_restart_without_duplicates() {
 
     let created = api
         .create_session(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: first_server.project_root.clone(),
@@ -7730,6 +7836,7 @@ async fn same_turn_continuation_manifest_uses_committed_tool_messages() {
     std::fs::write(project_root.path().join("README.md"), "fixture").expect("fixture file");
     let created = client
         .create_session(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
@@ -7914,6 +8021,7 @@ async fn inspect_resumed_mcp(change_destination: bool) {
 
     let created = client
         .create_session(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
@@ -8440,6 +8548,7 @@ async fn control_persistence_survives_restart_via_protocol_path() {
 
     let created = client
         .create_session(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: first_server.project_root.clone(),
@@ -8870,6 +8979,7 @@ async fn manual_dispatch_cannot_skip_an_approval() {
     let api = api_client(&server);
     let chat = api
         .create_session(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: Some("prompt".into()),
             project_root: server.project_root.clone(),
@@ -8921,6 +9031,7 @@ async fn approval_round_trip_executes_tool_and_continues_turn() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
@@ -9194,6 +9305,7 @@ async fn repeated_approval(automatic: bool, restart_after_disable: bool) {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
@@ -9434,6 +9546,7 @@ async fn approval_resume_suspends_sibling_tool_calls_from_same_response() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
@@ -9622,6 +9735,7 @@ async fn approval_round_trip_resumes_pending_call_on_original_branch() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
@@ -9797,6 +9911,7 @@ async fn approval_resume_keeps_paused_settings_revision_after_session_model_chan
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: project_root.path().display().to_string(),
@@ -10788,6 +10903,7 @@ async fn answer_round_trip_starts_resumed_turn_before_result_events() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -10985,6 +11101,7 @@ async fn answer_round_trip_resumes_pending_call_on_original_branch() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -11159,6 +11276,7 @@ async fn answer_resume_keeps_paused_settings_revision_after_session_model_change
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -11875,6 +11993,7 @@ async fn simultaneous_messages(overload: bool) {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -12028,6 +12147,7 @@ async fn idle_cancel_request_does_not_queue_next_direct_message() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -12103,6 +12223,7 @@ async fn steer_during_in_flight_turn_runs_a_follow_up_turn() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),
@@ -12207,6 +12328,7 @@ async fn cancel_during_in_flight_turn_drops_pending_steer_follow_up() {
     let created: CreateSessionResponse = server
         .request(&client, Method::POST, "sessions")
         .json(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: server.project_root.clone(),

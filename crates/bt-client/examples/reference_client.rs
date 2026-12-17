@@ -29,6 +29,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let created = client
         .create_session(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: config.project_root.or(info.workspace_root)

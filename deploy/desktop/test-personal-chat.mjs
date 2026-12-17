@@ -199,8 +199,28 @@ try {
     await page.locator('.connect-provider').waitFor({state:'hidden'});
     assert.equal(await input.inputValue(),'Review the observations');
     assert.equal(calls.length,0);
+    // Lose the first create acknowledgement after the server has committed it.
+    let original;
+    await page.route('**/sessions', async route => {
+      original = route.request().postDataJSON();
+      const response = await route.fetch();
+      assert.equal(response.status(),200);
+      await route.fulfill({status:502,contentType:'text/plain',body:'Lost creation reply'});
+    }, {times:1});
     await input.press('Enter');
+    await page.locator('#draft-status').getByText('Lost creation reply').waitFor();
+    const [committed] = (await get('/chats')).sessions;
+    assert.ok(original.request_id);
+    assert.notEqual(committed.session_id,original.request_id);
+    assert.equal(calls.length,0);
+    await page.reload();
+    await input.waitFor();
+    assert.equal(await input.inputValue(),'Review the observations');
+    const retry = page.waitForRequest('**/sessions');
+    await input.press('Enter');
+    assert.deepEqual((await retry).postDataJSON(),original);
     await page.getByText('Fixture reply',{exact:true}).first().waitFor();
+    assert.deepEqual((await get('/chats')).sessions.map(s => s.session_id),[committed.session_id]);
     assert.equal(calls.length,1);
     assert.ok(await page.locator('#details').isHidden());
     await page.locator('#participants').click();

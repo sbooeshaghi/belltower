@@ -669,6 +669,7 @@ impl ChatApp {
                     .map_err(|error| error.to_string())?;
             let created = client
                 .create_session(&CreateSessionRequest {
+                    request_id: None,
                     execution: None,
                     project_root,
                     connection_id,

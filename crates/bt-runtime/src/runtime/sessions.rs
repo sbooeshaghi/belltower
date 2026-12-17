@@ -14,6 +14,17 @@ impl BelltowerRuntime {
             .insert("belltower.workspace".into(), target);
     }
 
+    pub fn reserve_private_chat(
+        &self,
+        request_id: &str,
+        input: &[u8],
+    ) -> Result<Option<SessionId>> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .reserve_private_chat(request_id, input)
+    }
+
     pub fn create_session(
         &self,
         project_root: Utf8PathBuf,

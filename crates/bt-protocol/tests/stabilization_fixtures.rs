@@ -178,6 +178,7 @@ fn session_control_fixtures() -> SessionControlFixtures {
             protocol_version: bt_protocol::PROTOCOL_VERSION.to_owned(),
         },
         create_session_request: CreateSessionRequest {
+            request_id: None,
             execution: None,
             approval_mode: None,
             project_root: "/tmp/belltower/project".to_owned(),

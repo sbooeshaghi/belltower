@@ -509,6 +509,35 @@ fn migrations_and_session_creation_work() {
 }
 
 #[test]
+fn private_chat_reservation_survives_restart_before_the_first_session_commit() {
+    let file = NamedTempFile::new().unwrap();
+    let open = || SqliteSessionStore::open(file.path()).unwrap();
+    let store = open();
+    // Simulate a journal that predates private creation receipts.
+    store
+        .connection
+        .execute_batch("DROP TABLE private_chat_requests; DROP TABLE chat_title_usage;")
+        .unwrap();
+    drop(store);
+    let store = open();
+    let id = store
+        .reserve_private_chat("key", b"owner, draft")
+        .unwrap()
+        .unwrap();
+    drop(store);
+    let store = open();
+    assert!(store.load_session(id).unwrap().is_none());
+    assert_eq!(
+        store.reserve_private_chat("key", b"other, draft").unwrap(),
+        None
+    );
+    assert_eq!(
+        store.reserve_private_chat("key", b"owner, draft").unwrap(),
+        Some(id)
+    );
+}
+
+#[test]
 fn live_completion_chunk_appends_raw_row_and_events_atomically() {
     let mut store = SqliteSessionStore::open_in_memory().expect("store");
     let (session, branch) = sample_session();

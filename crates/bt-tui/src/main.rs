@@ -369,6 +369,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     resolve_new_session_model(&client, connection, colocated).await?;
                 let response = client
                     .create_session(&CreateSessionRequest {
+                        request_id: None,
                         execution: None,
                         project_root: client
                             .resolve_project_root(Some(&project_root), colocated)

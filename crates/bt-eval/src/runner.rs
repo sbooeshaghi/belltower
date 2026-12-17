@@ -395,6 +395,7 @@ pub(crate) async fn create_agent(
 ) -> Result<SessionRef> {
     let created = client
         .create_session(&CreateSessionRequest {
+            request_id: None,
             execution: Some(SessionExecutionConfig {
                 seed,
                 reasoning_effort: None,
