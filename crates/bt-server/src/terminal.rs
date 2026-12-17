@@ -1,6 +1,8 @@
 //! One authenticated operator owns each short-lived workspace PTY. Its display
 //! goes through the journal before the corresponding bytes reach the browser.
-use super::{ApiError, ApiJson, AppState, not_found_error, require_branch, require_session};
+use super::{
+    ApiError, AppState, identity::ActorJson, not_found_error, require_branch, require_session,
+};
 use axum::{
     Extension, Router,
     body::Body,
@@ -92,7 +94,7 @@ async fn open(
     State(state): State<AppState>,
     Extension(connections): Extension<Connections>,
     Path(session_id): Path<SessionId>,
-    ApiJson(request): ApiJson<OpenTerminalRequest>,
+    ActorJson(request): ActorJson<OpenTerminalRequest>,
 ) -> Result<Response, ApiError> {
     validate_size(request.cols, request.rows)?;
     let session = require_session(&state, session_id)?;
@@ -198,7 +200,7 @@ async fn open(
 async fn control(
     Extension(connections): Extension<Connections>,
     Path((session, id)): Path<(SessionId, Uuid)>,
-    ApiJson(request): ApiJson<ControlTerminalRequest>,
+    ActorJson(request): ActorJson<ControlTerminalRequest>,
 ) -> Result<StatusCode, ApiError> {
     let owner = connections
         .lock()

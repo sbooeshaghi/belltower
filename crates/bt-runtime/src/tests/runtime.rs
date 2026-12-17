@@ -8441,6 +8441,7 @@ async fn shared_cost_limit_serializes_calls_and_blocks_the_next_request_after_cr
         BelltowerRuntime::open(BelltowerConfig::from_embedded().unwrap(), file.path()).unwrap();
     let (root, rb) = runtime
         .create_session_configured(
+            bt_core::SessionId::new(),
             "/tmp/project".into(),
             ConnectionId::new("local"),
             None,

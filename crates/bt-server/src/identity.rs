@@ -2,14 +2,15 @@
 //! supply another participant after checking their ORCID and per-chat access.
 use axum::{
     body::Body,
-    extract::Request,
+    extract::{FromRequest, Request},
     http::{HeaderMap, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
 use bt_auth::account::{Account, active};
+use bt_core::{ApprovalDecision, ApprovalDecisionSource, ApprovalScope, ParticipantName};
 use futures_util::StreamExt;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{
     io::{IsTerminal, Write},
     sync::{LazyLock, OnceLock},
@@ -66,17 +67,96 @@ pub(super) fn actor(headers: &HeaderMap) -> Option<&'static str> {
         .map(|i| i.subject.as_str())
 }
 
-pub(super) fn attribute(body: &mut Value, subject: &str) {
-    if let Some(field) = body.get_mut("participant") {
-        *field = json!(subject);
+/// Operations carrying author or decision fields must obtain them from the
+/// authenticated controller, even when a caller submitted another name.
+pub(super) struct ActorJson<T>(pub T);
+
+struct Actor {
+    subject: ParticipantName,
+    hosted: bool,
+}
+
+trait Attribute {
+    fn attribute(&mut self, actor: Actor);
+}
+
+impl<S: Send + Sync, T: serde::de::DeserializeOwned + Attribute> FromRequest<S> for ActorJson<T> {
+    type Rejection = super::ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let headers = request.headers();
+        let hosted = gateway(headers);
+        let subject = if hosted {
+            headers
+                .get("x-belltower-actor")
+                .and_then(|value| value.to_str().ok())
+        } else {
+            actor(headers)
+        };
+        // Only in-process tests can start the API without an installation.
+        #[cfg(test)]
+        if !hosted && subject.is_none() {
+            return super::ApiJson::<T>::from_request(request, state)
+                .await
+                .map(|request| Self(request.0));
+        }
+        let subject = subject
+            .ok_or_else(|| bt_core::BelltowerError::Protocol("Missing verified actor".into()))?;
+        let subject = ParticipantName::try_from(subject.to_owned())
+            .map_err(|message| bt_core::BelltowerError::Protocol(message.to_owned()))?;
+        let super::ApiJson(mut body) = super::ApiJson::<T>::from_request(request, state).await?;
+        body.attribute(Actor { subject, hosted });
+        Ok(Self(body))
     }
-    if let Some(message) = body.get_mut("message").filter(|m| m["role"] == "User") {
-        message["participant"] = json!(subject);
+}
+
+macro_rules! participant_requests {
+    ($($request:ty),+ $(,)?) => {$(
+        impl Attribute for $request {
+            fn attribute(&mut self, actor: Actor) {
+                self.participant = actor.subject;
+            }
+        }
+    )+};
+}
+participant_requests!(
+    bt_protocol::PostChatRequest,
+    bt_protocol::ChatApprovalModeRequest,
+    bt_protocol::AnswerToolRequest,
+    bt_protocol::OpenTerminalRequest,
+    bt_protocol::ControlTerminalRequest,
+);
+
+impl Attribute for bt_protocol::SpawnSessionRequest {
+    fn attribute(&mut self, actor: Actor) {
+        self.participant = Some(actor.subject);
     }
-    if let Some(decision) = body.get_mut("decision").and_then(Value::as_object_mut) {
-        for detail in decision.values_mut().filter(|d| d.is_object()) {
-            detail["decided_by"] = json!(subject);
-            detail["source"] = json!({"kind":"human"});
+}
+
+impl Attribute for bt_protocol::SendMessageRequest {
+    fn attribute(&mut self, actor: Actor) {
+        self.message.participant = Some(actor.subject);
+    }
+}
+
+impl Attribute for bt_protocol::ApproveToolRequest {
+    fn attribute(&mut self, actor: Actor) {
+        let (ApprovalDecision::Approved {
+            decided_by,
+            source,
+            scope,
+            ..
+        }
+        | ApprovalDecision::Denied {
+            decided_by,
+            source,
+            scope,
+            ..
+        }) = &mut self.decision;
+        *decided_by = actor.subject.to_string();
+        *source = ApprovalDecisionSource::Human;
+        if actor.hosted {
+            *scope = ApprovalScope::Once;
         }
     }
 }
@@ -152,16 +232,53 @@ pub(super) async fn desktop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn hosted_decisions_require_a_verified_actor_and_only_grant_once() {
+        let token = uuid::Uuid::new_v4().to_string();
+        register_gateway(token.clone());
+        let request = || {
+            let decision = bt_core::ApprovalDecision::Approved {
+                decided_at: time::OffsetDateTime::now_utc(),
+                decided_by: "impersonated".into(),
+                source: bt_core::ApprovalDecisionSource::Runtime,
+                scope: bt_core::ApprovalScope::Always,
+            };
+            let body =
+                json!({"decision":decision,"request_seq":8,"tool_name":"shell","call_id":"call"});
+            Request::builder()
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        type Approval = ActorJson<bt_protocol::ApproveToolRequest>;
+        assert!(Approval::from_request(request(), &()).await.is_err());
+        let mut verified = request();
+        verified
+            .headers_mut()
+            .insert("x-belltower-actor", "Mira".parse().unwrap());
+        let ActorJson(approval) = Approval::from_request(verified, &()).await.unwrap();
+        assert!(
+            matches!(approval.decision, bt_core::ApprovalDecision::Approved {
+            decided_by,
+            scope: bt_core::ApprovalScope::Once,
+            source: bt_core::ApprovalDecisionSource::Human, ..
+        } if decided_by == "Mira")
+        );
+    }
+
     #[test]
     fn private_actor_comes_from_verified_identity() {
-        let mut post = json!({"message":{"role":"User","participant":"fake","parts":[{"Text":{"text":"test"}}]},
-            "participant":"other","decision":{"Approved":{"decided_by":"fake","scope":"Once","source":{"kind":"policy"}}}});
-        attribute(&mut post, "user");
-        assert_eq!(post["message"]["participant"], "user");
-        assert_eq!(post["participant"], "user");
-        assert_eq!(
-            post["decision"]["Approved"],
-            json!({"source":{"kind":"human"},"scope":"Once","decided_by":"user"})
-        );
+        let mut post = bt_protocol::SendMessageRequest {
+            branch_id: bt_core::BranchId::new(),
+            message: bt_core::Message::text(bt_core::Role::User, "test"),
+        };
+        post.message.participant = Some("fake".to_owned().try_into().unwrap());
+        post.attribute(Actor {
+            subject: "user".to_owned().try_into().unwrap(),
+            hosted: false,
+        });
+        assert_eq!(post.message.participant.unwrap().to_string(), "user");
     }
 }

@@ -538,7 +538,8 @@ Unresolved queued messages survive a failed turn. The workspace offers explicit
 dispatch of the queue head, keyed by the original enqueue event ID.
 
 New operator and agent-tool spawns record `belltower.spawn.actor` on their
-request and completion events. Operator display names are self-declared.
+request and completion events. The controller attributes operator spawns to
+the verified subject. Participant display names are separate metadata.
 For a matching configured Ollama endpoint, turn instruction provenance carries
 `belltower.model.observed` when the tag digest can be read. The backend version
 and quantization are recorded when reported. This is a preflight observation.

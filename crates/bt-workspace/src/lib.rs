@@ -80,7 +80,6 @@ impl WorkerArguments {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum WorkspaceRequest {
-    CreateChatFolder,
     Validate,
     Instructions,
     Execute {
@@ -136,17 +135,20 @@ pub struct Container {
     mutations: Arc<Mutex<()>>,
 }
 
-/// Allocate atomically without using the (potentially private) chat title as a path.
-pub fn allocate_chat_folder(base: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
+fn allocate_chat_folder(base: &Utf8Path, name: &str) -> std::io::Result<Utf8PathBuf> {
     if !base.is_absolute() {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     let base = base.canonicalize_utf8()?;
-    let folder = tempfile::Builder::new().prefix("Chat-").tempdir_in(&base)?;
-    let path = Utf8Path::from_path(folder.path())
-        .ok_or(std::io::ErrorKind::InvalidData)?
-        .to_owned();
-    let _ = folder.keep();
+    let path = base.join(name);
+    let mut folder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+    if let Err(error) = folder.create(&path)
+        && (error.kind() != std::io::ErrorKind::AlreadyExists || !path.symlink_metadata()?.is_dir())
+    {
+        return Err(error);
+    }
     Ok(path)
 }
 
@@ -170,7 +172,11 @@ impl Workspace {
     pub async fn create_chat_folder(
         &self,
         desktop_root: Option<Utf8PathBuf>,
+        id: bt_core::SessionId,
     ) -> std::io::Result<Utf8PathBuf> {
+        // The host chooses the ID, never the caller or the chat title. A
+        // retry after mkdir but before journal commit opens the same folder.
+        let name = format!("Chat-{id}");
         match self {
             Self::ModelOnly => Ok("/no-files".into()),
             Self::Local => {
@@ -186,25 +192,14 @@ impl Workspace {
                             "Choose an absolute project directory on this host.",
                         )
                     })?;
-                tokio::task::spawn_blocking(move || allocate_chat_folder(&root)).await?
+                tokio::task::spawn_blocking(move || allocate_chat_folder(&root, &name)).await?
             }
             Self::Container(c) => {
-                let path: Utf8PathBuf = c
-                    .request(
-                        Utf8Path::new(CONTAINER_ROOT),
-                        &WorkspaceRequest::CreateChatFolder,
-                        None,
-                    )
-                    .await
-                    .map_err(std::io::Error::other)?;
-                if path.parent() != Some(Utf8Path::new(CONTAINER_ROOT))
-                    || !path
-                        .file_name()
-                        .is_some_and(|name| name.starts_with("Chat-"))
-                {
-                    return Err(std::io::ErrorKind::InvalidData.into());
-                }
-                container_project(&path)
+                // Ship the operation with the host, including for volumes
+                // still bound to an older worker binary.
+                let root = Utf8Path::new(CONTAINER_ROOT);
+                c.file_transfer(root, "mkdir", &name, None, 0, "").await?;
+                Ok(root.join(name))
             }
         }
     }
@@ -503,7 +498,6 @@ impl Container {
             } if name == "edit" => Some(WriteAccess::File(
                 arguments.input["replace"].as_str().map_or(0, str::len),
             )),
-            WorkspaceRequest::CreateChatFolder => Some(WriteAccess::File(4096)),
             _ => None,
         };
         let mut command = self.command(root, WORKER, write)?;
@@ -640,6 +634,26 @@ impl ToolExecutor for ContainerTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn retry_reopens_reserved_folder_without_following_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = Utf8Path::from_path(temp.path()).unwrap();
+        let id = bt_core::SessionId::new();
+        let create = || Workspace::Local.create_chat_folder(Some(base.to_owned()), id);
+        let folder = create().await.unwrap();
+        assert_eq!(create().await.unwrap(), folder);
+        assert_eq!(base.read_dir_utf8().unwrap().count(), 1);
+        std::fs::remove_dir(&folder).unwrap();
+        std::fs::write(&folder, "unrelated").unwrap();
+        assert!(create().await.is_err());
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&folder).unwrap();
+            std::os::unix::fs::symlink(base, &folder).unwrap();
+            assert!(create().await.is_err());
+        }
+    }
 
     #[test]
     fn pinned_workers_receive_the_host_id_and_tools_receive_only_their_input() {

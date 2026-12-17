@@ -39,7 +39,19 @@ live event schemas. Older messages render using their role. In the model
 context, named prompts include the participant label. The canonical text
 remains the submitted text.
 
-A local server accepts participants over its trusted connection. In a team installation the host verifies the person, checks workspace membership and the root chat's audience, and supplies their stable ID for messages and decisions. Child sessions inherit that audience. The host owns membership records and invitations. [Team host reference](../../deploy/reference-host/README.md)
+A private controller attributes requests to the verified installation. Only
+the authenticated gateway may assert a different actor. The gateway owns
+membership and invitations, resolves the root with the controller and checks
+the current audience before forwarding a named operation. Child sessions
+inherit the root audience. The controller binds the verified actor to
+messages and decisions. [Team host reference](../../deploy/reference-host/README.md)
+
+The gateway reserves a fresh root against the creator, workspace, request ID
+and effective input fingerprint before asking the controller to create a
+chat. A retry can recover that same root and automatically allocated folder.
+A reservation grants no access, including through personal chat import.
+Registering the audience and completing the acknowledgement occur in one
+transaction after a fresh authorization check.
 
 The workspace composer addresses the agent by default. Addressing a person
 at the start of a message posts to the shared chat. An explicit `@agent`

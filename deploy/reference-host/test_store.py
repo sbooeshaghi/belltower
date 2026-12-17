@@ -119,15 +119,19 @@ class AccessTests(unittest.TestCase):
             for who in ("a", "b"):
                 store.redeem(store.invite(workspace, "owner"), who)
             store.register_chat(workspace, "agent-chat", "a", ["b"])
-            store.direct_root(workspace, "b", "a", register="private-root")
-            store.direct_root(workspace, "a", "a", register="self-root")
+            private = store.reserve_direct("a", "b")
+            saved = store.reserve_direct("a", "a")
+            with self.assertRaises(PermissionError):
+                store.direct_root(workspace, "b", "a", register=saved)
+            store.direct_root(workspace, "b", "a", register=private)
+            store.direct_root(workspace, "a", "a", register=saved)
             store.update_name("b", "New name")
             reopened = Store(store.path)
-            self.assertEqual(reopened.direct_root(workspace, "a", "b", register="other-root"), "private-root")
-            self.assertEqual(reopened.direct_root(workspace, "a", "a"), "self-root")
-            self.assertEqual(reopened.direct_readers(workspace, "private-root", "a"),
+            self.assertEqual(reopened.direct_root(workspace, "a", "b", register="other-root"), private)
+            self.assertEqual(reopened.direct_root(workspace, "a", "a"), saved)
+            self.assertEqual(reopened.direct_readers(workspace, private, "a"),
                              [{"subject":"a","name":"Same name"}, {"subject":"b","name":"New name"}])
-            self.assertEqual(reopened.direct_readers(workspace, "private-root", "owner"), [])
+            self.assertEqual(reopened.direct_readers(workspace, private, "owner"), [])
             self.assertEqual(reopened.visible(workspace, "a"), {"agent-chat"})
             # Existing folder journals stay separate from the host conversation.
             with reopened.connect() as db:
@@ -138,11 +142,11 @@ class AccessTests(unittest.TestCase):
             reopened.stop_sharing(workspace, "owner")
             self.assertEqual(reopened.direct_archives("a", "b", shared_only=True), [])
             self.assertEqual(reopened.direct_archives("a", "b", shared_only=False), archive)
-            self.assertEqual(reopened.direct_root(workspace, "a", "b"), "private-root")
+            self.assertEqual(reopened.direct_root(workspace, "a", "b"), private)
             with self.assertRaises(PermissionError):
                 reopened.direct_root(reopened.create("a", "Second"), "a", "b")
             reopened.delete_space(workspace, "owner")
-            self.assertEqual(reopened.direct_readers(workspace, "private-root", "a"), [])
+            self.assertEqual(reopened.direct_readers(workspace, private, "a"), [])
             self.assertEqual(reopened.direct_archives("a", "b", shared_only=False), [])
 
     def test_only_the_verified_initial_owner_gets_the_first_workspace(self):
