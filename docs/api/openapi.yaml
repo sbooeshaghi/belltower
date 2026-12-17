@@ -1572,7 +1572,8 @@
           "unreachable",
           "validation_failed",
           "no_local_models_detected",
-          "configured_model_unavailable"
+          "configured_model_unavailable",
+          "catalog_unavailable"
         ],
         "type": "string"
       },
