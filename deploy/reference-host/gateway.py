@@ -10,6 +10,7 @@ import re
 import secrets
 import sqlite3
 import time
+import uuid
 import weakref
 from functools import partial
 from pathlib import Path
@@ -23,20 +24,39 @@ from workers import MESSAGES, REPO, Workers, WorkspaceStartError
 COOKIE = "__Host-bt-user"
 FLOW = "__Host-bt-login"
 ID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
+# Keep one closed list of operations. A matching path grants nothing until
+# the caller has access to the target and the operation is allowed there.
 CHAT_READ = r"chat/(?:history|window|search|events/" + ID + ")"
-GET = re.compile(
-    r"(?:approval-mode|reasoning|approvals|location|workflow|usage|task-usage|" + CHAT_READ
-    + r"|events/stream|subagents/stream|images/sha256:[0-9a-f]{64}|directory|file|task\.bttrace|branches/"
-    + ID
-    + "/turns/"
-    + ID
-    + "/raw_chunks/page)"
-)
-POST = re.compile(
-    r"(?:|name|chat|message|spawn|cancel|approve|approval-mode|reasoning|budget|answer|file|terminal(?:/" + ID + ")?|queue/"
-    + ID
-    + "/dispatch)"
-)
+COMMON_READ = re.compile(r"events/stream|" + CHAT_READ)
+CHAT_INFO = {"location", "usage", "task-usage", "workflow", "reasoning", "approval-mode"}
+ARCHIVE_READ = re.compile(r"task\.bttrace|images/sha256:[0-9a-f]{64}")
+MEMBER_READ = re.compile(r"approvals|subagents/stream|branches/" + ID + "/turns/" + ID + "/raw_chunks/page")
+PROJECT_WRITE = re.compile(r"name|file|terminal(?:/" + ID + ")?")
+AGENT_WRITE = re.compile(r"message|spawn|cancel|approve|approval-mode|reasoning|budget|answer|queue/" + ID + "/dispatch")
+
+
+def allows_session_operation(method, action, *, restricted, direct, archive, people_only, invitation):
+    if method == "GET":
+        if COMMON_READ.fullmatch(action):
+            return True
+        if direct:
+            return not restricted and bool(ARCHIVE_READ.fullmatch(action))
+        if action in CHAT_INFO:
+            return True
+        if action in ("directory", "file"):
+            return not restricted or invitation.get("guest_files", False)
+        return not restricted and bool(MEMBER_READ.fullmatch(action) or ARCHIVE_READ.fullmatch(action))
+    if method != "POST" or archive:
+        return False
+    if action == "chat":
+        return True
+    if direct:
+        return False
+    if restricted:
+        return action == "message" and invitation.get("guest_agent", False)
+    # An empty suffix is POST /sessions/{id}, which edits the model settings.
+    return bool(PROJECT_WRITE.fullmatch(action)) or (
+        not people_only and (action == "" or bool(AGENT_WRITE.fullmatch(action))))
 
 
 def page(title, body):
@@ -723,8 +743,7 @@ async def proxy_workspace(request):
     subject = identity(request)["subject"]
     space = request.match_info["space"]
     store = request.app["store"]
-    workspace_members = store.directory(space, subject)
-    chat_only = not workspace_members
+    chat_only = not store.directory(space, subject)
     path = request.match_info["tail"]
     # Check only the requested destination. The chat list reads the full set
     # after reading the worker. Other requests don't need that list at all.
@@ -740,22 +759,23 @@ async def proxy_workspace(request):
                               or subject != request.app["initial_owner"] or not isolated(workers, space)):
         raise web.HTTPForbidden()
     text_only = restricted_workspace(workers, space, subject, request.app["initial_owner"], chat_only)
-    if text_only:
-        session = target if target and target[2] else None
-        if chat_only and session and not visible:
+    if text_only and not target and (method, path) != ("GET", "chats") and not (
+            not chat_only and method == "POST" and path in ("sessions", "direct")):
+        raise web.HTTPForbidden(text="This invitation does not grant that access.")
+    if chat_only and target and not visible:
+        raise web.HTTPNotFound()
+
+    def reauthorize():
+        if identity(request)["subject"] != subject:
+            raise web.HTTPUnauthorized()
+        if "device_account" not in request and not store.shared(space):
             raise web.HTTPNotFound()
-        readable = session and (session[2] in ("audience", "events/stream", "location", "usage", "task-usage", "workflow", "reasoning", "approval-mode")
-                                or re.fullmatch(CHAT_READ, session[2]))
-        # A chat link permits reads relative to the invited root, never the
-        # project picker, native folders, file uploads or a terminal.
-        ask_agent = False
-        if visible and session and session[2] in ("directory", "file", "message") and store.invited_chats(space, subject, session[1]):
-            access = chat_invitation_access(workers, space, session[1] in store.human_chats(space))
-            readable = readable or (access["guest_files"] and session[2] in ("directory", "file"))
-            ask_agent = access["guest_agent"] and session[2] == "message"
-        if not ((method == "GET" and (path == "chats" or readable))
-                or (method == "POST" and (ask_agent or not chat_only and path in ("sessions", "direct") or session and session[2] == "chat"))):
-            raise web.HTTPForbidden(text="This invitation does not grant that access.")
+        members = store.directory(space, subject)
+        # An operation admitted as a member cannot continue as a guest.
+        if not members and not chat_only:
+            raise PermissionError()
+        return members
+
     if method == "GET" and (watch := re.fullmatch(r"sessions/(" + ID + r")/audience", path)):
         return await chat_audience(request, space, watch[1], subject)
     directory = method == "GET" and path == "chats" and request.query.get("view") == "directory"
@@ -773,13 +793,22 @@ async def proxy_workspace(request):
         root = store.direct_root(space, subject, peer)
     elif messaging and not direct:
         raise web.HTTPNotFound()
-    if direct and not (
-        (messaging and method == "POST" and target[2] == "chat") or
-        (method == "GET" and (target[2] in ("events/stream", "task.bttrace")
-                              or re.fullmatch(CHAT_READ, target[2] or "")
-                              or re.fullmatch(r"images/sha256:[0-9a-f]{64}", target[2] or "")))
-    ):
-        raise PermissionError()
+
+    def authorize_operation(root, *, authorized_root):
+        invite = {}
+        # Never reveal whether another user's private chat is people-only.
+        human = authorized_root and method == "POST" and not direct and store.people_only(space, root)
+        if text_only and visible and root == target[1] and store.invited_chats(space, subject, root):
+            invite = chat_invitation_access(workers, space, human)
+        if not allows_session_operation(method, target[2] or "", restricted=text_only, direct=bool(direct),
+                                       archive=bool(direct) and not messaging, people_only=human, invitation=invite):
+            if direct or not (text_only or (human and method == "POST")):
+                raise web.HTTPNotFound()
+            raise web.HTTPForbidden(text="This invitation does not grant that access." if text_only
+                                    else "This is a people-only chat.")
+
+    if target:
+        authorize_operation(target[1], authorized_root=visible)
     if messaging:
         try:
             backend, token = await workers.messages()
@@ -791,7 +820,22 @@ async def proxy_workspace(request):
         project_base = workers.project(space) if personal else "/workspace"
         backend, token = await workers.get(space)
     http = request.app["http"]
-    auth = {"Authorization": "Bearer " + token}
+    reauthorize()
+    auth = {"Authorization": "Bearer " + token, "X-Belltower-Actor": subject}
+
+    async def create_reserved(root, body):
+        reauthorize()
+        async with http.put(backend + "/sessions/" + root, headers=auth, json=body,
+                            allow_redirects=False) as res:
+            if res.status >= 300:
+                if 400 <= res.status < 600:
+                    return web.Response(status=res.status, body=await res.read(), content_type="application/json")
+                raise web.HTTPBadGateway()
+            created = await res.json()
+        reauthorize()
+        if created["session"]["session_id"] != root:
+            raise web.HTTPBadGateway(text="Controller returned a different chat.")
+        return created
 
     async def native_json(endpoint):
         async with http.get(
@@ -824,6 +868,7 @@ async def proxy_workspace(request):
 
     if path == "storage":
         body = await request.json() if method == "POST" else None
+        reauthorize()
         async with http.request(method, backend + "/storage", headers=auth, json=body,
                                 allow_redirects=False) as response:
             data = await response.read()
@@ -856,7 +901,7 @@ async def proxy_workspace(request):
             sessions = directory_rows(sessions)
         return web.json_response(await chat_listing(request, space, sessions, activity=directory or with_activity,
                                                     incoming=listing.get("incoming")))
-    body = None
+    args = {}
     if opening:
         if root is None:
             key = tuple(sorted((subject, peer)))
@@ -865,14 +910,14 @@ async def proxy_workspace(request):
                 identity(request)
                 root = store.direct_root(space, subject, peer)
                 if root is None:
-                    async with http.post(backend + "/sessions", headers=auth, json={
+                    reserved = store.reserve_direct(subject, peer)
+                    created = await create_reserved(reserved, {
                         "display_name": "Direct messages", "project_root": "",
                         "connection_id": connection, "approval_mode": "prompt",
-                    }) as res:
-                        res.raise_for_status()
-                        created = await res.json()
-                    identity(request)
-                    root = store.direct_root(space, subject, peer, register=created["session"]["session_id"])
+                    })
+                    if isinstance(created, web.Response):
+                        return created
+                    root = store.direct_root(space, subject, peer, register=reserved)
         location = await native_json("sessions/" + root + "/location")
         identity(request)
         if not store.direct_readers(space, root, subject):
@@ -918,9 +963,12 @@ async def proxy_workspace(request):
         )
         fingerprint = digest(json.dumps([body, readers, people_only], sort_keys=True))
         async with request.app["chat_creation"].setdefault((space, subject), asyncio.Lock()):
-            identity(request)
-            saved = request_id and store.creation_receipt(space, subject, request_id)
+            reauthorize()
+            request_id = request_id or str(uuid.uuid4())
+            saved = store.creation_receipt(space, subject, request_id)
             if saved:
+                if not store.can_view(space, subject, saved["root"]):
+                    raise PermissionError()
                 if saved["fingerprint"] != fingerprint:
                     raise web.HTTPConflict(text="This chat request has already been used.")
                 return web.Response(text=saved["response"], content_type="application/json")
@@ -929,15 +977,18 @@ async def proxy_workspace(request):
                 await native_json("projects?" + urlencode({"path": project}))
             if host_files and project and not Path(project_base, project).resolve().is_relative_to(Path(project_base)):
                 raise web.HTTPBadRequest(text="Choose a folder in your home directory.")
-            async with http.post(backend + "/sessions", headers=auth, json=body) as res:
-                if res.status >= 300:
-                    return web.Response(status=res.status, body=await res.read(), content_type="application/json")
-                new = await res.json()
-            # Register access and the creation acknowledgement in the same transaction.
-            identity(request)
+            reserved = store.reserve_root(space, subject, request_id, fingerprint)
+            if reserved["fingerprint"] is None:
+                raise web.HTTPGone(text="This chat was deleted. Start a new chat.")
+            if reserved["fingerprint"] != fingerprint:
+                raise web.HTTPConflict(text="This chat request has already been used.")
+            new = await create_reserved(reserved["root"], body)
+            if isinstance(new, web.Response):
+                return new
+            # Registration publishes access and the acknowledgement atomically.
             if people_only:
                 new["session"]["people_only"] = True
-            receipt = (request_id, fingerprint, json.dumps(new)) if request_id else None
+            receipt = (request_id, fingerprint, json.dumps(new))
             store.register_chat(space, new["session"]["session_id"], subject, readers,
                                 receipt=receipt, people_only=people_only)
         return web.json_response(new)
@@ -946,11 +997,6 @@ async def proxy_workspace(request):
         if not target:
             raise web.HTTPNotFound()
         session, action = target[1], target[2] or ""
-        if not (
-            (method == "GET" and GET.fullmatch(action))
-            or (method == "POST" and POST.fullmatch(action))
-        ):
-            raise web.HTTPNotFound()
         location = None
         if (not visible and not direct) or (method == "POST" and action != "file"):
             location = await native_json("sessions/" + session + "/location")
@@ -960,29 +1006,39 @@ async def proxy_workspace(request):
         # the actual root after the asynchronous worker lookup.
         root = location["root_session_id"] if location else session
         request.app["workspace_requests"][asyncio.current_task()] = space, root, method
-        if (space, root) in request.app["deleting_chats"] or not (
-            store.direct_readers(space, root, subject) if direct else store.can_view(space, subject, root)
-        ):
+        if method == "POST":
+            if action == "file":
+                args["data"] = await request.read()
+                auth["Content-Type"] = "application/octet-stream"
+            else:
+                body = await request.json()
+                if not isinstance(body, dict) or "execution" in body:
+                    raise web.HTTPBadRequest()
+                args["json"] = body
+        # Body transfer may also outlive a membership or a login.
+        workspace_members = reauthorize()
+        if (space, root) in request.app["deleting_chats"]:
             raise PermissionError()
-        if method == "POST" and action not in ("chat", "name", "file", "terminal") and not action.startswith("terminal/"):
-            if root in store.human_chats(space):
-                raise web.HTTPForbidden(text="This is a people-only chat.")
-        if method == "POST" and action != "file":
-            body = await request.json()
-            if not isinstance(body, dict) or "execution" in body:
-                raise web.HTTPBadRequest()
-            root = location["root_session_id"]
-            identity(request)
-            readers = store.direct_readers(space, root, subject) if direct else store.audience(space, root, subject)
-            if direct and not readers:
+        if direct:
+            readers = store.direct_readers(space, root, subject)
+            if not readers:
                 raise PermissionError()
+        elif "json" in args:
+            readers = store.audience(space, root, subject)
+        elif not store.can_view(space, subject, root):
+            raise PermissionError()
+        authorize_operation(root, authorized_root=True)
+        if "json" in args:
             request.app["workers"].set_participants(
                 MESSAGES if messaging else space, root, workspace_members if readers is None else readers
             )
             for field in ("branch_id", "parent_branch_id"):
                 if field in body and body[field] != location["active_branch_id"]:
                     raise PermissionError()
-            if action in ("chat", "spawn", "approval-mode", "answer", "terminal") or action.startswith("terminal/"):
+            # Populate required DTO fields, discarding all client claims.
+            # The controller derives authority only from the authenticated channel.
+            body.pop("participant", None)
+            if action in ("chat", "approval-mode", "answer", "terminal") or action.startswith("terminal/"):
                 body["participant"] = subject
             if action == "cancel":
                 body["reason"] = "Stopped by " + subject
@@ -1011,7 +1067,7 @@ async def proxy_workspace(request):
                     if (session != root or body.get("branch_id") != location["active_branch_id"]
                             or not re.search(r"(?:^|\s)@agent(?=$|\s|[,:;!?.](?=\s|$))", prose, re.I)):
                         raise web.HTTPForbidden(text="Mention @agent to ask it to run tools here.")
-                msg["participant"] = subject
+                msg.pop("participant", None)
             if action == "approve":
                 decision = body["decision"]
                 if not isinstance(decision, dict) or list(decision) not in (
@@ -1022,20 +1078,12 @@ async def proxy_workspace(request):
                 detail = next(iter(decision.values()))
                 if not isinstance(detail, dict):
                     raise web.HTTPBadRequest()
-                detail.update(
-                    decided_by=subject, source={"kind": "human"}, scope="Once"
-                )
+                detail.update(decided_by=subject, source={"kind": "human"}, scope="Once")
             if "connection_id" in body:
                 selected_connection(body["connection_id"])
     for name in ("If-None-Match", "Last-Event-ID"):
         if name in request.headers:
             auth[name] = request.headers[name]
-    args = {}
-    if body is not None:
-        args["json"] = body
-    elif method == "POST":
-        args["data"] = await request.read()
-        auth["Content-Type"] = "application/octet-stream"
     async with http.request(
         method,
         backend + "/" + path,
@@ -1177,7 +1225,7 @@ def application(store, resources, *, origin, signin, initial_owner, connection, 
         audience_changes=weakref.WeakValueDictionary(),
         workspace_requests={},
         deleting_chats=set(),
-        chat_creation={},
+        chat_creation=weakref.WeakValueDictionary(),
     )
     if desktop:
         app["desktop"] = desktop

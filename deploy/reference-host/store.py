@@ -70,6 +70,14 @@ CREATE TABLE IF NOT EXISTS chat_creation_receipts (
     root TEXT NOT NULL REFERENCES chats ON DELETE CASCADE, fingerprint TEXT NOT NULL, response TEXT NOT NULL,
     PRIMARY KEY(workspace,creator,request_id)
 );
+-- An empty workspace is reserved for the host-wide unordered DM pair.
+-- Pending and deleted roots confer no access. Deletion clears the
+-- fingerprint and response but still consumes the original request ID.
+CREATE TABLE IF NOT EXISTS chat_reservations (
+    workspace TEXT NOT NULL, creator TEXT NOT NULL, request_id TEXT NOT NULL,
+    root TEXT NOT NULL UNIQUE, fingerprint TEXT,
+    PRIMARY KEY(workspace,creator,request_id)
+);
 CREATE TABLE IF NOT EXISTS direct_chats (
     workspace TEXT NOT NULL, first TEXT NOT NULL, second TEXT NOT NULL,
     root TEXT NOT NULL UNIQUE,
@@ -180,8 +188,9 @@ class Store:
                 root = session["session_id"]
                 added = db.execute("""INSERT OR IGNORE INTO chats SELECT ?,?,?,0
                     WHERE NOT EXISTS (SELECT 1 FROM direct_chats WHERE root=?)
-                      AND NOT EXISTS (SELECT 1 FROM hidden_native_chats WHERE root=?)""",
-                    (root, space, owner, root, root))
+                      AND NOT EXISTS (SELECT 1 FROM hidden_native_chats WHERE root=?)
+                      AND NOT EXISTS (SELECT 1 FROM chat_reservations WHERE root=?)""",
+                    (root, space, owner, root, root, root))
                 if added.rowcount:
                     db.execute("INSERT INTO readers VALUES (?,?)", (root, owner))
 
@@ -270,6 +279,9 @@ class Store:
             raise PermissionError()
         with self.connect() as db:
             db.execute("INSERT OR IGNORE INTO hidden_native_chats SELECT ? WHERE ? IN (SELECT workspace FROM personal_workspace UNION SELECT workspace FROM host_folders)", (root, workspace))
+            db.execute("""INSERT INTO chat_reservations
+                          SELECT workspace,creator,request_id,root,NULL FROM chat_creation_receipts
+                          WHERE workspace=? AND root=?""", (workspace, root))
             db.execute("DELETE FROM readers WHERE root=?", (root,))
             db.execute("DELETE FROM chats WHERE workspace=? AND root=?", (workspace, root))
 
@@ -283,7 +295,7 @@ class Store:
                 raise PermissionError()
             db.execute("INSERT INTO deleted_workspaces(id,owner) VALUES (?,?)", (workspace, subject))
             db.execute("DELETE FROM readers WHERE root IN (SELECT root FROM chats WHERE workspace=?)", (workspace,))
-            for table in ("chats", "invites", "members"):
+            for table in ("chats", "invites", "members", "chat_reservations"):
                 db.execute(f"DELETE FROM {table} WHERE workspace=?", (workspace,))
             db.execute("DELETE FROM workspaces WHERE id=?", (workspace,))
 
@@ -432,7 +444,18 @@ class Store:
     def creation_receipt(self, workspace, subject, request_id):
         with self.connect() as db:
             return db.execute(
-                "SELECT fingerprint,response FROM chat_creation_receipts WHERE workspace=? AND creator=? AND request_id=?",
+                "SELECT root,fingerprint,response FROM chat_creation_receipts WHERE workspace=? AND creator=? AND request_id=?",
+                (workspace, subject, request_id),
+            ).fetchone()
+
+    def reserve_root(self, workspace, subject, request_id, fingerprint):
+        """The host chooses a root once, even across restarts and lost replies."""
+        with self.connect() as db:
+            db.execute("""INSERT INTO chat_reservations VALUES (?,?,?,?,?)
+                          ON CONFLICT(workspace,creator,request_id) DO NOTHING""",
+                       (workspace, subject, request_id, str(uuid.uuid4()), fingerprint))
+            return db.execute(
+                "SELECT root,fingerprint FROM chat_reservations WHERE workspace=? AND creator=? AND request_id=?",
                 (workspace, subject, request_id),
             ).fetchone()
 
@@ -456,6 +479,13 @@ class Store:
                 (workspace, subject, root, root),
             )}
 
+    def people_only(self, workspace, root):
+        with self.connect() as db:
+            return db.execute(
+                "SELECT 1 FROM human_chats JOIN chats USING(root) WHERE workspace=? AND root=?",
+                (workspace, root),
+            ).fetchone() is not None
+
     def human_chats(self, workspace):
         with self.connect() as db:
             return {row[0] for row in db.execute(
@@ -471,6 +501,7 @@ class Store:
             raise ValueError("Invalid chat audience.")
         readers = {subject, *(audience or [])}
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             members = {
                 row[0]
                 for row in db.execute(
@@ -491,31 +522,41 @@ class Store:
                 )
             if receipt is not None:
                 request_id, fingerprint, response = receipt
+                if not db.execute("""DELETE FROM chat_reservations WHERE workspace=? AND creator=?
+                                     AND request_id=? AND root=? AND fingerprint=?""",
+                                  (workspace, subject, request_id, root, fingerprint)).rowcount:
+                    raise PermissionError()
                 db.execute("INSERT INTO chat_creation_receipts VALUES (?,?,?,?,?,?)",
                            (workspace, subject, request_id, root, fingerprint, response))
+
+    def reserve_direct(self, subject, peer):
+        return self.reserve_root("", *sorted((subject, peer)), "")["root"]
 
     def direct_root(self, workspace, subject, peer, *, register=None):
         if not isinstance(peer, str):
             raise ValueError("Choose a person.")
         first, second = sorted((subject, peer))
         with self.connect() as db:
+            if register is not None:
+                db.execute("BEGIN IMMEDIATE")
             members = db.execute(
                 "SELECT count(*) FROM members WHERE workspace=? AND subject IN (?,?)",
                 (workspace, first, second),
             ).fetchone()[0]
             if members != len({first, second}):
                 raise PermissionError()
-            if register is not None:
-                db.execute(
-                    """INSERT INTO host_direct_chats VALUES (?,?,?)
-                    ON CONFLICT(first,second) DO NOTHING""",
-                    (first, second, register),
-                )
             row = db.execute(
                 "SELECT root FROM host_direct_chats WHERE first=? AND second=?",
                 (first, second),
             ).fetchone()
-            return row[0] if row else None
+            if row or register is None:
+                return row[0] if row else None
+            if not db.execute("""DELETE FROM chat_reservations
+                                WHERE workspace='' AND creator=? AND request_id=? AND root=?""",
+                              (first, second, register)).rowcount:
+                raise PermissionError()
+            db.execute("INSERT INTO host_direct_chats VALUES (?,?,?)", (first, second, register))
+            return register
 
     def direct_readers(self, workspace, root, subject):
         with self.connect() as db:

@@ -160,9 +160,9 @@ A tool call ID comes from a provider and can be reused. An approval or answer
 addresses the request the person saw by session and journal sequence. Clients
 must carry that sequence from the pending event or queue inspection through
 submission. The host checks the displayed request and claims it atomically.
-A stale submission leaves the current prompt untouched. A routed host supplies
-the authenticated participant for both decisions and answers. Direct connections
-carry a self-declared participant. The journal records who decided or answered.
+A stale submission leaves the current prompt untouched. The controller records
+the gateway's verified subject for hosted requests and its signed-in subject
+for direct connections. The journal records who decided or answered.
 
 ### Images in a conversation
 

@@ -183,22 +183,14 @@ where
         request: axum::extract::Request,
         state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
-        let subject = identity::actor(request.headers());
-        let Json(mut value) = Json::<serde_json::Value>::from_request(request, state)
+        Json::<T>::from_request(request, state)
             .await
-            .map_err(|rejection| {
+            .map(|Json(value)| Self(value))
+            .map_err(|error| {
                 ApiError(bt_core::BelltowerError::Protocol(format!(
-                    "invalid JSON request body: {rejection}"
+                    "invalid JSON request body: {error}"
                 )))
-            })?;
-        if let Some(subject) = subject {
-            identity::attribute(&mut value, subject);
-        }
-        serde_json::from_value(value).map(Self).map_err(|error| {
-            ApiError(bt_core::BelltowerError::Protocol(format!(
-                "invalid JSON request body: {error}"
-            )))
-        })
+            })
     }
 }
 
@@ -489,6 +481,10 @@ async fn serve(
 
 fn message_routes() -> Router<AppState> {
     Router::new()
+        .route(
+            "/sessions/{session_id}",
+            axum::routing::put(create_reserved_session),
+        )
         .route("/sessions/{session_id}/location", get(session_location))
         .route("/sessions/{session_id}/images/{hash}", get(session_image))
         .route("/sessions/{session_id}/chat", post(post_chat))
@@ -737,12 +733,51 @@ async fn create_session(
     desktop: Option<axum::Extension<camino::Utf8PathBuf>>,
     ApiJson(request): ApiJson<CreateSessionRequest>,
 ) -> Result<Json<CreateSessionResponse>, ApiError> {
+    create_root(
+        &state,
+        SessionId::new(),
+        desktop.map(|base| base.0),
+        request,
+    )
+    .await
+}
+
+/// Only the gateway can reserve an ID. It binds the ID to the authenticated
+/// creator and effective request in the access DB before the first PUT.
+async fn create_reserved_session(
+    State(state): State<AppState>,
+    Path(id): Path<SessionId>,
+    headers: HeaderMap,
+    ApiJson(request): ApiJson<CreateSessionRequest>,
+) -> Result<Response, ApiError> {
+    if !identity::gateway(&headers) || request.approval_mode.as_deref() != Some("prompt") {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    if let Some(session) = state.runtime.load_session(id)? {
+        if session.parent_session_id.is_some() {
+            return Ok(StatusCode::CONFLICT.into_response());
+        }
+        let branch = state
+            .runtime
+            .default_branch(id)?
+            .ok_or_else(|| not_found_error("branch"))?;
+        return Ok(Json(CreateSessionResponse { session, branch }).into_response());
+    }
+    Ok(create_root(&state, id, None, request)
+        .await?
+        .into_response())
+}
+
+async fn create_root(
+    state: &AppState,
+    id: SessionId,
+    desktop: Option<camino::Utf8PathBuf>,
+    request: CreateSessionRequest,
+) -> Result<Json<CreateSessionResponse>, ApiError> {
     let approval_mode = parse_approval_mode(request.approval_mode.as_deref())?;
     let workspace = state.runtime.workspace();
     let project_root = if request.project_root.is_empty() {
-        workspace
-            .create_chat_folder(desktop.map(|base| base.0))
-            .await
+        workspace.create_chat_folder(desktop, id).await
     } else {
         workspace
             .resolve_project(camino::Utf8Path::new(&request.project_root))
@@ -763,6 +798,7 @@ async fn create_session(
             request.model_id
         };
     let (session, branch) = state.runtime.create_session_configured(
+        id,
         project_root,
         request.connection_id,
         model,
@@ -773,7 +809,7 @@ async fn create_session(
         request.budget,
     )?;
     if approval_mode == ApprovalMode::Auto {
-        apply_auto_approval_mode(&state, &session, branch.branch_id)?;
+        apply_auto_approval_mode(state, &session, branch.branch_id)?;
     }
     Ok(Json(CreateSessionResponse { session, branch }))
 }
@@ -973,7 +1009,7 @@ async fn update_session_budget(
 async fn spawn_session(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
-    ApiJson(request): ApiJson<SpawnSessionRequest>,
+    identity::ActorJson(request): identity::ActorJson<SpawnSessionRequest>,
 ) -> Result<Json<SpawnSessionResponse>, ApiError> {
     let _ = require_session(&state, session_id)?;
     let _ = require_branch(
@@ -1116,7 +1152,7 @@ async fn session_image(
 async fn post_chat(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
-    ApiJson(request): ApiJson<bt_protocol::PostChatRequest>,
+    identity::ActorJson(request): identity::ActorJson<bt_protocol::PostChatRequest>,
 ) -> Result<Json<bt_protocol::PostChatResponse>, ApiError> {
     require_branch(&state, session_id, request.branch_id, "branch")?;
     let event_id = state.runtime.post_chat_with_images(
@@ -1134,7 +1170,7 @@ async fn send_message(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
     Query(options): Query<chat_title::MessageOptions>,
-    ApiJson(request): ApiJson<SendMessageRequest>,
+    identity::ActorJson(request): identity::ActorJson<SendMessageRequest>,
 ) -> Result<Response, ApiError> {
     if request.message.role != bt_core::Role::User {
         return Err(bt_core::BelltowerError::Protocol(
@@ -1256,7 +1292,7 @@ async fn chat_approval_mode(
 async fn set_chat_approval_mode(
     State(state): State<AppState>,
     Path(id): Path<SessionId>,
-    ApiJson(request): ApiJson<bt_protocol::ChatApprovalModeRequest>,
+    identity::ActorJson(request): identity::ActorJson<bt_protocol::ChatApprovalModeRequest>,
 ) -> Result<Json<bool>, ApiError> {
     require_branch(&state, id, request.branch_id, "branch")?;
     state.runtime.set_chat_approval_auto(
@@ -1271,7 +1307,7 @@ async fn set_chat_approval_mode(
 async fn approve_tool(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
-    ApiJson(request): ApiJson<ApproveToolRequest>,
+    identity::ActorJson(request): identity::ActorJson<ApproveToolRequest>,
 ) -> Result<StatusCode, ApiError> {
     let session = require_session(&state, session_id)?;
     let call_id = request.call_id.clone();
@@ -1346,7 +1382,7 @@ async fn approve_tool(
 async fn answer_tool(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
-    ApiJson(request): ApiJson<AnswerToolRequest>,
+    identity::ActorJson(request): identity::ActorJson<AnswerToolRequest>,
 ) -> Result<StatusCode, ApiError> {
     let session = require_session(&state, session_id)?;
     let resumable = state

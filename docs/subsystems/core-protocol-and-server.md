@@ -215,6 +215,20 @@ again. Approval scope lives in the decision. The optional boolean
 For an answer, supply `participant` alongside `call_id`, `request_seq`
 and `response`. The hosted gateway supplies the verified identity.
 
+On the authenticated gateway channel, `X-Belltower-Actor` carries the
+verified subject for actor-bearing operations. The controller requires it
+and assigns one-time scope to hosted approval decisions. A private bearer
+cannot override its signed-in subject with this header.
+
+The internal gateway operation `PUT /sessions/{session_id}` creates or
+recovers the root reserved by the host access database. Only the gateway
+may choose an ID, with prompted approval. A retry uses the same reservation
+and never allocates another automatic folder. Individual clients continue
+to use `POST /sessions`. Hosted clients send the same `request_id` for
+retries, including after a lost response. Changing the effective request
+under that ID conflicts. After deletion, the same ID returns HTTP 410.
+Without an ID, separate submissions are distinct.
+
 Session inspection's `approval_count` sums committed decisions and current
 pending requests. `pending_approval_count` identifies the pending subset.
 Automatic decisions count after the journal commits them.

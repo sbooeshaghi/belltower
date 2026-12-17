@@ -247,7 +247,7 @@ impl Workspace {
 }
 
 impl Container {
-    async fn file_transfer(
+    pub(super) async fn file_transfer(
         &self,
         root: &Utf8Path,
         operation: &str,
@@ -260,7 +260,11 @@ impl Container {
             .command(
                 root,
                 super::PYTHON,
-                bytes.as_ref().map(|b| super::WriteAccess::File(b.len())),
+                if operation == "mkdir" {
+                    Some(super::WriteAccess::File(4096))
+                } else {
+                    bytes.as_ref().map(|b| super::WriteAccess::File(b.len()))
+                },
             )?
             .args([
                 "-I",

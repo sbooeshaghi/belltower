@@ -55,16 +55,8 @@ class PersonalWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         self.native = f"http://127.0.0.1:{port}"
-        self.server = await asyncio.create_subprocess_exec(str(SERVER), "--host", "127.0.0.1",
-            "--port", str(port), "--join-token-file", str(self.token),
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
-        self.addAsyncCleanup(self.stop_server)
-        for _ in range(100):
-            if await healthy(self.native, self.token):
-                break
-            await asyncio.sleep(.05)
-        else:
-            self.fail("The native server did not start")
+        self.port = port
+        await self.start_server()
         self.store = Store(self.root / "access.sqlite")
         factory = partial(LinuxWorkspaces, native_url=self.native, store=self.store, owner=OWNER)
         resources = partial(gateway.worker_resources, state=self.root, server=SERVER, image="unused",
@@ -198,6 +190,47 @@ class PersonalWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(native["native"])
         self.assertEqual(native["name"], "atlas")
 
+    async def start_server(self):
+        port = self.port
+        self.server = await asyncio.create_subprocess_exec(str(SERVER), "--host", "127.0.0.1",
+            "--port", str(port), "--join-token-file", str(self.token),
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+        self.addAsyncCleanup(self.stop_server)
+        for _ in range(100):
+            if await healthy(self.native, self.token):
+                break
+            await asyncio.sleep(.05)
+        else:
+            self.fail("The native server did not start")
+
+    async def test_crash_after_native_commit_recovers_one_private_chat_and_folder(self):
+        path = self.base + "/sessions"
+        payload = {"request_id":str(uuid.uuid4()), "audience":[], "people_only":True}
+        async def create():
+            return await self.client.post(path, headers=self.owner, json=payload)
+
+        with patch.object(self.store, "register_chat", side_effect=PermissionError()) as publish:
+            self.assertEqual((await create()).status, 404)
+            root = publish.call_args.args[1]
+        await self.stop_server()
+        await self.start_server()
+        # Discard anything the original host might have remembered in memory.
+        reopened = Store(self.store.path)
+        self.assertIsNone(reopened.creation_receipt(self.space, OWNER, payload["request_id"]))
+        listing = await self.client.get(self.base + "/chats", headers=self.owner)
+        self.assertEqual((await listing.json())["sessions"], [])
+        self.assertEqual(reopened.visible(self.space, OWNER), set())
+        [folder] = self.project.glob("Chat-*")
+        recovered = await create()
+        self.assertEqual(recovered.status, 200, await recovered.text())
+        created = await recovered.json()
+        self.assertEqual(created["session"]["session_id"], root)
+        self.assertEqual(Path(created["session"]["project_root"]), folder.resolve())
+        self.assertEqual(created, await (await create()).json())
+        self.assertEqual(list(self.project.glob("Chat-*")), [folder])
+        self.assertEqual(reopened.visible(self.space, OWNER), {root})
+        self.assertEqual(reopened.human_chats(self.space), {root})
+
     async def test_default_folders_are_per_chat_and_retries_keep_the_same_folder(self):
         async def create(**body):
             result = await self.client.post(self.base + "/sessions", headers=self.owner, json=body)
@@ -259,12 +292,30 @@ class PersonalWorkspaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post(path+"/message", headers=self.owner, json={})).status, 403)
 
     async def test_same_journal_and_guest_permissions(self):
-        auth = {"Authorization": "Bearer " + self.token.read_text()}
+        private_token = self.root / "config" / "server-auth" / f"http_127_0_0_1_{self.port}.token"
+        auth = {"Authorization":"Bearer " + private_token.read_text().strip(),
+                "X-Belltower-Actor":GUEST}
         async with ClientSession() as cli:
+            # The installation bearer cannot claim a gateway reservation or
+            # assert another actor through a header or the request body.
+            reserved = self.native + "/sessions/" + str(uuid.uuid4())
+            denied = await cli.put(reserved, headers=auth, json={
+                "connection_id":"local", "project_root":"", "approval_mode":"prompt"})
+            self.assertEqual(denied.status, 403)
             response = await cli.post(self.native + "/sessions", headers=auth, json={
                 "connection_id":"local", "project_root":str(self.project), "display_name":"From the terminal"})
             self.assertLess(response.status, 300, await response.text())
-            private = (await response.json())["session"]["session_id"]
+            opened = await response.json()
+            private = opened["session"]["session_id"]
+            private_path = self.native + "/sessions/" + private + "/chat"
+            post = await cli.post(private_path, headers=auth, json={
+                "branch_id":opened["branch"]["branch_id"], "participant":GUEST,
+                "message_id":str(uuid.uuid4()), "text":"Private note"})
+            self.assertEqual(post.status, 200, await post.text())
+            events = (await (await cli.get(private_path + "/history", headers=auth)).json())["events"]
+            [author] = [e["payload"]["MessageAppended"]["message"]["participant"] for e in events
+                        if "MessageAppended" in e["payload"]]
+            self.assertEqual(author, OWNER)
             before = await self.client.get("/api/workspace", headers=self.guest)
             self.assertEqual(before.status, 404)
             listing = await self.client.get(self.base + "/chats", headers=self.owner)

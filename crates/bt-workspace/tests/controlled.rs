@@ -33,7 +33,9 @@ async fn run(worker: &Workspace, command: &str) -> bt_core::Result<bt_core::Tool
 
 async fn storage_test(worker: &Workspace) {
     let limits = worker.storage_status().await.unwrap().unwrap().limits;
-    let root = worker.create_chat_folder(None).await.unwrap();
+    let id = bt_core::SessionId::new();
+    let root = worker.create_chat_folder(None, id).await.unwrap();
+    assert_eq!(worker.create_chat_folder(None, id).await.unwrap(), root);
     let small = StorageLimits {
         folder_mib: 2,
         ..limits
@@ -63,7 +65,12 @@ async fn storage_test(worker: &Workspace) {
             .bytes,
         b"keep"
     );
-    assert!(worker.create_chat_folder(None).await.is_err());
+    assert!(
+        worker
+            .create_chat_folder(None, bt_core::SessionId::new())
+            .await
+            .is_err()
+    );
     worker
         .set_storage_limits(StorageLimits {
             reserve_mib: 1_048_576_000,
