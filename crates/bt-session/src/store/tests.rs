@@ -3948,6 +3948,45 @@ fn event_log_reconstructs_turn_instruction_provenance() {
 }
 
 #[test]
+fn chat_window_preserves_a_textless_refusal_without_exposing_provider_metadata() {
+    let mut store = SqliteSessionStore::open_in_memory().unwrap();
+    let (session, branch) = sample_session();
+    store.create_session(&session, &branch).unwrap();
+    let sid = session.session_id;
+    let event = EventEnvelope::new(
+        sid,
+        branch.branch_id,
+        SpanKind::Agent,
+        EventPayload::MessageAppended {
+            message: Message::new(
+                Role::Assistant,
+                vec![bt_core::MessagePart::Refusal {
+                    text: None,
+                    provider_reason: Some("refusal".into()),
+                    opaque_metadata: Some(
+                        serde_json::json!({"internal":"keep out of the transcript"}),
+                    ),
+                }],
+            ),
+        },
+    );
+    store.append_event(&event).unwrap();
+    let page = store.chat_window(sid, None, None).unwrap();
+    assert_eq!(page.events.len(), 1);
+    let refusal = &page.events[0].payload["MessageAppended"]["message"]["parts"][0]["Refusal"];
+    assert_eq!(refusal["provider_reason"], "refusal");
+    assert!(refusal.get("opaque_metadata").is_none());
+    assert_eq!(
+        store
+            .chat_display_source(sid, event.event_id)
+            .unwrap()
+            .unwrap()
+            .payload,
+        event.payload
+    );
+}
+
+#[test]
 fn chat_window_pages_inside_a_turn_without_losing_the_exchange_or_exact_sources() {
     let mut store = SqliteSessionStore::open_in_memory().unwrap();
     let (session, branch) = sample_session();

@@ -42,7 +42,9 @@ function parts(message, name, summary = false) {
 }
 
 function messageContent(message) {
-  const text = parts(message, 'Text') || parts(message, 'Refusal');
+  const content = parts(message, 'Text') || parts(message, 'Refusal');
+  const declined = message.role === 'Assistant' && message.parts?.some(part => part.Refusal);
+  const text = declined && !content.trim() ? 'The model declined the request.' : content;
   const images = (message.parts || []).flatMap(part => part.Image ? [part.Image.image] : []);
   return {text, ...(images.length ? {images} : {})};
 }
