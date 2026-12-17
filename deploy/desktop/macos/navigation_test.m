@@ -658,6 +658,32 @@ static void checkColdLaunch(NSString *base, NSUserDefaults *prefs) {
     [app.window orderOut:nil];
 }
 
+static void checkRoutedAccountChange(NSString *base, NSUserDefaults *prefs) {
+    NSString *pin = [@"" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
+    for (NSNumber *fresh in @[@YES, @NO]) {
+        TestDesktop *app = launch(base, prefs, @"person-a");
+        app.accountSubject = app.account;
+        NSString *url = [NSString stringWithFormat:@"%@/connect/%@/workspace?space=%@", app.origin, pin, A];
+        [app join:url];
+        until(^BOOL { return app.synced && [app.activeKey isEqual:url]; }, @"the native owner can open its routed chat");
+        WKWebsiteDataStore *previous = app.remoteConfiguration.websiteDataStore;
+        js(app.web, @"localStorage.account='person-b'", WKContentWorld.pageWorld);
+        if (fresh.boolValue) {
+            // An unavailable worker must not delay the router account check.
+            [app.remoteConfiguration.userContentController addUserScript:[[WKUserScript alloc]
+                initWithSource:@"window.fixtureAPI.json=()=>new Promise(()=>{})"
+                injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:YES]];
+            [app join:url];
+        } else [app switchWorkspace:app.activeKey destination:app.web.URL];
+        until(^BOOL { return !app.accountProfile; },
+              @"a changed router sign-in must recheck the native account");
+        check(!app.accountProfile && !app.directory.accountSubject && !app.directory.entries.count &&
+              !app.recentViews.count && !app.activeKey && previous != app.remoteConfiguration.websiteDataStore,
+              @"a new or cached routed page cannot combine a different ORCID with the native profile");
+        [app.window orderOut:nil];
+    }
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc == 3 && !strcmp(argv[1], "--claim-instance")) {
@@ -690,6 +716,8 @@ int main(int argc, const char **argv) {
         checkPreparation(base, prior);
         [prior removePersistentDomainForName:coldSuite];
         checkColdLaunch(base, prior);
+        [prior removePersistentDomainForName:coldSuite];
+        checkRoutedAccountChange(base, prior);
         [prior removePersistentDomainForName:coldSuite];
         TestDesktop *app = launch(base, prefs, @"person-a");
         WKContentWorld *page = WKContentWorld.pageWorld;

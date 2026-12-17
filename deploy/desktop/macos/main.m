@@ -947,13 +947,17 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
             [self.recentViews removeObject:view];
     }
 }
+// A router login can change in WebKit while the native profile stays open.
+- (BOOL)acceptRouterSubject:(NSString *)subject {
+    if (!self.accountSubject || [self.accountSubject isEqual:subject]) return YES;
+    [self lockAccount];
+    [self runAccount:@"status"];
+    return NO;
+}
 - (void)updateHostDirectory:(NSDictionary *)body status:(NSInteger)status {
     if (!self.accountProfile) return;
-    if (self.accountSubject && (status == 401 || (status == 200 && ![self.accountSubject isEqual:body[@"subject"]]))) {
-        [self lockAccount];
-        [self runAccount:@"status"];
-        return;
-    }
+    if ((status == 401 || status == 200) &&
+        ![self acceptRouterSubject:(status == 401 ? nil : body[@"subject"])]) return;
     if (status == 200 && [body isKindOfClass:NSDictionary.class] &&
         [body[@"subject"] isKindOfClass:NSString.class] && [body[@"subject"] length]) {
         [self.directory useAccount:body[@"subject"]]; self.needsSignIn = NO;
@@ -1303,7 +1307,8 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
                   arguments:@{
                       @"createName" : @"",
                       @"restoreTask" : restore ?: @"",
-                      @"expectedSubject" : self.web.subject ?: @"",
+                      // Check a fresh navigation before waiting for its workspace worker.
+                      @"expectedSubject" : self.web.subject ?: self.accountSubject ?: @"",
                       @"checkAccount" : @(!self.checkedAccount)
                   }
                     inFrame:nil
@@ -1336,7 +1341,11 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
                   return;
               }
               // A foreground router check supersedes any outstanding Home request.
-              if (!self.web.device && (!self.onHome || self.openingKey)) ++self.accountCheck;
+              if (!self.web.device) {
+                  NSString *subject = result[@"changedAccount"] ?: result[@"subject"];
+                  if (subject && ![self acceptRouterSubject:subject]) return;
+                  if (!self.onHome || self.openingKey) ++self.accountCheck;
+              }
               if ([result[@"signedOut"] boolValue] || result[@"changedAccount"]) {
                   self.synced = YES;
                   self.needsSignIn = [result[@"signedOut"] boolValue];
