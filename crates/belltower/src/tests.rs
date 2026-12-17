@@ -28,6 +28,26 @@ use tempfile::NamedTempFile;
 use tokio::net::TcpListener;
 use url::Url;
 
+#[test]
+fn readme_native_quickstart_uses_a_supported_entrypoint() {
+    use clap::Parser;
+    let source = include_str!("../../../README.md");
+    let command = source
+        .split_once("## Try it locally")
+        .unwrap()
+        .1
+        .lines()
+        .find(|line| line.contains("/target/debug/belltower "))
+        .expect("source launch");
+    let cli = super::Cli::try_parse_from(command.split_whitespace()).unwrap();
+    assert!(cli.native && cli.command.is_none());
+    assert!(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/workspace-assay/plate.csv")
+            .is_file()
+    );
+}
+
 fn test_connection(provider: &str) -> ConnectionDescriptor {
     ConnectionDescriptor {
         id: ConnectionId::new(provider),

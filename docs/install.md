@@ -127,7 +127,8 @@ Use this when developing Belltower:
 ```bash
 git clone https://github.com/sbooeshaghi/belltower.git
 cd belltower
-cargo run -p belltower --
+cargo build --locked --bin belltower --bin bt-server --bin bt-tui
+target/debug/belltower --native
 ```
 
 For a release-style local build:
