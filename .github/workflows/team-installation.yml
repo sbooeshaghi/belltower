@@ -62,6 +62,12 @@ jobs:
           cli="$RUNNER_TEMP/belltower-install/bin/belltower"
           "$cli" service status | grep -F 'Private server: stopped'
           "$cli" host status --state "$RUNNER_TEMP/unused-host" | grep -F 'Remote access: off'
+      - name: Send the retained draft once after first-time CLI setup
+        env:
+          BT_SERVER_BIN: ${{ runner.temp }}/belltower-install/bin/bt-server
+          DOCKER_HOST: unix://${{ runner.temp }}/no-engine.sock
+        run: |
+          python deploy/routed-host/with_account.py python deploy/routed-host/test_first_chat.py "$RUNNER_TEMP/belltower-install/bin/belltower"
       - name: Test two desktop identities, encrypted invitations, stored keys and a DM across restart
         env:
           BT_TEST_DOCKER: "1"

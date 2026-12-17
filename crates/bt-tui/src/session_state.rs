@@ -135,21 +135,23 @@ impl ChatApp {
             .iter()
             .find(|session| session.session_id == self.session_id)
             .cloned();
-        if let Some(session) = current_session.as_ref() {
-            self.connection_id = session.connection_id.clone();
-            self.tool_mode = session.tool_mode;
-            self.project_root = session.project_root.to_string();
-        }
         self.connections = metadata.connections;
-        self.connection_model = current_session
-            .as_ref()
-            .and_then(|session| session.model_id.clone())
-            .or_else(|| {
-                self.connections
-                    .iter()
-                    .find(|connection| connection.id == self.connection_id)
-                    .map(|connection| connection.default_model.clone())
-            });
+        if let Some(session) = current_session {
+            self.project_root = session.project_root.to_string();
+            self.apply_selection(
+                session.settings_revision_id,
+                session.connection_id,
+                session.model_id,
+                session.tool_mode,
+            );
+        } else if self.connection_model.is_none() {
+            self.apply_selection(
+                self.settings_revision_id,
+                self.connection_id.clone(),
+                None,
+                self.tool_mode,
+            );
+        }
         self.branches = metadata.branches;
         self.last_metadata_refresh = Instant::now();
     }
@@ -167,18 +169,48 @@ impl ChatApp {
         self.sessions = listed_sessions;
     }
 
-    pub(super) fn apply_session_metadata(&mut self, session: SessionRecord) {
-        self.invalidate_metadata();
-        self.setup.cancel_check();
-        self.connection_id = session.connection_id.clone();
-        self.tool_mode = session.tool_mode;
-        self.project_root = session.project_root.to_string();
-        self.connection_model = session.model_id.clone().or_else(|| {
+    pub(super) fn apply_selection(
+        &mut self,
+        revision: u64,
+        connection: ConnectionId,
+        model: Option<String>,
+        mode: SessionToolMode,
+    ) {
+        if revision < self.settings_revision_id {
+            return;
+        }
+        let model = model.or_else(|| {
             self.connections
                 .iter()
-                .find(|connection| connection.id == session.connection_id)
-                .map(|connection| connection.default_model.clone())
+                .find(|entry| entry.id == connection)
+                .map(|entry| entry.default_model.clone())
         });
+        // The update response, its journal event and a refreshed session can
+        // arrive separately. A new revision may change only the endpoint.
+        if self.settings_revision_id != revision
+            || self.connection_id != connection
+            || self.connection_model != model
+            || self.tool_mode != mode
+        {
+            if self.setup.reset_selection() {
+                self.show_notice("Chat settings changed. Check the model and press Enter to send.");
+            }
+            self.settings_revision_id = revision;
+            self.connection_id = connection;
+            self.connection_model = model;
+            self.tool_mode = mode;
+        }
+    }
+
+    pub(super) fn apply_session_metadata(&mut self, session: SessionRecord) {
+        self.invalidate_metadata();
+        self.apply_selection(
+            session.settings_revision_id,
+            session.connection_id.clone(),
+            session.model_id.clone(),
+            session.tool_mode,
+        );
+        self.project_root = session.project_root.to_string();
 
         match self
             .sessions

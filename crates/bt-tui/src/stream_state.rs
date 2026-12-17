@@ -587,20 +587,18 @@ impl ChatApp {
         self.last_event_id = event_seq_id.or(self.last_event_id);
         match event.payload {
             EventPayload::SessionSettingsUpdated {
+                settings_revision_id,
                 connection_id,
                 model_id,
                 tool_mode,
                 ..
             } => {
-                self.setup.cancel_check();
-                self.connection_id = ConnectionId::new(connection_id);
-                self.tool_mode = parse_tool_mode(&tool_mode).unwrap_or(SessionToolMode::Extended);
-                self.connection_model = model_id.or_else(|| {
-                    self.connections
-                        .iter()
-                        .find(|connection| connection.id == self.connection_id)
-                        .map(|connection| connection.default_model.clone())
-                });
+                self.apply_selection(
+                    settings_revision_id,
+                    ConnectionId::new(connection_id),
+                    model_id,
+                    parse_tool_mode(&tool_mode).unwrap_or(SessionToolMode::Extended),
+                );
                 self.invalidate_metadata();
             }
             // Activation changes the server's resume point. Only an explicit

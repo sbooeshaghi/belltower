@@ -730,6 +730,7 @@ impl ChatApp {
         self.connection_id = loaded.session.connection_id.clone();
         self.tool_mode = loaded.session.tool_mode;
         self.connection_model = loaded.connection_model;
+        self.settings_revision_id = loaded.session.settings_revision_id;
         self.update_session_list(loaded.sessions);
         self.branches = loaded.branches;
         self.connections = loaded.connections;
@@ -823,6 +824,8 @@ impl ChatApp {
         }
         self.switch_session_draft(session_id);
         self.session_id = session_id;
+        self.settings_revision_id = 0;
+        self.setup.reset_selection();
         self.reset_transcript_view_state();
         self.messages.clear();
         self.message_seq_ids.clear();

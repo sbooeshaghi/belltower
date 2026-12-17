@@ -596,6 +596,7 @@ struct ChatApp {
     branch_id: BranchId,
     connection_id: ConnectionId,
     connection_model: Option<String>,
+    settings_revision_id: u64,
     tool_mode: SessionToolMode,
     project_root: String,
     messages: Vec<Message>,
