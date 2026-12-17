@@ -1859,6 +1859,75 @@ try {
   assert.equal(await page.locator('#new-chat').isVisible(),false,
     'A browser cannot turn a stored participant name into a signed-in session');
   assert.deepEqual(errors,[]);
+  // Model the private Mac controller with two disposable origins. A reload
+  // can restore a verified account's branch draft without carrying it to
+  // another branch, identity, or controller port.
+  const privateBase = 'http://127.0.0.1:32518', nextBase = 'http://127.0.0.1:32519';
+  let privateSubject = owner, privateBranch = branch, privatePosts = [];
+  await page.route(/^http:\/\/127\.0\.0\.1:3251[89]\//,async route => {
+    const req = route.request(), {pathname:path} = new URL(req.url());
+    const json = data => route.fulfill({json:data});
+    const chat = {...session(labChat,'Local lab'),connection_id:'local'};
+    if (path === '/workspace') return route.fulfill({contentType:'text/html',body:index});
+    if (path === '/workspace.css' || path.startsWith('/workspace/')) {
+      const name = path === '/workspace.css' ? 'style.css' : path.split('/').at(-1);
+      const type = name.endsWith('.css') ? 'text/css' : name.endsWith('.woff2') ? 'font/woff2' : 'text/javascript';
+      return route.fulfill({contentType:type,body:await readFile(new URL(name,assets))});
+    }
+    if (path === '/api/workspace') return json({live:true,desktop:true,subject:privateSubject,
+      project_root:'/no-files',model_only:true,default_connection:'local'});
+    if (path === '/api/admin/credentials') return json({credentials:[]});
+    if (path === '/connections') return json({connections:[{id:'local',default_model:'lab/model'}]});
+    if (path === '/models/connections/local') return json({connections:[{probe_ready:true}]});
+    if (path === '/chats') return json({sessions:[chat],empty:[]});
+    if (path.endsWith('/location')) return json({active_branch_id:privateBranch,root_session_id:labChat});
+    if (path.endsWith('/workflow'))
+      return json({inspection:{nodes:[{session:chat,active_branch_id:privateBranch,runtime_state:'Idle'}]}});
+    if (path.endsWith('/task-usage')) return json({root_session_id:labChat,total:{calls:0,tokens:0,tool_calls:0,models:[]},sessions:[]});
+    if (path.endsWith('/chat/window')) return json({events:[],context:[],older:null,cursor:0});
+    if (path.endsWith('/events/stream')) return route.fulfill({contentType:'text/event-stream',body:': heartbeat\n\n'});
+    if (path.endsWith('/message')) {
+      privatePosts.push(req.postDataJSON());
+      if (privatePosts.length === 1) return route.abort();
+      return json({outcome:'dispatched'});
+    }
+    return json({});
+  });
+  const openPrivate = async (base = privateBase) => {
+    await page.goto(base+'/workspace?task='+labChat);
+    await page.locator('#message-input:not([readonly])').waitFor({state:'visible'});
+    await page.locator('#attach-image').waitFor();
+  };
+  const privateReply = 'Keep this private follow-up';
+  await openPrivate();
+  await reply.fill(privateReply);
+  await openPrivate();
+  assert.equal(await reply.inputValue(),privateReply);
+  await reply.press('Enter');
+  await page.locator('#compose-status').getByText('Delivery unconfirmed.',{exact:false}).waitFor();
+  privateBranch = randomUUID();
+  await openPrivate();
+  assert.equal(await reply.inputValue(),'');
+  privateBranch = branch;
+  privateSubject = lior;
+  await openPrivate();
+  assert.equal(await reply.inputValue(),'');
+  privateSubject = owner;
+  await openPrivate(nextBase);
+  assert.equal(await reply.inputValue(),'');
+  await openPrivate();
+  assert.equal(await reply.inputValue(),privateReply);
+  assert.equal(privatePosts.length,1);
+  await page.getByRole('button',{name:'Retry message',exact:true}).click();
+  await page.waitForFunction(() => document.getElementById('message-input').value === '');
+  assert.deepEqual(privatePosts,[privatePosts[0],privatePosts[0]]);
+  await openPrivate();
+  assert.equal(await reply.inputValue(),'');
+  privateSubject = undefined;
+  await page.goto(privateBase+'/workspace?task='+labChat);
+  await page.locator('#loading').getByText(/Sign in with ORCID through OpenSci/).waitFor();
+  assert.equal(await reply.isVisible(),false);
+  assert.deepEqual(errors,[]);
   const target = {id:'test-lab',kind:'search',endpoint:'https://lab.invalid'};
   const changed = [];
   await page.route(site+'/download/style.css',async route => route.fulfill({contentType:'text/css',
