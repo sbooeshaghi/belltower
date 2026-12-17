@@ -21,7 +21,7 @@ fn auth(text: &str) -> BelltowerError {
 }
 
 pub fn required() -> BelltowerError {
-    auth("login_required. Run belltower login to sign in with ORCID.")
+    BelltowerError::LoginRequired
 }
 
 fn now() -> u64 {
@@ -214,7 +214,7 @@ impl Account {
             .send(action, data, session)
             .send()
             .await
-            .map_err(|_| auth("Cannot reach OpenSci. Check your connection and retry."))?;
+            .map_err(|_| BelltowerError::AccountUnavailable)?;
         match response.status() {
             StatusCode::OK => response
                 .json()
@@ -225,9 +225,11 @@ impl Account {
             StatusCode::FORBIDDEN => Err(auth(
                 "OpenSci access denied. Check this device’s permissions.",
             )),
-            StatusCode::GONE => Err(auth(
-                "Sign-in expired or cancelled. Run belltower login again.",
-            )),
+            StatusCode::GONE if action == "poll" => Err(BelltowerError::SignInExpired),
+            StatusCode::GONE => Err(auth("OpenSci authorization expired or was cancelled.")),
+            status if status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT => {
+                Err(BelltowerError::AccountUnavailable)
+            }
             StatusCode::TOO_MANY_REQUESTS => {
                 Err(auth("Too many attempts. Try signing in again in a minute."))
             }
@@ -299,7 +301,7 @@ impl Account {
                 return Ok(session);
             }
         }
-        Err(auth("Sign-in expired. Run belltower login again."))
+        Err(BelltowerError::SignInExpired)
     }
 
     pub async fn cancel(&self, login: &SignIn) {
@@ -457,7 +459,7 @@ impl Account {
             self.post("status", json!({}), Some(&session)).await
         };
         let reply = match response {
-            Err(BelltowerError::Auth(s)) if s.starts_with("login_required") => {
+            Err(BelltowerError::LoginRequired) => {
                 self.clear()?;
                 return Ok(None);
             }
@@ -503,17 +505,47 @@ impl Account {
         Ok(session)
     }
 
-    pub async fn watch(&self, session: &Session) -> Result<()> {
+    /// Only a controller able to block requests and dispatch while unverified
+    /// may stay alive during an outage. Other supervisors must stop immediately.
+    pub async fn watch(
+        &self,
+        session: &Session,
+        suspended: Option<&tokio::sync::watch::Sender<bool>>,
+    ) -> Result<()> {
+        let mut expires = session.expires;
+        let mut retry = 0;
         loop {
-            for _ in 0..15 {
+            for _ in 0..if retry == 0 { 15 } else { retry } {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 if !self.directory.join("session").exists() {
                     return Err(required());
                 }
+                if now() >= expires {
+                    return Err(BelltowerError::AccountUnavailable);
+                }
             }
-            let renewed = self.require().await?;
-            if renewed.installation != session.installation || renewed.owner() != session.owner() {
-                return Err(required());
+            // Never extend the authority of the last verified access token.
+            let remaining = Duration::from_secs(expires.saturating_sub(now()));
+            let check = tokio::time::timeout(remaining, self.require())
+                .await
+                .map_err(|_| BelltowerError::AccountUnavailable)?;
+            match check {
+                Ok(renewed) => {
+                    // require() activates only the original owner and installation.
+                    expires = renewed.expires;
+                    if let Some(gate) = suspended
+                        && retry != 0
+                    {
+                        gate.send_replace(false);
+                    }
+                    retry = 0;
+                }
+                Err(BelltowerError::AccountUnavailable) => {
+                    let gate = suspended.ok_or(BelltowerError::AccountUnavailable)?;
+                    gate.send_replace(true);
+                    retry = (retry * 2).clamp(2, 15);
+                }
+                Err(error) => return Err(error),
             }
         }
     }

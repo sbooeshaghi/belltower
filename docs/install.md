@@ -145,6 +145,7 @@ Run:
 belltower --version
 belltower doctor
 belltower login
+belltower login status
 belltower status
 ```
 
@@ -152,6 +153,7 @@ Expected result:
 
 - `belltower --version` prints the installed version.
 - `belltower doctor` prints structured connection and auth checks.
+- `belltower login status` checks the current installation without opening a browser or starting a login. Exit 0 prints the verified ORCID iD. Exit 1 means signed out. Exit 2 means verification failed. Check the error and retry when OpenSci is reachable.
 - `belltower status` prints the configured defaults and readiness
   state.
 
@@ -249,7 +251,7 @@ This path still auto-starts `bt-server`, creates a normal Belltower
 session, sends the prompt through `bt-client`, and records the same
 runtime/session telemetry as the TUI. Use `--json` when a caller needs
 the session id, branch id, selected connection/model, and assistant
-text as structured output.
+text as structured output. After argument parsing, `run --json` skips interactive setup and prints one JSON error on stderr for failures, including startup errors. Check `error.code` for `login_required` or `account_unavailable`. Check the session before resubmitting an interrupted task.
 
 For a direct OpenAI or OpenRouter connection, add `--reasoning-effort medium`
 to request that effort for the full session. Each subsequent call after a tool

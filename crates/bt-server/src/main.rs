@@ -241,7 +241,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             return result;
         }
-        result=account.watch(&session)=>result,
+        result=account.watch(&session, Some(&identity::SUSPENDED))=>result,
     };
     if desktop {
         std::process::exit(77);
@@ -424,7 +424,7 @@ async fn serve(
                 require_bearer_token,
             ))
             .with_state(state);
-        axum::serve(listener, app).await?;
+        axum::serve(listener, app.layer(middleware::from_fn(identity::verified))).await?;
         return Ok(());
     }
     let mut app = start_agent_app(&state)?;
@@ -486,7 +486,7 @@ async fn serve(
             )
             .nest("/viewer/", viewer);
     }
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app.layer(middleware::from_fn(identity::verified))).await?;
     Ok(())
 }
 
@@ -2683,6 +2683,9 @@ fn error_response(status: StatusCode, envelope: ErrorEnvelope) -> Response {
 }
 
 fn status_for_error(error: &bt_core::BelltowerError) -> StatusCode {
+    if matches!(error, bt_core::BelltowerError::AccountUnavailable) {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    }
     match error.class() {
         ErrorClass::Config | ErrorClass::Tool => StatusCode::BAD_REQUEST,
         ErrorClass::Auth => StatusCode::UNAUTHORIZED,
