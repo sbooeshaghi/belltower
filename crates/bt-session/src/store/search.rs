@@ -95,7 +95,7 @@ impl SqliteSessionStore {
             }
         }
         Ok(self
-            .visible_related_messages(session_id, branch_id)?
+            .selected_related_messages(session_id, branch_id, &HashSet::from([message_id]))?
             .into_iter()
             .find(|record| record.message.context_message_id == message_id)
             .map(|record| record.message.into_history_message()))
@@ -139,6 +139,35 @@ impl SqliteSessionStore {
         branch_id: BranchId,
     ) -> Result<Vec<VisibleRelatedMessage>> {
         let (scope, params) = self.search_scope(session_id, Some(branch_id))?;
+        self.visible_receipts_in_scope(&scope, &params)
+    }
+
+    /// A current mailbox status cannot tell us whether the claim was visible
+    /// at a fork. Read only the selected receipts and their resolution events,
+    /// then apply the same cutoffs and visibility rules as history search.
+    pub fn selected_related_messages(
+        &self,
+        session: SessionId,
+        branch: BranchId,
+        ids: &HashSet<bt_core::MessageId>,
+    ) -> Result<Vec<VisibleRelatedMessage>> {
+        let (scope, mut params) = self.search_scope(session, Some(branch))?;
+        // Parameter 1 in search_scope is the session. Keep one parameter for
+        // the entire set of IDs, even for requests larger than SQLite's bind limit.
+        let scope = format!("{scope} AND seq_id IN (
+            WITH selected AS MATERIALIZED (
+                SELECT message_id, source_seq FROM related_session_message_projection
+                WHERE session_id = ?1 AND direction = 'received'
+                  AND json_extract(message_json, '$.context_message_id') IN (SELECT value FROM json_each(?))
+            )
+            SELECT source_seq FROM selected
+            UNION ALL
+            SELECT seq_id FROM events INDEXED BY idx_related_resolution_id
+            WHERE session_id = ?1 AND event_kind = 'session.related_message.resolved'
+              AND CAST(json_extract(event_json, '$.payload.RelatedSessionMessageResolved.message_id') AS TEXT)
+                  IN (SELECT message_id FROM selected)
+        )");
+        params.push(serde_json::to_string(ids)?.into());
         self.visible_receipts_in_scope(&scope, &params)
     }
 
