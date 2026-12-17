@@ -16,6 +16,7 @@ static BOOL isChatItem(NSDictionary *item) {
     NSString *_origin;
     // Persist the shortcuts by subject. Only a fresh identity check selects a directory.
     NSString *_accountSubject;
+    NSString *_deviceKey;
     NSUserDefaults *_defaults;
     NSURL *_deviceURL, *_deviceRoute;
 }
@@ -48,6 +49,11 @@ static BOOL isChatItem(NSDictionary *item) {
         return nil;
     return [NSURL URLWithString:[_origin stringByAppendingString:url.path]];
 }
+- (void)useDeviceProfile:(NSString *)profile {
+    // Native verification survives a temporary recheck of the joined-host account.
+    _deviceKey = isText(profile) ? [@"deviceWorkspaces." stringByAppendingString:profile] : nil;
+    _deviceURL = _deviceRoute = nil;
+}
 - (void)setDeviceURL:(NSURL *)url route:(NSURL *)route {
     _deviceRoute = [self route:route];
     _deviceURL = _deviceRoute && [url.host isEqual:@"127.0.0.1"] && [url.scheme isEqual:@"https"] &&
@@ -76,7 +82,7 @@ static BOOL isChatItem(NSDictionary *item) {
     return subject ? [_defaults dictionaryForKey:@"workspaceDirectory"][subject] ?: @[] : @[];
 }
 - (NSArray *)deviceEntries {
-    return [_defaults arrayForKey:@"deviceWorkspaces"] ?: @[];
+    return _deviceKey ? [_defaults arrayForKey:_deviceKey] ?: @[] : @[];
 }
 - (BOOL)isDeviceKey:(NSString *)key {
     return [[self.deviceEntries valueForKey:@"key"] containsObject:key];
@@ -90,7 +96,7 @@ static BOOL isChatItem(NSDictionary *item) {
 }
 - (void)store:(NSArray *)entries device:(BOOL)device {
     if (device) {
-        if (![entries isEqual:self.deviceEntries]) [_defaults setObject:entries forKey:@"deviceWorkspaces"];
+        if (_deviceKey && ![entries isEqual:self.deviceEntries]) [_defaults setObject:entries forKey:_deviceKey];
         return;
     }
     NSString *subject = _accountSubject;
@@ -223,8 +229,6 @@ static BOOL isChatItem(NSDictionary *item) {
     if (!device) [self useAccount:subject];
     NSMutableArray *next = [NSMutableArray new];
     NSArray *old = device ? self.deviceEntries : self.accountEntries;
-    if (device && !old.count)
-        old = [self.accountEntries filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"route == %@", route.absoluteString]];
     for (NSDictionary *row in old) {
         if (![row[@"route"] isEqual:route.absoluteString]) {
             if (!device) [next addObject:row];
@@ -247,7 +251,7 @@ static BOOL isChatItem(NSDictionary *item) {
             [next addObject:fresh[key]];
     [self store:next device:device];
     if (device) {
-        // Clear migrated shortcuts so a deleted local workspace cannot reappear as joined.
+        // A deleted local workspace must not reappear as a joined shortcut.
         NSArray *joined = [self.accountEntries filteredArrayUsingPredicate:
             [NSPredicate predicateWithFormat:@"NOT (key IN %@)", [next valueForKey:@"key"]]];
         [self store:joined device:NO];

@@ -271,6 +271,11 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
     self.directorySession = nil;
     ++self.accountCheck;
     self.accountSubject = self.accountProfile = nil;
+    [self.directory useDeviceProfile:nil];
+    self.deviceConfiguration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+    self.host = nil;
+    self.discovered = self.waitingForHost = NO;
+    self.createName = nil;
     [self stopPersonalServer];
     [self.personal.configuration.userContentController removeScriptMessageHandlerForName:@"personal"
         contentWorld:WKContentWorld.pageWorld];
@@ -344,6 +349,7 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
                 self.accountHelper = nil;
                 self.accountProfile = result[@"profile"];
                 self.accountSubject = result[@"subject"];
+                [self.directory useDeviceProfile:self.accountProfile];
                 [self.notifications requestAuthorizationWithOptions:UNAuthorizationOptionAlert | UNAuthorizationOptionSound
                     completionHandler:^(BOOL granted, NSError *error) {
                         // The in-app bell works independently of macOS permissions.
@@ -1093,7 +1099,22 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
     if (u)
         [NSWorkspace.sharedWorkspace openURL:u];
 }
+// A running local gateway can outlive a switch of the app's native login.
+// Its principal is the installation owner's verified ORCID, independent of
+// the actor used by a workspace page. An uninitialized host has no principal.
+- (BOOL)canUseHost:(BOOL)running {
+    NSURL *file = [self.state URLByAppendingPathComponent:@"desktop-principal.json"];
+    NSError *error = nil;
+    NSData *data = [NSData dataWithContentsOfURL:file options:0 error:&error];
+    if (!data) return !running && [error.domain isEqual:NSCocoaErrorDomain] && error.code == NSFileReadNoSuchFileError;
+    id principal = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    return [principal isKindOfClass:NSDictionary.class] && [self.accountSubject isEqual:principal[@"subject"]];
+}
 - (void)publish:(NSDictionary *)state {
+    if (!state || (state[@"local"] && ![self canUseHost:YES])) {
+        state = @{@"stage":@"error", @"message":@"Sign in with the ORCID account that owns this Mac host."};
+        self.createName = nil;
+    }
     self.host = state;
     NSURL *device = state[@"local"] ? [NSURL URLWithString:state[@"local"]] : nil;
     NSURL *publicRoute = [self.directory workspaceURL:state[@"workspace"]];
@@ -1527,6 +1548,11 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
     BOOL poll = [action isEqual:@"status"];
     if (self.busy || (poll && self.checking))
         return;
+    if (![self canUseHost:NO]) {
+        [self publish:nil];
+        return;
+    }
+    NSString *profile = self.accountProfile;
     if (poll)
         self.checking = YES;
     else {
@@ -1564,7 +1590,7 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
                 return;
         } else
             self.busy = NO;
-        [self publish:result];
+        if ([profile isEqual:self.accountProfile]) [self publish:result];
       });
     });
 }
@@ -1718,7 +1744,7 @@ static NSFileHandle *claimInstance(NSURL *folder, NSError **error) {
         }
         return;
     }
-    if ([action isEqual:@"log"]) {
+    if ([action isEqual:@"log"] && [self canUseHost:NO]) {
         NSURL *log = [self.state URLByAppendingPathComponent:@"desktop-setup.log"];
         if ([NSFileManager.defaultManager fileExistsAtPath:log.path])
             [NSWorkspace.sharedWorkspace openURL:log];

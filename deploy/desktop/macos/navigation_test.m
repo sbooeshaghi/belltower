@@ -140,6 +140,7 @@ static TestDesktop *launch(NSString *base, NSUserDefaults *prefs, NSString *acco
         app.accountProfile = [@"" stringByPaddingToLength:64 withString:@"d" startingAtIndex:0];
         app.account = account;
         app.directory = [[WorkspaceDirectory alloc] initWithOrigin:app.origin defaults:prefs];
+        [app.directory useDeviceProfile:app.accountProfile];
         app.navigationWorld = [WKContentWorld worldWithName:@"Belltower workspace navigation"];
         app.resources = [NSURL fileURLWithPath:base isDirectory:YES];
         app.homeFile = [app.resources URLByAppendingPathComponent:@"home/index.html"];
@@ -477,6 +478,7 @@ static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString 
     // Use the bundled account helper and real ephemeral HTTPS session for the native gate.
     TestDesktop *signedApp = launch(base, prefs, @"0000-0000-0000-0001");
     signedApp.accountProfile = nil;
+    [signedApp.directory useDeviceProfile:nil];
     signedApp.origin = NSProcessInfo.processInfo.environment[@"BELLTOWER_ACCOUNT_ORIGIN"];
     signedApp.resources = resources;
     signedApp.state = [[NSURL fileURLWithPath:profile] URLByAppendingPathComponent:@"Verified/WorkspaceHost"];
@@ -487,12 +489,40 @@ static void checkPersonalLaunch(NSString *base, NSUserDefaults *prefs, NSString 
         return signedApp.personalPort && [signedApp.accountSubject isEqual:signedApp.account] &&
             !signedApp.personal.loading && [js(signedApp.personal, @"!!document.getElementById('draft-input')",page) boolValue];
     }, @"the verified session opens the real composer");
+    NSURL *local = [NSURL URLWithString:@"https://127.0.0.1:17427/workspace"];
+    NSURL *route = [NSURL URLWithString:[NSString stringWithFormat:@"https://router.example/connect/%@/workspace",
+        [@"" stringByPaddingToLength:64 withString:@"c" startingAtIndex:0]]];
+    [signedApp.directory setDeviceURL:local route:route];
+    NSString *key = [signedApp.directory keyAt:local space:A];
+    NSDictionary *snapshot = @{@"subject":@"local-owner", @"spaces":@[
+        @{@"id":A, @"name":@"Private notes", @"owner":@"local-owner"}]};
+    [signedApp.directory reconcile:snapshot at:local];
+    [signedApp.directory updateCatalog:@[@{@"kind":@"dm", @"id":@"peer", @"title":@"Private peer", @"updated":@1}]
+                                space:A at:local];
+    [signedApp.directory visit:key task:nil peer:@"peer"];
+    NSString *profileID = signedApp.accountProfile;
+    check([directPeer([signedApp.directory entryURL:key]) isEqual:@"peer"], @"verified native profile owns device shortcuts");
     NSTask *verifiedServer = signedApp.personalServer;
     [signedApp signOut];
     until(^BOOL { return !signedApp.accountHelper && !verifiedServer.running; }, @"logout terminates the controller");
     [signedApp runAccount:@"status"];
     until(^BOOL { return !signedApp.accountHelper; }, @"signed-out status resolves");
     check(!signedApp.accountProfile && !signedApp.personal && !signedApp.personalServer, @"reopening requires sign-in");
+    check(!signedApp.directory.entries.count && ![signedApp.directory deviceDestination:nil], @"locking hides device shortcuts and endpoint");
+    [prefs setObject:@[@{@"name":@"Unscoped"}] forKey:@"deviceWorkspaces"];
+    WorkspaceDirectory *restart = [[WorkspaceDirectory alloc] initWithOrigin:@"https://router.example" defaults:prefs];
+    [restart useDeviceProfile:@"different-profile"];
+    check(!restart.entries.count && ![restart entryURL:key], @"a new profile inherits no local folders or peer links");
+    [restart setDeviceURL:local route:route];
+    check([restart reconcile:snapshot at:local] && restart.entries.count == 1 &&
+          !restart.entries.firstObject[@"catalog"] && !directPeer([restart entryURL:key]),
+          @"a fresh host listing can restore a folder without another profile's titles or messages");
+    [restart useDeviceProfile:profileID];
+    [restart useAccount:nil];
+    check([directPeer([restart entryURL:key]) isEqual:@"peer"] &&
+          [restart.entries.firstObject[@"catalog"][0][@"title"] isEqual:@"Private peer"],
+          @"the original profile restores device chats while the joined account is being checked");
+    [prefs removeObjectForKey:@"deviceWorkspaces"];
     [signedApp.window orderOut:nil];
     NSLog(@"PASS native sign-in gate, profile binding and logout");
 }
@@ -819,8 +849,17 @@ int main(int argc, const char **argv) {
         [NSFileManager.defaultManager createDirectoryAtURL:app.state withIntermediateDirectories:YES attributes:nil error:NULL];
         [@"{\"token\":\"0000000000000000000000000000000000000000000\"}" writeToURL:
             [app.state URLByAppendingPathComponent:@"desktop-device.json"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-        app.host = @{@"stage" : @"local", @"workspace" : hostRoute, @"local":@"https://127.0.0.1:17427/workspace"};
-        [app publish:app.host];
+        NSDictionary *running = @{@"stage" : @"local", @"workspace" : hostRoute, @"local":@"https://127.0.0.1:17427/workspace"};
+        check([app canUseHost:NO] && ![app canUseHost:YES], @"a fresh Mac can start hosting but cannot reuse an unverified endpoint");
+        [@"{\"subject\":\"0000-0000-0000-0001\"}" writeToURL:
+            [app.state URLByAppendingPathComponent:@"desktop-principal.json"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        app.accountSubject = @"0000-0000-0000-0002";
+        [app publish:running];
+        check(![app canUseHost:NO] && ![app.directory deviceDestination:nil] && !app.host[@"local"],
+              @"a different native account cannot operate or reopen an existing device host");
+        app.accountSubject = @"0000-0000-0000-0001";
+        [app publish:running];
+        app.accountSubject = nil;
         js(app.home, @"document.getElementById('new-workspace').click();document.getElementById('name').value='Shared container';"
                      "document.getElementById('create-form').requestSubmit()", page);
         until(
@@ -888,7 +927,9 @@ int main(int argc, const char **argv) {
         app.pendingAccount = nil;
         until(^BOOL { return !app.onHome && !app.openingKey && [app.activeKey isEqual:keyA] && [app.web.URL.fragment isEqual:@"new-chat"]; },
               @"a verified joined workspace automatically reopens for a new chat");
+        app.accountSubject = @"0000-0000-0000-0001";
         [app publish:localHost];
+        app.accountSubject = nil;
         app.account = @"person-a";
         [app showWorkspaces:nil];
         until(^BOOL { return app.onHome; }, @"bundled Workspaces opens for a host without settings navigation");
@@ -972,8 +1013,9 @@ int main(int argc, const char **argv) {
         [app switchWorkspace:localKey destination:localURL];
         until(^BOOL { return !app.onHome && app.web.shellReady && [app.activeKey isEqual:localKey]; },
               @"retry opens the same workspace");
+        [again useDeviceProfile:app.accountProfile];
         [again signOut];
-        check(again.entries.count == 1 && [again.entries[0][@"device"] boolValue], @"sign-out keeps local navigation");
+        check(again.entries.count == 1 && [again.entries[0][@"device"] boolValue], @"router sign-out keeps this profile's local navigation");
         [NSFileManager.defaultManager removeItemAtURL:app.state error:NULL];
         [prefs removePersistentDomainForName:suite];
         puts("PASS: A → B → A used one first-visit document load. Warm workspace and Home returns used zero. "
