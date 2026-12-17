@@ -9,8 +9,8 @@
 //! read these rows instead of replaying session logs.
 
 use bt_core::{
-    ApprovalDecision, EventEnvelope, EventPayload, ToolCallId, TurnId, TurnInspection,
-    TurnToolCallSummary, default_settings_revision_id,
+    ApprovalDecision, EventEnvelope, EventPayload, TurnId, TurnInspection, TurnToolCallSummary,
+    default_settings_revision_id,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use time::OffsetDateTime;
@@ -145,74 +145,69 @@ pub(crate) fn apply_turn_projection_event(
         EventPayload::RawChunkPersisted { .. } => {
             turn.raw_chunk_count += 1;
         }
+        EventPayload::ToolApprovalRequested { .. } => turn.pending_approval_count += 1,
+        EventPayload::ToolApprovalResolved { .. } => {
+            turn.pending_approval_count = turn.pending_approval_count.saturating_sub(1);
+        }
+        _ => {}
+    }
+    apply_turn_tool_event(&mut turn.tool_calls, event);
+}
+
+/// Fold the latest use of each provider call ID for both turn history and trace inspection.
+pub fn apply_turn_tool_event(calls: &mut Vec<TurnToolCallSummary>, event: &EventEnvelope) {
+    let (call_id, tool_name, approval, execution) = match &event.payload {
         EventPayload::ToolCallRequested {
             call_id, tool_name, ..
-        } => {
-            let tool = ensure_tool_call(turn, call_id.clone(), tool_name.clone());
-            tool.tool_name = tool_name.clone();
-            tool.approval_status = None;
-            tool.execution_status = None;
-        }
+        } => (call_id, tool_name, None, None),
         EventPayload::ToolApprovalRequested {
             call_id, tool_name, ..
-        } => {
-            let tool = ensure_tool_call(turn, call_id.clone(), tool_name.clone());
-            tool.approval_status = Some("pending".to_owned());
-            turn.pending_approval_count += 1;
-        }
+        } => (call_id, tool_name, Some("pending"), None),
         EventPayload::ToolApprovalResolved {
             call_id,
             tool_name,
             decision,
             ..
         } => {
-            let tool = ensure_tool_call(turn, call_id.clone(), tool_name.clone());
-            tool.approval_status = Some(match decision {
-                ApprovalDecision::Approved { .. } => "approved".to_owned(),
-                ApprovalDecision::Denied { .. } => "denied".to_owned(),
-            });
-            if turn.pending_approval_count > 0 {
-                turn.pending_approval_count -= 1;
-            }
+            let status = match decision {
+                ApprovalDecision::Approved { .. } => "approved",
+                ApprovalDecision::Denied { .. } => "denied",
+            };
+            (call_id, tool_name, Some(status), None)
         }
         EventPayload::ToolExecutionFinished {
             call_id,
             tool_name,
             result,
         } => {
-            let tool = ensure_tool_call(turn, call_id.clone(), tool_name.clone());
-            tool.execution_status = Some(if result.is_error {
-                "error".to_owned()
+            let status = if result.is_error {
+                "error"
             } else {
-                "completed".to_owned()
-            });
+                "completed"
+            };
+            (call_id, tool_name, None, Some(status))
         }
-        _ => {}
+        _ => return,
+    };
+    let existing = calls.iter_mut().find(|tool| &tool.call_id == call_id);
+    let mut summary = TurnToolCallSummary {
+        call_id: call_id.clone(),
+        tool_name: tool_name.clone(),
+        approval_status: approval.map(str::to_owned),
+        execution_status: execution.map(str::to_owned),
+    };
+    if let Some(previous) = existing {
+        // A skipped sibling has no ToolCallRequested to reset an earlier use of this ID.
+        if execution.is_some()
+            && event.attributes.get(bt_core::TOOL_NOT_STARTED_ATTRIBUTE)
+                != Some(&serde_json::Value::Bool(true))
+        {
+            summary.approval_status = previous.approval_status.take();
+        }
+        *previous = summary;
+    } else {
+        calls.push(summary);
     }
-}
-
-fn ensure_tool_call(
-    turn: &mut TurnInspection,
-    call_id: ToolCallId,
-    tool_name: String,
-) -> &mut TurnToolCallSummary {
-    if let Some(index) = turn
-        .tool_calls
-        .iter()
-        .position(|tool| tool.call_id == call_id)
-    {
-        return &mut turn.tool_calls[index];
-    }
-
-    turn.tool_calls.push(TurnToolCallSummary {
-        call_id,
-        tool_name,
-        approval_status: None,
-        execution_status: None,
-    });
-    turn.tool_calls
-        .last_mut()
-        .expect("tool call exists immediately after push")
 }
 
 pub(crate) fn load_turn_projection(

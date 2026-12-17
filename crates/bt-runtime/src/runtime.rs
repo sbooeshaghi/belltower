@@ -19,8 +19,8 @@ use bt_core::{
     SessionToolMode, SessionTreeInspection, SessionWorkflowInspection, SpanKind, StartupTrace,
     SteerResolutionOutcome, ThinkingConfig, TokenUsage, ToolCall, ToolCallId, ToolResultEnvelope,
     ToolSpec, TraceEventCounts, TraceTurnInspection, TurnId, TurnInspection, TurnStartSource,
-    TurnToolCallSummary, WorkflowRuntimeCounts, WorkflowSessionNode, WorkflowStatusCounts,
-    default_settings_revision_id, render_queue_message_input,
+    WorkflowRuntimeCounts, WorkflowSessionNode, WorkflowStatusCounts, default_settings_revision_id,
+    render_queue_message_input,
 };
 use bt_mcp::{McpRegisteredTool, McpRegistry};
 use bt_models::LocalModelManager;
