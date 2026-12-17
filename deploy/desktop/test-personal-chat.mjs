@@ -18,6 +18,10 @@ const project = join(tmp,'Belltower'), other = join(tmp,'Another folder Ω');
 const config = join(tmp,'config.toml');
 const calls = [], titleRequests = [];
 const provider = createServer(async (req,res) => {
+  if (req.method === 'GET' && !req.headers.authorization) {
+    res.writeHead(401);
+    return res.end();
+  }
   assert.equal(req.headers.authorization, 'Bearer fixture-model-key');
   if (req.method === 'GET') {
     res.writeHead(200,{'Content-Type':'application/json'});
@@ -116,6 +120,11 @@ try {
       if (unlocks.length === 1) return route.fulfill({status:403,json:{}});
       return route.fulfill({json:{credential:{...credentials[0],locked:false,configured:true}}});
     });
+    await page.route('**/api/admin/credentials/model/openai/connect',route => {
+      assert.equal(unlocks.length,2, 'Verification requires a successful unlock');
+      assert.equal(route.request().postDataJSON().key,undefined);
+      return route.fulfill({json:{tested:true,credential:{...credentials[0],locked:false,configured:true}}});
+    });
     await page.route('**/api/desktop/preference',route => route.fulfill({json:{}}));
     const input = page.locator('#draft-input');
     await input.fill('Keep my draft');
@@ -171,7 +180,7 @@ try {
     const otherOrigin = originalConfig.replace('127.0.0.1:', 'localhost:');
     assert.notEqual(otherOrigin,originalConfig);
     await writeFile(config,otherOrigin);
-    const rejected = page.waitForResponse('**/api/admin/credentials/model/openai/set');
+    const rejected = page.waitForResponse('**/api/admin/credentials/model/openai/connect');
     await page.locator('.connect-provider input').fill('rejected-test-key');
     await page.getByRole('button',{name:'Save and connect'}).click();
     assert.equal((await rejected).status(),409);
