@@ -3217,6 +3217,34 @@ fn session_queue_inspection_reports_canonical_pending_controls() {
     ));
 }
 
+fn assert_recovered_prompt(
+    runtime: &BelltowerRuntime,
+    id: bt_core::SessionId,
+    turn: TurnId,
+    expected: &str,
+) {
+    let window = runtime.chat_window(id, None, None).unwrap();
+    let events: Vec<_> = window
+        .events
+        .iter()
+        .filter(|e| e.turn_id == Some(turn))
+        .collect();
+    assert!(events.iter().any(
+        |e| matches!(&e.payload, EventPayload::TurnFinished { status, .. } if status == expected)
+    ));
+    assert!(events.iter().any(|e| match &e.payload {
+        EventPayload::ToolApprovalRequested { .. } => expected == "awaiting_approval",
+        EventPayload::ToolCallRequested { tool_name, .. } =>
+            expected == "awaiting_input" && tool_name == "ask",
+        _ => false,
+    }));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e.payload, EventPayload::ToolExecutionFinished { .. }))
+    );
+}
+
 #[test]
 fn resumable_approval_call_uses_original_branch() {
     let config = BelltowerConfig::from_embedded().expect("config");
@@ -3270,6 +3298,17 @@ fn resumable_approval_call_uses_original_branch() {
             Some(paused_turn_id),
         )
         .expect("approval requested");
+
+    // Crash after the prompt was committed but before the pause reached the journal.
+    drop(runtime);
+    let runtime =
+        BelltowerRuntime::open(BelltowerConfig::from_embedded().unwrap(), file.path()).unwrap();
+    assert_recovered_prompt(
+        &runtime,
+        session.session_id,
+        paused_turn_id,
+        "awaiting_approval",
+    );
 
     let resumable = runtime
         .resumable_approval_call(session.session_id, ToolCallId::new("call-shell"), "shell")
@@ -3328,6 +3367,21 @@ fn resumable_input_call_uses_original_branch() {
             Some(paused_turn_id),
         )
         .expect("tool call requested");
+
+    runtime
+        .recover_abandoned_turn(
+            session.session_id,
+            child_branch.branch_id,
+            paused_turn_id,
+            "worker stopped",
+        )
+        .unwrap();
+    assert_recovered_prompt(
+        &runtime,
+        session.session_id,
+        paused_turn_id,
+        "awaiting_input",
+    );
 
     let resumable = runtime
         .resumable_input_call(session.session_id, ToolCallId::new("call-ask"))

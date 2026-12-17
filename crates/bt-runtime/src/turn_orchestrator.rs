@@ -716,7 +716,7 @@ impl TurnOrchestrator<'_> {
 
     /// The terminal transaction decides cancellation precedence. A second
     /// control read here could race a new owner and claim its queued work.
-    fn finish_turn(
+    pub(crate) fn finish_turn(
         &self,
         session: &SessionRecord,
         branch: &BranchRecord,

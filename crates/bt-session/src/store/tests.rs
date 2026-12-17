@@ -3553,9 +3553,7 @@ fn tool_links_cannot_cross_branches_or_bind_to_a_skipped_sibling() {
         committed.events[1].0.attributes[bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE],
         serde_json::json!(first.event_id)
     );
-    let page = store
-        .chat_window(sid, None, None)
-        .unwrap();
+    let page = store.chat_window(sid, None, None).unwrap();
     let preview = page
         .events
         .iter()
