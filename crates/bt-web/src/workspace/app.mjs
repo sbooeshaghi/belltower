@@ -3120,7 +3120,7 @@ async function start() {
     if (block.queued) {
       meta.append(element('span', block.queued, 'queue-status'));
       const view = selected;
-      const retry = queueRetryButton(block, toolClient, view, message => {
+      const retry = queueRetryButton(block, {live, mode}, view, message => {
         if (view !== selected) return;
         const limit = limitNotice(root?.usage, view.session.session_id);
         setStatus(limit ? limit + '. Edit limits to send the queued message.' : message);
