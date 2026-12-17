@@ -842,8 +842,8 @@ impl BelltowerRuntime {
         cancel_clear_event: EventEnvelope,
         started_events: Vec<EventEnvelope>,
         queued_audit: EventEnvelope,
+        participants: Option<bt_core::ParticipantDirectory>,
     ) -> Result<SessionTurnAdmission> {
-        let participants = self.participant_directory(session_id)?;
         if let Some(event) = started_events.first() {
             self.ensure_session_started(event)?;
         }

@@ -825,19 +825,10 @@ impl BelltowerRuntime {
         &self,
         session_id: SessionId,
     ) -> Result<Option<bt_core::ParticipantDirectory>> {
-        let Some(directory) = std::env::var_os("BELLTOWER_PARTICIPANT_DIR") else {
-            return Ok(None);
-        };
-        let Some(session) = self.load_session(session_id)? else {
-            return Ok(None);
-        };
-        let root = lineage_root_session(self, session)?.session_id;
-        let path = std::path::Path::new(&directory).join(format!("{root}.json"));
-        match std::fs::read(path) {
-            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        self.store
+            .lock()
+            .map_err(|_| BelltowerError::InvalidState("store lock poisoned".into()))?
+            .participant_directory(session_id)
     }
 
     fn load_context_messages_with_related_sessions(

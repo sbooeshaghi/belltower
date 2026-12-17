@@ -7,7 +7,6 @@ import shutil
 import socket
 import sqlite3
 import subprocess
-import tempfile
 import uuid
 from contextlib import closing
 from pathlib import Path
@@ -34,21 +33,6 @@ class Workers:
 
     def controller_connection_args(self):
         return ["--connection", self.connection]
-
-    def participant_folder(self, space):
-        return self.root / space / "config" / "chat-participants"
-
-    def set_participants(self, space, chat, members):
-        folder = self.participant_folder(space)
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path = folder / (str(uuid.UUID(chat)) + ".json")
-        names = {member["subject"]: member["name"] for member in members}
-        content = json.dumps(names, ensure_ascii=False, sort_keys=True)
-        if path.exists() and path.read_text() == content:
-            return
-        with tempfile.NamedTemporaryFile("w", dir=folder, delete=False) as tmp:
-            tmp.write(content)
-        os.replace(tmp.name, path)
 
     async def docker(self, *args):
         proc = await asyncio.create_subprocess_exec(
@@ -81,16 +65,10 @@ class Workers:
             return []
         with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
             db.row_factory = sqlite3.Row
-            # A stopped controller may not have created the listing table yet.
-            titles = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_titles'").fetchone()
-            title = "COALESCE((SELECT title FROM chat_titles WHERE session_id=sessions.session_id),display_name)" if titles else "display_name"
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='host_chat_directory'").fetchone():
+                return []
             return [dict(row) for row in db.execute(
-                f"""SELECT session_id, {title} AS display_name, updated_at, project_root,
-                    NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id=sessions.session_id
-                                AND e.event_kind='message.appended') AS empty
-                    FROM sessions
-                   WHERE parent_session_id IS NULL AND (display_name IS NOT NULL OR EXISTS
-                     (SELECT 1 FROM events WHERE events.session_id = sessions.session_id))"""
+                "SELECT session_id, display_name, updated_at, project_root, empty FROM host_chat_directory"
             )]
 
     def prepare(self, space):
@@ -124,17 +102,16 @@ class Workers:
         if not roots or not database.is_file():
             return []
         with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone():
+            # A new controller may still be initializing the journal.
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='host_message_activity'").fetchone():
                 return []
             return db.execute(
                 """SELECT s.session_id,s.updated_at,
-                   (SELECT e.seq_id FROM events e JOIN message_projection m ON m.event_id=e.event_id
-                    WHERE e.session_id=s.session_id AND e.event_kind='message.appended' AND m.role='User'
-                      AND json_extract(m.content_json,'$.participant') <> ?
-                    ORDER BY e.seq_id DESC LIMIT 1)
-                   FROM sessions s WHERE s.session_id IN (SELECT value FROM json_each(?))
-                   AND EXISTS (SELECT 1 FROM events e WHERE e.session_id=s.session_id
-                               AND e.event_kind='message.appended')""",
+                   (SELECT m.seq_id FROM host_message_activity m
+                    WHERE m.session_id=s.session_id AND m.participant <> ?
+                    ORDER BY m.seq_id DESC LIMIT 1)
+                   FROM host_chat_directory s WHERE NOT s.empty
+                     AND s.session_id IN (SELECT value FROM json_each(?))""",
                 (subject, json.dumps(list(roots))),
             ).fetchall()
 
@@ -233,7 +210,6 @@ class Workers:
                         "BT_WORKSPACE_NETWORK": os.environ.get("BT_WORKSPACE_NETWORK", "controlled"),
                         "BT_CONTAINER_STATE": str(self.root.resolve()),
                         "BELLTOWER_CONFIG_DIR": str(config),
-                        "BELLTOWER_PARTICIPANT_DIR": str(config / "chat-participants"),
                         "BELLTOWER_DATA_DIR": str(REPO / "data"),
                         "BELLTOWER_AUTH_STORE": "file",
                     },

@@ -3,6 +3,7 @@ use super::*;
 
 impl BelltowerRuntime {
     /// Record a collaborator's words in branch history without admitting a turn.
+    #[allow(clippy::too_many_arguments)]
     pub fn post_chat(
         &self,
         session_id: SessionId,
@@ -10,32 +11,14 @@ impl BelltowerRuntime {
         message_id: bt_core::MessageId,
         participant: bt_core::ParticipantName,
         text: String,
-    ) -> Result<bt_core::EventId> {
-        self.post_chat_with_images(
-            session_id,
-            branch_id,
-            message_id,
-            participant,
-            text,
-            Vec::new(),
-        )
-    }
-
-    pub fn post_chat_with_images(
-        &self,
-        session_id: SessionId,
-        branch_id: BranchId,
-        message_id: bt_core::MessageId,
-        participant: bt_core::ParticipantName,
-        text: String,
         images: Vec<bt_core::ImageInput>,
+        participants: Option<bt_core::ParticipantDirectory>,
     ) -> Result<bt_core::EventId> {
         if text.trim().is_empty() && images.is_empty() {
             return Err(bt_core::BelltowerError::Protocol(
                 "chat message is empty".into(),
             ));
         }
-        let participants = self.participant_directory(session_id)?;
         let mut message = if text.is_empty() {
             Message::new(Role::User, Vec::new())
         } else {

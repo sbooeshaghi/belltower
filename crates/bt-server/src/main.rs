@@ -1204,16 +1204,17 @@ async fn session_image(
 async fn post_chat(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
-    identity::ActorJson(request): identity::ActorJson<bt_protocol::PostChatRequest>,
+    identity::PostJson(request, participants): identity::PostJson<bt_protocol::PostChatRequest>,
 ) -> Result<Json<bt_protocol::PostChatResponse>, ApiError> {
     require_branch(&state, session_id, request.branch_id, "branch")?;
-    let event_id = state.runtime.post_chat_with_images(
+    let event_id = state.runtime.post_chat(
         session_id,
         request.branch_id,
         request.message_id,
         request.participant,
         request.text,
         request.images,
+        participants,
     )?;
     Ok(Json(bt_protocol::PostChatResponse { event_id }))
 }
@@ -1222,7 +1223,7 @@ async fn send_message(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
     Query(options): Query<chat_title::MessageOptions>,
-    identity::ActorJson(request): identity::ActorJson<SendMessageRequest>,
+    identity::PostJson(request, participants): identity::PostJson<SendMessageRequest>,
 ) -> Result<Response, ApiError> {
     if request.message.role != bt_core::Role::User {
         return Err(bt_core::BelltowerError::Protocol(
@@ -1233,10 +1234,12 @@ async fn send_message(
     let session = require_session(&state, session_id)?;
     let branch = require_branch(&state, session_id, request.branch_id, "branch")?;
     let opening = options.opening(&request.message);
-    let outcome = match state
-        .runtime
-        .admit_user_message(&session, &branch, request.message)?
-    {
+    let outcome = match state.runtime.admit_user_message_with_participants(
+        &session,
+        &branch,
+        request.message,
+        participants,
+    )? {
         UserMessageAdmission::Started(started) => {
             let revision = started.settings_revision_id();
             state.runtime.detach_turn(

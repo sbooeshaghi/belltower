@@ -223,7 +223,17 @@ and `response`. The hosted gateway supplies the verified identity.
 On the authenticated gateway channel, `X-Belltower-Actor` carries the
 verified subject for actor-bearing operations. The controller requires it
 and assigns one-time scope to hosted approval decisions. A private bearer
-cannot override its signed-in subject with this header.
+cannot override its signed-in subject with this header. For `chat` and
+`message`, the gateway wraps the native request in
+`{"request": …, "participants": {"subject": "display name", …}}`. The
+controller accepts this envelope only on the gateway channel.
+
+A host can read a dormant journal in SQLite read-only mode through two
+`bt-session` views. `host_chat_directory` exposes root IDs, display titles,
+activity times, project paths and empty flags. `host_message_activity`
+exposes human message sequences and subjects for direct-message read
+heads. The gateway filters by authorized roots and rechecks access before
+returning results. Neither operation requires a running worker.
 
 The internal gateway operation `PUT /sessions/{session_id}` creates or
 recovers the root reserved by the host access database. Only the gateway

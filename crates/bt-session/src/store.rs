@@ -1224,6 +1224,47 @@ impl SqliteSessionStore {
         Ok(committed)
     }
 
+    fn latest_participants(
+        db: &Connection,
+        session: SessionId,
+    ) -> Result<Option<bt_core::ParticipantDirectory>> {
+        let previous: Option<String> = db.query_row(
+            "SELECT event_json FROM events WHERE session_id=?1 AND event_kind='session.participants.recorded' ORDER BY seq_id DESC LIMIT 1",
+            [session.to_string()], |row| row.get(0)
+        ).optional().map_err(storage_error)?;
+        let Some(previous) = previous else {
+            return Ok(None);
+        };
+        let EventPayload::SessionParticipantsRecorded { participants } =
+            serde_json::from_str::<EventEnvelope>(&previous)?.payload
+        else {
+            return Err(BelltowerError::InvalidState(
+                "invalid participant record".into(),
+            ));
+        };
+        Ok(Some(participants))
+    }
+
+    /// A child without a recorded directory sees the labels of its root chat.
+    pub fn participant_directory(
+        &self,
+        session: SessionId,
+    ) -> Result<Option<bt_core::ParticipantDirectory>> {
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(storage_error)?;
+        let mut labels = Self::latest_participants(&tx, session)?;
+        if labels.is_none() {
+            let root = Self::lineage_root_in_tx(&tx, session)?;
+            if root != session {
+                labels = Self::latest_participants(&tx, root)?;
+            }
+        }
+        tx.commit().map_err(storage_error)?;
+        Ok(labels)
+    }
+
     /// Compare and record under one writer transaction, including across controllers.
     pub fn record_participants(
         &mut self,
@@ -1246,21 +1287,15 @@ impl SqliteSessionStore {
         branch: BranchId,
         participants: bt_core::ParticipantDirectory,
     ) -> Result<Option<(EventEnvelope, i64)>> {
+        if Self::latest_participants(tx, session)?.as_ref() == Some(&participants) {
+            return Ok(None);
+        }
         let event = EventEnvelope::new(
             session,
             branch,
             bt_core::SpanKind::Session,
             EventPayload::SessionParticipantsRecorded { participants },
         );
-        let previous: Option<String> = tx.query_row(
-            "SELECT event_json FROM events WHERE session_id = ?1 AND event_kind = ?2 ORDER BY seq_id DESC LIMIT 1",
-            params![session.to_string(), event.payload.kind()], |row| row.get(0)
-        ).optional().map_err(storage_error)?;
-        if let Some(previous) = previous
-            && serde_json::from_str::<EventEnvelope>(&previous)?.payload == event.payload
-        {
-            return Ok(None);
-        }
         let seq = Self::append_event_in_tx(tx, &event)?;
         Ok(Some((event, seq)))
     }
