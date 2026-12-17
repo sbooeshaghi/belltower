@@ -65,7 +65,7 @@ export function bindSettings({mode, live, showWorkspace, hideWorkspace, loadAppr
       event.preventDefault(); links.find(link => !link.hidden)?.click();
     }
   };
-  function route() {
+  function route(restoreTask = true) {
     const match = /^#settings(?:\/(account|general|keys|workspaces|connections))?$/.exec(location.hash);
     const open = Boolean(match);
     page.hidden = !open;
@@ -74,7 +74,7 @@ export function bindSettings({mode, live, showWorkspace, hideWorkspace, loadAppr
     // A search chooses a section. Leave the other sections reachable afterwards.
     if (filter.value) { filter.value = ''; filterSections(); }
     if (!open) {
-      showKeys(null); showWorkspace();
+      showKeys(null); showWorkspace(restoreTask);
       if (returnFocus?.getClientRects().length) returnFocus.focus({preventScroll:true});
       returnFocus = null;
       return;
