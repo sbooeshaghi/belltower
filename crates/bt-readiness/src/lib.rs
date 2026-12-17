@@ -868,9 +868,10 @@ pub fn format_backend_status(status: &ModelBackendStatus) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        inspect_connection, inspect_connection_model_inventory, inspect_connection_models,
-        inspect_connection_status, inspect_connection_status_with_timeout, inspect_status,
-        probe_connection_readiness, validate_connection,
+        ReadinessCredential, inspect_connection, inspect_connection_model_inventory,
+        inspect_connection_models, inspect_connection_status,
+        inspect_connection_status_with_timeout, inspect_status, preflight_connection,
+        validate_connection,
     };
     use axum::extract::State;
     use axum::routing::get;
@@ -1315,9 +1316,8 @@ mod tests {
         assert_eq!(other_count.load(Ordering::SeqCst), 0);
     }
 
-    #[tokio::test]
-    async fn probe_marks_unsupported_auth_method_when_runtime_cannot_use_configured_credential() {
-        let config = BelltowerConfig::from_embedded().expect("config");
+    #[test]
+    fn probe_marks_unsupported_auth_method_when_runtime_cannot_use_configured_credential() {
         let mut connection = test_connection("openai");
         connection.provider = "openai-compatible".to_owned();
         connection.auth_methods = vec![api_key_auth_method()];
@@ -1337,9 +1337,11 @@ mod tests {
             },
         };
 
-        let probe = probe_connection_readiness(&config, &connection, Some(&credential))
-            .await
-            .expect("probe");
+        let credentials = ReadinessCredential {
+            credential: Some(credential),
+            error: None,
+        };
+        let probe = preflight_connection(&connection, &credentials).expect("probe");
         assert_eq!(probe.state, ConnectionReadinessState::UnsupportedAuthMethod);
         assert!(!probe.ready);
         assert!(probe.status.contains("oauth token"));
@@ -1978,13 +1980,14 @@ mod tests {
         assert!(anthropic.is_ready());
     }
 
-    #[tokio::test]
-    async fn unsupported_provider_marks_runtime_unsupported_state() {
-        let config = BelltowerConfig::from_embedded().expect("config");
+    #[test]
+    fn unsupported_provider_marks_runtime_unsupported_state() {
         let connection = test_connection("google-vertex");
-        let probe = probe_connection_readiness(&config, &connection, None)
-            .await
-            .expect("probe");
+        let credentials = ReadinessCredential {
+            credential: None,
+            error: None,
+        };
+        let probe = preflight_connection(&connection, &credentials).expect("probe");
         assert_eq!(probe.state, ConnectionReadinessState::RuntimeUnsupported);
         assert!(!probe.ready);
     }
