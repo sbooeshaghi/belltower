@@ -376,12 +376,15 @@ impl BelltowerRuntime {
         admitted: &AdmittedTurn,
         error: &bt_core::BelltowerError,
     ) -> Result<()> {
-        let (connection, model) =
-            self.resolve_turn_settings(admitted.session_id(), admitted.settings_revision_id())?;
+        let (_, provider, model) = self.admitted_turn_settings(
+            admitted.session_id(),
+            admitted.branch_id(),
+            admitted.turn_id(),
+        )?;
         self.record_turn_failure_transition(
             admitted.session_id(),
             admitted.branch_id(),
-            &connection.provider,
+            &provider,
             &model,
             admitted.turn_id(),
             Vec::new(),

@@ -1167,7 +1167,7 @@ impl BelltowerRuntime {
         session_id: SessionId,
         branch_id: BranchId,
         turn_id: TurnId,
-    ) -> Result<(u64, String)> {
+    ) -> Result<(u64, String, String)> {
         self.store
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?

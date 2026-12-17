@@ -3766,7 +3766,7 @@ impl SqliteSessionStore {
         session: SessionId,
         branch: BranchId,
         turn: TurnId,
-    ) -> Result<(u64, String)> {
+    ) -> Result<(u64, String, String)> {
         let event: Option<String> = self.connection.query_row(
             "SELECT e.event_json FROM execution_event_index i CROSS JOIN events e ON e.seq_id=i.seq_id
              WHERE i.session_id=?1 AND i.turn_id=?2 AND e.branch_id=?3 AND e.event_kind='turn.started'",
@@ -3775,11 +3775,12 @@ impl SqliteSessionStore {
         if let Some(raw) = event
             && let EventPayload::TurnStarted {
                 settings_revision_id,
+                provider,
                 model,
                 ..
             } = serde_json::from_str::<EventEnvelope>(&raw)?.payload
         {
-            return Ok((settings_revision_id, model));
+            return Ok((settings_revision_id, provider, model));
         }
         Err(BelltowerError::InvalidState(format!(
             "turn `{turn}` is missing turn.started settings on its branch"

@@ -800,22 +800,11 @@ impl TurnOrchestrator<'_> {
         session: &SessionRecord,
         branch_id: BranchId,
         turn_id: TurnId,
-        settings_revision_id: u64,
         error: &BelltowerError,
     ) -> Result<crate::ActiveTurnFinishOutcome> {
-        let (provider, model) = self
-            .runtime
-            .resolve_turn_settings(session.session_id, settings_revision_id)
-            .map(|(connection, model)| (connection.provider, model))
-            .unwrap_or_else(|_| {
-                (
-                    session.connection_id.to_string(),
-                    session
-                        .model_id
-                        .clone()
-                        .unwrap_or_else(|| "unknown".to_owned()),
-                )
-            });
+        let (_, provider, model) =
+            self.runtime
+                .admitted_turn_settings(session.session_id, branch_id, turn_id)?;
         self.runtime.record_turn_failure_transition_with_outcome(
             session.session_id,
             branch_id,
@@ -864,7 +853,7 @@ impl TurnOrchestrator<'_> {
                         .runtime
                         .session_for_settings_revision(&request.session, settings_revision_id)?;
                     if turn_session.model_id.is_none() {
-                        let (_,model) = self.runtime.admitted_turn_settings(turn_session.session_id, current_branch.branch_id, turn_id)?;
+                        let (_, _, model) = self.runtime.admitted_turn_settings(turn_session.session_id, current_branch.branch_id, turn_id)?;
                         turn_session.model_id = Some(model);
                     }
                     let execution = self.runtime.execution_for_settings(&turn_session)?;
@@ -997,14 +986,14 @@ impl TurnOrchestrator<'_> {
                 ) = match preflight {
                     Ok(Some(preflight)) => preflight,
                     Ok(None) => {
-                        let (connection, model_id) = self
-                            .runtime
-                            .resolve_turn_settings(request.session.session_id, settings_revision_id)?;
+                        let (_, provider, model_id) = self.runtime.admitted_turn_settings(
+                            request.session.session_id, current_branch.branch_id, turn_id,
+                        )?;
                         let stop_reason = self.finish_cancelled_turn(
                             &request.session,
                             &current_branch,
                             turn_id,
-                            connection.provider,
+                            provider,
                             model_id,
                             0,
                         )?;
@@ -1019,7 +1008,6 @@ impl TurnOrchestrator<'_> {
                             &request.session,
                             current_branch.branch_id,
                             turn_id,
-                            settings_revision_id,
                             &error,
                         )?;
                         if finish.cancelled {
