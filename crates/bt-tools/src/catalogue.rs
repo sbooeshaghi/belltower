@@ -26,9 +26,8 @@ impl ToolExecutor for CatalogueTool {
                     .to_owned(),
             parameters_schema: json!({
                 "type": "object",
-                "required": ["call_id"],
+                "required": [],
                 "properties": {
-                    "call_id": {"type": "string"},
                     "query": {"type": "string"},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 20},
                     "group": {
@@ -68,16 +67,10 @@ impl ToolExecutor for CatalogueTool {
         ApprovalRequirement::Never
     }
 
-    fn execute(&self, arguments: Value, _context: ToolContext) -> ToolFuture<'_> {
+    fn execute(&self, arguments: Value, context: ToolContext) -> ToolFuture<'_> {
         let tools = self.tools.clone();
         Box::pin(async move {
-            let call_id = arguments
-                .get("call_id")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    BelltowerError::Tool("missing string argument `call_id`".to_owned())
-                })?
-                .to_owned();
+            let call_id = context.call_id;
             let query = arguments
                 .get("query")
                 .and_then(Value::as_str)
@@ -123,7 +116,7 @@ impl ToolExecutor for CatalogueTool {
 
             Ok(ToolResultEnvelope {
                 images: Vec::new(),
-                call_id: bt_core::ToolCallId::new(call_id),
+                call_id,
                 tool_name: "catalogue".to_owned(),
                 is_error: false,
                 output: json!({
@@ -245,8 +238,11 @@ mod tests {
 
         let result = tool
             .execute(
-                json!({"call_id": "call-1", "query": "trace"}),
-                ToolContext::new(camino::Utf8PathBuf::from(".")),
+                json!({"query": "trace"}),
+                ToolContext::new(
+                    camino::Utf8PathBuf::from("."),
+                    bt_core::ToolCallId::new("test-call"),
+                ),
             )
             .await
             .expect("catalogue result");

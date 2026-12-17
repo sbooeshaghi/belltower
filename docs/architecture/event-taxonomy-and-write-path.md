@@ -164,11 +164,13 @@ identifiers. `tool.approval.resolved` carries optional `ApprovalResolution`
 evidence tying the final decision back to that fingerprint. This preserves the
 request-time policy facts separately from the later decision while keeping
 `tool.call.requested` as the canonical executable argument source.
-One-shot approval is a consumable authorization bound to session, call
-identifier, and request fingerprint. It unlocks the suspended request exactly
-once and is removed from runtime approval state when consumed; a later request
-never inherits it, even when a provider repeats the same call identifier and
-arguments. Projections and inspection similarly treat the newest
+A one-time decision applies directly to the current request. The runtime
+claims a paused request by session and journal sequence before resuming it.
+Neither human nor automatic one-time decisions enter the reusable cache.
+A later request therefore cannot inherit one, even if the provider repeats
+the same call identifier and arguments.
+
+Projections and inspection treat the newest
 `tool.call.requested` as the current request instance, clearing stale terminal
 and approval state until matching newer events arrive.
 Reusable Session and Always approval scopes are reconstructed at startup by

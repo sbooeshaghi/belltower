@@ -34,10 +34,9 @@ impl ToolExecutor for ReadTool {
             description: "Read text with optional line ranges, or attach a PNG, JPEG, GIF, or WebP to the model. To inspect a PDF figure, render its page to PNG first.".to_owned(),
             parameters_schema: json!({
                 "type": "object",
-                "required": ["path", "call_id"],
+                "required": ["path"],
                 "properties": {
                     "path": {"type": "string"},
-                    "call_id": {"type": "string"},
                     "start_line": {"type": "integer"},
                     "end_line": {"type": "integer"}
                 }
@@ -62,7 +61,7 @@ impl ToolExecutor for ReadTool {
     fn execute(&self, arguments: Value, context: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let path = required_string(&arguments, "path")?;
-            let call_id = required_string(&arguments, "call_id")?;
+            let call_id = context.call_id;
             let start_line = arguments.get("start_line").and_then(Value::as_u64);
             let end_line = arguments.get("end_line").and_then(Value::as_u64);
             let resolved = resolve_within_root(&context.project_root, &path)?;
@@ -152,11 +151,10 @@ impl ToolExecutor for WriteTool {
             description: "Create a file or replace its entire contents. Read an existing file first. If it changes, reread it before retrying.".to_owned(),
             parameters_schema: json!({
                 "type": "object",
-                "required": ["path", "content", "call_id"],
+                "required": ["path", "content"],
                 "properties": {
                     "path": {"type": "string"},
                     "content": {"type": "string"},
-                    "call_id": {"type": "string"},
                     "create_parent": {"type": "boolean"}
                 }
             }),
@@ -181,7 +179,7 @@ impl ToolExecutor for WriteTool {
         Box::pin(async move {
             let path = required_string(&arguments, "path")?;
             let content = required_string(&arguments, "content")?;
-            let call_id = required_string(&arguments, "call_id")?;
+            let call_id = context.call_id;
             let create_parent = arguments
                 .get("create_parent")
                 .and_then(Value::as_bool)
@@ -286,12 +284,11 @@ impl ToolExecutor for EditTool {
             description: "Apply an exact string replacement in a file.".to_owned(),
             parameters_schema: json!({
                 "type": "object",
-                "required": ["path", "search", "replace", "call_id"],
+                "required": ["path", "search", "replace"],
                 "properties": {
                     "path": {"type": "string"},
                     "search": {"type": "string"},
                     "replace": {"type": "string"},
-                    "call_id": {"type": "string"}
                 }
             }),
             metadata: ToolMetadata {
@@ -316,7 +313,7 @@ impl ToolExecutor for EditTool {
             let path = required_string(&arguments, "path")?;
             let search = required_string(&arguments, "search")?;
             let replace = required_string(&arguments, "replace")?;
-            let call_id = required_string(&arguments, "call_id")?;
+            let call_id = context.call_id;
             let resolved = resolve_within_root(&context.project_root, &path)?;
             let output = with_file_mutation_queue(&resolved, async {
                 let content = fs::read_to_string(&resolved)?;
@@ -343,10 +340,9 @@ impl ToolExecutor for ListTool {
             description: "List files and directories under the project root.".to_owned(),
             parameters_schema: json!({
                 "type": "object",
-                "required": ["call_id"],
+                "required": [],
                 "properties": {
                     "path": {"type": "string"},
-                    "call_id": {"type": "string"},
                     "max_entries": {"type": "integer"}
                 }
             }),
@@ -374,7 +370,7 @@ impl ToolExecutor for ListTool {
                 .and_then(Value::as_str)
                 .unwrap_or(".")
                 .to_owned();
-            let call_id = required_string(&arguments, "call_id")?;
+            let call_id = context.call_id;
             let max_entries = arguments
                 .get("max_entries")
                 .and_then(Value::as_u64)
@@ -410,10 +406,9 @@ impl ToolExecutor for SearchTool {
             description: "Search file contents or paths with a regex.".to_owned(),
             parameters_schema: json!({
                 "type": "object",
-                "required": ["query", "call_id"],
+                "required": ["query"],
                 "properties": {
                     "query": {"type": "string"},
-                    "call_id": {"type": "string"},
                     "mode": {"type": "string", "enum": ["content", "path"]},
                     "path": {"type": "string"},
                     "max_matches": {"type": "integer"}
@@ -443,7 +438,7 @@ impl ToolExecutor for SearchTool {
     fn execute(&self, arguments: Value, context: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
             let query = required_string(&arguments, "query")?;
-            let call_id = required_string(&arguments, "call_id")?;
+            let call_id = context.call_id;
             let base = arguments
                 .get("path")
                 .and_then(Value::as_str)
@@ -581,14 +576,14 @@ fn content_hash(bytes: &[u8]) -> PortableHash {
 }
 
 fn tool_result(
-    call_id: String,
+    call_id: bt_core::ToolCallId,
     tool_name: &str,
     is_error: bool,
     output: Value,
 ) -> ToolResultEnvelope {
     ToolResultEnvelope {
         images: Vec::new(),
-        call_id: bt_core::ToolCallId::new(call_id),
+        call_id,
         tool_name: tool_name.to_owned(),
         is_error,
         output,
@@ -725,8 +720,8 @@ mod tests {
             std::fs::write(dir.path().join(name), &bytes).unwrap();
             let result = ReadTool
                 .execute(
-                    json!({"path":name,"call_id":"read"}),
-                    ToolContext::new(root.clone()),
+                    json!({"path":name}),
+                    ToolContext::new(root.clone(), bt_core::ToolCallId::new("test-call")),
                 )
                 .await
                 .unwrap();
@@ -753,12 +748,12 @@ mod tests {
     async fn read_write_and_edit_tools_work() {
         let dir = TempDir::new().expect("tempdir");
         let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
-        let context = ToolContext::new(root);
+        let context = ToolContext::new(root, bt_core::ToolCallId::new("test-call"));
 
         let write = WriteTool;
         write
             .execute(
-                json!({"path": "hello.txt", "content": "hello world", "call_id": "call-1"}),
+                json!({"path": "hello.txt", "content": "hello world"}),
                 context.clone(),
             )
             .await
@@ -766,7 +761,7 @@ mod tests {
 
         let edit = EditTool;
         edit.execute(
-            json!({"path": "hello.txt", "search": "world", "replace": "belltower", "call_id": "call-2"}),
+            json!({"path": "hello.txt", "search": "world", "replace": "belltower"}),
             context.clone(),
         )
         .await
@@ -774,7 +769,7 @@ mod tests {
 
         let read = ReadTool;
         let result = read
-            .execute(json!({"path": "hello.txt", "call_id": "call-3"}), context)
+            .execute(json!({"path": "hello.txt"}), context)
             .await
             .expect("read");
         let content = result
@@ -791,26 +786,21 @@ mod tests {
         let root = camino::Utf8Path::from_path(dir.path()).unwrap();
         let path = root.join("settings");
         std::fs::write(&path, b"a\r\nb \r\n").unwrap();
-        let ctx = ToolContext::new(root.to_owned());
+        let ctx = ToolContext::new(root.to_owned(), bt_core::ToolCallId::new("test-call"));
         let read = ReadTool
-            .execute(
-                json!({"path": "./settings", "end_line": 1, "call_id": "r"}),
-                ctx.clone(),
-            )
+            .execute(json!({"path": "./settings", "end_line": 1}), ctx.clone())
             .await
             .unwrap();
         let hash = "sha256:ee21b5d0aee856ce0eb71097610b00feefd4184f66ba2ab05f878a3f87e45612";
         assert_eq!(read.output["content"], "a\r\n");
         let full = ReadTool
-            .execute(
-                json!({"path": read.output["path"], "call_id": "full"}),
-                ctx.clone(),
-            )
+            .execute(json!({"path": read.output["path"]}), ctx.clone())
             .await
             .unwrap();
         assert_eq!(full.output["content"], "a\r\nb \r\n");
         assert_eq!(read.output["content_hash"], hash);
-        let args = json!({"path": read.output["path"], "content": "updated", "call_id": "w", "expected_hash": hash});
+        let args =
+            json!({"path": read.output["path"], "content": "updated", "expected_hash": hash});
         let unread = WriteTool.execute(args.clone(), ctx.clone()).await.unwrap();
         assert_eq!(unread.output["error"]["code"], "file_not_read");
 
@@ -837,10 +827,7 @@ mod tests {
         assert_eq!(deleted.output["error"]["code"], "file_changed");
         assert!(!path.exists());
         let missing = ReadTool
-            .execute(
-                json!({"path": "settings", "call_id": "missing"}),
-                ctx.clone(),
-            )
+            .execute(json!({"path": "settings"}), ctx.clone())
             .await
             .unwrap();
         versions.observe(&missing);
@@ -854,21 +841,19 @@ mod tests {
     async fn only_one_writer_can_claim_an_absent_path_or_the_same_version() {
         let dir = TempDir::new().unwrap();
         let root = camino::Utf8Path::from_path(dir.path()).unwrap();
-        let mut context = ToolContext::new(root.to_owned());
+        let mut context = ToolContext::new(root.to_owned(), bt_core::ToolCallId::new("test-call"));
         for expected_error in ["file_not_read", "file_changed"] {
             let start = std::sync::Arc::new(tokio::sync::Barrier::new(2));
             let mut writers = tokio::task::JoinSet::new();
             for name in ["first", "second"] {
-                let ctx = context.clone();
+                let mut ctx = context.clone();
+                ctx.call_id = bt_core::ToolCallId::new(name);
                 let start = start.clone();
                 let content = format!("{expected_error}:{name}");
                 writers.spawn(async move {
                     start.wait().await;
                     let result = WriteTool
-                        .execute(
-                            json!({"path": "shared", "content": content, "call_id": name}),
-                            ctx,
-                        )
+                        .execute(json!({"path": "shared", "content": content}), ctx)
                         .await
                         .unwrap();
                     (content, result)
@@ -901,18 +886,15 @@ mod tests {
         std::fs::write(&file, "before").unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o750)).unwrap();
         symlink(&file, root.join("alias")).unwrap();
-        let mut context = ToolContext::new(root.to_owned());
+        let mut context = ToolContext::new(root.to_owned(), bt_core::ToolCallId::new("test-call"));
         let read = ReadTool
-            .execute(json!({"path": "alias", "call_id": "r"}), context.clone())
+            .execute(json!({"path": "alias"}), context.clone())
             .await
             .unwrap();
         context.expected_file_hash =
             Some(serde_json::from_value(read.output["content_hash"].clone()).unwrap());
         let write = WriteTool
-            .execute(
-                json!({"path": "alias", "content": "after", "call_id": "w"}),
-                context,
-            )
+            .execute(json!({"path": "alias", "content": "after"}), context)
             .await
             .unwrap();
         assert!(!write.is_error);
@@ -928,7 +910,7 @@ mod tests {
     async fn edit_preserves_current_contents_when_the_target_is_missing_or_ambiguous() {
         let dir = TempDir::new().expect("tempdir");
         let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
-        let context = ToolContext::new(root);
+        let context = ToolContext::new(root, bt_core::ToolCallId::new("test-call"));
         let file = dir.path().join("notes.txt");
         let current = "run A: pending\nrun B: pending\nreviewer: Mira\n";
         std::fs::write(&file, current).expect("write current notes");
@@ -936,7 +918,7 @@ mod tests {
         for (search, matches) in [("run A: draft", 0), ("pending", 2)] {
             let error = EditTool
                 .execute(
-                    json!({"path": "notes.txt", "search": search, "replace": "accepted", "call_id": "edit"}),
+                    json!({"path": "notes.txt", "search": search, "replace": "accepted"}),
                     context.clone(),
                 )
                 .await
@@ -952,7 +934,7 @@ mod tests {
     async fn write_to_new_nested_path_stays_within_root() {
         let dir = TempDir::new().expect("tempdir");
         let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
-        let context = ToolContext::new(root);
+        let context = ToolContext::new(root, bt_core::ToolCallId::new("test-call"));
 
         let write = WriteTool;
         write
@@ -960,7 +942,6 @@ mod tests {
                 json!({
                     "path": "nested/dir/note.txt",
                     "content": "safe",
-                    "call_id": "call-1"
                 }),
                 context,
             )
@@ -985,8 +966,8 @@ mod tests {
         ] {
             let error = WriteTool
                 .execute(
-                    json!({"path": path, "content": "data", "call_id": "write"}),
-                    ToolContext::new(root.clone()),
+                    json!({"path": path, "content": "data"}),
+                    ToolContext::new(root.clone(), bt_core::ToolCallId::new("test-call")),
                 )
                 .await
                 .expect_err("outside workspace");
@@ -1001,10 +982,10 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
         std::fs::write(root.join("a.txt"), "alpha\nbeta\n").expect("write file");
-        let context = ToolContext::new(root);
+        let context = ToolContext::new(root, bt_core::ToolCallId::new("test-call"));
         let search = SearchTool;
         let result = search
-            .execute(json!({"query": "alp.*", "call_id": "call-1"}), context)
+            .execute(json!({"query": "alp.*"}), context)
             .await
             .expect("search");
         let matches = result
@@ -1021,13 +1002,10 @@ mod tests {
         let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 path");
         std::fs::create_dir_all(root.join("src")).expect("src dir");
         std::fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("write file");
-        let context = ToolContext::new(root);
+        let context = ToolContext::new(root, bt_core::ToolCallId::new("test-call"));
         let search = SearchTool;
         let result = search
-            .execute(
-                json!({"query": "main\\.rs$", "mode": "path", "call_id": "call-2"}),
-                context,
-            )
+            .execute(json!({"query": "main\\.rs$", "mode": "path"}), context)
             .await
             .expect("search");
         let matches = result

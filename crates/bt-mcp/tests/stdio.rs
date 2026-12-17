@@ -39,15 +39,22 @@ async fn stdio_registry_discovers_and_executes_tools() {
         .executor
         .execute(
             json!({
-                "call_id": "call-1",
-                "text": "hello from belltower"
+                "text": "hello from belltower", "call_id":"domain", "samples":[{"call_id":"nested"}]
             }),
-            ToolContext::new(Utf8PathBuf::from("/tmp")),
+            ToolContext::new(
+                Utf8PathBuf::from("/tmp"),
+                bt_core::ToolCallId::new("test-call"),
+            ),
         )
         .await
         .expect("tool execution");
     assert!(!result.is_error);
     assert_eq!(result.output["echoed"], "hello from belltower");
+    assert_eq!(result.call_id.0, "test-call");
+    assert_eq!(
+        result.output["received"],
+        json!({"text":"hello from belltower","call_id":"domain","samples":[{"call_id":"nested"}]})
+    );
 
     let after = registry.servers().await;
     assert!(matches!(after[0].status, McpServerStatus::Ready));
@@ -183,7 +190,10 @@ async fn stalled_stdio_discovery_is_bounded_and_recovers() {
         .executor
         .execute(
             json!({ "text": "recovered" }),
-            ToolContext::new(Utf8PathBuf::from("/tmp")),
+            ToolContext::new(
+                Utf8PathBuf::from("/tmp"),
+                bt_core::ToolCallId::new("test-call"),
+            ),
         )
         .await
         .expect("call recovered server");
@@ -273,10 +283,12 @@ async fn http_registry_discovers_and_executes_tools() {
         .executor
         .execute(
             json!({
-                "call_id": "call-http",
                 "text": "hello over http"
             }),
-            ToolContext::new(Utf8PathBuf::from("/tmp")),
+            ToolContext::new(
+                Utf8PathBuf::from("/tmp"),
+                bt_core::ToolCallId::new("test-call"),
+            ),
         )
         .await
         .expect("http tool execution");

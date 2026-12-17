@@ -635,12 +635,18 @@ pub struct ApprovalRequest {
 impl ApprovalRequest {
     #[must_use]
     pub fn fingerprint(&self) -> String {
-        let normalized_arguments = normalize_approval_arguments(&self.arguments);
-        format!(
-            "{}:{}",
-            self.tool_name,
-            stable_hash(&canonical_json(&normalized_arguments))
-        )
+        self.fingerprint_for(&self.arguments_hash())
+    }
+
+    fn fingerprint_for(&self, arguments_hash: &str) -> String {
+        format!("{}:{arguments_hash}", self.tool_name)
+    }
+
+    fn arguments_hash(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut arguments = self.arguments.clone();
+        arguments.sort_all_objects();
+        format!("sha256:{:x}", Sha256::digest(arguments.to_string()))
     }
 
     #[must_use]
@@ -651,15 +657,14 @@ impl ApprovalRequest {
         registry_schema_hash: Option<String>,
         policy_rule: Option<String>,
     ) -> ApprovalRequestSnapshot {
-        let normalized_arguments = normalize_approval_arguments(&self.arguments);
-        let canonical_arguments = canonical_json(&normalized_arguments);
+        let arguments_hash = self.arguments_hash();
         ApprovalRequestSnapshot {
             session_id: self.session_id,
             call_id: self.call_id.clone(),
             tool_name: self.tool_name.clone(),
-            request_fingerprint: self.fingerprint(),
-            arguments_hash: stable_hash(&canonical_arguments),
-            redacted_arguments_preview: Some(redact_argument_preview(&normalized_arguments)),
+            request_fingerprint: self.fingerprint_for(&arguments_hash),
+            arguments_hash,
+            redacted_arguments_preview: Some(redact_argument_preview(&self.arguments)),
             requirement: self.requirement.clone(),
             tool_metadata: self.tool_metadata.clone(),
             initiator,
@@ -772,23 +777,6 @@ pub enum ApprovalRequirement {
     Conditional { description: String },
 }
 
-fn normalize_approval_arguments(arguments: &Value) -> Value {
-    match arguments {
-        Value::Object(map) => {
-            let filtered = map
-                .iter()
-                .filter(|(key, _)| key.as_str() != "call_id")
-                .map(|(key, value)| (key.clone(), normalize_approval_arguments(value)))
-                .collect();
-            Value::Object(filtered)
-        }
-        Value::Array(values) => {
-            Value::Array(values.iter().map(normalize_approval_arguments).collect())
-        }
-        other => other.clone(),
-    }
-}
-
 fn redact_argument_preview(arguments: &Value) -> Value {
     match arguments {
         Value::Object(map) => {
@@ -819,48 +807,6 @@ fn redact_argument_preview(arguments: &Value) -> Value {
         }
         other => other.clone(),
     }
-}
-
-fn canonical_json(value: &Value) -> String {
-    match value {
-        Value::Null => "null".to_owned(),
-        Value::Bool(value) => value.to_string(),
-        Value::Number(value) => value.to_string(),
-        Value::String(value) => serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned()),
-        Value::Array(values) => format!(
-            "[{}]",
-            values
-                .iter()
-                .map(canonical_json)
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
-        Value::Object(map) => {
-            let mut entries = map.iter().collect::<Vec<_>>();
-            entries.sort_by(|(left, _), (right, _)| left.cmp(right));
-            format!(
-                "{{{}}}",
-                entries
-                    .into_iter()
-                    .map(|(key, value)| format!(
-                        "{}:{}",
-                        serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_owned()),
-                        canonical_json(value)
-                    ))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            )
-        }
-    }
-}
-
-fn stable_hash(value: &str) -> String {
-    let mut hash = 0xcbf29ce484222325_u64;
-    for byte in value.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("fnv1a64:{hash:016x}")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -2230,7 +2176,8 @@ mod tests {
             arguments: json!({
                 "command": "echo hello",
                 "api_key": "secret-value",
-                "call_id": "model-supplied-id"
+                "call_id": "model-supplied-id",
+                "samples": [{"call_id":"A","secret":"hidden"}]
             }),
             requirement: ApprovalRequirement::Always,
             tool_metadata: test_tool_spec().metadata,
@@ -2239,8 +2186,8 @@ mod tests {
 
         let snapshot = request.snapshot(ToolOperationInitiator::Agent, "agent_turn", None, None);
 
-        assert!(snapshot.request_fingerprint.starts_with("shell:fnv1a64:"));
-        assert!(snapshot.arguments_hash.starts_with("fnv1a64:"));
+        assert!(snapshot.request_fingerprint.starts_with("shell:sha256:"));
+        assert!(snapshot.arguments_hash.starts_with("sha256:"));
         assert!(!snapshot.request_fingerprint.contains("secret-value"));
         assert!(!snapshot.request_fingerprint.contains("model-supplied-id"));
         assert_eq!(
@@ -2251,12 +2198,22 @@ mod tests {
                 .and_then(|value| value.as_str()),
             Some("[redacted]")
         );
-        assert!(
-            snapshot
-                .redacted_arguments_preview
-                .as_ref()
-                .and_then(|preview| preview.get("call_id"))
-                .is_none()
+        let preview = snapshot.redacted_arguments_preview.unwrap();
+        assert_eq!(preview["call_id"], "model-supplied-id");
+        assert_eq!(
+            preview["samples"][0],
+            json!({"call_id":"A","secret":"[redacted]"})
         );
+
+        let mut next = request.clone();
+        next.call_id = ToolCallId::new("new-envelope");
+        assert_eq!(next.fingerprint(), snapshot.request_fingerprint);
+        for pointer in ["/call_id", "/samples/0/call_id", "/samples/0/secret"] {
+            let mut changed = next.clone();
+            *changed.arguments.pointer_mut(pointer).unwrap() = json!("B");
+            let changed = changed.snapshot(ToolOperationInitiator::Agent, "agent_turn", None, None);
+            assert_ne!(changed.request_fingerprint, snapshot.request_fingerprint);
+            assert_ne!(changed.arguments_hash, snapshot.arguments_hash);
+        }
     }
 }

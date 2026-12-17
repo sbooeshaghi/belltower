@@ -2,9 +2,9 @@
 
 use bt_core::{
     ApprovalRequirement, BelltowerConfig, BelltowerError, McpServerConfig, McpServerDescriptor,
-    McpServerStatus, McpToolDescriptor, McpTransportConfig, McpTransportKind, Result, ToolCallId,
-    ToolContext, ToolDisplayGroup, ToolInterruptBehavior, ToolMetadata, ToolResultEnvelope,
-    ToolRiskClass, ToolSpec,
+    McpServerStatus, McpToolDescriptor, McpTransportConfig, McpTransportKind, Result, ToolContext,
+    ToolDisplayGroup, ToolInterruptBehavior, ToolMetadata, ToolResultEnvelope, ToolRiskClass,
+    ToolSpec,
     traits::{ToolExecutor, ToolFuture},
 };
 use futures_util::future::join_all;
@@ -365,36 +365,22 @@ impl ToolExecutor for McpToolExecutor {
         }
     }
 
-    fn execute(&self, arguments: Value, _context: ToolContext) -> ToolFuture<'_> {
+    fn execute(&self, arguments: Value, context: ToolContext) -> ToolFuture<'_> {
         let server = Arc::clone(&self.server);
         let descriptor = self.descriptor.clone();
         let original_name = self.original_name.clone();
         Box::pin(async move {
             let started = Instant::now();
-            let (call_id, arguments) = split_call_id(arguments, &descriptor.qualified_name);
             let outcome = server.call_tool(&original_name, arguments).await?;
             Ok(ToolResultEnvelope {
                 images: Vec::new(),
-                call_id,
+                call_id: context.call_id,
                 tool_name: descriptor.qualified_name,
                 is_error: outcome.is_error,
                 output: outcome.output,
                 duration_ms: Some(started.elapsed().as_millis() as u64),
             })
         })
-    }
-}
-
-fn split_call_id(arguments: Value, fallback_name: &str) -> (ToolCallId, Value) {
-    match arguments {
-        Value::Object(mut object) => {
-            let call_id = object
-                .remove("call_id")
-                .and_then(|value| value.as_str().map(ToOwned::to_owned))
-                .unwrap_or_else(|| format!("{fallback_name}_call"));
-            (ToolCallId::new(call_id), Value::Object(object))
-        }
-        value => (ToolCallId::new(format!("{fallback_name}_call")), value),
     }
 }
 

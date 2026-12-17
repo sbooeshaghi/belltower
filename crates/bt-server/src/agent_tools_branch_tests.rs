@@ -3,7 +3,7 @@ use bt_core::{BelltowerConfig, ConnectionId, Role, SessionToolMode};
 use tempfile::NamedTempFile;
 
 fn context() -> ToolContext {
-    ToolContext::new("/tmp/project".into())
+    ToolContext::new("/tmp/project".into(), bt_core::ToolCallId::new("test-call"))
 }
 
 fn fixture() -> (
@@ -98,7 +98,6 @@ async fn agent_reply_retains_the_original_branch_edge_after_default_changes() {
         .expect("parent send tool")
         .execute(
             json!({
-                "call_id": "call-branch-question",
                 "target_session_id": child.session_id,
                 "target_branch_id": child_message_branch.branch_id,
                 "kind": "question",
@@ -129,7 +128,6 @@ async fn agent_reply_retains_the_original_branch_edge_after_default_changes() {
         .expect("child send tool")
         .execute(
             json!({
-                "call_id": "call-branch-answer",
                 "target_session_id": parent.session_id,
                 "target_branch_id": parent_branch.branch_id,
                 "kind": "answer",
@@ -176,7 +174,6 @@ async fn agent_reply_retains_the_original_branch_edge_after_default_changes() {
         .expect("child send tool")
         .execute(
             json!({
-                "call_id": "call-conflicting-branch-answer",
                 "target_session_id": parent.session_id,
                 "target_branch_id": alternate_parent_branch.branch_id,
                 "kind": "answer",
@@ -246,7 +243,6 @@ async fn agent_message_requires_an_explicit_target_branch_without_mutation() {
         .expect("send tool")
         .execute(
             json!({
-                "call_id": "call-missing-target-branch",
                 "target_session_id": child.session_id,
                 "kind": "progress",
                 "text": "do not infer a destination branch"

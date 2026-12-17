@@ -77,7 +77,7 @@ impl FetchResult {
         Self::Excerpt(receipt)
     }
 
-    pub(super) fn into_tool_result(self, call_id: String) -> Result<ToolResultEnvelope> {
+    pub(super) fn into_tool_result(self, call_id: ToolCallId) -> Result<ToolResultEnvelope> {
         let (receipt, error) = match self {
             Self::Excerpt(receipt) => (receipt, None),
             Self::Error(receipt, code, message) => (receipt, Some((code, message))),
@@ -90,7 +90,7 @@ impl FetchResult {
         }
         Ok(ToolResultEnvelope {
             images: Vec::new(),
-            call_id: ToolCallId::new(call_id),
+            call_id,
             tool_name: "web_fetch".into(),
             is_error,
             output,
@@ -174,7 +174,7 @@ mod tests {
             verified_https: Vec::new(),
         };
         FetchResult::from_http(receipt, bytes, 1024)
-            .into_tool_result("call".into())
+            .into_tool_result(bt_core::ToolCallId::new("call"))
             .unwrap()
     }
 

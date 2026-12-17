@@ -49,6 +49,11 @@ approval decision is recorded as a separate resolution. This keeps historical
 MCP approvals inspectable even if the external server disappears, reloads with a
 different schema, or changes its tool metadata.
 
+The MCP server receives the tool’s complete argument object. For example,
+a schema may require `call_id` as a record identifier. That value appears
+in the approval preview and travels to the server. Belltower keeps the
+provider’s tool call ID and the MCP JSON-RPC request ID separate.
+
 ## Degraded State Handling
 
 MCP servers must have visible lifecycle state:

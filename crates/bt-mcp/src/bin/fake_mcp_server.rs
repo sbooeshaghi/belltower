@@ -45,7 +45,9 @@ fn main() -> io::Result<()> {
                     "inputSchema": {
                         "type": "object",
                         "properties": {
-                            "text": { "type": "string" }
+                            "text": { "type": "string" },
+                            "call_id": {"type":"string"},
+                            "samples": {"type":"array"}
                         },
                         "required": ["text"],
                         "additionalProperties": false
@@ -64,7 +66,7 @@ fn main() -> io::Result<()> {
                         "text": format!("echo: {text}")
                     }],
                     "structuredContent": {
-                        "echoed": text
+                        "echoed": text, "received": params["arguments"]
                     },
                     "isError": false
                 })

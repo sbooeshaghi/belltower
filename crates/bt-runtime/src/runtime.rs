@@ -1,6 +1,5 @@
 use crate::{
     ApprovalState, ConnectionRegistry, MarkdownInstructionResolver, PolicyApprovalEvaluator,
-    approval_request_fingerprint,
 };
 use bt_context::ContextAssembler;
 use bt_core::{

@@ -231,6 +231,20 @@ execution after approval still uses the stored `tool.call.requested` arguments,
 with the snapshot supplying the durable approval requirement, metadata, policy
 surface, and request fingerprint.
 
+The provider's call ID belongs to the tool envelope and travels to the
+executor in `ToolContext`. The worker receives it alongside the arguments.
+A field named `call_id` anywhere inside the arguments belongs to the tool.
+Preserve it in the schema, journal, approval preview (subject to redaction)
+and execution, including MCP requests.
+
+The reusable approval key binds the tool name to a SHA-256 digest of the
+complete arguments with object keys sorted. A provider can reuse an ID or
+change it between calls. Neither action confers authority. The runtime
+applies a one-time decision directly to the request that prompted it. Only
+committed session and global decisions enter the reusable policy cache.
+Previously recorded fingerprints that omitted fields cannot authorize work
+under this rule.
+
 ## Relationship to Memory
 
 Memory makes the need for explicit tool policy obvious.
