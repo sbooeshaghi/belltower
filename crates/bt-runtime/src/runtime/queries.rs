@@ -15,6 +15,18 @@ impl BelltowerRuntime {
             .load_events_after(session_id, after_seq_id, limit)
     }
 
+    pub fn event_page(
+        &self,
+        session_id: SessionId,
+        after_seq_id: Option<i64>,
+        limit: usize,
+    ) -> Result<(Vec<EventEnvelope>, Option<i64>)> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?
+            .event_page(session_id, after_seq_id, limit)
+    }
+
     pub fn claim_chat_title(
         &self,
         session: SessionId,

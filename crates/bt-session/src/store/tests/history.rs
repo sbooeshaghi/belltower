@@ -251,17 +251,15 @@ fn byte_limited_replay_delivers_an_oversized_event_once_and_advances() {
     store.append_events(&rows).unwrap();
     let mut cursor = None;
     for expected in rows {
-        let page = store.load_events_after(sid, cursor, 500).unwrap();
+        let (page, head) = store.event_page(sid, cursor, 500).unwrap();
+        assert_eq!(head, Some(3));
         assert_eq!(page.len(), 1);
         assert_eq!(page[0].event_id, expected.event_id);
         assert_eq!(page[0].payload, expected.payload);
         assert!(page[0].seq_id > cursor);
         cursor = page[0].seq_id;
     }
-    assert!(
-        store
-            .load_events_after(sid, cursor, 500)
-            .unwrap()
-            .is_empty()
-    );
+    let (empty, head) = store.event_page(sid, cursor, 500).unwrap();
+    assert!(empty.is_empty());
+    assert_eq!(head, cursor);
 }

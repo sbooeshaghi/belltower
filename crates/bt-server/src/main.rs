@@ -1549,13 +1549,7 @@ async fn session_events(
 ) -> Result<Json<SessionEventsResponse>, ApiError> {
     let _ = require_session(&state, session_id)?;
     let last_event_id = parse_last_event_id(&headers);
-    let events = state
-        .runtime
-        .replay_events_after(session_id, last_event_id, 500)?;
-    let last_seq_id = state
-        .runtime
-        .inspect_session(session_id)?
-        .and_then(|inspection| inspection.last_seq_id);
+    let (events, last_seq_id) = state.runtime.event_page(session_id, last_event_id, 500)?;
     Ok(Json(SessionEventsResponse {
         session_id,
         events,

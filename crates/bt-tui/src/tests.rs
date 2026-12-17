@@ -6297,38 +6297,9 @@ async fn refresh_and_failed_send_replay_cannot_skip_buffered_chunks_or_terminal_
         } else {
             app.request_transcript_refresh(None);
         }
-        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-            .await
-            .unwrap()
-            .unwrap();
-        let mut lines = BufReader::new(&mut socket).lines();
-        let path = format!("GET /sessions/{}/events ", app.session_id);
-        assert!(lines.next_line().await.unwrap().unwrap().starts_with(&path));
-        let mut saw_cursor = false;
-        while let Some(line) = lines.next_line().await.unwrap() {
-            if line.is_empty() {
-                break;
-            }
-            saw_cursor |= line.eq_ignore_ascii_case("last-event-id: 10");
-        }
-        assert!(saw_cursor);
-        let next = chunk(11, "output.\n");
-        // The server's session head can already include turn.finished even
-        // though this page ends at the preceding chunk.
-        respond_json(
-            &mut socket,
-            &bt_protocol::SessionEventsResponse {
-                session_id: app.session_id,
-                events: vec![chunk(10, "Recovered "), next.clone()],
-                last_seq_id: Some(12),
-            },
-        )
-        .await;
-        wait_for_front_command(&app).await;
-        app.poll_command_completion().await.unwrap();
-        assert_eq!(app.last_event_id, Some(11));
-        app.apply_stream_event(next);
-        app.apply_stream_event(event(
+        let mut next = chunk(11, "output.\n");
+        next.session_id = app.session_id;
+        let mut finished = event(
             12,
             EventPayload::TurnFinished {
                 turn_id: bt_core::TurnId::new(),
@@ -6338,7 +6309,42 @@ async fn refresh_and_failed_send_replay_cannot_skip_buffered_chunks_or_terminal_
                 finish_reason: Some("stop".into()),
                 latency_ms: 20,
             },
-        ));
+        );
+        finished.session_id = app.session_id;
+        // The first page stops before the terminal event. Both can also arrive
+        // over SSE while refresh is completing, and must render only once.
+        for (cursor, envelope) in [(10, next.clone()), (11, finished.clone())] {
+            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut lines = BufReader::new(&mut socket).lines();
+            let path = format!("GET /sessions/{}/events ", app.session_id);
+            assert!(lines.next_line().await.unwrap().unwrap().starts_with(&path));
+            let mut saw_cursor = false;
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if line.is_empty() {
+                    break;
+                }
+                saw_cursor |= line.eq_ignore_ascii_case(&format!("last-event-id: {cursor}"));
+            }
+            assert!(saw_cursor);
+            respond_json(
+                &mut socket,
+                &bt_protocol::SessionEventsResponse {
+                    session_id: app.session_id,
+                    events: vec![envelope],
+                    last_seq_id: Some(12),
+                },
+            )
+            .await;
+        }
+        wait_for_front_command(&app).await;
+        app.apply_stream_event(next);
+        assert_eq!(app.last_event_id, Some(11));
+        app.poll_command_completion().await.unwrap();
+        assert_eq!(app.last_event_id, Some(12));
+        app.apply_stream_event(finished);
         assert!(!app.active_turn.live);
         assert_eq!(app.last_event_id, Some(12));
         let printed = lines_to_text(&app.take_new_history_lines().expect("flushed reply"));

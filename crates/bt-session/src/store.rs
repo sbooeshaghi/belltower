@@ -3346,6 +3346,32 @@ impl SqliteSessionStore {
             .map_err(storage_error)
     }
 
+    fn journal_head(&self, session_id: SessionId) -> Result<Option<i64>> {
+        optional_i64_query(
+            &self.connection,
+            "SELECT MAX(seq_id) FROM events WHERE session_id = ?1",
+            session_id,
+        )
+    }
+
+    /// Read the page and its high-water mark from one SQLite snapshot. A commit
+    /// between separate reads could otherwise advertise a missing next page.
+    pub fn event_page(
+        &self,
+        session_id: SessionId,
+        after_seq_id: Option<i64>,
+        limit: usize,
+    ) -> Result<(Vec<EventEnvelope>, Option<i64>)> {
+        let snapshot = self
+            .connection
+            .unchecked_transaction()
+            .map_err(storage_error)?;
+        let head = self.journal_head(session_id)?;
+        let events = self.load_events_after(session_id, after_seq_id, limit)?;
+        snapshot.commit().map_err(storage_error)?;
+        Ok((events, head))
+    }
+
     /// A short page need not be the last. Advance by the last returned sequence
     /// until the head or an empty page. Never truncate or split a journal event.
     pub fn load_events_after(
@@ -4930,11 +4956,7 @@ impl SqliteSessionStore {
             "SELECT COUNT(*) FROM events WHERE session_id = ?1 AND event_kind = 'turn.started'",
             session_id,
         )?;
-        let last_seq_id = optional_i64_query(
-            &self.connection,
-            "SELECT MAX(seq_id) FROM events WHERE session_id = ?1",
-            session_id,
-        )?;
+        let last_seq_id = self.journal_head(session_id)?;
         let latest_turn_status = self.connection.query_row(
             "SELECT status FROM turn_projection WHERE session_id = ?1 ORDER BY event_seq_start DESC LIMIT 1",
             [session_id.to_string()],
