@@ -4722,6 +4722,14 @@ fn reopened_runtime_closes_interrupted_user_message_turns() {
             _ => None,
         })
         .collect();
+    let skipped = reopened
+        .inspect_tool_call(session.session_id, ToolCallId::new("not-started"))
+        .unwrap()
+        .unwrap();
+    assert!(skipped.requested_at.is_none() && skipped.requested_seq_id.is_none());
+    assert_eq!(skipped.turn_id, Some(turn_id));
+    assert_eq!(skipped.branch_id, Some(branch.branch_id));
+    assert!(skipped.completed_at.is_some());
     assert_eq!(unstarted.len(), 1);
     assert_eq!(unstarted[0].output["error"]["code"], "tool_not_started");
 }
@@ -4989,91 +4997,110 @@ fn recovered_runtime_rejects_tool_writes_for_an_interrupted_turn() {
 
 #[test]
 fn reopened_runtime_recovers_denied_tool_with_deterministic_result() {
-    let config = BelltowerConfig::from_embedded().expect("config");
-    let file = NamedTempFile::new().expect("tempfile");
-    let runtime = BelltowerRuntime::open(config.clone(), file.path()).expect("runtime");
-    let (session, branch) = runtime
-        .create_session(
-            "/tmp/project".into(),
-            ConnectionId::new("openai"),
-            Some("o4-mini".to_owned()),
-            SessionToolMode::Extended,
-            Some("denied-tool-recovery".to_owned()),
-            None,
-        )
-        .expect("session creation");
-    let turn_id = TurnId::new();
-    let call_id = ToolCallId::new("call-denied");
-    runtime
-        .record_turn_started(
-            session.session_id,
-            branch.branch_id,
-            turn_id,
-            "openai-compatible".to_owned(),
-            "o4-mini".to_owned(),
-            1,
-            session.settings_revision_id,
-            TurnStartSource::UserMessage,
-            None,
-        )
-        .expect("turn started");
-    runtime
-        .record_tool_call_requested(
-            session.session_id,
-            branch.branch_id,
-            call_id.clone(),
-            "shell".to_owned(),
-            json!({ "command": "false" }),
-            Some(turn_id),
-        )
-        .expect("tool request");
-    runtime
-        .record_approval_requested(
-            session.session_id,
-            branch.branch_id,
-            call_id.clone(),
-            "shell".to_owned(),
-            Some(turn_id),
-        )
-        .expect("approval request");
-    runtime
-        .record_approval(
-            session.session_id,
-            branch.branch_id,
-            call_id.clone(),
-            "shell".to_owned(),
-            ApprovalDecision::Denied {
-                decided_at: OffsetDateTime::now_utc(),
-                decided_by: "test".to_owned(),
-                reason: Some("not permitted".to_owned()),
-                scope: ApprovalScope::Once,
-                source: ApprovalDecisionSource::Human,
-            },
-            Some(turn_id),
-        )
-        .expect("approval denied");
-    drop(runtime);
+    for immediate in [false, true] {
+        let config = BelltowerConfig::from_embedded().expect("config");
+        let file = NamedTempFile::new().expect("tempfile");
+        let runtime = BelltowerRuntime::open(config.clone(), file.path()).expect("runtime");
+        let (session, branch) = runtime
+            .create_session(
+                "/tmp/project".into(),
+                ConnectionId::new("openai"),
+                Some("o4-mini".to_owned()),
+                SessionToolMode::Extended,
+                Some("denied-tool-recovery".to_owned()),
+                None,
+            )
+            .expect("session creation");
+        let turn_id = TurnId::new();
+        let call_id = ToolCallId::new("call-denied");
+        runtime
+            .record_turn_started(
+                session.session_id,
+                branch.branch_id,
+                turn_id,
+                "openai-compatible".to_owned(),
+                "o4-mini".to_owned(),
+                1,
+                session.settings_revision_id,
+                TurnStartSource::UserMessage,
+                None,
+            )
+            .expect("turn started");
+        runtime
+            .record_tool_call_requested(
+                session.session_id,
+                branch.branch_id,
+                call_id.clone(),
+                "shell".to_owned(),
+                json!({ "command": "false" }),
+                Some(turn_id),
+            )
+            .expect("tool request");
+        if immediate {
+            rusqlite::Connection::open(file.path())
+                .unwrap()
+                .execute(
+                    "INSERT INTO workspace_fork_boundary VALUES (?1, 1)",
+                    [session.session_id.to_string()],
+                )
+                .unwrap();
+        } else {
+            runtime
+                .record_approval_requested(
+                    session.session_id,
+                    branch.branch_id,
+                    call_id.clone(),
+                    "shell".to_owned(),
+                    Some(turn_id),
+                )
+                .expect("approval request");
+        }
+        runtime
+            .record_approval(
+                session.session_id,
+                branch.branch_id,
+                call_id.clone(),
+                "shell".to_owned(),
+                ApprovalDecision::Denied {
+                    decided_at: OffsetDateTime::now_utc(),
+                    decided_by: "test".to_owned(),
+                    reason: Some("not permitted".to_owned()),
+                    scope: ApprovalScope::Once,
+                    source: if immediate {
+                        ApprovalDecisionSource::Policy {
+                            rule: "deny".into(),
+                        }
+                    } else {
+                        ApprovalDecisionSource::Human
+                    },
+                },
+                Some(turn_id),
+            )
+            .expect("approval denied");
+        drop(runtime);
 
-    let reopened = BelltowerRuntime::open(config, file.path()).expect("reopened runtime");
-    let result = reopened
-        .all_events(session.session_id)
-        .expect("events")
-        .into_iter()
-        .find_map(|event| match event.payload {
-            EventPayload::ToolExecutionFinished {
-                call_id: event_call_id,
-                result,
-                ..
-            } if event_call_id == call_id => Some(result),
-            _ => None,
-        })
-        .expect("recovered denied result");
-    assert!(result.is_error);
-    assert_eq!(
-        result.output["error"],
-        "invalid state: tool `shell` was denied"
-    );
-    assert!(result.output["error"]["code"].is_null());
+        let reopened = BelltowerRuntime::open(config, file.path()).expect("reopened runtime");
+        let result = reopened
+            .all_events(session.session_id)
+            .expect("events")
+            .into_iter()
+            .find_map(|event| match event.payload {
+                EventPayload::ToolExecutionFinished {
+                    call_id: event_call_id,
+                    result,
+                    ..
+                } if event_call_id == call_id => Some(result),
+                _ => None,
+            })
+            .expect("recovered denied result");
+        assert!(result.is_error);
+        assert_eq!(
+            result.output["error"],
+            "invalid state: tool `shell` was denied"
+        );
+        assert!(result.output["error"]["code"].is_null());
+        assert_eq!(result.output["reason"], "not permitted");
+    }
 }
 
 #[test]

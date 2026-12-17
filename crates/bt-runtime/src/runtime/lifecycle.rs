@@ -294,8 +294,8 @@ impl BelltowerRuntime {
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
             .interrupted_tools(turn)?;
-        Ok(tools.into_iter().map(|(call_id,tool_name,denied)|{
-            if denied {
+        Ok(tools.into_iter().map(|(call_id, tool_name, decision)| {
+            if let Some(bt_core::ApprovalDecision::Denied { reason, .. }) = decision {
                 return ToolResultEnvelope {
                     images: Vec::new(),
                     call_id,
@@ -303,6 +303,7 @@ impl BelltowerRuntime {
                     is_error: true,
                     output: serde_json::json!({
                         "error": format!("invalid state: tool `{}` was denied", tool_name),
+                        "reason": reason,
                     }),
                     duration_ms: None,
                 };

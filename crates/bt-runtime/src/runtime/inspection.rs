@@ -193,13 +193,14 @@ impl BelltowerRuntime {
             .or_else(|| approval.as_ref().and_then(|a| a.turn_id));
         let requested_seq_id = tool_run.as_ref().and_then(|r| r.requested_seq_id);
         let completed_seq_id = tool_run.as_ref().and_then(|r| r.finished_seq_id);
-        let requested_at = if let Some(run) = &tool_run {
-            store
-                .load_event(session_id, run.request_event_id)?
-                .map(|e| e.occurred_at)
-        } else {
-            None
-        };
+        let requested_at =
+            if let Some(run) = tool_run.as_ref().filter(|r| r.requested_seq_id.is_some()) {
+                store
+                    .load_event(session_id, run.request_event_id)?
+                    .map(|e| e.occurred_at)
+            } else {
+                None
+            };
         let completed_at = tool_run
             .as_ref()
             .filter(|r| r.finished_seq_id.is_some())

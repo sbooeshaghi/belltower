@@ -199,15 +199,15 @@ pub(super) fn project(tx: &Transaction<'_>, event: &EventEnvelope, seq_id: i64) 
             result,
         } => {
             tx.execute(
-                    "INSERT INTO tool_run_projection (request_event_id, session_id, call_id, tool_name, status, arguments_json, result_json, updated_at, finished_seq_id)
-                     VALUES (?6, ?1, ?2, ?3, 'completed', NULL, ?4, ?5, ?7)
+                    "INSERT INTO tool_run_projection (request_event_id, session_id, call_id, tool_name, status, arguments_json, result_json, updated_at, finished_seq_id, branch_id, turn_id)
+                     VALUES (?6, ?1, ?2, ?3, 'completed', NULL, ?4, ?5, ?7, ?8, ?9)
                      ON CONFLICT(request_event_id) DO UPDATE SET finished_seq_id=excluded.finished_seq_id, status = 'completed', result_json = excluded.result_json, updated_at = excluded.updated_at",
                     params![
                         event.session_id.to_string(),
                         call_id.to_string(),
                         tool_name,
                         serde_json::to_string(result)?,
-                        format_time(event.occurred_at)?, key, seq_id
+                        format_time(event.occurred_at)?, key, seq_id, event.branch_id.to_string(), event.turn_id.map(|id| id.to_string())
                     ],
                 )
                 .map_err(storage_error)?;
@@ -229,7 +229,7 @@ impl SqliteSessionStore {
             .connection
             .query_row(
                 "SELECT request_event_id FROM tool_run_projection
-            WHERE session_id=?1 AND call_id=?2 ORDER BY requested_seq_id DESC LIMIT 1",
+            WHERE session_id=?1 AND call_id=?2 ORDER BY coalesce(requested_seq_id,finished_seq_id) DESC LIMIT 1",
                 params![session.to_string(), call.to_string()],
                 |r| r.get::<_, String>(0),
             )
@@ -258,12 +258,14 @@ impl SqliteSessionStore {
     pub fn interrupted_tools(
         &self,
         turn: &TurnRecoveryRecord,
-    ) -> Result<Vec<(ToolCallId, String, bool)>> {
+    ) -> Result<Vec<(ToolCallId, String, Option<bt_core::ApprovalDecision>)>> {
+        // The request already passed the controller fork boundary. Policy
+        // decisions can have no separate approval request sequence.
         let mut stmt = self
             .connection
             .prepare(
-                "SELECT r.call_id,r.tool_name,coalesce(a.status='denied',0)
-            FROM controller_tools r LEFT JOIN controller_approvals a USING(request_event_id)
+                "SELECT r.call_id,r.tool_name,a.decision_json
+            FROM controller_tools r LEFT JOIN approval_projection a USING(request_event_id)
             WHERE r.owner_turn_id=?1 AND r.session_id=?2 AND r.branch_id=?3 AND r.status='requested'
               AND r.tool_name!='ask' AND a.status IS NOT 'pending' ORDER BY r.requested_seq_id",
             )
@@ -279,7 +281,11 @@ impl SqliteSessionStore {
                     Ok((
                         ToolCallId::new(row.get::<_, String>(0)?),
                         row.get(1)?,
-                        row.get(2)?,
+                        row.get::<_, Option<String>>(2)?
+                            .as_deref()
+                            .map(serde_json::from_str)
+                            .transpose()
+                            .map_err(to_sql_conversion)?,
                     ))
                 },
             )
