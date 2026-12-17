@@ -510,6 +510,35 @@ class HostedTests(HostedCase):
                     await run(action, kind, id_)
             await run("test", "search", "exa", fail=True)
 
+    async def test_stopped_journals_are_visible_before_their_first_upgrade(self):
+        workers = self.app["workers"]
+        space, root = str(uuid.uuid4()), str(uuid.uuid4())
+        for folder in (space, "messages"):
+            path = workers.root / folder / "journal.sqlite"
+            path.parent.mkdir()
+            with closing(sqlite3.connect(path)) as db, db:
+                db.executescript("""
+                    CREATE TABLE sessions(session_id, display_name, updated_at, project_root, parent_session_id);
+                    CREATE TABLE chat_titles(session_id, title);
+                    CREATE TABLE events(event_id, session_id, seq_id, event_kind);
+                    CREATE TABLE message_projection(event_id, content_json, role);
+                    INSERT INTO message_projection VALUES (1, '{"participant":"guest"}', 'User');
+                """)
+                db.execute("INSERT INTO sessions VALUES (?, 'First post', 'today', '/project', NULL)", (root,))
+                db.execute("INSERT INTO chat_titles VALUES (?, 'A chat')", (root,))
+                db.execute("INSERT INTO events VALUES (1, ?, 2, 'message.appended')", (root,))
+            before = path.read_bytes()
+            if folder == space:
+                self.assertEqual(workers.conversation_rows(space), [
+                    dict(session_id=root, display_name="A chat", updated_at="today", project_root="/project", empty=0)
+                ])
+            else:
+                self.assertEqual(workers.message_activity([root], "owner"), [(root, "today", 2)])
+                self.assertEqual(workers.message_activity([root], "guest"), [(root, "today", None)])
+                self.assertEqual(workers.message_activity([str(uuid.uuid4())], "owner"), [])
+            self.assertFalse(workers.active)
+            self.assertEqual(path.read_bytes(), before)
+
     async def test_sidebar_directory_only_reads_visible_conversation_metadata(self):
         def headers(subject):
             return {"Cookie": COOKIE + "=" + self.store.login(subject, subject), "X-Belltower-Workspace": "1"}

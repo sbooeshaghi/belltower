@@ -41,6 +41,7 @@ def inputs():
     paths = {name for name in os.fsdecode(tracked).split("\0") if name and os.path.lexists(ROOT / name)}
     extra = subprocess.check_output(["git", "ls-files", "-z", "--others", "--exclude-standard", "--",
                                      ":(glob)crates/*/src/**/*.rs", ":(glob)crates/*/src/**/*.py",
+                                     ":(glob)crates/*/src/**/*.sql",
                                      "crates/bt-web/src/workspace/*.mjs"], cwd=ROOT)
     paths.update(os.fsdecode(n) for n in extra.split(b"\0") if n)
     for name in ("host.py", "relay.py", "enrollment.py", "desktop_host.py", "device.py", "headless.py"):

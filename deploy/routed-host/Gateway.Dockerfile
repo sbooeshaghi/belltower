@@ -14,6 +14,7 @@ RUN mkdir -p /out/gateway-lib/bin /out/gateway-lib/lib /out/gateway-lib/etc && \
     find /out/gateway-lib -name __pycache__ -type d -prune -exec rm -rf '{}' +
 COPY deploy/reference-host/gateway.py deploy/reference-host/identity.py deploy/reference-host/site_config.py deploy/reference-host/store.py deploy/reference-host/workers.py deploy/reference-host/workspace_network.py /out/gateway-lib/app/deploy/reference-host/
 COPY deploy/routed-host/host.py deploy/routed-host/relay.py deploy/routed-host/enrollment.py deploy/routed-host/headless.py deploy/routed-host/desktop_host.py deploy/routed-host/linux_workers.py deploy/routed-host/linux_service.py /out/gateway-lib/app/deploy/routed-host/
+COPY crates/bt-session/src/store/host_views.sql /out/gateway-lib/app/crates/bt-session/src/store/host_views.sql
 COPY crates/bt-web/src/workspace /out/gateway-lib/app/crates/bt-web/src/workspace
 COPY crates/bt-recorder/src/web /out/gateway-lib/app/crates/bt-recorder/src/web
 COPY data /out/gateway-lib/app/data

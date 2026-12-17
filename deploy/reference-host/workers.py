@@ -17,6 +17,21 @@ REPO = Path(__file__).resolve().parents[2]
 MESSAGES = "messages"
 
 
+def directory_ready(db, *, activity=False):
+    """A stopped journal can predate the controller's first upgrade."""
+    views = {row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='view' AND name IN ('host_chat_directory', 'host_message_activity')"
+    )}
+    if "host_chat_directory" in views and (not activity or "host_message_activity" in views):
+        return True
+    # A new journal may still be empty. Never migrate a journal on a directory read.
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone():
+        return False
+    definitions = (REPO / "crates/bt-session/src/store/host_views.sql").read_text()
+    db.executescript(definitions.replace("CREATE VIEW", "CREATE TEMP VIEW"))
+    return True
+
+
 class WorkspaceStartError(RuntimeError):
     """The authenticated gateway could not start the workspace runtime."""
 
@@ -65,7 +80,7 @@ class Workers:
             return []
         with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
             db.row_factory = sqlite3.Row
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='host_chat_directory'").fetchone():
+            if not directory_ready(db):
                 return []
             return [dict(row) for row in db.execute(
                 "SELECT session_id, display_name, updated_at, project_root, empty FROM host_chat_directory"
@@ -103,7 +118,7 @@ class Workers:
             return []
         with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
             # A new controller may still be initializing the journal.
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='host_message_activity'").fetchone():
+            if not directory_ready(db, activity=True):
                 return []
             return db.execute(
                 """SELECT s.session_id,s.updated_at,

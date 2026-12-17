@@ -235,9 +235,7 @@ A host can read a dormant journal in SQLite read-only mode through two
 activity times, project paths and empty flags. `host_message_activity`
 exposes human message sequences and subjects for direct-message read
 heads. The gateway filters by authorized roots and rechecks access before
-returning results. Neither operation requires a running worker. A journal
-created before these views existed must be opened by its controller once
-before its chats appear in dormant discovery.
+returning results. Neither operation requires a running worker. Before the first controller upgrade, the gateway installs the same [view definitions](../../crates/bt-session/src/store/host_views.sql) temporarily on its read-only connection. Listing a stopped chat neither starts the worker nor migrates the journal.
 
 The internal gateway operation `PUT /sessions/{session_id}` creates or
 recovers the root reserved by the host access database. Only the gateway
