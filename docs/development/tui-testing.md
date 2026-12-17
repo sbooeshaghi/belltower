@@ -22,6 +22,21 @@ Fixed-size `tmux` sessions make TUI regressions reproducible:
 
 ## 2. Standard Session
 
+The Windows release job runs the extracted ZIP in a pseudoterminal. To
+repeat the check, install the dependencies in `deploy/routed-host/requirements.txt`
+with Python 3.12 and install `pywinpty==3.0.2` on Windows. In PowerShell, set
+`$env:BT_SERVER_BIN` to the extracted `bt-server.exe` path and run
+
+```powershell
+python deploy/routed-host/with_account.py python deploy/routed-host/test_first_chat.py --cancel "dist/Windows CLI/belltower.exe"
+```
+
+The check launches a native chat in a disposable Unicode folder, approves
+a local fixture's shell command once, presses Escape after the child starts
+and checks both the journal and the absence of a delayed file write before
+quitting. Windows uses native keyboard events. Other terminals receive
+the Kitty keyboard protocol request.
+
 For a repeatable terminal run, install the Python dependencies from `deploy/routed-host/requirements.txt` in a virtual environment and run `bash scripts/tui_acceptance.sh tmux`. This starts the test router, performs a real device exchange with a simulated ORCID account and runs the server and TUI in a disposable profile. It uses a local model fixture and a trusted native test folder for the shell approval. The script checks the recorded authors of messages, steering instructions and the approval in the export. It waits for the mock provider to receive a turn before trying to cancel or steer it.
 
 For a manual run, sign in with ORCID on the welcome screen. Use `belltower login --device-auth` over SSH. A test involving file or shell access needs a provisioned worker or an explicitly trusted private test environment.

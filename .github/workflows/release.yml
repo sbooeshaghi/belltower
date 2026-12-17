@@ -276,12 +276,17 @@ jobs:
           Compress-Archive -Path "$dir/*" -DestinationPath "dist/$name.zip" -Force
           Expand-Archive -LiteralPath "dist/$name.zip" -DestinationPath "dist/Windows CLI"
 
-      - name: Run a task from the extracted Windows CLI
+      - name: Run a task and cancel an interactive shell from the extracted Windows CLI
         if: runner.os == 'Windows'
-        timeout-minutes: 2
+        timeout-minutes: 4
         env:
           BT_SERVER_BIN: dist/Windows CLI/bt-server.exe
-        run: python deploy/routed-host/with_account.py python deploy/routed-host/test_first_chat.py --headless "dist/Windows CLI/belltower.exe"
+        run: |
+          python -m pip install --only-binary=:all: pywinpty==3.0.2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python deploy/routed-host/with_account.py python deploy/routed-host/test_first_chat.py --headless "dist/Windows CLI/belltower.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python deploy/routed-host/with_account.py python deploy/routed-host/test_first_chat.py --cancel "dist/Windows CLI/belltower.exe"
 
       - name: Verify packaged CLI and helpers
         shell: bash
