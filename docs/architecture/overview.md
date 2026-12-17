@@ -143,14 +143,6 @@ carry a participant display name. This label survives queueing, replay and
 export. It conveys attribution within a trusted team sharing server access.
 Child agents retain their distinct session and parent-turn identities.
 
-On a team host, two workspace members can also open a direct conversation,
-including a conversation with themselves. The host maps the pair of verified
-account IDs to one private root session per workspace. It authorizes both
-participants to read its history and export and to post human messages. The
-native chat operation journals those messages and their attribution without
-starting a model turn. Reconnecting clients and offline readers see the same
-committed messages. The hosting database contains only the pair and root ID.
-
 A desktop host runs the gateway, worker and journal on the owner's machine. The Mac opens its own workspaces on a private, authenticated loopback connection and loads the workspace UI from that gateway. Sharing a workspace enables OpenSci to verify ORCID identities and relay encrypted connections to it. Guests load the same workspace client from OpenSci and pin the certificate from the invitation. The host manages membership, effective provider credentials, files and execution history. An owner can save an encrypted key once for all of their signed-in hosts. [Desktop setup](../../deploy/desktop/README.md) · [Routed workspace design](../planning/routed-workspaces.md)
 
 The Mac app uses `bt-hostctl` for the desktop gateway. On Linux, `linux_service.py` supervises the private host and optional OpenSci connection. It calls `bt-hostctl` to prepare container images when the owner enables isolated workspaces. The routed web client uses `bt-routed-client` (Rust compiled to WebAssembly) to carry the same workspace HTTP requests and event stream over a host-pinned TLS connection. The browser keeps the host session cookie inside that connection.
