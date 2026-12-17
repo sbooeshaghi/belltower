@@ -143,6 +143,25 @@ function mockButtonDocument(t) {
   });
 }
 
+test('hosted model-only chats allow queue dispatch for the owner and hide it from text-only guests', t => {
+  mockButtonDocument(t);
+  const queued = event(2, {SessionQueuedMessageEnqueued:{message:{participant:'Pat'}}});
+  const finished = event(3, {TurnFinished:{status:'cancelled', finish_reason:'BudgetExhausted'}});
+  const view = {events:[queued, finished], cursor:3, eventIds:new Set([queued.event_id])};
+  applyQueueWindow(view, {...view, context:[], pending_queue_event_id:queued.event_id});
+  const [block] = conversation(view.events, undefined, undefined, view.queueHead);
+  const calls = [];
+  const live = {async json(path, body) { calls.push([path, body]); }};
+  const mode = {model_only:true, hosted:{text_only:true}};
+  assert.equal(queueRetryButton(block, {live, mode}, view, assert.fail), null);
+  mode.hosted.text_only = false;
+  assert.equal(queueRetryButton(block, {live:null, mode}, view, assert.fail), null);
+  const send = queueRetryButton(block, {live, mode}, view, assert.fail);
+  assert.deepEqual(calls, []);
+  send.dispatchEvent(new Event('click'));
+  assert.deepEqual(calls, [['/sessions/chat/queue/event-2/dispatch', {}]]);
+});
+
 test('renewing a limit allows one explicit dispatch of the idle FIFO head, including after reopen', async t => {
   mockButtonDocument(t);
   const start = event(1, {TurnStarted:{}});
@@ -161,7 +180,7 @@ test('renewing a limit allows one explicit dispatch of the idle FIFO head, inclu
     if (limited) throw new Error('Budget exhausted');
   }};
   const send = () => queueRetryButton(conversation(view.events, undefined, undefined, view.queueHead)[1],
-    live, view, message => errors.push(message));
+    {live, mode:{}}, view, message => errors.push(message));
   const button = send();
   button.dispatchEvent(new Event('click'));
   await Promise.resolve();
@@ -204,7 +223,7 @@ test('a second failure restores the next out-of-window FIFO head without changin
   const live = {async json(path, body) { dispatches.push([path, body]); }};
   const retry = view => queueRetryButton(
     conversation(view.events, undefined, undefined, view.queueHead ?? null).find(block => block.canDispatch) || {},
-    live, view, assert.fail);
+    {live, mode:{}}, view, assert.fail);
   const imported = queued(0);
   const events = [imported, first, fail(100)];
   const view = {events, eventIds:new Set(events.map(e => e.event_id)), older:52, cursor:100};

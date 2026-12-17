@@ -88,8 +88,9 @@ export async function refreshQueueAnchor(view) {
   return applyQueueWindow(view, await view.chat.window(null));
 }
 
-export function queueRetryButton(block, live, view, onError) {
-  if (!block.canDispatch || !live) return null;
+export function queueRetryButton(block, {live, mode}, view, onError) {
+  // Sending a queued message only needs chat control, even on a host without files.
+  if (!block.canDispatch || !live || mode.hosted?.text_only) return null;
   const {session_id, event_id} = block.event;
   const available = () => !view.searchContext && !view.activeTurn && view.queueHead === event_id;
   if (!available()) return null;
