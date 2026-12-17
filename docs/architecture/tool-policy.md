@@ -1,6 +1,11 @@
 # Tool Policy
 
-This document defines the intended shape of Belltower's tool-policy layer.
+The runtime records requests and resolves approval scope. The agent and
+server send admitted calls through `BuiltInToolRegistry::invoke`, including
+resumed and operator calls. Dispatch checks the returned call identity and
+applies the registered interruption policy. Immediate tools may be dropped,
+while writers and process owners return their terminal evidence. The runtime
+commits that evidence before later turns or clients consume it.
 
 Read it with:
 

@@ -3,10 +3,33 @@ use crate::{
     EditTool, ListTool, ReadTool, SearchTool, ShellTool, WebFetchTool, WebSearchTool, WriteTool,
 };
 use bt_core::{
-    BelltowerConfig, SessionToolMode, ToolResultEnvelope, ToolSpec, traits::ToolExecutor,
+    BelltowerConfig, CancellationSignal, SessionToolMode, ToolCallId, ToolContext,
+    ToolInterruptBehavior, ToolResultEnvelope, ToolSpec, traits::ToolExecutor,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+/// Wait for an explicit stop or the active turn's budget deadline.
+pub async fn wait_for_cancellation(signal: &CancellationSignal) {
+    while !signal.is_cancelled() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+#[must_use]
+pub fn cancelled_tool_result(name: &str, call_id: ToolCallId) -> ToolResultEnvelope {
+    ToolResultEnvelope {
+        images: Vec::new(),
+        call_id,
+        tool_name: name.to_owned(),
+        is_error: true,
+        output: serde_json::json!({
+            "error": {"code": "cancelled", "message": "tool execution cancelled before completion"},
+            "cancelled": true
+        }),
+        duration_ms: None,
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct BuiltInToolRegistry {
@@ -70,6 +93,48 @@ impl BuiltInToolRegistry {
     #[must_use]
     pub fn get(&self, name: &str) -> Option<Arc<dyn ToolExecutor>> {
         self.tools.get(name).cloned()
+    }
+
+    /// Dispatch an admitted call. Only immediate tools can be dropped mid-call.
+    /// Writers and process owners must return their own terminal evidence.
+    pub async fn invoke(
+        &self,
+        name: &str,
+        arguments: serde_json::Value,
+        context: ToolContext,
+    ) -> bt_core::Result<ToolResultEnvelope> {
+        let tool = self
+            .tools
+            .get(name)
+            .ok_or_else(|| bt_core::BelltowerError::Tool(format!("unknown tool `{name}`")))?;
+        let signal = context.cancellation.clone();
+        if signal
+            .as_ref()
+            .is_some_and(CancellationSignal::is_cancelled)
+        {
+            return Ok(cancelled_tool_result(name, context.call_id));
+        }
+        let call_id = context.call_id.clone();
+        let execution = tool.execute(arguments, context);
+        let result = if let Some(signal) = signal.as_ref()
+            && matches!(
+                tool.spec().metadata.interrupt_behavior,
+                ToolInterruptBehavior::Immediate
+            ) {
+            tokio::select! {
+                biased;
+                () = wait_for_cancellation(signal) => return Ok(cancelled_tool_result(name, call_id)),
+                result = execution => result?,
+            }
+        } else {
+            execution.await?
+        };
+        if result.call_id != call_id || result.tool_name != name {
+            return Err(bt_core::BelltowerError::Tool(format!(
+                "tool `{name}` returned a result for a different invocation"
+            )));
+        }
+        Ok(result)
     }
 
     #[must_use]
@@ -216,6 +281,25 @@ mod tests {
                 })
             })
         }
+    }
+
+    #[tokio::test]
+    async fn admitted_invocation_checks_ownership_and_keeps_cancellation_identity() {
+        let mut registry = BuiltInToolRegistry::default();
+        registry.register(DeferredTool); // Fixture always returns call-1.
+        let call = || ToolContext::new(".".into(), bt_core::ToolCallId::new("call-2"));
+        let name = "external_lookup";
+        let error = registry.invoke(name, json!({}), call()).await.unwrap_err();
+        assert!(error.to_string().contains("different invocation"));
+        let signal = bt_core::CancellationSignal::new();
+        signal.cancel();
+        let result = registry
+            .invoke(name, json!({}), call().with_cancellation(signal))
+            .await
+            .unwrap();
+        assert_eq!(result.call_id, call().call_id);
+        assert_eq!(result.tool_name, name);
+        assert_eq!(result.output["cancelled"], true);
     }
 
     #[test]

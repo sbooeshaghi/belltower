@@ -7,13 +7,13 @@ use bt_core::{
     ApprovalDecision, ApprovalRequest, ApprovalRequirement, CompletionChunk, CompletionDelta,
     CompletionRequest, CompletionSummary, FinishReason, Message, MessagePart, Result, Role,
     SessionId, TokenUsage, ToolCall, ToolCallId, ToolContext, ToolExecutionMode,
-    ToolInterruptBehavior, ToolResultEnvelope, push_message_part,
+    ToolResultEnvelope, push_message_part,
     traits::{ApprovalEvaluator, Provider},
 };
 use bt_tools::{BuiltInToolRegistry, FileVersions};
 use camino::Utf8PathBuf;
 use futures_util::StreamExt;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::sync::Arc;
 use tracing::{Instrument, info_span};
 
@@ -181,29 +181,6 @@ pub struct LlmCallFinished {
 }
 
 struct NoopToolLifecycleObserver;
-
-async fn wait_for_cancellation(signal: &bt_core::CancellationSignal) {
-    while !signal.is_cancelled() {
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-}
-
-fn cancelled_tool_result(tool_call: &ParsedToolCall) -> ToolResultEnvelope {
-    ToolResultEnvelope {
-        images: Vec::new(),
-        call_id: tool_call.call_id.clone(),
-        tool_name: tool_call.tool_name.clone(),
-        is_error: true,
-        output: json!({
-            "error": {
-                "code": "cancelled",
-                "message": "tool execution cancelled before completion"
-            },
-            "cancelled": true
-        }),
-        duration_ms: None,
-    }
-}
 
 impl ToolLifecycleObserver for NoopToolLifecycleObserver {
     fn tool_call_requested(
@@ -449,7 +426,7 @@ impl TurnLoop {
                 );
                 accepts_images = Some(match &cancellation {
                     Some(signal) => tokio::select! {
-                        _ = wait_for_cancellation(signal) => return Ok(result),
+                        _ = bt_tools::wait_for_cancellation(signal) => return Ok(result),
                         accepts = lookup => accepts,
                     },
                     None => lookup.await,
@@ -469,7 +446,7 @@ impl TurnLoop {
             let admitted = match &cancellation {
                 Some(signal) => tokio::select! {
                     biased;
-                    () = wait_for_cancellation(signal) => return Ok(result),
+                    () = bt_tools::wait_for_cancellation(signal) => return Ok(result),
                     admitted = tool_lifecycle.admit_completion(&started_call) => admitted?,
                 },
                 None => tool_lifecycle.admit_completion(&started_call).await?,
@@ -511,7 +488,7 @@ impl TurnLoop {
             let response = if let Some(signal) = cancellation.as_ref() {
                 tokio::select! {
                     biased;
-                    () = wait_for_cancellation(signal) => None,
+                    () = bt_tools::wait_for_cancellation(signal) => None,
                     response = response_future => {
                         if signal.is_cancelled() {
                             None
@@ -735,7 +712,8 @@ impl TurnLoop {
                 .as_ref()
                 .is_some_and(bt_core::CancellationSignal::is_cancelled)
             {
-                let mut result = cancelled_tool_result(&parsed);
+                let mut result =
+                    bt_tools::cancelled_tool_result(&parsed.tool_name, parsed.call_id.clone());
                 let mut message = tool_result_message(result.clone());
                 tool_lifecycle.tool_execution_finished(&mut result, &mut message)?;
                 outcome.messages.push(message);
@@ -978,66 +956,31 @@ impl TurnLoop {
             call_id = %tool_call.call_id,
             project_root = %project_root,
         );
-        let outcome = async {
-            let tool = self.tools.get(&tool_call.tool_name).ok_or_else(|| {
-                bt_core::BelltowerError::Unsupported(format!(
-                    "unknown tool `{}`",
-                    tool_call.tool_name
-                ))
-            })?;
-            let interrupt_behavior = tool.spec().metadata.interrupt_behavior;
-            if cancellation
-                .as_ref()
-                .is_some_and(bt_core::CancellationSignal::is_cancelled)
+        let context = ToolContext {
+            call_id: tool_call.call_id.clone(),
+            project_root: project_root.clone(),
+            session_id: Some(tool_call.session_id),
+            cancellation: cancellation.clone(),
+            expected_file_hash: if tool_call.tool_name == "write" {
+                file_versions.for_write(project_root, &tool_call.arguments)
+            } else {
+                None
+            },
+        };
+        match self
+            .tools
+            .invoke(&tool_call.tool_name, tool_call.arguments.clone(), context)
+            .instrument(tool_span)
+            .await
+        {
+            Ok(result)
+                if cancellation
+                    .as_ref()
+                    .is_some_and(bt_core::CancellationSignal::is_cancelled) =>
             {
-                return Ok(ToolExecutionOutcome::Cancelled(cancelled_tool_result(
-                    tool_call,
-                )));
+                ToolExecutionOutcome::Cancelled(result)
             }
-            let execution = tool.execute(
-                tool_call.arguments.clone(),
-                ToolContext {
-                    call_id: tool_call.call_id.clone(),
-                    project_root: project_root.clone(),
-                    session_id: Some(tool_call.session_id),
-                    cancellation: cancellation.clone(),
-                    expected_file_hash: if tool_call.tool_name == "write" {
-                        file_versions.for_write(project_root, &tool_call.arguments)
-                    } else {
-                        None
-                    },
-                },
-            );
-            if matches!(interrupt_behavior, ToolInterruptBehavior::Immediate)
-                && let Some(signal) = cancellation.as_ref()
-            {
-                return tokio::select! {
-                    biased;
-                    () = wait_for_cancellation(signal) => Ok(ToolExecutionOutcome::Cancelled(
-                        cancelled_tool_result(tool_call),
-                    )),
-                    result = execution => result.map(ToolExecutionOutcome::Finished),
-                };
-            }
-            let result = execution.await?;
-            if cancellation
-                .as_ref()
-                .is_some_and(bt_core::CancellationSignal::is_cancelled)
-            {
-                // WaitForCompletion retains the real terminal result. A
-                // TerminateProcess tool is responsible for returning its own
-                // cancellation result after stopping its process tree.
-                if matches!(interrupt_behavior, ToolInterruptBehavior::WaitForCompletion) {
-                    return Ok(ToolExecutionOutcome::Cancelled(result));
-                }
-                return Ok(ToolExecutionOutcome::Cancelled(result));
-            }
-            Ok(ToolExecutionOutcome::Finished(result))
-        }
-        .instrument(tool_span)
-        .await;
-        match outcome {
-            Ok(outcome) => outcome,
+            Ok(result) => ToolExecutionOutcome::Finished(result),
             Err(error) => ToolExecutionOutcome::Failed(error),
         }
     }

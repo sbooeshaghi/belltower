@@ -101,7 +101,7 @@ impl ToolExecutor for ShellTool {
             let cancellation_task = context.cancellation.clone().map(|signal| {
                 let token = cancellation_token.clone();
                 tokio::spawn(async move {
-                    wait_for_cancellation(&signal).await;
+                    crate::wait_for_cancellation(&signal).await;
                     token.cancel();
                 })
             });
@@ -220,12 +220,6 @@ fn bounded_text(text: &str) -> (String, bool) {
     let bounded = truncate_text(text, MAX_TOOL_RESULT_LINES, MAX_TOOL_RESULT_BYTES);
     let truncated = bounded != text;
     (bounded, truncated)
-}
-
-async fn wait_for_cancellation(signal: &bt_core::CancellationSignal) {
-    while !signal.is_cancelled() {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
 }
 
 #[cfg(windows)]

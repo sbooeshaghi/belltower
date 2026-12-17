@@ -67,9 +67,6 @@ pub(super) async fn execute_tool_call(
     let tool_span = tool_scope_span(session, branch_id, turn_id, tool_call);
     async {
         let tools = build_tool_registry(state, session, branch_id).await?;
-        let tool = tools.get(&tool_call.tool_name).ok_or_else(|| {
-            bt_core::BelltowerError::Tool(format!("unknown tool `{}`", tool_call.tool_name))
-        })?;
         let cancellation = turn_id
             .map(|turn_id| {
                 state.runtime.active_turn_cancellation_signal(
@@ -80,61 +77,19 @@ pub(super) async fn execute_tool_call(
             })
             .transpose()?
             .flatten();
-        let interrupt_behavior = tool.spec().metadata.interrupt_behavior;
-        if cancellation
-            .as_ref()
-            .is_some_and(bt_core::CancellationSignal::is_cancelled)
-        {
-            return Ok::<_, ApiError>(cancelled_tool_result(tool_call));
-        }
-        let execution = tool.execute(
-            tool_call.arguments.clone(),
-            ToolContext {
-                call_id: bt_core::ToolCallId::new(tool_call.call_id.clone()),
-                project_root: session.project_root.clone(),
-                session_id: Some(session.session_id),
-                cancellation: cancellation.clone(),
-                expected_file_hash,
-            },
-        );
-        if matches!(
-            interrupt_behavior,
-            bt_core::ToolInterruptBehavior::Immediate
-        ) && let Some(signal) = cancellation.as_ref()
-        {
-            return tokio::select! {
-                biased;
-                () = wait_for_cancellation(signal) => Ok(cancelled_tool_result(tool_call)),
-                result = execution => Ok(result?),
-            };
-        }
-        Ok(execution.await?)
+        let context = ToolContext {
+            call_id: bt_core::ToolCallId::new(tool_call.call_id.clone()),
+            project_root: session.project_root.clone(),
+            session_id: Some(session.session_id),
+            cancellation,
+            expected_file_hash,
+        };
+        Ok(tools
+            .invoke(&tool_call.tool_name, tool_call.arguments.clone(), context)
+            .await?)
     }
     .instrument(tool_span)
     .await
-}
-
-async fn wait_for_cancellation(signal: &bt_core::CancellationSignal) {
-    while !signal.is_cancelled() {
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-}
-
-pub(super) fn cancelled_tool_result(tool_call: &ToolCall) -> ToolResultEnvelope {
-    ToolResultEnvelope {
-        images: Vec::new(),
-        call_id: bt_core::ToolCallId::new(tool_call.call_id.clone()),
-        tool_name: tool_call.tool_name.clone(),
-        is_error: true,
-        output: serde_json::json!({
-            "error": {
-                "code": "cancelled",
-                "message": "tool execution cancelled before completion"
-            },
-            "cancelled": true
-        }),
-        duration_ms: None,
-    }
 }
 
 pub(super) fn tool_execution_error_result(

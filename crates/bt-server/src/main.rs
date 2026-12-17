@@ -72,9 +72,8 @@ use crate::operator_routes::{
 };
 use crate::session_tools::try_build_ask_response;
 use crate::tool_execution::{
-    ServerTurnAdapters, build_tool_registry, cancelled_tool_result, execute_tool_call,
-    format_shell_command_output, resolve_tool_after_approval, session_scope_span,
-    tool_execution_error_result,
+    ServerTurnAdapters, build_tool_registry, execute_tool_call, format_shell_command_output,
+    resolve_tool_after_approval, session_scope_span, tool_execution_error_result,
 };
 
 const DEFAULT_TRANSCRIPT_PAGE_LIMIT: usize = 200;
@@ -1443,7 +1442,10 @@ async fn run_resumed_approval_turn(
     let started = Instant::now();
     let tool_result =
         if cancellation.is_cancelled() || state.runtime.is_cancelled(turn_session.session_id)? {
-            cancelled_tool_result(&resumable.tool_call)
+            bt_tools::cancelled_tool_result(
+                &resumable.tool_call.tool_name,
+                bt_core::ToolCallId::new(resumable.tool_call.call_id.clone()),
+            )
         } else {
             match resolve_tool_after_approval(
                 &state,

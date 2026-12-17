@@ -13,7 +13,7 @@ pub use catalogue::CatalogueTool;
 pub use file_versions::FileVersions;
 pub use filesystem::{EditTool, ListTool, ReadTool, SearchTool, WriteTool};
 pub use mutation::with_file_mutation_queue;
-pub use registry::BuiltInToolRegistry;
+pub use registry::{BuiltInToolRegistry, cancelled_tool_result, wait_for_cancellation};
 pub use shell::ShellTool;
 pub use text::{MAX_TOOL_RESULT_BYTES, MAX_TOOL_RESULT_LINES, truncate_text};
 pub use web::{

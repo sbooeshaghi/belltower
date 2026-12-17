@@ -575,7 +575,7 @@ impl TurnOrchestrator<'_> {
         let model = &summarization.summarizer_model;
         let thinking = tokio::select! {
             biased;
-            () = wait_for_cancellation(cancellation) => return Ok(None),
+            () = bt_tools::wait_for_cancellation(cancellation) => return Ok(None),
             value = thinking_cache.get_or_init(|| async {
                 let advertised = if profile == "openrouter" {
                     let discovery = async {
@@ -633,7 +633,7 @@ impl TurnOrchestrator<'_> {
         )?;
         let admitted = tokio::select! {
             biased;
-            () = wait_for_cancellation(cancellation) => false,
+            () = bt_tools::wait_for_cancellation(cancellation) => false,
             result = self
             .runtime
             .admit_provider_request(
@@ -857,7 +857,7 @@ impl TurnOrchestrator<'_> {
                     let execution = self.runtime.execution_for_settings(&turn_session)?;
                     let tools = if !execution.tools_enabled { BuiltInToolRegistry::default() } else { tokio::select! {
                         tools = adapters.build_tool_registry(&turn_session, current_branch.branch_id) => tools?,
-                        () = wait_for_cancellation(&cancellation) => return Ok(None),
+                        () = bt_tools::wait_for_cancellation(&cancellation) => return Ok(None),
                     }};
                     let instructions = if execution.load_instructions {
                         self.runtime.resolve_instructions(Some(&turn_session.project_root)).await?
@@ -868,7 +868,7 @@ impl TurnOrchestrator<'_> {
                     execution.validate_model(&connection, &model_id)?;
                     let provider = tokio::select! {
                         provider = adapters.provider_for_connection(&connection) => provider?,
-                        () = wait_for_cancellation(&cancellation) => return Ok(None),
+                        () = bt_tools::wait_for_cancellation(&cancellation) => return Ok(None),
                     };
                     // Freeze the catalog row for this admitted turn, including all tool rounds.
                     // A cold process refreshes the existing picker cache; automatic routing
@@ -1297,7 +1297,7 @@ async fn preflight_with_cancellation<T>(
     tokio::pin!(preflight);
     tokio::select! {
         biased;
-        () = wait_for_cancellation(cancellation) => {
+        () = bt_tools::wait_for_cancellation(cancellation) => {
             if summarizing.load(std::sync::atomic::Ordering::Relaxed) {
                 preflight.await.map(|_| None)
             } else { Ok(None) }
@@ -1305,12 +1305,6 @@ async fn preflight_with_cancellation<T>(
         result = &mut preflight => {
             if cancellation.is_cancelled() { Ok(None) } else { result }
         }
-    }
-}
-
-async fn wait_for_cancellation(signal: &bt_core::CancellationSignal) {
-    while !signal.is_cancelled() {
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 }
 
@@ -1323,7 +1317,7 @@ where
 {
     tokio::select! {
         biased;
-        () = wait_for_cancellation(cancellation) => None,
+        () = bt_tools::wait_for_cancellation(cancellation) => None,
         collected = collection => {
             if cancellation.is_cancelled() {
                 None
