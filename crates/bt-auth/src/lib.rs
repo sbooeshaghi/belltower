@@ -1,14 +1,9 @@
 #![forbid(unsafe_code)]
 
 pub mod account;
-mod chatgpt;
 mod store;
 pub mod vault;
 
-pub use chatgpt::{
-    ChatGptDeviceCodeSession, ChatGptLoginOptions, OPENAI_CHATGPT_CLIENT_ID, OPENAI_CHATGPT_ISSUER,
-    refresh_chatgpt_token_bundle,
-};
 #[cfg(feature = "keychain-backend")]
 pub use store::KeychainStore;
 pub use store::{
@@ -156,17 +151,7 @@ impl CredentialResolver {
         if connection.account_only() || account_key.is_some() {
             return Ok(account_key);
         }
-        if let Some(credential) = self.resolve_from_auth_store_fresh(connection).await? {
-            return Ok(Some(credential));
-        }
-
-        for source in &connection.auth_sources {
-            if let Some(credential) = self.resolve_source(connection, source)? {
-                return Ok(Some(credential));
-            }
-        }
-
-        Ok(None)
+        self.resolve(connection)
     }
 
     pub fn resolve_api_key(
@@ -227,58 +212,6 @@ impl CredentialResolver {
             .filter(|c| c.is_local()))
     }
 
-    async fn resolve_from_auth_store_fresh(
-        &self,
-        connection: &ConnectionDescriptor,
-    ) -> Result<Option<ResolvedCredential>> {
-        let Some(mut credential) = self.resolve_from_auth_store(connection)? else {
-            return Ok(None);
-        };
-
-        if chatgpt_refresh_needed(connection, &credential)? {
-            // ChatGPT rotates refresh tokens on use: two concurrent refreshes
-            // burn the stored refresh token permanently. Serialize per
-            // provider, then re-check — the winner of the race has usually
-            // already refreshed by the time a waiter acquires the lock.
-            let refresh_lock = oauth_refresh_lock(connection.id.0.as_str());
-            let _refresh_guard = refresh_lock.lock().await;
-            credential = match self.resolve_from_auth_store(connection)? {
-                Some(credential) => credential,
-                None => return Ok(None),
-            };
-            if chatgpt_refresh_needed(connection, &credential)? {
-                if let Err(error) = refresh_chatgpt_token_bundle(
-                    ChatGptLoginOptions::for_provider(connection.id.to_string())
-                        .with_shared_store(self.store.clone()),
-                )
-                .await
-                {
-                    if let Some(reloaded) = self.resolve_from_auth_store(connection)?
-                        && reloaded_chatgpt_credential_is_usable(
-                            connection,
-                            &credential,
-                            &reloaded,
-                        )?
-                    {
-                        return Ok(Some(reloaded));
-                    }
-                    return Err(error);
-                }
-                credential = match self.resolve_from_auth_store(connection)? {
-                    Some(credential) => credential,
-                    None => {
-                        return Err(BelltowerError::Auth(format!(
-                            "refreshed ChatGPT credentials for `{}` but no credential was reloaded from the auth store",
-                            connection.id
-                        )));
-                    }
-                };
-            }
-        }
-
-        Ok(Some(credential))
-    }
-
     fn resolve_source(
         &self,
         connection: &ConnectionDescriptor,
@@ -317,35 +250,6 @@ impl CredentialResolver {
             ParsedSource::Special(_) => Ok(None),
         }
     }
-}
-
-/// Process-wide per-provider lock serializing OAuth token refreshes.
-fn oauth_refresh_lock(provider: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
-    static LOCKS: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
-    > = std::sync::OnceLock::new();
-    LOCKS
-        .get_or_init(Default::default)
-        .lock()
-        .expect("oauth refresh lock registry poisoned")
-        .entry(provider.to_owned())
-        .or_default()
-        .clone()
-}
-
-fn reloaded_chatgpt_credential_is_usable(
-    connection: &ConnectionDescriptor,
-    previous: &ResolvedCredential,
-    reloaded: &ResolvedCredential,
-) -> Result<bool> {
-    if connection.provider != "openai-chatgpt"
-        || reloaded.kind != CredentialKind::OAuthToken
-        || (reloaded.secret == previous.secret
-            && reloaded.refresh_secret == previous.refresh_secret)
-    {
-        return Ok(false);
-    }
-    Ok(!chatgpt_refresh_needed(connection, reloaded)?)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -539,29 +443,6 @@ pub fn clear_credentials(
     configured_credential_store(explicit_mode)?
         .store()
         .delete(provider)
-}
-
-fn chatgpt_refresh_needed(
-    connection: &ConnectionDescriptor,
-    credential: &ResolvedCredential,
-) -> Result<bool> {
-    if connection.provider != "openai-chatgpt"
-        || credential.kind != CredentialKind::OAuthToken
-        || credential.refresh_secret.is_none()
-    {
-        return Ok(false);
-    }
-
-    match chatgpt::access_token_refresh_required(
-        &credential.secret,
-        std::time::Duration::from_secs(300),
-    ) {
-        Ok(refresh_required) => Ok(refresh_required),
-        // ChatGPT access-token shape is an external contract. If it becomes
-        // opaque or otherwise unreadable, prefer the refresh token over
-        // attempting provider calls with a credential we cannot prove fresh.
-        Err(_) => Ok(true),
-    }
 }
 
 fn parse_source(source: &str) -> ParsedSource {
@@ -818,11 +699,9 @@ fn extract_secret(value: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CredentialInput, CredentialResolver, CredentialStore, FileAuthStore, ResolvedCredential,
-        extract_secret, reloaded_chatgpt_credential_is_usable, resolve_secret_spec,
+        CredentialInput, CredentialResolver, CredentialStore, FileAuthStore, extract_secret,
+        resolve_secret_spec,
     };
-    use base64::Engine;
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use bt_core::{
         ConnectionDescriptor, ConnectionId, CredentialKind, CredentialMetadata, Credentials,
         RuntimeCredential,
@@ -887,46 +766,6 @@ mod tests {
             target.endpoint = endpoint.into();
             assert!(target.model_connection(Some("lab/chat")).is_none());
         }
-    }
-
-    fn chatgpt_connection() -> ConnectionDescriptor {
-        ConnectionDescriptor {
-            id: ConnectionId::new("chatgpt"),
-            provider: "openai-chatgpt".to_owned(),
-            base_url: Url::parse("https://chatgpt.com/backend-api").expect("url"),
-            default_model: "gpt-5.4-mini".to_owned(),
-            auth_methods: Vec::new(),
-            auth_sources: vec!["auth-store".to_owned()],
-            model_fallbacks: Vec::new(),
-            discoverable_model_selectors: Vec::new(),
-        }
-    }
-
-    fn oauth_credential(access_token: String, refresh_token: &str) -> ResolvedCredential {
-        ResolvedCredential {
-            provider: "chatgpt".to_owned(),
-            kind: CredentialKind::OAuthToken,
-            source: "auth store".to_owned(),
-            tried_sources: Vec::new(),
-            secret: access_token,
-            refresh_secret: Some(refresh_token.to_owned()),
-            metadata: CredentialMetadata::default(),
-        }
-    }
-
-    fn fake_jwt(claims: serde_json::Value) -> String {
-        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"none","typ":"JWT"}"#);
-        let payload = URL_SAFE_NO_PAD
-            .encode(serde_json::to_vec(&claims).expect("serialize fake token claims"));
-        format!("{header}.{payload}.signature")
-    }
-
-    fn fake_access_token(exp_offset_secs: i64) -> String {
-        let now_epoch = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs() as i64;
-        fake_jwt(json!({ "exp": now_epoch + exp_offset_secs, "chatgpt_account_id": "acct" }))
     }
 
     #[test]
@@ -1171,8 +1010,8 @@ mod tests {
         assert!(store.load("openai").expect("load after delete").is_none());
     }
 
-    #[test]
-    fn runtime_credential_maps_oauth_tokens_from_auth_store() {
+    #[tokio::test]
+    async fn runtime_credential_maps_oauth_tokens_from_auth_store() {
         let (_temp, store) = temp_store();
         store
             .store_credentials_sync(
@@ -1198,6 +1037,16 @@ mod tests {
             .expect("resolve runtime credential")
             .expect("credential");
 
+        let mut connection = test_connection(Vec::new());
+        connection.base_url = Url::parse("http://127.0.0.1:1/v1").unwrap();
+        assert_eq!(
+            resolver
+                .resolve_runtime_credential_fresh(&connection)
+                .await
+                .unwrap()
+                .as_ref(),
+            Some(&credential)
+        );
         assert_eq!(
             credential,
             RuntimeCredential::BearerToken {
@@ -1214,48 +1063,19 @@ mod tests {
     }
 
     #[test]
-    fn chatgpt_refresh_failure_can_use_newer_fresh_store_credential() {
-        let connection = chatgpt_connection();
-        let previous = oauth_credential(fake_access_token(-60), "refresh-token-0");
-        let reloaded = oauth_credential(fake_access_token(3600), "refresh-token-1");
-
-        assert!(
-            reloaded_chatgpt_credential_is_usable(&connection, &previous, &reloaded)
-                .expect("reload check")
-        );
-    }
-
-    #[test]
-    fn chatgpt_refresh_failure_rejects_unchanged_or_stale_store_credential() {
-        let connection = chatgpt_connection();
-        let previous = oauth_credential(fake_access_token(-60), "refresh-token-0");
-        let unchanged = previous.clone();
-        let still_stale = oauth_credential(fake_access_token(-30), "refresh-token-1");
-
-        assert!(
-            !reloaded_chatgpt_credential_is_usable(&connection, &previous, &unchanged)
-                .expect("unchanged reload check")
-        );
-        assert!(
-            !reloaded_chatgpt_credential_is_usable(&connection, &previous, &still_stale)
-                .expect("stale reload check")
-        );
-    }
-
-    #[test]
     fn auth_store_round_trips_oauth_bundle_metadata() {
         let (_temp, store) = temp_store();
         let metadata = CredentialMetadata {
             api_key_target: None,
-            account_id: Some("acct-chatgpt".to_owned()),
+            account_id: Some("acct-lab".to_owned()),
             plan_type: Some("plus".to_owned()),
             workspace_id: Some("ws-main".to_owned()),
         };
         store
             .store_credentials_sync(
-                "openai-chatgpt",
+                "lab",
                 Credentials {
-                    provider: "openai-chatgpt".to_owned(),
+                    provider: "lab".to_owned(),
                     kind: CredentialKind::OAuthToken,
                     secret: "oauth-access".to_owned(),
                     refresh_secret: Some("oauth-refresh".to_owned()),
@@ -1264,7 +1084,7 @@ mod tests {
             )
             .expect("store oauth bundle");
         let stored = store
-            .get_credentials_sync("openai-chatgpt")
+            .get_credentials_sync("lab")
             .expect("load")
             .expect("credential");
         assert_eq!(stored.kind, CredentialKind::OAuthToken);

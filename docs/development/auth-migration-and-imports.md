@@ -10,22 +10,20 @@ Related docs:
 - [`./provider-auth-compatibility-matrix.md`](./provider-auth-compatibility-matrix.md)
 - [`../../AGENTS.md`](../../AGENTS.md)
 
-## 1. Current Ground Truth
+## 1. Current credential boundaries
 
-Today Belltower runtime support includes one distinct subscription-backed path, while the auth substrate remains broader than the current runtime set:
+Use `belltower provider connect <connection>` for a supported API-key
+connection. Belltower checks provider support before asking for a key or
+executing a credential command. A private local model needs no provider key.
 
-- literal secret storage
-- environment variable references
-- shell command references
-- refreshable OAuth token bundles with account metadata in Belltower's own `auth.json` store
-- a first distinct subscription-backed login path for `chatgpt` via device-code OAuth
+`bt-auth` resolves literal keys, environment references and command references
+through the configured credential store. It can also store bearer tokens with
+refresh secrets and account metadata. Only adapters that accept bearer
+credentials can use them. Storage alone does not imply automatic token renewal.
 
-Those credentials live behind the `bt-auth` storage seam and are resolved by
-`bt-auth`.
-For ChatGPT specifically, Belltower now also has the separate provider/runtime path needed to validate, discover models, refresh tokens, and stream real completions.
-Under the foundation plan, `bt-auth` now also has pluggable storage backends
-for ephemeral env-var resolution and feature-gated keychain storage, plus
-centralized operator-facing backend selection and precedence.
+`belltower login --device-auth` signs in to OpenSci. Codex and Claude Code
+manage their own subscription credentials. To capture a session from either
+application, use `bt-record`. See the [provider compatibility matrix](./provider-auth-compatibility-matrix.md).
 
 ## 2. What We Can Import Safely
 
@@ -63,14 +61,6 @@ If Belltower later supports subscription-backed or OAuth-backed providers, the r
 - store refreshable credentials in Belltower's auth store
 - document the runtime boundary clearly
 - do not overload existing API-key providers with different semantics
-
-Current example:
-
-- `chatgpt` uses a distinct `openai-chatgpt` provider id plus device-code OAuth login
-- the credential can be acquired and refreshed in Belltower's auth store
-- the runtime/provider path is implemented separately against the ChatGPT Codex backend rather than overloaded into the generic OpenAI API-key path
-
-That is how `pi` and Hermes keep the UX simple without lying about provider behavior.
 
 ## 5. Required Import Behavior
 

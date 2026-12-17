@@ -6,11 +6,11 @@ use super::launcher::{
     sibling_binary_is_fresh_for, workspace_helper_mode_for,
 };
 use super::{
-    ConnectionChoice, ConnectionPromptMode, auth_methods_support_device_code_login,
-    connection_needs_auth_setup, connection_needs_launch_setup, connection_prompt_allows,
-    connection_support_label, connection_supported, connection_supports_api_key_login,
-    doctor_connection_detail, headless_display_name, render_headless_assistant_output,
-    resolve_local_model_selection, resolve_secret_input, should_fallback_to_local_connection,
+    ConnectionPromptMode, connection_needs_auth_setup, connection_needs_launch_setup,
+    connection_prompt_allows, connection_support_label, connection_supported,
+    connection_supports_api_key_login, doctor_connection_detail, headless_display_name,
+    render_headless_assistant_output, resolve_local_model_selection, resolve_secret_input,
+    should_fallback_to_local_connection,
 };
 use axum::routing::get;
 use axum::{Json, Router, serve};
@@ -271,8 +271,8 @@ fn auth_setup_detection_only_triggers_for_missing_auth_states() {
 #[test]
 fn implicit_remote_default_can_fallback_to_local_when_not_ready() {
     let readiness = ConnectionReadinessInspection {
-        connection_id: ConnectionId::new("chatgpt"),
-        provider: "openai-chatgpt".to_owned(),
+        connection_id: ConnectionId::new("gateway"),
+        provider: "openai-compatible".to_owned(),
         default_model: "gpt-5.4-mini".to_owned(),
         auth_methods: Vec::new(),
         auth_state: bt_core::ConnectionAuthState::Configured,
@@ -287,12 +287,12 @@ fn implicit_remote_default_can_fallback_to_local_when_not_ready() {
 
     assert!(should_fallback_to_local_connection(
         false,
-        &ConnectionId::new("chatgpt"),
+        &ConnectionId::new("gateway"),
         &readiness
     ));
     assert!(!should_fallback_to_local_connection(
         true,
-        &ConnectionId::new("chatgpt"),
+        &ConnectionId::new("gateway"),
         &readiness
     ));
     assert!(!should_fallback_to_local_connection(
@@ -305,8 +305,8 @@ fn implicit_remote_default_can_fallback_to_local_when_not_ready() {
 #[test]
 fn implicit_remote_missing_auth_remains_local_fallback_eligible() {
     let readiness = ConnectionReadinessInspection {
-        connection_id: ConnectionId::new("chatgpt"),
-        provider: "openai-chatgpt".to_owned(),
+        connection_id: ConnectionId::new("gateway"),
+        provider: "openai-compatible".to_owned(),
         default_model: "gpt-5.4-mini".to_owned(),
         auth_methods: Vec::new(),
         auth_state: bt_core::ConnectionAuthState::Missing,
@@ -321,11 +321,11 @@ fn implicit_remote_missing_auth_remains_local_fallback_eligible() {
 
     assert!(should_fallback_to_local_connection(
         false,
-        &ConnectionId::new("chatgpt"),
+        &ConnectionId::new("gateway"),
         &readiness
     ));
     assert!(connection_needs_launch_setup(
-        &ConnectionId::new("chatgpt"),
+        &ConnectionId::new("gateway"),
         &readiness
     ));
 }
@@ -333,8 +333,8 @@ fn implicit_remote_missing_auth_remains_local_fallback_eligible() {
 #[test]
 fn launch_readiness_timeout_does_not_force_setup() {
     let readiness = ConnectionReadinessInspection {
-        connection_id: ConnectionId::new("chatgpt"),
-        provider: "openai-chatgpt".to_owned(),
+        connection_id: ConnectionId::new("gateway"),
+        provider: "openai-compatible".to_owned(),
         default_model: "gpt-5.4-mini".to_owned(),
         auth_methods: Vec::new(),
         auth_state: bt_core::ConnectionAuthState::Configured,
@@ -349,11 +349,11 @@ fn launch_readiness_timeout_does_not_force_setup() {
 
     assert!(should_fallback_to_local_connection(
         false,
-        &ConnectionId::new("chatgpt"),
+        &ConnectionId::new("gateway"),
         &readiness
     ));
     assert!(!connection_needs_launch_setup(
-        &ConnectionId::new("chatgpt"),
+        &ConnectionId::new("gateway"),
         &readiness
     ));
 }
@@ -387,80 +387,38 @@ fn doctor_connection_detail_reports_resolved_backend_and_tried_order() {
 }
 
 #[test]
-fn runnable_prompt_excludes_unimplemented_providers() {
-    let supported = ConnectionChoice {
-        id: ConnectionId::new("openai"),
-        provider: "openai-compatible".to_owned(),
-        default_model: "o4-mini".to_owned(),
-        ready: true,
-        supported: true,
-        auth_required: true,
-        api_key_login_supported: true,
-        device_code_login_supported: false,
-        recommended: true,
-        status: "ready".to_owned(),
-    };
-    let planned = ConnectionChoice {
-        id: ConnectionId::new("vertex"),
-        provider: "google-vertex".to_owned(),
-        default_model: "gemini-2.5-pro".to_owned(),
-        ready: false,
-        supported: false,
-        auth_required: true,
-        api_key_login_supported: false,
-        device_code_login_supported: false,
-        recommended: false,
-        status: "planned".to_owned(),
-    };
-
+fn provider_picker_excludes_unsupported_connections_before_probing_and_keeps_disconnect() {
+    let mut connection = test_connection("openai-compatible");
+    connection.auth_sources = vec!["env:LAB_KEY".into()];
     assert!(connection_prompt_allows(
         ConnectionPromptMode::Runnable,
-        &supported
+        &connection
     ));
-    assert!(!connection_prompt_allows(
-        ConnectionPromptMode::Runnable,
-        &planned
-    ));
-}
-
-#[test]
-fn login_prompt_excludes_local_connections() {
-    let local = ConnectionChoice {
-        id: ConnectionId::new("local"),
-        provider: "openai-compatible".to_owned(),
-        default_model: "qwen3:latest".to_owned(),
-        ready: true,
-        supported: true,
-        auth_required: false,
-        api_key_login_supported: false,
-        device_code_login_supported: false,
-        recommended: true,
-        status: "local backend ready".to_owned(),
-    };
-    assert!(!connection_prompt_allows(
-        ConnectionPromptMode::Loginable,
-        &local
-    ));
-}
-
-#[test]
-fn login_prompt_allows_planned_device_code_connections() {
-    let chatgpt = ConnectionChoice {
-        id: ConnectionId::new("chatgpt"),
-        provider: "openai-chatgpt".to_owned(),
-        default_model: "gpt-5.4-mini".to_owned(),
-        ready: false,
-        supported: false,
-        auth_required: true,
-        api_key_login_supported: false,
-        device_code_login_supported: true,
-        recommended: false,
-        status: "planned".to_owned(),
-    };
     assert!(connection_prompt_allows(
         ConnectionPromptMode::Loginable,
-        &chatgpt
+        &connection
     ));
+    connection.id = ConnectionId::new("local");
+    assert!(!connection_prompt_allows(
+        ConnectionPromptMode::Loginable,
+        &connection
+    ));
+    for provider in ["google-vertex", "openai-chatgpt", "claude-cli"] {
+        connection.id = ConnectionId::new(provider);
+        connection.provider = provider.into();
+        assert!(!connection_prompt_allows(
+            ConnectionPromptMode::Runnable,
+            &connection
+        ));
+        assert!(!connection_prompt_allows(
+            ConnectionPromptMode::Loginable,
+            &connection
+        ));
+        assert!(connection_prompt_allows(
+            ConnectionPromptMode::Logout,
+            &connection
+        ));
+    }
 }
 
 #[test]
@@ -480,27 +438,11 @@ fn api_key_login_support_follows_declared_auth_methods() {
     }];
     oauth.auth_sources = vec!["auth_store".to_owned()];
     assert!(!connection_supports_api_key_login(&oauth));
-}
-
-#[test]
-fn device_code_login_support_follows_declared_auth_methods() {
-    let oauth_methods = vec![ConnectionAuthMethodDescriptor {
-        id: "chatgpt_device_code".to_owned(),
-        kind: AuthMethodKind::OAuthDeviceCode,
-        label: "ChatGPT device code".to_owned(),
-        source_hint: Some("auth_store".to_owned()),
-        supports_refresh: true,
-    }];
-    assert!(auth_methods_support_device_code_login(&oauth_methods));
-    assert!(!auth_methods_support_device_code_login(&[
-        ConnectionAuthMethodDescriptor {
-            id: "openai_api_key".to_owned(),
-            kind: AuthMethodKind::ApiKey,
-            label: "API key".to_owned(),
-            source_hint: None,
-            supports_refresh: false,
-        }
-    ]));
+    oauth.auth_methods[0].kind = AuthMethodKind::OAuthDeviceCode;
+    assert!(!connection_supports_api_key_login(&oauth));
+    // A separate, explicitly declared API key still works for custom connections.
+    oauth.auth_methods.push(api_key_auth_method());
+    assert!(connection_supports_api_key_login(&oauth));
 }
 
 #[test]
