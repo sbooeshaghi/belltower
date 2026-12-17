@@ -29,7 +29,12 @@ use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use reqwest::{Client as HttpClient, Method, RequestBuilder, Response, StatusCode};
 use std::fs;
 use std::pin::Pin;
+use std::time::Duration;
 use url::Url;
+
+// Bound one interactive read, including its response body. Keep this off the
+// shared client so streams, bulk exports and admitted work can run longer.
+const INTERACTIVE_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub enum ClientError {
@@ -201,7 +206,10 @@ impl BelltowerClient {
     /// # Remote client-safe
     pub async fn health(&self) -> Result<HealthResponse> {
         Ok(self
-            .send_checked(self.request_without_auth(Method::GET, "health")?)
+            .send_checked(
+                self.request_without_auth(Method::GET, "health")?
+                    .timeout(INTERACTIVE_READ_TIMEOUT),
+            )
             .await?
             .json()
             .await?)
@@ -210,7 +218,7 @@ impl BelltowerClient {
     /// # Remote client-safe
     pub async fn server_info(&self) -> Result<ServerInfoResponse> {
         Ok(self
-            .send_checked(self.request(Method::GET, "server/info")?)
+            .send_checked(self.interactive_get("server/info")?)
             .await?
             .json()
             .await?)
@@ -283,7 +291,7 @@ impl BelltowerClient {
     /// # Remote client-safe
     pub async fn list_chats(&self) -> Result<ListSessionsResponse> {
         Ok(self
-            .send_checked(self.request(Method::GET, "chats")?)
+            .send_checked(self.interactive_get("chats")?)
             .await?
             .json()
             .await?)
@@ -292,7 +300,7 @@ impl BelltowerClient {
     /// # Remote client-safe
     pub async fn list_sessions(&self) -> Result<ListSessionsResponse> {
         Ok(self
-            .send_checked(self.request(Method::GET, "sessions")?)
+            .send_checked(self.interactive_get("sessions")?)
             .await?
             .json()
             .await?)
@@ -304,7 +312,7 @@ impl BelltowerClient {
         session_id: SessionId,
     ) -> Result<SessionInspectionResponse> {
         Ok(self
-            .send_checked(self.request(Method::GET, &format!("sessions/{session_id}"))?)
+            .send_checked(self.interactive_get(&format!("sessions/{session_id}"))?)
             .await?
             .json()
             .await?)
@@ -571,7 +579,7 @@ impl BelltowerClient {
         session_id: SessionId,
         last_event_id: Option<i64>,
     ) -> Result<SessionEventsResponse> {
-        let mut request = self.request(Method::GET, &format!("sessions/{session_id}/events"))?;
+        let mut request = self.interactive_get(&format!("sessions/{session_id}/events"))?;
         if let Some(last_event_id) = last_event_id {
             request = request.header("last-event-id", last_event_id.to_string());
         }
@@ -687,7 +695,7 @@ impl BelltowerClient {
     /// # Remote client-safe
     pub async fn session_queue(&self, session_id: SessionId) -> Result<SessionQueueResponse> {
         Ok(self
-            .send_checked(self.request(Method::GET, &format!("sessions/{session_id}/queue"))?)
+            .send_checked(self.interactive_get(&format!("sessions/{session_id}/queue"))?)
             .await?
             .json()
             .await?)
@@ -898,7 +906,7 @@ impl BelltowerClient {
                 .unwrap_or_default()
         );
         Ok(self
-            .send_checked(self.request(Method::GET, &path)?)
+            .send_checked(self.interactive_get(&path)?)
             .await?
             .json()
             .await?)
@@ -919,7 +927,7 @@ impl BelltowerClient {
                 .unwrap_or_default()
         );
         Ok(self
-            .send_checked(self.request(Method::GET, &path)?)
+            .send_checked(self.interactive_get(&path)?)
             .await?
             .json()
             .await?)
@@ -928,7 +936,7 @@ impl BelltowerClient {
     /// # Remote client-safe
     pub async fn branches(&self, session_id: SessionId) -> Result<BranchesResponse> {
         Ok(self
-            .send_checked(self.request(Method::GET, &format!("sessions/{session_id}/branches"))?)
+            .send_checked(self.interactive_get(&format!("sessions/{session_id}/branches"))?)
             .await?
             .json()
             .await?)
@@ -1017,7 +1025,7 @@ impl BelltowerClient {
     /// # Remote client-safe
     pub async fn connections(&self) -> Result<ConnectionsResponse> {
         Ok(self
-            .send_checked(self.request(Method::GET, "connections")?)
+            .send_checked(self.interactive_get("connections")?)
             .await?
             .json()
             .await?)
@@ -1098,9 +1106,7 @@ impl BelltowerClient {
         connection_id: &bt_core::ConnectionId,
     ) -> Result<ConnectionModelsResponse> {
         Ok(self
-            .send_checked(
-                self.request(Method::GET, &format!("models/connections/{connection_id}"))?,
-            )
+            .send_checked(self.interactive_get(&format!("models/connections/{connection_id}"))?)
             .await?
             .json()
             .await?)
@@ -1132,6 +1138,12 @@ impl BelltowerClient {
             );
         }
         Ok(headers)
+    }
+
+    fn interactive_get(&self, path: &str) -> Result<RequestBuilder> {
+        Ok(self
+            .request(Method::GET, path)?
+            .timeout(INTERACTIVE_READ_TIMEOUT))
     }
 
     fn request(&self, method: Method, path: &str) -> Result<reqwest::RequestBuilder> {
