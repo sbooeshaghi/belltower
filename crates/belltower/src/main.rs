@@ -2402,8 +2402,7 @@ fn resolve_remote_model_selection(
 
 fn prompt_for_secret(connection_id: &ConnectionId) -> Result<String> {
     let prompt = format!("Enter API key for `{connection_id}`: ");
-    let secret = rpassword::prompt_password(prompt)
-        .map_err(|error| BelltowerError::Auth(error.to_string()))?;
+    let secret = bt_tui::read_secret(&prompt)?;
     let secret = secret.trim().to_owned();
     if secret.is_empty() {
         return Err(BelltowerError::Auth("API key cannot be empty".to_owned()));

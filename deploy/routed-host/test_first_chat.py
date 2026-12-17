@@ -181,14 +181,27 @@ def check(executable):
                 term.expect(draft)
                 term.send(b"\r")
                 term.expect(b"Choose a model provider")
-                term.send(b"openai\r")
-                term.expect(b"Connect your provider")
-                # A loopback provider cannot receive an OpenSci account key.
-                term.expect(b"Paste an API key")
+                def open_key_prompt():
+                    import termios
+                    term.send(b"openai\r")
+                    term.expect(b"Connect your provider")
+                    # A loopback provider cannot receive an OpenSci account key.
+                    term.expect(b"Paste an API key")
+                    term.send(b"\r")
+                    term.expect(b"Enter API key for")
+                    # A password manager can paste as soon as the prompt appears.
+                    assert not termios.tcgetattr(term.fd)[3] & termios.ECHO
+
+                open_key_prompt()
+                term.send(b"\x1b[200~cancelled-fixture-key\r\n\x1b[201~")
+                term.send(b"\x1b")
+                assert b"cancelled-fixture-key" not in term.expect(draft)
+                assert not provider.requests
                 term.send(b"\r")
-                term.expect(b"Enter API key for")
+                term.expect(b"Choose a model provider")
+                open_key_prompt()
                 term.send(b"fixture-model-key\r")
-                term.expect(b"Choose a model")
+                assert b"fixture-model-key" not in term.expect(b"Choose a model")
                 term.send(b"\r")
                 term.expect(b"\x1b[?2004h")
                 term.expect(draft)
