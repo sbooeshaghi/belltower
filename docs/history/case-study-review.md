@@ -15,8 +15,8 @@ It exists to answer a practical question:
 This document should be read together with:
 
 - [`../architecture/overview.md`](../architecture/overview.md)
-- [`./target-implementation-goals.md`](./target-implementation-goals.md)
-- [`./subsystem-parity-matrix.md`](./subsystem-parity-matrix.md)
+- [`../planning/target-implementation-goals.md`](../planning/target-implementation-goals.md)
+- [`../planning/subsystem-parity-matrix.md`](../planning/subsystem-parity-matrix.md)
 
 It is not a design replacement.
 It is a case-study-based implementation guide.

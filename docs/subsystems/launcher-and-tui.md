@@ -52,8 +52,7 @@ The current operator contract is:
 - a normal launch reuses a running server after an authenticated compatibility
   check. A fresh helper needs a free journal. If it exits during startup,
   the launcher reports the exit immediately.
-- on an installed Linux host, verify the private server before offering first-run
-  account or provider setup. Report a port conflict or worker exit in the terminal
+- on an installed Linux host, verify OpenSci sign-in before starting the private service. Report a port conflict or worker exit in the terminal
   so the user can correct it and reopen the same workspace.
 - Sign in with ORCID in a local browser or on another device. SSH and headless Linux default to the second choice. Both show a URL and a code to compare. Escape cancels the challenge. If the code expires or the browser declines, choose how to request a new code. `belltower login status` verifies the installation without starting a challenge.
 - After sign-in, interactive launch goes straight to the composer. Check the selected model
@@ -69,6 +68,8 @@ The current operator contract is:
   recorded `session.error` to stderr in text mode and exits nonzero. Turns that end
   `awaiting_approval`/`awaiting_input` say so instead of printing nothing.
   `--json` skips setup prompts and writes `turn_status` and `errors` in the result on stdout. After argument parsing, a nonzero exit writes one `error` envelope on stderr, including for a failed OpenSci check.
+
+A cancelled `belltower run` exits 1. JSON output retains the turn status and reports a non-retryable `turn_cancelled` error on stderr. Plain output omits the cancelled answer. A completed provider refusal with no public text appears as “The model declined the request.”
 
 ## TUI Expectations
 
@@ -339,7 +340,7 @@ The best practical lessons here are:
 - interrupt and redirect semantics must be explicit
 - terminal ergonomics are a product feature, not an afterthought
 
-For a more current tmux-based comparison against installed `codex`, `claude`, `hermes`, and `pi`, see [`development/tui-reference-review-20260402.md`](../development/tui-reference-review-20260402.md).
+For a more current tmux-based comparison against installed `codex`, `claude`, `hermes`, and `pi`, see [`development/tui-reference-review-20260402.md`](../history/tui-reference-review-20260402.md).
 
 ## Interaction Model
 

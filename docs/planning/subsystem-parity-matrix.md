@@ -13,7 +13,7 @@ It should be used together with:
 - [`../architecture/overview.md`](../architecture/overview.md) for architectural decisions
 - [`./target-implementation-goals.md`](./target-implementation-goals.md) for requirements and milestone tests
 
-This is not a package list for marketing. It is the working map for implementation.
+Use this comparison to evaluate proposed capabilities. The [current system map](../architecture/system-map.md) records shipped components and the [journey checklist](../development/journeys.md) records tested behavior.
 
 ## 1. Product Boundary
 

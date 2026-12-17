@@ -1,8 +1,8 @@
 # Belltower
 
-An agent-generated figure can be hard to review when the question lives in one person's chat and the commands that produced it live in a terminal log.
+Run a scientific task in a chat, [invite a collaborator](docs/collaboration.md), and inspect the evidence behind the result. Choose your own model and work on your Mac or a remote host. OpenSci connects people to that host. The host runs tools and keeps the journal.
 
-Belltower is an open-source Rust harness built around a **session trace**. It records who asked for what, which model answered, the reasoning it disclosed, and the tools it ran. That history powers live chat, offline review, and evaluations. Each chat has a working folder on its host. Export the recorded activity from a chat and its subagents together as one `.bttrace`.
+Belltower is an open-source Rust harness built around a **session trace**. It records who asked for what, which model answered, the reasoning it disclosed, and the tools it ran. That history powers live chat, offline review, and evaluations. Each agent chat has a working folder on its host. Direct messages need neither a folder nor a model. Export the recorded activity from a chat and its subagents together as one `.bttrace`.
 
 **[Session trace specification](docs/session-trace.md)** · [Follow a multiplayer assay](docs/session-trace.md#a-multiplayer-assay) · [Download its trace](examples/recording/multiplayer-plate-reader.bttrace)
 

@@ -1,8 +1,6 @@
 # Belltower Architecture Overview
 
-## Design Document — v0.3
-
-### Summary
+[System diagram, responsibilities and platform support](system-map.md)
 
 Belltower is a standalone Rust agent harness. Its browser and terminal share a versioned HTTP API and server-sent event stream. Native Rust clients use `bt-client`. The runtime coordinates each turn, and the SQLite journal holds the history clients can replay. [Session trace specification](../session-trace.md) · [Module diagram](../../README.md#how-it-fits-together)
 
@@ -12,7 +10,7 @@ A live controller starts only after OpenSci verifies an installation session for
 
 On a temporary verification failure, the private HTTP controller closes active streams and refuses new requests with HTTP 503. A model call or tool already dispatched can record its outcome. Further dispatch requires a verified installation. Only the account check retries, within the existing access lifetime. A confirmed 401 removes the local sign-in. A different account or installation cannot take over the running controller.
 
-The [implementation plan](../planning/orcid-and-sandbox-audit-20261212.md) records the rollout and acceptance criteria.
+Local chat shortcuts are scoped to the verified profile. Opening an active Mac host also requires that the signed-in account match its recorded owner. See [account storage](../development/auth-storage.md).
 
 ## Collaborative execution
 
@@ -141,7 +139,7 @@ export stay in the native server. Container
 provisioning, data volumes and hosting are operator concerns. The controller binds submissions to the verified installation owner or the participant authenticated by the host gateway. This attribution survives queueing, replay and export.
 Child agents retain their distinct session and parent-turn identities.
 
-A desktop host runs the gateway, worker and journal on the owner's machine. The Mac opens its own workspaces on a private, authenticated loopback connection and loads the workspace UI from that gateway. Sharing a workspace enables OpenSci to verify ORCID identities and relay encrypted connections to it. Guests load the same workspace client from OpenSci and pin the certificate from the invitation. The host manages membership, effective provider credentials, files and execution history. An owner can save an encrypted key once for all of their signed-in hosts. [Desktop setup](../../deploy/desktop/README.md) · [Routed workspace design](../planning/routed-workspaces.md)
+A desktop host runs the gateway, worker and journal on the owner's machine. The Mac opens its own workspaces on a private, authenticated loopback connection and loads the workspace UI from that gateway. Sharing a workspace enables OpenSci to verify ORCID identities and relay encrypted connections to it. Guests load the same workspace client from OpenSci and pin the certificate from the invitation. The host manages membership, effective provider credentials, files and execution history. An owner can save an encrypted key once for all of their signed-in hosts. [Desktop setup](../../deploy/desktop/README.md) · [Routing and reconnects](routing.md)
 
 The Mac app uses `bt-hostctl` for the desktop gateway. On Linux, `linux_service.py` supervises the private host and optional OpenSci connection. It calls `bt-hostctl` to prepare container images when the owner enables isolated workspaces. The routed web client uses `bt-routed-client` (Rust compiled to WebAssembly) to carry the same workspace HTTP requests and event stream over a host-pinned TLS connection. The browser keeps the host session cookie inside that connection.
 

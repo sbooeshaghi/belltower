@@ -166,7 +166,7 @@ Expected result:
 
 Sign in on each machine with the same ORCID. Opening a chat and publishing a host are separate choices.
 
-1. In **Settings → API keys**, add a key for the intended provider and check its endpoint. You can also use [OpenSci API keys](https://opensci.chat/connect/keys).
+1. In **Settings → API keys**, add a key for the intended provider and check its endpoint. Use [OpenSci API keys](https://opensci.chat/connect/keys) to replace or remove existing keys.
 2. Your other signed-in hosts automatically use saved keys for the same provider ID, type and HTTPS endpoint. **Add another provider** saves a key for a service outside the list. Using it requires a matching provider on the host.
 3. Check the connection with `belltower credentials status search exa`. Use `belltower credentials disconnect search exa` to withdraw this installation’s access and `belltower credentials allow search exa` to reconnect it. Removing a saved account key affects every installation using it. To invalidate an exposed key, revoke it with its provider.
 

@@ -6,7 +6,7 @@ Belltower on Mac and in the browser uses the same chat interface. Each chat has 
 
 Choose **Apple silicon** or **Intel** on the [OpenSci download page](https://opensci.chat/download/#mac). Both ZIPs include the workspace runtime. Open the ZIP, move **Belltower.app** to **Applications**, and open it. The app requires macOS 13 or later. Both downloads are signed with Developer ID and notarized by Apple. [Mac CLI](https://opensci.chat/download/#mac-cli) · [Agent installation prompts](https://opensci.chat/download/#agent)
 
-On [GitHub Releases](https://github.com/sbooeshaghi/belltower/releases/latest), choose the ZIP ending in `-notarized.zip` for your chip. The ZIPs without that suffix are the original ad hoc previews. Verify your download against its matching `.zip.sha256` file.
+On [GitHub Releases](https://github.com/sbooeshaghi/belltower/releases), use the version listed on OpenSci and choose the ZIP ending in `-notarized.zip` for your chip. The ZIPs without that suffix are the original ad hoc previews. Verify your download against its matching `.zip.sha256` file.
 
 **Start on this Mac** by signing in with ORCID in your browser. Compare the device code and approve. Choose **Connect to LLM** and use an existing key, enter one or select a local model. Web search is optional. Sending before setup keeps the draft. A new chat in a worker gets a separate folder unless you choose one. Folders in one private volume share the same security boundary.
 

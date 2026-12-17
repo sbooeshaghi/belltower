@@ -1,4 +1,4 @@
-# Routed workspaces
+# OpenSci hosts and routing
 
 A guest signs in at the router's HTTPS address. The workspace owner's computer connects out to that same address. Its gateway checks invitations and chat membership and runs Belltower and Docker locally. All hosts share the router's DNS record and ORCID callback.
 
@@ -12,7 +12,7 @@ If your browser sign-in expires, choose **Sign in with ORCID** in the same tab. 
 
 A chat link allows the guest to open the right-hand browser and read or download files in that chat’s isolated folder, including in people-only chats. In an isolated AI chat the guest can also ask `@agent` to run tools. Host-native files, uploads and terminals remain private to authorized operators. The reader can follow the agent graph and usage, send messages and search chat history. The owner reviews tools and answers agent questions. To let other participants approve tools and work on shared files, invite them to a containerized workspace and include them in the chat audience.
 
-On a Mac, open the desktop app to work locally. Choose **Hosts → New sandbox** for isolated work. **Share via OpenSci** registers the computer through ORCID and connects it outbound. [Desktop app](../desktop/README.md)
+On a Mac, open the desktop app to work locally. In **New chat**, choose the host, open the folder picker and select **New isolated folder**. **Share via OpenSci** registers the computer through ORCID and connects it outbound. [Desktop app](../desktop/README.md)
 
 ### Manual operator enrollment
 
@@ -27,16 +27,17 @@ python3 deploy/routed-host/host.py enroll --state "$HOME/.belltower-host"
 Give the resulting pair of hashes to the router operator for enrollment. Keep the state directory on the host. Its identity directory contains the private key and enrollment credential. With Docker running, start the connector and leave it running while collaborators use the workspace.
 
 ```sh
+export BELLTOWER_ACCOUNT_ORIGIN=https://opensci.chat
 export BELLTOWER_ACCOUNT_DIR="$HOME/.belltower-host/opensci"
 target/debug/belltower login --device-auth
 python3 deploy/routed-host/host.py serve --state "$HOME/.belltower-host" \
-  --origin https://opensci.chat --owner YOUR-ORCID-ID \
+  --origin "$BELLTOWER_ACCOUNT_ORIGIN" --owner YOUR-ORCID-ID \
   --server target/debug/bt-server --image belltower-workspace --connection openrouter
 ```
 
 Open the printed link and sign in as the owner. If the signed-in account changes before approval, review the new identity and confirm again. For a chat invitation, open the people menu in that chat and choose **Invite to chat**. Give the link to one collaborator privately. They choose **Continue in browser** or **Open in Belltower**, sign in with their own ORCID if prompted, and review the scope before joining. A host invitation grants broader access. If the confirmation reply is lost, they can reopen the same link under the account that accepted it until the link expires or sharing stops. After joining, they can bookmark their chat and reconnect with the same account. Model and search keys are managed on the host in Settings.
 
-An existing manually enrolled Mac host can add `--device-port 0` to its usual `serve` command to enable direct desktop access. Keep the same state directory, owner, Docker engine and workspace image. The app verifies the loopback endpoint against the private host certificate before opening a workspace.
+Use the Mac app to initialize a desktop host. Direct desktop access requires an existing owner binding or a fresh state directory. Adding a device port to an unbound host with existing access data cannot establish ownership. The app checks the signed-in owner and verifies the loopback endpoint against the private host certificate.
 
 ## Run a router
 
@@ -51,9 +52,9 @@ Deploy the generated JavaScript and Wasm together with `transport.mjs`, `bootstr
 
 Set `BT_ROUTE_CONFIG` to the path of a private JSON file with `origin`, `environment` (`production` or `sandbox`), the ORCID application's `client_id` and `client_secret`, and a `hosts` object containing the enrolled hash pairs. Register `<origin>/auth/callback` with ORCID. Start `python3 deploy/routed-host/router.py` behind HTTPS. The default listener is `127.0.0.1:7426`. The router needs its own code, the built browser client, and the workspace UI assets.
 
-To allow self-service desktop hosting, set `host_registry` to a persistent, private SQLite file writable by the router and install OpenSSL. `hosts` can be empty. To let an existing manually enrolled host move into the app, map its fingerprint to its verified owner ORCID in an optional `host_owners` object. Keep the same router origin and registry volume across upgrades.
+Set `host_registry` to a persistent, private SQLite file writable by the router for native sign-in and account keys, including deployments with static host enrollment. Install OpenSSL for self-service desktop hosting. `hosts` can be empty. To let an existing manually enrolled host move into the app, map its fingerprint to its verified owner ORCID in an optional `host_owners` object. Keep the same router origin and registry volume across upgrades.
 
-Deploy the entire `deploy/routed-host` directory with its Python requirements, including `native_account.py` and the device approval page. The first key save creates a private 32-byte encryption key at `<host_registry>.keys`. Set `account_key_file` for a different private path. Back it up separately from the registry. Both are required to recover keys. The vault checks the signed-in installation and the exact endpoint at each lookup. All signed-in installations of the owner can use matching keys unless explicitly disconnected. The router and signed-in controller can read the current key. Set `BELLTOWER_ACCOUNT_ORIGIN` for a private HTTPS deployment and `BELLTOWER_ACCOUNT_CA_FILE` for a private CA.
+Deploy the entire `deploy/routed-host` directory with its Python requirements, including `native_account.py` and the device approval page. Preserve the relative layout of `deploy/reference-host/identity.py` and `deploy/reference-host/site_config.py` alongside it. The first key save creates a private 32-byte encryption key at `<host_registry>.keys`. Set `account_key_file` for a different private path. Back it up separately from the registry. Both are required to recover keys. The vault checks the signed-in installation and the exact endpoint at each lookup. All signed-in installations of the owner can use matching keys unless explicitly disconnected. The router and signed-in controller can read the current key. Set `BELLTOWER_ACCOUNT_ORIGIN` for a private HTTPS deployment and `BELLTOWER_ACCOUNT_CA_FILE` for a private CA.
 
 The account integration tests use a temporary HTTPS router and fixture identities. With `BT_SERVER_BIN` pointing to a built `bt-server` beside `belltower`, run `python -m unittest discover -s deploy/routed-host`. To exercise the actual approval screen as well, build the browser transport and set `PLAYWRIGHT_MODULE` to the Playwright module path and `CHROME_EXECUTABLE` to Chromium.
 
@@ -78,4 +79,4 @@ Fetch the four notarized assets onto the staging host from GitHub. Check free sp
 
 Installations that share a domain with a separate gateway can use the [path-specific Apache rules](apache.conf). In either configuration, keep OAuth query strings and invitation links out of access logs. The router keeps sign-in sessions in memory. Restarting it requires a fresh browser sign-in and hosts reconnect automatically.
 
-The invite URL pins the host's certificate. Standard TLS 1.3 protects the workspace traffic between the guest's browser and the host, inside the relay connection. The router authenticates the ORCID identity and supplies the browser client. It sees connection metadata. Files, session journals and workspace credentials belong to the host. See the [trust boundaries and reconnect test](../../docs/planning/routed-workspaces.md).
+The invite URL pins the host's certificate. Standard TLS 1.3 protects the workspace traffic between the guest's browser and the host, inside the relay connection. The router authenticates the ORCID identity and supplies the browser client. It sees connection metadata. Files, session journals and workspace credentials belong to the host. See the [trust boundaries and reconnect test](../../docs/architecture/routing.md).

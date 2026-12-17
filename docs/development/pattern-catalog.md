@@ -11,7 +11,7 @@ It complements:
 Those documents define the product and subsystem targets.
 This document defines the development patterns that should guide how we build the product.
 
-The main source reviewed here is `pi-mono`'s [`AGENTS.md`](/tmp/belltower-case-studies/pi-mono/AGENTS.md), plus adjacent package/docs material from `pi-mono` and Hermes.
+The main source reviewed here is `pi-mono`'s `pi-mono/AGENTS.md`, plus adjacent package/docs material from `pi-mono` and Hermes.
 
 ## 1. Why This Exists
 

@@ -43,6 +43,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Check repository documentation links
+        run: python3 scripts/check_doc_links.py
       - name: Install disposable sign-in fixture
         run: |
           # Each CLI test sets HOME to an empty profile. Keep dependencies outside it.

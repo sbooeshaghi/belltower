@@ -2,7 +2,7 @@
 
 Date: 2026-07-25. Status: agreed direction, pre-implementation. Supersedes
 the build-order sketch in
-[foreign-harness-interop-study-20260724](./foreign-harness-interop-study-20260724.md)
+[foreign-harness-interop-study-20260724](foreign-harness-interop-study-20260724.md)
 (the study's analysis stands; this document is the decision).
 
 Decisions recorded here:

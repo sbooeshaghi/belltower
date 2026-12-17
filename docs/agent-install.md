@@ -2,7 +2,7 @@
 
 **Prompt for an agent with shell access**
 
-> Install Belltower under my Linux account. Check the installation and show me the ORCID sign-in instructions. I will approve the device and choose which providers it may use. Check Docker availability before setting up isolated tools. Ask before enabling remote access or changing system settings.
+> Install Belltower under my Linux account. Check the installation and show me the ORCID sign-in instructions. I will approve the device. Explain which saved keys will be available. Check Docker availability before setting up isolated tools. Ask before enabling remote access or changing system settings.
 
 ## 1. Install on the server
 
@@ -33,7 +33,7 @@ If your first message needs a model, Belltower opens setup and keeps the draft. 
 
 In the Belltower Mac app, sign in with the approving ORCID. Open **New chat** and choose the host by name above the message box. Existing chats on that host appear alongside the chats on **This Mac**. You can also open the host link in a browser.
 
-Use `/invite` on the host to invite another person, then include them in the chat through **Members**. Guests on the native host can exchange messages. For shared tools and files, invite them to a container. Provider credentials stay on the host.
+Use `/invite` in a shared chat to invite a person to that conversation. Choose an isolated folder for shared files and agent tools. Native host folders stay private. [Compare a chat link with a broader invitation](collaboration.md).
 
 ## Service controls
 

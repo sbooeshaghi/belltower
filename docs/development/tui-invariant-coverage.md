@@ -1,7 +1,7 @@
 # TUI Invariant Coverage
 
 This note records the current `bt-tui` coverage against the Codex cutover invariants in
-[`codex-tui-cutover-note-20260407.md`](./codex-tui-cutover-note-20260407.md).
+[`codex-tui-cutover-note-20260407.md`](../history/codex-tui-cutover-note-20260407.md).
 
 The goal is not to maximize test count. The goal is to keep each cutover invariant tied to a
 concrete test so later TUI work does not silently reintroduce the old unstable model.

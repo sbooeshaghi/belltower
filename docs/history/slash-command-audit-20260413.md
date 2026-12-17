@@ -19,7 +19,7 @@ Relevant product references:
 
 - [`../subsystems/launcher-and-tui.md`](../subsystems/launcher-and-tui.md)
 - [`../subsystems/tui-architecture.md`](../subsystems/tui-architecture.md)
-- [`./slash-command-audit-20260405.md`](./slash-command-audit-20260405.md)
+- [`slash-command-audit-20260405.md`](slash-command-audit-20260405.md)
 
 ## Current Live Surface
 

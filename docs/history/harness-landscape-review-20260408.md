@@ -8,14 +8,14 @@ of contemporary agent harnesses under `/tmp/belltower-case-studies/harness`.
 This is a dated reference audit.
 It informed the release-hardening stack, but it is not the source of truth for
 current implemented behavior after that stack.
-Use [`./current-sprint.md`](./current-sprint.md) for the active release gate and
+Use [`foundation-sprint-20260729.md`](foundation-sprint-20260729.md) for the active release gate and
 [`../development/source-of-truth-matrix.md`](../development/source-of-truth-matrix.md)
 for conflict resolution.
 
 It complements, but does not replace:
 
-- [`./case-study-review.md`](./case-study-review.md)
-- [`./target-implementation-goals.md`](./target-implementation-goals.md)
+- [`case-study-review.md`](case-study-review.md)
+- [`../planning/target-implementation-goals.md`](../planning/target-implementation-goals.md)
 - [`../architecture/overview.md`](../architecture/overview.md)
 - [`../development/developer-guidelines.md`](../development/developer-guidelines.md)
 
@@ -242,12 +242,12 @@ discipline.
 
 Important sources:
 
-- [`/tmp/belltower-case-studies/harness/codex/README.md`](/tmp/belltower-case-studies/harness/codex/README.md)
-- [`/tmp/belltower-case-studies/harness/codex/codex-rs/README.md`](/tmp/belltower-case-studies/harness/codex/codex-rs/README.md)
-- [`/tmp/belltower-case-studies/harness/codex/codex-rs/Cargo.toml`](/tmp/belltower-case-studies/harness/codex/codex-rs/Cargo.toml)
-- [`/tmp/belltower-case-studies/harness/codex/codex-rs/protocol/README.md`](/tmp/belltower-case-studies/harness/codex/codex-rs/protocol/README.md)
-- [`/tmp/belltower-case-studies/harness/codex/codex-rs/app-server/README.md`](/tmp/belltower-case-studies/harness/codex/codex-rs/app-server/README.md)
-- [`/tmp/belltower-case-studies/harness/code/README.md`](/tmp/belltower-case-studies/harness/code/README.md)
+- `harness/codex/README.md`
+- `harness/codex/codex-rs/README.md`
+- `harness/codex/codex-rs/Cargo.toml`
+- `harness/codex/codex-rs/protocol/README.md`
+- `harness/codex/codex-rs/app-server/README.md`
+- `harness/code/README.md`
 
 What to copy:
 
@@ -277,12 +277,12 @@ compaction, and extension taxonomy.
 
 Important sources:
 
-- [`/tmp/belltower-case-studies/harness/pi-mono/pi-mono-full/README.md`](/tmp/belltower-case-studies/harness/pi-mono/pi-mono-full/README.md)
-- [`/tmp/belltower-case-studies/harness/pi-mono/pi-mono-full/packages/coding-agent/README.md`](/tmp/belltower-case-studies/harness/pi-mono/pi-mono-full/packages/coding-agent/README.md)
-- [`/tmp/belltower-case-studies/harness/pi-mono/pi-mono-full/packages/coding-agent/docs/rpc.md`](/tmp/belltower-case-studies/harness/pi-mono/pi-mono-full/packages/coding-agent/docs/rpc.md)
-- [`/tmp/belltower-case-studies/harness/pi-mono/pi-mono-full/packages/coding-agent/docs/extensions.md`](/tmp/belltower-case-studies/harness/pi-mono/pi-mono-full/packages/coding-agent/docs/extensions.md)
-- [`/tmp/belltower-case-studies/harness/oh-my-pi/README.md`](/tmp/belltower-case-studies/harness/oh-my-pi/README.md)
-- [`/tmp/belltower-case-studies/harness/oh-my-pi/AGENTS.md`](/tmp/belltower-case-studies/harness/oh-my-pi/AGENTS.md)
+- `harness/pi-mono/pi-mono-full/README.md`
+- `harness/pi-mono/pi-mono-full/packages/coding-agent/README.md`
+- `harness/pi-mono/pi-mono-full/packages/coding-agent/docs/rpc.md`
+- `harness/pi-mono/pi-mono-full/packages/coding-agent/docs/extensions.md`
+- `harness/oh-my-pi/README.md`
+- `harness/oh-my-pi/AGENTS.md`
 
 What to copy:
 
@@ -314,11 +314,11 @@ and worktree-aware remote driving.
 
 Important sources:
 
-- [`/tmp/belltower-case-studies/harness/opencode/README.md`](/tmp/belltower-case-studies/harness/opencode/README.md)
-- [`/tmp/belltower-case-studies/harness/opencode/package.json`](/tmp/belltower-case-studies/harness/opencode/package.json)
-- [`/tmp/belltower-case-studies/harness/opencode/packages/opencode/specs/v2.md`](/tmp/belltower-case-studies/harness/opencode/packages/opencode/specs/v2.md)
-- [`/tmp/belltower-case-studies/harness/opencode/packages/opencode/src/acp/README.md`](/tmp/belltower-case-studies/harness/opencode/packages/opencode/src/acp/README.md)
-- [`/tmp/belltower-case-studies/harness/opencode/packages/opencode/src/sync/README.md`](/tmp/belltower-case-studies/harness/opencode/packages/opencode/src/sync/README.md)
+- `harness/opencode/README.md`
+- `harness/opencode/package.json`
+- `harness/opencode/packages/opencode/specs/v2.md`
+- `harness/opencode/packages/opencode/src/acp/README.md`
+- `harness/opencode/packages/opencode/src/sync/README.md`
 
 What to copy:
 
@@ -346,8 +346,8 @@ separation.
 
 Important sources:
 
-- [`/tmp/belltower-case-studies/harness/goose/README.md`](/tmp/belltower-case-studies/harness/goose/README.md)
-- [`/tmp/belltower-case-studies/harness/goose/Cargo.toml`](/tmp/belltower-case-studies/harness/goose/Cargo.toml)
+- `harness/goose/README.md`
+- `harness/goose/Cargo.toml`
 
 What to copy:
 
@@ -373,12 +373,12 @@ shared-core monorepo plus workflow and service layers.
 
 Important sources:
 
-- [`/tmp/belltower-case-studies/harness/gemini-cli/README.md`](/tmp/belltower-case-studies/harness/gemini-cli/README.md)
-- [`/tmp/belltower-case-studies/harness/gemini-cli/package.json`](/tmp/belltower-case-studies/harness/gemini-cli/package.json)
-- [`/tmp/belltower-case-studies/harness/gemini-cli/packages/core/package.json`](/tmp/belltower-case-studies/harness/gemini-cli/packages/core/package.json)
-- [`/tmp/belltower-case-studies/harness/qwen-code/package.json`](/tmp/belltower-case-studies/harness/qwen-code/package.json)
-- [`/tmp/belltower-case-studies/harness/qwen-code/packages/core/package.json`](/tmp/belltower-case-studies/harness/qwen-code/packages/core/package.json)
-- [`/tmp/belltower-case-studies/harness/grok-cli/README.md`](/tmp/belltower-case-studies/harness/grok-cli/README.md)
+- `harness/gemini-cli/README.md`
+- `harness/gemini-cli/package.json`
+- `harness/gemini-cli/packages/core/package.json`
+- `harness/qwen-code/package.json`
+- `harness/qwen-code/packages/core/package.json`
+- `harness/grok-cli/README.md`
 
 What to copy:
 
@@ -404,13 +404,13 @@ ergonomics, and subsystem enumeration.
 
 Important sources:
 
-- [`/tmp/belltower-case-studies/harness/hermes-agent/website/docs/developer-guide/architecture.md`](/tmp/belltower-case-studies/harness/hermes-agent/website/docs/developer-guide/architecture.md)
-- [`/tmp/belltower-case-studies/harness/hermes-agent/website/docs/developer-guide/gateway-internals.md`](/tmp/belltower-case-studies/harness/hermes-agent/website/docs/developer-guide/gateway-internals.md)
-- [`/tmp/belltower-case-studies/harness/hermes-agent/website/docs/developer-guide/memory-provider-plugin.md`](/tmp/belltower-case-studies/harness/hermes-agent/website/docs/developer-guide/memory-provider-plugin.md)
-- [`/tmp/belltower-case-studies/harness/hermes-agent/website/docs/reference/tools-reference.md`](/tmp/belltower-case-studies/harness/hermes-agent/website/docs/reference/tools-reference.md)
-- [`/tmp/belltower-case-studies/harness/hermes-agent/website/docs/reference/toolsets-reference.md`](/tmp/belltower-case-studies/harness/hermes-agent/website/docs/reference/toolsets-reference.md)
-- [`/tmp/belltower-case-studies/harness/hermes-agent/website/docs/reference/skills-catalog.md`](/tmp/belltower-case-studies/harness/hermes-agent/website/docs/reference/skills-catalog.md)
-- [`/tmp/belltower-case-studies/harness/claude-code/src`](/tmp/belltower-case-studies/harness/claude-code/src)
+- `harness/hermes-agent/website/docs/developer-guide/architecture.md`
+- `harness/hermes-agent/website/docs/developer-guide/gateway-internals.md`
+- `harness/hermes-agent/website/docs/developer-guide/memory-provider-plugin.md`
+- `harness/hermes-agent/website/docs/reference/tools-reference.md`
+- `harness/hermes-agent/website/docs/reference/toolsets-reference.md`
+- `harness/hermes-agent/website/docs/reference/skills-catalog.md`
+- `harness/claude-code/src`
 
 What to copy:
 
@@ -437,8 +437,8 @@ donor for Belltower's intended direction.
 
 Important sources:
 
-- [`/tmp/belltower-case-studies/harness/aider/README.md`](/tmp/belltower-case-studies/harness/aider/README.md)
-- [`/tmp/belltower-case-studies/harness/aider/pyproject.toml`](/tmp/belltower-case-studies/harness/aider/pyproject.toml)
+- `harness/aider/README.md`
+- `harness/aider/pyproject.toml`
 
 What to copy:
 

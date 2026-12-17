@@ -92,12 +92,12 @@ Evidence:
 
 - recent regressions have all clustered in `bt-tui`
 - `cargo check --workspace` currently reports dead code only in `bt-tui`
-- [main.rs](/Users/sinabooeshaghi/projects/frollo/belltower/crates/bt-tui/src/main.rs) is about 12k lines and is carrying both the new inline model and remnants of the old app-scrolled model
+- [main.rs](../../crates/bt-tui/src/main.rs) is about 12k lines and is carrying both the new inline model and remnants of the old app-scrolled model
 
 Concrete changes:
 
 - remove the dead scroll-era state and helpers in `bt-tui`
-- split [main.rs](/Users/sinabooeshaghi/projects/frollo/belltower/crates/bt-tui/src/main.rs) into focused modules:
+- split [main.rs](../../crates/bt-tui/src/main.rs) into focused modules:
   - transcript model
   - terminal substrate
   - input/editor
@@ -140,7 +140,7 @@ The recent `content: null` bugs are a warning.
 Evidence:
 
 - both local OpenAI-compatible models and hosted OpenAI models exposed serializer edge cases
-- the current OpenAI-compatible adapter contains a growing set of subtle message-shape rules in [openai.rs](/Users/sinabooeshaghi/projects/frollo/belltower/crates/bt-providers/src/openai.rs)
+- the current OpenAI-compatible adapter contains a growing set of subtle message-shape rules in [openai.rs](../../crates/bt-providers/src/openai.rs)
 
 Concrete changes:
 
@@ -166,7 +166,7 @@ Belltower currently exposes a lot of surface area.
 Evidence:
 
 - there is already a large command/protocol/inspection surface
-- `bt-improve` exists in the workspace but is only a bootstrap stub in [lib.rs](/Users/sinabooeshaghi/projects/frollo/belltower/crates/bt-improve/src/lib.rs)
+- `bt-improve` exists in the workspace but is only a bootstrap stub in `crates/bt-improve/src/lib.rs`
 
 Concrete changes:
 
@@ -188,8 +188,8 @@ Why this blocks sharing:
 
 Today `plan`, `ask`, and `inspect` are canonical Belltower tools, but their implementations still live under `bt-server` in:
 
-- [session_tools.rs](/Users/sinabooeshaghi/projects/frollo/belltower/crates/bt-server/src/session_tools.rs)
-- [inspection_tools.rs](/Users/sinabooeshaghi/projects/frollo/belltower/crates/bt-server/src/inspection_tools.rs)
+- [session_tools.rs](../../crates/bt-server/src/session_tools.rs)
+- [inspection_tools.rs](../../crates/bt-server/src/inspection_tools.rs)
 
 That is understandable, but it is not the clean end state.
 
@@ -207,9 +207,9 @@ Why this matters:
 
 Current file sizes:
 
-- [bt-tui/src/main.rs](/Users/sinabooeshaghi/projects/frollo/belltower/crates/bt-tui/src/main.rs): about 12k lines
-- [bt-server/src/main.rs](/Users/sinabooeshaghi/projects/frollo/belltower/crates/bt-server/src/main.rs): about 6.3k lines
-- [bt-runtime/src/runtime.rs](/Users/sinabooeshaghi/projects/frollo/belltower/crates/bt-runtime/src/runtime.rs): about 3.5k lines
+- [bt-tui/src/main.rs](../../crates/bt-tui/src/main.rs): about 12k lines
+- [bt-server/src/main.rs](../../crates/bt-server/src/main.rs): about 6.3k lines
+- [bt-runtime/src/runtime.rs](../../crates/bt-runtime/src/runtime.rs): about 3.5k lines
 
 Codex and Claude Code both show the value of module-level decomposition even when the overall product is large.
 

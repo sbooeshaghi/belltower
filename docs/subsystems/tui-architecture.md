@@ -9,7 +9,7 @@ Related docs:
 
 - [`launcher-and-tui.md`](./launcher-and-tui.md)
 - [`../development/tui-testing.md`](../development/tui-testing.md)
-- [`../development/tui-reference-review-20260402.md`](../development/tui-reference-review-20260402.md)
+- [`../history/tui-reference-review-20260402.md`](../history/tui-reference-review-20260402.md)
 
 ## Purpose
 

@@ -5,8 +5,8 @@ This document turns the subagent/session-graph design into a practical implement
 It should be read after:
 
 - [`../architecture/subagents-and-session-graphs.md`](../architecture/subagents-and-session-graphs.md)
-- [`./current-sprint.md`](./current-sprint.md)
-- [`./target-implementation-goals.md`](./target-implementation-goals.md)
+- [`foundation-sprint-20260729.md`](foundation-sprint-20260729.md)
+- [`../planning/target-implementation-goals.md`](../planning/target-implementation-goals.md)
 
 ## Purpose
 

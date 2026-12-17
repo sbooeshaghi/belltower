@@ -138,6 +138,8 @@ original error and evidence.
 Native Codex/ChatGPT and Claude Code sessions are capture sources for
 `bt-record`. They are excluded from the runtime provider factory.
 
+A tool batch needs a usable call ID and tool name for every call. If a streaming response lacks either or signals tool use without a call, reject the batch before execution and retain the raw evidence. Anthropic’s initial output count is provisional. The final usage update replaces it. A textless refusal remains visible on reload without revealing internal provider fields.
+
 ## Provider limits and recovery
 
 The native streaming adapters share a controller-owned table keyed by connection, model and endpoint. The host account owns the connection. Keys and prompts stay out of this table. An explicit temporary HTTP 429 or a recognized overload refusal can delay every caller using the same route. Honor the longest valid server wait. A known transient code without timing information uses 2, 4 and 8 seconds plus jitter. Permanent quota, billing, authorization and input failures stop. An interruption or malformed response after acceptance also stops.
@@ -163,7 +165,7 @@ claiming its inference permissions have been verified. The session captures the 
 
 OpenSci verifies the ORCID identity before live use. Client settings and chat history belong to an issuer and subject. The Mac and Windows clients use the operating system credential store for the native session. Linux stores the session in an owner-only volatile file and requires fresh sign-in after reboot.
 
-For supported HTTPS providers, `bt-auth::vault` requests the current revision from the encrypted OpenSci account vault. A grant belongs to a signed-in installation and the exact model or search target. Settings and readiness use metadata. Actual requests can expose the key to the trusted controller and provider. The controller keeps it outside worker environments and the journal. The admitted model route stays fixed across a turn. Each new completion and authenticated web call resolves its credentials again, including calls after tool use. Direct HTTP fetch needs no provider key. Removing the saved key clears grants for that target. Disconnecting a single grant leaves other installations connected.
+For supported HTTPS providers, `bt-auth::vault` requests the current revision from the encrypted OpenSci account vault. Signed-in installations of the owner can use the key by default for the exact model or search target. [Account key matching](../development/auth-storage.md#personal-account-keys) includes the configured ID, provider profile and HTTPS endpoint. Settings and readiness use metadata. Actual requests can expose the key to the trusted controller and provider. The controller keeps it outside worker environments and the journal. The admitted model route stays fixed across a turn. Each new completion and authenticated web call resolves its credentials again, including calls after tool use. Direct HTTP fetch needs no provider key. Removing the saved key clears grants for that target. Disconnecting a single grant leaves other installations connected.
 
 Provider OAuth, local backends and references to environment variables or credential commands remain separate. `belltower login` authorizes OpenSci, `belltower provider connect` chooses model credentials and `belltower web connect` chooses search credentials.
 
@@ -176,7 +178,7 @@ Denying access leaves the draft intact. Search is optional and has its own
 the current private server process. Replacing or removing it invalidates
 the grant. The CLI retains its normal interactive access.
 
-**Settings → API keys** lists both model and search credentials. The owner can approve access for the selected installation. A private Mac and its hosted controller have distinct grants. Guest accounts cannot administer the host’s keys.
+**Settings → API keys** lists both model and search credentials. The owner can disconnect and reconnect a target per installation. A private Mac and its hosted controller have distinct installation identities. Guest accounts cannot administer the host’s keys.
 
 **Add provider** registers an HTTPS OpenAI-compatible Chat Completions or Anthropic Messages gateway with a default model. The host uses the selected adapter for discovery, and accepts a manual model ID when listing is restricted. Only an explicit registration adds a connection. A saved key by itself still requires a matching configured target.
 

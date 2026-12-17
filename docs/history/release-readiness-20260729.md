@@ -85,11 +85,11 @@ The following diagnostic acceptance passed on the integrated worktree on
 - a real OpenTelemetry Collector Contrib consumer ingested and independently
   exposed two traces and eight correlated turn/model/tool spans from the
   canonical-store-derived protobuf; see
-  [`otlp-consumer-acceptance-log-20260729.md`](./otlp-consumer-acceptance-log-20260729.md)
+  [`otlp-consumer-acceptance-log-20260729.md`](otlp-consumer-acceptance-log-20260729.md)
 - Belltower's TUI performed a real Day 1 task on this repo with heterogeneous
   local/cloud children, sibling and parent messaging, branch switching,
   compaction, inspection, cancellation, a targeted test, and JSONL/OTLP
-  export; see [`dogfood-log-20260729.md`](./dogfood-log-20260729.md)
+  export; see [`dogfood-log-20260729.md`](dogfood-log-20260729.md)
 - the full deterministic workspace, strict Clippy, architecture-boundary,
   file-size, OpenAPI, acceptance, and source-distribution gates
 

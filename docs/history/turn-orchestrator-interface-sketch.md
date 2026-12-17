@@ -1,7 +1,7 @@
 # Turn Orchestrator Interface Sketch
 
 This started as the design-before-code artifact for
-[`self-hosting-foundation-plan.md`](../planning/self-hosting-foundation-plan.md)
+[`self-hosting-foundation-plan.md`](self-hosting-foundation-plan.md)
 Direction 4.2b. The initial relocation now follows this sketch:
 `bt-runtime` owns the turn loop through `TurnOrchestrator`, while
 `bt-server` provides provider/auth/tool adapters.
