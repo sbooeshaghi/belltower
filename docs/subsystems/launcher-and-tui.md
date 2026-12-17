@@ -161,8 +161,8 @@ This behavior should explicitly match Codex-style interaction.
 - Slash choices open directly above the input. Arrow keys move through the choices. Enter picks a model or recent chat and Escape dismisses the command. Tab completes the text for editing.
 - The command menu should render as concise bounded single-line entries rather than relying on awkward paragraph wrapping.
 - The approval chooser should be obvious, arrow-navigable, and confirm with `Enter`.
-  An approval that appears over a draft starts without a selection. Editing
-  the draft also clears any approval selection. Press ↑ or ↓ to choose.
+  Every approval starts without a selection. Press ↑ or ↓ to choose,
+  then Enter to confirm. Editing the draft clears the selection.
   If a different approval or question replaces an open prompt, it starts
   with no selection. Use ↑/↓ to choose an option before pressing Enter, or
   type a new answer to a question. Answers are literal text, including

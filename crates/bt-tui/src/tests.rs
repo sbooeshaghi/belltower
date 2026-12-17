@@ -2415,6 +2415,40 @@ async fn export_with_path_clears_the_path_prompt_notice() {
 }
 
 #[tokio::test]
+async fn remote_default_uses_host_settings_without_provider_diagnostics() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let (app, listener) = submission_fixture().await;
+    let host = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut lines = BufReader::new(&mut socket).lines();
+        assert!(
+            lines
+                .next_line()
+                .await
+                .unwrap()
+                .unwrap()
+                .starts_with("GET /connections ")
+        );
+        while !lines.next_line().await.unwrap().unwrap().is_empty() {}
+        respond_json(
+            &mut socket,
+            &json!({"connections": [], "default_connection": "lab"}),
+        )
+        .await;
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            super::resolve_new_session_model(&app.client, None, false),
+            host
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap(), (ConnectionId::new("lab"), None));
+}
+
+#[tokio::test]
 async fn question_accepts_literal_paths_and_ctrl_o_preserves_the_answer() {
     for answer in ["/workspace/sample.csv", "/status", "/res", "  /help"] {
         let (mut app, listener) = submission_fixture().await;
@@ -2497,7 +2531,10 @@ fn approval_menu_uses_canonical_queue_inspection() {
     let text = lines_to_text(&panel.lines);
     assert!(text.contains("approval: shell"));
     assert!(text.contains("cargo test"));
+    assert!(text.contains("Use ↑/↓"));
     let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.handle_key(enter), None);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     assert_eq!(
         app.handle_key(enter),
         Some(ChatAction::ApproveLastPendingOnce)
