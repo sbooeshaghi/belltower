@@ -55,7 +55,10 @@ names, destination, description and input schema. Only the digest enters
 the fingerprint. Changing a destination, credential or descriptor invalidates
 reuse. If the binding changes during approval, the resumed turn records an
 error and the replacement receives no call. Dispatch also checks the live
-descriptor while holding the session lock shared with reload.
+descriptor while holding the session lock shared with reload. Each call
+refreshes `tools/list` on that session before issuing `tools/call`. This
+checks for changes even if a notification is still waiting on the transport.
+An interrupted call with an unknown outcome is never retried automatically.
 
 Simple names such as `mcp_fixture_echo_remote` stay readable. Names that
 would lose information through normalization, truncation or an ambiguous
