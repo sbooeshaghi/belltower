@@ -3,7 +3,7 @@ use rusqlite::{Connection, params};
 use std::collections::HashMap;
 
 const ACTIVE_TURN_REBUILD_MARKER: &str = "active_turn_projection_v1_rebuilt";
-const TURN_PROJECTION_REBUILD_MARKER: &str = "turn_projection_v1_rebuilt";
+const TURN_PROJECTION_REBUILD_MARKER: &str = "turn_projection_v2_rebuilt";
 
 pub const MIGRATIONS: &[&str] = &[r#"
 CREATE TABLE IF NOT EXISTS approval_projection (

@@ -9155,7 +9155,7 @@ fn reopening_without_rebuild_marker_recovers_turn_projection() {
             .expect("clear projection");
         connection
             .execute(
-                "DELETE FROM migration_metadata WHERE key = 'turn_projection_v1_rebuilt'",
+                "DELETE FROM migration_metadata WHERE key = 'turn_projection_v2_rebuilt'",
                 [],
             )
             .expect("clear marker");

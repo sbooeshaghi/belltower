@@ -5452,9 +5452,14 @@ fn reused_call_id_inspection_and_resume_target_latest_pending_request() {
 
 #[test]
 fn same_turn_reused_call_id_resets_turn_and_trace_summaries() {
+    check_reused_call_summary(false);
+    check_reused_call_summary(true);
+}
+
+fn check_reused_call_summary(skipped: bool) {
     let config = BelltowerConfig::from_embedded().expect("config");
     let file = NamedTempFile::new().expect("tempfile");
-    let runtime = BelltowerRuntime::open(config, file.path()).expect("runtime");
+    let runtime = BelltowerRuntime::open(config.clone(), file.path()).expect("runtime");
     let (session, branch) = runtime
         .create_session(
             "/tmp/project".into(),
@@ -5530,16 +5535,48 @@ fn same_turn_reused_call_id_resets_turn_and_trace_summaries() {
         )
         .expect("first result");
 
-    runtime
-        .record_tool_call_requested(
-            session.session_id,
-            branch.branch_id,
-            call_id.clone(),
-            "read".to_owned(),
-            json!({"path":"README.md"}),
-            Some(turn_id),
-        )
-        .expect("second request");
+    let runtime = if skipped {
+        let proposals = [("first", "list"), (call_id.0.as_str(), "read")].map(|(id, name)| {
+            Message::from_part(
+                Role::Assistant,
+                MessagePart::ToolCall {
+                    call: ToolCall {
+                        call_id: id.into(),
+                        tool_name: name.into(),
+                        arguments: json!({"path":"."}),
+                    },
+                },
+            )
+        });
+        runtime
+            .record_tool_batch_transition(
+                session.session_id,
+                branch.branch_id,
+                turn_id,
+                ToolCallId::new("first"),
+                "list".into(),
+                json!({"path":"."}),
+                ToolOperationContext::default(),
+                Some(bt_core::SpanId::new()),
+                &proposals,
+            )
+            .expect("start batch");
+        drop(runtime);
+        BelltowerRuntime::open(config, file.path()).expect("recover interrupted batch")
+    } else {
+        runtime
+            .record_tool_call_requested(
+                session.session_id,
+                branch.branch_id,
+                call_id.clone(),
+                "read".to_owned(),
+                json!({"path":"README.md"}),
+                Some(turn_id),
+            )
+            .expect("second request");
+
+        runtime
+    };
 
     let turn = runtime
         .turn_history(session.session_id)
@@ -5547,12 +5584,6 @@ fn same_turn_reused_call_id_resets_turn_and_trace_summaries() {
         .into_iter()
         .find(|turn| turn.turn_id == turn_id)
         .expect("turn summary");
-    assert_eq!(turn.tool_calls.len(), 1);
-    assert_eq!(turn.tool_calls[0].call_id, call_id);
-    assert_eq!(turn.tool_calls[0].tool_name, "read");
-    assert!(turn.tool_calls[0].approval_status.is_none());
-    assert!(turn.tool_calls[0].execution_status.is_none());
-
     let trace_turn = runtime
         .session_execution(session.session_id)
         .expect("session execution")
@@ -5561,10 +5592,16 @@ fn same_turn_reused_call_id_resets_turn_and_trace_summaries() {
         .into_iter()
         .find(|turn| turn.turn_id == turn_id)
         .expect("trace turn");
-    assert_eq!(trace_turn.tool_calls.len(), 1);
-    assert_eq!(trace_turn.tool_calls[0].tool_name, "read");
-    assert!(trace_turn.tool_calls[0].approval_status.is_none());
-    assert!(trace_turn.tool_calls[0].execution_status.is_none());
+    assert_eq!(turn.tool_calls, trace_turn.tool_calls);
+    assert_eq!(turn.tool_calls.len(), if skipped { 2 } else { 1 });
+    let read = turn
+        .tool_calls
+        .iter()
+        .find(|tool| tool.call_id == call_id)
+        .unwrap();
+    assert_eq!(read.tool_name, "read");
+    assert!(read.approval_status.is_none());
+    assert_eq!(read.execution_status.as_deref(), skipped.then_some("error"));
 }
 
 #[test]

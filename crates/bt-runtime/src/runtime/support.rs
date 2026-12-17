@@ -445,44 +445,10 @@ pub(super) fn build_trace_turns(
             EventPayload::RawChunkPersisted { .. } => {
                 turn.raw_chunk_count += 1;
             }
-            EventPayload::ToolCallRequested {
-                call_id, tool_name, ..
-            } => {
-                reset_trace_tool_call(turn, call_id.clone(), tool_name.clone());
-            }
-            EventPayload::ToolApprovalRequested {
-                call_id, tool_name, ..
-            } => {
-                let tool = ensure_trace_tool_call(turn, call_id.clone(), tool_name.clone());
-                tool.approval_status = Some("pending".to_owned());
-                turn.approval_pause_count += 1;
-            }
-            EventPayload::ToolApprovalResolved {
-                call_id,
-                tool_name,
-                decision,
-                ..
-            } => {
-                let tool = ensure_trace_tool_call(turn, call_id.clone(), tool_name.clone());
-                tool.approval_status = Some(match decision {
-                    ApprovalDecision::Approved { .. } => "approved".to_owned(),
-                    ApprovalDecision::Denied { .. } => "denied".to_owned(),
-                });
-            }
-            EventPayload::ToolExecutionFinished {
-                call_id,
-                tool_name,
-                result,
-            } => {
-                let tool = ensure_trace_tool_call(turn, call_id.clone(), tool_name.clone());
-                tool.execution_status = Some(if result.is_error {
-                    "error".to_owned()
-                } else {
-                    "completed".to_owned()
-                });
-            }
+            EventPayload::ToolApprovalRequested { .. } => turn.approval_pause_count += 1,
             _ => {}
         }
+        bt_session::apply_turn_tool_event(&mut turn.tool_calls, event);
     }
 
     // Finished calls still supply a lower bound while another request is open.
@@ -644,42 +610,6 @@ pub(super) fn ensure_trace_turn<'a>(
     turns
         .last_mut()
         .expect("trace turn exists immediately after push")
-}
-
-pub(super) fn ensure_trace_tool_call(
-    turn: &mut TraceTurnInspection,
-    call_id: ToolCallId,
-    tool_name: String,
-) -> &mut TurnToolCallSummary {
-    if let Some(index) = turn
-        .tool_calls
-        .iter()
-        .position(|tool| tool.call_id == call_id)
-    {
-        return &mut turn.tool_calls[index];
-    }
-
-    turn.tool_calls.push(TurnToolCallSummary {
-        call_id,
-        tool_name,
-        approval_status: None,
-        execution_status: None,
-    });
-    turn.tool_calls
-        .last_mut()
-        .expect("trace tool call exists immediately after push")
-}
-
-pub(super) fn reset_trace_tool_call(
-    turn: &mut TraceTurnInspection,
-    call_id: ToolCallId,
-    tool_name: String,
-) -> &mut TurnToolCallSummary {
-    let tool = ensure_trace_tool_call(turn, call_id, tool_name.clone());
-    tool.tool_name = tool_name;
-    tool.approval_status = None;
-    tool.execution_status = None;
-    tool
 }
 
 pub(super) fn branch_depth(
