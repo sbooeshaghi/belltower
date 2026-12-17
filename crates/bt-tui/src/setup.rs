@@ -85,7 +85,7 @@ impl ChatApp {
             }
             // The host probes the configured default, including any provider alias.
             // Only a missing default can be superseded by an observed alternative.
-            inventory.is_ready()
+            inventory.readiness_state.allows_configured_model()
                 || (inventory.readiness_state
                     == bt_core::ConnectionReadinessState::ConfiguredModelUnavailable
                     && inventory.models.iter().any(|model| {

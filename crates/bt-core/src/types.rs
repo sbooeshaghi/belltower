@@ -1499,12 +1499,18 @@ pub enum ConnectionReadinessState {
     ValidationFailed,
     NoLocalModelsDetected,
     ConfiguredModelUnavailable,
+    CatalogUnavailable,
 }
 
 impl ConnectionReadinessState {
     #[must_use]
     pub const fn is_ready(self) -> bool {
         matches!(self, Self::Ready)
+    }
+
+    #[must_use]
+    pub const fn allows_configured_model(self) -> bool {
+        matches!(self, Self::Ready | Self::CatalogUnavailable)
     }
 
     #[must_use]
@@ -1520,6 +1526,7 @@ impl ConnectionReadinessState {
             Self::UnknownState => "unknown",
             Self::NoLocalModelsDetected => "no local models detected",
             Self::ConfiguredModelUnavailable => "configured model unavailable",
+            Self::CatalogUnavailable => "model catalog unavailable",
         }
     }
 }

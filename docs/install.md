@@ -182,7 +182,7 @@ belltower
 ```
 
 Choose **openrouter** when creating a chat. For OpenAI search, use `openai` in the two web commands.
-Saving a key does not test it. Use `belltower credentials test model openrouter` to check model access. The search check, `belltower credentials test search exa`, runs a one-result search and may incur a charge. If the provider denies access, check the key’s permissions, repeat the corresponding connect command above and test again.
+Model setup and `belltower provider connect` check available no-charge endpoints before replacing a key. Use `belltower credentials test model openrouter` to check a key saved through the account or settings pages. The search check, `belltower credentials test search exa`, runs a one-result search and may incur a charge. If the provider denies access, check the key’s permissions, repeat the corresponding connect command above and test again.
 
 Use **Settings → API keys** in the signed-in app or `belltower credentials` in a terminal. For browser access, use a host link and sign in with ORCID.
 If your key has OpenAI alpha access, enable `openai_alpha` in `config.toml` to search for snippets and read numbered passages.
@@ -195,7 +195,7 @@ configures the providers on the controller. [Team credential setup](../deploy/re
 2. Choose **OpenAI compatible** for a LiteLLM gateway that accepts streaming Chat Completions, or **Anthropic Messages**. Give the provider a unique name such as `lab`.
 3. Enter the HTTPS base URL and API key. For OpenAI-compatible APIs use the address before `/chat/completions`, often ending in `/v1`. For Anthropic use the address before `/v1/messages`.
 4. Choose **Find models** or type the exact model ID your gateway accepts. **Save provider** adds the connection and its encrypted key to your OpenSci account. Your signed-in hosts can use it where the network allows.
-5. Open the model picker in a chat, choose the provider and model, then send a short message. **Test** checks access to the model list. Some gateways permit chat but restrict listing.
+5. Open the model picker in a chat, choose the provider and model, then send a short message. **Test** checks access to the model list. Some gateways permit chat but restrict listing. Belltower reports when the catalog is unavailable and lets you try the configured model in a chat.
 
 For a gateway with a private certificate authority, the host operator can set `BELLTOWER_PROVIDER_CA_FILE` to a trusted PEM bundle before starting the controller and CLI. Use a trusted bundle only. Model requests verify TLS and do not follow redirects.
 

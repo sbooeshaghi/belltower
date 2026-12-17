@@ -272,7 +272,7 @@ export function desktopProviders(mode, live, loadConnections, changed) {
     if (current && options.some(row => row.id === current)) select.value = current;
     const existing = options.find(row => row.account_available);
     if (!current && existing) select.value = existing.id;
-    function draw() {
+    function draw(replaceKey = false) {
       const row = options[select.selectedIndex];
       if (!row) {
         dialog.close();
@@ -286,9 +286,13 @@ export function desktopProviders(mode, live, loadConnections, changed) {
       if (row.locked) {
         fields.replaceChildren(element('p', 'Your saved key needs permission from macOS. Allow access to use it for this session.'));
         footer.append(control('Unlock and connect', () => save(row)));
-      } else if (noKey || row.configured) {
+      } else if (noKey || (row.configured && !replaceKey)) {
         fields.replaceChildren(element('p', noKey ? 'Start the model server on this Mac. No key needed.' : 'A key is already available on this Mac.'));
         footer.append(control('Connect', () => save(row)));
+        if (model && !noKey && row.writable) footer.append(control('Replace key', () => {
+          draw(true);
+          fields.querySelector('input')?.focus();
+        }));
       } else if (row.writable) {
         const form = secretForm(label+' API key', 'Save and connect', key => save(row,key.trim()));
         form.id = 'provider-connect-form';
@@ -306,11 +310,18 @@ export function desktopProviders(mode, live, loadConnections, changed) {
       for (const input of dialog.querySelectorAll('input,button')) input.disabled = true;
       feedback.textContent = 'Connecting…';
       try {
-        if (key) {
-          const result = await changeKey(live,row,'set',{key});
-          if (!result.credential.configured) throw new Error('Could not save this key.');
-          remember(row,result.credential);
-        } else if (row.locked) await unlock(row);
+        let verified = true;
+        if (row.locked) await unlock(row);
+        if (model && !local(row.id)) {
+          const {credential, tested} = await changeKey(live,row,'connect',key ? {key} : {});
+          verified = tested;
+          if (!credential.configured) throw new Error('Could not connect this key.');
+          remember(row,credential);
+        } else if (key) {
+          const {credential} = await changeKey(live,row,'set',{key});
+          if (!credential.configured) throw new Error('Could not save this key.');
+          remember(row,credential);
+        }
         if (model) live.invalidateModelCatalog();
         if (model && local(row.id)) {
           const inventory = await live.catalog(row.id);
@@ -323,6 +334,7 @@ export function desktopProviders(mode, live, loadConnections, changed) {
           connection = live.connections.find(c => c.id === row.id);
         } else search = mode.search_backend = row.id;
         changed();
+        if (!verified && $('draft-status')) $('draft-status').textContent = 'Key verification unavailable. Send a message to check model access.';
         dialog.close();
       } catch (error) {
         feedback.textContent = error.message;
@@ -338,7 +350,7 @@ export function desktopProviders(mode, live, loadConnections, changed) {
         for (const input of dialog.querySelectorAll('input,button')) input.disabled = false;
       }
     }
-    select.onchange = draw;
+    select.onchange = () => draw();
     draw();
     (fields.querySelector('input') || select).focus();
   }

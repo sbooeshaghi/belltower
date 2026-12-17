@@ -129,19 +129,13 @@ impl Provider for AnthropicProvider {
 
     fn list_models(&self) -> BoxFuture<'_, Result<Vec<String>>> {
         Box::pin(async move {
-            let response = self
-                .authorized(self.http.get(self.models_url()?))
-                .send()
-                .await
-                .map_err(reqwest_error)?;
-            let status = response.status();
-            if !status.is_success() {
-                return Err(BelltowerError::Provider(format!(
-                    "model discovery failed with status {status}"
-                )));
-            }
-            let payload = response.json::<Value>().await.map_err(reqwest_error)?;
-            Ok(parse_anthropic_model_ids(payload))
+            let payload =
+                crate::model_catalog(self.authorized(self.http.get(self.models_url()?))).await?;
+            Ok(crate::catalog_rows(&payload)?
+                .iter()
+                .filter_map(crate::catalog_model_id)
+                .map(ToOwned::to_owned)
+                .collect())
         })
     }
 
@@ -208,17 +202,6 @@ impl Provider for AnthropicProvider {
             Ok(stream)
         })
     }
-}
-
-fn parse_anthropic_model_ids(payload: Value) -> Vec<String> {
-    payload
-        .get("data")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|model| model.get("id").and_then(Value::as_str))
-        .map(ToOwned::to_owned)
-        .collect()
 }
 
 impl AnthropicProvider {

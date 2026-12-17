@@ -44,6 +44,42 @@ pub fn shared_http_client() -> reqwest::Client {
         .clone()
 }
 
+/// Fetch a model list without including endpoint URLs or provider error bodies in diagnostics.
+async fn model_catalog(request: reqwest::RequestBuilder) -> Result<serde_json::Value> {
+    let response = request.send().await.map_err(|error| {
+        if error.is_connect() || error.is_timeout() {
+            BelltowerError::ProviderCatalogUnreachable
+        } else {
+            BelltowerError::Provider("could not request the model catalog".into())
+        }
+    })?;
+    if !response.status().is_success() {
+        return Err(BelltowerError::ProviderCatalogHttp(
+            response.status().as_u16(),
+        ));
+    }
+    response
+        .json()
+        .await
+        .map_err(|_| BelltowerError::Provider("invalid model catalog JSON".into()))
+}
+
+fn catalog_rows(payload: &serde_json::Value) -> Result<&[serde_json::Value]> {
+    let rows = payload["data"].as_array().ok_or_else(|| {
+        BelltowerError::Provider("model catalog response has no data array".into())
+    })?;
+    if rows.iter().any(|row| catalog_model_id(row).is_none()) {
+        return Err(BelltowerError::Provider(
+            "model catalog response has an invalid model ID".into(),
+        ));
+    }
+    Ok(rows)
+}
+
+fn catalog_model_id(row: &serde_json::Value) -> Option<&str> {
+    row["id"].as_str().filter(|id| !id.trim().is_empty())
+}
+
 pub use anthropic::AnthropicProvider;
 pub use bt_core::sse::{SseEvent, SseParser};
 pub use openai::{OpenAiCompatibleProvider, openrouter_generation_receipt};

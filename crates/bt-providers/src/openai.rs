@@ -115,22 +115,9 @@ impl Provider for OpenAiCompatibleProvider {
 
     fn model_options(&self) -> BoxFuture<'_, Result<Vec<ConnectionModelOption>>> {
         Box::pin(async move {
-            let response = self
-                .authorized(self.http.get(self.models_url()?))
-                .send()
-                .await
-                .map_err(reqwest_error)?;
-            let status = response.status();
-            if !status.is_success() {
-                return Err(BelltowerError::Provider(format!(
-                    "model discovery failed with status {status}"
-                )));
-            }
-            let payload = response.json::<Value>().await.map_err(reqwest_error)?;
-            Ok(catalog::parse_model_options(
-                payload,
-                self.provider_id == "openrouter",
-            ))
+            let payload =
+                crate::model_catalog(self.authorized(self.http.get(self.models_url()?))).await?;
+            catalog::parse_model_options(payload, self.provider_id == "openrouter")
         })
     }
 
