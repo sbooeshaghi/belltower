@@ -1,4 +1,4 @@
-import {bindBrowserLogout} from './home.mjs';
+import {bindBrowserLogout, sameBrowserSession} from './home.mjs';
 import {configureWorkspaceTransport} from './assets/live.mjs';
 import {chatReturnPath, openInvitation, prepareWorkspaceLink} from './invitation.mjs';
 
@@ -79,8 +79,7 @@ function sessionRequest(request, connection) {
   // share cookies, so mask the old view if that login generation changed.
   function sameView() {
     if (/BelltowerDesktop\/2\b/.test(navigator.userAgent)) return true;
-    try { return document.cookie.split(/;\s*/).includes('__Host-opensci-view=' + connection); }
-    catch { return false; }
+    return sameBrowserSession(connection);
   }
   async function check(foreground = false) {
     if (leaving || ((pending || scheduled) && !foreground)) return;

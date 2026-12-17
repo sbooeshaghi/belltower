@@ -34,7 +34,7 @@ test('a server approval survives ORCID and opens the matching route only when co
   const returned = page('', storage, async (path, init) => {
     if (path.endsWith('/account')) return Response.json({subject:'0000-0000-0000-0001', name:'Ada'});
     if (path.endsWith('/approve')) {
-      assert.deepEqual([...init.body], [['pin', pin], ['challenge', challenge]]);
+      assert.deepEqual([...init.body], [['pin', pin], ['challenge', challenge], ['subject', '0000-0000-0000-0001']]);
       return new Response();
     }
     assert.equal(path, '/connect/hosts/' + pin);
@@ -64,4 +64,24 @@ test('desktop sharing still hands control back to the app after approval', async
   await p.element('action').onclick();
   assert.equal(p.element('clients').hidden, true);
   assert.match(p.element('context').textContent, /open in Belltower/);
+});
+
+test('a switch after preview shows the new account and requires a second click', async () => {
+  let current = 'Ada';
+  const attempts = [];
+  const p = page('#' + new URLSearchParams({pin, challenge}), new Map(), async (path, options) => {
+    if (path.endsWith('/account')) return Response.json({subject:current, name:current});
+    const subject = options.body.get('subject');
+    attempts.push(subject);
+    return new Response(null, {status:subject === current ? 200 : 409});
+  });
+  await p.done;
+  assert.match(p.element('identity').textContent, /Ada/);
+  current = 'Lin';
+  await p.element('action').onclick();
+  assert.deepEqual(attempts, ['Ada']);
+  assert.match(p.element('identity').textContent, /Lin/);
+  assert.equal(p.element('action').disabled, false);
+  await p.element('action').onclick();
+  assert.deepEqual(attempts, ['Ada', 'Lin']);
 });
