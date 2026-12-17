@@ -259,7 +259,12 @@ try {
     await page.locator('#app').waitFor({state:'visible'});
     if (!(await page.locator('#details').isVisible())) await page.locator('#show-details').click();
     const launch = page.locator('#browser-home [data-page=files]');
-    if (await launch.isVisible()) await launch.click();
+    const fileRoot = page.locator('#file-root');
+    if (await fileRoot.isVisible()) await fileRoot.click();
+    else {
+      if (!(await launch.isVisible())) await page.locator('#new-tab').click();
+      await launch.click();
+    }
     await page.locator('.file-link').getByText(name,{exact:true}).waitFor();
   }
   for (const [failure, message] of [
@@ -1295,7 +1300,85 @@ try {
   await page.waitForURL(site+workspace(host,second)+'&task='+otherChat);
   await page.locator('#title').getByText('Lab notes').waitFor();
 
-  // Cross-workspace routes replace the document. Carry only unsent text for the verified destination.
+  // Explicit chat selection creates browser history. Back and Forward keep each draft
+  // and only restore the view, even when the intervening page is Settings.
+  await resize(1280);
+  await open(host,second,otherChat);
+  await page.locator('#attach-image').waitFor();
+  await reply.fill('Draft for Lab notes');
+  const beforeHistory = posts.length;
+  await openRoot(submittedId);
+  await reply.fill('Draft for Compare measurements');
+  await page.locator('#settings').click();
+  await page.locator('#settings-general').waitFor();
+  await page.goBack();
+  await reply.waitFor();
+  assert.equal(await reply.inputValue(),'Draft for Compare measurements');
+  await page.goBack();
+  await page.waitForURL(site+workspace(host,second)+'&task='+otherChat);
+  await page.waitForFunction(() => document.getElementById('message-input').value === 'Draft for Lab notes');
+  await page.goForward();
+  await page.waitForURL(site+workspace(host,second)+'&task='+submittedId);
+  await page.waitForFunction(() => document.getElementById('message-input').value === 'Draft for Compare measurements');
+  await page.goForward();
+  await page.locator('#settings-general').waitFor();
+  await page.locator('#leave-settings').click();
+  await reply.waitFor();
+  assert.equal(posts.length,beforeHistory,'History never submits drafts');
+
+  // A fresh draft initially loads a directory without waking the workspace.
+  await page.goto(site+workspace(host,second)+'#new-chat');
+  await page.locator('#draft-input').waitFor();
+  await openRoot(submittedId);
+  assert.equal(await reply.inputValue(),'Draft for Compare measurements');
+  await page.goBack();
+  await page.locator('#draft-input').waitFor();
+  await page.goForward();
+  await page.locator('#attach-image').waitFor();
+
+  // A read that is slow, fails late or finishes after being cancelled belongs to
+  // its original selection. Test keyboard submission as well as the disabled button.
+  await page.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    window.attachmentReads = new Map();
+    File.prototype.arrayBuffer = async function() {
+      await new Promise((resolve,reject) => window.attachmentReads.set(this.name,{resolve,reject}));
+      return read.call(this);
+    };
+    window.restoreImageRead = () => { File.prototype.arrayBuffer = read; };
+  });
+  const chooseImage = name => page.locator('#image-file').setInputFiles({...wellImage,name});
+  const completeImage = (name, fail = false) => page.evaluate(([name,fail]) => {
+    const {resolve,reject} = window.attachmentReads.get(name);
+    if (fail) reject(new Error('Late read failure'));
+    else resolve();
+  },[name,fail]);
+  const beforeImage = posts.length;
+  const paused = 'cancelled.png', superseded = 'superseded.png', intended = 'intended.png';
+  await chooseImage(paused);
+  await page.getByText('Preparing '+paused).waitFor();
+  assert.ok(await page.locator('#send-message').isDisabled());
+  await reply.press('Enter');
+  assert.equal(posts.length,beforeImage);
+  await page.locator('#remove-image').click();
+  await chooseImage(superseded);
+  await page.getByText('Preparing '+superseded).waitFor();
+  await chooseImage(intended);
+  await page.getByText('Preparing '+intended).waitFor();
+  await completeImage(paused);
+  await completeImage(superseded,true);
+  assert.ok(await page.locator('#send-message').isDisabled());
+  await completeImage(intended);
+  await page.locator('#remove-image img').waitFor();
+  assert.equal(await page.locator('#remove-image').getAttribute('aria-label'),'Remove '+intended);
+  const imagePost = await sendReply();
+  const parts = imagePost.request().postDataJSON().message.parts;
+  assert.equal(parts[1].Image.image.data,wellImage.buffer.toString('base64'));
+  await imagePost.fulfill({json:{outcome:'dispatched'}});
+  await page.waitForFunction(() => document.getElementById('message-input').value === '');
+  await page.evaluate(() => window.restoreImageRead());
+
+  // Cross-workspace routes keep unsent text and image metadata for the verified destination.
   subject = owner;
   await resize(1280);
   const draftReply = 'Unsent observations from this exact chat';
@@ -1309,19 +1392,44 @@ try {
   await open(host,first,labChat);
   await waitForReply(host,first,labChat);
   await reply.fill(draftReply);
-  await page.locator('#image-file').setInputFiles({name:'draft-only.png',mimeType:'image/png',
-    buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jkWQAAAAASUVORK5CYII=','base64')});
+  const draftImage = {...wellImage,name:'draft-only.png'};
+  await page.locator('#image-file').setInputFiles(draftImage);
   await page.locator('#remove-image img').waitFor();
+  await checkFiles('plate.csv');
+  await page.locator('.file-link').getByText('Notes',{exact:true}).click();
+  await page.locator('.file-link').getByText('Protocol.txt',{exact:true}).click();
+  await protocolText.waitFor();
+  await page.locator('#new-tab').click();
+  await checkFiles('plate.csv');
+  await page.locator('.file-link').getByText('plate.csv',{exact:true}).click();
+  await fileCell.waitFor();
   const stored = await replyDrafts();
   assert.equal(stored.filter(([,text]) => text === draftReply).length,1);
   assert.ok(stored.every(([,text]) => !text.includes('iVBORw0KG')));
   await chatList.getByRole('button',{name:'Lab notes · Combinatorics',exact:true}).click();
   await waitForReply(host,second,otherChat);
   assert.notEqual(await reply.inputValue(),draftReply);
+  assert.equal(await page.locator('#file-tabs').getByRole('button',{name:'Protocol.txt',exact:true}).count(),0);
   await chatList.getByRole('button',{name:/^Lab notes · Assay.*aaaaaaaa/}).click();
   await waitForReply(host,first,labChat);
   assert.equal(await reply.inputValue(),draftReply);
+  await fileCell.waitFor();
+  await page.locator('#file-tabs').getByRole('button',{name:'Protocol.txt',exact:true}).click();
+  await protocolText.waitFor();
+  await page.locator('#file-tabs').getByRole('button',{name:'plate.csv',exact:true}).last().click();
+  await fileCell.waitFor();
+  await previousFile.click();
+  await page.locator('.file-link').getByText('plate.csv',{exact:true}).waitFor();
+  await nextFile.click();
+  await fileCell.waitFor();
   assert.equal(await page.locator('#remove-image img').count(),0);
+  await page.getByText('Reattach draft-only.png').waitFor();
+  assert.ok(await page.locator('#send-message').isDisabled());
+  await page.locator('#image-file').setInputFiles(draftImage);
+  await page.locator('#remove-image img').waitFor();
+  assert.ok(await page.locator('#send-message').isEnabled());
+  await page.locator('#remove-image').click();
+  await previousFile.click();
 
   // A cloned host and a different account can use the same chat identifier.
   await open(clone,first,labChat);
@@ -1424,15 +1532,19 @@ try {
   await waitForReply(host,first,labChat);
   assert.equal(await reply.inputValue(),draftReply);
 
-  // Submission removes the stored copy before a response, while same-view retries still use the original ID.
+  // Submission removes both stored draft parts before a response, while same-view
+  // retries still use the original request ID.
+  await page.locator('#image-file').setInputFiles(draftImage);
+  await page.locator('#remove-image img').waitFor();
   const lostReply = await sendReply(labChat,first);
-  assert.equal((await replyDrafts()).some(([,text]) => text === draftReply),false);
+  assert.equal((await replyDrafts()).some(([,value]) => value === draftReply || value.includes('draft-only.png')),false);
   await lostReply.fulfill({status:503,json:{message:'Response missing after submission'}});
   await page.locator('#compose-status').getByText('Response missing after submission',{exact:false}).waitFor();
   assert.equal(await reply.inputValue(),draftReply);
   await page.reload();
   await waitForReply(host,first,labChat);
   assert.equal(await reply.inputValue(),'');
+  assert.equal(await page.locator('#remove-image').isVisible(),false);
   await reply.fill('Clear stored text on sign out');
   await page.route(site+'/auth/logout',route => route.fulfill({contentType:'text/html',body:'<p>Signed out</p>'}),{times:1});
   await page.locator('#my-profile').click();
