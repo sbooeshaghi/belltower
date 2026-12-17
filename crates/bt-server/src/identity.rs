@@ -67,6 +67,24 @@ pub(super) fn actor(headers: &HeaderMap) -> Option<&'static str> {
         .map(|i| i.subject.as_str())
 }
 
+/// Shared attribution for JSON operations and raw file uploads.
+pub(super) fn verified_actor(headers: &HeaderMap) -> Result<ParticipantName, super::ApiError> {
+    let subject = if gateway(headers) {
+        headers
+            .get("x-belltower-actor")
+            .and_then(|value| value.to_str().ok())
+    } else {
+        let subject = actor(headers);
+        #[cfg(test)]
+        let subject = subject.or(Some("operator"));
+        subject
+    };
+    let subject = subject
+        .ok_or_else(|| bt_core::BelltowerError::Protocol("Missing verified actor".into()))?;
+    Ok(ParticipantName::try_from(subject.to_owned())
+        .map_err(|message| bt_core::BelltowerError::Protocol(message.to_owned()))?)
+}
+
 /// Operations carrying author or decision fields must obtain them from the
 /// authenticated controller, even when a caller submitted another name.
 pub(super) struct ActorJson<T>(pub T);
@@ -86,24 +104,14 @@ impl<S: Send + Sync, T: serde::de::DeserializeOwned + Attribute> FromRequest<S> 
     async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
         let headers = request.headers();
         let hosted = gateway(headers);
-        let subject = if hosted {
-            headers
-                .get("x-belltower-actor")
-                .and_then(|value| value.to_str().ok())
-        } else {
-            actor(headers)
-        };
         // Only in-process tests can start the API without an installation.
         #[cfg(test)]
-        if !hosted && subject.is_none() {
+        if !hosted && active().is_none() {
             return super::ApiJson::<T>::from_request(request, state)
                 .await
                 .map(|request| Self(request.0));
         }
-        let subject = subject
-            .ok_or_else(|| bt_core::BelltowerError::Protocol("Missing verified actor".into()))?;
-        let subject = ParticipantName::try_from(subject.to_owned())
-            .map_err(|message| bt_core::BelltowerError::Protocol(message.to_owned()))?;
+        let subject = verified_actor(headers)?;
         let super::ApiJson(mut body) = super::ApiJson::<T>::from_request(request, state).await?;
         body.attribute(Actor { subject, hosted });
         Ok(Self(body))
