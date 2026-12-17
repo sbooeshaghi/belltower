@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::process::Command;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn run_distinguishes_a_cancelled_turn_from_a_pause() {
+async fn run_distinguishes_terminal_turns_from_pauses() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     let _account = support::login(home);
@@ -23,15 +23,26 @@ async fn run_distinguishes_a_cancelled_turn_from_a_pause() {
     let created = &control["create_session_response"];
     let session = &created["session"]["session_id"];
     let branch = &created["branch"]["branch_id"];
-    for (status, state) in [
-        ("cancelled", "Idle"),
-        ("awaiting_approval", "WaitingOnApproval"),
-        ("awaiting_input", "WaitingOnInput"),
-        ("completed", "Idle"),
+    for (status, finish_reason, state, expected_error) in [
+        (
+            "cancelled",
+            "Cancelled",
+            "Idle",
+            Some(("turn_cancelled", "Turn cancelled")),
+        ),
+        (
+            "cancelled",
+            "BudgetExhausted",
+            "Idle",
+            Some(("budget_exhausted", "budget exhausted")),
+        ),
+        ("awaiting_approval", "tool_calls", "WaitingOnApproval", None),
+        ("awaiting_input", "tool_calls", "WaitingOnInput", None),
+        ("completed", "Stop", "Idle", None),
     ] {
         let mut turns = inspection["session_turns_response"].clone();
         turns["turns"][0]["status"] = json!(status);
-        turns["turns"][0]["finish_reason"] = json!(status);
+        turns["turns"][0]["finish_reason"] = json!(finish_reason);
         let responses = json!({
             "sessions": created,
             "message": {"session_id":session, "branch_id":branch, "outcome":"dispatched"},
@@ -75,22 +86,28 @@ async fn run_distinguishes_a_cancelled_turn_from_a_pause() {
             let stderr = String::from_utf8(output.stderr).unwrap();
             assert_eq!(
                 output.status.success(),
-                status != "cancelled",
-                "{status}: {stderr}"
+                expected_error.is_none(),
+                "{status}/{finish_reason}: {stderr}"
             );
             if json_mode {
                 let result: Value = serde_json::from_slice(&output.stdout).unwrap();
                 assert_eq!(result["turn_status"], status);
                 assert_eq!(result["outcome"], "dispatched");
-                if status == "cancelled" {
+                if let Some((code, message)) = expected_error {
                     let error: Value = serde_json::from_str(&stderr).unwrap();
-                    assert_eq!(error["error"]["code"], "turn_cancelled");
+                    assert_eq!(error["error"]["code"], code);
                     assert_eq!(error["error"]["class"], "runtime");
                     assert_eq!(error["error"]["retryable"], false);
+                    assert!(
+                        error["error"]["message"]
+                            .as_str()
+                            .unwrap()
+                            .contains(message)
+                    );
                 }
-            } else if status == "cancelled" {
+            } else if let Some((_, message)) = expected_error {
                 assert!(output.stdout.is_empty());
-                assert!(stderr.contains("Turn cancelled"), "{stderr}");
+                assert!(stderr.contains(message), "{stderr}");
             } else if status == "completed" {
                 assert_eq!(
                     String::from_utf8(output.stdout).unwrap().trim(),
