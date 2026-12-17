@@ -311,7 +311,7 @@ impl ChatApp {
                 .await?;
             }
             CommandOutcome::ChildSpawned => {
-                self.refresh_metadata().await?;
+                self.refresh_metadata();
             }
             CommandOutcome::TranscriptRefreshed {
                 branch_id,
@@ -333,7 +333,7 @@ impl ChatApp {
                 }
                 self.last_refresh = Instant::now();
                 if self.last_metadata_refresh.elapsed() >= METADATA_REFRESH_INTERVAL {
-                    self.refresh_metadata().await?;
+                    self.refresh_metadata();
                 }
                 if let Some(notice) = notice {
                     self.show_notice(notice);
@@ -353,20 +353,17 @@ impl ChatApp {
                 self.switch_session(session.session_id);
                 self.branch_id = branch_id;
                 self.apply_session_metadata(session);
-                self.refresh_metadata().await?;
-                self.load_initial_transcript().await?;
-                self.ensure_event_stream();
+                self.load_initial_transcript();
                 self.request_scrollback_reset(true);
                 if let Some(raw_input) = raw_input {
-                    self.record_operator_command(
+                    self.enqueue_recorded_command_output(
                         raw_input,
                         format!(
                             "Created session {} on branch {}",
                             short_id_string(&self.session_id.to_string()),
                             short_id_string(&self.branch_id.to_string())
                         ),
-                    )
-                    .await?;
+                    );
                 }
             }
             CommandOutcome::BranchSelected {

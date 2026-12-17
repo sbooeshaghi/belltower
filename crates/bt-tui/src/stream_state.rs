@@ -592,6 +592,7 @@ impl ChatApp {
                 tool_mode,
                 ..
             } => {
+                self.setup.cancel_check();
                 self.connection_id = ConnectionId::new(connection_id);
                 self.tool_mode = parse_tool_mode(&tool_mode).unwrap_or(SessionToolMode::Extended);
                 self.connection_model = model_id.or_else(|| {
@@ -600,14 +601,14 @@ impl ChatApp {
                         .find(|connection| connection.id == self.connection_id)
                         .map(|connection| connection.default_model.clone())
                 });
-                self.last_metadata_refresh = Instant::now() - METADATA_REFRESH_INTERVAL;
+                self.invalidate_metadata();
             }
             // Activation changes the server's resume point. Only an explicit
             // local selection can replace the displayed transcript and send target.
             EventPayload::BranchActivated { .. }
             | EventPayload::BranchCreated { .. }
             | EventPayload::BranchSummarized { .. } => {
-                self.last_metadata_refresh = Instant::now() - METADATA_REFRESH_INTERVAL;
+                self.invalidate_metadata();
             }
             _ if event.branch_id != self.branch_id => {
                 // The stream cursor and runtime occupancy are session-wide.
@@ -653,6 +654,9 @@ impl ChatApp {
                         handled_by_active_turn |= self.reconcile_canonical_tool_call(call);
                     }
                     if let Some(result) = message.tool_result() {
+                        if is_ask_tool(&result.tool_name) {
+                            self.prompt_resolved(&result.call_id, event_seq_id);
+                        }
                         handled_by_active_turn |= self.reconcile_canonical_tool_result(result);
                     }
                     if message.role == Role::Assistant {
@@ -929,7 +933,7 @@ impl ChatApp {
                 decision,
                 ..
             } => {
-                self.request_queue_refresh();
+                self.prompt_resolved(&call_id, event_seq_id);
                 self.clear_pending_tool(&call_id);
                 let notice = match decision {
                     ApprovalDecision::Approved { .. } => {
@@ -956,7 +960,7 @@ impl ChatApp {
                 result,
             } => {
                 if is_ask_tool(&tool_name) {
-                    self.request_queue_refresh_now();
+                    self.prompt_resolved(&call_id, event_seq_id);
                     self.clear_pending_tool(&call_id);
                     self.clear_task_status();
                     self.show_notice("Input recorded.".to_owned());

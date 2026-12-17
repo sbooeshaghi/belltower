@@ -336,6 +336,13 @@ impl ChatApp {
                 return None;
             }
         }
+        if matches!(
+            action,
+            BoundKeyAction::Menu | BoundKeyAction::CancelOrQuit | BoundKeyAction::Escape
+        ) {
+            self.setup.cancel_check();
+            self.reads.submitted_draft = None;
+        }
         match action {
             BoundKeyAction::Menu => {
                 if self.approval_menu_is_active() {
@@ -947,6 +954,8 @@ impl ChatApp {
     }
 
     fn finish_input_edit(&mut self) {
+        self.setup.cancel_check();
+        self.reads.submitted_draft = None;
         // Inserting a joiner or removing a separator can merge the two
         // graphemes around the caret. Never leave it inside that cluster.
         let input = &self.composer.input;
@@ -1122,6 +1131,9 @@ impl ChatApp {
     }
 
     fn submit_from_composer(&mut self) -> Option<ChatAction> {
+        if self.waiting_for_prompt_refresh() {
+            return None;
+        }
         if self.approval_menu_is_active() {
             ApprovalMenuChoice::all()
                 .get(self.bottom_shell.prompt_selection?)
@@ -1192,6 +1204,16 @@ impl ChatApp {
     }
 
     pub(super) async fn send_input(&mut self) -> Result<(), Box<dyn Error>> {
+        if self.waiting_for_prompt_refresh() {
+            return Ok(());
+        }
+        if self.opening_chat() {
+            if !self.composer.input.trim().is_empty() {
+                self.reads.submitted_draft = Some(self.composer.input.clone());
+                self.show_notice("Loading chat… Edit your draft to cancel.");
+            }
+            return Ok(());
+        }
         if self.pending_session_load.is_some() {
             self.show_notice("Wait for the session switch to finish.");
             return Ok(());
@@ -1235,7 +1257,7 @@ impl ChatApp {
 
         if self.pending_inputs.is_empty()
             && !is_operator_shell_input(&text)
-            && !self.model_ready_to_send().await
+            && !self.model_ready_to_send()
         {
             return Ok(());
         }
@@ -1349,6 +1371,9 @@ impl ChatApp {
     }
 
     pub(super) fn handle_key(&mut self, key: KeyEvent) -> Option<ChatAction> {
+        if key.code == KeyCode::Enter && key.kind == KeyEventKind::Repeat {
+            return None;
+        }
         let now = Instant::now();
         self.flush_pending_escape_prefix_if_expired(now);
         if self.should_quit {
