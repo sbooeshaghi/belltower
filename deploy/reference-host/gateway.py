@@ -203,8 +203,7 @@ def restricted_workspace(workers, space, subject, owner, chat_only):
     )
 
 
-async def invitation_details(request, token):
-    info = request.app["store"].invitation(token, identity(request)["subject"])
+async def invitation_details(request, info):
     info["accepted"] = info.pop("recipient") is not None
     operator = request.app["store"].host_owner(request.app["initial_owner"])
     if operator and info["owner"] != operator["name"]:
@@ -233,14 +232,25 @@ async def preview_invitation(request):
     data = await request.json()
     if not isinstance(data, dict) or not isinstance(data.get("token"), str):
         raise web.HTTPBadRequest()
-    return web.json_response(await invitation_details(request, data["token"]))
+    info = request.app["store"].invitation(data["token"], identity(request)["subject"])
+    return web.json_response(await invitation_details(request, info))
+
+
+def joined_location(space, task):
+    return "/workspace?" + urlencode({"space": space, **({"task": task} if task else {})})
 
 
 async def join(request):
     if not request.app["store"].account(request.cookies.get(COOKIE, "")):
         return welcome(request)
+    store = request.app["store"]
+    subject, token = identity(request)["subject"], request.match_info["token"]
+    invitation = store.invitation(token, subject)
+    # A lost redirect must not repeat the grant or depend on a running worker.
+    if invitation["recipient"] == subject:
+        raise web.HTTPSeeOther(joined_location(invitation["space"], invitation["task"]))
     if request.method == "GET":
-        info = await invitation_details(request, request.match_info["token"])
+        info = await invitation_details(request, invitation)
         title = info.get("title") or ("Chat" if info["task"] else info["name"])
         scope = ("Chat, browse and download files, or ask @agent to run tools." if info.get("guest_agent") else
                  "Chat and browse or download files in this folder." if info.get("guest_files") else
@@ -250,13 +260,11 @@ async def join(request):
         return page("Join " + title,
             f'<p>Hosted by {html.escape(info["owner"])}. {scope}</p>'
             '<form method="post"><button class="control">Accept invitation</button></form>')
-    space, task = request.app["store"].join(
-        request.match_info["token"], identity(request)["subject"]
-    )
+    space, task = store.join(token, subject)
     for (project, root), changed in list(request.app["audience_changes"].items()):
         if project == space and (not task or root == task):
             changed.set()
-    raise web.HTTPSeeOther("/workspace?" + urlencode({"space": space, **({"task": task} if task else {})}))
+    raise web.HTTPSeeOther(joined_location(space, task))
 
 
 async def home(request):

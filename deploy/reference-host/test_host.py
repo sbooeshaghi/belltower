@@ -115,6 +115,21 @@ class HostedTests(HostedCase):
                 self.assertEqual(response.status, 200)
                 self.assertEqual((await response.json())["limits"], limits)
 
+    async def test_lost_join_redirect_recovers_only_for_recipient_while_shared(self):
+        self.store.login("Owner", "Owner")
+        def headers(person):
+            return {"Cookie": COOKIE + "=" + self.store.login(person, person), "Origin": ORIGIN}
+        guest, other = headers("Guest"), headers("Other")
+        space = self.store.create("Owner", "Study")
+        path = "/join/" + self.store.invite(space, "Owner")
+        for method in ("POST", "GET", "POST"):
+            response = await self.client.request(method, path, headers=guest, allow_redirects=False)
+            self.assertEqual(response.status, 303)
+            self.assertEqual(response.headers["Location"], f"/workspace?space={space}")
+        self.assertEqual((await self.client.get(path, headers=other, allow_redirects=False)).status, 400)
+        self.store.stop_sharing(space, "Owner")
+        self.assertEqual((await self.client.post(path, headers=guest, allow_redirects=False)).status, 400)
+
     async def test_chat_link_grants_messages_and_file_reads_in_one_root_without_host_membership(self):
         def login(name):
             return {"Cookie": COOKIE + "=" + self.store.login(name, name), "Origin": ORIGIN,
