@@ -25,8 +25,8 @@ async fn run(worker: &Workspace, command: &str) -> bt_core::Result<bt_core::Tool
         .get("shell")
         .unwrap()
         .execute(
-            serde_json::json!({"command":command,"call_id":"controlled-test"}),
-            ToolContext::new(CONTAINER_ROOT.into()),
+            serde_json::json!({"command":command}),
+            ToolContext::new(CONTAINER_ROOT.into(), bt_core::ToolCallId::new("test-call")),
         )
         .await
 }

@@ -7,7 +7,7 @@ use crate::AppState;
 use bt_core::{
     ApprovalRequirement, BelltowerError, BranchId, EventPayload, RelatedSessionDeliveryMode,
     RelatedSessionMessageDirection, RelatedSessionMessageId, RelatedSessionMessageKind,
-    RelatedSessionMessageStatus, Result, SessionId, ToolCallId, ToolContext, ToolDisplayGroup,
+    RelatedSessionMessageStatus, Result, SessionId, ToolContext, ToolDisplayGroup,
     ToolExecutionMode, ToolExecutor, ToolInterruptBehavior, ToolMetadata, ToolResultEnvelope,
     ToolRiskClass, ToolSpec,
 };
@@ -67,9 +67,8 @@ impl ToolExecutor for SpawnAgentTool {
             description: "Start an agent on a bounded objective using your current model and route. Continue your own work. Its final answer returns automatically. Children share your project root and require explicit workspace consent and tool approval.".to_owned(),
             parameters_schema: json!({
                 "type": "object",
-                "required": ["objective", "allow_shared_workspace", "call_id"],
+                "required": ["objective", "allow_shared_workspace"],
                 "properties": {
-                    "call_id": {"type": "string"},
                     "objective": {
                         "type": "string",
                         "description": "A concrete, self-contained objective for the child agent."
@@ -125,9 +124,9 @@ impl ToolExecutor for SpawnAgentTool {
         ApprovalRequirement::Always
     }
 
-    fn execute(&self, arguments: Value, _context: ToolContext) -> ToolFuture<'_> {
+    fn execute(&self, arguments: Value, context: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
-            let call_id = ToolCallId::new(required_string(&arguments, "call_id")?);
+            let call_id = context.call_id;
             if !arguments
                 .get("allow_shared_workspace")
                 .and_then(Value::as_bool)
@@ -253,9 +252,8 @@ impl ToolExecutor for SendAgentMessageTool {
             description: "Message another agent and continue working. list_agents shows session and branch IDs. The recipient sees the message at its next model call. Direct messages wake an idle agent by default. Progress is a quiet update. Your final answer automatically returns to the requester. An explicit answer can resolve a question. Use in_reply_to to disambiguate multiple assignments.".to_owned(),
             parameters_schema: json!({
                 "type": "object",
-                "required": ["target_session_id", "target_branch_id", "kind", "text", "call_id"],
+                "required": ["target_session_id", "target_branch_id", "kind", "text"],
                 "properties": {
-                    "call_id": {"type": "string"},
                     "target_session_id": {"type": "string"},
                     "target_branch_id": {
                         "type": "string",
@@ -300,9 +298,9 @@ impl ToolExecutor for SendAgentMessageTool {
         ApprovalRequirement::Never
     }
 
-    fn execute(&self, arguments: Value, _context: ToolContext) -> ToolFuture<'_> {
+    fn execute(&self, arguments: Value, context: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
-            let call_id = ToolCallId::new(required_string(&arguments, "call_id")?);
+            let call_id = context.call_id;
             let target_session_id = parse_session_id(&arguments, "target_session_id")?;
             ensure_same_lineage(&self.state.runtime, self.session_id, target_session_id)?;
             let kind = parse_message_kind(&required_string(&arguments, "kind")?)?;
@@ -373,9 +371,8 @@ impl ToolExecutor for ListAgentsTool {
             "Inspect the session tree, runtime states, remaining descendant allowance and durable messages. Pass target_session_id for another agent’s mailbox. Use inspect(query=trace, target_session_id=...) or session_search for its recorded work and disclosed reasoning. remaining_descendants always describes your own available places.",
             json!({
                 "type": "object",
-                "required": ["call_id"],
+                "required": [],
                 "properties": {
-                    "call_id": {"type": "string"},
                     "target_session_id": {
                         "type": "string",
                         "description": "Optional session in this lineage tree whose mailbox to return instead of the caller's."
@@ -390,9 +387,9 @@ impl ToolExecutor for ListAgentsTool {
         ApprovalRequirement::Never
     }
 
-    fn execute(&self, arguments: Value, _context: ToolContext) -> ToolFuture<'_> {
+    fn execute(&self, arguments: Value, context: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
-            let call_id = ToolCallId::new(required_string(&arguments, "call_id")?);
+            let call_id = context.call_id;
             let mailbox_session_id = optional_string(&arguments, "target_session_id")
                 .as_deref()
                 .map(parse_session_id_value)
@@ -439,9 +436,8 @@ impl ToolExecutor for WaitAgentTool {
             "Wait for a new message from a related session. Use next_after_seq_id for subsequent waits. Reports can wake the parent automatically; finish your own work without polling unless you need the result now.",
             json!({
                 "type": "object",
-                "required": ["call_id"],
+                "required": [],
                 "properties": {
-                    "call_id": {"type": "string"},
                     "target_session_id": {"type": "string"},
                     "after_seq_id": {"type": "integer", "minimum": 0},
                     "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECONDS}
@@ -455,9 +451,9 @@ impl ToolExecutor for WaitAgentTool {
         ApprovalRequirement::Never
     }
 
-    fn execute(&self, arguments: Value, _context: ToolContext) -> ToolFuture<'_> {
+    fn execute(&self, arguments: Value, context: ToolContext) -> ToolFuture<'_> {
         Box::pin(async move {
-            let call_id = ToolCallId::new(required_string(&arguments, "call_id")?);
+            let call_id = context.call_id;
             let target_session_id = optional_string(&arguments, "target_session_id")
                 .map(|value| parse_session_id_value(&value))
                 .transpose()?;

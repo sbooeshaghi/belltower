@@ -59,11 +59,13 @@ pub enum WorkspaceRequest {
     Instructions,
     Execute {
         name: String,
+        call_id: bt_core::ToolCallId,
         arguments: Value,
         timeout_seconds: u64,
     },
     /// The worker checks the last hash observed by the branch when one is supplied.
     Write {
+        call_id: bt_core::ToolCallId,
         arguments: Value,
         expected_hash: Option<PortableHash>,
         timeout_seconds: u64,
@@ -349,13 +351,13 @@ impl Workspace {
 
     /// A bounded preview using the same project root and file visibility as the agent.
     pub async fn project_files(&self, root: &Utf8Path) -> Result<(Vec<String>, bool)> {
-        let arguments =
-            serde_json::json!({"path": ".", "max_entries": 201, "call_id": "workspace-files"});
+        let call_id = bt_core::ToolCallId::new("workspace-files");
+        let arguments = serde_json::json!({"path": ".", "max_entries": 201});
         let result: bt_core::ToolResultEnvelope = match self {
             Self::ModelOnly => return Ok((Vec::new(), false)),
             Self::Local => {
                 bt_tools::ListTool
-                    .execute(arguments, ToolContext::new(root.to_owned()))
+                    .execute(arguments, ToolContext::new(root.to_owned(), call_id))
                     .await?
             }
             Self::Container(c) => {
@@ -363,6 +365,7 @@ impl Workspace {
                     root,
                     &WorkspaceRequest::Execute {
                         name: "list".into(),
+                        call_id,
                         arguments,
                         timeout_seconds: 10,
                     },
@@ -592,6 +595,7 @@ impl ToolExecutor for ContainerTool {
             }
             let request = if name == "write" {
                 WorkspaceRequest::Write {
+                    call_id: context.call_id,
                     arguments,
                     expected_hash: context.expected_file_hash,
                     timeout_seconds: self.timeout_seconds,
@@ -599,6 +603,7 @@ impl ToolExecutor for ContainerTool {
             } else {
                 WorkspaceRequest::Execute {
                     name,
+                    call_id: context.call_id,
                     arguments,
                     timeout_seconds: self.timeout_seconds,
                 }

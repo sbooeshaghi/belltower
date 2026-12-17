@@ -1078,22 +1078,43 @@ fn reopened_runtime_reuses_session_scoped_approval() {
         session.session_id,
         "call-1",
         "shell",
-        json!({"command":"pwd","call_id":"call-1"}),
+        json!({"command":"pwd"}),
+    );
+    let decision = ApprovalDecision::Approved {
+        decided_at: OffsetDateTime::now_utc(),
+        decided_by: "user".to_owned(),
+        scope: ApprovalScope::Session,
+        source: ApprovalDecisionSource::Human,
+    };
+    runtime
+        .record_approval_for_request(
+            session.session_id,
+            branch.branch_id,
+            &first,
+            decision.clone(),
+            Some(TurnId::new()),
+        )
+        .expect_err("no active turn owns this write");
+    assert!(
+        runtime
+            .approval_evaluator()
+            .evaluate(&first)
+            .unwrap()
+            .is_none()
     );
     runtime
         .record_approval_for_request(
             session.session_id,
             branch.branch_id,
             &first,
-            ApprovalDecision::Approved {
-                decided_at: OffsetDateTime::now_utc(),
-                decided_by: "user".to_owned(),
-                scope: ApprovalScope::Session,
-                source: ApprovalDecisionSource::Human,
-            },
+            decision.clone(),
             None,
         )
         .expect("record approval");
+    assert_eq!(
+        runtime.approval_evaluator().evaluate(&first).unwrap(),
+        Some(decision)
+    );
     drop(runtime);
 
     let reopened = BelltowerRuntime::open(config, file.path()).expect("reopen");
@@ -1102,13 +1123,13 @@ fn reopened_runtime_reuses_session_scoped_approval() {
         session.session_id,
         "call-2",
         "shell",
-        json!({"command":"pwd","call_id":"call-2"}),
+        json!({"command":"pwd"}),
     );
     let other_session = approval_request(
         bt_core::SessionId::new(),
         "call-3",
         "shell",
-        json!({"command":"pwd","call_id":"call-3"}),
+        json!({"command":"pwd"}),
     );
 
     assert!(matches!(
@@ -1148,7 +1169,7 @@ fn reopened_runtime_replays_latest_reusable_approval_from_canonical_events() {
         session.session_id,
         "call-reused",
         "shell",
-        json!({"command":"pwd","call_id":"call-reused"}),
+        json!({"command":"pwd"}),
     );
     runtime
         .record_approval_for_request(
@@ -1199,7 +1220,7 @@ fn reopened_runtime_replays_latest_reusable_approval_from_canonical_events() {
         session.session_id,
         "call-next",
         "shell",
-        json!({"command":"pwd","call_id":"call-next"}),
+        json!({"command":"pwd"}),
     );
     assert!(matches!(
         reopened
@@ -1234,7 +1255,7 @@ fn reopened_runtime_reuses_global_approval_across_sessions() {
         session.session_id,
         "call-1",
         "shell",
-        json!({"command":"pwd","call_id":"call-1"}),
+        json!({"command":"pwd"}),
     );
     runtime
         .record_approval_for_request(
@@ -1258,7 +1279,7 @@ fn reopened_runtime_reuses_global_approval_across_sessions() {
         bt_core::SessionId::new(),
         "call-2",
         "shell",
-        json!({"command":"pwd","call_id":"call-2"}),
+        json!({"command":"pwd"}),
     );
 
     assert!(matches!(
@@ -1290,7 +1311,7 @@ fn reopened_runtime_does_not_reuse_once_scoped_approval() {
         session.session_id,
         "call-1",
         "shell",
-        json!({"command":"pwd","call_id":"call-1"}),
+        json!({"command":"pwd"}),
     );
     runtime
         .record_approval_for_request(
@@ -1314,7 +1335,7 @@ fn reopened_runtime_does_not_reuse_once_scoped_approval() {
         session.session_id,
         "call-2",
         "shell",
-        json!({"command":"pwd","call_id":"call-2"}),
+        json!({"command":"pwd"}),
     );
 
     assert!(
@@ -3665,22 +3686,29 @@ fn resumed_approval_turn_keeps_paused_settings_revision_after_later_change() {
         .resumable_approval_call(session.session_id, ToolCallId::new("call-shell"), "shell")
         .expect("resumable approval lookup")
         .expect("resumable approval");
+    let request = approval_request(
+        session.session_id,
+        "call-shell",
+        "shell",
+        json!({"command":"printf approved"}),
+    );
+    let decision = ApprovalDecision::Approved {
+        decided_at: time::OffsetDateTime::now_utc(),
+        decided_by: "test".to_owned(),
+        scope: ApprovalScope::Once,
+        source: ApprovalDecisionSource::Human,
+    };
+    let mut stale = resumable.clone();
+    let mut snapshot = request.snapshot(ToolOperationInitiator::Agent, "agent_turn", None, None);
+    snapshot.request_fingerprint = "shell:fnv1a64:old".into();
+    stale.approval_request_snapshot = Some(snapshot);
+    let error = runtime
+        .resume_approval(&stale, &request, decision.clone(), true)
+        .expect_err("a stale snapshot cannot grant execution or change chat policy");
+    assert!(error.to_string().contains("Deny it"));
+    assert!(!runtime.session_approval_is_auto(session.session_id));
     let resumed = runtime
-        .bootstrap_resumed_approval_turn(
-            &resumable,
-            &approval_request(
-                session.session_id,
-                "call-shell",
-                "shell",
-                json!({ "command": "printf approved" }),
-            ),
-            ApprovalDecision::Approved {
-                decided_at: time::OffsetDateTime::now_utc(),
-                decided_by: "test".to_owned(),
-                scope: ApprovalScope::Once,
-                source: ApprovalDecisionSource::Human,
-            },
-        )
+        .bootstrap_resumed_approval_turn(&resumable, &request, decision)
         .expect("bootstrap resumed approval");
     assert_eq!(resumed.settings_revision_id, session.settings_revision_id);
     assert!(

@@ -68,6 +68,8 @@ impl CancellationSignal {
 
 #[derive(Clone, Debug)]
 pub struct ToolContext {
+    /// Protocol identity for the result. All argument fields belong to the tool.
+    pub call_id: crate::ToolCallId,
     pub project_root: camino::Utf8PathBuf,
     /// The native session executing this call, when invoked by the harness.
     pub session_id: Option<crate::SessionId>,
@@ -78,8 +80,9 @@ pub struct ToolContext {
 
 impl ToolContext {
     #[must_use]
-    pub fn new(project_root: camino::Utf8PathBuf) -> Self {
+    pub fn new(project_root: camino::Utf8PathBuf, call_id: crate::ToolCallId) -> Self {
         Self {
+            call_id,
             project_root,
             session_id: None,
             cancellation: None,

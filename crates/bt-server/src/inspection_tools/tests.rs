@@ -39,7 +39,7 @@ fn tool(
 }
 
 fn context() -> ToolContext {
-    ToolContext::new("/tmp/project".into())
+    ToolContext::new("/tmp/project".into(), bt_core::ToolCallId::new("test-call"))
 }
 
 #[tokio::test]
@@ -139,8 +139,7 @@ async fn agent_trace_pages_cross_the_tree_without_raw_or_unrelated_data() {
             )
             .unwrap();
         let inspect = tool(runtime.clone(), from.clone(), branch.clone());
-        let mut args =
-            json!({"call_id":"check","target_session_id":to.session_id,"query":"trace","limit":1});
+        let mut args = json!({"target_session_id":to.session_id,"query":"trace","limit":1});
         let page = inspect
             .execute(args.clone(), context())
             .await
@@ -184,8 +183,7 @@ async fn agent_trace_pages_cross_the_tree_without_raw_or_unrelated_data() {
             branch.branch_id,
         );
         let search = registry.get("session_search").unwrap();
-        let mut find =
-            json!({"call_id":"search","target_session_id":to.session_id,"query":"disclosed"});
+        let mut find = json!({"target_session_id":to.session_id,"query":"disclosed"});
         let hits = search
             .execute(find.clone(), context())
             .await
@@ -263,7 +261,7 @@ async fn inspect_message_reads_exact_journal_parts_across_unicode_pages() {
         .unwrap();
     assert_eq!(hits[0].message_id, Some(id));
     let inspect = tool(runtime, session, branch);
-    let mut args = json!({"query":"message", "message_id":hits[0].message_id, "call_id":"recall"});
+    let mut args = json!({"query":"message", "message_id":hits[0].message_id});
     let first = inspect
         .execute(args.clone(), context())
         .await
@@ -351,7 +349,7 @@ async fn search_hit_opens_the_matched_part_and_passage_on_its_branch() {
     super::register_inspection_tools(&mut registry, runtime.clone(), sid, fork.branch_id);
     let search = registry.get("session_search").unwrap();
     let inspect = registry.get("inspect").unwrap();
-    let mut search_args = json!({"call_id": "find", "query": "source  i"});
+    let mut search_args = json!({"query": "source  i"});
     let hits = search
         .execute(search_args.clone(), context())
         .await
@@ -365,7 +363,7 @@ async fn search_hit_opens_the_matched_part_and_passage_on_its_branch() {
     assert_eq!(hit["branch_id"], json!(root.branch_id));
     let offset = hit["offset"].as_u64().unwrap() as usize;
     assert!(offset > super::MESSAGE_PAGE_CHARS);
-    let mut args = json!({"call_id": "open", "query": "event", "event_id": hit["event_id"],
+    let mut args = json!({"query": "event", "event_id": hit["event_id"],
         "part_index": hit["part_index"], "offset": hit["offset"]});
     assert!(inspect.execute(args.clone(), context()).await.is_err());
     args["branch_id"] = hit["branch_id"].clone();
@@ -387,7 +385,7 @@ async fn search_hit_opens_the_matched_part_and_passage_on_its_branch() {
     assert!(page["next_offset"].is_null());
     let inherited = inspect
         .execute(
-            json!({"call_id":"inherited","query":"event","event_id":anchor.event_id}),
+            json!({"query":"event","event_id":anchor.event_id}),
             context(),
         )
         .await
@@ -449,7 +447,7 @@ async fn inspect_event_pages_the_historical_record_returned_by_search() {
     })
     .unwrap();
     let inspect = tool(runtime, session, branch);
-    let mut args = json!({"query":"event", "event_id":hit.event_id, "call_id":"reread"});
+    let mut args = json!({"query":"event", "event_id":hit.event_id});
     let first = inspect
         .execute(args.clone(), context())
         .await
@@ -482,10 +480,7 @@ async fn inspect_session_reports_current_counts() {
     let expected_session_id = session.session_id;
 
     let result = tool(runtime, session, branch)
-        .execute(
-            json!({ "call_id": "call-1", "query": "session" }),
-            context(),
-        )
+        .execute(json!({ "query": "session" }), context())
         .await
         .expect("tool result");
 
@@ -570,10 +565,7 @@ async fn inspect_turns_returns_latest_first_with_limit() {
     }
 
     let result = tool(runtime, session, branch)
-        .execute(
-            json!({ "call_id": "call-2", "query": "turns", "limit": 1 }),
-            context(),
-        )
+        .execute(json!({ "query": "turns", "limit": 1 }), context())
         .await
         .expect("tool result");
 
@@ -619,10 +611,7 @@ async fn inspect_errors_returns_latest_canonical_errors_first() {
         .expect("second error");
 
     let result = tool(runtime, session, branch)
-        .execute(
-            json!({ "call_id": "call-errors", "query": "errors", "limit": 1 }),
-            context(),
-        )
+        .execute(json!({ "query": "errors", "limit": 1 }), context())
         .await
         .expect("tool result");
 
@@ -681,7 +670,6 @@ async fn inspect_tool_returns_projection_and_event_context() {
     let result = tool(runtime, session, branch)
         .execute(
             json!({
-                "call_id": "call-inspect-tool",
                 "query": "tool",
                 "target_call_id": call_id,
             }),
@@ -720,7 +708,6 @@ async fn inspect_tool_accepts_model_facing_tool_call_id_alias() {
     let result = tool(runtime, session, branch)
         .execute(
             json!({
-                "call_id": "call-inspect-tool",
                 "query": "tool",
                 "tool_call_id": call_id,
             }),
@@ -767,7 +754,6 @@ async fn inspect_tool_missing_call_reports_recent_ids() {
     let error = tool(runtime, session, branch)
         .execute(
             json!({
-                "call_id": "call-inspect-tool",
                 "query": "tool",
                 "tool_call_id": "call-missing",
             }),
@@ -800,10 +786,7 @@ async fn inspect_workflow_reports_child_sessions() {
         .expect("spawn child");
 
     let result = tool(runtime, session, branch)
-        .execute(
-            json!({ "call_id": "call-workflow", "query": "workflow" }),
-            context(),
-        )
+        .execute(json!({ "query": "workflow" }), context())
         .await
         .expect("tool result");
 
@@ -845,10 +828,7 @@ async fn inspect_raw_turn_defaults_to_latest_turn_on_current_branch() {
         .expect("raw chunk");
 
     let result = tool(runtime, session, branch)
-        .execute(
-            json!({ "call_id": "call-3", "query": "raw_turn" }),
-            context(),
-        )
+        .execute(json!({ "query": "raw_turn" }), context())
         .await
         .expect("tool result");
 
@@ -883,8 +863,7 @@ async fn inspect_pages_a_recorded_model_call_back_to_its_first_chunk() {
         .collect();
     assert_eq!(expected.len(), 98);
     let inspect = InspectionTool::new(runtime, session_id, branch_id);
-    let mut args =
-        json!({"call_id":"read-page", "query":"raw_turn", "turn_id":turn_id, "llm_call_ordinal":3});
+    let mut args = json!({"query":"raw_turn", "turn_id":turn_id, "llm_call_ordinal":3});
     let mut pages = Vec::new();
     loop {
         let page = inspect
@@ -930,7 +909,7 @@ async fn inspect_mcp_returns_server_and_tool_inventory() {
     let (runtime, session, branch, _file) = fixture();
 
     let result = tool(runtime, session, branch)
-        .execute(json!({ "call_id": "call-mcp", "query": "mcp" }), context())
+        .execute(json!({ "query": "mcp" }), context())
         .await
         .expect("tool result");
 

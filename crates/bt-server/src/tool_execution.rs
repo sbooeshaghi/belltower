@@ -88,8 +88,9 @@ pub(super) async fn execute_tool_call(
             return Ok::<_, ApiError>(cancelled_tool_result(tool_call));
         }
         let execution = tool.execute(
-            tool_call_execution_arguments(tool_call),
+            tool_call.arguments.clone(),
             ToolContext {
+                call_id: bt_core::ToolCallId::new(tool_call.call_id.clone()),
                 project_root: session.project_root.clone(),
                 session_id: Some(session.session_id),
                 cancellation: cancellation.clone(),
@@ -266,14 +267,25 @@ impl ValidationPreflightContext {
         turn_results.push(result.clone());
     }
 
-    fn warning_result(&self, tool_call_id: &str, tool_name: &str) -> ToolResultEnvelope {
+    fn warning_result(&self, call_id: bt_core::ToolCallId, tool_name: &str) -> ToolResultEnvelope {
         let unread = self
             .required_surfaces
             .iter()
             .take(8)
             .cloned()
             .collect::<Vec<_>>();
-        validation_preflight_warning_result(tool_call_id, tool_name, unread)
+        ToolResultEnvelope {
+            images: Vec::new(),
+            call_id,
+            tool_name: tool_name.to_owned(),
+            is_error: true,
+            output: serde_json::json!({
+                "error": "validation check surfaces detected but not inspected before mutation",
+                "validation_surfaces_unread": unread,
+                "recovery": "Read the relevant validation surface files, then retry the write/edit with the validated artifact.",
+            }),
+            duration_ms: None,
+        }
     }
 }
 
@@ -298,12 +310,8 @@ impl bt_core::traits::ToolExecutor for ValidationPreflightTool {
     ) -> bt_core::traits::ToolFuture<'_> {
         Box::pin(async move {
             let spec = self.inner.spec();
-            let call_id = arguments
-                .get("call_id")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("unknown");
             if matches!(spec.name.as_str(), "write" | "edit") && !self.context.allows_mutation() {
-                return Ok(self.context.warning_result(call_id, &spec.name));
+                return Ok(self.context.warning_result(context.call_id, &spec.name));
             }
 
             let result = self.inner.execute(arguments, context).await?;
@@ -312,25 +320,6 @@ impl bt_core::traits::ToolExecutor for ValidationPreflightTool {
             }
             Ok(result)
         })
-    }
-}
-
-fn validation_preflight_warning_result(
-    tool_call_id: &str,
-    tool_name: &str,
-    unread: Vec<String>,
-) -> ToolResultEnvelope {
-    ToolResultEnvelope {
-        images: Vec::new(),
-        call_id: bt_core::ToolCallId::new(tool_call_id),
-        tool_name: tool_name.to_owned(),
-        is_error: true,
-        output: serde_json::json!({
-            "error": "validation check surfaces detected but not inspected before mutation",
-            "validation_surfaces_unread": unread,
-            "recovery": "Read the relevant validation surface files, then retry the write/edit with the validated artifact.",
-        }),
-        duration_ms: None,
     }
 }
 
@@ -362,19 +351,6 @@ fn tool_scope_span(
         call_id = %tool_call.call_id,
         project_root = %session.project_root,
     )
-}
-
-fn tool_call_execution_arguments(tool_call: &ToolCall) -> serde_json::Value {
-    match tool_call.arguments.clone() {
-        serde_json::Value::Object(mut object) => {
-            object.insert("call_id".to_owned(), serde_json::json!(tool_call.call_id));
-            serde_json::Value::Object(object)
-        }
-        value => serde_json::json!({
-            "call_id": tool_call.call_id,
-            "input": value,
-        }),
-    }
 }
 
 pub(super) fn format_shell_command_output(result: &ToolResultEnvelope) -> String {

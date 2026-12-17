@@ -111,6 +111,32 @@ impl BelltowerRuntime {
         decision: ApprovalDecision,
         automatic_for_chat: bool,
     ) -> Result<AdmittedTurn> {
+        let call = &resumable.tool_call;
+        if approval_request.session_id != resumable.session.session_id
+            || approval_request.call_id.0 != call.call_id
+            || approval_request.tool_name != call.tool_name
+            || approval_request.arguments != call.arguments
+        {
+            return Err(bt_core::BelltowerError::Protocol(
+                "Approval does not match the pending tool call".into(),
+            ));
+        }
+        let mut resolved =
+            bt_core::ApprovalResolution::from_request(approval_request, decision.clone());
+        if let Some(snapshot) = &resumable.approval_request_snapshot
+            && snapshot.request_fingerprint != resolved.request_fingerprint
+        {
+            if matches!(decision, ApprovalDecision::Approved { .. }) {
+                return Err(bt_core::BelltowerError::Protocol(
+                    "The pending approval no longer matches the tool arguments. Deny it and request a new call.".into(),
+                ));
+            }
+            // Denial can close a stale prompt but must stay linked to the original request.
+            resolved
+                .request_fingerprint
+                .clone_from(&snapshot.request_fingerprint);
+        }
+        let fingerprint = resolved.request_fingerprint.clone();
         if automatic_for_chat
             && !matches!(
                 decision,
@@ -149,11 +175,8 @@ impl BelltowerRuntime {
                 EventPayload::ToolApprovalResolved {
                     call_id: approval_request.call_id.clone(),
                     tool_name: approval_request.tool_name.clone(),
-                    request_fingerprint: Some(approval_request_fingerprint(approval_request)),
-                    resolution: Some(bt_core::ApprovalResolution::from_request(
-                        approval_request,
-                        decision.clone(),
-                    )),
+                    request_fingerprint: Some(fingerprint.clone()),
+                    resolution: Some(resolved),
                     decision: decision.clone(),
                 },
             ),
@@ -203,7 +226,7 @@ impl BelltowerRuntime {
         )?)?;
         self.approvals.seed_reusable_decision(
             approval_request.session_id,
-            approval_request_fingerprint(approval_request),
+            fingerprint,
             decision,
         )?;
         let mut admitted = AdmittedTurn::new(

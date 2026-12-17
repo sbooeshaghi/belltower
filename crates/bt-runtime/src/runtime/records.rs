@@ -228,8 +228,6 @@ impl BelltowerRuntime {
         decision: ApprovalDecision,
         turn_id: Option<TurnId>,
     ) -> Result<i64> {
-        let call_id_for_state = call_id.clone();
-        let decision_for_state = decision.clone();
         let event = EventEnvelope::new(
             session_id,
             branch_id,
@@ -243,10 +241,7 @@ impl BelltowerRuntime {
             },
         );
         let event = apply_turn_id(event, turn_id);
-        let seq_id = self.append_optional_active_turn_event(event, turn_id)?;
-        self.approvals
-            .record_call(session_id, call_id_for_state, decision_for_state)?;
-        Ok(seq_id)
+        self.append_optional_active_turn_event(event, turn_id)
     }
 
     pub fn record_approval_for_request(
@@ -257,46 +252,13 @@ impl BelltowerRuntime {
         decision: ApprovalDecision,
         turn_id: Option<TurnId>,
     ) -> Result<i64> {
-        let decision_for_state = decision.clone();
-        let (seq_id, _) =
-            self.persist_approval_for_request(session_id, branch_id, request, decision, turn_id)?;
-        self.approvals
-            .record_for_request(request, decision_for_state)?;
-        Ok(seq_id)
-    }
-
-    pub(crate) fn record_evaluated_approval_for_request(
-        &self,
-        session_id: SessionId,
-        branch_id: bt_core::BranchId,
-        request: &ApprovalRequest,
-        decision: ApprovalDecision,
-        turn_id: Option<TurnId>,
-    ) -> Result<i64> {
-        let decision_for_state = decision.clone();
-        let (seq_id, request_fingerprint) =
-            self.persist_approval_for_request(session_id, branch_id, request, decision, turn_id)?;
-        self.approvals.seed_reusable_decision(
-            request.session_id,
-            request_fingerprint,
-            decision_for_state,
-        )?;
-        Ok(seq_id)
-    }
-
-    fn persist_approval_for_request(
-        &self,
-        session_id: SessionId,
-        branch_id: bt_core::BranchId,
-        request: &ApprovalRequest,
-        decision: ApprovalDecision,
-        turn_id: Option<TurnId>,
-    ) -> Result<(i64, String)> {
-        let request_fingerprint = approval_request_fingerprint(request);
-        let resolution = bt_core::ApprovalResolution {
-            request_fingerprint: request_fingerprint.clone(),
-            decision: decision.clone(),
-        };
+        if session_id != request.session_id {
+            return Err(bt_core::BelltowerError::InvalidState(
+                "approval belongs to another session".into(),
+            ));
+        }
+        let resolution = bt_core::ApprovalResolution::from_request(request, decision.clone());
+        let request_fingerprint = resolution.request_fingerprint.clone();
         let event = EventEnvelope::new(
             session_id,
             branch_id,
@@ -306,19 +268,14 @@ impl BelltowerRuntime {
                 tool_name: request.tool_name.clone(),
                 request_fingerprint: Some(request_fingerprint.clone()),
                 resolution: Some(resolution),
-                decision,
+                decision: decision.clone(),
             },
         );
         let event = apply_turn_id(event, turn_id);
-        let seq_id = match turn_id {
-            Some(turn_id) => self
-                .append_active_turn_events(session_id, branch_id, turn_id, vec![event])?
-                .into_iter()
-                .next()
-                .expect("one approval resolution event"),
-            None => self.append_event(event)?,
-        };
-        Ok((seq_id, request_fingerprint))
+        let seq_id = self.append_optional_active_turn_event(event, turn_id)?;
+        self.approvals
+            .seed_reusable_decision(session_id, request_fingerprint, decision)?;
+        Ok(seq_id)
     }
 
     pub fn record_approval_requested(
