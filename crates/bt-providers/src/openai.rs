@@ -18,6 +18,7 @@ use futures_util::StreamExt;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use url::Url;
 
 #[derive(Clone)]
@@ -212,7 +213,7 @@ impl Provider for OpenAiCompatibleProvider {
                 let mut terminal = false;
                 let mut finish_seen = false;
                 let mut reasoning_details = replay_model.as_ref().map(|_| reasoning::ReasoningDetails::default());
-                let mut tool_calls = Vec::new();
+                let mut tool_calls = BTreeMap::new();
                 while let Some(item) = transport.next().await {
                     let event = match item? {
                         crate::transport::SseItem::Evidence(chunk) => { yield chunk; continue; }
@@ -230,7 +231,7 @@ impl Provider for OpenAiCompatibleProvider {
                 }
                 if !terminal || !finish_seen { Err(BelltowerError::Provider("completion stream ended without both finish_reason and [DONE]".into()))?; }
 
-                for mut output in flush_tool_calls(&mut tool_calls) {
+                for mut output in flush_tool_calls(&mut tool_calls)? {
                     output.raw = None;
                     yield output;
                 }
@@ -428,12 +429,12 @@ fn capture_structured_output_chunk(
 
 fn completion_chunks_from_sse_event(
     data: &str,
-    tool_calls: &mut Vec<ToolCallAccumulator>,
+    tool_calls: &mut BTreeMap<usize, ToolCallAccumulator>,
     mut replay: Option<&mut reasoning::ReasoningDetails>,
 ) -> Result<Vec<CompletionChunk>> {
     if data.trim() == "[DONE]" {
         return Ok(attach_raw_to_all(
-            flush_tool_calls(tool_calls),
+            flush_tool_calls(tool_calls)?,
             Value::String("[DONE]".to_owned()),
         ));
     }
@@ -525,20 +526,24 @@ fn completion_chunks_from_sse_event(
         if let Some(reason) = choice.finish_reason.as_deref() {
             let normalized = match reason {
                 "stop" => bt_core::FinishReason::Stop,
-                "tool_calls" => bt_core::FinishReason::ToolUse,
-                "length" => bt_core::FinishReason::MaxTokens,
+                "tool_calls" => {
+                    should_flush_tool_calls = true;
+                    bt_core::FinishReason::ToolUse
+                }
+                "length" => {
+                    // A token limit can cut a proposal off before its identity arrives.
+                    tool_calls.clear();
+                    bt_core::FinishReason::MaxTokens
+                }
                 _ => bt_core::FinishReason::Error,
             };
             chunks.push(crate::transport::finished(normalized, reason));
-        }
-        if matches!(choice.finish_reason.as_deref(), Some("tool_calls")) {
-            should_flush_tool_calls = true;
         }
     }
 
     if should_flush_tool_calls {
         chunks.extend(attach_raw_to_all(
-            flush_tool_calls(tool_calls),
+            flush_tool_calls(tool_calls)?,
             raw_json.clone(),
         ));
     }
@@ -586,15 +591,11 @@ fn completion_chunks_from_sse_event(
 }
 
 fn apply_tool_call_delta(
-    accumulators: &mut Vec<ToolCallAccumulator>,
+    accumulators: &mut BTreeMap<usize, ToolCallAccumulator>,
     delta: OpenAiToolCallDelta,
     raw_json: &Value,
 ) -> Vec<CompletionDelta> {
-    while accumulators.len() <= delta.index {
-        accumulators.push(ToolCallAccumulator::default());
-    }
-
-    let accumulator = &mut accumulators[delta.index];
+    let accumulator = accumulators.entry(delta.index).or_default();
     accumulator.source_raw = Some(raw_json.clone());
     let mut emitted = Vec::new();
     if let Some(id) = delta.id {
@@ -622,41 +623,30 @@ fn apply_tool_call_delta(
     emitted
 }
 
-fn flush_tool_calls(accumulators: &mut Vec<ToolCallAccumulator>) -> Vec<CompletionChunk> {
+fn flush_tool_calls(
+    accumulators: &mut BTreeMap<usize, ToolCallAccumulator>,
+) -> Result<Vec<CompletionChunk>> {
     let mut chunks = Vec::new();
-    for accumulator in accumulators.drain(..) {
-        let Some(id) = accumulator.id else {
-            continue;
+    for (index, accumulator) in std::mem::take(accumulators) {
+        let (Some(id), Some(_)) = (
+            accumulator.id.filter(|id| !id.trim().is_empty()),
+            accumulator.name.filter(|name| !name.trim().is_empty()),
+        ) else {
+            return Err(BelltowerError::Provider(format!(
+                "tool call at index {index} is missing its ID or name"
+            )));
         };
-        let Some(name) = accumulator.name else {
-            continue;
-        };
-        let mut deltas = Vec::new();
-        if !accumulator.opened {
-            deltas.push(CompletionDelta::OpenToolCall {
-                call_id: id.clone(),
-                tool_name: name,
-                arguments: None,
-            });
-        }
-        for buffered in accumulator.buffered_arguments {
-            deltas.push(CompletionDelta::AppendToolCallArguments {
-                call_id: id.clone(),
-                partial_json: buffered,
-            });
-        }
-        deltas.push(CompletionDelta::CloseToolCall { call_id: id });
         chunks.push(CompletionChunk {
             response_model: None,
             reported_cost_usd: None,
             serving_provider: None,
             llm_call_ordinal: None,
-            deltas,
+            deltas: vec![CompletionDelta::CloseToolCall { call_id: id }],
             usage: None,
             raw: accumulator.source_raw,
         });
     }
-    chunks
+    Ok(chunks)
 }
 
 fn attach_raw_to_all(mut chunks: Vec<CompletionChunk>, raw: Value) -> Vec<CompletionChunk> {

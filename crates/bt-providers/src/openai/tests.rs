@@ -21,17 +21,23 @@ fn in_stream_failures_report_only_the_status_and_never_finish_the_call() {
         json!({"error":{"code":502,"message":"PRIVATE"}}),
         json!({"choices":[{"error":{"code":"502","message":"PRIVATE"},"finish_reason":"error"}]}),
     ] {
-        let error = completion_chunks_from_sse_event(&event.to_string(), &mut vec![], None)
-            .unwrap_err()
-            .to_string();
+        let error =
+            completion_chunks_from_sse_event(&event.to_string(), &mut Default::default(), None)
+                .unwrap_err()
+                .to_string();
         assert!(error.contains("502") && !error.contains("PRIVATE"));
     }
     let unknown = r#"{"error":{"code":"PRIVATE"}}"#;
-    let error = completion_chunks_from_sse_event(unknown, &mut vec![], None).unwrap_err();
+    let error =
+        completion_chunks_from_sse_event(unknown, &mut Default::default(), None).unwrap_err();
     assert!(!error.to_string().contains("PRIVATE"));
     assert!(
-        completion_chunks_from_sse_event(r#"{"error":null,"choices":[]}"#, &mut vec![], None)
-            .is_ok()
+        completion_chunks_from_sse_event(
+            r#"{"error":null,"choices":[]}"#,
+            &mut Default::default(),
+            None
+        )
+        .is_ok()
     );
 }
 
@@ -56,7 +62,8 @@ fn only_openrouter_account_cost_is_a_reported_charge() {
         let data = json!({"choices": [], "usage": usage}).to_string();
         let mut router = super::reasoning::ReasoningDetails::default();
         let chunks =
-            completion_chunks_from_sse_event(&data, &mut vec![], Some(&mut router)).unwrap();
+            completion_chunks_from_sse_event(&data, &mut Default::default(), Some(&mut router))
+                .unwrap();
         assert_eq!(
             chunks
                 .iter()
@@ -64,7 +71,7 @@ fn only_openrouter_account_cost_is_a_reported_charge() {
                 .collect::<Vec<_>>(),
             expected.into_iter().collect::<Vec<_>>()
         );
-        let other = completion_chunks_from_sse_event(&data, &mut vec![], None).unwrap();
+        let other = completion_chunks_from_sse_event(&data, &mut Default::default(), None).unwrap();
         assert!(other.iter().all(|c| c.reported_cost_usd.is_none()));
     }
 }
@@ -299,7 +306,7 @@ fn tool_result_messages_include_tool_call_id_and_stringify_output() {
 #[test]
 fn local_reasoning_delta_fields_capture_reasoning() {
     for field in ["reasoning", "reasoning_content"] {
-        let mut tool_calls = Vec::new();
+        let mut tool_calls = Default::default();
         let data = format!(
             r#"{{"choices":[{{"delta":{{"role":"assistant","content":"","{field}":"thinking about it"}}}}]}}"#
         );
@@ -592,7 +599,7 @@ fn structured_output_capture_does_not_emit_value_after_refusal() {
 
 #[test]
 fn response_translation_attaches_raw_payload_to_a_chunk() {
-    let mut tool_calls = Vec::new();
+    let mut tool_calls = Default::default();
     let response = serde_json::to_string(&OpenAiStreamResponse {
         choices: vec![OpenAiStreamChoice {
             delta: OpenAiStreamDelta {
@@ -623,8 +630,59 @@ fn response_translation_attaches_raw_payload_to_a_chunk() {
 }
 
 #[test]
+fn sparse_tool_batches_require_an_identity_for_every_proposal() {
+    let first = json!({"index":2, "id":"one", "function":{"name":"read","arguments":"{}"}});
+    for invalid in [
+        json!({"index":5,"function":{"name":"read"}}),
+        json!({"index":5,"id":"two","function":{"arguments":"{}"}}),
+        json!({"index":5,"id":" ","function":{"name":"read"}}),
+        json!({"index":5,"id":"two","function":{"name":""}}),
+    ] {
+        let data = json!({"choices":[{"delta":{"tool_calls":[first, invalid]},"finish_reason":"tool_calls"}]});
+        let error =
+            completion_chunks_from_sse_event(&data.to_string(), &mut Default::default(), None)
+                .unwrap_err();
+        assert!(error.to_string().contains("index 5"));
+    }
+
+    let mut calls = Default::default();
+    let data = json!({"choices":[{"delta":{"tool_calls":[first, {"index":5,"function":{"arguments":"{}"}}]}}]});
+    completion_chunks_from_sse_event(&data.to_string(), &mut calls, None).unwrap();
+    let complete = json!({"choices":[{"delta":{"tool_calls":[{"index":5,"id":"two","function":{"name":"read"}}]},"finish_reason":"tool_calls"}]});
+    let chunks = completion_chunks_from_sse_event(&complete.to_string(), &mut calls, None).unwrap();
+    let closed: Vec<_> = chunks
+        .iter()
+        .flat_map(|chunk| &chunk.deltas)
+        .filter_map(|delta| match delta {
+            CompletionDelta::CloseToolCall { call_id } => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closed, ["one", "two"]);
+}
+
+#[test]
+fn a_token_limit_discards_incomplete_proposals_before_done() {
+    let mut calls = Default::default();
+    let data = json!({"choices":[{"delta":{"tool_calls":[{"index":1,"id":"partial"}]},"finish_reason":"length"}]});
+    let chunks = completion_chunks_from_sse_event(&data.to_string(), &mut calls, None).unwrap();
+    assert!(matches!(
+        chunks[0].deltas.as_slice(),
+        [CompletionDelta::Finished {
+            reason: bt_core::FinishReason::MaxTokens,
+            ..
+        }]
+    ));
+    assert!(
+        completion_chunks_from_sse_event("[DONE]", &mut calls, None)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn response_translation_extracts_usage_chunks() {
-    let mut tool_calls = Vec::new();
+    let mut tool_calls = Default::default();
     let response = json!({
         "choices": [],
         "usage": {
@@ -655,7 +713,7 @@ fn response_translation_extracts_usage_chunks() {
 
 #[test]
 fn response_translation_drops_empty_text_deltas() {
-    let mut tool_calls = Vec::new();
+    let mut tool_calls = Default::default();
     let response = json!({
         "choices": [
             {

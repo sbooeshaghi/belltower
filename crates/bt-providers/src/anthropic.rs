@@ -441,6 +441,7 @@ pub(crate) struct AnthropicStreamState {
     thinking_blocks: BTreeMap<usize, AnthropicThinkingAccumulator>,
     prompt_tokens: Option<u64>,
     completion_tokens: Option<u64>,
+    final_output_reported: bool,
     cache_read_tokens: Option<u64>,
     cache_write_tokens: Option<u64>,
     reasoning_tokens: Option<u64>,
@@ -479,6 +480,9 @@ impl AnthropicStreamState {
         let (Some(call_id), Some(tool_name)) = (&accumulator.id, &accumulator.name) else {
             return None;
         };
+        if call_id.trim().is_empty() || tool_name.trim().is_empty() {
+            return None;
+        }
         Some(CompletionDelta::OpenToolCall {
             call_id: call_id.clone(),
             tool_name: tool_name.clone(),
@@ -563,7 +567,11 @@ impl AnthropicStreamState {
         }
         if let Some(reasoning_tokens) = usage
             .get("output_tokens_details")
-            .and_then(|details| details.get("reasoning_tokens"))
+            .and_then(|details| {
+                details
+                    .get("thinking_tokens")
+                    .or_else(|| details.get("reasoning_tokens"))
+            })
             .and_then(Value::as_u64)
         {
             self.reasoning_tokens = Some(reasoning_tokens);
@@ -583,7 +591,7 @@ impl AnthropicStreamState {
         let completion_tokens = self.completion_tokens.unwrap_or(0);
         let total_tokens = prompt_tokens.saturating_add(completion_tokens);
         Some(TokenUsage {
-            reported: Some(self.prompt_tokens.is_some() && self.completion_tokens.is_some()),
+            reported: Some(self.prompt_tokens.is_some() && self.final_output_reported),
             prompt_tokens,
             completion_tokens,
             total_tokens,
@@ -618,6 +626,9 @@ pub(crate) fn completion_chunks_from_sse_event(
         "message_delta" => {
             if let Some(usage) = raw_json.get("usage") {
                 state.update_usage(usage);
+                // message_start may already include a provisional output count.
+                state.final_output_reported =
+                    raw_json["delta"]["stop_reason"].is_string() && usage["output_tokens"].is_u64();
             }
             if let Some("refusal") = raw_json
                 .get("delta")
@@ -711,17 +722,23 @@ pub(crate) fn completion_chunks_from_sse_event(
                         });
                     }
                     Some("tool_use") => {
-                        if let Some(delta) = state.start_tool_use(index, block, &raw_json) {
-                            chunks.push(CompletionChunk {
-                                response_model: None,
-                                reported_cost_usd: None,
-                                serving_provider: None,
-                                llm_call_ordinal: None,
-                                deltas: vec![delta],
-                                usage: None,
-                                raw: None,
-                            });
-                        }
+                        let delta =
+                            state
+                                .start_tool_use(index, block, &raw_json)
+                                .ok_or_else(|| {
+                                    BelltowerError::Provider(format!(
+                                        "tool use at index {index} is missing its ID or name"
+                                    ))
+                                })?;
+                        chunks.push(CompletionChunk {
+                            response_model: None,
+                            reported_cost_usd: None,
+                            serving_provider: None,
+                            llm_call_ordinal: None,
+                            deltas: vec![delta],
+                            usage: None,
+                            raw: None,
+                        });
                     }
                     _ => {}
                 }
@@ -1163,6 +1180,51 @@ mod tests {
             [CompletionDelta::CloseToolCall { call_id }] if call_id == "toolu_1"
         ));
         assert!(flushed[0].raw.is_some());
+    }
+
+    #[test]
+    fn a_tool_block_without_an_identity_fails_even_after_a_valid_proposal() {
+        let mut state = super::AnthropicStreamState::default();
+        let valid = sse(
+            "content_block_start",
+            json!({"index":0,"content_block":{"type":"tool_use","id":"a","name":"read"}}),
+        );
+        completion_chunks_from_sse_event(&valid, &mut state).unwrap();
+        let invalid = sse(
+            "content_block_start",
+            json!({"index":1,"content_block":{"type":"tool_use","name":"read"}}),
+        );
+        assert!(completion_chunks_from_sse_event(&invalid, &mut state).is_err());
+    }
+
+    #[test]
+    fn captured_usage_stays_provisional_until_the_final_output_count() {
+        let mut state = super::AnthropicStreamState::default();
+        let mut snapshots = Vec::new();
+        for line in include_str!("fixtures/claude_stream.ndjson").lines() {
+            let row: Value = serde_json::from_str(line).unwrap();
+            if row["type"] != "stream_event" {
+                continue;
+            }
+            let event = sse("stream_event", row["event"].clone());
+            for chunk in completion_chunks_from_sse_event(&event, &mut state).unwrap() {
+                if let Some(usage) = chunk.usage {
+                    snapshots.push((
+                        usage.completion_tokens,
+                        usage.reported,
+                        usage.reasoning_tokens,
+                    ));
+                }
+            }
+        }
+        assert_eq!(
+            snapshots,
+            [
+                (4, Some(false), None),
+                (58, Some(true), Some(48)),
+                (58, Some(true), Some(48)),
+            ]
+        );
     }
 
     #[test]
