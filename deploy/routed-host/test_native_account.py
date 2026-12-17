@@ -244,7 +244,7 @@ class NativeAccount(unittest.IsolatedAsyncioTestCase):
         with first_chat_fixture() as (root, config, env, provider, port):
             # The login test must never provision a container engine on the
             # developer's machine. PrivateSandbox tests that separate flow.
-            env.update(SSH_CONNECTION="fixture", OPENAI_API_KEY="fixture-model-key",
+            env.update(SSH_CONNECTION="fixture", HOSTNAME="test-host", COMPUTERNAME="test-host", OPENAI_API_KEY="fixture-model-key",
                        BELLTOWER_TRUSTED_NATIVE="1")
             async with identity(root, env) as approve:
                 term = Terminal(binary, env, root)
@@ -256,6 +256,7 @@ class NativeAccount(unittest.IsolatedAsyncioTestCase):
                     term.send(b"\r")
                     screen = await expect(b"Press Esc to go back.")
                     self.assertIn(env["BELLTOWER_ACCOUNT_ORIGIN"].encode() + b"/connect/device", screen)
+                    self.assertIn(b"test-host", screen)
                     match = re.search(rb"([A-Z2-9]{4})-([A-Z2-9]{4})", screen)
                     self.assertIsNotNone(match)
                     return b"".join(match.groups()).decode()
@@ -264,6 +265,12 @@ class NativeAccount(unittest.IsolatedAsyncioTestCase):
                     await expect(b"Welcome to Belltower")
                     await expect(b"Sign in with ORCID on another device")
                     abandoned = await device_code()
+                    await expect(b"Copy link")
+                    term.send(b"c")
+                    await expect(b"\x1b]52;c;")
+                    import base64
+                    copied = base64.b64decode(await expect(b"\x07"), validate=True)
+                    self.assertEqual(copied, (env["BELLTOWER_ACCOUNT_ORIGIN"] + "/connect/device").encode())
                     term.send(b"\x1b")
                     await expect(b"Welcome to Belltower")
                     await approve(abandoned, expected_status=410)

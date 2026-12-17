@@ -141,6 +141,7 @@ impl Session {
 }
 
 pub struct SignIn {
+    pub machine: String,
     pub code: String,
     pub url: Url,
     verifier: String,
@@ -274,6 +275,7 @@ impl Account {
             .to_owned();
         let url = self.origin.join("connect/device").expect("fixed route");
         Ok(SignIn {
+            machine,
             code,
             url,
             verifier,

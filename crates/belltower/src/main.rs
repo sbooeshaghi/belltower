@@ -1208,22 +1208,31 @@ async fn run_headless_turn(args: &RunArgs, prompt: &str, launch: &PreparedLaunch
         if let SendMessageOutcome::Queued { position } = send_response.outcome {
             eprintln!("Queued at position {position}.");
         }
-        match last_turn_status {
-            Some("awaiting_approval") => {
-                eprintln!(
-                    "Turn ended awaiting a tool approval. Approve it in the TUI or via POST /sessions/{{session_id}}/approve, or rerun with an auto-approving tool mode."
-                );
-            }
-            Some("awaiting_input") => {
-                eprintln!("Turn ended awaiting operator input (ask tool).");
-            }
-            _ => {}
+        if let Some(status @ ("awaiting_approval" | "awaiting_input")) = last_turn_status {
+            let action = if status == "awaiting_approval" {
+                "review the tool request"
+            } else {
+                "answer the question"
+            };
+            let resume = match (&args.server, args.native) {
+                (Some(_), _) => {
+                    "Run belltower resume with the same --server and authentication options"
+                }
+                (_, true) => "Run belltower resume --native",
+                _ => "Run belltower resume",
+            };
+            eprintln!("{resume} and select the session above to {action}.");
         }
         if !turn_failed {
             if assistant_text.trim().is_empty() {
-                eprintln!(
-                    "No assistant text returned. Inspect the session for pending control state."
-                );
+                if !matches!(
+                    last_turn_status,
+                    Some("awaiting_approval" | "awaiting_input")
+                ) {
+                    eprintln!(
+                        "No assistant text returned. Inspect the session for pending control state."
+                    );
+                }
             } else {
                 println!("{}", assistant_text.trim_end());
             }

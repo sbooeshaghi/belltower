@@ -65,7 +65,7 @@ curl -fsSL https://opensci.chat/install.sh | sh
 "$HOME/.local/bin/belltower"
 ```
 
-The installer verifies the release. A fresh installation leaves the service stopped. Start Belltower and sign in with ORCID. On SSH, open the link on another device, check the code and approve. Running `belltower login --device-auth` also starts this flow.
+The installer verifies the release. A fresh installation leaves the service stopped. Start Belltower and sign in with ORCID. On SSH, open the link on another device, check the code and approve. Running `belltower login --device-auth` also starts this flow. Check the device name and code before approving. While waiting, press `c` to copy the public link in terminals that support OSC 52, or select the displayed URL. The code stays separate. Press Escape to cancel.
 
 The first chat starts a private server. Type a message and press Return. If a model is missing, setup preserves the draft for review. Sign-in, provider setup, chat without files and private native folders work without Docker. Belltower prepares the worker automatically for isolated work.
 
