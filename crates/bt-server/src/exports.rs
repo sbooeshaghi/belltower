@@ -209,7 +209,10 @@ pub(super) async fn push_otlp_export(
                 };
             }
             Ok(None) => {
-                break parse_otlp_success_response(response_content_type.as_deref(), &response_body);
+                break parse_otlp_success_response(
+                    response_content_type.as_deref(),
+                    &response_body,
+                );
             }
             Err(error) => {
                 break OtlpPushOutcome {
