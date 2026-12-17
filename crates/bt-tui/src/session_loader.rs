@@ -50,6 +50,7 @@ pub(super) async fn open_chat_session(
         resolve_new_session_model(client, args.connection.clone(), colocated).await?;
     let created = client
         .create_session(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             project_root,
             connection_id,

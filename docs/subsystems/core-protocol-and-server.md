@@ -223,11 +223,20 @@ cannot override its signed-in subject with this header.
 The internal gateway operation `PUT /sessions/{session_id}` creates or
 recovers the root reserved by the host access database. Only the gateway
 may choose an ID, with prompted approval. A retry uses the same reservation
-and never allocates another automatic folder. Individual clients continue
-to use `POST /sessions`. Hosted clients send the same `request_id` for
-retries, including after a lost response. Changing the effective request
-under that ID conflicts. After deletion, the same ID returns HTTP 410.
-Without an ID, separate submissions are distinct.
+and never allocates another automatic folder. After hosted deletion, the
+same request ID returns HTTP 410.
+
+Private and hosted clients retry `POST /sessions` with the same `request_id`
+(UUID) and creation inputs after a lost response. Changing the request
+under that ID returns HTTP 409. Without an ID, separate submissions are
+distinct. The desktop and browser save the ID with the draft before sending.
+
+For private requests the journal binds the UUID to the controller owner,
+workspace, managed folder base and typed request before allocating a folder.
+Recovery returns the committed root and original branch, including after a
+restart. It never restores process-local auto-approval or overwrites later
+settings. Hosted reservations stay in the access database, where the gateway
+can check the current audience before replaying an acknowledgement.
 
 Session inspection's `approval_count` sums committed decisions and current
 pending requests. `pending_approval_count` identifies the pending subset.

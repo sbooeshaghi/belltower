@@ -171,7 +171,7 @@ impl Workspace {
     }
     pub async fn create_chat_folder(
         &self,
-        desktop_root: Option<Utf8PathBuf>,
+        managed_base: Option<Utf8PathBuf>,
         id: bt_core::SessionId,
     ) -> std::io::Result<Utf8PathBuf> {
         // The host chooses the ID, never the caller or the chat title. A
@@ -180,18 +180,12 @@ impl Workspace {
         match self {
             Self::ModelOnly => Ok("/no-files".into()),
             Self::Local => {
-                let root = desktop_root
-                    .or_else(|| {
-                        std::env::var("BELLTOWER_PROJECT_BASE")
-                            .ok()
-                            .map(Utf8PathBuf::from)
-                    })
-                    .ok_or_else(|| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::InvalidInput,
-                            "Choose an absolute project directory on this host.",
-                        )
-                    })?;
+                let root = managed_base.ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "Choose an absolute project directory on this host.",
+                    )
+                })?;
                 tokio::task::spawn_blocking(move || allocate_chat_folder(&root, &name)).await?
             }
             Self::Container(c) => {

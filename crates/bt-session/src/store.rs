@@ -373,6 +373,32 @@ impl SqliteSessionStore {
         Self::from_connection(connection, None)
     }
 
+    /// Claim a host-generated root before allocating its folder. An existing
+    /// claim with a different creator or input never discloses the root.
+    pub fn reserve_private_chat(
+        &self,
+        request_id: &str,
+        input: &[u8],
+    ) -> Result<Option<SessionId>> {
+        use sha2::{Digest, Sha256};
+        let fingerprint = Sha256::digest(input);
+        self.connection
+            .execute(
+                "INSERT INTO private_chat_requests(request_id, fingerprint, session_id)
+                 VALUES (?1, ?2, ?3) ON CONFLICT(request_id) DO NOTHING",
+                params![request_id, &fingerprint[..], SessionId::new().to_string()],
+            )
+            .map_err(storage_error)?;
+        self.connection
+            .query_row(
+                "SELECT session_id FROM private_chat_requests WHERE request_id=?1 AND fingerprint=?2",
+                params![request_id, &fingerprint[..]],
+                |row| row.get::<_, String>(0)?.parse().map_err(to_sql_conversion),
+            )
+            .optional()
+            .map_err(storage_error)
+    }
+
     pub fn create_session(&mut self, session: &SessionRecord, branch: &BranchRecord) -> Result<()> {
         self.create_session_with_events(session, branch, &[])?;
         Ok(())

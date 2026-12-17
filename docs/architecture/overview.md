@@ -270,6 +270,14 @@ The canonical interface is `bt-protocol` over HTTP/SSE.
 
 Embedded runtime mode is intentionally excluded from v1 to avoid split execution paths.
 
+For a new chat, the client may supply a request UUID to recover a lost
+response. The host reserves a root ID before creating the chat folder.
+The private controller records this reservation in its journal. For shared
+workspaces the gateway owns reservations and authorizes access on every
+retry. A request is bound to its creator, workspace and creation inputs.
+Only the host assigns session IDs. A retry never changes settings, grants
+approval or posts a message.
+
 ### 3. Raw Stream Durability
 
 Provider responses are persisted twice:

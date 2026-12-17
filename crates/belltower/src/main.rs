@@ -1113,6 +1113,7 @@ async fn run_headless_turn(args: &RunArgs, prompt: &str, launch: &PreparedLaunch
     let client = headless_client(&launch.server_url, args.token_file.as_deref())?;
     let create_response = client
         .create_session(&CreateSessionRequest {
+            request_id: None,
             execution: args
                 .reasoning_effort
                 .map(|effort| bt_core::SessionExecutionConfig {
