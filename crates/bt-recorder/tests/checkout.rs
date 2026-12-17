@@ -68,7 +68,7 @@ fn fork_relocates_the_native_task_and_restores_only_selected_checkpoint_files() 
 
     // A host download from the same journal uses its trace-only boundary.
     let hosted = tmp.path().join("hosted.bttrace");
-    let store = SqliteSessionStore::open(&tmp.path().join("receiver.sqlite")).unwrap();
+    let store = SqliteSessionStore::open(tmp.path().join("receiver.sqlite")).unwrap();
     bt_recorder::pack_native_task(root, &hosted, |dir| store.freeze_task_evidence(root, dir))
         .unwrap();
     assert_eq!(
