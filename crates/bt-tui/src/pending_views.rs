@@ -74,10 +74,13 @@ pub(crate) fn summarize_tool_detail(
 }
 
 impl ChatApp {
+    // A question owns literal input until Ctrl+O opens a separate command draft.
+    pub(super) fn composing_answer(&self) -> bool {
+        !self.pending_inputs.is_empty() && self.bottom_shell.menu_draft.is_none()
+    }
+
     pub(super) fn question_panel_is_active(&self) -> bool {
-        !self.has_pending_request()
-            && !self.composer.input.trim_start().starts_with('/')
-            && !self.pending_inputs.is_empty()
+        !self.has_pending_request() && self.composing_answer()
     }
 
     pub(super) fn approval_menu_is_active(&self) -> bool {

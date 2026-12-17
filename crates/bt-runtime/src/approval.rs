@@ -93,25 +93,33 @@ impl PolicyApprovalEvaluator {
         }
     }
 
-    #[must_use]
-    pub fn session_auto_approval(&self, session_id: bt_core::SessionId) -> bool {
-        self.auto_approve_sessions
-            .read()
-            .expect("auto-approval registry poisoned")
-            .contains_key(&session_id)
-    }
-
-    pub fn child_inherits_auto_approval(&self, session_id: SessionId) -> bool {
+    fn auto_approval_scope(&self, session_id: SessionId) -> Option<bool> {
         self.auto_approve_sessions
             .read()
             .expect("auto-approval registry poisoned")
             .get(&session_id)
             .copied()
-            .unwrap_or(false)
+    }
+
+    #[must_use]
+    pub fn session_auto_approval(&self, session_id: SessionId) -> bool {
+        self.auto_approval_scope(session_id).is_some()
+    }
+
+    pub fn child_inherits_auto_approval(&self, session_id: SessionId) -> bool {
+        self.auto_approval_scope(session_id).unwrap_or(false)
     }
 
     fn auto_approve(&self, request: &ApprovalRequest) -> Option<ApprovalDecision> {
-        if self.session_auto_approval(request.session_id) {
+        let auto = self.auto_approval_scope(request.session_id);
+        // A human's chat-only policy cannot authorize a wider grant.
+        if auto == Some(false)
+            && request.tool_name == "spawn_agent"
+            && child_auto_approval(&request.arguments, false).ok()?
+        {
+            return None;
+        }
+        if auto.is_some() {
             return Some(ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::now_utc(),
                 decided_by: "policy:session-auto-approve".to_owned(),
@@ -171,6 +179,22 @@ impl PolicyApprovalEvaluator {
     }
 }
 
+/// Interpret the same spawn arguments at the approval gate and on dispatch.
+pub fn child_auto_approval(arguments: &serde_json::Value, inheritable: bool) -> Result<bool> {
+    match arguments
+        .get("approval_mode")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+    {
+        None | Some("" | "inherit") => Ok(inheritable),
+        Some("auto") => Ok(true),
+        Some("prompt") => Ok(false),
+        Some(value) => Err(bt_core::BelltowerError::Tool(format!(
+            "unsupported approval_mode `{value}`; expected inherit, auto, or prompt"
+        ))),
+    }
+}
+
 impl ApprovalEvaluator for PolicyApprovalEvaluator {
     fn evaluate(&self, request: &ApprovalRequest) -> Result<Option<ApprovalDecision>> {
         Ok(self
@@ -226,6 +250,7 @@ mod tests {
         arguments: serde_json::Value,
     ) -> ApprovalRequest {
         ApprovalRequest {
+            registry_schema_hash: None,
             session_id,
             call_id: ToolCallId::new(format!("call-{tool_name}")),
             tool_name: tool_name.to_owned(),
@@ -339,6 +364,23 @@ mod tests {
     }
 
     #[test]
+    fn chat_only_approval_cannot_authorize_automatic_children() {
+        let id = SessionId::new();
+        let evaluator = PolicyApprovalEvaluator::new(Arc::new(ApprovalState::default()), vec![]);
+        for (inherit, mode, allowed) in [
+            (false, "auto", false),
+            (false, " auto ", false),
+            (true, "auto", true),
+            (false, "prompt", true),
+            (false, "inherit", true),
+        ] {
+            evaluator.set_auto_approval(id, true, inherit);
+            let spawn = request(id, "spawn_agent", json!({"approval_mode":mode}));
+            assert_eq!(evaluator.evaluate(&spawn).unwrap().is_some(), allowed);
+        }
+    }
+
+    #[test]
     fn matching_shell_pattern_is_auto_approved() {
         let evaluator = PolicyApprovalEvaluator::new(
             Arc::new(ApprovalState::default()),
@@ -423,6 +465,7 @@ mod tests {
         let state = Arc::new(ApprovalState::default());
         let session_id = SessionId::new();
         let approval_request = ApprovalRequest {
+            registry_schema_hash: None,
             session_id,
             call_id: ToolCallId::new("call-shell"),
             tool_name: "shell".to_owned(),
@@ -466,11 +509,12 @@ mod tests {
         ] {
             let state = ApprovalState::default();
             let session = SessionId::new();
-            let original = request(
+            let mut original = request(
                 session,
                 "lookup",
                 json!({"call_id":"batch","samples":[{"call_id":"A"}]}),
             );
+            original.registry_schema_hash = Some("original".into());
             state
                 .seed_reusable_decision(
                     session,
@@ -492,6 +536,9 @@ mod tests {
             next.session_id = SessionId::new();
             assert_eq!(authorized(&next), scope == ApprovalScope::Always);
 
+            let mut changed = original.clone();
+            changed.registry_schema_hash = Some("other".into());
+            assert!(!authorized(&changed));
             for pointer in ["/call_id", "/samples/0/call_id"] {
                 let mut changed = original.clone();
                 *changed.arguments.pointer_mut(pointer).unwrap() = json!("B");

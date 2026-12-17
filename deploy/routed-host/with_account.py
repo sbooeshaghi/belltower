@@ -24,8 +24,8 @@ async def main():
         .with_name("belltower.exe" if os.name == "nt" else "belltower")
     )
     with tempfile.TemporaryDirectory() as temp:
-        env = dict(os.environ, HOME=temp, BELLTOWER_AUTH_STORE="file")
         root = Path(temp)
+        env = dict(os.environ, HOME=temp, XDG_CONFIG_HOME=str(root / "config"), BELLTOWER_AUTH_STORE="file")
         env.pop("BELLTOWER_CONFIG_DIR", None)
         if fixture:
             env["TMPDIR"] = temp

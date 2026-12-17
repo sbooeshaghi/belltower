@@ -24,6 +24,9 @@ jobs:
         run: |
           set -euo pipefail
           export BELLTOWER_INSTALL_PREFIX="$RUNNER_TEMP/public-install"
+          export BELLTOWER_CONFIG_DIR="$RUNNER_TEMP/public-install-config"
+          export BELLTOWER_ACCOUNT_DIR="$RUNNER_TEMP/public-install-account"
+          export BELLTOWER_AUTH_STORE=file BT_HOST_STATE="$RUNNER_TEMP/public-install-host"
           curl -fsSL --retry 3 "$INSTALLER_URL" | sh -s -- --no-prompt
           cli="$BELLTOWER_INSTALL_PREFIX/bin/belltower"
           if [[ -n "$RELEASE_TAG" ]]; then test "$("$cli" --version)" = "belltower ${RELEASE_TAG#v}"; fi

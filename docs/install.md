@@ -65,7 +65,7 @@ curl -fsSL https://opensci.chat/install.sh | sh
 "$HOME/.local/bin/belltower"
 ```
 
-The installer verifies the release. A fresh installation leaves the service stopped. Start Belltower and sign in with ORCID. On SSH, open the link on another device, check the code and approve. Running `belltower login --device-auth` also starts this flow.
+The installer verifies the release. A fresh installation leaves the service stopped. Start Belltower and sign in with ORCID. On SSH, open the link on another device, check the code and approve. Running `belltower login --device-auth` also starts this flow. Check the device name and code before approving. While waiting, press `c` to copy the public link in terminals that support OSC 52, or select the displayed URL. The code stays separate. Press Escape to cancel.
 
 The first chat starts a private server. Type a message and press Return. If a model is missing, setup preserves the draft for review. Sign-in, provider setup, chat without files and private native folders work without Docker. Belltower prepares the worker automatically for isolated work.
 
@@ -89,7 +89,9 @@ Isolated folders can download packages and use public APIs through a built-in pr
 
 On the host you own, open **Settings → Hosts → Isolated folder storage** to check usage or adjust the limits. Chats using the same isolated folder share 8 GiB by default. Belltower also aims to keep 1 GiB free on the host. Limits apply to new commands and uploads. Fast or simultaneous writes can exceed them between checks. Reaching a limit preserves files and chat history. Raise the limit or free space before trying again.
 
-The Linux launcher uses a systemd user service when available and otherwise starts a detached process. A private service needs a valid account. Rerunning the installer verifies and repairs the release. Restart a running service when its users are ready.
+The Linux launcher uses a systemd user service when available and otherwise starts a detached process. A private service needs a valid account. Both start modes carry the account origin, account and provider CA paths, and credential-store selection from the launcher. To change these settings, export them and run `belltower service stop` followed by `belltower service start` in the same shell.
+
+Rerunning the installer verifies and repairs the release. Older bundle directories remain available to processes still using their companion binaries. Restart a running service when its users are ready.
 
 For a manual Linux install, choose the archive ending in `x86_64-unknown-linux-musl.tar.gz` or `aarch64-unknown-linux-musl.tar.gz` from [GitHub Releases](https://github.com/sbooeshaghi/belltower/releases/latest). Check the file against that release’s `SHA256SUMS`, extract it and add the extracted directory to `PATH`. Keep the four binaries and the accompanying `belltower-host` directory together.
 
@@ -127,7 +129,8 @@ Use this when developing Belltower:
 ```bash
 git clone https://github.com/sbooeshaghi/belltower.git
 cd belltower
-cargo run -p belltower --
+cargo build --locked --bin belltower --bin bt-server --bin bt-tui
+target/debug/belltower --native
 ```
 
 For a release-style local build:
@@ -201,6 +204,14 @@ For a gateway with a private certificate authority, the host operator can set `B
 For a host-specific connection managed outside OpenSci, add a connection to
 `config.toml` and set the named environment variable for the controller.
 Supply your own endpoint and model ID.
+
+A detached Linux service inherits an exported key variable. For a systemd user
+service, use the saved key store or configure the variable in a private
+environment file with permissions `0600`. Use
+`systemctl --user list-unit-files 'belltower-*.service'` to find the generated
+unit, then add `EnvironmentFile=/absolute/path/to/private.env` under
+`[Service]` using `systemctl --user edit UNIT`. Keep the key value in the
+private file. Restart the service to pick up changes.
 
 ```toml
 [connections.lab]

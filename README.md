@@ -53,18 +53,19 @@ The arrows follow requests and recorded evidence. Project commands run in a loca
 
 ## Try it locally
 
-With Rust installed, run a local model or set `OPENROUTER_API_KEY` in your shell. For this example, choose a chat model that supports tool calls.
+With Rust installed, start a private chat in the sample directory. Native mode lets the agent work with your host permissions.
 
 ```sh
 git clone https://github.com/sbooeshaghi/belltower.git
 cd belltower
-cargo run --locked -p belltower -- workspace --port 7400
+cargo build --locked --bin belltower --bin bt-server --bin bt-tui
+cd examples/workspace-assay
+../../target/debug/belltower --native
 ```
 
-1. Open the workspace URL printed in the terminal. Enter your name and the token from the indicated file.
-2. Choose **New chat** and enter the full path to `examples/workspace-assay` in your checkout. Select your model connection and enter the model name if it differs from the default. In an OpenRouter chat, the model picker lets you keep automatic routing or choose a serving provider.
-3. Send `@agent read plate.csv and calculate the mean blank signal`. The two blank wells read 1 and 3, so the expected mean is **2**.
-4. Open the **…** menu beside the chat in the sidebar and choose **Download trace (.bttrace)**. To open it offline, run `cargo run --locked --bin bt-record -- serve` in another terminal and choose the exported file in the viewer.
+1. Sign in with ORCID and confirm the code shown in the terminal.
+2. Use **/setup** to connect a provider if needed. Use **/model** to choose a model that supports tools.
+3. Send `Read plate.csv and calculate the mean blank signal`. Review the proposed tool calls. The two blank wells read 1 and 3, so the expected mean is **2**.
 
 For a direct OpenAI run, choose a model and pin its effort with
 `belltower run --connection openai --model gpt-6-astra --reasoning-effort medium --prompt "What is 17 + 28?"`.

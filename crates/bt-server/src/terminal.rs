@@ -14,7 +14,6 @@ use bt_core::{BelltowerError, BranchId, ParticipantName, SessionId};
 use bt_protocol::{ControlTerminalRequest, OpenTerminalRequest, TerminalAction};
 use std::{
     collections::HashMap,
-    convert::Infallible,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -56,7 +55,6 @@ struct Recording {
     state: AppState,
     session: SessionId,
     branch: BranchId,
-    reason: &'static str,
 }
 
 impl Recording {
@@ -71,12 +69,20 @@ impl Recording {
         )?;
         Ok(())
     }
+
+    fn close(&self, reason: &str) -> bt_core::Result<()> {
+        // Removing the control handle claims the only close attempt, including
+        // when the client disconnects before the stream reaches its final frame.
+        if self.connections.lock().unwrap().remove(&self.id).is_some() {
+            self.record("close", reason.into())?;
+        }
+        Ok(())
+    }
 }
 
 impl Drop for Recording {
     fn drop(&mut self) {
-        self.connections.lock().unwrap().remove(&self.id);
-        if let Err(error) = self.record("close", self.reason.into()) {
+        if let Err(error) = self.close("Disconnected") {
             tracing::error!(%error, terminal=%self.id, "could not record terminal closure");
         }
     }
@@ -93,16 +99,11 @@ async fn open(
     require_branch(&state, session_id, request.branch_id, "branch")?;
     let id = Uuid::new_v4();
     let (send, mut receive) = mpsc::channel(32);
-    let mut child = {
+    {
         let mut owners = connections.lock().unwrap();
         if owners.len() >= 8 {
             return Ok(StatusCode::TOO_MANY_REQUESTS.into_response());
         }
-        let child = state.runtime.workspace().open_terminal(
-            &session.project_root,
-            request.cols,
-            request.rows,
-        )?;
         owners.insert(
             id,
             Connection {
@@ -112,29 +113,47 @@ async fn open(
                 input: send,
             },
         );
-        child
-    };
+    }
     let offline = state.runtime.workspace().shell_offline();
     let proxy = state.runtime.workspace().shell_proxy();
-    let mut recording = Recording {
+    let recording = Recording {
         id,
         connections,
         state,
         session: session_id,
         branch: request.branch_id,
-        reason: "Disconnected",
     };
-    recording.record("open", serde_json::json!({"participant":request.participant,"cols":request.cols,"rows":request.rows,"offline":offline}).to_string())?;
+    let details = serde_json::json!({
+        "participant": request.participant,
+        "cols": request.cols,
+        "rows": request.rows,
+        "offline": offline,
+    });
+    if let Err(error) = recording.record("open", details.to_string()) {
+        recording.connections.lock().unwrap().remove(&id);
+        return Err(error.into());
+    }
+    let mut child = match recording.state.runtime.workspace().open_terminal(
+        &session.project_root,
+        request.cols,
+        request.rows,
+    ) {
+        Ok(child) => child,
+        Err(error) => {
+            recording.close("Shell failed to start")?;
+            return Err(error.into());
+        }
+    };
     let mut stdin = child.stdin.take().expect("piped terminal input");
     let mut stdout = child.stdout.take().expect("piped terminal output");
     let output = async_stream::stream! {
-        yield Ok::<String,Infallible>(format!("{}\n",serde_json::json!({"id":id, "offline":offline,"proxy":proxy})));
+        yield Ok::<String,std::io::Error>(format!("{}\n",serde_json::json!({"id":id, "offline":offline,"proxy":proxy})));
         let mut buffer = [0u8; 16384];
         let mut sent = 0usize;
         let mut heartbeat = tokio::time::interval(Duration::from_secs(5));
         let idle = tokio::time::sleep(Duration::from_secs(900));
         tokio::pin!(idle);
-        recording.reason = loop {
+        let reason = loop {
             tokio::select! {
                 action = receive.recv() => {
                     let Some(action) = action else {break "Disconnected"};
@@ -159,7 +178,12 @@ async fn open(
         drop(stdin);
         // EOF releases the helper inside Docker as well as the host-side client.
         let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-        yield Ok(format!("{}\n", serde_json::json!({"closed":recording.reason})));
+        if let Err(error) = recording.close(reason) {
+            tracing::error!(%error, terminal=%id, "could not record terminal closure");
+            yield Err(std::io::Error::other("Could not record terminal closure"));
+            return;
+        }
+        yield Ok(format!("{}\n", serde_json::json!({"closed":reason})));
     };
     Ok((
         [

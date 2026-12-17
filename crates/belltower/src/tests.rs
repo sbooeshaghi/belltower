@@ -28,6 +28,26 @@ use tempfile::NamedTempFile;
 use tokio::net::TcpListener;
 use url::Url;
 
+#[test]
+fn readme_native_quickstart_uses_a_supported_entrypoint() {
+    use clap::Parser;
+    let source = include_str!("../../../README.md");
+    let command = source
+        .split_once("## Try it locally")
+        .unwrap()
+        .1
+        .lines()
+        .find(|line| line.contains("/target/debug/belltower "))
+        .expect("source launch");
+    let cli = super::Cli::try_parse_from(command.split_whitespace()).unwrap();
+    assert!(cli.native && cli.command.is_none());
+    assert!(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/workspace-assay/plate.csv")
+            .is_file()
+    );
+}
+
 fn test_connection(provider: &str) -> ConnectionDescriptor {
     ConnectionDescriptor {
         id: ConnectionId::new(provider),
@@ -650,7 +670,7 @@ async fn terminal_probe_distinguishes_slow_start_from_missing_or_rejected_creden
         match headers.get("authorization").and_then(|v| v.to_str().ok()) {
             Some("Bearer owner") => {
                 tokio::time::sleep(Duration::from_millis(850)).await;
-                Json(json!({"connections":[]})).into_response()
+                Json(json!({"default_connection":"lab","connections":[]})).into_response()
             }
             Some("Bearer redirect") => {
                 axum::response::Redirect::temporary("/elsewhere").into_response()

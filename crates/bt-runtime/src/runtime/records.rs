@@ -314,7 +314,7 @@ impl BelltowerRuntime {
         request: &ApprovalRequest,
         turn_id: Option<TurnId>,
         request_event_id: Option<bt_core::EventId>,
-    ) -> Result<i64> {
+    ) -> Result<bool> {
         let event = EventEnvelope::new(
             session_id,
             branch_id,
@@ -326,7 +326,6 @@ impl BelltowerRuntime {
                     bt_core::ToolOperationInitiator::Agent,
                     "agent_turn",
                     None,
-                    None,
                 )),
             },
         );
@@ -336,12 +335,10 @@ impl BelltowerRuntime {
                 event.with_attribute(bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE, serde_json::json!(id));
         }
         match turn_id {
-            Some(turn_id) => Ok(self
-                .append_active_turn_events(session_id, branch_id, turn_id, vec![event])?
-                .into_iter()
-                .next()
-                .expect("one approval request event")),
-            None => self.append_event(event),
+            Some(turn_id) => {
+                self.try_publish_tool_request(session_id, branch_id, turn_id, vec![event])
+            }
+            None => self.append_event(event).map(|_| true),
         }
     }
 

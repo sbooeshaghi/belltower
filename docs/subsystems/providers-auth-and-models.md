@@ -156,14 +156,14 @@ The first real caller probes the route after the deadline. Other waiting callers
 Connections declare credential sources. The server resolves credentials and
 owns authenticated provider requests. Launcher, status and TUI consume the
 same readiness inspection. A successful inventory probe establishes endpoint
-availability. The per-connection model inventory caches a successful probe for
-five minutes. When it expires or the default model changes, the next caller
-receives the new probe result. An unsuccessful probe can be retried immediately
-after the host operator fixes the connection. The session captures the evidence supplied on each completion.
+availability. Each inspection shares its catalog result across readiness and model
+selection. An explicit refresh resolves credentials again. When a compatible
+gateway denies catalog access, a configured model can be tried without
+claiming its inference permissions have been verified. The session captures the evidence supplied on each completion.
 
 OpenSci verifies the ORCID identity before live use. Client settings and chat history belong to an issuer and subject. The Mac and Windows clients use the operating system credential store for the native session. Linux stores the session in an owner-only volatile file and requires fresh sign-in after reboot.
 
-For supported HTTPS providers, `bt-auth::vault` requests the current revision from the encrypted OpenSci account vault. A grant belongs to a signed-in installation and the exact model or search target. Settings and readiness use metadata. Actual requests can expose the key to the trusted controller and provider. The controller keeps it outside worker environments and the journal. Rotation applies on the next lookup. Removing the saved key clears grants for that target. Disconnecting a single grant leaves other installations connected.
+For supported HTTPS providers, `bt-auth::vault` requests the current revision from the encrypted OpenSci account vault. A grant belongs to a signed-in installation and the exact model or search target. Settings and readiness use metadata. Actual requests can expose the key to the trusted controller and provider. The controller keeps it outside worker environments and the journal. The admitted model route stays fixed across a turn. Each new completion and authenticated web call resolves its credentials again, including calls after tool use. Direct HTTP fetch needs no provider key. Removing the saved key clears grants for that target. Disconnecting a single grant leaves other installations connected.
 
 Provider OAuth, local backends and references to environment variables or credential commands remain separate. `belltower login` authorizes OpenSci, `belltower provider connect` chooses model credentials and `belltower web connect` chooses search credentials.
 

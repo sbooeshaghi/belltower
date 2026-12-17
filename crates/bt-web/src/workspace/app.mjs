@@ -11,7 +11,7 @@ import {fileBrowser} from './file-browser.mjs';
 import {agentNavigation, eventLabel, workflowLabel} from './agent-graph.mjs';
 import {fileView} from './files.mjs';
 import {activitySummary, appendChunk, callModel, conversation, isContextMaintenance, kind, reportExcerpt, timestamp, toolLabel, toolOutcome} from './thread.mjs';
-import {applyQueueWindow, bindChatSearch, materializeOnOpen, mergeChatEvents, queueRetryButton, refreshQueueAnchor, sessionChat, snapshotPartial} from './chat-window.mjs';
+import {applyQueueWindow, bindChatSearch, materializeOnOpen, mergeChatEvents, queueNeedsRefresh, queueRetryButton, refreshQueueAnchor, sessionChat, snapshotPartial} from './chat-window.mjs';
 import {agentActivity, providerWait, recoveryEvent, mentionsAgent, liveClient, messageId, wireTime} from './live.mjs';
 
 import {$, attachmentPreview, button, dropdown, element} from './dom.mjs';
@@ -739,7 +739,7 @@ async function start() {
     $('file-status').textContent = ''; $('file-pages').hidden = true;
   }
   function fileTabsKey(task) {
-    if (!hosted || clearedWorkspaceDrafts || !task || !hasFiles || chatOnly()) return null;
+    if (!hosted || clearedWorkspaceDrafts || !task || !hasFiles() || chatOnly()) return null;
     const id = task.session.session_id;
     return fileTabsPrefix+JSON.stringify([hostedScope,accountId,id]);
   }
@@ -1630,13 +1630,7 @@ async function start() {
             view.tools.delete(payload.call_id);
             if (view.ask?.payload.ToolCallRequested.call_id === payload.call_id) view.ask = null;
           }
-          if (type === 'TurnStarted' || type === 'TurnFinished') view.queuePaused = payload.status === 'failed';
-          const queueChange = type === 'SessionQueuedMessageResolved' || type === 'SessionQueuedMessageEnqueued';
-          if (!historical && (queueChange || type === 'TurnStarted' || type === 'TurnFinished') && event.seq_id >= (view.queueRevision ?? 0)) {
-            view.queueRevision = event.seq_id;
-            view.queueHead = null;
-          }
-          if (!historical && view.queuePaused && (type === 'TurnFinished' || queueChange)) {
+          if (!historical && queueNeedsRefresh(view, event)) {
             void refreshQueueAnchor(view).then(changed => {
               if (!changed) return;
               view.blocks = chatBlocks(view);
@@ -3125,7 +3119,12 @@ async function start() {
     if (event.occurred_at) meta.append(time(event));
     if (block.queued) {
       meta.append(element('span', block.queued, 'queue-status'));
-      const retry = queueRetryButton(block, toolClient, selected, setStatus);
+      const view = selected;
+      const retry = queueRetryButton(block, {live, mode}, view, message => {
+        if (view !== selected) return;
+        const limit = limitNotice(root?.usage, view.session.session_id);
+        setStatus(limit ? limit + '. Edit limits to send the queued message.' : message);
+      });
       if (retry) meta.append(retry);
     }
     if (block.model) meta.append(element('span', block.model, 'reply-model'));

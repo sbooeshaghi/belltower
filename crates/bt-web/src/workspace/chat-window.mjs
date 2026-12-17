@@ -45,14 +45,36 @@ export function mergeChatEvents(...groups) {
   return Array.from(events.values()).sort((a, b) => a.seq_id - b.seq_id);
 }
 
-// A live failure can expose another FIFO head older than every loaded history
-// page. Only SQLite knows which original enqueue still needs dispatch.
+// A final allowed answer can succeed while the next queued message waits
+// for a higher limit. Ordinary Stop drops work and never offers a replay.
+function queueIdle(finish) {
+  return finish?.status === 'failed' || finish?.status === 'completed'
+    || (finish?.status === 'cancelled' && finish.finish_reason === 'BudgetExhausted');
+}
+
+// Live events invalidate a previous action. Only the latest host window can
+// identify the pending FIFO head, which may predate every loaded history page.
+export function queueNeedsRefresh(view, event) {
+  const p = event.payload;
+  if (event.seq_id < (view.queueRevision ?? 0) ||
+      !(p.SessionQueuedMessageEnqueued || p.SessionQueuedMessageResolved || p.TurnStarted || p.TurnFinished)) return false;
+  view.queueRevision = event.seq_id;
+  view.queueHead = null;
+  if (p.TurnStarted || p.TurnFinished) view.queueIdle = queueIdle(p.TurnFinished);
+  if (p.SessionQueuedMessageEnqueued) view.queuePending = true;
+  // Dispatch commits the next turn in the same transaction as resolution.
+  if (p.SessionQueuedMessageResolved?.outcome === 'Dispatched') return false;
+  return Boolean(view.queueIdle && (view.queuePending || p.TurnFinished?.status === 'failed'));
+}
+
 export function applyQueueWindow(view, page) {
   if (page.cursor < (view.queueRevision ?? 0)) return false;
   view.queueRevision = page.cursor;
   const events = mergeChatEvents(page.context, page.events);
   const boundary = events.findLast(e => e.payload.TurnStarted || e.payload.TurnFinished);
-  const head = boundary?.payload.TurnFinished?.status === 'failed' ? page.pending_queue_event_id ?? null : null;
+  view.queueIdle = queueIdle(boundary?.payload.TurnFinished);
+  view.queuePending = Boolean(page.pending_queue_event_id);
+  const head = view.queueIdle ? page.pending_queue_event_id ?? null : null;
   const changed = view.queueHead !== head;
   view.queueHead = head;
   const anchor = head && events.find(e => e.event_id === head && e.payload.SessionQueuedMessageEnqueued);
@@ -66,13 +88,25 @@ export async function refreshQueueAnchor(view) {
   return applyQueueWindow(view, await view.chat.window(null));
 }
 
-export function queueRetryButton(block, live, view, onError) {
-  if (!block.canDispatch || !live || view?.searchContext || view?.queueHead !== block.event.event_id) return null;
+export function queueRetryButton(block, {live, mode}, view, onError) {
+  // Sending a queued message only needs chat control, even on a host without files.
+  if (!block.canDispatch || !live || mode.hosted?.text_only) return null;
   const {session_id, event_id} = block.event;
-  return button('Send queued message', async () => {
+  const available = () => !view.searchContext && !view.activeTurn && view.queueHead === event_id;
+  if (!available()) return null;
+  const send = button('Send queued message', async () => {
+    // Another client or the normal post-turn dispatch may win. Submit only
+    // this exact enqueue and wait for its committed resolution on success.
+    if (!available() || view.dispatching === event_id) return;
+    view.dispatching = event_id;
+    send.disabled = true;
     try { await live.json(`/sessions/${session_id}/queue/${event_id}/dispatch`, {}); }
-    catch (error) { onError(error.message); }
+    catch (error) {
+      if (view.dispatching === event_id) view.dispatching = null;
+      if (available()) { send.disabled = false; onError(error.message); }
+    }
   }, 'jump');
+  return send;
 }
 
 export function snapshotPartial(partial, call) {

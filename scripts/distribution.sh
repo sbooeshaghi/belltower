@@ -83,7 +83,7 @@ CARGO_TARGET_DIR="$install_target" cargo install --offline --locked --path crate
 CARGO_TARGET_DIR="$install_target" cargo install --offline --locked --path crates/bt-recorder --bin bt-record --root "$install_root"
 "$install_root/bin/bt-record" --version
 "$install_root/bin/belltower" --version
-doctor_output="$(BELLTOWER_CONFIG_DIR="$install_root/config" "$install_root/bin/belltower" doctor)"
+doctor_output="$(BELLTOWER_AUTH_STORE=file BELLTOWER_CONFIG_DIR="$install_root/config" "$install_root/bin/belltower" doctor)"
 grep -Fq "[ok] server binary:" <<<"$doctor_output"
 grep -Fq "[ok] tui binary:" <<<"$doctor_output"
 echo "Installed Belltower binaries under $install_root/bin"

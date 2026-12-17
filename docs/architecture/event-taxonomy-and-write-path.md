@@ -272,8 +272,11 @@ The control-plane rule is now explicit:
   request instance, identified by session, branch, turn, call id, tool name,
   and request sequence. The store validates that request is still pending and
   atomically appends the resolution evidence plus resumed `turn.started` before
-  tool execution. Budget exhaustion, pending cancellation, active ownership,
-  or a stale request leaves the pending work unconsumed
+  tool execution. Budget exhaustion, active ownership, or a stale request
+  leaves pending work unconsumed. Stop and request admission serialize in
+  SQLite. An earlier Stop prevents a new prompt. Once paused, the decision
+  controls resolve the exact request. Explicit resolution can clear a prior
+  Stop only after ownership is released and the budget check passes.
 - standalone budget checkpoints require the same exact active-turn owner as
   terminal transitions; a stale or already-finished turn cannot advance the
   budget projection

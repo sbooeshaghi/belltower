@@ -66,6 +66,99 @@ async fn fixture_search(State(weather): State<Weather>, Json(body): Json<Value>)
 }
 
 #[tokio::test]
+async fn each_completion_and_web_dispatch_uses_the_current_key() {
+    let dir = TempDir::new().unwrap();
+    let key = dir.path().join("fixture.key");
+    std::fs::write(&key, "first").unwrap();
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let calls = observed.clone();
+    let rotating_key = key.clone();
+    let router = Router::new()
+        .route("/v1/chat/completions", post(weather_model))
+        .route("/v1/contents", post(fixture_fetch))
+        .route("/v1/responses", post(fixture_search))
+        .with_state(Weather::default())
+        .layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let calls = calls.clone();
+                let key = rotating_key.clone();
+                async move {
+                    let token = request
+                        .headers()
+                        .get("authorization")
+                        .or_else(|| request.headers().get("x-api-key"))
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .trim_start_matches("Bearer ")
+                        .to_owned();
+                    {
+                        let mut calls = calls.lock().unwrap();
+                        calls.push(token);
+                        std::fs::write(
+                            key,
+                            ["second", "third", "fourth", "retired"][calls.len() - 1],
+                        )
+                        .unwrap();
+                    }
+                    next.run(request).await
+                }
+            },
+        ));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1/", listener.local_addr().unwrap());
+    let service = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut config = config_for_mock_provider(&url);
+    let source = vec![format!("file:{}", key.display())];
+    let local = config
+        .connections
+        .iter_mut()
+        .find(|c| c.id == ConnectionId::new("local"))
+        .unwrap();
+    local.auth_sources = source.clone();
+    for backend in &mut config.web.backends {
+        backend.id = format!("rotate-{}", backend.id);
+        backend.base_url = url.parse().unwrap();
+        backend.auth_sources = source.clone();
+        backend.enabled = true;
+    }
+    config.web.search_backend = Some("rotate-openai".into());
+    config.web.fetch_backend = "rotate-exa".into();
+    let server = spawn_server(config).await;
+    let api = api_client(&server);
+    let chat = api
+        .create_session(&CreateSessionRequest {
+            project_root: server.project_root.clone(),
+            connection_id: ConnectionId::new("local"),
+            execution: None,
+            approval_mode: Some("auto".into()),
+            model_id: None,
+            tool_mode: Some(bt_core::SessionToolMode::Extended),
+            display_name: None,
+            objective: None,
+            budget: None,
+        })
+        .await
+        .unwrap();
+    let id = chat.session.session_id;
+    api.send_message(
+        id,
+        &SendMessageRequest {
+            branch_id: chat.branch.branch_id,
+            message: Message::text(Role::User, "Check the weather."),
+        },
+    )
+    .await
+    .unwrap();
+    settle(&api, id).await;
+    service.abort();
+    assert_eq!(
+        *observed.lock().unwrap(),
+        ["first", "second", "third", "fourth"]
+    );
+}
+
+#[tokio::test]
 async fn two_clients_resume_weather_batch_after_restart_and_export_both_results() {
     let weather = Weather::default();
     let router = Router::new()
@@ -323,4 +416,161 @@ async fn two_clients_resume_weather_batch_after_restart_and_export_both_results(
         })
         .collect();
     assert_eq!(humans, [(winner, Some(&json!(true)))]);
+}
+
+#[tokio::test]
+async fn approved_spawn_uses_the_paused_route_and_explicit_child_policy() {
+    async fn model(
+        State(inputs): State<Arc<Mutex<Vec<Value>>>>,
+        Json(request): Json<Value>,
+    ) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+        let messages = request["messages"].as_array().unwrap();
+        let call = if messages.iter().any(|m| m["role"] == "tool") {
+            None
+        } else if messages
+            .iter()
+            .any(|m| m["content"].to_string().contains("Verify the count"))
+        {
+            Some(("shell", json!({"command":"printf verified"})))
+        } else {
+            Some((
+                "spawn_agent",
+                json!({"objective":"Verify the count","allow_shared_workspace":true,"approval_mode":"auto"}),
+            ))
+        };
+        inputs.lock().unwrap().push(request);
+        let (delta, finish) = match call {
+            Some((name, args)) => (
+                json!({"tool_calls":[{"index":0,"id":name,"type":"function","function":{"name":name,"arguments":args.to_string()}}]}),
+                "tool_calls",
+            ),
+            None => (json!({"content":"complete"}), "stop"),
+        };
+        Sse::new(futures_util::stream::iter(
+            [
+                json!({"choices":[{"delta":delta,"finish_reason":finish}]}).to_string(),
+                "[DONE]".to_owned(),
+            ]
+            .map(|c| Ok(Event::default().data(c))),
+        ))
+    }
+
+    let inputs = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let router = Router::new()
+        .route("/v1/models", get(|| async { Json(json!({"data":[]})) }))
+        .route("/v1/chat/completions", post(model))
+        .with_state(inputs.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1/", listener.local_addr().unwrap());
+    let service = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let next = spawn_mock_provider().await;
+    let mut config = config_for_mock_provider(&url);
+    let mut later = config
+        .connections
+        .iter()
+        .find(|c| c.id == ConnectionId::new("local"))
+        .unwrap()
+        .clone();
+    later.id = ConnectionId::new("later");
+    later.base_url = next.base_url.parse().unwrap();
+    config.connections.push(later);
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("spawn.sqlite");
+    let server = spawn_server_with_database_path(config.clone(), &db).await;
+    let api = api_client(&server);
+    let chat = api
+        .create_session(
+            &serde_json::from_value(json!({
+                "project_root":directory.path(),"connection_id":"local",
+                "tool_mode":"extended"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let id = chat.session.session_id;
+    let branch = chat.branch.branch_id;
+    server
+        .runtime
+        .set_chat_approval_auto(id, branch, &"Lin".to_owned().try_into().unwrap(), true)
+        .unwrap();
+    api.send_message(
+        id,
+        &SendMessageRequest {
+            branch_id: branch,
+            message: Message::text(Role::User, "Delegate a check"),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        settle(&api, id).await,
+        SessionRuntimeState::WaitingOnApproval
+    );
+    let seq = server.approval_seq(id);
+    assert_eq!(server.runtime.list_sessions().unwrap().len(), 1);
+    server
+        .runtime
+        .update_session_settings(
+            id,
+            branch,
+            Some(ConnectionId::new("later")),
+            Some(Some("new-model".into())),
+            Some(SessionToolMode::Standard),
+            None,
+        )
+        .unwrap();
+    drop(server);
+    // The initial turn admitted the old default. Neither its resumed
+    // request nor its delegated assignment may switch to this replacement.
+    config
+        .connections
+        .iter_mut()
+        .find(|c| c.id == chat.session.connection_id)
+        .unwrap()
+        .default_model = "replacement".into();
+    let server = spawn_server_with_database_path(config.clone(), &db).await;
+    server.request(&Client::new(),Method::POST,&format!("sessions/{id}/approve")).json(&json!({
+        "call_id":"spawn_agent","tool_name":"spawn_agent","request_seq":seq,
+        "decision":{"Approved":{"decided_at":time::OffsetDateTime::now_utc(),"decided_by":"Lin","scope":"Once","source":{"kind":"human"}}}
+    })).send().await.unwrap().error_for_status().unwrap();
+    let api = api_client(&server);
+    settle(&api, id).await;
+    let child = server
+        .runtime
+        .list_sessions()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.parent_session_id == Some(id))
+        .unwrap();
+    let cid = child.session_id;
+    assert_eq!(child.model_id.as_deref(), Some("o4-mini"));
+    assert_eq!(child.connection_id, chat.session.connection_id);
+    assert_eq!(child.tool_mode, SessionToolMode::Extended);
+    settle(&api, cid).await;
+    let events = server.runtime.all_events(cid).unwrap();
+    assert_eq!(events[0].attributes["belltower.spawn.auto_approval"], true);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(&e.payload,EventPayload::ToolApprovalResolved {
+        decision:ApprovalDecision::Approved{source:ApprovalDecisionSource::Policy{rule},..},..
+    } if rule=="session_auto_approve"))
+    );
+    assert!(server.runtime.child_inherits_auto_approval(cid));
+    {
+        let sent = inputs.lock().unwrap();
+        assert!(sent.len() >= 4);
+        assert!(sent.iter().all(|r| r["model"] == "o4-mini"));
+        assert!(
+            sent.iter()
+                .any(|r| r["messages"].to_string().contains("verified"))
+        );
+    }
+    drop(server);
+    let reopened = spawn_server_with_database_path(config, &db).await;
+    assert!(reopened.runtime.session_approval_is_auto(id));
+    assert!(!reopened.runtime.child_inherits_auto_approval(id));
+    assert!(!reopened.runtime.session_approval_is_auto(cid));
+    service.abort();
 }

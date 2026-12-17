@@ -32,6 +32,7 @@ fn approval_request(
     arguments: serde_json::Value,
 ) -> ApprovalRequest {
     ApprovalRequest {
+        registry_schema_hash: None,
         session_id,
         call_id: ToolCallId::new(call_id),
         tool_name: tool_name.to_owned(),
@@ -807,6 +808,84 @@ fn cancellation_race_never_appends_assistant_output_after_cancel_and_wins_termin
         })
         .expect("terminal turn event");
     assert_eq!(terminal, "cancelled");
+}
+
+#[test]
+fn stop_between_request_and_approval_does_not_leave_a_prompt() {
+    let config = BelltowerConfig::from_embedded().expect("config");
+    let file = NamedTempFile::new().expect("tempfile");
+    let runtime = BelltowerRuntime::open(config, file.path()).expect("runtime");
+    let (session, branch) = runtime
+        .create_session(
+            "/tmp/project".into(),
+            ConnectionId::new("openai"),
+            Some("o4-mini".to_owned()),
+            SessionToolMode::Extended,
+            Some("cancel-tool-request-race".to_owned()),
+            None,
+        )
+        .expect("session creation");
+    let admitted = match runtime
+        .admit_user_message(
+            &session,
+            &branch,
+            Message::text(Role::User, "do not run the tool after cancellation"),
+        )
+        .expect("turn admission")
+    {
+        UserMessageAdmission::Started(admitted) => admitted,
+        _ => panic!("idle session must start"),
+    };
+    let _cancellation = runtime
+        .begin_active_turn_cancellation(session.session_id, branch.branch_id, admitted.turn_id())
+        .expect("register cancellation");
+    let request = approval_request(
+        session.session_id,
+        "late-approval",
+        "shell",
+        json!({"command":"echo test"}),
+    );
+    let event_id = runtime
+        .record_tool_batch_transition(
+            session.session_id,
+            branch.branch_id,
+            admitted.turn_id(),
+            request.call_id.clone(),
+            request.tool_name.clone(),
+            request.arguments.clone(),
+            ToolOperationContext::default(),
+            None,
+            &[],
+        )
+        .expect("request")
+        .expect("admitted");
+    runtime
+        .cancel_session(session.session_id, branch.branch_id, "stop before prompt")
+        .expect("stop");
+    assert!(
+        !runtime
+            .record_approval_requested_for_request(
+                session.session_id,
+                branch.branch_id,
+                &request,
+                Some(admitted.turn_id()),
+                Some(event_id)
+            )
+            .expect("prompt disposition")
+    );
+    assert!(
+        runtime
+            .pending_approvals(session.session_id)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !runtime
+            .all_events(session.session_id)
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e.payload, EventPayload::ToolApprovalRequested { .. }))
+    );
 }
 
 #[test]
@@ -1648,6 +1727,36 @@ fn a_new_child_uses_the_updated_parent_model_and_route() {
     assert_eq!(child.connection_id, parent.connection_id);
     assert_eq!(child.model_id, parent.model_id);
     assert_eq!(child.provider_endpoint.as_deref(), Some("example/fast"));
+
+    let UserMessageAdmission::Started(turn) = runtime
+        .admit_user_message(&parent, &branch, Message::text(Role::User, "review"))
+        .unwrap()
+    else {
+        panic!("parent turn")
+    };
+    runtime
+        .update_session_settings(
+            root.session_id,
+            branch.branch_id,
+            None,
+            Some(Some("lab/other".into())),
+            None,
+            Some("example/slow".into()),
+        )
+        .unwrap();
+    let (agent_child, _, _) = runtime
+        .spawn_child_session_with_initial_objective(
+            root.session_id,
+            branch.branch_id,
+            Some(turn.turn_id()),
+            "Review on the admitted route".into(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(agent_child.model_id, parent.model_id);
+    assert_eq!(agent_child.provider_endpoint, parent.provider_endpoint);
 }
 
 #[test]
@@ -3699,7 +3808,7 @@ fn resumed_approval_turn_keeps_paused_settings_revision_after_later_change() {
         source: ApprovalDecisionSource::Human,
     };
     let mut stale = resumable.clone();
-    let mut snapshot = request.snapshot(ToolOperationInitiator::Agent, "agent_turn", None, None);
+    let mut snapshot = request.snapshot(ToolOperationInitiator::Agent, "agent_turn", None);
     snapshot.request_fingerprint = "shell:fnv1a64:old".into();
     stale.approval_request_snapshot = Some(snapshot);
     let error = runtime
@@ -3907,6 +4016,194 @@ fn exhausted_budget_blocks_resumed_approval_without_resolving_pending_work() {
             },
         )
         .expect("renewed allowance releases the original pending approval");
+}
+
+#[test]
+fn renewing_root_releases_only_eligible_child_work_after_restart() {
+    let file = NamedTempFile::new().unwrap();
+    let open =
+        || BelltowerRuntime::open(BelltowerConfig::from_embedded().unwrap(), file.path()).unwrap();
+    let runtime = open();
+    let (root, rb) = runtime
+        .create_session(
+            "/tmp/project".into(),
+            ConnectionId::new("local"),
+            None,
+            SessionToolMode::Extended,
+            None,
+            None,
+        )
+        .unwrap();
+    let spawn = |name: &str| {
+        runtime
+            .spawn_child_session(
+                root.session_id,
+                rb.branch_id,
+                None,
+                name.into(),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+    };
+    let (pending, pb) = spawn("pending");
+    let (queued, qb) = spawn("queue");
+    let (stopped, sb) = spawn("operator");
+    let (limited, lb) = spawn("limited");
+    let (wake, wb) = spawn("wake");
+    let id = pending.session_id;
+    let call = ToolCallId::new("check");
+    let args = json!({"command":"printf approved"});
+    let UserMessageAdmission::Started(turn) = runtime
+        .admit_user_message(&pending, &pb, Message::text(Role::User, "run"))
+        .unwrap()
+    else {
+        panic!("expected a turn")
+    };
+    runtime
+        .record_tool_call_requested(
+            id,
+            pb.branch_id,
+            call.clone(),
+            "shell".into(),
+            args.clone(),
+            Some(turn.turn_id()),
+        )
+        .unwrap();
+    runtime
+        .record_approval_requested(
+            id,
+            pb.branch_id,
+            call.clone(),
+            "shell".into(),
+            Some(turn.turn_id()),
+        )
+        .unwrap();
+    runtime
+        .queue_message(
+            queued.session_id,
+            qb.branch_id,
+            Message::text(Role::User, "again"),
+        )
+        .unwrap();
+    runtime
+        .send_related_session_message(
+            root.session_id,
+            rb.branch_id,
+            None,
+            wake.session_id,
+            wb.branch_id,
+            RelatedSessionMessageKind::Instruction,
+            RelatedSessionDeliveryMode::Wake,
+            None,
+            "start".into(),
+            vec![],
+        )
+        .unwrap();
+    runtime
+        // Even a free-form human reason matching a budget marker must stay binding.
+        .cancel_session(stopped.session_id, sb.branch_id, "budget_exhausted")
+        .unwrap();
+    runtime
+        .configure_session_budget(
+            root.session_id,
+            rb.branch_id,
+            BudgetConfig {
+                max_cost_usd: Some(0.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        runtime
+            .record_active_turn_finished(
+                id,
+                pb.branch_id,
+                turn.turn_id(),
+                "local".into(),
+                "fixture".into(),
+                "awaiting_approval".into(),
+                Some("ToolCalls".into()),
+                1
+            )
+            .unwrap(),
+        BudgetEnforcementOutcome::Exhausted
+    );
+    for (child, branch) in [
+        (&queued, &qb),
+        (&stopped, &sb),
+        (&limited, &lb),
+        (&wake, &wb),
+    ] {
+        runtime
+            .configure_session_budget(
+                child.session_id,
+                branch.branch_id,
+                BudgetConfig {
+                    max_turns: (child == &limited).then_some(0),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(runtime.is_cancelled(child.session_id).unwrap());
+    }
+    assert!(runtime.is_cancelled(id).unwrap());
+    drop(runtime);
+    let runtime = open();
+    runtime
+        .configure_session_budget(root.session_id, rb.branch_id, BudgetConfig::default())
+        .unwrap();
+    drop(runtime);
+    let runtime = open();
+    assert!(runtime.is_cancelled(stopped.session_id).unwrap());
+    assert!(runtime.is_cancelled(limited.session_id).unwrap());
+    for child in [id, queued.session_id, wake.session_id] {
+        assert!(!runtime.is_cancelled(child).unwrap());
+        assert_eq!(
+            runtime
+                .events_of_kind(child, "session.cancel.cleared", None)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    for first in [true, false] {
+        assert_eq!(
+            runtime
+                .dispatch_next_queued_message(&queued)
+                .unwrap()
+                .is_some(),
+            first
+        );
+        assert_eq!(
+            runtime
+                .claim_next_related_session_message(wake.session_id)
+                .unwrap()
+                .is_some(),
+            first
+        );
+    }
+    let request = approval_request(id, "check", "shell", args);
+    let paused = runtime
+        .resumable_approval_call(id, call, "shell")
+        .unwrap()
+        .unwrap();
+    let approve = || {
+        runtime.bootstrap_resumed_approval_turn(
+            &paused,
+            &request,
+            ApprovalDecision::Approved {
+                decided_at: OffsetDateTime::now_utc(),
+                decided_by: "Mira".into(),
+                scope: ApprovalScope::Once,
+                source: ApprovalDecisionSource::Human,
+            },
+        )
+    };
+    approve().unwrap();
+    assert!(approve().is_err());
+    assert!(runtime.pending_approvals(id).unwrap().is_empty());
 }
 
 #[test]
@@ -6118,7 +6415,11 @@ fn related_session_wake_uses_child_settings_and_enters_model_context() {
             parent_branch.branch_id,
             None,
             true,
-            Some("later parent default".to_owned()),
+            Some(bt_context::BranchSummary {
+                summary: "later parent default".to_owned(),
+                files_read: vec![],
+                files_modified: vec![],
+            }),
         )
         .expect("activate a later parent default");
     let parent_event_count = runtime
@@ -6415,6 +6716,79 @@ fn related_session_reply_settlement_supports_sibling_sessions() {
                     && record.message.text == "Related-session turn completed."
             })
     );
+}
+
+#[test]
+fn cancelled_child_reports_cancellation_and_drops_queued_work_when_its_worker_fails() {
+    for abandoned in [true, false] {
+        let config = BelltowerConfig::from_embedded().unwrap();
+        let file = NamedTempFile::new().unwrap();
+        let runtime = BelltowerRuntime::open(config, file.path()).unwrap();
+        let (parent, branch) = runtime
+            .create_session(
+                "/tmp/project".into(),
+                ConnectionId::new("openai"),
+                Some("o4-mini".into()),
+                SessionToolMode::Extended,
+                None,
+                None,
+            )
+            .unwrap();
+        let (child, child_branch, objective) = runtime
+            .spawn_child_session_with_initial_objective(
+                parent.session_id,
+                branch.branch_id,
+                None,
+                "Count the rows".into(),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let id = child.session_id;
+        let branch = child_branch.branch_id;
+        let admitted = runtime
+            .claim_next_related_session_message(id)
+            .unwrap()
+            .unwrap();
+        let turn = admitted.turn_id();
+        runtime
+            .queue_message(id, branch, Message::text(Role::User, "Plot the counts"))
+            .unwrap();
+        runtime.cancel_session(id, branch, "stop").unwrap();
+
+        if abandoned {
+            runtime
+                .recover_abandoned_turn(id, branch, turn, "worker panicked")
+                .unwrap();
+        } else {
+            runtime
+                .fail_admitted_related_turn(
+                    &admitted,
+                    &BelltowerError::Runtime("dispatch failed".into()),
+                )
+                .unwrap();
+        }
+
+        let history = runtime.turn_history(id).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].turn_id, turn);
+        assert_eq!(history[0].status.as_deref(), Some("cancelled"));
+        let queue = runtime.inspect_queue(id).unwrap().unwrap();
+        assert!(!queue.cancel_requested);
+        assert!(queue.queued_messages.is_empty());
+        let replies = runtime
+            .related_session_messages(parent.session_id)
+            .unwrap()
+            .into_iter()
+            .filter(|record| record.message.in_reply_to == Some(objective.message_id))
+            .collect::<Vec<_>>();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            replies[0].message.text,
+            "Related-session turn was cancelled."
+        );
+    }
 }
 
 #[test]

@@ -51,8 +51,12 @@ find a phrase, then `inspect(query="event")` with the target, event ID, part
 and offset to read it. Reasoning summaries remain labelled and redactions
 remain empty. Other chats and raw provider replay data are out of scope.
 
-An agent spawns children on its current model, connection and serving route.
-An operator can also select a different connection or model when creating a child.
+An agent spawns children using the settings revision admitted for its turn,
+including the connection, model, serving route and tool mode. This also applies
+after an approval pause and restart. If the revision uses a connection default,
+`turn.started` records the actual model. A later change to that default cannot
+redirect a resumed request or its child. An operator spawning a child uses
+the latest settings and can select a different connection or model.
 
 Cross-session communication is a typed mailbox, not transcript reconstruction.
 Each logical message commits one `Sent` event in the source session and one
@@ -101,7 +105,7 @@ This is intentionally bounded:
 - creating a child consumes one place in every ancestor's subtree. An explicit
   allowance must fit what remains after that creation. It reserves no places.
   Finishing a turn or closing a tab leaves the count intact.
-- model-facing spawn always requires human approval
+- model-facing spawn always passes through approval policy
 - child sessions currently share the parent's project root, so the tool also
   requires explicit `allow_shared_workspace: true`
 - higher-order scheduling, role systems, recursive workflow policy, and
@@ -375,16 +379,20 @@ Rules:
 - parent-level approval inheritance must be explicit and policy-based
 - broad approvals should not automatically leak into delegated sessions by default
 
-Auto-approval is the explicit policy form of inheritance: a session may run in
-auto-approval mode (`approval_mode: "auto"` at create time, or per spawn with
-`inherit`/`auto`/`prompt`, where `inherit` copies the parent's mode). In auto
-mode every approval resolves as a durable `Policy { rule:
-"session_auto_approve" }` decision with `Once` scope. Each decision is durable
-and auditable, but it does not create a reusable approval grant. The mode flag
-itself is process-local and fail-safe: disabling it or restarting falls back to
-prompting. Spawn approval is how the operator consents to a child's mode: the
-`approval_mode` argument is visible in the spawn arguments they approve, and a
-parent already in auto mode delegates within the depth and descendant caps.
+A human can enable automatic approval for one chat. That setting survives a
+restart and never passes to children. If the model requests `approval_mode:
+"auto"` for a child, a chat-only setting cannot authorize that expansion.
+An operator must approve the specific spawn or have already authorized it.
+
+Headless session creation with `approval_mode: "auto"` grants inheritable
+automation. The default child mode `inherit` copies only this inheritable
+authority. An approved explicit `auto` grant also enables inheritance.
+The `prompt` option always opts out. The child start event records an automatic
+grant in `belltower.spawn.auto_approval` in the same transaction as the wake.
+The runtime installs the grant before releasing the store for dispatch.
+Inheritable grants are process-local and restart falls back to prompting.
+Every automatic approval records a `session_auto_approve` policy decision with
+`Once` scope. It creates no reusable approval.
 
 This matters because autonomous work should remain auditable.
 If a child session used a dangerous tool, the operator must be able to answer which session approved it, under what scope, and why.

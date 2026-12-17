@@ -67,21 +67,39 @@ fn cancelled(key: &event::KeyEvent) -> bool {
 }
 
 /// Let a person back out of browser approval without terminating the parent chat.
-pub async fn wait_for_approval<F: Future>(approval: F) -> io::Result<F::Output> {
+pub async fn wait_for_approval<F: Future>(
+    approval: F,
+    url: &str,
+    lifetime: u64,
+) -> io::Result<F::Output> {
+    use base64::Engine;
     enable_raw_mode()?;
     let _raw = RawMode;
     eprint!("Waiting for browser approval. Press Esc to go back.\r\n");
+    let started = std::time::Instant::now();
+    let mut previous = None;
     tokio::pin!(approval);
     loop {
+        let left = lifetime.saturating_sub(started.elapsed().as_secs());
+        if previous != Some(left) {
+            previous = Some(left);
+            eprint!("\r{:02}:{:02} left   c  Copy link", left / 60, left % 60);
+        }
         tokio::select! {
             result = &mut approval => return Ok(result),
             _ = tokio::time::sleep(Duration::from_millis(50)) => {
                 if event::poll(Duration::ZERO)?
                     && let Event::Key(key) = event::read()?
-                    && key.kind != KeyEventKind::Release
-                    && cancelled(&key)
+                    && key.kind == KeyEventKind::Press
                 {
-                    return Err(io::Error::new(io::ErrorKind::Interrupted, "Approval cancelled"));
+                    if cancelled(&key) {
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, "Approval cancelled"));
+                    }
+                    if key.code == KeyCode::Char('c') && key.modifiers.is_empty() {
+                        // Ask the user's terminal (also over SSH) to copy only the public URL.
+                        let encoded = base64::engine::general_purpose::STANDARD.encode(url);
+                        eprint!("\x1b]52;c;{encoded}\x07");
+                    }
                 }
             }
         }

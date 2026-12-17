@@ -1081,6 +1081,54 @@ fn incoming_mail_recall_observes_claim_and_fork_boundaries() {
             .unwrap()
             .is_none()
     );
+
+    // Neither lookup should decode an unrelated receipt, even on the selected branch.
+    store
+        .connection
+        .execute(
+            "UPDATE events SET event_json='{}' WHERE event_id=?1",
+            [private_receipt.event_id.to_string()],
+        )
+        .unwrap();
+    let selected = std::collections::HashSet::from([
+        notified.message.context_message_id,
+        visible_wake.message.context_message_id,
+        ordinary[0].message.message_id,
+    ]);
+    let sources = |branch: &BranchRecord| {
+        let (boundary, refs) = store
+            .context_message_sources(recipient.session_id, branch.branch_id, &selected)
+            .unwrap();
+        assert!(refs.iter().all(|source| source.branch_id == root.branch_id));
+        (
+            boundary,
+            refs.into_iter()
+                .map(|source| source.seq_id)
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(
+        sources(&before_claim),
+        (Some(between_seq), vec![notified.source_seq_id, between_seq])
+    );
+    assert_eq!(
+        sources(&after_claim),
+        (
+            Some(visible_wake.visible_seq_id),
+            vec![
+                notified.source_seq_id,
+                between_seq,
+                visible_wake.source_seq_id
+            ]
+        )
+    );
+    assert!(
+        store
+            .context_message_sources(sender.session_id, sender_branch.branch_id, &selected)
+            .unwrap()
+            .1
+            .is_empty()
+    );
 }
 
 #[test]
@@ -2937,6 +2985,7 @@ fn approval_projection_preserves_request_snapshot_and_resolution() {
     let call_id = ToolCallId::new("call-approval-snapshot");
     let requested_at = OffsetDateTime::UNIX_EPOCH;
     let request = bt_core::ApprovalRequest {
+        registry_schema_hash: Some("registry:test".to_owned()),
         session_id: session.session_id,
         call_id: call_id.clone(),
         tool_name: "shell".to_owned(),
@@ -2960,7 +3009,6 @@ fn approval_projection_preserves_request_snapshot_and_resolution() {
     let snapshot = request.snapshot(
         bt_core::ToolOperationInitiator::Agent,
         "agent_turn",
-        Some("registry:test".to_owned()),
         Some("requires_approval:shell".to_owned()),
     );
     let decision = bt_core::ApprovalDecision::Approved {
@@ -4461,7 +4509,7 @@ fn inspection_counts_repeated_approval_decisions_and_current_pending_requests() 
         serde_json::json!({"project_root":"/tmp/copy","files":[]}),
     );
     store
-        .create_branch_with_event_and_default(&copied, &fork)
+        .fork_branch(&copied, fork, true, vec![], vec![])
         .unwrap();
 
     let metrics = store.load_session_inspection_metrics(sid).unwrap();
@@ -4792,20 +4840,11 @@ fn fresh_cost_budget_starts_at_known_zero_without_cancelling() {
             },
         },
     );
-    let cancellation = EventEnvelope::new(
-        session.session_id,
-        branch.branch_id,
-        SpanKind::Agent,
-        EventPayload::SessionCancelled {
-            reason: "budget_exhausted".to_owned(),
-        },
-    );
 
     let committed = store
-        .commit_budget_configuration(&configuration, &cancellation)
+        .commit_budget_configuration(&configuration)
         .expect("configure cost budget");
-    assert!(!committed.exhausted);
-    assert!(committed.cancellation_seq_id.is_none());
+    assert!(committed.cancellation.is_none());
     let projection = store
         .load_session_budget(session.session_id)
         .expect("budget lookup")
@@ -5216,17 +5255,9 @@ fn budget_configuration_is_an_idle_boundary_and_cancels_if_already_exhausted() {
             },
         },
     );
-    let cancellation = EventEnvelope::new(
-        session.session_id,
-        branch.branch_id,
-        SpanKind::Agent,
-        EventPayload::SessionCancelled {
-            reason: "budget_exhausted".to_owned(),
-        },
-    );
 
     let error = store
-        .commit_budget_configuration(&configuration, &cancellation)
+        .commit_budget_configuration(&configuration)
         .expect_err("active budget change must fail");
     assert!(matches!(error, BelltowerError::InvalidState(_)));
     assert!(
@@ -5240,16 +5271,82 @@ fn budget_configuration_is_an_idle_boundary_and_cancels_if_already_exhausted() {
         .append_event(&turn_finished_event(&session, &branch, turn_id))
         .expect("finish turn");
     let committed = store
-        .commit_budget_configuration(&configuration, &cancellation)
+        .commit_budget_configuration(&configuration)
         .expect("idle budget configuration");
-    assert!(committed.exhausted);
-    assert!(committed.cancellation_seq_id.is_some());
+    assert!(committed.cancellation.is_some());
     assert!(
         store
             .load_session_control(session.session_id)
             .expect("control lookup")
             .is_some_and(|control| control.cancel_requested)
     );
+}
+
+#[test]
+fn fork_rolls_back_creation_and_summary_if_activation_cannot_commit() {
+    let file = NamedTempFile::new().unwrap();
+    let mut store = SqliteSessionStore::open(file.path()).unwrap();
+    let (session, root) = sample_session();
+    let id = session.session_id;
+    store.create_session(&session, &root).unwrap();
+    let branch = BranchRecord {
+        branch_id: bt_core::BranchId::new(),
+        parent_branch_id: Some(root.branch_id),
+        summary: Some("handoff".into()),
+        is_default: false,
+        ..root.clone()
+    };
+    let created = EventEnvelope::new(
+        id,
+        branch.branch_id,
+        SpanKind::Chain,
+        EventPayload::BranchCreated {
+            parent_branch_id: branch.parent_branch_id,
+            parent_event_id: None,
+        },
+    );
+    store.connection.execute_batch("CREATE TEMP TRIGGER reject_activation BEFORE INSERT ON events
+           WHEN NEW.event_kind = 'branch.activated' BEGIN SELECT RAISE(ABORT, 'activation failed'); END;").unwrap();
+    let fork = |store: &mut SqliteSessionStore| {
+        store.fork_branch(
+            &branch,
+            created.clone(),
+            true,
+            vec!["input.csv".into()],
+            vec![],
+        )
+    };
+    assert!(
+        fork(&mut store)
+            .unwrap_err()
+            .to_string()
+            .contains("activation failed")
+    );
+    assert!(store.load_branch(id, branch.branch_id).unwrap().is_none());
+    assert!(
+        store
+            .load_branch(id, root.branch_id)
+            .unwrap()
+            .unwrap()
+            .is_default
+    );
+    assert!(store.load_all_events(id).unwrap().is_empty());
+    drop(store);
+    let mut store = SqliteSessionStore::open(file.path()).unwrap();
+    fork(&mut store).unwrap();
+    drop(store);
+    let store = SqliteSessionStore::open(file.path()).unwrap();
+    let events = store.load_all_events(id).unwrap();
+    assert!(
+        matches!(&events[1].payload, EventPayload::BranchSummarized {files_read, ..} if files_read == &["input.csv"])
+    );
+    assert_eq!(
+        events.iter().map(|e| e.payload.kind()).collect::<Vec<_>>(),
+        ["branch.created", "branch.summarized", "branch.activated"]
+    );
+    let actual = store.load_branch(id, branch.branch_id).unwrap().unwrap();
+    assert!(actual.is_default);
+    assert_eq!(actual.head_event_id, Some(events[2].event_id));
 }
 
 #[test]
@@ -5280,20 +5377,11 @@ fn exhausted_budget_configuration_records_its_reason_after_operator_cancel() {
             },
         },
     );
-    let budget_cancellation = EventEnvelope::new(
-        session.session_id,
-        branch.branch_id,
-        SpanKind::Agent,
-        EventPayload::SessionCancelled {
-            reason: "budget_exhausted".to_owned(),
-        },
-    );
 
     let committed = store
-        .commit_budget_configuration(&configuration, &budget_cancellation)
+        .commit_budget_configuration(&configuration)
         .expect("configure exhausted budget");
-    assert!(committed.exhausted);
-    assert!(committed.cancellation_seq_id.is_some());
+    assert!(committed.cancellation.is_some());
     let cancellation_reasons = store
         .load_all_events(session.session_id)
         .expect("load events")
@@ -5318,10 +5406,8 @@ fn exhausted_budget_configuration_records_its_reason_after_operator_cancel() {
             },
         },
     );
-    let renewed = store
-        .commit_budget_configuration(&raised, &budget_cancellation)
-        .unwrap();
-    assert!(!renewed.exhausted && renewed.cleared.is_none());
+    let renewed = store.commit_budget_configuration(&raised).unwrap();
+    assert!(renewed.cancellation.is_none() && renewed.cleared.is_empty());
     assert!(
         store
             .load_session_control(session.session_id)
@@ -7497,6 +7583,32 @@ fn branch_messages_include_parent_history_up_to_fork_point() {
             .collect::<Vec<_>>(),
         vec![None, Some(first.event_id), Some(child_event.event_id)]
     );
+
+    // A manifest needs only IDs and commit positions, even for a shortened tool result.
+    let mut selected = messages
+        .iter()
+        .map(|m| m.message_id)
+        .collect::<std::collections::HashSet<_>>();
+    if let EventPayload::MessageAppended { message } = &second.payload {
+        selected.insert(message.message_id);
+    }
+    store
+        .connection
+        .execute(
+            "UPDATE message_projection SET content_json='not a message'",
+            [],
+        )
+        .unwrap();
+    let (boundary, sources) = store
+        .context_message_sources(session.session_id, child.branch_id, &selected)
+        .unwrap();
+    assert_eq!(boundary, context[2].visible_seq_id);
+    assert_eq!(sources.len(), 2);
+    for (source, original) in sources.iter().zip(&context[1..]) {
+        assert_eq!(source.message_id, original.message.message_id);
+        assert_eq!(Some(source.branch_id), original.source_branch_id);
+        assert_eq!(Some(source.seq_id), original.source_seq_id);
+    }
 }
 
 #[test]
@@ -9863,7 +9975,7 @@ fn a_copied_workspace_cannot_retry_historical_queue_entries() {
         ..branch
     };
     store
-        .create_branch_with_event_and_default(&copied, &fork)
+        .fork_branch(&copied, fork, true, vec![], vec![])
         .unwrap();
     assert!(store.load_pending_queued_messages(sid).unwrap().is_empty());
     let error = store.user_message_receipt(sid, bid, message).unwrap_err();

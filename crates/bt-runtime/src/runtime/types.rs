@@ -61,6 +61,7 @@ pub struct ChildSessionOptions {
     pub connection_id: Option<ConnectionId>,
     pub model_id: Option<String>,
     pub dispatch: bool,
+    pub auto_approval: bool,
     pub execution: Option<bt_core::SessionExecutionConfig>,
     pub budget: Option<BudgetConfig>,
     pub max_descendants: Option<u32>,
@@ -158,8 +159,9 @@ pub struct QueuedDispatch {
     pub settings_revision_id: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PendingToolCallContext {
+    pub(crate) model: String,
     pub(crate) requested_seq_id: i64,
     pub(crate) branch_id: bt_core::BranchId,
     pub(crate) turn_id: TurnId,

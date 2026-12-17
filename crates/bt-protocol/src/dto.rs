@@ -579,6 +579,7 @@ pub struct BranchesResponse {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ConnectionsResponse {
+    pub default_connection: ConnectionId,
     pub connections: Vec<ConnectionDescriptor>,
 }
 

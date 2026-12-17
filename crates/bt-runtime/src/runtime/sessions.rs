@@ -161,27 +161,19 @@ impl BelltowerRuntime {
         budget: BudgetConfig,
     ) -> Result<i64> {
         let configuration = budget_configuration_event(session_id, branch_id, budget)?;
-        let cancellation = EventEnvelope::new(
-            session_id,
-            branch_id,
-            SpanKind::Agent,
-            EventPayload::SessionCancelled {
-                reason: "budget_exhausted".to_owned(),
-            },
-        );
         self.ensure_session_started_for(session_id, branch_id)?;
         self.take_store_append_fault_for_test()?;
         let mut store = self
             .store
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
-        let committed = store.commit_budget_configuration(&configuration, &cancellation)?;
+        let committed = store.commit_budget_configuration(&configuration)?;
         self.publish_committed_event(&store, configuration, committed.configuration_seq_id);
-        if let Some((event, seq)) = committed.cleared {
-            self.publish_committed_event(&store, event, seq);
-        }
-        if let Some(seq_id) = committed.cancellation_seq_id {
+        if let Some((cancellation, seq_id)) = committed.cancellation {
             self.publish_committed_event(&store, cancellation, seq_id);
+        }
+        for (event, seq) in committed.cleared {
+            self.publish_committed_event(&store, event, seq);
         }
         for (id, active) in self
             .active_cancellations
@@ -550,26 +542,34 @@ impl BelltowerRuntime {
             .load_branch(parent_session_id, parent_branch_id)?
             .ok_or_else(|| bt_core::BelltowerError::InvalidState("branch not found".to_owned()))?;
 
-        let branch_turn_ids = self
+        let mut turns = self
             .events_of_kind(parent_session_id, "turn.started", Some(parent_branch_id))?
             .into_iter()
             .filter_map(|event| match event.payload {
-                EventPayload::TurnStarted { turn_id, .. } => Some(turn_id),
+                EventPayload::TurnStarted {
+                    turn_id,
+                    settings_revision_id,
+                    model,
+                    ..
+                } => Some((turn_id, settings_revision_id, model)),
                 _ => None,
-            })
-            .collect::<Vec<_>>();
-        let latest_branch_turn_id = branch_turn_ids.last().copied();
-        let origin_turn_id = match parent_turn_id {
-            Some(turn_id) => {
-                if branch_turn_ids.contains(&turn_id) {
-                    Some(turn_id)
-                } else {
-                    return Err(bt_core::BelltowerError::InvalidState(
-                        "parent turn does not belong to the selected branch".to_owned(),
-                    ));
-                }
+            });
+        let origin = match parent_turn_id {
+            Some(id) => Some(turns.find(|(turn, ..)| *turn == id).ok_or_else(|| {
+                bt_core::BelltowerError::InvalidState(
+                    "parent turn does not belong to the selected branch".to_owned(),
+                )
+            })?),
+            None => turns.next_back(),
+        };
+        let origin_turn_id = origin.as_ref().map(|(id, ..)| *id);
+        let parent_session = match (&actor, origin) {
+            (SpawnActor::AgentTool { .. }, Some((_, revision, model))) => {
+                let mut admitted = self.session_for_settings_revision(&parent_session, revision)?;
+                admitted.model_id.get_or_insert(model);
+                admitted
             }
-            None => latest_branch_turn_id,
+            _ => parent_session,
         };
 
         let child_connection_id = options
@@ -654,6 +654,11 @@ impl BelltowerRuntime {
             },
         );
         self.record_workspace(&mut child_started);
+        if options.auto_approval {
+            child_started
+                .attributes
+                .insert("belltower.spawn.auto_approval".into(), true.into());
+        }
         if let Some(limit) = options.max_descendants {
             child_started.attributes.insert(
                 bt_core::SPAWN_MAX_DESCENDANTS_ATTRIBUTE.into(),
@@ -744,6 +749,10 @@ impl BelltowerRuntime {
                 .as_ref()
                 .map(|(config, cancel)| (config, cancel.as_ref())),
         )?;
+        // A wake cannot claim this child until its committed policy is installed.
+        if options.auto_approval {
+            self.set_session_approval_auto(child_session.session_id, true);
+        }
         if let Some((configuration, cancellation)) = configuration {
             events.push(configuration);
             events.extend(cancellation);
@@ -847,7 +856,7 @@ impl BelltowerRuntime {
         from_branch_id: bt_core::BranchId,
         from_event_id: Option<bt_core::EventId>,
         activate: bool,
-        summary: Option<String>,
+        summary: Option<bt_context::BranchSummary>,
     ) -> Result<BranchRecord> {
         let store = self
             .store
@@ -874,6 +883,9 @@ impl BelltowerRuntime {
         };
         drop(store);
 
+        let (summary, files_read, files_modified) = summary
+            .map(|s| (Some(s.summary), s.files_read, s.files_modified))
+            .unwrap_or_default();
         let branch = BranchRecord {
             branch_id: bt_core::BranchId::new(),
             session_id,
@@ -900,14 +912,15 @@ impl BelltowerRuntime {
             .store
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
-        for (event, seq) in store.fork_branch(&branch, event, activate)? {
+        for (event, seq) in
+            store.fork_branch(&branch, event, activate, files_read, files_modified)?
+        {
             self.publish_committed_event(&store, event, seq);
         }
 
-        Ok(BranchRecord {
-            is_default: activate,
-            ..branch
-        })
+        store
+            .load_branch(session_id, branch.branch_id)?
+            .ok_or_else(|| bt_core::BelltowerError::InvalidState("committed branch missing".into()))
     }
 
     pub fn activate_branch(

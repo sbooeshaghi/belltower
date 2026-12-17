@@ -443,6 +443,7 @@ fn inspection_fixtures() -> InspectionFixtures {
 fn operator_fixtures() -> OperatorFixtures {
     OperatorFixtures {
         connections_response: ConnectionsResponse {
+            default_connection: connection_id("openai"),
             connections: vec![ConnectionDescriptor {
                 id: connection_id("openai"),
                 provider: "openai".to_owned(),

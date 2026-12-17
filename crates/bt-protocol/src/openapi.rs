@@ -425,11 +425,14 @@ pub fn openapi_schema_components() -> OpenApiSchemaMap {
     schemas.insert(
         "ConnectionsResponse".to_owned(),
         object_schema(
-            [(
-                "connections",
-                array_schema(ref_schema("ConnectionDescriptor")),
-            )],
-            ["connections"],
+            [
+                ("default_connection", string_schema()),
+                (
+                    "connections",
+                    array_schema(ref_schema("ConnectionDescriptor")),
+                ),
+            ],
+            ["default_connection", "connections"],
         ),
     );
     schemas.insert(

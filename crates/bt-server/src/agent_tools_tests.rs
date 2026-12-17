@@ -114,6 +114,9 @@ async fn spawn_agent_inherits_the_parent_connection_and_model() {
         bt_runtime::UserMessageAdmission::Started(_)
     ));
 
+    state
+        .runtime
+        .set_session_approval_auto(parent.session_id, true);
     let result = registry(state.clone(), parent.session_id, parent_branch.branch_id)
         .get("spawn_agent")
         .expect("spawn agent tool")
@@ -146,7 +149,8 @@ async fn spawn_agent_inherits_the_parent_connection_and_model() {
     assert_eq!(limits.max_cost_usd, Some(2.5));
     assert_eq!(limits.max_wall_clock_seconds, Some(60));
     assert_eq!(child.connection_id, parent.connection_id);
-    assert_eq!(child.model_id, parent.model_id);
+    let connection = state.runtime.connection(&parent.connection_id).unwrap();
+    assert_eq!(child.model_id.as_ref(), Some(&connection.default_model));
     assert_eq!(child.provider_endpoint, parent.provider_endpoint);
     assert_eq!(child.display_name.as_deref(), Some("independent-reviewer"));
     assert_eq!(
@@ -159,6 +163,13 @@ async fn spawn_agent_inherits_the_parent_connection_and_model() {
         .unwrap()
         .parse()
         .unwrap();
+    assert!(state.runtime.child_inherits_auto_approval(child_session_id));
+    let prompt = registry(state.clone(),parent.session_id,parent_branch.branch_id)
+        .get("spawn_agent").unwrap()
+        .execute(json!({"objective":"ask before acting","approval_mode":"prompt","allow_shared_workspace":true}),context())
+        .await.unwrap();
+    let prompt_id = parse_session_id(&prompt.output, "child_session_id").unwrap();
+    assert!(!state.runtime.session_approval_is_auto(prompt_id));
     let child_tools = registry(state, child_session_id, child_branch_id);
     let listed = child_tools
         .get("list_agents")
@@ -763,6 +774,7 @@ async fn forked_task_recovers_only_recipient_work_after_reopening_and_repacking(
         .pending_queue_event_id
         .expect("the sender has a pending queue head");
     let request = bt_core::ApprovalRequest {
+        registry_schema_hash: None,
         session_id: root,
         call_id: ToolCallId::new("source-approval"),
         tool_name: "spawn_agent".into(),

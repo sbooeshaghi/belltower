@@ -145,6 +145,69 @@ impl SqliteSessionStore {
         Ok(messages)
     }
 
+    /// Source references for a single provider call, in order of visibility.
+    /// Compaction summaries and branch handoffs have no source message.
+    pub fn context_message_sources(
+        &self,
+        session: SessionId,
+        branch: BranchId,
+        ids: &std::collections::HashSet<bt_core::MessageId>,
+    ) -> Result<(Option<i64>, Vec<bt_core::ContextMessageSourceRef>)> {
+        let bounds = self.branch_lineage_bounds(session, branch)?;
+        let mut query = self
+            .connection
+            .prepare_cached(
+                "SELECT m.message_id, m.branch_id, e.seq_id FROM message_projection m
+             JOIN events e ON e.event_id = m.event_id
+             WHERE m.session_id = ?1 AND m.message_id IN (SELECT value FROM json_each(?2))",
+            )
+            .map_err(storage_error)?;
+        let rows = query
+            .query_map(
+                params![session.to_string(), serde_json::to_string(ids)?],
+                |row| {
+                    Ok(bt_core::ContextMessageSourceRef {
+                        message_id: row
+                            .get::<_, String>(0)?
+                            .parse()
+                            .map_err(to_sql_conversion)?,
+                        branch_id: row
+                            .get::<_, String>(1)?
+                            .parse()
+                            .map_err(to_sql_conversion)?,
+                        seq_id: row.get(2)?,
+                    })
+                },
+            )
+            .map_err(storage_error)?;
+        let mut sources = Vec::with_capacity(ids.len());
+        for row in rows {
+            let source = row.map_err(storage_error)?;
+            if bounds
+                .iter()
+                .any(|(id, end)| *id == source.branch_id && end.is_none_or(|n| source.seq_id <= n))
+            {
+                sources.push((source.seq_id, source));
+            }
+        }
+        for receipt in self.selected_related_messages(session, branch, ids)? {
+            sources.push((
+                receipt.visible_seq_id,
+                bt_core::ContextMessageSourceRef {
+                    message_id: receipt.message.context_message_id,
+                    branch_id: receipt.message.destination_branch_id,
+                    seq_id: receipt.source_seq_id,
+                },
+            ));
+        }
+        sources.sort_by_key(|(seq, _)| *seq);
+        let boundary = sources.last().map(|(seq, _)| *seq);
+        Ok((
+            boundary,
+            sources.into_iter().map(|(_, source)| source).collect(),
+        ))
+    }
+
     pub(super) fn load_context_messages_for_branch(
         &self,
         session_id: SessionId,

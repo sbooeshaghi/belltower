@@ -4,34 +4,6 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
-run() {
-  printf '\n==> %s\n' "$*"
-  "$@"
-}
-
-run_exact() {
-  local package="$1"
-  local test_name="$2"
-  shift 2
-  local listed_tests
-  listed_tests="$(cargo test -p "$package" "$test_name" -- --list)"
-  if ! grep -Fqx "${test_name}: test" <<<"$listed_tests"; then
-    printf '\nERROR: exact test not found: %s %s\n' "$package" "$test_name" >&2
-    exit 1
-  fi
-  run cargo test -p "$package" "$test_name" -- --exact "$@"
-}
-
-run_deterministic() {
-  printf 'Belltower TUI deterministic acceptance\n'
-  printf 'Scope: Codex-style committed/live transcript invariants, command surfaces, control panels, and operator fixtures.\n'
-  printf 'Not covered: real terminal emulator quirks, local port binding, or sustained 500-turn full-screen interaction.\n'
-
-  run cargo test -p bt-tui
-  run_exact bt-server tests::inspection_contract_min_reconstructs_canonical_session_truth
-  run_exact bt-server tests::session_export_returns_legacy_bundle_jsonl_html_sharegpt_and_otlp
-}
-
 free_port() {
   python3 - "$@" <<'PY'
 import socket
@@ -58,6 +30,21 @@ wait_for_url() {
 capture_tmux() {
   local session="$1"
   tmux capture-pane -t "$session" -p -S -
+}
+
+# tmux can resize its grid before updating the PTY. A key sent in between
+# is handled at the old dimensions and can mask a missing resize event.
+wait_for_pty_size() {
+  local tty
+  tty=$(tmux display-message -p -t "$1" '#{pane_tty}')
+  for _ in $(seq 1 100); do
+    if [[ "$(stty size < "$tty")" == "$2 $3" ]]; then
+      return 0
+    fi
+    sleep 0.05
+  done
+  printf 'PTY never received size %s x %s\n' "$2" "$3" >&2
+  return 1
 }
 
 wait_for_pane_text() {
@@ -230,12 +217,27 @@ EOF
   fi
 
   tmux new-session -d -s "$tmux_session" -x 100 -y 30
+  send_line "$tmux_session" "printf 'pre-chat-%s\n' sentinel; seq 1 40"
   tmux send-keys -t "$tmux_session" \
     "cd \"$root\" && BELLTOWER_CONFIG_DIR=\"$config_dir\" \"$temp_dir/bt-tui\" --server \"http://127.0.0.1:${server_port}/\" chat --project-root \"$temp_dir\" --connection local" \
     Enter
 
   wait_for_pane_text "$tmux_session" "/ menu"
   wait_for_pane_text "$tmux_session" "Ask a question"
+
+  tmux resize-window -t "$tmux_session" -y 12
+  wait_for_pty_size "$tmux_session" 12 100
+  tmux send-keys -t "$tmux_session" -l "resize-draft"
+  wait_for_pane_text "$tmux_session" "› resize-draft"
+  tmux resize-window -t "$tmux_session" -x 58
+  wait_for_pty_size "$tmux_session" 12 58
+  tmux send-keys -t "$tmux_session" -l " kept"
+  wait_for_pane_text "$tmux_session" "› resize-draft kept"
+  tmux resize-window -t "$tmux_session" -x 100 -y 30
+  wait_for_pty_size "$tmux_session" 30 100
+  tmux send-keys -t "$tmux_session" C-u
+  wait_for_pane_text "$tmux_session" "Ask a question"
+  wait_for_pane_text "$tmux_session" "pre-chat-sentinel"
 
   tmux send-keys -t "$tmux_session" -l "?"
   wait_for_pane_text "$tmux_session" "Keyboard shortcuts"
@@ -308,6 +310,8 @@ EOF
   send_line "$tmux_session" "approval please"
   wait_for_pane_text "$tmux_session" "approval: shell"
   tmux send-keys -t "$tmux_session" Enter
+  wait_for_pane_text "$tmux_session" "Use ↑/↓"
+  tmux send-keys -t "$tmux_session" Down Enter
   wait_for_pane_text "$tmux_session" "Tool result recorded in history."
 
   send_line "$tmux_session" "/inspect session"
@@ -411,22 +415,15 @@ PY
   printf '\n==> TUI fresh chat model defaults passed\n'
 }
 
-case "${1:-deterministic}" in
-  deterministic)
-    run_deterministic
-    ;;
+case "${1:-tmux}" in
   signed-tmux)
     run_signed_tmux
     ;;
   tmux)
     run_tmux_smoke
     ;;
-  all)
-    run_deterministic
-    run_tmux_smoke
-    ;;
   *)
-    printf 'Usage: %s [deterministic|tmux|all]\n' "$0" >&2
+    printf 'Usage: %s [tmux]\n' "$0" >&2
     exit 2
     ;;
 esac

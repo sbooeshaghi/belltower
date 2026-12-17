@@ -623,6 +623,7 @@ pub struct ToolResultEnvelope {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ApprovalRequest {
+    pub registry_schema_hash: Option<String>,
     pub session_id: SessionId,
     pub call_id: ToolCallId,
     pub tool_name: String,
@@ -639,7 +640,10 @@ impl ApprovalRequest {
     }
 
     fn fingerprint_for(&self, arguments_hash: &str) -> String {
-        format!("{}:{arguments_hash}", self.tool_name)
+        match &self.registry_schema_hash {
+            Some(binding) => format!("{}:{binding}:{arguments_hash}", self.tool_name),
+            None => format!("{}:{arguments_hash}", self.tool_name),
+        }
     }
 
     fn arguments_hash(&self) -> String {
@@ -654,7 +658,6 @@ impl ApprovalRequest {
         &self,
         initiator: ToolOperationInitiator,
         surface: impl Into<String>,
-        registry_schema_hash: Option<String>,
         policy_rule: Option<String>,
     ) -> ApprovalRequestSnapshot {
         let arguments_hash = self.arguments_hash();
@@ -669,7 +672,7 @@ impl ApprovalRequest {
             tool_metadata: self.tool_metadata.clone(),
             initiator,
             surface: surface.into(),
-            registry_schema_hash,
+            registry_schema_hash: self.registry_schema_hash.clone(),
             policy_rule,
             requested_at: self.requested_at,
         }
@@ -681,6 +684,7 @@ impl ApprovalRequest {
         arguments: Value,
     ) -> Self {
         Self {
+            registry_schema_hash: snapshot.registry_schema_hash.clone(),
             session_id: snapshot.session_id,
             call_id: snapshot.call_id.clone(),
             tool_name: snapshot.tool_name.clone(),
@@ -1233,6 +1237,19 @@ pub struct ConnectionDescriptor {
 }
 
 impl ConnectionDescriptor {
+    /// A remote selector can name a family (e.g. a dated model's alias).
+    /// Local backends require the exact installed ID.
+    #[must_use]
+    pub fn matches_discovered_model(&self, selected: &str, discovered: &str) -> bool {
+        selected == discovered
+            || (self.id.0 != "local"
+                && self.discoverable_model_selectors.iter().any(|selector| {
+                    let (ConnectionModelSelector::Exact { value }
+                    | ConnectionModelSelector::Prefix { value }) = selector;
+                    value == selected && selector.matches(discovered)
+                }))
+    }
+
     /// A gateway registered through OpenSci must never inherit local secrets by name.
     pub fn account_only(&self) -> bool {
         self.auth_sources == ["special:opensci"]
@@ -2083,6 +2100,25 @@ mod tests {
     use crate::{ConnectionId, Message, Role, TurnId};
     use serde_json::json;
 
+    #[test]
+    fn remote_aliases_require_a_matching_host_selector_and_a_discovered_member() {
+        let mut connection: ConnectionDescriptor = serde_json::from_value(json!({
+            "id":"lab", "provider":"anthropic", "base_url":"https://lab.example.test",
+            "default_model":"sonnet", "discoverable_model_selectors":[
+                {"kind":"prefix", "value":"opus-4"}, {"kind":"exact", "value":"sonnet"}
+            ]
+        }))
+        .unwrap();
+        let member = "opus-4-20260410";
+        assert!(connection.matches_discovered_model("opus-4", member));
+        assert!(!connection.matches_discovered_model("opus", member));
+        assert!(!connection.matches_discovered_model("opus-4", "sonnet"));
+        assert!(!connection.matches_discovered_model("sonnet", "sonnet-20260410"));
+        connection.id = ConnectionId::new("local");
+        assert!(!connection.matches_discovered_model("opus-4", member));
+        assert!(connection.matches_discovered_model(member, member));
+    }
+
     fn test_tool_spec() -> ToolSpec {
         ToolSpec {
             name: "read".to_owned(),
@@ -2177,6 +2213,7 @@ mod tests {
     #[test]
     fn approval_request_snapshot_hashes_and_redacts_arguments() {
         let request = ApprovalRequest {
+            registry_schema_hash: None,
             session_id: SessionId::new(),
             call_id: ToolCallId::new("call-one"),
             tool_name: "shell".to_owned(),
@@ -2191,7 +2228,7 @@ mod tests {
             requested_at: OffsetDateTime::UNIX_EPOCH,
         };
 
-        let snapshot = request.snapshot(ToolOperationInitiator::Agent, "agent_turn", None, None);
+        let snapshot = request.snapshot(ToolOperationInitiator::Agent, "agent_turn", None);
 
         assert!(snapshot.request_fingerprint.starts_with("shell:sha256:"));
         assert!(snapshot.arguments_hash.starts_with("sha256:"));
@@ -2218,7 +2255,7 @@ mod tests {
         for pointer in ["/call_id", "/samples/0/call_id", "/samples/0/secret"] {
             let mut changed = next.clone();
             *changed.arguments.pointer_mut(pointer).unwrap() = json!("B");
-            let changed = changed.snapshot(ToolOperationInitiator::Agent, "agent_turn", None, None);
+            let changed = changed.snapshot(ToolOperationInitiator::Agent, "agent_turn", None);
             assert_ne!(changed.request_fingerprint, snapshot.request_fingerprint);
             assert_ne!(changed.arguments_hash, snapshot.arguments_hash);
         }

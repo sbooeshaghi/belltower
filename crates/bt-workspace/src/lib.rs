@@ -537,7 +537,7 @@ impl Container {
             if let Some(signal) = cancellation {
                 tokio::select! {
                     result = &mut read => return result,
-                    () = async { while !signal.is_cancelled() { tokio::time::sleep(Duration::from_millis(20)).await; } } => {}
+                    () = bt_tools::wait_for_cancellation(&signal) => {}
                 }
                 // EOF tells the guest worker to cancel its process group.
                 drop(stdin);

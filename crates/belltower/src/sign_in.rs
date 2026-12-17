@@ -73,13 +73,20 @@ pub async fn enter(device: bool, prompt: bool) -> Result<Option<Session>> {
             format!("{} seconds", login.lifetime)
         };
         eprintln!(
-            "Sign in with ORCID at {}\n\nCompare the code    {}-{}\n\nExpires in {lifetime}. Only approve the code you requested.",
+            "Sign in with ORCID at {}\nDevice   {}\n\nCompare the code    {}-{}\n\nExpires in {lifetime}. Only approve the code you requested.",
             login.url,
+            login.machine,
             &login.code[..4],
             &login.code[4..],
         );
         let result = if bt_tui::interactive() {
-            match bt_tui::wait_for_approval(account.poll(&login)).await {
+            match bt_tui::wait_for_approval(
+                account.poll(&login),
+                login.url.as_str(),
+                login.lifetime,
+            )
+            .await
+            {
                 Ok(value) => value,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                     account.cancel(&login).await;

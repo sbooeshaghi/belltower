@@ -83,15 +83,34 @@ impl ChatApp {
             if inventory.connection_id != self.connection_id {
                 return false;
             }
-            // The host probes the configured default, including any provider alias.
-            // Only a missing default can be superseded by an observed alternative.
-            inventory.readiness_state.allows_configured_model()
-                || (inventory.readiness_state
-                    == bt_core::ConnectionReadinessState::ConfiguredModelUnavailable
-                    && inventory.models.iter().any(|model| {
-                        model.source == ConnectionModelSource::Discovered
-                            && self.connection_model.as_ref() == Some(&model.model_id)
-                    }))
+            // The host probed its default. Validate an override against the
+            // same connection's catalog and host-provided selectors.
+            let Some(selected) = self
+                .connection_model
+                .as_deref()
+                .filter(|id| *id != inventory.default_model)
+            else {
+                return inventory.readiness_state.allows_configured_model();
+            };
+            use bt_core::ConnectionReadinessState as Readiness;
+            match inventory.readiness_state {
+                Readiness::CatalogUnavailable => true,
+                Readiness::Ready
+                    if inventory.discovered_source.is_none() || inventory.models.is_empty() =>
+                {
+                    true
+                }
+                Readiness::Ready | Readiness::ConfiguredModelUnavailable => {
+                    let connection = self.connections.iter().find(|c| {
+                        c.id == inventory.connection_id && c.provider == inventory.provider
+                    });
+                    inventory.discoverable_models().into_iter().any(|id| {
+                        connection
+                            .map_or(id == selected, |c| c.matches_discovered_model(selected, id))
+                    })
+                }
+                _ => false,
+            }
         });
         self.merge_connection_model_inventories(inventories);
         if ready {

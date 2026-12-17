@@ -102,7 +102,7 @@ impl BelltowerRuntime {
                     bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned())
                 })?
                 .load_all_events(turn.session_id)?;
-            let terminal_results = interrupted_tool_results(&events, &turn);
+            let terminal_results = interrupted_tool_results(&events, &turn, true);
             self.record_turn_failure_transition_with_reason(
                 turn.session_id,
                 turn.branch_id,
@@ -119,6 +119,67 @@ impl BelltowerRuntime {
         self.repair_related_session_reply_settlements()?;
 
         Ok(())
+    }
+
+    /// Recover only the abandoned worker's claim. A different worker may
+    /// already own this session after its predecessor completed or paused.
+    pub fn recover_abandoned_turn(
+        &self,
+        session_id: SessionId,
+        branch_id: bt_core::BranchId,
+        turn_id: TurnId,
+        failure: &str,
+    ) -> Result<()> {
+        let events = {
+            let store = self
+                .store
+                .lock()
+                .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
+            if store.active_turn_claim(session_id)? != Some((branch_id, turn_id)) {
+                return Ok(());
+            }
+            store.load_all_events(session_id)?
+        };
+        let turn = events
+            .iter()
+            .find_map(|event| match &event.payload {
+                EventPayload::TurnStarted {
+                    turn_id: started_turn,
+                    provider,
+                    model,
+                    source,
+                    resumed_from_call_id,
+                    ..
+                } if event.branch_id == branch_id && *started_turn == turn_id => {
+                    Some(bt_session::TurnRecoveryRecord {
+                        session_id,
+                        branch_id,
+                        turn_id,
+                        provider: provider.clone(),
+                        model: model.clone(),
+                        source: source.clone(),
+                        resumed_from_call_id: resumed_from_call_id.clone(),
+                        started_seq_id: event.seq_id?,
+                    })
+                }
+                _ => None,
+            })
+            .ok_or_else(|| {
+                bt_core::BelltowerError::InvalidState("abandoned turn has no start event".into())
+            })?;
+        let error = bt_core::BelltowerError::Runtime(failure.to_owned());
+        let finish = self.record_turn_failure_transition_with_reason(
+            session_id,
+            branch_id,
+            &turn.provider,
+            &turn.model,
+            turn_id,
+            interrupted_tool_results(&events, &turn, false),
+            &error,
+            "interrupted_worker",
+            0,
+        )?;
+        self.settle_interrupted_turn(session_id, branch_id, turn_id, finish, &error)
     }
 
     fn repair_related_session_reply_settlements(&self) -> Result<()> {
@@ -260,6 +321,7 @@ impl BelltowerRuntime {
 fn interrupted_tool_results(
     events: &[EventEnvelope],
     turn: &bt_session::TurnRecoveryRecord,
+    restarted: bool,
 ) -> Vec<ToolResultEnvelope> {
     #[derive(Clone)]
     struct Candidate {
@@ -398,8 +460,12 @@ fn interrupted_tool_results(
                 output: serde_json::json!({
                     "error": {
                         "class": "runtime",
-                        "code": "tool_outcome_unknown_after_restart",
-                        "message": "runtime restarted after tool execution began; the side effect may have occurred and the tool will not be retried automatically",
+                        "code": if restarted {
+                            "tool_outcome_unknown_after_restart"
+                        } else {
+                            "tool_outcome_unknown_after_worker_failure"
+                        },
+                        "message": "tool execution was interrupted; the side effect may have occurred and the tool will not be retried automatically",
                         "retryable": false,
                     }
                 }),

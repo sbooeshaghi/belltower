@@ -173,9 +173,9 @@ The foundation acceptance runner includes deterministic TUI gates by default:
 make acceptance
 ```
 
-Those gates run `scripts/tui_acceptance.sh deterministic`, which covers the
-Codex-style committed/live transcript seam, command surfaces, canonical
-approval/question panels, operator fixtures, and inspection/export consumers.
+The runner executes the `bt-tui` test suite and focused inspection and export
+tests in `bt-server`. They cover transcript reconciliation, command surfaces,
+approval and question panels, and operator fixtures.
 They are CI-safe and do not require a real terminal multiplexer.
 
 For the full-screen scripted smoke, run:

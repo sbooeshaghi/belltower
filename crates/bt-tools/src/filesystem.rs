@@ -12,7 +12,6 @@ use ignore::WalkBuilder;
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::borrow::Cow;
 use std::fs;
 use std::future::Future;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -59,89 +58,139 @@ impl ToolExecutor for ReadTool {
     }
 
     fn execute(&self, arguments: Value, context: ToolContext) -> ToolFuture<'_> {
-        Box::pin(async move {
-            let path = required_string(&arguments, "path")?;
-            let call_id = context.call_id;
-            let start_line = arguments.get("start_line").and_then(Value::as_u64);
-            let end_line = arguments.get("end_line").and_then(Value::as_u64);
-            let resolved = resolve_within_root(&context.project_root, &path)?;
-            let file = match fs::File::open(&resolved) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    return Ok(tool_result(
-                        call_id,
-                        "read",
-                        true,
-                        json!({
-                            "path": resolved, "exists": false, "error": error.to_string(),
-                        }),
-                    ));
-                }
-                file => file?,
-            };
-            let mut source = BufReader::new(file);
-            let header = source.fill_buf()?;
-            let image_type = bt_core::ImageInput::media_type_for(header);
-            let pdf = header.starts_with(b"%PDF-");
-            // A complete fingerprint is needed for edits. Stream the part of a binary
-            // file we will not send to a model instead of allocating its full size.
-            let retained = if pdf {
-                0
-            } else if image_type.is_some() {
-                bt_core::MAX_IMAGE_BYTES as u64
-            } else {
-                u64::MAX
-            };
-            let mut bytes = Vec::new();
-            source.by_ref().take(retained).read_to_end(&mut bytes)?;
-            let mut hasher = Sha256::new();
-            hasher.update(&bytes);
-            let size = bytes.len() as u64 + io::copy(&mut source, &mut hasher)?;
-            let hash = PortableHash::from_sha256_hex(format!("{:x}", hasher.finalize()));
-            let mut output = if image_type.is_some() || pdf || is_binary(&bytes) {
-                json!({
-                    "path": resolved.to_string(),
-                    "binary": true,
-                    "size_bytes": size,
-                })
-            } else {
-                let text = String::from_utf8_lossy(&bytes);
-                let sliced = slice_lines(&text, start_line, end_line);
-                json!({
-                    "path": resolved.to_string(),
-                    "binary": false,
-                    "content": truncate_text(&sliced, MAX_TOOL_RESULT_LINES, MAX_TOOL_RESULT_BYTES),
-                })
-            };
-            output["content_hash"] = json!(hash);
-            let mut result = tool_result(call_id, "read", false, output);
-            if image_type.is_some() {
-                if start_line.is_some() || end_line.is_some() {
-                    result.is_error = true;
-                    result.output["error"] = json!(
-                        "Images have no line ranges. Read the file without start_line or end_line."
-                    );
-                } else if size > bt_core::MAX_IMAGE_BYTES as u64 {
-                    result.is_error = true;
-                    result.output["error"] = json!(
-                        "Image exceeds 1 MiB. Crop it or render a smaller copy, then read that file."
-                    );
-                } else {
-                    match bt_core::ImageInput::from_bytes(&bytes) {
-                        Ok(image) => result.images.push(image),
-                        Err(error) => {
-                            result.is_error = true;
-                            result.output["error"] = json!(error.to_string());
-                        }
-                    }
-                }
-            } else if pdf {
-                result.output["hint"] = json!(
-                    "For text, use pdftotext. For a figure, render the selected page with pdftoppm -png and read the PNG."
-                );
-            }
-            Ok(result)
-        })
+        Box::pin(async move { run_blocking_io(move || read_file(arguments, context)).await })
     }
+}
+
+fn open_regular_file(project_root: &Utf8Path, path: &Utf8Path) -> io::Result<fs::File> {
+    // Resolve internal symlinks, then open relative to the workspace even if a
+    // directory is replaced between canonicalization and open.
+    let root = project_root.canonicalize_utf8()?;
+    let target = path.canonicalize_utf8()?;
+    let relative = target
+        .strip_prefix(&root)
+        .map_err(|_| io::Error::other("Path escapes the project root"))?;
+    let dir = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+    if relative.as_str().is_empty() || !dir.metadata(relative)?.is_file() {
+        return Err(io::Error::other("Expected a regular file"));
+    }
+    let file = dir.open(relative)?.into_std();
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("Expected a regular file"));
+    }
+    Ok(file)
+}
+
+fn read_file(arguments: Value, context: ToolContext) -> Result<ToolResultEnvelope> {
+    let path = required_string(&arguments, "path")?;
+    let call_id = context.call_id;
+    let start_line = arguments.get("start_line").and_then(Value::as_u64);
+    let end_line = arguments.get("end_line").and_then(Value::as_u64);
+    let resolved = resolve_within_root(&context.project_root, &path)?;
+    let file = match open_regular_file(&context.project_root, &resolved) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(tool_result(
+                call_id,
+                "read",
+                true,
+                json!({
+                    "path": resolved, "exists": false, "error": error.to_string(),
+                }),
+            ));
+        }
+        file => file?,
+    };
+    let mut source = BufReader::new(file);
+    let header = source.fill_buf()?;
+    let image_type = bt_core::ImageInput::media_type_for(header);
+    let pdf = header.starts_with(b"%PDF-");
+    let binary = image_type.is_some() || pdf || is_binary(header);
+    let limit = if image_type.is_some() {
+        bt_core::MAX_IMAGE_BYTES
+    } else if binary {
+        0
+    } else {
+        // One extra byte distinguishes an exact fit from a truncated read.
+        MAX_TOOL_RESULT_BYTES + 1
+    };
+    let mut bytes = Vec::new();
+    let mut hasher = Sha256::new();
+    let mut size = 0u64;
+    let mut line = 1u64;
+    let first = start_line.unwrap_or(1);
+    let last = end_line.unwrap_or(u64::MAX);
+    loop {
+        if context
+            .cancellation
+            .as_ref()
+            .is_some_and(bt_core::CancellationSignal::is_cancelled)
+        {
+            return Ok(crate::cancelled_tool_result("read", call_id));
+        }
+        let chunk = source.fill_buf()?;
+        if chunk.is_empty() {
+            break;
+        }
+        let count = chunk.len();
+        hasher.update(chunk);
+        size += count as u64;
+        if binary || (start_line.is_none() && end_line.is_none()) {
+            bytes.extend_from_slice(&chunk[..count.min(limit - bytes.len())]);
+        } else if line <= last && bytes.len() < limit {
+            for part in chunk.split_inclusive(|b| *b == b'\n') {
+                if line >= first {
+                    bytes.extend_from_slice(&part[..part.len().min(limit - bytes.len())]);
+                }
+                if part.ends_with(b"\n") {
+                    line += 1;
+                }
+                if line > last || bytes.len() == limit {
+                    break;
+                }
+            }
+        }
+        source.consume(count);
+    }
+    let hash = PortableHash::from_sha256_hex(format!("{:x}", hasher.finalize()));
+    let mut output = if binary {
+        json!({"path": resolved, "binary": true, "size_bytes": size})
+    } else {
+        let text = String::from_utf8_lossy(&bytes);
+        let excerpt = &text[..text.floor_char_boundary(MAX_TOOL_RESULT_BYTES)];
+        let content = truncate_text(excerpt, MAX_TOOL_RESULT_LINES, MAX_TOOL_RESULT_BYTES);
+        let mut output = json!({"path": resolved, "binary": false, "content": content});
+        if content.as_str() != text.as_ref() {
+            output["truncated"] = json!(true);
+        }
+        output
+    };
+    output["content_hash"] = json!(hash);
+    let mut result = tool_result(call_id, "read", false, output);
+    if image_type.is_some() {
+        if start_line.is_some() || end_line.is_some() {
+            result.is_error = true;
+            result.output["error"] =
+                json!("Images have no line ranges. Read the file without start_line or end_line.");
+        } else if size > bt_core::MAX_IMAGE_BYTES as u64 {
+            result.is_error = true;
+            result.output["error"] = json!(
+                "Image exceeds 1 MiB. Crop it or render a smaller copy, then read that file."
+            );
+        } else {
+            match bt_core::ImageInput::from_bytes(&bytes) {
+                Ok(image) => result.images.push(image),
+                Err(error) => {
+                    result.is_error = true;
+                    result.output["error"] = json!(error.to_string());
+                }
+            }
+        }
+    } else if pdf {
+        result.output["hint"] = json!(
+            "For text, use pdftotext. For a figure, render the selected page with pdftoppm -png and read the PNG."
+        );
+    }
+    Ok(result)
 }
 
 impl ToolExecutor for WriteTool {
@@ -459,7 +508,7 @@ impl ToolExecutor for SearchTool {
             let project_root = context.project_root;
             let cancellation = context.cancellation;
             let search_mode = mode.clone();
-            let matches = run_blocking_search(move || {
+            let matches = run_blocking_io(move || {
                 search_matches_in_tree(
                     &project_root,
                     &resolved,
@@ -480,13 +529,13 @@ impl ToolExecutor for SearchTool {
     }
 }
 
-async fn run_blocking_search<F>(search: F) -> Result<Vec<Value>>
+async fn run_blocking_io<T: Send + 'static, F>(operation: F) -> Result<T>
 where
-    F: FnOnce() -> Result<Vec<Value>> + Send + 'static,
+    F: FnOnce() -> Result<T> + Send + 'static,
 {
-    tokio::task::spawn_blocking(search).await.map_err(|error| {
-        BelltowerError::Tool(format!("filesystem search worker failed: {error}"))
-    })?
+    tokio::task::spawn_blocking(operation)
+        .await
+        .map_err(|error| BelltowerError::Tool(format!("filesystem worker failed: {error}")))?
 }
 
 fn resolve_within_root(project_root: &Utf8Path, input: &str) -> Result<Utf8PathBuf> {
@@ -681,23 +730,9 @@ fn is_binary_file(path: &Utf8Path) -> Result<bool> {
     Ok(is_binary(&sample[..read]))
 }
 
-fn slice_lines(input: &str, start_line: Option<u64>, end_line: Option<u64>) -> Cow<'_, str> {
-    if start_line.is_none() && end_line.is_none() {
-        return Cow::Borrowed(input);
-    }
-    let start = start_line.unwrap_or(1).saturating_sub(1) as usize;
-    let end = end_line.map_or(usize::MAX, |value| value as usize);
-    input
-        .split_inclusive('\n')
-        .skip(start)
-        .take(end.saturating_sub(start))
-        .collect::<String>()
-        .into()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{EditTool, ReadTool, SearchTool, WriteTool, run_blocking_search};
+    use super::{EditTool, ReadTool, SearchTool, WriteTool, run_blocking_io};
     use bt_core::{CancellationSignal, ToolContext, traits::ToolExecutor};
     use serde_json::json;
     use std::sync::mpsc;
@@ -742,6 +777,62 @@ mod tests {
                 matches!(name, "large.gif" | "truncated.gif")
             );
         }
+    }
+
+    #[tokio::test]
+    async fn read_bounds_large_text_and_hashes_bytes_outside_the_excerpt() {
+        let dir = TempDir::new().unwrap();
+        let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_owned()).unwrap();
+        let ctx = ToolContext::new(root.clone(), bt_core::ToolCallId::new("read"));
+        let mut data = vec![b'a'; 2 * 1024 * 1024];
+        data.extend_from_slice(b"\r\nlate\r\nlast");
+        std::fs::write(root.join("data"), &data).unwrap();
+        let read = ReadTool
+            .execute(json!({"path":"data"}), ctx.clone())
+            .await
+            .unwrap();
+        assert_eq!(read.output["truncated"], true);
+        assert_eq!(
+            read.output["content"].as_str().unwrap().len(),
+            super::MAX_TOOL_RESULT_BYTES
+        );
+        let late = ReadTool
+            .execute(
+                json!({"path":"data","start_line":2,"end_line":2}),
+                ctx.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(late.output["content"], "late\r\n");
+        assert_eq!(
+            late.output["content_hash"],
+            json!(super::content_hash(&data))
+        );
+        assert_eq!(read.output["content_hash"], late.output["content_hash"]);
+        data[0] = 0;
+        std::fs::write(root.join("data"), &data).unwrap();
+        let binary = ReadTool
+            .execute(json!({"path":"data","start_line":2}), ctx.clone())
+            .await
+            .unwrap();
+        assert_eq!(binary.output["binary"], true);
+        assert_eq!(
+            binary.output["content_hash"],
+            json!(super::content_hash(&data))
+        );
+        assert!(
+            ReadTool
+                .execute(json!({"path":"."}), ctx.clone())
+                .await
+                .is_err()
+        );
+        let cancel = CancellationSignal::new();
+        cancel.cancel();
+        let stopped = ReadTool
+            .execute(json!({"path":"data"}), ctx.with_cancellation(cancel))
+            .await
+            .unwrap();
+        assert_eq!(stopped.output["cancelled"], true);
     }
 
     #[tokio::test]
@@ -1028,10 +1119,10 @@ mod tests {
             tokio::select! {
                 biased;
                 () = wait_for_cancellation(&task_cancellation) => true,
-                result = run_blocking_search(move || {
+                result = run_blocking_io(move || {
                     started_tx.send(()).expect("announce held search");
                     release_rx.recv().expect("release held search");
-                    Ok(Vec::new())
+                    Ok(())
                 }) => {
                     result.expect("held search worker");
                     false

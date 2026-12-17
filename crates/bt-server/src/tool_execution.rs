@@ -39,6 +39,10 @@ pub(super) async fn resolve_tool_after_approval(
                 turn_id,
                 tool_call,
                 pending.expected_file_hash.clone(),
+                pending
+                    .approval_request_snapshot
+                    .as_ref()
+                    .and_then(|s| s.registry_schema_hash.as_deref()),
             )
             .await
         }
@@ -63,13 +67,19 @@ pub(super) async fn execute_tool_call(
     turn_id: Option<TurnId>,
     tool_call: &ToolCall,
     expected_file_hash: Option<bt_core::PortableHash>,
+    approved_binding: Option<&str>,
 ) -> Result<ToolResultEnvelope, ApiError> {
     let tool_span = tool_scope_span(session, branch_id, turn_id, tool_call);
     async {
         let tools = build_tool_registry(state, session, branch_id).await?;
-        let tool = tools.get(&tool_call.tool_name).ok_or_else(|| {
-            bt_core::BelltowerError::Tool(format!("unknown tool `{}`", tool_call.tool_name))
-        })?;
+        // Check the same immutable registry that will dispatch this continuation.
+        let binding = tools.get(&tool_call.tool_name).and_then(|tool| tool.registry_schema_hash());
+        if binding.as_deref() != approved_binding {
+            return Err(bt_core::BelltowerError::Tool(format!(
+                "Tool `{}` changed or disappeared since approval was requested. Request a new call.",
+                tool_call.tool_name
+            )).into());
+        }
         let cancellation = turn_id
             .map(|turn_id| {
                 state.runtime.active_turn_cancellation_signal(
@@ -80,61 +90,19 @@ pub(super) async fn execute_tool_call(
             })
             .transpose()?
             .flatten();
-        let interrupt_behavior = tool.spec().metadata.interrupt_behavior;
-        if cancellation
-            .as_ref()
-            .is_some_and(bt_core::CancellationSignal::is_cancelled)
-        {
-            return Ok::<_, ApiError>(cancelled_tool_result(tool_call));
-        }
-        let execution = tool.execute(
-            tool_call.arguments.clone(),
-            ToolContext {
-                call_id: bt_core::ToolCallId::new(tool_call.call_id.clone()),
-                project_root: session.project_root.clone(),
-                session_id: Some(session.session_id),
-                cancellation: cancellation.clone(),
-                expected_file_hash,
-            },
-        );
-        if matches!(
-            interrupt_behavior,
-            bt_core::ToolInterruptBehavior::Immediate
-        ) && let Some(signal) = cancellation.as_ref()
-        {
-            return tokio::select! {
-                biased;
-                () = wait_for_cancellation(signal) => Ok(cancelled_tool_result(tool_call)),
-                result = execution => Ok(result?),
-            };
-        }
-        Ok(execution.await?)
+        let context = ToolContext {
+            call_id: bt_core::ToolCallId::new(tool_call.call_id.clone()),
+            project_root: session.project_root.clone(),
+            session_id: Some(session.session_id),
+            cancellation,
+            expected_file_hash,
+        };
+        Ok(tools
+            .invoke(&tool_call.tool_name, tool_call.arguments.clone(), context)
+            .await?)
     }
     .instrument(tool_span)
     .await
-}
-
-async fn wait_for_cancellation(signal: &bt_core::CancellationSignal) {
-    while !signal.is_cancelled() {
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-}
-
-pub(super) fn cancelled_tool_result(tool_call: &ToolCall) -> ToolResultEnvelope {
-    ToolResultEnvelope {
-        images: Vec::new(),
-        call_id: bt_core::ToolCallId::new(tool_call.call_id.clone()),
-        tool_name: tool_call.tool_name.clone(),
-        is_error: true,
-        output: serde_json::json!({
-            "error": {
-                "code": "cancelled",
-                "message": "tool execution cancelled before completion"
-            },
-            "cancelled": true
-        }),
-        duration_ms: None,
-    }
 }
 
 pub(super) fn tool_execution_error_result(
@@ -417,15 +385,10 @@ pub(super) async fn build_tool_registry(
     } else {
         std::borrow::Cow::Borrowed(state.runtime.config())
     };
-    let web_credentials = if session.tool_mode.is_extended() {
-        web_search_credentials(&config).await
-    } else {
-        Vec::new()
-    };
     let mut tools = BuiltInToolRegistry::new_with_config_and_web_credentials(
         session.tool_mode,
         &config,
-        web_credentials,
+        state.clone(),
     );
     state.runtime.workspace().route_tools(
         &mut tools,
@@ -453,6 +416,13 @@ pub(super) async fn build_tool_registry(
         register_agent_tools(&mut tools, state.clone(), session.session_id, branch_id);
     }
     for tool in state.runtime.mcp_registered_tools().await? {
+        if tools.get(&tool.descriptor.qualified_name).is_some() {
+            return Err(bt_core::BelltowerError::Tool(format!(
+                "Duplicate MCP tool name `{}`",
+                tool.descriptor.qualified_name
+            ))
+            .into());
+        }
         tools.register_arc(tool.executor);
     }
     install_validation_preflight_tools(&mut tools, state, session, branch_id).await?;
@@ -463,24 +433,52 @@ pub(super) async fn build_tool_registry(
     Ok(tools)
 }
 
-async fn web_search_credentials(config: &bt_core::BelltowerConfig) -> Vec<WebSearchCredential> {
-    let Ok(resolver) = CredentialResolver::new() else {
-        return Vec::new();
-    };
-    let mut keys = Vec::new();
-    for backend in config.web.backends.iter().filter(|b| b.enabled) {
-        if let Ok(Some(credential)) = resolver
-            .resolve_fresh(&backend.credential_descriptor())
-            .await
-            && credential.kind == bt_core::CredentialKind::ApiKey
-        {
-            keys.push(WebSearchCredential {
-                backend_id: backend.id.clone(),
-                api_key: credential.secret,
-            });
-        }
+impl bt_tools::WebCredentials for AppState {
+    fn resolve<'a>(
+        &'a self,
+        config: &'a bt_core::WebRetrievalConfig,
+        selected: Option<&'a str>,
+    ) -> bt_core::traits::BoxFuture<'a, bt_core::Result<Vec<WebSearchCredential>>> {
+        Box::pin(async move {
+            let check_settings = || {
+                crate::identity::check_dispatch()?;
+                if &self.provider_settings().map_err(|e| e.0)?.web != config {
+                    return Err(bt_core::BelltowerError::Tool(
+                        "Web provider settings changed. Retry with the current settings.".into(),
+                    ));
+                }
+                Ok(())
+            };
+            check_settings()?;
+            let resolver = CredentialResolver::new()?;
+            let mut keys = Vec::new();
+            let mut first_error = None;
+            for backend in config.backends.iter().filter(|backend| {
+                backend.enabled && selected.is_none_or(|key| key.eq_ignore_ascii_case(&backend.id))
+            }) {
+                match resolver
+                    .resolve_fresh(&backend.credential_descriptor())
+                    .await
+                {
+                    Ok(Some(credential)) if credential.kind == bt_core::CredentialKind::ApiKey => {
+                        keys.push(WebSearchCredential {
+                            backend_id: backend.id.clone(),
+                            api_key: credential.secret,
+                        });
+                    }
+                    Err(error) if first_error.is_none() => first_error = Some(error),
+                    _ => {}
+                }
+            }
+            check_settings()?;
+            if keys.is_empty()
+                && let Some(error) = first_error
+            {
+                return Err(error);
+            }
+            Ok(keys)
+        })
     }
-    keys
 }
 
 async fn install_validation_preflight_tools(
@@ -525,6 +523,66 @@ async fn install_validation_preflight_tools(
     Ok(())
 }
 
+/// Keep the admitted route stable but never keep its secret across tool calls.
+struct TurnProvider {
+    routes: bt_providers::ProviderRoutes,
+    connection: ConnectionDescriptor,
+}
+
+impl TurnProvider {
+    async fn current(&self) -> bt_core::Result<Arc<dyn bt_core::traits::Provider>> {
+        crate::identity::check_dispatch()?;
+        let credential =
+            require_runtime_credential_fresh(&CredentialResolver::new()?, &self.connection).await?;
+        crate::identity::check_dispatch()?;
+        self.routes
+            .provider_for_connection(&self.connection, credential)
+    }
+}
+
+impl bt_core::traits::Provider for TurnProvider {
+    fn provider_id(&self) -> &str {
+        self.connection.provider_profile()
+    }
+
+    fn reasoning_replay_sizer(&self) -> Option<bt_core::ReplaySizer> {
+        bt_providers::reasoning_replay_sizer(self.provider_id())
+    }
+
+    fn validate(
+        &self,
+    ) -> bt_core::traits::BoxFuture<'_, bt_core::Result<bt_core::ConnectionStatus>> {
+        Box::pin(async move { self.current().await?.validate().await })
+    }
+
+    fn list_models(&self) -> bt_core::traits::BoxFuture<'_, bt_core::Result<Vec<String>>> {
+        Box::pin(async move { self.current().await?.list_models().await })
+    }
+
+    fn model_options(
+        &self,
+    ) -> bt_core::traits::BoxFuture<'_, bt_core::Result<Vec<bt_core::ConnectionModelOption>>> {
+        Box::pin(async move { self.current().await?.model_options().await })
+    }
+
+    fn model_endpoints<'a>(
+        &'a self,
+        model: &'a str,
+    ) -> bt_core::traits::BoxFuture<'a, bt_core::Result<Vec<bt_core::ModelEndpoint>>> {
+        Box::pin(async move { self.current().await?.model_endpoints(model).await })
+    }
+
+    fn stream_completion(
+        &self,
+        request: bt_core::CompletionRequest,
+    ) -> bt_core::traits::BoxFuture<
+        '_,
+        bt_core::Result<bt_core::traits::BoxStream<bt_core::Result<bt_core::CompletionChunk>>>,
+    > {
+        Box::pin(async move { self.current().await?.stream_completion(request).await })
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct ServerTurnAdapters {
     pub(super) state: AppState,
@@ -553,11 +611,10 @@ impl TurnExecutionAdapters for ServerTurnAdapters {
     ) -> TurnAdapterFuture<'a, Arc<dyn bt_core::traits::Provider>> {
         Box::pin(async move {
             self.check_dispatch()?;
-            let credential =
-                require_runtime_credential_fresh(&CredentialResolver::new()?, connection).await?;
-            self.state
-                .routes
-                .provider_for_connection(connection, credential)
+            Ok(Arc::new(TurnProvider {
+                routes: self.state.routes.clone(),
+                connection: connection.clone(),
+            }) as Arc<dyn bt_core::traits::Provider>)
         })
     }
 }
@@ -571,6 +628,52 @@ mod tests {
     use camino::Utf8PathBuf;
     use serde_json::json;
     use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn turn_provider_preserves_catalog_and_endpoint_discovery() {
+        use axum::{Json, Router, routing::get};
+        use bt_core::traits::Provider;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/v1/", listener.local_addr().unwrap());
+        let router = Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data":[{"id":"lab/model"}]})) }),
+            )
+            .route(
+                "/v1/models/lab/model/endpoints",
+                get(|| async {
+                    Json(json!({"data":{"endpoints":[{"provider_name":"Lab","tag":"lab"}]}}))
+                }),
+            );
+        let service = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("fixture.key");
+        std::fs::write(&key, "fixture").unwrap();
+        let mut connection = bt_core::BelltowerConfig::from_embedded()
+            .unwrap()
+            .connections
+            .into_iter()
+            .find(|c| c.provider == "openrouter")
+            .unwrap();
+        connection.id = bt_core::ConnectionId::new("lab-fixture");
+        connection.base_url = url.parse().unwrap();
+        connection.auth_sources = vec![format!("file:{}", key.display())];
+        let provider = super::TurnProvider {
+            routes: Default::default(),
+            connection,
+        };
+        assert_eq!(provider.list_models().await.unwrap(), ["lab/model"]);
+        assert_eq!(
+            provider.model_options().await.unwrap()[0].model_id,
+            "lab/model"
+        );
+        assert_eq!(
+            provider.model_endpoints("lab/model").await.unwrap()[0].provider,
+            "Lab"
+        );
+        service.abort();
+    }
 
     #[test]
     fn validation_preflight_recognizes_read_validation_surface() {

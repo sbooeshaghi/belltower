@@ -358,6 +358,7 @@ impl BelltowerRuntime {
             (run, approval)
         };
         let PendingToolCallContext {
+            model,
             branch_id,
             turn_id,
             requested_seq_id,
@@ -381,7 +382,8 @@ impl BelltowerRuntime {
                 "branch `{branch_id}` not found for tool call `{call_id}`"
             ))
         })?;
-        let session = self.session_for_settings_revision(&session, settings_revision_id)?;
+        let mut session = self.session_for_settings_revision(&session, settings_revision_id)?;
+        session.model_id.get_or_insert(model);
 
         let store = self
             .store
@@ -483,11 +485,14 @@ impl BelltowerRuntime {
         let branch_id = branch_id.ok_or_else(|| missing("branch"))?;
         let turn_id = turn_id.ok_or_else(|| missing("turn"))?;
         let requested_seq_id = requested_seq_id.ok_or_else(|| missing("request sequence"))?;
+        let (settings_revision_id, _, model) =
+            self.admitted_turn_settings(session_id, branch_id, turn_id)?;
         Ok(PendingToolCallContext {
             branch_id,
             turn_id,
             requested_seq_id,
-            settings_revision_id: self.settings_revision_for_turn(session_id, turn_id)?,
+            settings_revision_id,
+            model,
         })
     }
 

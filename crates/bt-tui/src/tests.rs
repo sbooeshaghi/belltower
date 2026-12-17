@@ -1313,16 +1313,41 @@ async fn first_send_checks_the_selected_model_against_the_host_inventory() {
         (Unreachable, alternative, Discovered, false),
         // The host can validate a default alias against a concrete model family.
         (Ready, "gpt-5.4", Discovered, true),
+        (Ready, alternative, Discovered, true),
+        (Ready, "missing", Discovered, false),
+        (Ready, "lab-model", Discovered, true),
+        (ConfiguredModelUnavailable, "lab-model", Discovered, true),
+        (Ready, "lab-mod", Discovered, false),
+        (Ready, "lab-model", Fallback, false),
+        (MissingAuth, "lab-model", Discovered, false),
+        (CatalogUnavailable, "private-model", Fallback, true),
     ] {
         let mut inventory = inventory.clone();
         inventory.readiness_state = state;
         inventory.probe_ready = state.is_ready();
-        inventory.models[0].source = source;
+        inventory.models[0].source = source.clone();
+        inventory.models.push(ConnectionModelOption {
+            model_id: "lab-model-20260410".into(),
+            source,
+            details: None,
+        });
         if state == MissingAuth {
             inventory.auth_state = ConnectionAuthState::Missing;
         }
         let mut app = test_app();
         app.connection_id = inventory.connection_id.clone();
+        app.connections.push(ConnectionDescriptor {
+            id: inventory.connection_id.clone(),
+            provider: inventory.provider.clone(),
+            base_url: "https://lab.example.test/".parse().unwrap(),
+            default_model: inventory.default_model.clone(),
+            auth_methods: vec![],
+            auth_sources: vec![],
+            model_fallbacks: vec![],
+            discoverable_model_selectors: vec![bt_core::ConnectionModelSelector::Prefix {
+                value: "lab-model".into(),
+            }],
+        });
         app.connection_model = Some(selected.into());
         app.setup.local = true;
         app.setup.active = true;
@@ -2003,12 +2028,12 @@ fn resize_during_stream_keeps_flushed_and_pending_lines_once() {
     app.run_stream_commit_tick();
 
     for width in [35, 100] {
-        app.prepare_scrollback_reflow_for_resize(width);
-        let reset = lines_to_text(&app.pending_scrollback_reset_lines.take().unwrap());
-        assert_eq!(reset.matches("First α").count(), 1);
-        assert_eq!(reset.matches("Next β").count(), 1);
-        assert!(app.take_new_history_lines().is_none());
+        app.set_terminal_width(width);
+        assert!(app.pending_scrollback_reset_lines.is_none());
     }
+    let pending = lines_to_text(&app.take_new_history_lines().unwrap());
+    assert_eq!(pending.trim(), "Next β");
+    assert!(app.take_new_history_lines().is_none());
 
     app.apply_stream_event(chunk(3, "Last γ\n"));
     app.run_stream_commit_tick();
@@ -2023,7 +2048,7 @@ fn resize_during_stream_keeps_flushed_and_pending_lines_once() {
 }
 
 #[test]
-fn terminal_resize_reflow_schedules_hard_clear_and_source_backed_repaint() {
+fn terminal_resize_updates_geometry_without_replaying_committed_text() {
     let mut app = test_app();
     app.apply_stream_event(event(
         1,
@@ -2036,9 +2061,9 @@ fn terminal_resize_reflow_schedules_hard_clear_and_source_backed_repaint() {
         "the original append should be pending before resize"
     );
 
-    app.prepare_scrollback_reflow_for_resize(40);
+    app.set_terminal_width(40);
 
-    assert!(app.pending_hard_clear);
+    assert!(!app.pending_hard_clear);
     assert!(!app.pending_visible_clear);
     assert_eq!(app.transcript_output_width, 40);
     assert_eq!(
@@ -2046,17 +2071,8 @@ fn terminal_resize_reflow_schedules_hard_clear_and_source_backed_repaint() {
         composer_wrap_width(40).saturating_sub(2)
     );
     assert_eq!(app.bottom_panel_view_width(), 40);
-    let reset = lines_to_text(
-        app.pending_scrollback_reset_lines
-            .as_ref()
-            .expect("resize should schedule source-backed repaint"),
-    );
-    assert!(reset.contains("Belltower  v"));
-    assert!(reset.contains("hello"));
-    assert!(
-        app.take_new_history_lines().is_none(),
-        "resize repaint must not also append stale old-width history"
-    );
+    assert!(app.pending_scrollback_reset_lines.is_none());
+    assert!(app.take_new_history_lines().is_none());
 }
 
 #[test]
@@ -2414,33 +2430,79 @@ async fn export_with_path_clears_the_path_prompt_notice() {
     assert!(app.active_notice().is_none());
 }
 
-#[test]
-fn slash_surface_takes_precedence_over_pending_question_prompt() {
-    let mut app = test_app();
-    app.apply_queue_inspection(SessionQueueInspection {
-        session_id: app.session_id,
-        runtime_state: SessionRuntimeState::Working,
-        cancel_requested: false,
-        pending_steer_count: 0,
-        queued_messages: Vec::new(),
-        pending_approvals: Vec::new(),
-        pending_inputs: vec![PendingInputInspection {
-            request_seq: 10,
-            call_id: ToolCallId::new("call_ask"),
-            prompt: "Pick a mode".to_owned(),
-            choices: vec!["fast".to_owned(), "safe".to_owned()],
-            branch_id: app.branch_id,
-            turn_id: bt_core::TurnId::new(),
-            settings_revision_id: default_settings_revision_id(),
-            requested_at: OffsetDateTime::UNIX_EPOCH,
-        }],
-    });
+#[tokio::test]
+async fn remote_default_uses_host_settings_without_provider_diagnostics() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+    let (app, listener) = submission_fixture().await;
+    let host = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut lines = BufReader::new(&mut socket).lines();
+        assert!(
+            lines
+                .next_line()
+                .await
+                .unwrap()
+                .unwrap()
+                .starts_with("GET /connections ")
+        );
+        while !lines.next_line().await.unwrap().unwrap().is_empty() {}
+        respond_json(
+            &mut socket,
+            &json!({"connections": [], "default_connection": "lab"}),
+        )
+        .await;
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            super::resolve_new_session_model(&app.client, None, false),
+            host
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap(), (ConnectionId::new("lab"), None));
+}
 
-    let surface = render_bottom_panel(&app);
-    assert_eq!(surface.kind, BottomSurfaceKind::CommandMenu);
-    assert_eq!(surface.title, "Commands");
+#[tokio::test]
+async fn question_accepts_literal_paths_and_ctrl_o_preserves_the_answer() {
+    for answer in ["/workspace/sample.csv", "/status", "/res", "  /help"] {
+        let (mut app, listener) = submission_fixture().await;
+        let queue = question_queue(&app);
+        let pending = queue.pending_inputs[0].clone();
+        app.apply_queue_inspection(queue);
+        app.handle_paste(answer);
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(render_bottom_panel(&app).kind, BottomSurfaceKind::Question);
+        assert_eq!(app.composer.input, answer);
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+        let surface = render_bottom_panel(&app);
+        assert_eq!(surface.kind, BottomSurfaceKind::CommandMenu);
+        assert_eq!(surface.title, "Commands");
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.flush_pending_escape_prefix_if_expired(
+            Instant::now() + ESCAPE_PREFIX_TIMEOUT + Duration::from_millis(1),
+        );
+        assert_eq!(app.composer.input, answer);
+        assert_eq!(render_bottom_panel(&app).kind, BottomSurfaceKind::Question);
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Some(ChatAction::Send)
+        );
+        app.send_input().await.unwrap();
+        let request: bt_protocol::AnswerToolRequest =
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                capture_request_body(&mut socket).await
+            })
+            .await
+            .unwrap();
+        assert_eq!(request.call_id, pending.call_id);
+        assert_eq!(request.request_seq, pending.request_seq);
+        assert_eq!(request.response, json!(answer));
+        app.pending_send.take().unwrap().abort();
+    }
 }
 
 #[test]
@@ -2485,7 +2547,10 @@ fn approval_menu_uses_canonical_queue_inspection() {
     let text = lines_to_text(&panel.lines);
     assert!(text.contains("approval: shell"));
     assert!(text.contains("cargo test"));
+    assert!(text.contains("Use ↑/↓"));
     let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.handle_key(enter), None);
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     assert_eq!(
         app.handle_key(enter),
         Some(ChatAction::ApproveLastPendingOnce)
@@ -2555,7 +2620,15 @@ fn approval_menu_surfaces_over_draft_input_and_slash_menu() {
     assert_eq!(panel.kind, BottomSurfaceKind::Approval);
     assert!(lines_to_text(&panel.lines).contains("approval: shell"));
 
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    let down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(app.handle_key(enter), None);
+    app.handle_key(down);
+    assert_eq!(
+        app.handle_key(enter),
+        Some(ChatAction::ApproveLastPendingOnce)
+    );
+    app.handle_key(down);
     assert_eq!(app.bottom_shell.prompt_selection, Some(1));
     assert_eq!(
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
@@ -2601,18 +2674,29 @@ async fn approval_menu_resolves_while_send_is_in_flight() {
     assert!(app.has_pending_request());
     assert!(app.approval_menu_is_active());
     assert_eq!(render_bottom_panel(&app).kind, BottomSurfaceKind::Approval);
-
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.handle_key(enter), None);
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    assert_eq!(app.bottom_shell.prompt_selection, Some(1));
+    assert_eq!(app.bottom_shell.prompt_selection, Some(0));
+    app.handle_paste(" edited");
+    assert_eq!(app.handle_key(enter), None);
+    assert_eq!(app.composer.input, "draft prompt edited");
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(
+        app.handle_key(enter),
+        Some(ChatAction::ApproveLastPendingOnce)
+    );
 
     app.start_resolve_last_pending(true, bt_core::ApprovalScope::Once, None)
         .await
         .expect("approval should dispatch while a send is in flight");
     assert!(app.pending_approval.is_some());
-
-    if let Some(handle) = app.pending_approval.take() {
-        handle.abort();
-    }
+    app.handle_paste(" again");
+    app.pending_approval.take().unwrap().abort();
+    // Before the queue refreshes the previous prompt is visible again.
+    assert!(app.approval_menu_is_active());
+    assert_eq!(app.handle_key(enter), None);
+    assert_eq!(app.composer.input, "draft prompt edited again");
     if let Some(handle) = app.pending_send.take() {
         handle.abort();
     }
@@ -3592,6 +3676,51 @@ fn command_menu_scroll_advances_without_recentering() {
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     assert_eq!(app.bottom_shell.command_menu_selection, visible_rows + 1);
     assert_eq!(app.bottom_shell.command_menu_scroll_top, 2);
+}
+
+#[test]
+fn composer_moves_deletes_and_wraps_whole_graphemes() {
+    let mut app = test_app();
+    let accent = "e\u{301}";
+    let scientist = "👩🏽‍🔬";
+    let draft = format!("{accent}{scientist}x");
+    app.handle_paste(&draft);
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(app.composer.cursor, draft.len() - 1);
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(app.composer.cursor, accent.len());
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(app.composer.cursor, 0);
+    app.handle_key(key(KeyCode::Right));
+    assert_eq!(app.composer.cursor, accent.len());
+    app.handle_key(key(KeyCode::Delete));
+    assert_eq!(app.composer.input, format!("{accent}x"));
+    app.handle_key(key(KeyCode::Backspace));
+    assert_eq!(app.composer.input, "x");
+    assert_eq!(crate::display_width(&draft), 4);
+    assert_eq!(
+        crate::text_utils::wrap_composer_input(&draft, 2),
+        [accent, scientist, "x"]
+    );
+}
+
+#[test]
+fn vertical_motion_and_joiner_insertion_never_leave_a_partial_emoji() {
+    let mut app = test_app();
+    app.handle_paste("a\ne\u{301}👩🔬");
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    app.handle_paste("\u{200d}");
+    assert_eq!(app.composer.cursor, app.composer.input.len());
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(app.composer.cursor, 1);
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.composer.cursor, "a\ne\u{301}".len());
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+    assert_eq!(app.composer.input, "a\ne\u{301}");
 }
 
 #[test]
@@ -4723,10 +4852,13 @@ fn operator_surface_approval_prompt_matches_fixture() {
 
     let surface = render_bottom_panel(&app);
     assert_eq!(surface.kind, BottomSurfaceKind::Approval);
-    assert!(surface.lines.len() <= 5);
-
     let actual = lines_to_text(&surface.lines);
     assert_operator_fixture("approval-prompt.txt", &actual);
+    assert!(!actual.contains("› Approve"));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    let selected = lines_to_text(&render_bottom_panel(&app).lines);
+    assert!(selected.contains("› Approve once"));
+    assert!(!selected.contains("Use ↑/↓"));
 }
 
 #[test]

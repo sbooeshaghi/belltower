@@ -44,11 +44,12 @@ pub trait TurnExecutionAdapters: Send + Sync {
     ) -> TurnAdapterFuture<'a, Arc<dyn Provider>>;
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct TurnRunRequest {
     session: SessionRecord,
     branch: BranchRecord,
     admitted_turn: AdmittedTurn,
+    claim_updates: Option<tokio::sync::watch::Sender<(BranchId, TurnId)>>,
 }
 
 impl TurnRunRequest {
@@ -69,7 +70,18 @@ impl TurnRunRequest {
             session,
             branch,
             admitted_turn,
+            claim_updates: None,
         })
+    }
+
+    /// Keep a detached worker's watchdog on the exact turn it owns.
+    #[must_use]
+    pub fn with_claim_updates(
+        mut self,
+        updates: tokio::sync::watch::Sender<(BranchId, TurnId)>,
+    ) -> Self {
+        self.claim_updates = Some(updates);
+        self
     }
 }
 
@@ -380,7 +392,10 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
         })
     }
 
-    fn tool_approval_requested(&mut self, request: &TurnApprovalRequest) -> Result<()> {
+    fn tool_approval_requested(
+        &mut self,
+        request: &TurnApprovalRequest,
+    ) -> Result<ToolCallRequestDisposition> {
         let (_, event_id) = self
             .tool_request
             .take()
@@ -388,14 +403,18 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
             .ok_or_else(|| {
                 bt_core::BelltowerError::InvalidState("missing tool call for approval".into())
             })?;
-        self.runtime.record_approval_requested_for_request(
+        let recorded = self.runtime.record_approval_requested_for_request(
             self.session_id,
             self.branch_id,
             &request.request,
             Some(self.turn_id),
             Some(event_id),
         )?;
-        Ok(())
+        Ok(if recorded {
+            ToolCallRequestDisposition::Recorded
+        } else {
+            ToolCallRequestDisposition::Cancelled
+        })
     }
 
     fn tool_approval_resolved(&mut self, approval: &TurnApproval) -> Result<()> {
@@ -584,7 +603,7 @@ impl TurnOrchestrator<'_> {
         let model = &summarization.summarizer_model;
         let thinking = tokio::select! {
             biased;
-            () = wait_for_cancellation(cancellation) => return Ok(None),
+            () = bt_tools::wait_for_cancellation(cancellation) => return Ok(None),
             value = thinking_cache.get_or_init(|| async {
                 let advertised = if profile == "openrouter" {
                     let discovery = async {
@@ -642,7 +661,7 @@ impl TurnOrchestrator<'_> {
         )?;
         let admitted = tokio::select! {
             biased;
-            () = wait_for_cancellation(cancellation) => false,
+            () = bt_tools::wait_for_cancellation(cancellation) => false,
             result = self
             .runtime
             .admit_provider_request(
@@ -800,22 +819,11 @@ impl TurnOrchestrator<'_> {
         session: &SessionRecord,
         branch_id: BranchId,
         turn_id: TurnId,
-        settings_revision_id: u64,
         error: &BelltowerError,
     ) -> Result<crate::ActiveTurnFinishOutcome> {
-        let (provider, model) = self
-            .runtime
-            .resolve_turn_settings(session.session_id, settings_revision_id)
-            .map(|(connection, model)| (connection.provider, model))
-            .unwrap_or_else(|_| {
-                (
-                    session.connection_id.to_string(),
-                    session
-                        .model_id
-                        .clone()
-                        .unwrap_or_else(|| "unknown".to_owned()),
-                )
-            });
+        let (_, provider, model) =
+            self.runtime
+                .admitted_turn_settings(session.session_id, branch_id, turn_id)?;
         self.runtime.record_turn_failure_transition_with_outcome(
             session.session_id,
             branch_id,
@@ -860,13 +868,17 @@ impl TurnOrchestrator<'_> {
                 let summarizing = std::sync::atomic::AtomicBool::new(false);
                 let summary_thinking = tokio::sync::OnceCell::new();
                 let preflight_future = async {
-                    let turn_session = self
+                    let mut turn_session = self
                         .runtime
                         .session_for_settings_revision(&request.session, settings_revision_id)?;
+                    if turn_session.model_id.is_none() {
+                        let (_, _, model) = self.runtime.admitted_turn_settings(turn_session.session_id, current_branch.branch_id, turn_id)?;
+                        turn_session.model_id = Some(model);
+                    }
                     let execution = self.runtime.execution_for_settings(&turn_session)?;
                     let tools = if !execution.tools_enabled { BuiltInToolRegistry::default() } else { tokio::select! {
                         tools = adapters.build_tool_registry(&turn_session, current_branch.branch_id) => tools?,
-                        () = wait_for_cancellation(&cancellation) => return Ok(None),
+                        () = bt_tools::wait_for_cancellation(&cancellation) => return Ok(None),
                     }};
                     let instructions = if execution.load_instructions {
                         self.runtime.resolve_instructions(Some(&turn_session.project_root)).await?
@@ -877,7 +889,7 @@ impl TurnOrchestrator<'_> {
                     execution.validate_model(&connection, &model_id)?;
                     let provider = tokio::select! {
                         provider = adapters.provider_for_connection(&connection) => provider?,
-                        () = wait_for_cancellation(&cancellation) => return Ok(None),
+                        () = bt_tools::wait_for_cancellation(&cancellation) => return Ok(None),
                     };
                     // Freeze the catalog row for this admitted turn, including all tool rounds.
                     // A cold process refreshes the existing picker cache; automatic routing
@@ -993,14 +1005,14 @@ impl TurnOrchestrator<'_> {
                 ) = match preflight {
                     Ok(Some(preflight)) => preflight,
                     Ok(None) => {
-                        let (connection, model_id) = self
-                            .runtime
-                            .resolve_turn_settings(request.session.session_id, settings_revision_id)?;
+                        let (_, provider, model_id) = self.runtime.admitted_turn_settings(
+                            request.session.session_id, current_branch.branch_id, turn_id,
+                        )?;
                         let stop_reason = self.finish_cancelled_turn(
                             &request.session,
                             &current_branch,
                             turn_id,
-                            connection.provider,
+                            provider,
                             model_id,
                             0,
                         )?;
@@ -1015,7 +1027,6 @@ impl TurnOrchestrator<'_> {
                             &request.session,
                             current_branch.branch_id,
                             turn_id,
-                            settings_revision_id,
                             &error,
                         )?;
                         if finish.cancelled {
@@ -1255,36 +1266,12 @@ impl TurnOrchestrator<'_> {
                 .instrument(turn_span)
                 .await?;
 
-                match post_turn_action.0 {
-                    PostTurnControlAction::ContinueQueuedBranch(dispatch) => {
-                        next_turn_id = Some(dispatch.turn_id);
-                        next_settings_revision_id = dispatch.settings_revision_id;
-                        current_branch = self
-                            .runtime
-                            .load_branch(turn_session.session_id, dispatch.branch_id)?
-                            .ok_or_else(|| {
-                                BelltowerError::InvalidState("queued branch not found".to_owned())
-                            })?;
-                        continue;
+                let (dispatch, switch_branch) = match post_turn_action.0 {
+                    PostTurnControlAction::ContinueQueuedBranch(dispatch)
+                    | PostTurnControlAction::ContinueRelatedSessionBranch(dispatch) => {
+                        (dispatch, true)
                     }
-                    PostTurnControlAction::ContinueRelatedSessionBranch(dispatch) => {
-                        next_turn_id = Some(dispatch.turn_id);
-                        next_settings_revision_id = dispatch.settings_revision_id;
-                        current_branch = self
-                            .runtime
-                            .load_branch(turn_session.session_id, dispatch.branch_id)?
-                            .ok_or_else(|| {
-                                BelltowerError::InvalidState(
-                                    "related-session branch not found".to_owned(),
-                                )
-                            })?;
-                        continue;
-                    }
-                    PostTurnControlAction::ContinueCurrentBranch(dispatch) => {
-                        next_turn_id = Some(dispatch.turn_id);
-                        next_settings_revision_id = dispatch.settings_revision_id;
-                        continue;
-                    }
+                    PostTurnControlAction::ContinueCurrentBranch(dispatch) => (dispatch, false),
                     PostTurnControlAction::Stop => {
                         return Ok(TurnRunOutcome {
                             session_id: request.session.session_id,
@@ -1292,7 +1279,22 @@ impl TurnOrchestrator<'_> {
                             stop_reason: post_turn_action.1,
                         });
                     }
+                };
+                // The claim is durable. Hand it to the watchdog before any
+                // fallible work on the new branch or turn.
+                if let Some(updates) = &request.claim_updates {
+                    updates.send_replace((dispatch.branch_id, dispatch.turn_id));
                 }
+                if switch_branch {
+                    current_branch = self
+                        .runtime
+                        .load_branch(request.session.session_id, dispatch.branch_id)?
+                        .ok_or_else(|| {
+                            BelltowerError::InvalidState("continuation branch not found".to_owned())
+                        })?;
+                }
+                next_turn_id = Some(dispatch.turn_id);
+                next_settings_revision_id = dispatch.settings_revision_id;
             }
         }
         .instrument(session_span)
@@ -1308,7 +1310,7 @@ async fn preflight_with_cancellation<T>(
     tokio::pin!(preflight);
     tokio::select! {
         biased;
-        () = wait_for_cancellation(cancellation) => {
+        () = bt_tools::wait_for_cancellation(cancellation) => {
             if summarizing.load(std::sync::atomic::Ordering::Relaxed) {
                 preflight.await.map(|_| None)
             } else { Ok(None) }
@@ -1316,12 +1318,6 @@ async fn preflight_with_cancellation<T>(
         result = &mut preflight => {
             if cancellation.is_cancelled() { Ok(None) } else { result }
         }
-    }
-}
-
-async fn wait_for_cancellation(signal: &bt_core::CancellationSignal) {
-    while !signal.is_cancelled() {
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 }
 
@@ -1334,7 +1330,7 @@ where
 {
     tokio::select! {
         biased;
-        () = wait_for_cancellation(cancellation) => None,
+        () = bt_tools::wait_for_cancellation(cancellation) => None,
         collected = collection => {
             if cancellation.is_cancelled() {
                 None

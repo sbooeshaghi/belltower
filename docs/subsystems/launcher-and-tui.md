@@ -104,7 +104,8 @@ The current operator direction is intentionally compact and shell-first, and sho
 
 ### Transcript Model
 
-- Committed transcript history is append-only.
+- Committed transcript history is append-only. Resizing redraws the live
+  region and leaves shell history and committed chat rows in terminal scrollback.
 - Once transcript output is committed, it is not rerendered or mutated in place.
 - Historical detail is recovered through inspection, not through replay-based verbosity toggles.
 - Explicit transcript replay is reserved for session bootstrap, resume, reconnect catch-up after reset, or similar state recovery paths.
@@ -122,6 +123,7 @@ The current operator direction is intentionally compact and shell-first, and sho
 
 - The composer is fixed at the bottom of the terminal.
 - It is two visible rows by default and grows vertically only when the typed draft or pasted content actually wraps past that compact baseline.
+- Arrow keys, Backspace and Delete keep combining marks and joined emoji together.
 - It supports shell-style editing:
   - `Shift+Enter` and `Ctrl-J` for newline insertion
   - `Option+Left` and `Option+Right` for word movement
@@ -161,9 +163,13 @@ This behavior should explicitly match Codex-style interaction.
 - Slash choices open directly above the input. Arrow keys move through the choices. Enter picks a model or recent chat and Escape dismisses the command. Tab completes the text for editing.
 - The command menu should render as concise bounded single-line entries rather than relying on awkward paragraph wrapping.
 - The approval chooser should be obvious, arrow-navigable, and confirm with `Enter`.
+  Every approval starts without a selection. Press ↑ or ↓ to choose,
+  then Enter to confirm. Editing the draft clears the selection.
   If a different approval or question replaces an open prompt, it starts
   with no selection. Use ↑/↓ to choose an option before pressing Enter, or
-  type a new answer to a question.
+  type a new answer to a question. Answers are literal text, including
+  absolute paths and slash commands. Ctrl+O opens commands over the
+  answer and Escape returns to it.
 
 ### Footer And Status
 

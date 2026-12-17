@@ -1592,9 +1592,13 @@
               "$ref": "#/components/schemas/ConnectionDescriptor"
             },
             "type": "array"
+          },
+          "default_connection": {
+            "type": "string"
           }
         },
         "required": [
+          "default_connection",
           "connections"
         ],
         "type": "object"

@@ -84,13 +84,7 @@ pub(super) async fn resolve_new_session_model(
     }
     let connection_id = match selected {
         Some(id) => id,
-        None => {
-            client
-                .status_inspection()
-                .await?
-                .inspection
-                .default_connection
-        }
+        None => client.connections().await?.default_connection,
     };
     Ok((connection_id, None))
 }

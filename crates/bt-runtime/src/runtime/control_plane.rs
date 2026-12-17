@@ -151,8 +151,10 @@ impl BelltowerRuntime {
             ));
         }
         let turn_id = TurnId::new();
-        let (connection, model_id) = self
-            .resolve_turn_settings(resumable.session.session_id, resumable.settings_revision_id)?;
+        let (connection, model_id) = self.resolve_model(
+            &resumable.session.connection_id,
+            resumable.session.model_id.as_deref(),
+        )?;
         let current_message_count = self
             .messages(
                 resumable.session.session_id,
@@ -349,7 +351,7 @@ impl BelltowerRuntime {
         error: &bt_core::BelltowerError,
         latency_ms: u64,
     ) -> Result<ActiveTurnFinishOutcome> {
-        self.record_turn_failure_transition_with_reason_outcome(
+        self.record_turn_failure_transition_with_reason(
             session_id,
             branch_id,
             provider,
@@ -362,34 +364,8 @@ impl BelltowerRuntime {
         )
     }
 
-    pub(super) fn record_turn_failure_transition_with_reason(
-        &self,
-        session_id: SessionId,
-        branch_id: bt_core::BranchId,
-        provider: &str,
-        model_id: &str,
-        turn_id: TurnId,
-        terminal_results: Vec<ToolResultEnvelope>,
-        error: &bt_core::BelltowerError,
-        finish_reason: &str,
-        latency_ms: u64,
-    ) -> Result<()> {
-        self.record_turn_failure_transition_with_reason_outcome(
-            session_id,
-            branch_id,
-            provider,
-            model_id,
-            turn_id,
-            terminal_results,
-            error,
-            finish_reason,
-            latency_ms,
-        )
-        .map(|_| ())
-    }
-
     #[allow(clippy::too_many_arguments)]
-    fn record_turn_failure_transition_with_reason_outcome(
+    pub(super) fn record_turn_failure_transition_with_reason(
         &self,
         session_id: SessionId,
         branch_id: bt_core::BranchId,
@@ -571,8 +547,10 @@ impl BelltowerRuntime {
         tool_result: ToolResultEnvelope,
     ) -> Result<AdmittedTurn> {
         let turn_id = TurnId::new();
-        let (connection, model_id) = self
-            .resolve_turn_settings(resumable.session.session_id, resumable.settings_revision_id)?;
+        let (connection, model_id) = self.resolve_model(
+            &resumable.session.connection_id,
+            resumable.session.model_id.as_deref(),
+        )?;
         let current_message_count = self
             .messages(
                 resumable.session.session_id,
@@ -1012,20 +990,23 @@ impl BelltowerRuntime {
         }
     }
 
+    pub(super) fn drop_cancelled_queue(
+        &self,
+        session_id: SessionId,
+        branch_id: BranchId,
+    ) -> Result<()> {
+        let reason = "Dropped because the active turn was cancelled.";
+        self.drop_queued_messages(session_id, Some(branch_id), reason, reason, false)?;
+        Ok(())
+    }
+
     pub fn consume_post_turn_controls(
         &self,
         session: &SessionRecord,
         branch: &BranchRecord,
     ) -> Result<PostTurnControlAction> {
         if self.is_cancelled(session.session_id)? {
-            let reason = "Dropped because the active turn was cancelled.";
-            self.drop_queued_messages(
-                session.session_id,
-                Some(branch.branch_id),
-                reason,
-                reason,
-                false,
-            )?;
+            self.drop_cancelled_queue(session.session_id, branch.branch_id)?;
             return Ok(PostTurnControlAction::Stop);
         }
         if let Some(dispatch) = self.apply_pending_steers(session, branch)? {
@@ -1158,26 +1139,16 @@ impl BelltowerRuntime {
         Ok(session.with_settings_snapshot(&snapshot))
     }
 
-    pub(super) fn settings_revision_for_turn(
+    pub(crate) fn admitted_turn_settings(
         &self,
         session_id: SessionId,
+        branch_id: BranchId,
         turn_id: TurnId,
-    ) -> Result<u64> {
-        self.all_events(session_id)?
-            .into_iter()
-            .find_map(|event| match event.payload {
-                EventPayload::TurnStarted {
-                    turn_id: event_turn_id,
-                    settings_revision_id,
-                    ..
-                } if event_turn_id == turn_id => Some(settings_revision_id),
-                _ => None,
-            })
-            .ok_or_else(|| {
-                bt_core::BelltowerError::InvalidState(format!(
-                    "turn `{turn_id}` is missing turn.started settings revision"
-                ))
-            })
+    ) -> Result<(u64, String, String)> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .admitted_turn_settings(session_id, branch_id, turn_id)
     }
 
     pub(super) fn append_resumed_control_events(

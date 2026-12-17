@@ -82,12 +82,9 @@ impl BelltowerRuntime {
         let mut projection = FinalReportProjection::default();
         let current = store.active_turn_claim(session)?;
         projection.inputs.active = store.active_input_ids(session, branch)?;
-        for visible in store.visible_related_messages(session, branch)? {
+        for visible in store.selected_related_messages(session, branch, &candidates)? {
             let message = visible.message;
             let id = message.context_message_id;
-            if !candidates.contains(&id) {
-                continue;
-            }
             if message.requests_reply() {
                 projection.inputs.assignments.insert(id);
                 if visible

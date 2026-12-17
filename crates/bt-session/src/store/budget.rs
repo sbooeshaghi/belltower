@@ -40,6 +40,66 @@ impl SqliteSessionStore {
             .map_err(storage_error)
     }
 
+    /// Recheck all stopped descendants under the same writer transaction.
+    /// An operator stop remains binding even if a later budget stop masked it.
+    pub(super) fn clear_renewed_budget_stops(
+        tx: &Transaction<'_>,
+        configuration: &EventEnvelope,
+    ) -> Result<Vec<(EventEnvelope, i64)>> {
+        let mut query = tx.prepare(
+            "WITH RECURSIVE subtree(id) AS (SELECT ?1 UNION
+                 SELECT session_id FROM sessions JOIN subtree ON parent_session_id = id),
+             stops(latest) AS (
+                 SELECT max(e.seq_id) FROM subtree
+                 JOIN events e ON e.session_id = id
+                 WHERE e.event_kind = 'session.cancelled'
+                   AND e.seq_id > COALESCE((SELECT max(seq_id) FROM events
+                       WHERE session_id = id AND event_kind = 'session.cancel.cleared'), 0)
+                 GROUP BY id
+                 HAVING count(*) = count(*) FILTER (WHERE
+                     json_extract(e.event_json, '$.payload.SessionCancelled.reason') = 'budget_exhausted'
+                     AND json_type(e.event_json, '$.attributes.\"belltower.budget.scope\"') = 'text')
+             )
+             SELECT session_id, branch_id FROM events JOIN stops ON seq_id = latest ORDER BY latest"
+        ).map_err(storage_error)?;
+        let stops = query
+            .query_map([configuration.session_id.to_string()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?
+                        .parse::<SessionId>()
+                        .map_err(to_sql_conversion)?,
+                    row.get::<_, String>(1)?
+                        .parse::<BranchId>()
+                        .map_err(to_sql_conversion)?,
+                ))
+            })
+            .map_err(storage_error)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(storage_error)?;
+        let mut cleared = Vec::new();
+        for (session, stopped_branch) in stops {
+            if Self::session_budget_exhausted_in_tx(tx, session)? {
+                continue;
+            }
+            let branch = if session == configuration.session_id {
+                configuration.branch_id
+            } else {
+                stopped_branch
+            };
+            let event = EventEnvelope::new(
+                session,
+                branch,
+                SpanKind::Agent,
+                EventPayload::SessionCancelCleared {
+                    reason: "budget renewed".into(),
+                },
+            );
+            let seq = Self::append_event_in_tx(tx, &event)?;
+            cleared.push((event, seq));
+        }
+        Ok(cleared)
+    }
+
     pub fn budget_scopes(&self, session_id: SessionId) -> Result<Vec<SessionBudgetScope>> {
         Self::budget_scopes_with(&self.connection, session_id)
     }

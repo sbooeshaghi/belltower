@@ -52,9 +52,7 @@ pub(super) async fn run_chat(
     trace.mark("terminal.enter.start");
     let mut guard = TerminalGuard::enter()?;
     let (initial_width, initial_height) = crossterm::terminal::size()?;
-    app.set_transcript_output_width(initial_width);
-    app.set_input_view_width(composer_wrap_width(initial_width));
-    app.set_bottom_panel_view_width(initial_width);
+    app.set_terminal_width(initial_width);
     let mut terminal = create_inline_terminal(desired_inline_viewport_height(
         &mut app,
         initial_width,
@@ -102,7 +100,13 @@ pub(super) async fn run_chat(
         }
 
         if event::poll(poll_interval(&app))? {
-            handle_terminal_event(&mut terminal, &mut app, event::read()?).await?;
+            // Resize reports can arrive in bursts. Draw the current dimensions
+            // on the next frame and leave committed rows with the terminal.
+            let mut input = event::read()?;
+            while matches!(input, TerminalEvent::Resize(..)) && event::poll(Duration::ZERO)? {
+                input = event::read()?;
+            }
+            handle_terminal_event(&mut app, input).await;
         } else {
             app.flush_pending_escape_prefix_if_expired(Instant::now());
             if !app.should_quit {
@@ -127,9 +131,7 @@ fn draw_chat_frame(
     app: &mut ChatApp,
 ) -> Result<(), Box<dyn Error>> {
     let terminal_size = terminal.size()?;
-    app.set_transcript_output_width(terminal_size.width);
-    app.set_input_view_width(composer_wrap_width(terminal_size.width));
-    app.set_bottom_panel_view_width(terminal_size.width);
+    app.set_terminal_width(terminal_size.width);
     stdout().sync_update(|_| {
         let draw_height =
             desired_inline_viewport_height(app, terminal_size.width, terminal_size.height);
@@ -151,11 +153,7 @@ fn poll_interval(app: &ChatApp) -> Duration {
         .map_or(base, |delay| delay.min(base))
 }
 
-async fn handle_terminal_event(
-    terminal: &mut custom_terminal::Terminal<impl Backend + Write>,
-    app: &mut ChatApp,
-    event: TerminalEvent,
-) -> Result<(), Box<dyn Error>> {
+async fn handle_terminal_event(app: &mut ChatApp, event: TerminalEvent) {
     match event {
         TerminalEvent::Key(key)
             if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) =>
@@ -167,16 +165,8 @@ async fn handle_terminal_event(
         TerminalEvent::Paste(text) => {
             app.handle_paste(&text);
         }
-        TerminalEvent::Resize(width, _) => {
-            terminal.autoresize()?;
-            terminal.invalidate_viewport();
-            let resized_width = terminal.size()?.width.max(width);
-            app.prepare_scrollback_reflow_for_resize(resized_width);
-        }
         _ => {}
     }
-
-    Ok(())
 }
 
 async fn dispatch_chat_action(app: &mut ChatApp, action: ChatAction) {

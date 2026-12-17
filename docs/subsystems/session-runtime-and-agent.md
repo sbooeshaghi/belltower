@@ -81,8 +81,12 @@ limits retain their existing subtree scope.
 
 Tool and approval projections use the session ID and provider call ID as their
 composite key. Opening a journal with the obsolete single-key layout fails
-before the store changes it. A newly configured spend budget starts with zero
-settled spend. Reopening the journal preserves its recorded accounting.
+before the store changes it. A spend limit counts all settled charges in the
+session and its descendants, including charges before configuration. Reopening
+the journal preserves its recorded accounting. Budget updates recheck stopped
+sessions in the subtree. They clear only budget stops with no exhausted scope
+or outstanding operator stop. Each clearance is journaled with the update.
+Pending approvals still need a decision and queued work keeps its usual claim.
 
 The canonical record is the Belltower-owned SQLite store.
 
@@ -332,6 +336,11 @@ request instance. It never retries a potentially side-effecting tool
 automatically. A durably denied request receives a deterministic denied result;
 calls still waiting for an approval decision or user input remain explicitly
 pending rather than being misclassified as interrupted execution.
+If a detached worker fails while the controller is still running, its watchdog
+recovers the exact claim most recently assigned to that worker, including a
+queued, steered or related-session continuation. The turn records
+`interrupted_worker`. An unconfirmed tool records the non-retryable
+`tool_outcome_unknown_after_worker_failure` result.
 The same unknown, non-retryable terminalization applies to interrupted unbound
 human operator requests. Recovery preserves their operator origin and never
 silently promotes them into agent transcript context or retries them.
@@ -469,6 +478,13 @@ event, records `context.compacted`, and records a model-visible compaction
 attachment in the following context manifest. `bt-agent` only sees the
 prepared provider request; it does not decide or persist compaction.
 
+Each model request resolves source references from its selected message IDs.
+The store reads ordinary message positions without loading transcript bodies.
+It applies branch fork cutoffs to the selected mailbox receipts and resolutions.
+A wake becomes visible at its claim and points back to the original receipt.
+Preflight still reads original tool results to reconstruct file versions before
+restoring previews.
+
 The checkpoint records the last covered event, ordered retained message IDs
 and any shortened tool excerpts. Reopening a session restores that working
 view and appends later messages. Forks inherit only checkpoints visible at
@@ -485,6 +501,8 @@ Branching is first-class.
 That means:
 
 - branch heads are explicit
+- a fork commits its inherited plan, creation, optional summary and optional
+  activation with the default branch change in one transaction
 - replay is branch-aware
 - switching branches is not a UI trick
 - rewind is modeled as an append-only branch fork from a selected parent event,
