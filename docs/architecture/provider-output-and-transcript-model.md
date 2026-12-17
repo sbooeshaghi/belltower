@@ -405,7 +405,7 @@ and `CompletionRequest` may carry `structured_output: Option<StructuredOutputSpe
 `thinking: Option<ThinkingConfig>`. This is request-side capability policy, not
 transcript content. The context/request layer may default known reasoning-capable
 models to the strongest safe effort while provider adapters translate that
-intent into OpenAI, ChatGPT/Codex, or Anthropic-specific request fields. Local
+intent into OpenAI or Anthropic request fields. Local
 OpenAI-compatible backends are not opted in solely because their wire protocol
 resembles OpenAI.
 

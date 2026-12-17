@@ -278,7 +278,6 @@ dependencies = [
 name = "bt-auth"
 version = "0.1.28"
 dependencies = [
- "axum",
  "base64",
  "bt-core",
  "core-foundation 0.10.1",

@@ -1,13 +1,12 @@
 #![forbid(unsafe_code)]
 
 use bt_auth::{
-    ChatGptDeviceCodeSession, ChatGptLoginOptions, CredentialInput, CredentialStoreMode,
-    OPENAI_CHATGPT_CLIENT_ID, OPENAI_CHATGPT_ISSUER, auth_storage_summary, clear_credentials,
+    CredentialInput, CredentialStoreMode, auth_storage_summary, clear_credentials,
     configured_credential_store,
 };
 use bt_client::{BelltowerClient, ClientError};
 use bt_core::{
-    AuthMethodKind, BelltowerConfig, BelltowerError, BranchId, ConnectionDescriptor, ConnectionId,
+    BelltowerConfig, BelltowerError, BranchId, ConnectionDescriptor, ConnectionId,
     ConnectionModelInventory, ConnectionReadinessInspection, ConnectionSupportState, Message,
     ModelBackendDescriptor, ModelBackendStatus, PortableHash, Result, Role,
     SessionBundleArtifactMode, SessionId, StartupTrace, config_dir, config_path,
@@ -20,7 +19,7 @@ use bt_readiness::{
     StatusWithModels, WebBackendCredentialState, WebBackendInspection, backend_models_detail,
     format_backend_status, inspect_connection_model_inventory, inspect_connection_model_status,
     inspect_connection_status, inspect_local_connection_model_status, inspect_status,
-    inspect_status_with_models, inspect_web_status,
+    inspect_status_with_models, inspect_web_status, installation_keys::supports_api_key,
 };
 use bt_session::{
     PortableSessionBundleExporter, PortableSessionBundleImporter, SessionBundleArtifactInput,
@@ -99,7 +98,7 @@ enum CommandSet {
     },
     /// End your OpenSci session on this installation.
     Logout,
-    /// Configure a model provider or subscription.
+    /// Connect or disconnect a model provider API key.
     Provider {
         #[command(subcommand)]
         action: ProviderAction,
@@ -309,12 +308,6 @@ struct LoginArgs {
     api_key_env: Option<String>,
     #[arg(long)]
     api_key_command: Option<String>,
-    #[arg(long)]
-    device_auth: bool,
-    #[arg(long, hide = true)]
-    issuer_base_url: Option<String>,
-    #[arg(long = "experimental-client-id", hide = true)]
-    client_id: Option<String>,
 }
 
 #[derive(Args, Debug, Clone, Default)]
@@ -1409,37 +1402,18 @@ async fn run_setup(args: SetupArgs) -> Result<()> {
                 "Belltower will resolve them through the configured auth storage on each run."
             );
         } else if requires_auth {
-            if connection_supports_device_code_login(selected_connection) {
-                if args.non_interactive {
-                    return Err(BelltowerError::Config(format!(
-                        "non-interactive setup for `{selected}` requires `belltower provider connect {selected}` to complete device-code auth first"
-                    )));
-                }
-                let login_args = LoginArgs {
-                    connection: Some(selected.clone()),
-                    storage: None,
-                    api_key: None,
-                    api_key_env: None,
-                    api_key_command: None,
-                    device_auth: true,
-                    issuer_base_url: None,
-                    client_id: None,
-                };
-                run_chatgpt_device_login(&selected, &login_args, None).await?;
-            } else {
-                ensure_connection_supports_api_key_login(selected_connection)?;
-                if args.non_interactive {
-                    return Err(BelltowerError::Config(
+            ensure_connection_supports_api_key_login(selected_connection)?;
+            if args.non_interactive {
+                return Err(BelltowerError::Config(
                     "non-interactive setup for cloud providers requires --api-key, --api-key-env, or --api-key-command"
                         .to_owned(),
                 ));
-                }
-                let storage = prompt_and_store_key(&config, &selected, None).await?;
-                println!("Stored credentials in {storage}");
-                println!(
-                    "Belltower will resolve them through the configured auth storage on each run."
-                );
             }
+            let storage = prompt_and_store_key(&config, &selected, None).await?;
+            println!("Stored credentials in {storage}");
+            println!(
+                "Belltower will resolve them through the configured auth storage on each run."
+            );
         } else {
             println!("Credentials for `{selected}` are configured.");
             if !args.non_interactive {
@@ -1502,8 +1476,8 @@ async fn run_setup(args: SetupArgs) -> Result<()> {
 
 async fn run_login(args: LoginArgs) -> Result<()> {
     let config = BelltowerConfig::load(None)?;
-    let explicit_storage = args.storage.clone().map(Into::into);
-    let connection = match args.connection.clone() {
+    let explicit_storage = args.storage.map(Into::into);
+    let connection = match args.connection {
         Some(connection) => connection,
         None => prompt_for_connection(&config, ConnectionPromptMode::Loginable).await?,
     };
@@ -1514,23 +1488,7 @@ async fn run_login(args: LoginArgs) -> Result<()> {
         ));
     }
     let descriptor = find_connection(&config, &connection)?;
-    if connection_supports_device_code_login(descriptor) {
-        let api_key_override =
-            args.api_key.is_some() || args.api_key_env.is_some() || args.api_key_command.is_some();
-        if api_key_override {
-            return Err(BelltowerError::Unsupported(format!(
-                "connection `{connection}` uses device-code OAuth; API-key login flags are not supported"
-            )));
-        }
-        return run_chatgpt_device_login(&connection, &args, explicit_storage).await;
-    }
-
     ensure_connection_supported(descriptor)?;
-    if args.device_auth {
-        return Err(BelltowerError::Unsupported(format!(
-            "connection `{connection}` does not support device-code login"
-        )));
-    }
     ensure_connection_supports_api_key_login(descriptor)?;
 
     let storage = match resolve_secret_input(args.api_key, args.api_key_env, args.api_key_command)?
@@ -1541,39 +1499,6 @@ async fn run_login(args: LoginArgs) -> Result<()> {
         None => prompt_and_store_key(&config, &connection, explicit_storage).await?,
     };
     println!("Stored credentials for `{}` in {}", connection, storage);
-    Ok(())
-}
-
-async fn run_chatgpt_device_login(
-    connection: &ConnectionId,
-    args: &LoginArgs,
-    explicit_storage: Option<CredentialStoreMode>,
-) -> Result<()> {
-    let issuer = args
-        .issuer_base_url
-        .clone()
-        .unwrap_or_else(|| OPENAI_CHATGPT_ISSUER.to_owned());
-    let client_id = args
-        .client_id
-        .clone()
-        .unwrap_or_else(|| OPENAI_CHATGPT_CLIENT_ID.to_owned());
-    let session = ChatGptDeviceCodeSession::start(
-        ChatGptLoginOptions::for_provider(connection.0.as_str())
-            .with_shared_store(configured_credential_store(explicit_storage)?.store())
-            .with_issuer(issuer)
-            .with_client_id(client_id),
-    )
-    .await?;
-    println!("To authenticate `{connection}` with ChatGPT, visit:");
-    println!("  {}", session.authorize_url());
-    println!("Enter this code when prompted:");
-    println!("  {}", session.user_code());
-    println!("Waiting for authorization...");
-    let storage = session.wait_for_completion().await?;
-    println!(
-        "Stored ChatGPT credentials for `{}` in {}",
-        connection, storage
-    );
     Ok(())
 }
 
@@ -1720,9 +1645,6 @@ async fn run_model(args: ModelArgs) -> Result<()> {
                 api_key: None,
                 api_key_env: None,
                 api_key_command: None,
-                device_auth: false,
-                issuer_base_url: None,
-                client_id: None,
             })
             .await?;
             inventory = inspect_connection_model_inventory(&config, &selected).await?;
@@ -1945,11 +1867,12 @@ async fn prompt_for_connection(
     config: &BelltowerConfig,
     mode: ConnectionPromptMode,
 ) -> Result<ConnectionId> {
-    let choices = connection_choices(config)
-        .await?
-        .into_iter()
-        .filter(|choice| connection_prompt_allows(mode, choice))
-        .collect::<Vec<_>>();
+    // Exclude unusable providers before inspection resolves any credential commands.
+    let mut eligible = config.clone();
+    eligible
+        .connections
+        .retain(|c| connection_prompt_allows(mode, c));
+    let choices = connection_choices(&eligible).await?;
     if choices.is_empty() {
         return Err(BelltowerError::Config(match mode {
             ConnectionPromptMode::Runnable => {
@@ -2022,14 +1945,16 @@ fn connection_prompt_title(mode: ConnectionPromptMode) -> &'static str {
     }
 }
 
-fn connection_prompt_allows(mode: ConnectionPromptMode, choice: &ConnectionChoice) -> bool {
+fn connection_prompt_allows(mode: ConnectionPromptMode, connection: &ConnectionDescriptor) -> bool {
     match mode {
-        ConnectionPromptMode::Runnable => choice.supported,
+        ConnectionPromptMode::Runnable => connection_supported(connection),
         ConnectionPromptMode::Loginable => {
-            choice.auth_required
-                && (choice.api_key_login_supported || choice.device_code_login_supported)
+            connection.id.0 != "local"
+                && connection_supported(connection)
+                && !connection.auth_sources.is_empty()
+                && connection_supports_api_key_login(connection)
         }
-        ConnectionPromptMode::Logout => choice.auth_required,
+        ConnectionPromptMode::Logout => !connection.auth_sources.is_empty(),
     }
 }
 
@@ -2138,15 +2063,17 @@ fn connection_not_ready_error(
     let message = match connection.readiness_state {
         ConnectionReadinessState::Degraded
             if connection.auth_kind == Some(bt_core::CredentialKind::ApiKey)
-                && !auth_methods_support_device_code_login(&connection.auth_methods) =>
+                && supports_api_key(&connection.auth_methods, true) =>
         {
             format!(
                 "The provider check failed for `{connection_id}`. Run `belltower credentials test model {connection_id}` to check the key or `belltower provider connect {connection_id}` to replace it."
             )
         }
-        ConnectionReadinessState::MissingAuth => {
+        ConnectionReadinessState::MissingAuth
+            if supports_api_key(&connection.auth_methods, true) =>
+        {
             format!(
-                "Sign in to `{connection_id}` with `belltower provider connect {connection_id}`."
+                "Set the API key for `{connection_id}` with `belltower provider connect {connection_id}`."
             )
         }
         ConnectionReadinessState::Degraded
@@ -2252,29 +2179,10 @@ fn ensure_connection_supported(connection: &ConnectionDescriptor) -> Result<()> 
 }
 
 fn connection_supports_api_key_login(connection: &ConnectionDescriptor) -> bool {
-    auth_methods_support_api_key_login(
+    supports_api_key(
         &connection.auth_methods,
         !connection.auth_sources.is_empty(),
     )
-}
-
-fn connection_supports_device_code_login(connection: &ConnectionDescriptor) -> bool {
-    auth_methods_support_device_code_login(&connection.auth_methods)
-}
-
-fn auth_methods_support_api_key_login(
-    auth_methods: &[bt_core::ConnectionAuthMethodDescriptor],
-    auth_required: bool,
-) -> bool {
-    bt_readiness::installation_keys::supports_api_key(auth_methods, auth_required)
-}
-
-fn auth_methods_support_device_code_login(
-    auth_methods: &[bt_core::ConnectionAuthMethodDescriptor],
-) -> bool {
-    auth_methods
-        .iter()
-        .any(|method| method.kind == AuthMethodKind::OAuthDeviceCode)
 }
 
 fn ensure_connection_supports_api_key_login(connection: &ConnectionDescriptor) -> Result<()> {
@@ -2648,14 +2556,6 @@ async fn connection_choices(config: &BelltowerConfig) -> Result<Vec<ConnectionCh
             default_model: connection.default_model.clone(),
             ready: connection.is_ready(),
             supported: connection.support_state == ConnectionSupportState::RuntimeSupported,
-            auth_required: connection.auth_state != bt_core::ConnectionAuthState::NotRequired,
-            api_key_login_supported: auth_methods_support_api_key_login(
-                &connection.auth_methods,
-                connection.auth_state != bt_core::ConnectionAuthState::NotRequired,
-            ),
-            device_code_login_supported: auth_methods_support_device_code_login(
-                &connection.auth_methods,
-            ),
             recommended: false,
             status: format!(
                 "{}: {}",
@@ -2754,9 +2654,6 @@ struct ConnectionChoice {
     default_model: String,
     ready: bool,
     supported: bool,
-    auth_required: bool,
-    api_key_login_supported: bool,
-    device_code_login_supported: bool,
     recommended: bool,
     status: String,
 }
