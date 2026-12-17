@@ -2364,6 +2364,14 @@
             "description": "An absolute directory, or empty to allocate a new chat folder on a host with a managed base.",
             "type": "string"
           },
+          "request_id": {
+            "description": "Reuse the same UUID and creation inputs to recover a lost response.\nThe host chooses the session ID independently.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "tool_mode": {
             "anyOf": [
               {
