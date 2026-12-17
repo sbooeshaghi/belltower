@@ -548,11 +548,10 @@ async fn test_model_key(connection: &ConnectionDescriptor, key: &str) -> Result<
             .map_err(|_| KeyError::ProbeFailed)?
             .status();
         public_catalog = anonymous.is_success();
-        if !public_catalog
-            && !matches!(anonymous.as_u16(), 401 | 403)
-            && !(super::allows_unlisted_model(connection)
-                && matches!(anonymous.as_u16(), 404 | 405 | 501))
-        {
+        let restricted = matches!(anonymous.as_u16(), 401 | 403);
+        let no_listing = super::allows_unlisted_model(connection)
+            && matches!(anonymous.as_u16(), 404 | 405 | 501);
+        if !(public_catalog || restricted || no_listing) {
             return Err(KeyError::ProbeFailed);
         }
     }
