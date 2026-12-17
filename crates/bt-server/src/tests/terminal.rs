@@ -139,7 +139,17 @@ async fn terminal_preserves_shell_state_and_records_the_display_on_the_owners_br
         .filter_map(|(k, v)| (*k == "terminal.output").then_some(*v))
         .collect();
     assert_eq!(screen, evidence);
-    assert!(!screen.join("").contains("non-echoed-terminal-fixture"));
+    // Frames are independently encoded. Hidden input must stay absent even
+    // when its bytes would straddle two reads from the PTY.
+    let mut decoded = Vec::new();
+    for chunk in screen {
+        base64::engine::general_purpose::STANDARD
+            .decode_vec(chunk, &mut decoded)
+            .unwrap();
+    }
+    let text = String::from_utf8_lossy(&decoded);
+    assert!(text.contains("working:31 89"));
+    assert!(!text.contains("non-echoed-terminal-fixture"));
     assert!(
         !serde_json::to_string(&events)
             .unwrap()

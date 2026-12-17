@@ -137,16 +137,58 @@ fn upload_result(result: io::Result<()>, path: &str) -> (Response, serde_json::V
     let mut output = serde_json::json!({"status":status.as_u16(), "path":path});
     if status == StatusCode::INTERNAL_SERVER_ERROR {
         output["outcome"] = "unknown".into();
-        response = (
-            status,
-            Json(serde_json::json!({
-                "message":"Upload unconfirmed. Check the folder before trying again.",
-                "outcome":"unknown"
-            })),
-        )
-            .into_response();
+        response = upload_failure(status);
     }
     (response, output)
+}
+
+// A receipt failure cannot undo a published file. Preserve what the worker
+// confirmed and never ask the caller to repeat a write blindly.
+fn upload_failure(status: StatusCode) -> Response {
+    let (outcome, message) = match status {
+        StatusCode::CREATED => (
+            "created",
+            "File saved. There was a problem recording the upload. Check the folder before trying again.",
+        ),
+        StatusCode::INTERNAL_SERVER_ERROR => (
+            "unknown",
+            "Upload unconfirmed. Check the folder before trying again.",
+        ),
+        _ => (
+            "rejected",
+            "Upload rejected. There was a problem recording the attempt.",
+        ),
+    };
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(serde_json::json!({ "message":message, "outcome":outcome })),
+    )
+        .into_response()
+}
+
+#[tokio::test]
+async fn receipt_failure_preserves_the_upload_outcome() {
+    for (status, expected) in [
+        (StatusCode::CREATED, "created"),
+        (StatusCode::INTERNAL_SERVER_ERROR, "unknown"),
+        (StatusCode::CONFLICT, "rejected"),
+    ] {
+        let response = upload_failure(status);
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(error["outcome"], expected);
+        if expected != "rejected" {
+            assert!(
+                error["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Check the folder")
+            );
+        }
+    }
 }
 
 #[test]
@@ -198,7 +240,7 @@ pub(super) async fn upload(
         None,
     )?;
     // The HTTP client may disappear while the worker is publishing the file.
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         let write = state
             .runtime
             .workspace()
@@ -214,7 +256,7 @@ pub(super) async fn upload(
             images: Vec::new(),
             duration_ms: None,
         };
-        super::operator_routes::finish_operator_tool(
+        if let Err(error) = super::operator_routes::finish_operator_tool(
             &state,
             id,
             branch,
@@ -222,11 +264,16 @@ pub(super) async fn upload(
             name,
             query.path,
             status.to_string(),
-        )?;
-        Ok(response)
-    })
-    .await
-    .map_err(|error| bt_core::BelltowerError::Runtime(format!("upload task failed: {error}")))?
+        ) {
+            tracing::error!(error = %error.0, session = %id, "could not record upload normally");
+            return upload_failure(status);
+        }
+        response
+    });
+    Ok(task.await.unwrap_or_else(|error| {
+        tracing::error!(%error, session = %id, "upload task failed");
+        upload_failure(StatusCode::INTERNAL_SERVER_ERROR)
+    }))
 }
 
 #[derive(Deserialize)]

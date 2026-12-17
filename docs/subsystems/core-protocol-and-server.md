@@ -438,7 +438,10 @@ The controller records an attributed `upload_file` operation on the active
 branch before publishing the file. The receipt includes the project-relative
 path, size and hash. Publication is atomic and an existing name returns 409.
 A worker may lose its acknowledgment after publishing. A 500 with
-`outcome: unknown` means to check the folder before retrying. The upload limit is
+`outcome: unknown` means to check the folder before retrying. If the write
+finished but recording its receipt encountered an error, the 500 preserves
+the worker’s known outcome (`created` or `rejected`). A created file must
+not be uploaded again. The upload limit is
 8 MiB. `GET` on the same URL returns up to 8 MiB of the original bytes and
 the full size in `X-Workspace-File-Size`. Open previews use the response ETag with
 `If-None-Match`. An unchanged file returns 304 without reading or sending its contents.
