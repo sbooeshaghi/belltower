@@ -10,7 +10,7 @@ import {markUnread, messageNotices} from './notifications.mjs';
 import {fileBrowser} from './file-browser.mjs';
 import {agentNavigation, eventLabel, workflowLabel} from './agent-graph.mjs';
 import {fileView} from './files.mjs';
-import {activitySummary, appendChunk, callModel, conversation, isContextMaintenance, kind, reportExcerpt, timestamp, toolLabel, toolOutcome} from './thread.mjs';
+import {activitySummary, appendChunk, callModel, conversation, isContextMaintenance, kind, reportExcerpt, timestamp, toolLabel, toolOutcome, updateToolRequests} from './thread.mjs';
 import {applyQueueWindow, bindChatSearch, materializeOnOpen, mergeChatEvents, queueNeedsRefresh, queueRetryButton, refreshQueueAnchor, sessionChat, snapshotPartial} from './chat-window.mjs';
 import {agentActivity, providerWait, recoveryEvent, mentionsAgent, liveClient, messageId, wireTime} from './live.mjs';
 
@@ -1622,13 +1622,10 @@ async function start() {
           }
           if (activeBranch && (type === 'TurnStarted' || type === 'TurnFinished' || primaryRequest || type === 'SessionError'
               || (type === 'MessageAppended' && payload.message.role === 'Assistant'))) view.partial = null;
-          if (type === 'ToolCallRequested') view.tools.set(payload.call_id ?? event.event_id, event);
-          if (type === 'ToolApprovalRequested') view.approvals.set(payload.call_id ?? event.event_id, event);
-          if (type === 'ToolApprovalResolved' || type === 'ToolExecutionFinished') view.approvals.delete(payload.call_id);
-          if (type === 'ToolExecutionFinished') {
-            if (!historical) { clearTimeout(fileTimer); fileTimer = setTimeout(loadFiles, 500); }
-            view.tools.delete(payload.call_id);
-            if (view.ask?.payload.ToolCallRequested.call_id === payload.call_id) view.ask = null;
+          updateToolRequests(view, event);
+          if (type === 'ToolExecutionFinished' && !historical) {
+            clearTimeout(fileTimer);
+            fileTimer = setTimeout(loadFiles, 500);
           }
           if (!historical && queueNeedsRefresh(view, event)) {
             void refreshQueueAnchor(view).then(changed => {
@@ -1859,8 +1856,7 @@ async function start() {
     const approval = actionEvent(event);
     const id = approval.attributes?.['tool.request_event_id'];
     if (!id || textOnly) return;
-    const {call_id} = approval.payload.ToolApprovalRequested;
-    const call = sessions.get(event.session_id)?.tools.get(call_id);
+    const call = sessions.get(event.session_id)?.tools.get(id);
     // The child inbox can arrive before its stream, and provider call IDs
     // can repeat even within a turn. Load only the immutable referenced event.
     if (call?.event_id === id) return call;

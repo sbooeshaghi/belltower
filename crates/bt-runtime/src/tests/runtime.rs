@@ -24,6 +24,39 @@ use std::{sync::Arc, thread, time::Duration};
 use tempfile::NamedTempFile;
 use time::OffsetDateTime;
 
+impl BelltowerRuntime {
+    fn resumable_approval_call(
+        &self,
+        session: bt_core::SessionId,
+        call: ToolCallId,
+        name: &str,
+    ) -> bt_core::Result<Option<crate::runtime::ResumableToolCall>> {
+        let Some(prompt) = self
+            .pending_approvals(session)?
+            .into_iter()
+            .find(|p| p.call_id == call && p.tool_name == name)
+        else {
+            return Ok(None);
+        };
+        self.pending_tool_at(session, call, Some(name), prompt.request_seq)
+    }
+
+    fn resumable_input_call(
+        &self,
+        session: bt_core::SessionId,
+        call: ToolCallId,
+    ) -> bt_core::Result<Option<crate::runtime::ResumableToolCall>> {
+        let Some(prompt) = self
+            .pending_inputs(session)?
+            .into_iter()
+            .find(|p| p.call_id == call)
+        else {
+            return Ok(None);
+        };
+        self.pending_tool_at(session, call, None, prompt.request_seq)
+    }
+}
+
 fn approval_request(
     session_id: bt_core::SessionId,
     call_id: &str,
@@ -5281,10 +5314,7 @@ fn reopened_runtime_recovers_denied_tool_with_deterministic_result() {
             })
             .expect("recovered denied result");
         assert!(result.is_error);
-        assert_eq!(
-            result.output["error"],
-            "invalid state: tool `shell` was denied"
-        );
+        assert_eq!(result.output["error"], "tool `shell` was denied");
         assert!(result.output["error"]["code"].is_null());
         assert_eq!(result.output["reason"], "not permitted");
     }

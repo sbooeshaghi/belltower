@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {applyQueueWindow, bindChatSearch, materializeOnOpen, mergeChatEvents, queueNeedsRefresh, queueRetryButton, refreshQueueAnchor, sessionChat, snapshotPartial} from '../src/workspace/chat-window.mjs';
-import {appendChunk, conversation} from '../src/workspace/thread.mjs';
+import {appendChunk, conversation, updateToolRequests} from '../src/workspace/thread.mjs';
 
 function event(seq_id, payload, deferred) {
   return {event_id:'event-' + seq_id, seq_id, turn_id:'a', branch_id:'branch', session_id:'chat', payload,
@@ -342,4 +342,24 @@ test('a resumed result names the original request despite a reused provider ID',
   assert.equal(rows.length, 2);
   assert.equal(rows[0].result, finished);
   assert.equal(rows[1].result, undefined);
+});
+
+test('a skipped or resumed sibling cannot dismiss another pending approval', () => {
+  const view = {tools:new Map(), approvals:new Map()};
+  const call = {call_id:'shared', tool_name:'shell'};
+  const first = event(1, {ToolCallRequested:call});
+  const second = {...event(2, {ToolCallRequested:call}), branch_id:'fork'};
+  const ask = {...event(3, {ToolApprovalRequested:call}), branch_id:'fork',
+    attributes:{'tool.request_event_id':second.event_id}};
+  const skipped = {...event(4, {ToolExecutionFinished:call}), attributes:{'tool.not_started':true}};
+  const done = {...event(5, {ToolExecutionFinished:call}), turn_id:'resume',
+    attributes:{'tool.request_event_id':first.event_id}};
+  for (const e of [first,second,ask,skipped,done]) updateToolRequests(view, e);
+  assert.deepEqual([...view.tools.values()], [second]);
+  assert.deepEqual([...view.approvals.values()], [ask]);
+  updateToolRequests(view, {...ask, payload:{ToolApprovalResolved:call}});
+  assert.equal(view.approvals.size, 0);
+  const rows = conversation([first,skipped,done]).flatMap(block => block.items || []);
+  assert.equal(rows[0].result, done);
+  assert.equal(rows[1].type, 'result');
 });

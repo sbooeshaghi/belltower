@@ -296,17 +296,7 @@ impl BelltowerRuntime {
             .interrupted_tools(turn)?;
         Ok(tools.into_iter().map(|(call_id, tool_name, decision)| {
             if let Some(bt_core::ApprovalDecision::Denied { reason, .. }) = decision {
-                return ToolResultEnvelope {
-                    images: Vec::new(),
-                    call_id,
-                    tool_name: tool_name.clone(),
-                    is_error: true,
-                    output: serde_json::json!({
-                        "error": format!("invalid state: tool `{}` was denied", tool_name),
-                        "reason": reason,
-                    }),
-                    duration_ms: None,
-                };
+                return bt_agent::denied_tool_result(call_id, tool_name, reason.as_deref());
             }
             ToolResultEnvelope {
                 images: Vec::new(),

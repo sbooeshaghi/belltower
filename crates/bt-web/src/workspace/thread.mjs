@@ -2,6 +2,32 @@ export function kind(event) {
   return Object.keys(event.payload)[0];
 }
 
+// Live and window replay both use the journal request. Older results may
+// lack a link, so only settle an unambiguous open call on the same branch.
+export function updateToolRequests(view, event) {
+  const tag = kind(event);
+  if (tag === 'ToolCallRequested') {
+    view.tools.set(event.event_id, event);
+    return;
+  }
+  if (!['ToolApprovalRequested','ToolApprovalResolved','ToolExecutionFinished'].includes(tag)
+      || event.attributes?.['tool.not_started']) return;
+  const data = event.payload[tag];
+  let id = event.attributes?.['tool.request_event_id'];
+  if (!id) {
+    const matches = [...view.tools.values()].filter(tool =>
+      tool.branch_id === event.branch_id && tool.payload.ToolCallRequested.call_id === data.call_id);
+    if (matches.length > 1) return;
+    id = matches[0]?.event_id ?? JSON.stringify([event.branch_id, data.call_id]);
+  }
+  if (tag === 'ToolApprovalRequested') view.approvals.set(id, event);
+  else view.approvals.delete(id);
+  if (tag === 'ToolExecutionFinished') {
+    view.tools.delete(id);
+    if (view.ask?.event_id === id) view.ask = null;
+  }
+}
+
 export function timestamp(value) {
   if (!Array.isArray(value)) return new Date(value);
   const [year, day, hours, minutes, seconds, nanoseconds, tzHours, tzMinutes, tzSeconds] = value;
@@ -85,7 +111,8 @@ export function conversation(events, display = id => id, reportSources, queueHea
     const tag = kind(event);
     const data = event.payload[tag];
     const request = event.attributes?.['tool.request_event_id'];
-    const invocation = request ? requests.get(request) : calls.get(data.call_id);
+    const invocation = event.attributes?.['tool.not_started'] ? null
+      : request ? requests.get(request) : calls.get(data.call_id);
     const maintenance = isContextMaintenance(data.llm_call_ordinal);
     if (data.llm_call_ordinal != null && !maintenance) ordinals.set(event.turn_id, data.llm_call_ordinal);
     if (event.turn_id && data.model && !maintenance && ['CompletionRequested','CompletionFinished','TurnStarted'].includes(tag)) {
@@ -149,7 +176,7 @@ export function conversation(events, display = id => id, reportSources, queueHea
       } else {
         work({type:'result', event, data});
       }
-      calls.delete(data.call_id);
+      if (call) calls.delete(data.call_id);
     } else if (tag === 'ToolApprovalResolved' && data.decision.Approved?.source?.kind === 'policy' && invocation) {
       invocation.policyApproval = event;
     } else if (tag === 'ToolApprovalRequested' || tag === 'ToolApprovalResolved') {

@@ -138,9 +138,7 @@ can default to it when the user omits a folder. Explicit paths must identify a
 directory in the selected workspace. A remote native server requires the user
 to supply that host’s project folder. Model credentials, approvals and trace
 export stay in the native server. Container
-provisioning, data volumes and hosting are operator concerns. A submitted message can
-carry a participant display name. This label survives queueing, replay and
-export. It conveys attribution within a trusted team sharing server access.
+provisioning, data volumes and hosting are operator concerns. The controller binds submissions to the verified installation owner or the participant authenticated by the host gateway. This attribution survives queueing, replay and export.
 Child agents retain their distinct session and parent-turn identities.
 
 A desktop host runs the gateway, worker and journal on the owner's machine. The Mac opens its own workspaces on a private, authenticated loopback connection and loads the workspace UI from that gateway. Sharing a workspace enables OpenSci to verify ORCID identities and relay encrypted connections to it. Guests load the same workspace client from OpenSci and pin the certificate from the invitation. The host manages membership, effective provider credentials, files and execution history. An owner can save an encrypted key once for all of their signed-in hosts. [Desktop setup](../../deploy/desktop/README.md) · [Routed workspace design](../planning/routed-workspaces.md)
