@@ -779,6 +779,16 @@ fn supported_auth_methods_summary(connection: &ConnectionDescriptor) -> String {
         .join(", ")
 }
 
+/// An empty inventory provides no evidence about a specific model.
+fn local_inventory_contains(backend: &ModelBackendDescriptor, model: &str) -> Option<bool> {
+    (!backend.available_models.is_empty()).then(|| {
+        backend
+            .available_models
+            .iter()
+            .any(|name| name == model.trim())
+    })
+}
+
 fn augment_local_probe(
     connection: &ConnectionDescriptor,
     base_probe: ConnectionProbe,
@@ -793,7 +803,7 @@ fn augment_local_probe(
     };
     let backend_label = &backend.label;
 
-    if backend.available_models.is_empty() {
+    let Some(available) = local_inventory_contains(backend, &connection.default_model) else {
         return ConnectionProbe {
             state: ConnectionReadinessState::NoLocalModelsDetected,
             ready: false,
@@ -801,9 +811,9 @@ fn augment_local_probe(
                 "healthy on {backend_label}, but no models were detected for the configured local backend"
             ),
         };
-    }
+    };
 
-    if !backend.available_models.contains(&connection.default_model) {
+    if !available {
         return ConnectionProbe {
             state: ConnectionReadinessState::ConfiguredModelUnavailable,
             ready: false,
@@ -837,8 +847,7 @@ pub async fn local_model_selection(
         return Err(BelltowerError::Config("model cannot be empty".into()));
     }
     if let Some(found) = &backend
-        && !found.available_models.is_empty()
-        && !found.available_models.iter().any(|name| name == model)
+        && local_inventory_contains(found, model) == Some(false)
     {
         if requested.is_some() {
             return Err(BelltowerError::Config(format!(

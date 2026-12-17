@@ -219,9 +219,3 @@ pub(crate) struct TurnBudgetWindow {
     pub(crate) finished_at: Option<time::OffsetDateTime>,
     pub(crate) already_checkpointed: bool,
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ResumableToolCallKind {
-    Approval,
-    Input,
-}

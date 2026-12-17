@@ -136,38 +136,48 @@ pub async fn grade(
         "You are an independent grader subagent. You have no tools and must evaluate only the frozen evidence.\n{}\nFROZEN EVIDENCE:\n{packet}",
         grading_prompt(&evidence.task)?
     );
-    let before = client
-        .session_messages(session.session_id)
-        .await?
-        .messages
-        .len();
-    let status = runner::dispatch(client, &session, prompt.clone(), timeout).await?;
-    let messages = client.session_messages(session.session_id).await?.messages;
-    let raw = runner::answer(messages.get(before..).unwrap_or(&[]));
+    let input = bt_core::Message::text(bt_core::Role::User, prompt);
+    let status = runner::dispatch(client, &session, input.clone(), timeout).await?;
     let events = client.all_session_events(session.session_id).await?;
-    let evidence_delivered = events
+    // The child is dedicated to one assessment. Do not let a subsequent
+    // answer borrow the first turn's evidence or completion status.
+    let mut turns = events.iter().filter_map(|event| match event.payload {
+        bt_core::EventPayload::TurnStarted { turn_id, .. } => Some(turn_id),
+        _ => None,
+    });
+    let turn = turns.next().filter(|_| turns.next().is_none());
+    let messages: Vec<_> = events
         .iter()
         .filter_map(|event| match &event.payload {
-            bt_core::EventPayload::TurnContextManifestRecorded { manifest }
-                if !bt_core::is_context_maintenance(manifest.llm_call_ordinal) =>
+            bt_core::EventPayload::MessageAppended { message }
+                if turn.is_some() && event.turn_id == turn =>
             {
-                manifest.request.as_ref()
+                Some(message.clone())
             }
             _ => None,
         })
-        .any(|request| {
-            request
-                .get("messages")
-                .and_then(Value::as_array)
-                .is_some_and(|messages| {
-                    messages.iter().any(|message| {
-                        serde_json::from_value::<bt_core::Message>(message.clone()).is_ok_and(|m| {
-                            m.role == bt_core::Role::User
-                                && m.text_parts().collect::<Vec<_>>().join("\n") == prompt
-                        })
-                    })
-                })
-        });
+        .collect();
+    let raw = runner::answer(&messages);
+    let expected = messages.first().and_then(|admitted| {
+        // Only the verified participant can differ from what the grader sent.
+        let mut expected = input;
+        expected.participant.clone_from(&admitted.participant);
+        (admitted == &expected).then(|| expected.with_participant_label())
+    });
+    let evidence_delivered = expected.is_some_and(|expected| {
+        events.iter().any(|event| match &event.payload {
+            bt_core::EventPayload::TurnContextManifestRecorded { manifest }
+                if event.turn_id == turn
+                    && !bt_core::is_context_maintenance(manifest.llm_call_ordinal) =>
+            {
+                manifest
+                    .request
+                    .as_ref()
+                    .is_some_and(|request| contains_input(request, &expected))
+            }
+            _ => false,
+        })
+    });
     let (grade, error) = if !evidence_delivered {
         (None, Some("grader did not receive the complete frozen evidence packet; inspect context manifests".into()))
     } else if status == "completed" {
@@ -329,4 +339,39 @@ fn disagreements(checks: &[Value], assessor: &str, grade: &Grade) -> Vec<Value> 
             "assessor": assessor, "criterion": score.criterion, "check_score": check["score"], "assessment_score": score.score, "reason": score.reason
         }))
     }).collect()
+}
+
+fn contains_input(request: &Value, expected: &bt_core::Message) -> bool {
+    request
+        .get("messages")
+        .and_then(Value::as_array)
+        .is_some_and(|messages| {
+            messages.iter().any(|message| {
+                serde_json::from_value::<bt_core::Message>(message.clone())
+                    .is_ok_and(|m| &m == expected)
+            })
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn frozen_input_requires_exact_admitted_identity_author_and_payload() {
+    use bt_core::{Message, Role};
+    let mut input = Message::text(Role::User, "frozen packet");
+    let delivered =
+        |m: &Message, expected: &Message| contains_input(&json!({"messages":[m]}), expected);
+    assert!(delivered(&input, &input));
+    input.participant = Some("Ada".to_string().try_into().unwrap());
+    let expected = input.clone().with_participant_label();
+    assert!(delivered(&expected, &expected));
+    assert!(!delivered(&input, &expected));
+    let mut changed = input.clone();
+    changed.participant = Some("Lin".to_string().try_into().unwrap());
+    assert!(!delivered(&changed.with_participant_label(), &expected));
+    let mut changed = expected.clone();
+    changed.message_id = bt_core::MessageId::new();
+    assert!(!delivered(&changed, &expected));
+    let mut truncated = expected.clone();
+    truncated.parts.pop();
+    assert!(!delivered(&truncated, &expected));
 }

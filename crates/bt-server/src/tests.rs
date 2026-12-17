@@ -9403,7 +9403,12 @@ async fn repeated_approval(automatic: bool, restart_after_disable: bool) {
     assert!(
         server
             .runtime
-            .resumable_approval_call(created.session.session_id, call_id, "shell")
+            .pending_tool_at(
+                created.session.session_id,
+                call_id,
+                Some("shell"),
+                server.approval_seq(created.session.session_id)
+            )
             .expect("resumable approval lookup")
             .is_some()
     );
@@ -10688,7 +10693,12 @@ async fn cancellation_before_approval_worker_start_never_executes_the_side_effec
 
     let resumable = server
         .runtime
-        .resumable_approval_call(session.session_id, call_id.clone(), "shell")
+        .pending_tool_at(
+            session.session_id,
+            call_id.clone(),
+            Some("shell"),
+            server.approval_seq(session.session_id),
+        )
         .expect("resumable lookup")
         .expect("pending approval");
     let decision = ApprovalDecision::Approved {

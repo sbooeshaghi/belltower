@@ -134,7 +134,10 @@ belltower eval grade /absolute/path/arithmetic-run TRIAL_ID \
 
 A grader is a native child session of the runner. It gets the task rubric and
 frozen evidence, has no tools, and loads no instruction files. Prior self-check scores and the self-check turn are excluded from the grader
-packet, so the grader assesses the task attempt independently. Its complete trace
+packet, so the grader assesses the task attempt independently. A successful grade requires a
+model request containing the complete admitted input with the same message ID,
+verified participant label and evidence. A partial packet or a copy under another
+message ID cannot satisfy this check. Its complete trace
 is frozen separately and referenced by the assessment. Multiple graders may score
 the same snapshot with different models, within the existing limit of eight
 child sessions per workflow. Scores must cover every criterion exactly

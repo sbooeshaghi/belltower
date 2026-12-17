@@ -3535,6 +3535,11 @@ fn tool_links_cannot_cross_branches_or_bind_to_a_skipped_sibling() {
         .clone()
         .with_attribute(bt_core::TOOL_NOT_STARTED_ATTRIBUTE, true.into());
     skipped.event_id = bt_core::EventId::new();
+    let contradictory = skipped.clone().with_attribute(
+        bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE,
+        serde_json::json!(first.event_id),
+    );
+    assert!(store.commit_live_events(vec![contradictory], None).is_err());
     let committed = store
         .commit_live_events(vec![skipped, result], None)
         .unwrap();
@@ -3547,6 +3552,16 @@ fn tool_links_cannot_cross_branches_or_bind_to_a_skipped_sibling() {
     assert_eq!(
         committed.events[1].0.attributes[bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE],
         serde_json::json!(first.event_id)
+    );
+    let page = store.chat_window(sid, None, None).unwrap();
+    let preview = page
+        .events
+        .iter()
+        .find(|e| e.event_id == committed.events[0].0.event_id)
+        .unwrap();
+    assert_eq!(
+        preview.attributes[bt_core::TOOL_NOT_STARTED_ATTRIBUTE],
+        true
     );
     let pending = store.load_controller_tool_runs(sid).unwrap();
     assert_eq!(pending.len(), 1);
@@ -9155,7 +9170,7 @@ fn reopening_without_rebuild_marker_recovers_turn_projection() {
             .expect("clear projection");
         connection
             .execute(
-                "DELETE FROM migration_metadata WHERE key = 'turn_projection_v1_rebuilt'",
+                "DELETE FROM migration_metadata WHERE key = 'turn_projection_v2_rebuilt'",
                 [],
             )
             .expect("clear marker");

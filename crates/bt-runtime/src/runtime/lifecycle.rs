@@ -84,6 +84,9 @@ impl BelltowerRuntime {
             .load_unfinished_turns()?;
 
         for turn in interrupted_turns {
+            if self.recover_committed_prompt(&turn)? {
+                continue;
+            }
             let (message, finish_reason) = match turn.source {
                 TurnStartSource::ApprovalResume | TurnStartSource::InputResume => (
                     "resumed turn interrupted before completion; recovered as failed during runtime startup",
@@ -114,6 +117,43 @@ impl BelltowerRuntime {
         Ok(())
     }
 
+    // A prompt commits before the turn pauses. Closing that gap as a failure
+    // would hide the pending decision and mark its queued siblings as skipped.
+    fn recover_committed_prompt(&self, turn: &bt_session::TurnRecoveryRecord) -> Result<bool> {
+        let id = turn.session_id;
+        let owns = |branch, owner| branch == turn.branch_id && owner == turn.turn_id;
+        let reason = if self
+            .pending_approvals(id)?
+            .iter()
+            .any(|p| owns(p.branch_id, p.turn_id))
+        {
+            TurnRunStopReason::AwaitingApproval
+        } else if self
+            .pending_inputs(id)?
+            .iter()
+            .any(|p| owns(p.branch_id, p.turn_id))
+        {
+            TurnRunStopReason::AwaitingInput
+        } else {
+            return Ok(false);
+        };
+        let session = self
+            .load_session(id)?
+            .ok_or_else(|| bt_core::BelltowerError::NotFound("prompt session".into()))?;
+        let branch = self
+            .load_branch(id, turn.branch_id)?
+            .ok_or_else(|| bt_core::BelltowerError::NotFound("prompt branch".into()))?;
+        self.turn_orchestrator().finish_turn(
+            &session,
+            &branch,
+            turn.turn_id,
+            reason,
+            "interrupted_after_prompt".into(),
+            0,
+        )?;
+        Ok(true)
+    }
+
     /// Recover only the abandoned worker's claim. A different worker may
     /// already own this session after its predecessor completed or paused.
     pub fn recover_abandoned_turn(
@@ -135,6 +175,9 @@ impl BelltowerRuntime {
             };
             turn
         };
+        if self.recover_committed_prompt(&turn)? {
+            return Ok(());
+        }
         let error = bt_core::BelltowerError::Runtime(failure.to_owned());
         let finish = self.record_turn_failure_transition_with_reason(
             session_id,
@@ -296,17 +339,7 @@ impl BelltowerRuntime {
             .interrupted_tools(turn)?;
         Ok(tools.into_iter().map(|(call_id, tool_name, decision)| {
             if let Some(bt_core::ApprovalDecision::Denied { reason, .. }) = decision {
-                return ToolResultEnvelope {
-                    images: Vec::new(),
-                    call_id,
-                    tool_name: tool_name.clone(),
-                    is_error: true,
-                    output: serde_json::json!({
-                        "error": format!("invalid state: tool `{}` was denied", tool_name),
-                        "reason": reason,
-                    }),
-                    duration_ms: None,
-                };
+                return bt_agent::denied_tool_result(call_id, tool_name, reason.as_deref());
             }
             ToolResultEnvelope {
                 images: Vec::new(),

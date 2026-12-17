@@ -241,27 +241,16 @@ impl BelltowerRuntime {
         }))
     }
 
-    pub fn branch_for_tool_call(
-        &self,
-        session_id: SessionId,
-        call_id: &ToolCallId,
-    ) -> Result<Option<BranchRecord>> {
-        let branch_id = self
-            .inspect_tool_call(session_id, call_id.clone())?
-            .and_then(|inspection| inspection.branch_id);
-        branch_id.map_or(Ok(None), |branch_id| {
-            self.load_branch(session_id, branch_id)
-        })
-    }
-
-    fn resumable_tool_call(
+    /// Resolve the exact displayed approval or input. The writer rechecks
+    /// this claim atomically when dispatching the continuation.
+    pub fn pending_tool_at(
         &self,
         session_id: SessionId,
         call_id: ToolCallId,
-        tool_name: &str,
-        kind: ResumableToolCallKind,
-        seq: Option<i64>,
+        approval_tool: Option<&str>,
+        seq: i64,
     ) -> Result<Option<ResumableToolCall>> {
+        let tool_name = approval_tool.unwrap_or("ask");
         let Some(session) = self.load_session(session_id)? else {
             return Ok(None);
         };
@@ -273,22 +262,21 @@ impl BelltowerRuntime {
             })?;
             // Load the claimed approval first. If another process replaces
             // it before we read the arguments, the claim will be stale.
-            let approval = match kind {
-                ResumableToolCallKind::Approval => {
-                    let Some(approval) = store
-                        .load_controller_approvals(session_id)?
-                        .into_iter()
-                        .find(|approval| {
-                            approval.call_id == call_id
-                                && approval.tool_name == tool_name
-                                && seq.is_none_or(|s| approval.requested_seq_id == Some(s))
-                        })
-                    else {
-                        return Ok(None);
-                    };
-                    Some(approval)
-                }
-                ResumableToolCallKind::Input => None,
+            let approval = if approval_tool.is_some() {
+                let Some(approval) = store
+                    .load_controller_approvals(session_id)?
+                    .into_iter()
+                    .find(|approval| {
+                        approval.call_id == call_id
+                            && approval.tool_name == tool_name
+                            && approval.requested_seq_id == Some(seq)
+                    })
+                else {
+                    return Ok(None);
+                };
+                Some(approval)
+            } else {
+                None
             };
             let Some(run) = store
                 .load_controller_tool_runs(session_id)?
@@ -298,7 +286,7 @@ impl BelltowerRuntime {
                         && run.tool_name == tool_name
                         && match &approval {
                             Some(a) => a.request_event_id == run.request_event_id,
-                            None => seq.is_none_or(|s| run.requested_seq_id == Some(s)),
+                            None => run.requested_seq_id == Some(seq),
                         }
                 })
             else {
@@ -458,49 +446,6 @@ impl BelltowerRuntime {
         })
     }
 
-    pub fn pending_tool_at(
-        &self,
-        session: SessionId,
-        call: ToolCallId,
-        approval_tool: Option<&str>,
-        seq: i64,
-    ) -> Result<Option<ResumableToolCall>> {
-        let (name, kind) = match approval_tool {
-            Some(name) => (name, ResumableToolCallKind::Approval),
-            None => ("ask", ResumableToolCallKind::Input),
-        };
-        self.resumable_tool_call(session, call, name, kind, Some(seq))
-    }
-
-    pub fn resumable_approval_call(
-        &self,
-        session_id: SessionId,
-        call_id: ToolCallId,
-        tool_name: &str,
-    ) -> Result<Option<ResumableToolCall>> {
-        self.resumable_tool_call(
-            session_id,
-            call_id,
-            tool_name,
-            ResumableToolCallKind::Approval,
-            None,
-        )
-    }
-
-    pub fn resumable_input_call(
-        &self,
-        session_id: SessionId,
-        call_id: ToolCallId,
-    ) -> Result<Option<ResumableToolCall>> {
-        self.resumable_tool_call(
-            session_id,
-            call_id,
-            "ask",
-            ResumableToolCallKind::Input,
-            None,
-        )
-    }
-
     pub fn current_plan(
         &self,
         session_id: SessionId,
@@ -530,7 +475,6 @@ impl BelltowerRuntime {
             .load_controller_approvals(session_id)?;
         approvals
             .into_iter()
-            .filter(|approval| approval.status == "pending")
             .map(|approval| {
                 let context = self.pending_tool_call_context(
                     session_id,
@@ -572,7 +516,7 @@ impl BelltowerRuntime {
             .load_controller_tool_runs(session_id)?;
         tool_runs
             .into_iter()
-            .filter(|run| run.tool_name == "ask" && run.status == "requested")
+            .filter(|run| run.tool_name == "ask")
             .filter_map(|run| {
                 let prompt = run
                     .arguments

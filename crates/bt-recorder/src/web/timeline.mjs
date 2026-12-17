@@ -16,7 +16,7 @@ export function elapsed(ms) {
   const seconds = Math.floor(Math.abs(ms) / 1000);
   return `${ms < 0 ? '−' : ''}${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
-export function model(document) {
+export function model(document, tools) {
   const members = new Map(document.task.members.map(m => [m.session_id, m]));
   const sessionsById = new Map(document.sessions.map(s => [s.session_id, s]));
   const sessions = [];
@@ -39,9 +39,18 @@ export function model(document) {
   const start = times.length ? times.reduce((a,b) => Math.min(a,b)) : null;
   const end = times.length ? times.reduce((a,b) => Math.max(a,b)) : null;
   events.sort((a,b) => (a.time ?? Infinity) - (b.time ?? Infinity) || a.order[0] - b.order[0] || a.order[1] - b.order[1]);
-  const view = {sessions, events, start, end, duration: start === null ? null : end - start};
+  const pairs = toolPairs(events, tools);
+  // The verified capture summary predates request UUIDs. Display the same
+  // unmatched count as the activity rows without changing the archived document.
+  for (const session of sessions) {
+    if (session.harness === 'belltower') {
+      const pending = session.events.filter(e => e.entry.kind === 'tool_call' && !pairs.has(`${session.session_id}/${e.entry.id}`));
+      session.health = {...session.health, pending_tools:pending.length};
+    }
+  }
+  const view = {sessions, events, pairs, start, end, duration: start === null ? null : end - start};
   // Names describe already-verified children; they never establish parentage.
-  for (const {call,child} of childLinks(view,toolPairs(events))) {
+  for (const {call,child} of childLinks(view,pairs)) {
     if (child.member.identity.task_name?.split('/').filter(Boolean).length) continue;
     let input;
     try { input = JSON.parse(call.entry.text); } catch { continue; }
@@ -119,20 +128,35 @@ export function conversation(events) {
   }
   return blocks;
 }
-// Only unambiguous, forward call/result pairs. Duplicate IDs remain separate.
-export function toolPairs(events) {
+// Native links survive reused provider IDs. Older records and external logs
+// require a unique forward match in the available scope.
+export function toolPairs(events, tools) {
   const groups = new Map(), pairs = new Map();
   for (const event of events) {
-    if (!event.entry.call_id || !['tool_call','tool_result'].includes(event.entry.kind)) continue;
-    const key = JSON.stringify([event.session.session_id,event.origin,event.entry.call_id]);
+    const {session,origin,entry} = event;
+    if (!entry.call_id || !['tool_call','tool_result'].includes(entry.kind)) continue;
+    const native = session.harness === 'belltower';
+    const label = native && tools?.[session.session_id]?.[entry.id];
+    if (native && !label) continue;
+    const key = JSON.stringify([session.session_id,origin,entry.call_id,label?.branch,native && entry.title]);
     if (!groups.has(key)) groups.set(key,[]);
-    groups.get(key).push(event);
+    groups.get(key).push({event,request:label?.request});
   }
   for (const group of groups.values()) {
-    const calls = group.filter(e => e.entry.kind === 'tool_call');
-    const results = group.filter(e => e.entry.kind === 'tool_result');
-    if (calls.length === 1 && results.length === 1 && calls[0].order[1] < results[0].order[1]) {
-      pairs.set(calls[0].key,results[0]); pairs.set(results[0].key,calls[0]);
+    const calls = group.filter(row => row.event.entry.kind === 'tool_call');
+    const results = group.filter(row => row.event.entry.kind === 'tool_result');
+    const byRequest = new Map();
+    for (const {event,request} of results) {
+      if (request == null && (calls.length !== 1 || results.length !== 1)) continue;
+      const key = request == null ? calls[0].event.key : `${event.session.session_id}/${request}`;
+      byRequest.set(key,byRequest.has(key) ? null : event);
+    }
+    for (const {event:call} of calls) {
+      const result = byRequest.get(call.key);
+      if (result && call.order[1] < result.order[1]) {
+        pairs.set(call.key,result);
+        pairs.set(result.key,call);
+      }
     }
   }
   return pairs;

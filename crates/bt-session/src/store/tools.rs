@@ -15,6 +15,11 @@ fn open_request(tx: &Transaction<'_>, event: &EventEnvelope) -> Result<Option<St
             if event.attributes.get(bt_core::TOOL_NOT_STARTED_ATTRIBUTE)
                 == Some(&serde_json::Value::Bool(true)) =>
         {
+            if event.attributes.contains_key(TOOL_REQUEST_EVENT_ATTRIBUTE) {
+                return Err(BelltowerError::InvalidState(
+                    "a skipped tool cannot reference an invocation".into(),
+                ));
+            }
             return Ok(None);
         }
         EventPayload::ToolApprovalRequested {

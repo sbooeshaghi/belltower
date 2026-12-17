@@ -103,6 +103,22 @@ impl std::fmt::Display for ParticipantName {
 }
 
 impl Message {
+    /// Project a journal message into model context without changing its identity.
+    #[must_use]
+    pub fn with_participant_label(mut self) -> Self {
+        if self.role == Role::User
+            && let Some(participant) = &self.participant
+        {
+            self.parts.insert(
+                0,
+                MessagePart::Text {
+                    text: format!("[{participant}] "),
+                },
+            );
+        }
+        self
+    }
+
     #[must_use]
     pub fn new(role: Role, parts: Vec<MessagePart>) -> Self {
         let mut coalesced = Vec::new();

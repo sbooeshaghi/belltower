@@ -119,6 +119,9 @@ pub(super) fn display_event(
     {
         attributes.insert(FINAL_REPORT_ATTRIBUTE.to_owned(), json!(source));
     }
+    if event.attributes.get(bt_core::TOOL_NOT_STARTED_ATTRIBUTE) == Some(&Value::Bool(true)) {
+        attributes.insert(bt_core::TOOL_NOT_STARTED_ATTRIBUTE.to_owned(), true.into());
+    }
     if let Some(id) = event.attributes.get(bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE)
         && let Ok(id) = serde_json::from_value::<bt_core::EventId>(id.clone())
     {

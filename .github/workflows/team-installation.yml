@@ -47,6 +47,8 @@ jobs:
         run: |
           python deploy/routed-host/with_account.py python scripts/workspace_assay_acceptance.py --bin-dir target/release --image "$BT_WORKER_IMAGE" --out "$RUNNER_TEMP/assay"
           python deploy/routed-host/with_account.py python scripts/workspace_assay_acceptance.py --nested-project --bin-dir target/release --image "$BT_WORKER_IMAGE" --out "$RUNNER_TEMP/assay-project"
+      - name: Grade frozen evidence and recover interrupted evaluations
+        run: BELLTOWER_TRUSTED_NATIVE=1 python deploy/routed-host/with_account.py python scripts/eval_acceptance.py --bin-dir target/release --out "$RUNNER_TEMP/grader"
       - name: Verify evidence after provider failures and a server crash
         run: BELLTOWER_TRUSTED_NATIVE=1 python deploy/routed-host/with_account.py python scripts/evidence_acceptance.py --bin-dir target/release --out "$RUNNER_TEMP/evidence"
       - name: Test sign-in, chat privacy, shared files, and trace viewing

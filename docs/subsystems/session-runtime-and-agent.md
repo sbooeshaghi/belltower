@@ -79,9 +79,9 @@ limits retain their existing subtree scope.
 
 ## Storage Model
 
-Tool and approval projections use the session ID and provider call ID as their
-composite key. Opening a journal with the obsolete single-key layout fails
-before the store changes it. A spend limit counts all settled charges in the
+Tool and approval projections use the tool request event UUID. A provider
+can reuse a call ID. Opening a journal with the previous composite projection
+rebuilds derived rows from events and preserves the original evidence. A spend limit counts all settled charges in the
 session and its descendants, including charges before configuration. Reopening
 the journal preserves its recorded accounting. Budget updates recheck stopped
 sessions in the subtree. They clear only budget stops with no exhausted scope

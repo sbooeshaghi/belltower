@@ -19,8 +19,8 @@ use bt_core::{
     SessionToolMode, SessionTreeInspection, SessionWorkflowInspection, SpanKind, StartupTrace,
     SteerResolutionOutcome, ThinkingConfig, TokenUsage, ToolCall, ToolCallId, ToolResultEnvelope,
     ToolSpec, TraceEventCounts, TraceTurnInspection, TurnId, TurnInspection, TurnStartSource,
-    TurnToolCallSummary, WorkflowRuntimeCounts, WorkflowSessionNode, WorkflowStatusCounts,
-    default_settings_revision_id, render_queue_message_input,
+    WorkflowRuntimeCounts, WorkflowSessionNode, WorkflowStatusCounts, default_settings_revision_id,
+    render_queue_message_input,
 };
 use bt_mcp::{McpRegisteredTool, McpRegistry};
 use bt_models::LocalModelManager;
@@ -65,9 +65,7 @@ pub use types::{
     ChildSessionOptions, ContextCompactionReport, PostTurnControlAction, PreparedTurnContext,
     QueuedDispatch, ResumableToolCall, SpawnActor, UserMessageAdmission,
 };
-pub(super) use types::{
-    PendingToolCallContext, ResolvedTool, ResumableToolCallKind, TurnBudgetWindow,
-};
+pub(super) use types::{PendingToolCallContext, ResolvedTool, TurnBudgetWindow};
 
 pub struct BelltowerRuntime {
     workspace: bt_workspace::Workspace,
