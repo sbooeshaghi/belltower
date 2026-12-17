@@ -1062,7 +1062,7 @@ async fn prepare_run_connection(
         return Err(connection_not_ready_error(&connection_id, &readiness));
     }
     if !readiness.is_ready() {
-        notice_target.emit(format!(
+        mode.emit(format!(
             "Connection `{connection_id}`: {}.",
             readiness.probe_status
         ));
