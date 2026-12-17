@@ -1,12 +1,46 @@
 //! The private API authenticates a controller. Only the enrolled gateway may
 //! supply another participant after checking their ORCID and per-chat access.
-use axum::http::{HeaderMap, header};
+use axum::{
+    body::Body,
+    extract::Request,
+    http::{HeaderMap, header},
+    middleware::Next,
+    response::{IntoResponse, Response},
+};
 use bt_auth::account::{Account, active};
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::{
     io::{IsTerminal, Write},
-    sync::OnceLock,
+    sync::{LazyLock, OnceLock},
 };
+use tokio::sync::watch;
+
+// One controller owns all listeners and journals in this process.
+pub(super) static SUSPENDED: LazyLock<watch::Sender<bool>> =
+    LazyLock::new(|| watch::Sender::new(false));
+
+pub(super) fn check_dispatch() -> bt_core::Result<()> {
+    if *SUSPENDED.borrow() {
+        return Err(bt_core::BelltowerError::AccountUnavailable);
+    }
+    Ok(())
+}
+
+/// Cover the entire listener, including desktop, admin and message-only routes.
+/// A stream opened under a previous verification must reconnect explicitly.
+pub(super) async fn verified(request: Request, next: Next) -> Response {
+    let mut gate = SUSPENDED.subscribe();
+    if *gate.borrow() {
+        return super::ApiError(bt_core::BelltowerError::AccountUnavailable).into_response();
+    }
+    let response = next.run(request).await;
+    response.map(|body| {
+        Body::from_stream(body.into_data_stream().take_until(async move {
+            let _ = gate.changed().await;
+        }))
+    })
+}
 
 static GATEWAY: OnceLock<String> = OnceLock::new();
 
@@ -77,7 +111,7 @@ pub(super) async fn desktop(
         };
         println!("{}", session.subject);
         std::io::stdout().flush()?;
-        return Ok(account.watch(&session).await?);
+        return Ok(account.watch(&session, None).await?);
     }
     if action == "logout" {
         account.logout().await?;

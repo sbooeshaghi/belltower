@@ -27,6 +27,11 @@ use tracing::{Instrument, info_span};
 pub type TurnAdapterFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
 pub trait TurnExecutionAdapters: Send + Sync {
+    /// An already admitted turn can outlive the authority to start new calls.
+    fn check_dispatch(&self) -> Result<()> {
+        Ok(())
+    }
+
     fn build_tool_registry<'a>(
         &'a self,
         session: &'a SessionRecord,
@@ -109,6 +114,7 @@ pub struct TurnOrchestrator<'runtime> {
 }
 
 struct RuntimeToolLifecycleObserver<'runtime> {
+    adapters: &'runtime dyn TurnExecutionAdapters,
     runtime: &'runtime BelltowerRuntime,
     session_id: SessionId,
     branch_id: BranchId,
@@ -197,6 +203,7 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
                 &request.tools,
                 false,
             )?;
+            self.adapters.check_dispatch()?;
             let Some(inputs) = self
                 .runtime
                 .turn_orchestrator()
@@ -246,6 +253,7 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
         call: &'a bt_agent::LlmCallStarted,
     ) -> futures_util::future::BoxFuture<'a, Result<bool>> {
         Box::pin(async move {
+            self.adapters.check_dispatch()?;
             // A maintenance completion may have used the remaining allowance.
             if self.runtime.active_budget_exhausted(self.session_id)? {
                 return Ok(false);
@@ -345,6 +353,7 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
         request: &TurnToolCallRequest,
         _message: &bt_core::Message,
     ) -> Result<ToolCallRequestDisposition> {
+        self.adapters.check_dispatch()?;
         let recorded = self.runtime.record_tool_batch_transition(
             self.session_id,
             self.branch_id,
@@ -904,6 +913,7 @@ impl TurnOrchestrator<'_> {
                     if pending_batch.is_some() {
                         context_plan.summarization = None;
                     }
+                    adapters.check_dispatch()?;
                     summarizing.store(true, std::sync::atomic::Ordering::Relaxed);
                     let compaction_inputs = self
                         .run_planned_summarization(
@@ -1063,6 +1073,7 @@ impl TurnOrchestrator<'_> {
                             .with_file_versions(file_versions)
                             .with_pending_batch(pending_batch.take());
                     let mut tool_lifecycle = RuntimeToolLifecycleObserver {
+                        adapters,
                         runtime: self.runtime,
                         session_id: turn_session.session_id,
                         branch_id: current_branch.branch_id,

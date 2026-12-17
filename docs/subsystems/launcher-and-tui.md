@@ -55,7 +55,8 @@ The current operator contract is:
 - on an installed Linux host, verify the private server before offering first-run
   account or provider setup. Report a port conflict or worker exit in the terminal
   so the user can correct it and reopen the same workspace.
-- Interactive launch goes straight to the composer. Check the selected model
+- Sign in with ORCID in a local browser or on another device. SSH and headless Linux default to the second choice. Both show a URL and a code to compare. Escape cancels the challenge. If the code expires or the browser declines, choose how to request a new code. `belltower login status` verifies the installation without starting a challenge.
+- After sign-in, interactive launch goes straight to the composer. Check the selected model
   before the first message. If it needs setup, keep the draft until the user
   sends it again. A remote client must never configure its host's credentials.
   `--no-setup` suppresses automatic setup and leaves explicit setup available.
@@ -65,9 +66,9 @@ The current operator contract is:
 - For headless runs, if the implicit default remote connection is unavailable but `local` is ready, the launcher may fall back to `local`. Explicit `--connection` selections still fail closed and report the structured readiness reason.
 - `belltower run --prompt ...` is the canonical headless launcher path for scripts and benchmarks; it shares startup/readiness/server bootstrapping with `belltower chat`, then uses `bt-client` to create a normal session and send a normal user message
 - headless runs are honest about turn outcomes: a failed turn prints every
-  recorded `session.error` to stderr and exits nonzero; turns that end
+  recorded `session.error` to stderr in text mode and exits nonzero. Turns that end
   `awaiting_approval`/`awaiting_input` say so instead of printing nothing.
-  `--json` output carries `turn_status` and `errors` fields for scripting
+  `--json` skips setup prompts and writes `turn_status` and `errors` in the result on stdout. After argument parsing, a nonzero exit writes one `error` envelope on stderr, including for a failed OpenSci check.
 
 ## TUI Expectations
 

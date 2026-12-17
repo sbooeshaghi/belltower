@@ -39,14 +39,19 @@ pub async fn enter(device: bool, prompt: bool) -> Result<Option<Session>> {
                 && std::env::var_os("DISPLAY").is_none()
                 && std::env::var_os("WAYLAND_DISPLAY").is_none()),
     );
+    let mut expired = false;
     loop {
-        if prompt {
+        if prompt || expired {
             selected = match setup_menu::choose(
                 "Welcome to Belltower",
-                "Sign in to OpenSci to start chatting.",
+                if expired {
+                    "Code expired or cancelled. Choose a way to get a new code."
+                } else {
+                    "Sign in to OpenSci to start chatting. Sharing stays off."
+                },
                 &[
-                    "Sign in with ORCID".into(),
-                    "Sign in with a device code".into(),
+                    "Sign in with ORCID in this browser".into(),
+                    "Sign in with ORCID on another device".into(),
                 ],
                 selected,
                 false,
@@ -62,12 +67,16 @@ pub async fn enter(device: bool, prompt: bool) -> Result<Option<Session>> {
         if selected == 0 && !open_browser(&link) {
             eprintln!("Open this address in your browser to sign in.");
         }
+        let lifetime = if login.lifetime >= 60 {
+            format!("{} min", login.lifetime / 60)
+        } else {
+            format!("{} seconds", login.lifetime)
+        };
         eprintln!(
-            "Sign in with ORCID at {}\n\n    {}-{}\n\nExpires in {} minutes. Only approve the code you requested.",
+            "Sign in with ORCID at {}\n\nCompare the code    {}-{}\n\nExpires in {lifetime}. Only approve the code you requested.",
             login.url,
             &login.code[..4],
             &login.code[4..],
-            login.lifetime / 60
         );
         let result = if bt_tui::interactive() {
             match bt_tui::wait_for_approval(account.poll(&login)).await {
@@ -84,6 +93,10 @@ pub async fn enter(device: bool, prompt: bool) -> Result<Option<Session>> {
         } else {
             account.poll(&login).await
         };
+        if matches!(result, Err(BelltowerError::SignInExpired)) && bt_tui::interactive() {
+            expired = true;
+            continue;
+        }
         let session = result?;
         eprintln!("Signed in with ORCID · {}", session.subject);
         return Ok(Some(session));
@@ -93,7 +106,17 @@ pub async fn enter(device: bool, prompt: bool) -> Result<Option<Session>> {
 pub async fn authorize(command: &CommandSet) -> Result<bool> {
     use CommandSet::*;
     match command {
-        Login { device_auth } => {
+        Login {
+            action: Some(_), ..
+        } => {
+            let session = Account::open()?
+                .current()
+                .await?
+                .ok_or_else(bt_auth::account::required)?;
+            println!("Signed in with ORCID · {}", session.subject);
+            return Ok(false);
+        }
+        Login { device_auth, .. } => {
             enter(*device_auth, false).await?;
             return Ok(false);
         }
@@ -123,12 +146,6 @@ pub async fn authorize(command: &CommandSet) -> Result<bool> {
     if let Some(session) = Account::open()?.current().await? {
         session.activate()?;
         return Ok(true);
-    }
-    if matches!(command, Run(RunArgs { json: true, .. })) {
-        eprintln!(
-            r#"{{"error":{{"code":"login_required","message":"Run belltower login to sign in with ORCID."}}}}"#
-        );
-        std::process::exit(1)
     }
     if matches!(command, Doctor) {
         super::check_binaries();

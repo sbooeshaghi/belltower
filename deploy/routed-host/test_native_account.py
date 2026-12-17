@@ -9,7 +9,11 @@ import re
 import tempfile
 import unittest
 
-from aiohttp import DummyCookieJar
+from unittest.mock import patch
+from uuid import uuid4
+
+from aiohttp import ClientSession, DummyCookieJar, web
+import native_account
 from routed_test_client import approve_device_in_browser, login, router_fixture
 from test_first_chat import Terminal, first_chat_fixture
 from test_router import PEOPLE
@@ -99,6 +103,11 @@ class NativeAccount(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(json.loads(err)["error"]["code"], "login_required")
 
                 await blocked()
+                status = await command(binary, env, root, "login", "status")
+                out, err = await asyncio.wait_for(status.communicate(), 5)
+                self.assertEqual(status.returncode, 1)
+                self.assertFalse(out)
+                self.assertIn(b"login_required", err)
                 target = ("--server", "http://127.0.0.1:1", "--database", "private.sqlite")
                 for program, options in (
                     (binary, ("chat", "--server", target[1], "--no-setup")),
@@ -136,13 +145,17 @@ class NativeAccount(unittest.IsolatedAsyncioTestCase):
                     PEOPLE["first"][0].encode(),
                     await run(await command(binary, env, root, "login")),
                 )
+                self.assertIn(
+                    PEOPLE["first"][0].encode(),
+                    await run(await command(binary, env, root, "login", "status")),
+                )
                 self.assertFalse((root / "host" / "remote.json").exists())
                 # A signed-in controller for another owner cannot execute a task.
                 wrong_owner = dict(env, BELLTOWER_ACCOUNT_SUBJECT=PEOPLE["second"][0])
                 denied = await command(binary, wrong_owner, root, *args)
                 _, err = await asyncio.wait_for(denied.communicate(), 10)
                 self.assertNotEqual(denied.returncode, 0)
-                self.assertIn(b"owns this host", err)
+                self.assertIn("owns this host", json.loads(err)["error"]["message"])
                 self.assertFalse(provider.requests)
                 reply = json.loads(await run(await command(binary, env, root, *args)))
                 self.assertEqual(reply["assistant_text"], "Fixture reply")
@@ -150,6 +163,81 @@ class NativeAccount(unittest.IsolatedAsyncioTestCase):
                 await run(await command(binary, env, root, "logout"))
                 await blocked()
                 self.assertEqual(len(provider.requests), 1)
+
+    async def test_verification_outage_then_revocation(self):
+        server = Path(os.environ["BT_SERVER_BIN"]).resolve()
+        binary = server.with_name("belltower")
+        with first_chat_fixture() as (root, config, env, provider, port):
+            env.update(SSH_CONNECTION="fixture", BELLTOWER_TRUSTED_NATIVE="1")
+            async with identity(root, env) as approve:
+                await approve_process(await command(binary, env, root, "login"), approve)
+                locator, = (root / "account").glob("*/session")
+
+                async def failure(*args):
+                    process = await command(binary, env, root, *args)
+                    out, err = await asyncio.wait_for(process.communicate(), 10)
+                    self.assertFalse(out)
+                    self.assertNotEqual(process.returncode, 0)
+                    return process.returncode, err
+
+                with patch.object(native_account.NativeAccounts, "session", side_effect=web.HTTPServiceUnavailable):
+                    code, err = await failure("login", "status")
+                    self.assertEqual(code, 2)
+                    self.assertIn(b"temporarily unavailable", err)
+                    _, err = await failure("run", "--prompt", "test", "--json")
+                    self.assertEqual(json.loads(err)["error"]["code"], "account_unavailable")
+                    self.assertTrue(locator.exists())
+
+                _, err = await failure("run", "--prompt-file", "missing", "--json")
+                self.assertEqual(json.loads(err)["error"]["code"], "io_error")
+                _, err = await failure("run", "--connection", "openai", "--prompt", "test", "--json")
+                self.assertIn("provider connect", json.loads(err)["error"]["message"])
+                controller = await command(server, env, root, "--port", str(port))
+                try:
+                    token = config / "server-auth" / f"http_127_0_0_1_{port}.token"
+                    for _ in range(200):
+                        if token.exists():
+                            break
+                        await asyncio.sleep(.05)
+                    headers = {"Authorization": "Bearer " + token.read_text().strip()}
+                    base = f"http://127.0.0.1:{port}/sessions"
+                    chat = dict(project_root=str(root), connection_id="openai")
+                    async with ClientSession(headers=headers) as http:
+                        created = await http.post(base, json=chat)
+                        self.assertEqual(created.status, 200, await created.text())
+                        result = await created.json()
+                        session = base + "/" + result["session"]["session_id"]
+                        message = dict(branch_id=result["branch"]["branch_id"], participant="owner",
+                                       message_id=str(uuid4()), text="Before outage")
+                        first = await http.post(session + "/chat", json=message)
+                        self.assertEqual(first.status, 200, await first.text())
+                        prior = await (await http.get(session + "/events")).json()
+                        stream = await http.get(session + "/events/stream")
+                        self.assertEqual(stream.status, 200)
+                        with patch.object(native_account.NativeAccounts, "session", side_effect=web.HTTPServiceUnavailable):
+                            await asyncio.wait_for(stream.read(), 22)
+                            message.update(message_id=str(uuid4()), text="While suspended")
+                            denied = await http.post(session + "/chat", json=message)
+                            self.assertEqual(denied.status, 503)
+                            self.assertEqual((await denied.json())["code"], "account_unavailable")
+                            self.assertTrue(locator.exists())
+                        for _ in range(100):
+                            async with http.get(session + "/events") as replay:
+                                if replay.status == 200:
+                                    self.assertEqual(await replay.json(), prior)
+                                    break
+                            await asyncio.sleep(.1)
+                        self.assertEqual(replay.status, 200)
+                        with patch.object(native_account.NativeAccounts, "session", side_effect=web.HTTPUnauthorized):
+                            _, err = await failure("run", "--prompt", "test", "--json")
+                            self.assertEqual(json.loads(err)["error"]["code"], "login_required")
+                        self.assertFalse(locator.exists())
+                        self.assertNotEqual(await asyncio.wait_for(controller.wait(), 5), 0)
+                        self.assertFalse(provider.requests)
+                finally:
+                    if controller.returncode is None:
+                        controller.terminate()
+                        await controller.wait()
 
     async def test_tui_login_cancel_retry_and_logout(self):
         binary = Path(os.environ["BT_SERVER_BIN"]).resolve().with_name("belltower")
@@ -174,6 +262,7 @@ class NativeAccount(unittest.IsolatedAsyncioTestCase):
 
                 try:
                     await expect(b"Welcome to Belltower")
+                    await expect(b"Sign in with ORCID on another device")
                     abandoned = await device_code()
                     term.send(b"\x1b")
                     await expect(b"Welcome to Belltower")
@@ -182,6 +271,10 @@ class NativeAccount(unittest.IsolatedAsyncioTestCase):
                         binary.with_name("bt-server"), env, root, "--desktop-account", "status"
                     ))
                     self.assertEqual(json.loads(status), {"signedOut": True})
+                    with patch.object(native_account, "PENDING_SECONDS", 1):
+                        expired = await device_code()
+                        await expect(b"expired")
+                    await approve(expired, expected_status=410)
                     await approve(await device_code())
                     await expect(b"Ask a question")
                     term.send(b"/logout\r")

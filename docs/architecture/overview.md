@@ -10,6 +10,8 @@ Belltower is a standalone Rust agent harness. Its browser and terminal share a v
 
 A live controller starts only after OpenSci verifies an installation session for an ORCID iD. A browser approval binds one short-lived challenge to the originating client. The controller checks its identity before loading configuration, selects a private profile by issuer and subject, and stops when its installation loses access. A new sign-in never adopts another account's journal. Loopback transport tokens, host enrollment, project permissions and permissions to use provider keys each serve a separate purpose. None substitutes for user sign-in. Signed-out users can get help, sign out of a stale session, stop a service, record independently, validate traces and review frozen evaluation files. Live trials, recovery and paid grading require a verified session.
 
+On a temporary verification failure, the private HTTP controller closes active streams and refuses new requests with HTTP 503. A model call or tool already dispatched can record its outcome. Further dispatch requires a verified installation. Only the account check retries, within the existing access lifetime. A confirmed 401 removes the local sign-in. A different account or installation cannot take over the running controller.
+
 The [implementation plan](../planning/orcid-and-sandbox-audit-20261212.md) records the rollout and acceptance criteria.
 
 ## Collaborative execution

@@ -205,7 +205,7 @@ pub(super) async fn serve(
     )?;
     std::io::stdout().flush()?;
     tokio::select! {
-        result = axum::serve(listener, app) => result?,
+        result = axum::serve(listener, app.layer(middleware::from_fn(super::identity::verified))) => result?,
         _ = closed => (),
     }
     Ok(())

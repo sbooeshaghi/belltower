@@ -215,14 +215,9 @@ async fn explicit_server_owns_the_model_connection() {
         project_root: Some("/workspace".into()),
         ..Default::default()
     };
-    let launch = super::prepare_runtime(
-        args,
-        Some("lab-model"),
-        "test",
-        super::LaunchNoticeTarget::Stderr,
-    )
-    .await
-    .expect("the connection is configured on the selected server");
+    let launch = super::prepare_runtime(args, Some("lab-model"), "test", super::LaunchMode::Run)
+        .await
+        .expect("the connection is configured on the selected server");
     assert_eq!(launch.connection_id, connection);
     assert!(launch.launched_server.is_none());
 }
