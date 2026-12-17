@@ -45,6 +45,7 @@ impl BelltowerRuntime {
         execution: Option<bt_core::SessionExecutionConfig>,
     ) -> Result<(SessionRecord, BranchRecord)> {
         self.create_session_configured(
+            SessionId::new(),
             project_root,
             connection_id,
             model_id,
@@ -59,6 +60,7 @@ impl BelltowerRuntime {
     #[allow(clippy::too_many_arguments)]
     pub fn create_session_configured(
         &self,
+        session_id: SessionId,
         project_root: Utf8PathBuf,
         connection_id: ConnectionId,
         model_id: Option<String>,
@@ -88,7 +90,7 @@ impl BelltowerRuntime {
 
         let session = SessionRecord {
             provider_endpoint: None,
-            session_id: SessionId::new(),
+            session_id,
             project_root: project_root.clone(),
             connection_id: connection_id.clone(),
             model_id,

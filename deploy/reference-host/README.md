@@ -57,7 +57,7 @@ Each chat shows its task usage above the message box. Select a subagent to see t
 | --- | --- |
 | `host.json` | Site origin, owner, connection, port and ORCID credentials. Owner-readable only. |
 | `provider/` | Native model and tool configuration and credential store. |
-| `access.sqlite` | Verified accounts, browser sessions, invitations and chat audiences. |
+| `access.sqlite` | Verified accounts, browser sessions, invitations, chat audiences and creation receipts. Pending and deleted requests confer no access. |
 | `container-limits.json` | Per-volume allowances and the host free-space reserve. Only the host owner can manage these settings. |
 | `<workspace-id>/` | The native journal and private controller configuration. |
 | Docker volume `bt-space-<workspace-id>-files` | Project files shared by the people and agents in the workspace. |

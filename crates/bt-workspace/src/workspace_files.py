@@ -23,6 +23,12 @@ try:
                      if not e.name.startswith(".bt-upload-") and
                      (e.is_dir(follow_symlinks=False) or (operation == "list" and e.is_file(follow_symlinks=False))))
             json.dump(heapq.nsmallest(limit, (n for n in names if n > after and n.isprintable())), sys.stdout)
+    elif operation == "mkdir":
+        try:
+            os.mkdir(parts[-1], mode=0o700, dir_fd=parent)
+        except FileExistsError:
+            if not stat.S_ISDIR(os.stat(parts[-1], dir_fd=parent, follow_symlinks=False).st_mode):
+                raise
     elif operation == "create":
         with tempfile.NamedTemporaryFile(dir=".", prefix=".bt-upload-") as staged:
             data = sys.stdin.buffer.read(limit + 1)
