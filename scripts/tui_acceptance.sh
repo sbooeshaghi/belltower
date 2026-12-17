@@ -32,6 +32,21 @@ capture_tmux() {
   tmux capture-pane -t "$session" -p -S -
 }
 
+# tmux can resize its grid before updating the PTY. A key sent in between
+# is handled at the old dimensions and can mask a missing resize event.
+wait_for_pty_size() {
+  local tty
+  tty=$(tmux display-message -p -t "$1" '#{pane_tty}')
+  for _ in $(seq 1 100); do
+    if [[ "$(stty size < "$tty")" == "$2 $3" ]]; then
+      return 0
+    fi
+    sleep 0.05
+  done
+  printf 'PTY never received size %s x %s\n' "$2" "$3" >&2
+  return 1
+}
+
 wait_for_pane_text() {
   local session="$1"
   local needle="$2"
@@ -211,12 +226,15 @@ EOF
   wait_for_pane_text "$tmux_session" "Ask a question"
 
   tmux resize-window -t "$tmux_session" -y 12
+  wait_for_pty_size "$tmux_session" 12 100
   tmux send-keys -t "$tmux_session" -l "resize-draft"
   wait_for_pane_text "$tmux_session" "› resize-draft"
   tmux resize-window -t "$tmux_session" -x 58
+  wait_for_pty_size "$tmux_session" 12 58
   tmux send-keys -t "$tmux_session" -l " kept"
   wait_for_pane_text "$tmux_session" "› resize-draft kept"
   tmux resize-window -t "$tmux_session" -x 100 -y 30
+  wait_for_pty_size "$tmux_session" 30 100
   tmux send-keys -t "$tmux_session" C-u
   wait_for_pane_text "$tmux_session" "Ask a question"
   wait_for_pane_text "$tmux_session" "pre-chat-sentinel"

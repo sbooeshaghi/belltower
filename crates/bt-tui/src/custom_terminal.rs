@@ -113,8 +113,10 @@ where
         let size = self.size()?;
         if size != self.last_known_screen_size {
             let current_area = self.viewport_area;
-            let height = current_area.height.min(size.height.max(1)).max(1);
-            let max_y = size.height.saturating_sub(height);
+            // On shrink, terminals may drop rows below the cursor. Keep the
+            // surviving top edge so prepare_viewport scrolls history to make
+            // room for the missing rows before repainting the composer.
+            let max_y = size.height.saturating_sub(1);
             let next_y = match self.backend.get_cursor_position() {
                 Ok(cursor_pos) => {
                     let delta = i32::from(cursor_pos.y) - i32::from(self.last_known_cursor_pos.y);
@@ -122,6 +124,10 @@ where
                 }
                 Err(_) => current_area.y.min(max_y),
             };
+            let height = current_area
+                .height
+                .min(size.height.saturating_sub(next_y))
+                .max(1);
             let next_area = Rect::new(0, next_y, size.width, height);
             if next_area != current_area {
                 self.set_viewport_area(next_area);
@@ -179,6 +185,16 @@ where
         render_callback(&mut frame);
         let cursor_position = frame.cursor_position;
 
+        // An idle redraw must leave the physical cursor where the terminal
+        // put it. In particular, tmux can reflow the screen before reporting
+        // the new PTY size, and autoresize needs the resulting cursor delta.
+        let cursor_unchanged = match cursor_position {
+            Some(position) => !self.hidden_cursor && position == self.last_known_cursor_pos,
+            None => self.hidden_cursor,
+        };
+        if cursor_unchanged && self.previous_buffer() == self.current_buffer() {
+            return Backend::flush(&mut self.backend);
+        }
         self.flush()?;
 
         match cursor_position {
@@ -754,6 +770,42 @@ mod tests {
         terminal.autoresize().expect("autoresize");
 
         assert_eq!(terminal.viewport_area(), Rect::new(0, 8, 20, 4));
+    }
+
+    #[test]
+    fn idle_frame_preserves_reflowed_cursor_until_pty_size_changes() {
+        let backend = TestWriteBackend::new(20, 10);
+        let mut terminal = Terminal::with_inline_viewport(backend, 4).unwrap();
+        let render = |frame: &mut Frame<'_>| frame.set_cursor_position(Position::new(1, 1));
+        terminal.draw(render).unwrap();
+        terminal
+            .backend_mut()
+            .set_cursor_position(Position::new(1, 6))
+            .unwrap();
+        terminal.draw(render).unwrap();
+        terminal.backend_mut().resize(20, 15);
+        terminal.prepare_viewport(4).unwrap();
+        assert_eq!(terminal.viewport_area().y, 5);
+    }
+
+    #[test]
+    fn shrinking_below_cursor_scrolls_history_before_restoring_editor_height() {
+        let mut backend = TestWriteBackend::new(80, 30);
+        backend.set_cursor_position(Position::new(0, 26)).unwrap();
+        let mut terminal = Terminal::with_inline_viewport(backend, 4).unwrap();
+        terminal.set_cursor_position(Position::new(2, 27)).unwrap();
+        terminal.backend_mut().resize(80, 12);
+        terminal
+            .backend_mut()
+            .set_cursor_position(Position::new(2, 11))
+            .unwrap();
+
+        terminal.prepare_viewport(4).unwrap();
+
+        assert_eq!(terminal.viewport_area(), Rect::new(0, 8, 80, 4));
+        let ansi = String::from_utf8_lossy(&terminal.backend.writes);
+        assert!(ansi.contains("\x1b[1;10r"));
+        assert_eq!(ansi.matches("\r\n").count(), 2);
     }
 
     #[test]
