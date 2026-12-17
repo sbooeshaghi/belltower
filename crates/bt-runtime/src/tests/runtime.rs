@@ -6719,6 +6719,79 @@ fn related_session_reply_settlement_supports_sibling_sessions() {
 }
 
 #[test]
+fn cancelled_child_reports_cancellation_and_drops_queued_work_when_its_worker_fails() {
+    for abandoned in [true, false] {
+        let config = BelltowerConfig::from_embedded().unwrap();
+        let file = NamedTempFile::new().unwrap();
+        let runtime = BelltowerRuntime::open(config, file.path()).unwrap();
+        let (parent, branch) = runtime
+            .create_session(
+                "/tmp/project".into(),
+                ConnectionId::new("openai"),
+                Some("o4-mini".into()),
+                SessionToolMode::Extended,
+                None,
+                None,
+            )
+            .unwrap();
+        let (child, child_branch, objective) = runtime
+            .spawn_child_session_with_initial_objective(
+                parent.session_id,
+                branch.branch_id,
+                None,
+                "Count the rows".into(),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let id = child.session_id;
+        let branch = child_branch.branch_id;
+        let admitted = runtime
+            .claim_next_related_session_message(id)
+            .unwrap()
+            .unwrap();
+        let turn = admitted.turn_id();
+        runtime
+            .queue_message(id, branch, Message::text(Role::User, "Plot the counts"))
+            .unwrap();
+        runtime.cancel_session(id, branch, "stop").unwrap();
+
+        if abandoned {
+            runtime
+                .recover_abandoned_turn(id, branch, turn, "worker panicked")
+                .unwrap();
+        } else {
+            runtime
+                .fail_admitted_related_turn(
+                    &admitted,
+                    &BelltowerError::Runtime("dispatch failed".into()),
+                )
+                .unwrap();
+        }
+
+        let history = runtime.turn_history(id).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].turn_id, turn);
+        assert_eq!(history[0].status.as_deref(), Some("cancelled"));
+        let queue = runtime.inspect_queue(id).unwrap().unwrap();
+        assert!(!queue.cancel_requested);
+        assert!(queue.queued_messages.is_empty());
+        let replies = runtime
+            .related_session_messages(parent.session_id)
+            .unwrap()
+            .into_iter()
+            .filter(|record| record.message.in_reply_to == Some(objective.message_id))
+            .collect::<Vec<_>>();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            replies[0].message.text,
+            "Related-session turn was cancelled."
+        );
+    }
+}
+
+#[test]
 fn related_session_dispatch_failure_does_not_settle_before_terminal_commit() {
     let config = BelltowerConfig::from_embedded().expect("config");
     let file = NamedTempFile::new().expect("tempfile");

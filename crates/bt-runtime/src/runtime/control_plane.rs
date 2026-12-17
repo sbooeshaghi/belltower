@@ -351,7 +351,7 @@ impl BelltowerRuntime {
         error: &bt_core::BelltowerError,
         latency_ms: u64,
     ) -> Result<ActiveTurnFinishOutcome> {
-        self.record_turn_failure_transition_with_reason_outcome(
+        self.record_turn_failure_transition_with_reason(
             session_id,
             branch_id,
             provider,
@@ -364,34 +364,8 @@ impl BelltowerRuntime {
         )
     }
 
-    pub(super) fn record_turn_failure_transition_with_reason(
-        &self,
-        session_id: SessionId,
-        branch_id: bt_core::BranchId,
-        provider: &str,
-        model_id: &str,
-        turn_id: TurnId,
-        terminal_results: Vec<ToolResultEnvelope>,
-        error: &bt_core::BelltowerError,
-        finish_reason: &str,
-        latency_ms: u64,
-    ) -> Result<()> {
-        self.record_turn_failure_transition_with_reason_outcome(
-            session_id,
-            branch_id,
-            provider,
-            model_id,
-            turn_id,
-            terminal_results,
-            error,
-            finish_reason,
-            latency_ms,
-        )
-        .map(|_| ())
-    }
-
     #[allow(clippy::too_many_arguments)]
-    fn record_turn_failure_transition_with_reason_outcome(
+    pub(super) fn record_turn_failure_transition_with_reason(
         &self,
         session_id: SessionId,
         branch_id: bt_core::BranchId,
@@ -1016,20 +990,23 @@ impl BelltowerRuntime {
         }
     }
 
+    pub(super) fn drop_cancelled_queue(
+        &self,
+        session_id: SessionId,
+        branch_id: BranchId,
+    ) -> Result<()> {
+        let reason = "Dropped because the active turn was cancelled.";
+        self.drop_queued_messages(session_id, Some(branch_id), reason, reason, false)?;
+        Ok(())
+    }
+
     pub fn consume_post_turn_controls(
         &self,
         session: &SessionRecord,
         branch: &BranchRecord,
     ) -> Result<PostTurnControlAction> {
         if self.is_cancelled(session.session_id)? {
-            let reason = "Dropped because the active turn was cancelled.";
-            self.drop_queued_messages(
-                session.session_id,
-                Some(branch.branch_id),
-                reason,
-                reason,
-                false,
-            )?;
+            self.drop_cancelled_queue(session.session_id, branch.branch_id)?;
             return Ok(PostTurnControlAction::Stop);
         }
         if let Some(dispatch) = self.apply_pending_steers(session, branch)? {

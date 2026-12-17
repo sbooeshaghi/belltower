@@ -168,7 +168,7 @@ impl BelltowerRuntime {
                 bt_core::BelltowerError::InvalidState("abandoned turn has no start event".into())
             })?;
         let error = bt_core::BelltowerError::Runtime(failure.to_owned());
-        self.record_turn_failure_transition_with_reason(
+        let finish = self.record_turn_failure_transition_with_reason(
             session_id,
             branch_id,
             &turn.provider,
@@ -179,8 +179,7 @@ impl BelltowerRuntime {
             "interrupted_worker",
             0,
         )?;
-        self.record_related_turn_failure(session_id, branch_id, turn_id, &error)?;
-        Ok(())
+        self.settle_interrupted_turn(session_id, branch_id, turn_id, finish, &error)
     }
 
     fn repair_related_session_reply_settlements(&self) -> Result<()> {
