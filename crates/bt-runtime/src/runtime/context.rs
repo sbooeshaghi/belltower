@@ -164,27 +164,11 @@ impl BelltowerRuntime {
         branch_id: bt_core::BranchId,
         request: &bt_core::CompletionRequest,
     ) -> Result<(Option<i64>, Vec<bt_core::ContextMessageSourceRef>)> {
-        let context_messages =
-            self.load_context_messages_with_related_sessions(session_id, branch_id)?;
-        let ids = request
-            .messages
-            .iter()
-            .map(|m| m.message_id)
-            .collect::<std::collections::HashSet<_>>();
-        let selected = context_messages
-            .iter()
-            .filter(|r| ids.contains(&r.message.message_id));
-        let context_boundary_seq_id = selected.clone().filter_map(|r| r.visible_seq_id).max();
-        let message_sources = selected
-            .filter_map(|record| {
-                Some(bt_core::ContextMessageSourceRef {
-                    message_id: record.message.message_id,
-                    branch_id: record.source_branch_id?,
-                    seq_id: record.source_seq_id?,
-                })
-            })
-            .collect();
-        Ok((context_boundary_seq_id, message_sources))
+        let ids = request.messages.iter().map(|m| m.message_id).collect();
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?
+            .context_message_sources(session_id, branch_id, &ids)
     }
 
     pub fn messages(

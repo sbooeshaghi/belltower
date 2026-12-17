@@ -1081,6 +1081,54 @@ fn incoming_mail_recall_observes_claim_and_fork_boundaries() {
             .unwrap()
             .is_none()
     );
+
+    // Neither lookup should decode an unrelated receipt, even on the selected branch.
+    store
+        .connection
+        .execute(
+            "UPDATE events SET event_json='{}' WHERE event_id=?1",
+            [private_receipt.event_id.to_string()],
+        )
+        .unwrap();
+    let selected = std::collections::HashSet::from([
+        notified.message.context_message_id,
+        visible_wake.message.context_message_id,
+        ordinary[0].message.message_id,
+    ]);
+    let sources = |branch: &BranchRecord| {
+        let (boundary, refs) = store
+            .context_message_sources(recipient.session_id, branch.branch_id, &selected)
+            .unwrap();
+        assert!(refs.iter().all(|source| source.branch_id == root.branch_id));
+        (
+            boundary,
+            refs.into_iter()
+                .map(|source| source.seq_id)
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(
+        sources(&before_claim),
+        (Some(between_seq), vec![notified.source_seq_id, between_seq])
+    );
+    assert_eq!(
+        sources(&after_claim),
+        (
+            Some(visible_wake.visible_seq_id),
+            vec![
+                notified.source_seq_id,
+                between_seq,
+                visible_wake.source_seq_id
+            ]
+        )
+    );
+    assert!(
+        store
+            .context_message_sources(sender.session_id, sender_branch.branch_id, &selected)
+            .unwrap()
+            .1
+            .is_empty()
+    );
 }
 
 #[test]
@@ -7535,6 +7583,32 @@ fn branch_messages_include_parent_history_up_to_fork_point() {
             .collect::<Vec<_>>(),
         vec![None, Some(first.event_id), Some(child_event.event_id)]
     );
+
+    // A manifest needs only IDs and commit positions, even for a shortened tool result.
+    let mut selected = messages
+        .iter()
+        .map(|m| m.message_id)
+        .collect::<std::collections::HashSet<_>>();
+    if let EventPayload::MessageAppended { message } = &second.payload {
+        selected.insert(message.message_id);
+    }
+    store
+        .connection
+        .execute(
+            "UPDATE message_projection SET content_json='not a message'",
+            [],
+        )
+        .unwrap();
+    let (boundary, sources) = store
+        .context_message_sources(session.session_id, child.branch_id, &selected)
+        .unwrap();
+    assert_eq!(boundary, context[2].visible_seq_id);
+    assert_eq!(sources.len(), 2);
+    for (source, original) in sources.iter().zip(&context[1..]) {
+        assert_eq!(source.message_id, original.message.message_id);
+        assert_eq!(Some(source.branch_id), original.source_branch_id);
+        assert_eq!(Some(source.seq_id), original.source_seq_id);
+    }
 }
 
 #[test]

@@ -473,6 +473,13 @@ event, records `context.compacted`, and records a model-visible compaction
 attachment in the following context manifest. `bt-agent` only sees the
 prepared provider request; it does not decide or persist compaction.
 
+Each model request resolves source references from its selected message IDs.
+The store reads ordinary message positions without loading transcript bodies.
+It applies branch fork cutoffs to the selected mailbox receipts and resolutions.
+A wake becomes visible at its claim and points back to the original receipt.
+Preflight still reads original tool results to reconstruct file versions before
+restoring previews.
+
 The checkpoint records the last covered event, ordered retained message IDs
 and any shortened tool excerpts. Reopening a session restores that working
 view and appends later messages. Forks inherit only checkpoints visible at

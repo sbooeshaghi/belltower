@@ -484,6 +484,12 @@ pub fn apply_migrations(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_message_projection_session_branch ON message_projection(session_id, branch_id);
          CREATE INDEX IF NOT EXISTS idx_message_projection_id ON message_projection(session_id, message_id);
+         CREATE INDEX IF NOT EXISTS idx_related_context_id
+             ON related_session_message_projection(session_id, json_extract(message_json, '$.context_message_id'))
+             WHERE direction = 'received';
+         CREATE INDEX IF NOT EXISTS idx_related_resolution_id
+             ON events(session_id, CAST(json_extract(event_json, '$.payload.RelatedSessionMessageResolved.message_id') AS TEXT))
+             WHERE event_kind = 'session.related_message.resolved';
          CREATE INDEX IF NOT EXISTS idx_events_session_kind ON events(session_id, event_kind, seq_id);
          CREATE INDEX IF NOT EXISTS idx_raw_chunks_session ON raw_chunks(session_id, chunk_id);
          CREATE INDEX IF NOT EXISTS idx_raw_chunks_session_branch_turn ON raw_chunks(session_id, branch_id, turn_id, chunk_id);
