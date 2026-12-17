@@ -381,7 +381,7 @@ impl BelltowerRuntime {
             admitted.branch_id(),
             admitted.turn_id(),
         )?;
-        self.record_turn_failure_transition(
+        let finish = self.record_turn_failure_transition_with_outcome(
             admitted.session_id(),
             admitted.branch_id(),
             &provider,
@@ -392,24 +392,42 @@ impl BelltowerRuntime {
             0,
         )?;
 
-        if self
-            .record_related_turn_failure(
-                admitted.session_id(),
-                admitted.branch_id(),
-                admitted.turn_id(),
-                error,
-            )
-            .is_err()
-        {
-            // The turn is already terminal. Reconcile the idempotent atomic
-            // reply-pair settlement once in-process; startup recovery remains
-            // the backstop for a persistent storage failure.
-            self.record_related_turn_failure(
-                admitted.session_id(),
-                admitted.branch_id(),
-                admitted.turn_id(),
-                error,
-            )?;
+        self.settle_interrupted_turn(
+            admitted.session_id(),
+            admitted.branch_id(),
+            admitted.turn_id(),
+            finish,
+            error,
+        )
+    }
+
+    pub(super) fn settle_interrupted_turn(
+        &self,
+        session_id: SessionId,
+        branch_id: BranchId,
+        turn_id: TurnId,
+        finish: ActiveTurnFinishOutcome,
+        error: &bt_core::BelltowerError,
+    ) -> Result<()> {
+        // A committed cancellation wins even if the worker failed concurrently.
+        let settle = || {
+            if finish.cancelled {
+                self.record_related_turn_outcome(
+                    session_id,
+                    branch_id,
+                    turn_id,
+                    TurnRunStopReason::Cancelled,
+                )
+            } else {
+                self.record_related_turn_failure(session_id, branch_id, turn_id, error)
+            }
+        };
+        // Retry only the idempotent reply settlement. Startup handles a persistent failure.
+        if settle().is_err() {
+            settle()?;
+        }
+        if finish.cancelled {
+            self.drop_cancelled_queue(session_id, branch_id)?;
         }
         Ok(())
     }
