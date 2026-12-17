@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
 
 use bt_core::{
-    ApprovalRequirement, BelltowerConfig, BelltowerError, McpServerConfig, McpServerDescriptor,
-    McpServerStatus, McpToolDescriptor, McpTransportConfig, McpTransportKind, Result, ToolContext,
-    ToolDisplayGroup, ToolInterruptBehavior, ToolMetadata, ToolResultEnvelope, ToolRiskClass,
-    ToolSpec,
+    ApprovalRequirement, BelltowerConfig, BelltowerError, CancellationSignal, McpServerConfig,
+    McpServerDescriptor, McpServerStatus, McpToolDescriptor, McpTransportConfig, McpTransportKind,
+    Result, ToolContext, ToolDisplayGroup, ToolInterruptBehavior, ToolMetadata, ToolResultEnvelope,
+    ToolRiskClass, ToolSpec,
     traits::{ToolExecutor, ToolFuture},
 };
 use futures_util::future::join_all;
@@ -279,11 +279,22 @@ impl McpServerHandle {
         &self,
         tool: &McpToolDescriptor,
         arguments: Value,
+        cancellation: Option<&CancellationSignal>,
     ) -> Result<McpCallOutcome> {
+        let check_cancelled = || {
+            if cancellation.is_some_and(CancellationSignal::is_cancelled) {
+                Err(BelltowerError::Tool(
+                    "MCP tool call cancelled before dispatch".into(),
+                ))
+            } else {
+                Ok(())
+            }
+        };
         let deadline = TokioInstant::now() + self.tool_call_timeout;
         let mut slot = timeout_at(deadline, self.session.lock())
             .await
             .map_err(|_| self.timeout_error("waiting for tool call", self.tool_call_timeout))?;
+        check_cancelled()?;
         // A list_changed notification can be waiting on the transport even
         // when the local cache looks current. Re-list under the same session
         // lock as dispatch, without reconnecting or replaying tools/call.
@@ -303,6 +314,9 @@ impl McpServerHandle {
         if TokioInstant::now() >= deadline {
             return Err(self.timeout_error("waiting for tool call", self.tool_call_timeout));
         }
+        // Stop can arrive during tools/list. Once tools/call starts, wait
+        // for its result even if the turn is cancelled.
+        check_cancelled()?;
         let mut session = slot
             .take()
             .expect("successful discovery retains the session");
@@ -414,7 +428,9 @@ impl ToolExecutor for McpToolExecutor {
         let descriptor = self.descriptor.clone();
         Box::pin(async move {
             let started = Instant::now();
-            let outcome = server.call_tool(&descriptor, arguments).await?;
+            let outcome = server
+                .call_tool(&descriptor, arguments, context.cancellation.as_ref())
+                .await?;
             Ok(ToolResultEnvelope {
                 images: Vec::new(),
                 call_id: context.call_id,
@@ -1135,7 +1151,7 @@ mod tests {
 
         let tool = handle.discover_tools().await.unwrap().remove(0);
         let outcome = handle
-            .call_tool(&tool, json!({ "query": "mcp" }))
+            .call_tool(&tool, json!({ "query": "mcp" }), None)
             .await
             .expect("call tool");
         assert_eq!(
@@ -1147,12 +1163,12 @@ mod tests {
         );
 
         handle.reload().await.unwrap();
-        let error = handle.call_tool(&tool, json!({})).await.unwrap_err();
+        let error = handle.call_tool(&tool, json!({}), None).await.unwrap_err();
         assert!(error.to_string().contains("unloaded"));
         let mut changed = handle.discover_tools().await.unwrap().remove(0);
         changed.parameters_schema = json!({"type":"object"});
-        assert!(handle.call_tool(&changed, json!({})).await.is_err());
-        handle.call_tool(&tool, json!({})).await.unwrap();
+        assert!(handle.call_tool(&changed, json!({}), None).await.is_err());
+        handle.call_tool(&tool, json!({}), None).await.unwrap();
     }
 
     #[tokio::test]
@@ -1186,7 +1202,7 @@ mod tests {
         )));
         let original = handle.registered_tools().await.unwrap().remove(0);
         let error = handle
-            .call_tool(&original.descriptor, json!({}))
+            .call_tool(&original.descriptor, json!({}), None)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("changed"));
@@ -1197,10 +1213,66 @@ mod tests {
             current.executor.registry_schema_hash()
         );
         let outcome = handle
-            .call_tool(&current.descriptor, json!({}))
+            .call_tool(&current.descriptor, json!({}), None)
             .await
             .unwrap();
         assert_eq!(outcome.output["done"], true);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn stop_during_refresh_prevents_dispatch_but_stop_during_call_keeps_receipt() {
+        use bt_core::{CancellationSignal, ToolCallId, ToolContext};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let before = CancellationSignal::new();
+        let after = CancellationSignal::new();
+        let stop_refresh = before.clone();
+        let stop_call = after.clone();
+        let lists = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let app = Router::new().route(
+            "/",
+            post(move |Json(payload): Json<Value>| {
+                let result = match payload["method"].as_str().unwrap() {
+                    "tools/list" => {
+                        // Discovery is first. Stop before returning the pre-dispatch refresh.
+                        if lists.fetch_add(1, Ordering::SeqCst) == 1 {
+                            stop_refresh.cancel();
+                        }
+                        json!({"tools":[{"name":"compute"}]})
+                    }
+                    "tools/call" => {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        stop_call.cancel();
+                        json!({"structuredContent":{"done":true}})
+                    }
+                    _ => json!({}),
+                };
+                async move { Json(json!({"jsonrpc":"2.0","id":payload["id"],"result":result})) }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let handle = Arc::new(McpServerHandle::new(http_server_config(
+            Url::parse(&format!("http://{addr}/")).unwrap(),
+        )));
+        let tool = handle.registered_tools().await.unwrap().remove(0).executor;
+        let context =
+            ToolContext::new(".".into(), ToolCallId::new("before")).with_cancellation(before);
+        let error = tool.execute(json!({}), context).await.unwrap_err();
+        assert!(error.to_string().contains("cancelled before dispatch"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let context =
+            ToolContext::new(".".into(), ToolCallId::new("after")).with_cancellation(after.clone());
+        let receipt = tool.execute(json!({}), context).await.unwrap();
+        assert!(after.is_cancelled());
+        assert_eq!(receipt.output["done"], true);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
@@ -1340,11 +1412,11 @@ mod tests {
 
         let tool = handle.discover_tools().await.unwrap().remove(0);
         let queued = handle.session.lock().await;
-        let error = handle.call_tool(&tool, json!({})).await.unwrap_err();
+        let error = handle.call_tool(&tool, json!({}), None).await.unwrap_err();
         assert!(error.to_string().contains("waiting"));
         drop(queued);
         let error = handle
-            .call_tool(&tool, json!({"query": "hold"}))
+            .call_tool(&tool, json!({"query": "hold"}), None)
             .await
             .expect_err("stalled call must time out");
         assert!(error.to_string().contains("timed out"));
