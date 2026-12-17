@@ -3910,6 +3910,194 @@ fn exhausted_budget_blocks_resumed_approval_without_resolving_pending_work() {
 }
 
 #[test]
+fn renewing_root_releases_only_eligible_child_work_after_restart() {
+    let file = NamedTempFile::new().unwrap();
+    let open =
+        || BelltowerRuntime::open(BelltowerConfig::from_embedded().unwrap(), file.path()).unwrap();
+    let runtime = open();
+    let (root, rb) = runtime
+        .create_session(
+            "/tmp/project".into(),
+            ConnectionId::new("local"),
+            None,
+            SessionToolMode::Extended,
+            None,
+            None,
+        )
+        .unwrap();
+    let spawn = |name: &str| {
+        runtime
+            .spawn_child_session(
+                root.session_id,
+                rb.branch_id,
+                None,
+                name.into(),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+    };
+    let (pending, pb) = spawn("pending");
+    let (queued, qb) = spawn("queue");
+    let (stopped, sb) = spawn("operator");
+    let (limited, lb) = spawn("limited");
+    let (wake, wb) = spawn("wake");
+    let id = pending.session_id;
+    let call = ToolCallId::new("check");
+    let args = json!({"command":"printf approved"});
+    let UserMessageAdmission::Started(turn) = runtime
+        .admit_user_message(&pending, &pb, Message::text(Role::User, "run"))
+        .unwrap()
+    else {
+        panic!("expected a turn")
+    };
+    runtime
+        .record_tool_call_requested(
+            id,
+            pb.branch_id,
+            call.clone(),
+            "shell".into(),
+            args.clone(),
+            Some(turn.turn_id()),
+        )
+        .unwrap();
+    runtime
+        .record_approval_requested(
+            id,
+            pb.branch_id,
+            call.clone(),
+            "shell".into(),
+            Some(turn.turn_id()),
+        )
+        .unwrap();
+    runtime
+        .queue_message(
+            queued.session_id,
+            qb.branch_id,
+            Message::text(Role::User, "again"),
+        )
+        .unwrap();
+    runtime
+        .send_related_session_message(
+            root.session_id,
+            rb.branch_id,
+            None,
+            wake.session_id,
+            wb.branch_id,
+            RelatedSessionMessageKind::Instruction,
+            RelatedSessionDeliveryMode::Wake,
+            None,
+            "start".into(),
+            vec![],
+        )
+        .unwrap();
+    runtime
+        // Even a free-form human reason matching a budget marker must stay binding.
+        .cancel_session(stopped.session_id, sb.branch_id, "budget_exhausted")
+        .unwrap();
+    runtime
+        .configure_session_budget(
+            root.session_id,
+            rb.branch_id,
+            BudgetConfig {
+                max_cost_usd: Some(0.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        runtime
+            .record_active_turn_finished(
+                id,
+                pb.branch_id,
+                turn.turn_id(),
+                "local".into(),
+                "fixture".into(),
+                "awaiting_approval".into(),
+                Some("ToolCalls".into()),
+                1
+            )
+            .unwrap(),
+        BudgetEnforcementOutcome::Exhausted
+    );
+    for (child, branch) in [
+        (&queued, &qb),
+        (&stopped, &sb),
+        (&limited, &lb),
+        (&wake, &wb),
+    ] {
+        runtime
+            .configure_session_budget(
+                child.session_id,
+                branch.branch_id,
+                BudgetConfig {
+                    max_turns: (child == &limited).then_some(0),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(runtime.is_cancelled(child.session_id).unwrap());
+    }
+    assert!(runtime.is_cancelled(id).unwrap());
+    drop(runtime);
+    let runtime = open();
+    runtime
+        .configure_session_budget(root.session_id, rb.branch_id, BudgetConfig::default())
+        .unwrap();
+    drop(runtime);
+    let runtime = open();
+    assert!(runtime.is_cancelled(stopped.session_id).unwrap());
+    assert!(runtime.is_cancelled(limited.session_id).unwrap());
+    for child in [id, queued.session_id, wake.session_id] {
+        assert!(!runtime.is_cancelled(child).unwrap());
+        assert_eq!(
+            runtime
+                .events_of_kind(child, "session.cancel.cleared", None)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    for first in [true, false] {
+        assert_eq!(
+            runtime
+                .dispatch_next_queued_message(&queued)
+                .unwrap()
+                .is_some(),
+            first
+        );
+        assert_eq!(
+            runtime
+                .claim_next_related_session_message(wake.session_id)
+                .unwrap()
+                .is_some(),
+            first
+        );
+    }
+    let request = approval_request(id, "check", "shell", args);
+    let paused = runtime
+        .resumable_approval_call(id, call, "shell")
+        .unwrap()
+        .unwrap();
+    let approve = || {
+        runtime.bootstrap_resumed_approval_turn(
+            &paused,
+            &request,
+            ApprovalDecision::Approved {
+                decided_at: OffsetDateTime::now_utc(),
+                decided_by: "Mira".into(),
+                scope: ApprovalScope::Once,
+                source: ApprovalDecisionSource::Human,
+            },
+        )
+    };
+    approve().unwrap();
+    assert!(approve().is_err());
+    assert!(runtime.pending_approvals(id).unwrap().is_empty());
+}
+
+#[test]
 fn exact_input_resume_recovers_a_stop_committed_before_restart() {
     let config = BelltowerConfig::from_embedded().expect("config");
     let file = NamedTempFile::new().expect("tempfile");
@@ -6118,7 +6306,11 @@ fn related_session_wake_uses_child_settings_and_enters_model_context() {
             parent_branch.branch_id,
             None,
             true,
-            Some("later parent default".to_owned()),
+            Some(bt_context::BranchSummary {
+                summary: "later parent default".to_owned(),
+                files_read: vec![],
+                files_modified: vec![],
+            }),
         )
         .expect("activate a later parent default");
     let parent_event_count = runtime

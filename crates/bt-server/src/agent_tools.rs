@@ -97,7 +97,7 @@ impl ToolExecutor for SpawnAgentTool {
                     "approval_mode": {
                         "type": "string",
                         "enum": ["inherit", "auto", "prompt"],
-                        "description": "Child tool-approval policy. inherit (default) copies the parent session's mode; auto resolves every child approval as a recorded policy decision; prompt requires human approval."
+                        "description": "inherit (default) copies only inheritable automation. auto requests automatic approval for the child and its descendants and requires separate consent under a chat-only policy. prompt opts out."
                     }
                 },
                 "additionalProperties": false
@@ -144,22 +144,12 @@ impl ToolExecutor for SpawnAgentTool {
                 self.session_id,
                 self.branch_id,
             )?);
-            let child_auto_approval = match optional_string(&arguments, "approval_mode")
-                .as_deref()
-                .unwrap_or("inherit")
-            {
-                "inherit" => self
-                    .state
+            let child_auto_approval = bt_runtime::child_auto_approval(
+                &arguments,
+                self.state
                     .runtime
                     .child_inherits_auto_approval(self.session_id),
-                "auto" => true,
-                "prompt" => false,
-                value => {
-                    return Err(BelltowerError::Tool(format!(
-                        "unsupported approval_mode `{value}`; expected inherit, auto, or prompt"
-                    )));
-                }
-            };
+            )?;
             let budget = arguments
                 .get("budget")
                 .cloned()
@@ -184,6 +174,7 @@ impl ToolExecutor for SpawnAgentTool {
                         budget,
                         max_descendants,
                         dispatch: true,
+                        auto_approval: child_auto_approval,
                         ..Default::default()
                     },
                     bt_runtime::SpawnActor::AgentTool {
@@ -191,20 +182,6 @@ impl ToolExecutor for SpawnAgentTool {
                     },
                 )?;
             let receipt = receipt.expect("dispatched objective has a receipt");
-            if child_auto_approval {
-                self.state
-                    .runtime
-                    .set_session_approval_auto(child.session_id, true);
-                self.state.runtime.record_operator_command(
-                    child.session_id,
-                    child_branch.branch_id,
-                    "approval_mode".to_owned(),
-                    "approval_mode auto (from spawn)".to_owned(),
-                    "Child session approvals resolve automatically as recorded policy decisions."
-                        .to_owned(),
-                    true,
-                )?;
-            }
             let status = if let Some(admitted) = self
                 .state
                 .runtime

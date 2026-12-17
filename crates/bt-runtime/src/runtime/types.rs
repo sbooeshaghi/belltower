@@ -61,6 +61,7 @@ pub struct ChildSessionOptions {
     pub connection_id: Option<ConnectionId>,
     pub model_id: Option<String>,
     pub dispatch: bool,
+    pub auto_approval: bool,
     pub execution: Option<bt_core::SessionExecutionConfig>,
     pub budget: Option<BudgetConfig>,
     pub max_descendants: Option<u32>,

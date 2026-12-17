@@ -996,6 +996,7 @@ async fn spawn_session(
             connection_id: request.connection_id,
             model_id: request.model_id,
             dispatch,
+            auto_approval: false,
             execution: request.execution,
             budget: request.budget,
             max_descendants: request.max_descendants,
@@ -1195,7 +1196,7 @@ async fn create_branch(
     Path(session_id): Path<SessionId>,
     ApiJson(request): ApiJson<CreateBranchRequest>,
 ) -> Result<Json<CreateBranchResponse>, ApiError> {
-    let session = require_session(&state, session_id)?;
+    require_session(&state, session_id)?;
     let source_branch =
         require_branch(&state, session_id, request.from_branch_id, "source branch")?;
 
@@ -1210,24 +1211,8 @@ async fn create_branch(
         source_branch.branch_id,
         request.from_event_id,
         request.activate,
-        summary.as_ref().map(|summary| summary.summary.clone()),
+        summary,
     )?;
-
-    if let Some(summary) = summary {
-        state.runtime.record_branch_summary(
-            session.session_id,
-            branch.branch_id,
-            summary.summary,
-            summary.files_read,
-            summary.files_modified,
-        )?;
-    }
-
-    if request.activate {
-        state
-            .runtime
-            .activate_branch(session_id, branch.branch_id)?;
-    }
 
     Ok(Json(CreateBranchResponse { branch }))
 }

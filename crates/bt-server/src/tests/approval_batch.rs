@@ -324,3 +324,152 @@ async fn two_clients_resume_weather_batch_after_restart_and_export_both_results(
         .collect();
     assert_eq!(humans, [(winner, Some(&json!(true)))]);
 }
+
+#[tokio::test]
+async fn approved_spawn_uses_the_paused_route_and_explicit_child_policy() {
+    async fn model(
+        State(inputs): State<Arc<Mutex<Vec<Value>>>>,
+        Json(request): Json<Value>,
+    ) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+        let messages = request["messages"].as_array().unwrap();
+        let call = if messages.iter().any(|m| m["role"] == "tool") {
+            None
+        } else if messages
+            .iter()
+            .any(|m| m["content"].to_string().contains("Verify the count"))
+        {
+            Some(("shell", json!({"command":"printf verified"})))
+        } else {
+            Some((
+                "spawn_agent",
+                json!({"objective":"Verify the count","allow_shared_workspace":true,"approval_mode":"auto"}),
+            ))
+        };
+        inputs.lock().unwrap().push(request);
+        let (delta, finish) = match call {
+            Some((name, args)) => (
+                json!({"tool_calls":[{"index":0,"id":name,"type":"function","function":{"name":name,"arguments":args.to_string()}}]}),
+                "tool_calls",
+            ),
+            None => (json!({"content":"complete"}), "stop"),
+        };
+        Sse::new(futures_util::stream::iter(
+            [
+                json!({"choices":[{"delta":delta,"finish_reason":finish}]}).to_string(),
+                "[DONE]".to_owned(),
+            ]
+            .map(|c| Ok(Event::default().data(c))),
+        ))
+    }
+
+    let inputs = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let router = Router::new()
+        .route("/v1/models", get(|| async { Json(json!({"data":[]})) }))
+        .route("/v1/chat/completions", post(model))
+        .with_state(inputs.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1/", listener.local_addr().unwrap());
+    let service = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let next = spawn_mock_provider().await;
+    let mut config = config_for_mock_provider(&url);
+    let mut later = config
+        .connections
+        .iter()
+        .find(|c| c.id == ConnectionId::new("local"))
+        .unwrap()
+        .clone();
+    later.id = ConnectionId::new("later");
+    later.base_url = next.base_url.parse().unwrap();
+    config.connections.push(later);
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("spawn.sqlite");
+    let server = spawn_server_with_database_path(config.clone(), &db).await;
+    let api = api_client(&server);
+    let chat = api
+        .create_session(
+            &serde_json::from_value(json!({
+                "project_root":directory.path(),"connection_id":"local","model_id":"original",
+                "tool_mode":"extended"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let id = chat.session.session_id;
+    let branch = chat.branch.branch_id;
+    server
+        .runtime
+        .set_chat_approval_auto(id, branch, &"Lin".to_owned().try_into().unwrap(), true)
+        .unwrap();
+    api.send_message(
+        id,
+        &SendMessageRequest {
+            branch_id: branch,
+            message: Message::text(Role::User, "Delegate a check"),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        settle(&api, id).await,
+        SessionRuntimeState::WaitingOnApproval
+    );
+    let seq = server.approval_seq(id);
+    assert_eq!(server.runtime.list_sessions().unwrap().len(), 1);
+    server
+        .runtime
+        .update_session_settings(
+            id,
+            branch,
+            Some(ConnectionId::new("later")),
+            Some(Some("new-model".into())),
+            Some(SessionToolMode::Standard),
+            None,
+        )
+        .unwrap();
+    drop(server);
+    let server = spawn_server_with_database_path(config.clone(), &db).await;
+    server.request(&Client::new(),Method::POST,&format!("sessions/{id}/approve")).json(&json!({
+        "call_id":"spawn_agent","tool_name":"spawn_agent","request_seq":seq,
+        "decision":{"Approved":{"decided_at":time::OffsetDateTime::now_utc(),"decided_by":"Lin","scope":"Once","source":{"kind":"human"}}}
+    })).send().await.unwrap().error_for_status().unwrap();
+    let api = api_client(&server);
+    settle(&api, id).await;
+    let child = server
+        .runtime
+        .list_sessions()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.parent_session_id == Some(id))
+        .unwrap();
+    let cid = child.session_id;
+    assert_eq!(child.model_id, chat.session.model_id);
+    assert_eq!(child.connection_id, chat.session.connection_id);
+    assert_eq!(child.tool_mode, SessionToolMode::Extended);
+    settle(&api, cid).await;
+    let events = server.runtime.all_events(cid).unwrap();
+    assert_eq!(events[0].attributes["belltower.spawn.auto_approval"], true);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(&e.payload,EventPayload::ToolApprovalResolved {
+        decision:ApprovalDecision::Approved{source:ApprovalDecisionSource::Policy{rule},..},..
+    } if rule=="session_auto_approve"))
+    );
+    assert!(server.runtime.child_inherits_auto_approval(cid));
+    {
+        let sent = inputs.lock().unwrap();
+        assert!(sent.len() >= 4);
+        assert!(sent.iter().all(|r| r["model"] == "original"));
+        assert!(
+            sent.iter()
+                .any(|r| r["messages"].to_string().contains("verified"))
+        );
+    }
+    drop(server);
+    let reopened = spawn_server_with_database_path(config, &db).await;
+    assert!(reopened.runtime.session_approval_is_auto(id));
+    assert!(!reopened.runtime.child_inherits_auto_approval(id));
+    assert!(!reopened.runtime.session_approval_is_auto(cid));
+    service.abort();
+}
