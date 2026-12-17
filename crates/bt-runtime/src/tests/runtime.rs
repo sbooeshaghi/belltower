@@ -2792,8 +2792,8 @@ fn runtime_rejects_unconfigured_connection_before_settings_update() {
     assert_eq!(unchanged.settings_revision_id, session.settings_revision_id);
 }
 
-#[test]
-fn compact_branch_context_is_runtime_owned_and_records_event() {
+#[tokio::test]
+async fn compact_branch_context_is_runtime_owned_and_records_event() {
     let config = BelltowerConfig::from_embedded().expect("config");
     let file = NamedTempFile::new().expect("tempfile");
     let runtime = BelltowerRuntime::open(config, file.path()).expect("runtime");
@@ -2820,7 +2820,8 @@ fn compact_branch_context_is_runtime_owned_and_records_event() {
         .expect("latest message");
 
     let prepared = runtime
-        .compact_branch_context(&session, &branch, None, Vec::new(), None)
+        .compact_branch_context(&session, &branch, &Default::default(), &[])
+        .await
         .expect("compact branch context");
     let compaction = prepared.compaction.expect("forced compaction");
 
@@ -2888,8 +2889,8 @@ fn compact_branch_context_is_runtime_owned_and_records_event() {
     }
 }
 
-#[test]
-fn compact_branch_context_does_not_record_an_ineffective_compaction() {
+#[tokio::test]
+async fn compact_branch_context_does_not_record_an_ineffective_compaction() {
     let config = BelltowerConfig::from_embedded().expect("config");
     let file = NamedTempFile::new().expect("tempfile");
     let runtime = BelltowerRuntime::open(config, file.path()).expect("runtime");
@@ -2915,7 +2916,8 @@ fn compact_branch_context_does_not_record_an_ineffective_compaction() {
         .expect("latest message");
 
     let prepared = runtime
-        .compact_branch_context(&session, &branch, None, Vec::new(), None)
+        .compact_branch_context(&session, &branch, &Default::default(), &[])
+        .await
         .expect("compact branch context");
 
     assert!(prepared.compaction.is_none());
@@ -7542,8 +7544,8 @@ fn session_execution_reports_turn_start_provenance() {
     assert!(turn.resumed_after_approval);
 }
 
-#[test]
-fn pending_write_uses_the_observation_before_its_model_request() {
+#[tokio::test]
+async fn pending_write_uses_the_observation_before_its_model_request() {
     let db = NamedTempFile::new().unwrap();
     let runtime =
         BelltowerRuntime::open(BelltowerConfig::from_embedded().unwrap(), db.path()).unwrap();
@@ -7607,7 +7609,8 @@ fn pending_write_uses_the_observation_before_its_model_request() {
         .append_message(&session, &branch, Role::User, "Update the settings.")
         .unwrap();
     let prepared = runtime
-        .compact_branch_context(&session, &branch, None, Vec::new(), None)
+        .compact_branch_context(&session, &branch, &Default::default(), &[])
+        .await
         .unwrap();
     assert!(prepared.compaction.is_some());
     assert!(

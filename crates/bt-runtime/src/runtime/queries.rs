@@ -297,15 +297,33 @@ impl BelltowerRuntime {
     }
 
     pub fn freeze_task_evidence(&self, root: SessionId, directory: &std::path::Path) -> Result<()> {
+        self.read_export(|reader| reader.freeze_task_evidence(root, directory))
+    }
+
+    pub fn export_event_snapshot(
+        &self,
+        session_id: SessionId,
+    ) -> Result<(SessionRecord, Vec<EventEnvelope>)> {
+        self.read_export(|reader| reader.export_event_snapshot(session_id))
+    }
+
+    pub fn export_transcript_snapshot(
+        &self,
+        session_id: SessionId,
+    ) -> Result<(SessionRecord, Vec<Message>)> {
+        self.read_export(|reader| reader.export_transcript_snapshot(session_id))
+    }
+
+    fn read_export<T>(&self, read: impl FnOnce(&SqliteSessionStore) -> Result<T>) -> Result<T> {
         let store = self
             .store
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
         if let Some(reader) = store.independent_reader()? {
             drop(store);
-            reader.freeze_task_evidence(root, directory)
+            read(&reader)
         } else {
-            store.freeze_task_evidence(root, directory)
+            read(&store)
         }
     }
 

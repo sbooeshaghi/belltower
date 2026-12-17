@@ -9,12 +9,10 @@ use bt_agent::{
     ToolCallRequestDisposition, ToolLifecycleObserver, TurnApproval, TurnApprovalRequest, TurnLoop,
     TurnRequest, TurnToolCallRequest,
 };
-use bt_context::{SystemPromptBuilder, SystemPromptInput};
 use bt_core::{
     BelltowerError, BranchId, BranchRecord, CompletionDelta, CompletionRequest, CompletionSummary,
-    ConnectionDescriptor, FinishReason, InstructionDocument, Message, Result, Role, SessionId,
-    SessionRecord, TokenUsage, ToolResultEnvelope, ToolSpec, TurnId, TurnInstructionProvenance,
-    traits::Provider,
+    ConnectionDescriptor, FinishReason, Message, Result, Role, SessionId, SessionRecord,
+    TokenUsage, ToolResultEnvelope, TurnId, TurnInstructionProvenance, traits::Provider,
 };
 use bt_tools::BuiltInToolRegistry;
 use futures_util::StreamExt;
@@ -911,10 +909,9 @@ impl TurnOrchestrator<'_> {
                     // trigger decision for the build below.
                     let frame = self.runtime.context_frame(turn_session.session_id, current_branch.branch_id)?;
                     let tool_specs = frame.tool_specs(&tools);
-                    let built_system_prompt = build_turn_system_prompt(
-                        self.runtime,
+                    let built_system_prompt = self.runtime.session_prompt(
                         &turn_session,
-                        current_branch.branch_id, turn_id,
+                        current_branch.branch_id, Some(turn_id),
                         &tool_specs,
                         &instructions,
                     ).await?;
@@ -1363,76 +1360,6 @@ mod cancellation_tests {
 
         assert!(result.is_none(), "canonical cancellation must win the tie");
     }
-}
-
-#[derive(Clone, Debug)]
-struct BuiltTurnSystemPrompt {
-    prompt: String,
-    core_prompt: InstructionDocument,
-    provider_overlay: Option<InstructionDocument>,
-}
-
-async fn build_turn_system_prompt(
-    runtime: &BelltowerRuntime,
-    session: &SessionRecord,
-    branch: BranchId,
-    turn: TurnId,
-    tools: &[ToolSpec],
-    instructions: &[InstructionDocument],
-) -> Result<BuiltTurnSystemPrompt> {
-    let connection = runtime.connection(&session.connection_id).ok_or_else(|| {
-        BelltowerError::InvalidState(format!("connection `{}` not found", session.connection_id))
-    })?;
-    let core_prompt = runtime.core_prompt_document(tools);
-    let provider_overlay = runtime.provider_prompt_overlay(&connection.provider);
-
-    let surfaces = if tools.is_empty() {
-        vec![]
-    } else {
-        runtime
-            .workspace()
-            .validation(&session.project_root)
-            .await?
-    };
-    let mut prompt = SystemPromptBuilder::build_with_validation(
-        SystemPromptInput {
-            session,
-            provider_family: &connection.provider,
-            core_prompt: &core_prompt,
-            provider_overlay: provider_overlay.as_ref(),
-            instructions,
-            plan: runtime
-                .plan_for_prompt(session.session_id, branch, tools)?
-                .as_ref(),
-            tools,
-        },
-        &surfaces,
-    );
-
-    let model = session
-        .model_id
-        .as_deref()
-        .unwrap_or(&connection.default_model);
-    prompt.push_str(&format!("\n\nYou are {model} on connection {} for this turn. Earlier replies can come from other models. Verify their claims against the work.", connection.id));
-
-    if let Some(previous) = runtime.preceding_turn_model(session.session_id, branch, turn)?
-        && previous != model
-    {
-        prompt.push_str(&format!(" The preceding turn used {previous}."));
-    }
-
-    if session.parent_session_id.is_some() && tools.iter().any(|tool| tool.name == "spawn_agent") {
-        let remaining = runtime.remaining_descendants(session.session_id)?;
-        prompt.push_str(&format!(
-            "\nAt turn start, your remaining delegation allowance is {remaining}. Each new agent in your subtree uses one place."
-        ));
-    }
-
-    Ok(BuiltTurnSystemPrompt {
-        prompt,
-        core_prompt,
-        provider_overlay,
-    })
 }
 
 pub(crate) fn compaction_context_attachment(

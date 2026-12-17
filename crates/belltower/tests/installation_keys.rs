@@ -59,6 +59,48 @@ fn reply(home: &Path, args: &[&str], input: &str) -> Value {
 }
 
 #[test]
+fn unsupported_provider_login_rejects_before_collecting_any_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let _account = support::login(home);
+    for (provider, auth) in [
+        ("openai-chatgpt", "oauth_device_code"),
+        ("claude-cli", "api_key"),
+    ] {
+        std::fs::write(
+            home.join("config.toml"),
+            format!(
+                r#"[connections.external]
+provider = "{provider}"
+base_url = "http://127.0.0.1:1/v1"
+default_model = "external-model"
+auth_sources = ["auth_store"]
+auth_methods = [{{id="external",kind="{auth}",label="External"}}]
+"#
+            ),
+        )
+        .unwrap();
+        for mut args in [
+            vec!["provider", "connect", "external"],
+            vec!["setup", "--connection", "external", "--non-interactive"],
+        ] {
+            args.extend(["--api-key-command", "echo unexpected > collected"]);
+            let mut command = cli(home, &args);
+            command.current_dir(home);
+            let output = invoke(command, "");
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success());
+            assert!(
+                error.contains(provider) && error.contains("not implemented"),
+                "{error}"
+            );
+            assert!(!home.join("collected").exists());
+            assert!(!home.join("auth.json").exists());
+        }
+    }
+}
+
+#[test]
 fn installation_and_cli_share_keys_and_keep_fallback_sources_separate() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path();

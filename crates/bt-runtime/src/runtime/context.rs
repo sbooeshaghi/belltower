@@ -2,7 +2,16 @@
 use super::report_context::FinalReportProjection;
 use super::support::*;
 use super::*;
+use bt_context::{SystemPromptBuilder, SystemPromptInput};
+use bt_core::{BelltowerError, InstructionDocument};
 use std::time::Instant;
+
+#[derive(Clone, Debug)]
+pub struct SessionPrompt {
+    pub prompt: String,
+    pub core_prompt: InstructionDocument,
+    pub provider_overlay: Option<InstructionDocument>,
+}
 
 pub(super) fn related_context_message(message: &RelatedSessionMessage) -> Message {
     let text = if message.requests_reply() {
@@ -192,36 +201,45 @@ impl BelltowerRuntime {
         turn_id: Option<TurnId>,
         settings_revision_id: u64,
     ) -> Result<PreparedTurnContext> {
-        self.prepare_turn_context_with_options(
-            session,
+        let session = self.session_for_settings_revision(session, settings_revision_id)?;
+        let frame = self.context_frame(session.session_id, branch.branch_id)?;
+        self.prepare_branch_context(
+            &session,
             branch,
             system_prompt,
             tools,
             thinking,
             turn_id,
             settings_revision_id,
-            false,
+            bt_core::ContextCompactionPhase::PreTurn,
+            frame,
         )
     }
 
-    pub fn compact_branch_context(
+    pub async fn compact_branch_context(
         &self,
         session: &SessionRecord,
         branch: &BranchRecord,
-        system_prompt: Option<String>,
-        tools: Vec<ToolSpec>,
-        thinking: Option<ThinkingConfig>,
+        registry: &bt_tools::BuiltInToolRegistry,
+        instructions: &[InstructionDocument],
     ) -> Result<PreparedTurnContext> {
-        let settings_revision_id = self.current_settings_revision(session.session_id)?;
-        self.prepare_turn_context_with_options(
-            session,
+        let revision = self.current_settings_revision(session.session_id)?;
+        let session = self.session_for_settings_revision(session, revision)?;
+        let frame = self.context_frame(session.session_id, branch.branch_id)?;
+        let tools = frame.tool_specs(registry);
+        let built = self
+            .session_prompt(&session, branch.branch_id, None, &tools, instructions)
+            .await?;
+        self.prepare_branch_context(
+            &session,
             branch,
-            system_prompt,
+            Some(built.prompt),
             tools,
-            thinking,
             None,
-            settings_revision_id,
-            true,
+            None,
+            revision,
+            bt_core::ContextCompactionPhase::Manual,
+            frame,
         )
     }
 
@@ -248,33 +266,78 @@ impl BelltowerRuntime {
         Ok(docs)
     }
 
-    #[must_use]
-    pub fn core_prompt_document(&self, tools: &[ToolSpec]) -> bt_core::InstructionDocument {
-        self.instructions.core_prompt(!tools.is_empty())
-    }
-
-    pub fn plan_for_prompt(
+    /// Build the same prompt for token planning and execution. Manual
+    /// compaction has no admitted turn or per-turn delegation allowance.
+    pub async fn session_prompt(
         &self,
-        session_id: SessionId,
-        branch_id: BranchId,
+        session: &SessionRecord,
+        branch: BranchId,
+        turn: Option<TurnId>,
         tools: &[ToolSpec],
-    ) -> Result<Option<PlanInspection>> {
-        if tools.iter().any(|tool| tool.name == "plan") {
-            self.current_plan(session_id, branch_id)
+        instructions: &[InstructionDocument],
+    ) -> Result<SessionPrompt> {
+        let connection = self.connection(&session.connection_id).ok_or_else(|| {
+            BelltowerError::InvalidState(format!(
+                "connection `{}` not found",
+                session.connection_id
+            ))
+        })?;
+        let core_prompt = self.instructions.core_prompt(!tools.is_empty());
+        let provider_overlay = self.instructions.provider_overlay(&connection.provider);
+
+        let surfaces = if tools.is_empty() {
+            vec![]
         } else {
-            Ok(None)
+            self.workspace().validation(&session.project_root).await?
+        };
+        let plan = if tools.iter().any(|tool| tool.name == "plan") {
+            self.current_plan(session.session_id, branch)?
+        } else {
+            None
+        };
+        let mut prompt = SystemPromptBuilder::build_with_validation(
+            SystemPromptInput {
+                session,
+                provider_family: &connection.provider,
+                core_prompt: &core_prompt,
+                provider_overlay: provider_overlay.as_ref(),
+                instructions,
+                plan: plan.as_ref(),
+                tools,
+            },
+            &surfaces,
+        );
+
+        if let Some(turn) = turn {
+            let model = session
+                .model_id
+                .as_deref()
+                .unwrap_or(&connection.default_model);
+            prompt.push_str(&format!("\n\nYou are {model} on connection {} for this turn. Earlier replies can come from other models. Verify their claims against the work.", connection.id));
+
+            if let Some(previous) = self.preceding_turn_model(session.session_id, branch, turn)?
+                && previous != model
+            {
+                prompt.push_str(&format!(" The preceding turn used {previous}."));
+            }
+
+            if session.parent_session_id.is_some()
+                && tools.iter().any(|tool| tool.name == "spawn_agent")
+            {
+                let remaining = self.remaining_descendants(session.session_id)?;
+                prompt.push_str(&format!(
+                    "\nAt turn start, your remaining delegation allowance is {remaining}. Each new agent in your subtree uses one place."
+                ));
+            }
         }
+        Ok(SessionPrompt {
+            prompt,
+            core_prompt,
+            provider_overlay,
+        })
     }
 
-    #[must_use]
-    pub fn provider_prompt_overlay(
-        &self,
-        provider_family: &str,
-    ) -> Option<bt_core::InstructionDocument> {
-        self.instructions.provider_overlay(provider_family)
-    }
-
-    pub(super) fn prepare_turn_context_with_options(
+    fn prepare_branch_context(
         &self,
         session: &SessionRecord,
         branch: &BranchRecord,
@@ -283,12 +346,12 @@ impl BelltowerRuntime {
         thinking: Option<ThinkingConfig>,
         turn_id: Option<TurnId>,
         settings_revision_id: u64,
-        force_compaction: bool,
+        phase: bt_core::ContextCompactionPhase,
+        frame: ContextFrame,
     ) -> Result<PreparedTurnContext> {
-        let session = self.session_for_settings_revision(session, settings_revision_id)?;
         let (connection, model_id) =
             self.resolve_model(&session.connection_id, session.model_id.as_deref())?;
-        let execution = self.execution_for_settings(&session)?;
+        let execution = self.execution_for_settings(session)?;
         execution.validate_model(&connection, &model_id)?;
         let route = session.provider_endpoint.as_deref().and_then(|tag| {
             self.endpoint_cache()
@@ -311,7 +374,7 @@ impl BelltowerRuntime {
             );
         self.prepare_turn_context_for_resolved_settings(
             &assembler,
-            &session,
+            session,
             branch,
             connection,
             model_id,
@@ -320,12 +383,8 @@ impl BelltowerRuntime {
             thinking,
             turn_id,
             settings_revision_id,
-            if force_compaction {
-                bt_core::ContextCompactionPhase::Manual
-            } else {
-                bt_core::ContextCompactionPhase::PreTurn
-            },
-            self.context_frame(session.session_id, branch.branch_id)?,
+            phase,
+            frame,
             TurnContextCompactionInputs::default(),
         )
     }

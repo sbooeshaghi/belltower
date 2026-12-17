@@ -3402,6 +3402,80 @@ fn stale_resume_cannot_claim_a_newer_request_with_the_same_call_id() {
 }
 
 #[test]
+fn published_journal_reopens_with_pending_work_and_settings_intact() {
+    let file = NamedTempFile::new().unwrap();
+    let (mut session, branch) = sample_session();
+    session.provider_endpoint = Some("http://localhost:11434".into());
+    let sid = session.session_id;
+    let mut store = SqliteSessionStore::open(file.path()).unwrap();
+    store.create_session(&session, &branch).unwrap();
+    store
+        .append_event(&turn_started_event(&session, &branch, TurnId::new()))
+        .unwrap();
+    let events = store.load_all_events(sid).unwrap();
+    // v0.1.28 has the same tables and views, without these two indexes.
+    store
+        .connection
+        .execute_batch(
+            "DROP INDEX idx_related_context_id;
+             DROP INDEX idx_related_resolution_id;",
+        )
+        .unwrap();
+    drop(store);
+
+    let store = SqliteSessionStore::open(file.path()).unwrap();
+    assert_eq!(store.load_all_events(sid).unwrap(), events);
+    assert_eq!(
+        store
+            .load_session_inspection_metrics(sid)
+            .unwrap()
+            .active_turn_count,
+        1
+    );
+    let settings = store
+        .load_session_settings_revision(sid, session.settings_revision_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(settings.provider_endpoint, session.provider_endpoint);
+    assert_eq!(
+        store
+            .connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN
+                 ('idx_related_context_id','idx_related_resolution_id')",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn incompatible_session_layout_is_rejected_without_writing() {
+    let file = NamedTempFile::new().unwrap();
+    let (session, branch) = sample_session();
+    let mut store = SqliteSessionStore::open(file.path()).unwrap();
+    store.create_session(&session, &branch).unwrap();
+    store
+        .append_event(&turn_started_event(&session, &branch, TurnId::new()))
+        .unwrap();
+    store
+        .connection
+        .execute_batch(
+            "PRAGMA journal_mode=DELETE;
+             ALTER TABLE sessions DROP COLUMN provider_endpoint;",
+        )
+        .unwrap();
+    drop(store);
+
+    let before = fs::read(file.path()).unwrap();
+    let err = SqliteSessionStore::open(file.path()).expect_err("incompatible layout");
+    assert!(err.to_string().contains("unsupported journal schema"));
+    assert_eq!(fs::read(file.path()).unwrap(), before);
+}
+
+#[test]
 fn obsolete_tool_projection_is_rejected_before_the_journal_is_changed() {
     let file = NamedTempFile::new().unwrap();
     let old = rusqlite::Connection::open(file.path()).unwrap();
@@ -4123,14 +4197,13 @@ fn reconnecting_during_compaction_restores_the_activity_and_then_its_checkpoint(
         .unwrap(),
     );
     store.append_event(&checkpoint).unwrap();
-    // An older workspace may still be reading with its fallback-only index.
-    store.connection.execute_batch("DROP INDEX idx_events_chat_seq_v2;
-        CREATE INDEX idx_events_chat_seq ON events(session_id,seq_id) WHERE event_kind='context.compacted'
-        AND instr(json_extract(event_json,'$.payload.ContextCompacted.reason'),'summary=fallback_digest')").unwrap();
+    // Reopen must restore the index used by chat_window.
+    store
+        .connection
+        .execute_batch("DROP INDEX idx_events_chat_seq_v2")
+        .unwrap();
     drop(store);
     let store = SqliteSessionStore::open(db.path()).unwrap();
-    assert!(store.connection.prepare("SELECT seq_id FROM events INDEXED BY idx_events_chat_seq
-        WHERE event_kind='context.compacted' AND instr(json_extract(event_json,'$.payload.ContextCompacted.reason'),'summary=fallback_digest')").is_ok());
     let page = store.chat_window(sid, None).unwrap();
     let shown = page
         .events
@@ -5680,6 +5753,92 @@ fn export_legacy_bundle_contains_session_branches_messages_events_and_raw_chunks
     assert_eq!(bundle.messages.len(), 1);
     assert_eq!(bundle.events.len(), 3);
     assert_eq!(bundle.raw_chunks.len(), 1);
+}
+
+#[test]
+fn lightweight_exports_read_only_their_projection_in_a_stable_snapshot() {
+    let file = NamedTempFile::new().unwrap();
+    let mut writer = SqliteSessionStore::open(file.path()).unwrap();
+    let (session, branch) = sample_session();
+    let id = session.session_id;
+    writer.create_session(&session, &branch).unwrap();
+    let message = |branch_id, text| {
+        EventEnvelope::new(
+            id,
+            branch_id,
+            SpanKind::Agent,
+            EventPayload::MessageAppended {
+                message: Message::text(Role::User, text),
+            },
+        )
+    };
+    writer
+        .append_event(&message(branch.branch_id, "default"))
+        .unwrap();
+    let sibling = BranchRecord {
+        branch_id: bt_core::BranchId::new(),
+        is_default: false,
+        ..branch.clone()
+    };
+    writer.create_branch(&sibling).unwrap();
+    writer
+        .append_event(&message(sibling.branch_id, "sibling"))
+        .unwrap();
+    writer
+        .append_raw_chunk(
+            id,
+            branch.branch_id,
+            None,
+            None,
+            None,
+            "fixture",
+            "completion",
+            b"evidence",
+        )
+        .unwrap();
+
+    let reader = writer.independent_reader().unwrap().unwrap();
+    let bundle = reader.export_legacy_bundle(id).unwrap();
+    assert_eq!(bundle.messages.len(), 1);
+    assert_eq!(bundle.events.len(), 2);
+    assert_eq!(bundle.raw_chunks.len(), 1);
+    let (record, snapshot) = reader
+        .read_export_snapshot(id, || {
+            writer.append_event(&message(branch.branch_id, "newly committed"))?;
+            reader.load_all_events(id)
+        })
+        .unwrap();
+    assert_eq!(record, bundle.session);
+    assert_eq!(snapshot, bundle.events);
+    let (record, events) = reader.export_event_snapshot(id).unwrap();
+    let (_, transcript) = reader.export_transcript_snapshot(id).unwrap();
+    let current = writer.export_legacy_bundle(id).unwrap();
+    assert_eq!(
+        (record, events),
+        (current.session.clone(), current.events.clone())
+    );
+    assert_eq!(transcript, current.messages);
+    assert_eq!(current.events.len(), 3);
+    assert_eq!(current.messages.len(), 2);
+
+    // Poison the raw payload projection. Export readers must still produce
+    // their same views even though the full bundle cannot read this chunk.
+    writer
+        .connection
+        .execute(
+            "UPDATE raw_chunks SET received_at = 'invalid timestamp' WHERE session_id = ?1",
+            [id.to_string()],
+        )
+        .unwrap();
+    assert!(reader.export_legacy_bundle(id).is_err());
+    assert_eq!(
+        reader.export_event_snapshot(id).unwrap(),
+        (current.session.clone(), current.events)
+    );
+    assert_eq!(
+        reader.export_transcript_snapshot(id).unwrap(),
+        (current.session, transcript)
+    );
 }
 
 #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "bt-auth"
-description = "Credential storage, auth sources, and subscription login helpers for Belltower."
+description = "Credential storage, auth sources, and OpenSci account access for Belltower."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -38,5 +38,4 @@ keyring = { workspace = true, optional = true, features = ["windows-native"] }
 keyring = { workspace = true, optional = true }
 
 [dev-dependencies]
-axum.workspace = true
 temp-env.workspace = true

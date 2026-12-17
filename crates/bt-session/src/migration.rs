@@ -5,7 +5,7 @@ use std::collections::HashMap;
 const ACTIVE_TURN_REBUILD_MARKER: &str = "active_turn_projection_v1_rebuilt";
 const TURN_PROJECTION_REBUILD_MARKER: &str = "turn_projection_v1_rebuilt";
 
-const TOOL_AND_APPROVAL_PROJECTION_TABLES: &str = r#"
+pub const MIGRATIONS: &[&str] = &[r#"
 CREATE TABLE IF NOT EXISTS approval_projection (
     session_id      TEXT NOT NULL,
     call_id         TEXT NOT NULL,
@@ -35,9 +35,7 @@ CREATE TABLE IF NOT EXISTS tool_run_projection (
     updated_at      TEXT NOT NULL,
     PRIMARY KEY (session_id, call_id)
 );
-"#;
 
-pub const MIGRATIONS: &[&str] = &[r#"
 CREATE TABLE IF NOT EXISTS sessions (
     session_id      TEXT PRIMARY KEY,
     project_root    TEXT NOT NULL,
@@ -349,129 +347,89 @@ CREATE TABLE IF NOT EXISTS session_settings_revision_projection (
 );
 CREATE INDEX IF NOT EXISTS idx_session_settings_revision_projection_lookup
     ON session_settings_revision_projection(session_id, settings_revision_id);
+
+CREATE INDEX IF NOT EXISTS idx_message_projection_session_branch ON message_projection(session_id, branch_id);
+CREATE INDEX IF NOT EXISTS idx_message_projection_id ON message_projection(session_id, message_id);
+CREATE INDEX IF NOT EXISTS idx_related_context_id
+    ON related_session_message_projection(session_id, json_extract(message_json, '$.context_message_id'))
+    WHERE direction = 'received';
+CREATE INDEX IF NOT EXISTS idx_related_resolution_id
+    ON events(session_id, CAST(json_extract(event_json, '$.payload.RelatedSessionMessageResolved.message_id') AS TEXT))
+    WHERE event_kind = 'session.related_message.resolved';
+CREATE INDEX IF NOT EXISTS idx_events_session_kind ON events(session_id, event_kind, seq_id);
+CREATE INDEX IF NOT EXISTS idx_raw_chunks_session_branch_turn ON raw_chunks(session_id, branch_id, turn_id, chunk_id);
+CREATE INDEX IF NOT EXISTS idx_raw_chunks_session_branch_turn_call ON raw_chunks(session_id, branch_id, turn_id, llm_call_ordinal, chunk_id);
+CREATE INDEX IF NOT EXISTS idx_chat_pending_approval
+    ON approval_projection(session_id,requested_seq_id) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS idx_chat_pending_ask ON tool_run_projection(session_id,requested_seq_id)
+    WHERE status='requested' AND tool_name='ask';
 "#];
 
-pub fn apply_migrations(connection: &Connection) -> rusqlite::Result<()> {
-    // Old projections keyed only by provider call ID cannot isolate two sessions.
-    // Reject their journals before changing even the SQLite journal mode.
-    let obsolete: bool = connection.query_row(
-        "SELECT EXISTS (
-            SELECT 1 FROM sqlite_schema t
-            WHERE t.type='table' AND t.name IN ('approval_projection','tool_run_projection')
-              AND (SELECT count(*) FROM pragma_table_info(t.name)
-                   WHERE (name='session_id' AND pk=1) OR (name='call_id' AND pk=2)
-                     OR (name IN ('branch_id','turn_id','requested_seq_id') AND pk=0)) != 5
-        )",
-        [],
-        |row| row.get(0),
-    )?;
-    if obsolete {
-        return Err(rusqlite::Error::SqliteFailure(
+// v0.1.28 and current journals have the same tables. Compare declared columns
+// and keys rather than SQL spelling or column order (some columns were appended).
+// A foreign journal must be rejected before changing even its journal mode.
+fn journal_layout(db: &Connection) -> rusqlite::Result<HashMap<String, String>> {
+    db.prepare(
+        r#"SELECT s.name, (
+            SELECT json_group_array(json_array(name, type, "notnull", dflt_value, pk, hidden) ORDER BY name)
+            FROM pragma_table_xinfo(s.name)
+        ) FROM sqlite_schema s WHERE s.type='table' AND s.name NOT GLOB 'sqlite_*'
+        UNION ALL SELECT name, sql FROM sqlite_schema WHERE type IN ('view','trigger')"#,
+    )?
+    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+    .collect()
+}
+
+fn validate_journal(db: &Connection) -> rusqlite::Result<()> {
+    let unsupported = |what: &str| {
+        rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_SCHEMA),
-            Some("unsupported tool/approval journal schema; use a fresh journal".into()),
-        ));
+            Some(format!("unsupported {what} schema; use a fresh journal")),
+        )
+    };
+    if db
+        .prepare(
+            "SELECT 1 FROM pragma_application_id, pragma_user_version
+            WHERE application_id != 0 OR user_version != 0",
+        )?
+        .exists([])?
+    {
+        return Err(unsupported("journal"));
     }
-    // WAL + synchronous=NORMAL: with WAL, NORMAL fsyncs at checkpoints
-    // instead of every commit while remaining crash-consistent (a power loss
-    // can lose the tail of the WAL but never corrupts the database). The
-    // event log stays canonical: events are broadcast only after commit.
-    // FULL was measured at ~1 fsync per streamed delta transaction, which
-    // serialized every session on the store mutex.
-    connection.execute_batch(
-        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
-    )?;
+    if !db
+        .prepare("SELECT 1 FROM sqlite_schema LIMIT 1")?
+        .exists([])?
+    {
+        return Ok(());
+    }
+
+    // Ask SQLite for the expected layout from the same declarations used at creation.
+    let reference = Connection::open_in_memory()?;
+    create_schema(&reference)?;
+    let mut expected = journal_layout(&reference)?;
+    let actual = journal_layout(db)?;
+    for table in ["approval_projection", "tool_run_projection"] {
+        if actual.contains_key(table) && actual.get(table) != expected.get(table) {
+            return Err(unsupported("tool/approval journal"));
+        }
+    }
+    // This derived pair can be rebuilt from the event log on reopen.
+    if !actual.contains_key("execution_event_index")
+        && !actual.contains_key("execution_span_counts")
+    {
+        expected.remove("execution_event_index");
+        expected.remove("execution_span_counts");
+    }
+    if actual != expected {
+        return Err(unsupported("journal"));
+    }
+    Ok(())
+}
+
+fn create_schema(connection: &Connection) -> rusqlite::Result<()> {
     for migration in MIGRATIONS {
         connection.execute_batch(migration)?;
     }
-    connection.execute_batch(TOOL_AND_APPROVAL_PROJECTION_TABLES)?;
-    ensure_column(connection, "sessions", "model_id", "TEXT")?;
-    ensure_column(
-        connection,
-        "sessions",
-        "tool_mode",
-        "TEXT NOT NULL DEFAULT 'extended'",
-    )?;
-    ensure_column(
-        connection,
-        "sessions",
-        "settings_revision_id",
-        "INTEGER NOT NULL DEFAULT 1",
-    )?;
-    ensure_column(connection, "sessions", "parent_session_id", "TEXT")?;
-    ensure_column(connection, "sessions", "parent_branch_id", "TEXT")?;
-    ensure_column(connection, "sessions", "parent_turn_id", "TEXT")?;
-    ensure_column(
-        connection,
-        "approval_projection",
-        "request_fingerprint",
-        "TEXT",
-    )?;
-    ensure_column(
-        connection,
-        "approval_projection",
-        "request_snapshot_json",
-        "TEXT",
-    )?;
-    ensure_column(connection, "approval_projection", "resolution_json", "TEXT")?;
-    ensure_column(
-        connection,
-        "queued_message_projection",
-        "settings_revision_id",
-        "INTEGER NOT NULL DEFAULT 1",
-    )?;
-    ensure_column(
-        connection,
-        "steer_projection",
-        "settings_revision_id",
-        "INTEGER NOT NULL DEFAULT 1",
-    )?;
-    ensure_column(connection, "raw_chunks", "branch_id", "TEXT")?;
-    ensure_column(connection, "raw_chunks", "turn_id", "TEXT")?;
-    ensure_column(connection, "raw_chunks", "llm_call_ordinal", "INTEGER")?;
-    ensure_column(
-        connection,
-        "cost_summary_projection",
-        "unpriced_completion_count",
-        "INTEGER NOT NULL DEFAULT 0",
-    )?;
-    ensure_column(
-        connection,
-        "related_session_message_projection",
-        "settlement_event_id",
-        "TEXT",
-    )?;
-    ensure_column(
-        connection,
-        "related_session_message_projection",
-        "settlement_reply_message_id",
-        "TEXT",
-    )?;
-    ensure_column(
-        connection,
-        "related_session_message_projection",
-        "settlement_reply_kind",
-        "TEXT",
-    )?;
-    ensure_column(
-        connection,
-        "related_session_message_projection",
-        "settling_turn_id",
-        "TEXT",
-    )?;
-    ensure_column(
-        connection,
-        "related_session_message_projection",
-        "settlement_seq",
-        "INTEGER",
-    )?;
-    ensure_column(
-        connection,
-        "related_session_message_projection",
-        "settled_at",
-        "TEXT",
-    )?;
-    // Older readers explicitly select their fallback-only index by name. Leave
-    // it usable when a CLI and a running workspace share an existing journal.
     connection.execute_batch(&format!(
         "CREATE INDEX IF NOT EXISTS idx_events_chat_seq_v2
         ON events(session_id, seq_id) WHERE {};
@@ -481,123 +439,24 @@ pub fn apply_migrations(connection: &Connection) -> rusqlite::Result<()> {
          ON events(session_id, json_extract(event_json, '$.payload.MessageAppended.message.role'), seq_id) WHERE {}",
         crate::store::CHAT_INDEX_FILTER, crate::store::CHAT_STREAM_FILTER, crate::store::CHAT_MESSAGE_FILTER
     ))?;
+    connection.execute_batch(include_str!("store/controller_views.sql"))
+}
+
+pub fn apply_migrations(connection: &Connection) -> rusqlite::Result<()> {
+    validate_journal(connection)?;
+    // WAL + synchronous=NORMAL: with WAL, NORMAL fsyncs at checkpoints
+    // instead of every commit while remaining crash-consistent (a power loss
+    // can lose the tail of the WAL but never corrupts the database). The
+    // event log stays canonical: events are broadcast only after commit.
+    // FULL was measured at ~1 fsync per streamed delta transaction, which
+    // serialized every session on the store mutex.
     connection.execute_batch(
-        "CREATE INDEX IF NOT EXISTS idx_message_projection_session_branch ON message_projection(session_id, branch_id);
-         CREATE INDEX IF NOT EXISTS idx_message_projection_id ON message_projection(session_id, message_id);
-         CREATE INDEX IF NOT EXISTS idx_related_context_id
-             ON related_session_message_projection(session_id, json_extract(message_json, '$.context_message_id'))
-             WHERE direction = 'received';
-         CREATE INDEX IF NOT EXISTS idx_related_resolution_id
-             ON events(session_id, CAST(json_extract(event_json, '$.payload.RelatedSessionMessageResolved.message_id') AS TEXT))
-             WHERE event_kind = 'session.related_message.resolved';
-         CREATE INDEX IF NOT EXISTS idx_events_session_kind ON events(session_id, event_kind, seq_id);
-         CREATE INDEX IF NOT EXISTS idx_raw_chunks_session ON raw_chunks(session_id, chunk_id);
-         CREATE INDEX IF NOT EXISTS idx_raw_chunks_session_branch_turn ON raw_chunks(session_id, branch_id, turn_id, chunk_id);
-         CREATE INDEX IF NOT EXISTS idx_raw_chunks_session_branch_turn_call ON raw_chunks(session_id, branch_id, turn_id, llm_call_ordinal, chunk_id);
-         CREATE INDEX IF NOT EXISTS idx_queued_message_projection_pending ON queued_message_projection(session_id, status, source_seq);
-         CREATE INDEX IF NOT EXISTS idx_steer_projection_pending ON steer_projection(session_id, status, source_seq);
-         CREATE INDEX IF NOT EXISTS idx_session_settings_revision_projection_lookup ON session_settings_revision_projection(session_id, settings_revision_id);
-         CREATE INDEX IF NOT EXISTS idx_context_manifest_projection_session_branch_seq
-             ON context_manifest_projection(session_id, branch_id, recorded_seq_id);
-         CREATE TABLE IF NOT EXISTS related_session_message_projection (
-             session_id TEXT NOT NULL, message_id TEXT NOT NULL, direction TEXT NOT NULL,
-             event_id TEXT NOT NULL UNIQUE, counterpart_event_id TEXT NOT NULL,
-             source_session_id TEXT NOT NULL, source_branch_id TEXT NOT NULL,
-             caused_by_turn_id TEXT, destination_session_id TEXT NOT NULL,
-             destination_branch_id TEXT NOT NULL, kind TEXT NOT NULL,
-             delivery_mode TEXT NOT NULL, in_reply_to TEXT, message_json TEXT NOT NULL,
-             status TEXT NOT NULL, source_seq INTEGER NOT NULL, resulting_turn_id TEXT,
-             created_at TEXT NOT NULL, resolved_at TEXT, settlement_event_id TEXT,
-             settlement_reply_message_id TEXT, settlement_reply_kind TEXT,
-             settling_turn_id TEXT, settlement_seq INTEGER, settled_at TEXT,
-             PRIMARY KEY (session_id, message_id, direction)
-         );
-         CREATE INDEX IF NOT EXISTS idx_related_session_message_pending
-             ON related_session_message_projection(session_id, direction, status, source_seq);
-         CREATE INDEX IF NOT EXISTS idx_related_session_message_peer
-             ON related_session_message_projection(session_id, source_session_id, destination_session_id, source_seq);
-         CREATE TABLE IF NOT EXISTS session_budget_projection (
-             session_id TEXT PRIMARY KEY,
-             max_wall_clock_seconds INTEGER,
-             max_tokens INTEGER,
-             max_turns INTEGER,
-             max_cost_usd REAL,
-             tokens_used INTEGER NOT NULL DEFAULT 0,
-             turns_used INTEGER NOT NULL DEFAULT 0,
-             elapsed_seconds INTEGER NOT NULL DEFAULT 0,
-             cost_used_usd REAL,
-             updated_at TEXT NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS session_settings_revision_projection (
-             session_id TEXT NOT NULL,
-             settings_revision_id INTEGER NOT NULL,
-             connection_id TEXT NOT NULL,
-             model_id TEXT,
-             tool_mode TEXT NOT NULL,
-             updated_at TEXT NOT NULL,
-             PRIMARY KEY (session_id, settings_revision_id)
-         );
-         CREATE TABLE IF NOT EXISTS context_manifest_projection (
-             session_id TEXT NOT NULL,
-             branch_id TEXT NOT NULL,
-             turn_id TEXT NOT NULL,
-             llm_call_ordinal INTEGER NOT NULL,
-             provider TEXT NOT NULL,
-             model TEXT NOT NULL,
-             settings_revision_id INTEGER NOT NULL DEFAULT 1,
-             context_boundary_seq_id INTEGER,
-             message_count INTEGER NOT NULL,
-             tool_count INTEGER NOT NULL,
-             attachment_count INTEGER NOT NULL DEFAULT 0,
-             compacted INTEGER NOT NULL DEFAULT 0,
-             manifest_json TEXT NOT NULL,
-             recorded_event_id TEXT NOT NULL,
-             recorded_seq_id INTEGER NOT NULL,
-             recorded_at TEXT NOT NULL,
-             PRIMARY KEY (session_id, turn_id, llm_call_ordinal)
-         );",
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
     )?;
-    ensure_column(connection, "sessions", "provider_endpoint", "TEXT")?;
-    ensure_column(
-        connection,
-        "session_settings_revision_projection",
-        "provider_endpoint",
-        "TEXT",
-    )?;
-    connection.execute(
-        "UPDATE sessions SET settings_revision_id = 1 WHERE settings_revision_id <= 0",
-        [],
-    )?;
-    connection.execute(
-        "UPDATE queued_message_projection
-         SET settings_revision_id = 1
-         WHERE settings_revision_id <= 0",
-        [],
-    )?;
-    connection.execute(
-        "UPDATE steer_projection
-         SET settings_revision_id = 1
-         WHERE settings_revision_id <= 0",
-        [],
-    )?;
-    connection.execute(
-        "DELETE FROM session_settings_revision_projection
-         WHERE settings_revision_id <= 0",
-        [],
-    )?;
-    connection.execute(
-        "INSERT OR IGNORE INTO session_settings_revision_projection (
-             session_id, settings_revision_id, connection_id, model_id, tool_mode, updated_at, provider_endpoint
-         )
-         SELECT session_id, settings_revision_id, connection_id, model_id, tool_mode, updated_at, provider_endpoint
-         FROM sessions",
-        [],
-    )?;
-    connection.execute_batch("CREATE INDEX IF NOT EXISTS idx_chat_pending_approval
-        ON approval_projection(session_id,requested_seq_id) WHERE status='pending';
-        CREATE INDEX IF NOT EXISTS idx_chat_pending_ask ON tool_run_projection(session_id,requested_seq_id)
-        WHERE status='requested' AND tool_name='ask'")?;
-    connection.execute_batch(include_str!("store/controller_views.sql"))?;
+    // An interrupted first open must never leave a partial layout.
+    let tx = connection.unchecked_transaction()?;
+    create_schema(&tx)?;
+    tx.commit()?;
     backfill_workspace_fork_boundaries(connection)?;
     if !migration_marker_exists(connection, ACTIVE_TURN_REBUILD_MARKER)? {
         rebuild_active_turn_projection(connection)?;
@@ -786,33 +645,4 @@ fn rebuild_turn_projection(connection: &Connection) -> rusqlite::Result<()> {
             Err(error)
         }
     }
-}
-
-fn table_has_column(connection: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
-    let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
-    let mut rows = statement.query([])?;
-    while let Some(row) = rows.next()? {
-        let name: String = row.get(1)?;
-        if name == column {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn ensure_column(
-    connection: &Connection,
-    table: &str,
-    column: &str,
-    definition: &str,
-) -> rusqlite::Result<()> {
-    if table_has_column(connection, table, column)? {
-        return Ok(());
-    }
-
-    connection.execute(
-        &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
-        [],
-    )?;
-    Ok(())
 }

@@ -111,16 +111,41 @@ pub trait LegacySessionExporter {
     fn export_legacy_bundle(&self, session_id: SessionId) -> Result<LegacySessionExportBundle>;
 }
 
+impl SqliteSessionStore {
+    /// Canonical events for JSONL, including evidence references.
+    pub fn export_event_snapshot(
+        &self,
+        session_id: SessionId,
+    ) -> Result<(SessionRecord, Vec<EventEnvelope>)> {
+        self.read_export_snapshot(session_id, || self.load_all_events(session_id))
+    }
+
+    /// The default branch's transcript and its session metadata at one journal revision.
+    pub fn export_transcript_snapshot(
+        &self,
+        session_id: SessionId,
+    ) -> Result<(SessionRecord, Vec<Message>)> {
+        self.read_export_snapshot(session_id, || {
+            let branches = self.load_branches(session_id)?;
+            self.load_messages(session_id, export_message_branch(&branches))
+        })
+    }
+}
+
+fn export_message_branch(branches: &[BranchRecord]) -> Option<BranchId> {
+    branches
+        .iter()
+        .find(|branch| branch.is_default)
+        .map(|branch| branch.branch_id)
+}
+
 impl LegacySessionExporter for SqliteSessionStore {
     fn export_legacy_bundle(&self, session_id: SessionId) -> Result<LegacySessionExportBundle> {
         let session = self
             .load_session(session_id)?
             .ok_or_else(|| BelltowerError::InvalidState("session not found".to_owned()))?;
         let branches = self.load_branches(session_id)?;
-        let message_branch_id = branches
-            .iter()
-            .find(|branch| branch.is_default)
-            .map(|branch| branch.branch_id);
+        let message_branch_id = export_message_branch(&branches);
         let messages = self.load_messages(session_id, message_branch_id)?;
         let events = self.load_all_events(session_id)?;
         let raw_chunks = self.load_all_raw_chunks(session_id)?;
