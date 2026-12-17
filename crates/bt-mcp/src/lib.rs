@@ -465,7 +465,10 @@ impl HttpSession {
         };
 
         Ok(Self {
-            client: HttpClient::new(),
+            client: HttpClient::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|error| BelltowerError::Protocol(error.without_url().to_string()))?,
             base_url: base_url.clone(),
             headers: build_header_map(headers)?,
             next_id: 1,
@@ -523,6 +526,28 @@ impl HttpSession {
         let id = self.next_id;
         self.next_id += 1;
         let response = self
+            .post(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": method,
+                "params": params,
+            }))
+            .await?;
+        decode_http_rpc_response(response, id).await
+    }
+
+    async fn notify(&self, method: &str, params: Value) -> Result<()> {
+        self.post(json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params,
+        }))
+        .await?;
+        Ok(())
+    }
+
+    async fn post(&self, payload: Value) -> Result<reqwest::Response> {
+        let response = self
             .client
             .post(self.base_url.clone())
             .headers(self.headers.clone())
@@ -530,39 +555,21 @@ impl HttpSession {
                 reqwest::header::ACCEPT,
                 "application/json, text/event-stream",
             )
-            .json(&json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "method": method,
-                "params": params,
-            }))
+            .json(&payload)
             .send()
             .await
-            .map_err(|error| BelltowerError::Protocol(error.without_url().to_string()))?
-            .error_for_status()
             .map_err(|error| BelltowerError::Protocol(error.without_url().to_string()))?;
-        decode_http_rpc_response(response, id).await
-    }
-
-    async fn notify(&self, method: &str, params: Value) -> Result<()> {
-        self.client
-            .post(self.base_url.clone())
-            .headers(self.headers.clone())
-            .header(
-                reqwest::header::ACCEPT,
-                "application/json, text/event-stream",
-            )
-            .json(&json!({
-                "jsonrpc": "2.0",
-                "method": method,
-                "params": params,
-            }))
-            .send()
-            .await
-            .map_err(|error| BelltowerError::Protocol(error.without_url().to_string()))?
+        // A redirect could forward approved arguments or custom credentials
+        // to a different destination. Even a 3xx without Location is invalid.
+        if response.status().is_redirection() {
+            return Err(BelltowerError::Protocol(format!(
+                "MCP HTTP redirect refused ({}). Configure the final server URL.",
+                response.status()
+            )));
+        }
+        response
             .error_for_status()
-            .map_err(|error| BelltowerError::Protocol(error.without_url().to_string()))?;
-        Ok(())
+            .map_err(|error| BelltowerError::Protocol(error.without_url().to_string()))
     }
 }
 
@@ -1137,6 +1144,56 @@ mod tests {
 
         let descriptor = handle.descriptor().await;
         assert!(matches!(descriptor.status, McpServerStatus::Ready));
+    }
+
+    #[tokio::test]
+    async fn mcp_refuses_redirects_for_calls_and_notifications() {
+        use axum::http::StatusCode;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let forwarded = Arc::new(AtomicUsize::new(0));
+        let attempts = forwarded.clone();
+        let app = Router::new()
+            .route(
+                "/",
+                post(|| async {
+                    (
+                        StatusCode::TEMPORARY_REDIRECT,
+                        [(header::LOCATION, "/other")],
+                    )
+                }),
+            )
+            .route(
+                "/other",
+                post(move || async move {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({"jsonrpc":"2.0","id":1,"result":{}}))
+                }),
+            )
+            .route(
+                "/no-location",
+                post(|| async { StatusCode::MULTIPLE_CHOICES }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for path in ["/", "/no-location"] {
+            let config = http_server_config(Url::parse(&format!("http://{addr}{path}")).unwrap());
+            let mut session = super::HttpSession::new(&config).unwrap();
+            let error = session
+                .call_tool("echo", json!({"text":"private"}))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("redirect refused"));
+            let error = session
+                .notify("notifications/initialized", json!({}))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("redirect refused"));
+        }
+        assert_eq!(forwarded.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
