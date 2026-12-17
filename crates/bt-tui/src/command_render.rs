@@ -94,6 +94,9 @@ fn provider_guidance(inspection: &bt_core::StatusInspection, id: &ConnectionId) 
         .unwrap_or_default();
     let remedy = match state {
         Ready => "",
+        CatalogUnavailable => {
+            "\nSend a message to check the configured model, or choose another provider with /use."
+        }
         ConfiguredModelUnavailable => "\nChoose an available model for this chat with /model.",
         MissingAuth | UnsupportedAuthMethod => {
             "\nCheck credentials on the host or switch providers with /use."
