@@ -1347,38 +1347,42 @@ async fn approve_tool(
                 return Err(error.into());
             }
         };
-        let turn_session = resumable.session.clone();
-        let connection = state
-            .runtime
-            .connection(&turn_session.connection_id)
-            .ok_or_else(|| {
-                bt_core::BelltowerError::Config(format!(
-                    "connection `{}` is not configured",
-                    turn_session.connection_id
-                ))
-            })?;
-        let model_id = turn_session
-            .model_id
-            .clone()
-            .unwrap_or_else(|| connection.default_model.clone());
-        let resumed_turn_span = session_scope_span(&turn_session, branch.branch_id);
         let work_state = state.clone();
         detach_turn_work(
             &state,
-            turn_session.session_id,
+            session_id,
             branch.branch_id,
             resumed.turn_id(),
-            run_resumed_approval_turn(
-                work_state,
-                turn_session,
-                branch,
-                connection,
-                model_id,
-                resumed,
-                resumable,
-                decision,
-            )
-            .instrument(resumed_turn_span),
+            |claims| async move {
+                let turn_session = resumable.session.clone();
+                let connection = work_state
+                    .runtime
+                    .connection(&turn_session.connection_id)
+                    .ok_or_else(|| {
+                        bt_core::BelltowerError::Config(format!(
+                            "connection `{}` is not configured",
+                            turn_session.connection_id
+                        ))
+                    })?;
+                let model_id = turn_session
+                    .model_id
+                    .clone()
+                    .unwrap_or_else(|| connection.default_model.clone());
+                let resumed_turn_span = session_scope_span(&turn_session, branch.branch_id);
+                run_resumed_approval_turn(
+                    work_state,
+                    turn_session,
+                    branch,
+                    connection,
+                    model_id,
+                    resumed,
+                    resumable,
+                    decision,
+                    Some(claims),
+                )
+                .instrument(resumed_turn_span)
+                .await
+            },
         );
 
         Ok(StatusCode::ACCEPTED)
@@ -1397,6 +1401,7 @@ async fn run_resumed_approval_turn(
     resumed: bt_runtime::AdmittedTurn,
     resumable: bt_runtime::ResumableToolCall,
     decision: bt_core::ApprovalDecision,
+    claims: Option<TurnClaimUpdates>,
 ) -> Result<(), ApiError> {
     let cancellation_guard = state.runtime.begin_active_turn_cancellation(
         turn_session.session_id,
@@ -1543,7 +1548,7 @@ async fn run_resumed_approval_turn(
         }
         return Ok(());
     }
-    run_session_turn(&state, &turn_session, &branch, resumed).await?;
+    run_session_turn(&state, &turn_session, &branch, resumed, claims).await?;
     Ok(())
 }
 
@@ -2473,51 +2478,54 @@ fn sse_event_for(event: bt_core::EventEnvelope) -> Event {
         .data(payload)
 }
 
+type TurnClaimUpdates = tokio::sync::watch::Sender<(bt_core::BranchId, TurnId)>;
+
 pub(crate) async fn run_session_turn(
     state: &AppState,
     session: &SessionRecord,
     branch: &BranchRecord,
     admitted_turn: bt_runtime::AdmittedTurn,
+    claims: Option<TurnClaimUpdates>,
 ) -> Result<bt_runtime::TurnRunOutcome, ApiError> {
+    let request = TurnRunRequest::new(session.clone(), branch.clone(), admitted_turn)?;
+    let request = match claims {
+        Some(updates) => request.with_claim_updates(updates),
+        None => request,
+    };
     let adapters = ServerTurnAdapters {
         state: state.clone(),
     };
     state
         .runtime
         .turn_orchestrator()
-        .run_session_turns(
-            &adapters,
-            TurnRunRequest::new(session.clone(), branch.clone(), admitted_turn)?,
-        )
+        .run_session_turns(&adapters, request)
         .await
         .map_err(ApiError::from)
 }
 
-/// Runs admitted-turn work on a detached task so a client disconnect can
-/// never abort a turn mid-flight. The watchdog guarantees the task cannot
-/// leave the session claimed: on panic/abort (and as a backstop on error
-/// paths the orchestrator already records) it force-transitions the turn to
-/// failed; a transition rejected because the turn is already terminal is
-/// expected and logged at debug.
-pub(crate) fn detach_turn_work<F>(
+/// Keep the worker alive across client disconnects. Recover its last exact
+/// claim if it exits before recording a terminal transition.
+pub(crate) fn detach_turn_work<F, Fut>(
     state: &AppState,
     session_id: SessionId,
     branch_id: bt_core::BranchId,
-    turn_id: bt_core::TurnId,
+    turn_id: TurnId,
     work: F,
 ) where
-    F: std::future::Future<Output = Result<(), ApiError>> + Send + 'static,
+    F: FnOnce(TurnClaimUpdates) -> Fut,
+    Fut: std::future::Future<Output = Result<(), ApiError>> + Send + 'static,
 {
-    let worker = tokio::spawn(work);
+    let (updates, claim) = tokio::sync::watch::channel((branch_id, turn_id));
+    let worker = tokio::spawn(work(updates));
     let watchdog_state = state.clone();
     tokio::spawn(async move {
-        let failure_reason = match worker.await {
+        let outcome = worker.await;
+        let (branch_id, turn_id) = *claim.borrow();
+        let failure_reason = match outcome {
             Ok(Ok(())) => return,
             Ok(Err(error)) => {
                 tracing::error!(
-                    %session_id,
-                    %turn_id,
-                    error = %error.0,
+                    %session_id, %turn_id, error = %error.0,
                     "detached turn task ended with failure"
                 );
                 "turn task ended with unrecorded failure".to_owned()
@@ -2532,32 +2540,15 @@ pub(crate) fn detach_turn_work<F>(
                 format!("turn task {reason}")
             }
         };
-        let error = bt_core::BelltowerError::Runtime(failure_reason);
-        if let Err(record_error) = watchdog_state.runtime.record_turn_failure_transition(
+        if let Err(error) = watchdog_state.runtime.recover_abandoned_turn(
             session_id,
             branch_id,
-            "unknown",
-            "unknown",
             turn_id,
-            Vec::new(),
-            &error,
-            0,
+            &failure_reason,
         ) {
-            tracing::debug!(
-                %session_id,
-                %turn_id,
-                "turn failure already recorded or turn no longer active: {record_error}"
-            );
-        }
-        if let Err(settlement_error) = watchdog_state
-            .runtime
-            .record_related_turn_failure(session_id, branch_id, turn_id, &error)
-        {
             tracing::error!(
-                %session_id,
-                %turn_id,
-                error = %settlement_error,
-                "failed to settle related-session obligations after detached turn failure"
+                %session_id, %turn_id, %error,
+                "failed to recover an abandoned turn"
             );
         }
     });
@@ -2575,18 +2566,14 @@ pub(crate) fn detach_session_turn(
     let turn_id = admitted_turn.turn_id();
     let session_span = session_scope_span(&session, branch_id);
     let work_state = state.clone();
-    detach_turn_work(
-        state,
-        session_id,
-        branch_id,
-        turn_id,
+    detach_turn_work(state, session_id, branch_id, turn_id, |claims| {
         async move {
-            run_session_turn(&work_state, &session, &branch, admitted_turn)
+            run_session_turn(&work_state, &session, &branch, admitted_turn, Some(claims))
                 .await
                 .map(|_| ())
         }
-        .instrument(session_span),
-    );
+        .instrument(session_span)
+    });
 }
 
 #[cfg(test)]

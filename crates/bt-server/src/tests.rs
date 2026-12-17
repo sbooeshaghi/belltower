@@ -2,6 +2,7 @@
 
 mod approval_batch;
 mod terminal;
+mod turn_watchdog;
 
 use super::{
     AppState, build_app, build_session_system_prompt_with_provenance, build_tool_registry,
@@ -10673,6 +10674,7 @@ async fn cancellation_before_approval_worker_start_never_executes_the_side_effec
         resumed,
         resumable,
         decision,
+        None,
     )
     .await
     .expect("cancelled resumed work settles truthfully");
