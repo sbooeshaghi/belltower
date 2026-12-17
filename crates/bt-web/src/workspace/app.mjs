@@ -387,26 +387,27 @@ function reasoningDetails(event, text, query, recorded, summary, exact) {
 
 const validName = name => /^[\p{L}\p{N} ._-]{1,64}$/u.test(name);
 const replyDraftPrefix = 'belltower.reply-draft.v1.';
+const fileTabsPrefix = 'belltower.file-tabs.v1.';
 
-function clearStoredReplyDrafts() {
+function clearStoredWorkspaceDrafts() {
   try {
     for (const key of Object.keys(sessionStorage)) {
-      if (key.startsWith(replyDraftPrefix)) sessionStorage.removeItem(key);
+      if (key.startsWith(replyDraftPrefix) || key.startsWith(fileTabsPrefix)) sessionStorage.removeItem(key);
     }
   } catch {}
 }
 
-async function connect(hosted, desktop, subject) {
+async function connect(hosted, desktop, subject, onExpired) {
   let connected = false;
   const client = liveClient(null, () => {
-    if (hosted) clearStoredReplyDrafts();
+    if (hosted) { clearStoredWorkspaceDrafts(); onExpired(); }
     // A failed initial listing must settle on Retry instead of reloading the same failed request.
     if (connected) { connected = false; location.reload(); }
   }, hosted ? '/w/'+encodeURIComponent(hosted.space) : '', hosted?.account.subject);
   async function enter(name) {
     const chatListPath = '/chats?' + new URLSearchParams({activity_for:name});
-    const listChats = async () => {
-      const directory = hosted && !hosted.chat_only && (location.hash.startsWith('#dm/') || location.hash === '#new-chat');
+    const listChats = async (forceWorkspace = false) => {
+      const directory = !forceWorkspace && hosted && !hosted.chat_only && (location.hash.startsWith('#dm/') || location.hash === '#new-chat');
       const listing = await client.json(chatListPath + (directory ? '&view=directory' : ''));
       const empty = new Set(listing.empty);
       for (const session of listing.sessions) {
@@ -438,7 +439,8 @@ async function start() {
   const textOnly = Boolean(hosted?.text_only);
   const guest = Boolean(hosted?.chat_only);
   if (guest && location.hash === '#new-chat') history.replaceState(null, '', location.pathname+location.search);
-  const live = mode.live ? await connect(hosted, mode.desktop, mode.subject) : null;
+  let clearedWorkspaceDrafts = false;
+  const live = mode.live ? await connect(hosted, mode.desktop, mode.subject, () => { clearedWorkspaceDrafts = true; }) : null;
   const desktopFolders = mode.desktop && mode.host_folders;
   const toolClient = textOnly || (mode.model_only && !desktopFolders) ? null : live;
   const recordedRoster = view => view?.events.findLast(e => e.payload.SessionParticipantsRecorded)?.payload.SessionParticipantsRecorded.participants;
@@ -489,21 +491,30 @@ async function start() {
 
   const sessionPositions = new Map();
   const drafts = new Map();
-  // Keep the live composer and its request in memory. Only unsent text accompanies a tab navigation.
   const replies = new Map();
   const replyDraftKey = id => replyDraftPrefix+JSON.stringify([hostedScope,hosted.account.subject,id]);
   function readReplyDraft(id) {
-    if (hosted) {
-      try { return sessionStorage.getItem(replyDraftKey(id)) || ''; } catch {}
-    }
-    return '';
-  }
-  function storeReplyDraft(id, text) {
-    if (!hosted) return;
+    const reply = {text:''};
+    if (!hosted) return reply;
     try {
       const key = replyDraftKey(id);
-      if (text.trim()) sessionStorage.setItem(key,text);
+      reply.text = sessionStorage.getItem(key) || '';
+      const image = JSON.parse(sessionStorage.getItem(key+'.image'));
+      if (typeof image?.name === 'string') reply.missingImage = image;
+    } catch {}
+    return reply;
+  }
+  function storeReplyDraft(id, reply) {
+    if (!hosted || clearedWorkspaceDrafts) return;
+    try {
+      const key = replyDraftKey(id);
+      const {text, attachment, checking, missingImage} = reply;
+      const image = missingImage || checking || (attachment && {name:attachment.name, hash:attachment.image.hash});
+      if (text?.trim() && text.trim() !== reply.submittedText) sessionStorage.setItem(key,text);
       else sessionStorage.removeItem(key);
+      if (image && (checking || missingImage || attachment !== reply.submittedImage))
+        sessionStorage.setItem(key+'.image',JSON.stringify(image));
+      else sessionStorage.removeItem(key+'.image');
     } catch {}
   }
   if (preview && !root && !state.chats.length) {
@@ -559,11 +570,7 @@ async function start() {
     if (!key) return;
     showNotifications(false);
     if (key.startsWith('dm/')) enterDirect(key.slice(3));
-    else {
-      history.replaceState(null, '', location.pathname+location.search);
-      pageRoute();
-      void openLiveTask(key.slice(5));
-    }
+    else void openLiveTask(key.slice(5),'push');
   }
   $('notice-open').onclick = () => openNotice(noticeKey);
   function drawNotifications() {
@@ -684,7 +691,7 @@ async function start() {
         if (previous !== folder) fileNotice = '';
         if (live) void loadFiles(true);
         else showRecordedFolder();
-      } else if (activePreview?.path !== path) {
+      } else if ((!live || root?.workspaceReady) && activePreview?.path !== path) {
         inspectFile(path,etag => {
           if (live && root) return live.file(fileUrl(root.session.session_id,path),etag);
           const file = workspace.files.find(file => file.name === path);
@@ -731,10 +738,38 @@ async function start() {
     $('file-paths').replaceChildren(); $('project-files').replaceChildren();
     $('file-status').textContent = ''; $('file-pages').hidden = true;
   }
-  function resetBrowserFolder() {
+  function fileTabsKey(task) {
+    if (!hosted || clearedWorkspaceDrafts || !task || !hasFiles || chatOnly()) return null;
+    const id = task.session.session_id;
+    return fileTabsPrefix+JSON.stringify([hostedScope,accountId,id]);
+  }
+  function saveFileTabs() {
+    const key = fileTabsKey(root);
+    const detached = browsingContext !== 'chat' && returnBrowser?.task === activeChat && returnBrowser.state;
+    if (!key || (browsingContext !== 'chat' && !detached)) return;
+    try {
+      const saved = browser.snapshot(detached || undefined);
+      sessionStorage.setItem(key,JSON.stringify({...saved,open:detached ? chatDetailsOpen : detailsOpen}));
+    } catch {}
+  }
+  function restoreFileTabs(task) {
+    const key = fileTabsKey(task);
+    if (!key || browsingContext !== 'chat') return false;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(key));
+      if (!browser.restoreSnapshot(saved)) return false;
+      detailsOpen = saved.open === true;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (hosted) window.addEventListener('pagehide',saveFileTabs);
+  function resetBrowserFolder(task) {
     const graph = browser.page()?.kind === 'graph';
     folder = ''; fileNotice = '';
     expandedFolders.clear();
+    if (task && restoreFileTabs(task)) return;
     browser.reset();
     if (graph) browser.openGraph();
   }
@@ -1008,10 +1043,9 @@ async function start() {
     async opened(id, unsent) {
       if (unsent) {
         Object.assign(replies.get(id),unsent);
-        storeReplyDraft(id,unsent.text);
+        storeReplyDraft(id,replies.get(id));
       }
-      leaveConversationOverlay();
-      await openLiveTask(id);
+      await openLiveTask(id,'replace');
       input.focus();
     },
   });
@@ -1282,7 +1316,7 @@ async function start() {
 
   function chatView(session, branch, toolCount) {
     const id = session.session_id;
-    if (!replies.has(id)) replies.set(id, {text:readReplyDraft(id)});
+    if (!replies.has(id)) replies.set(id, readReplyDraft(id));
     return {session, branch, toolCount, reply:replies.get(id), name:session.display_name || (session.session_id !== activeChat ? 'Subagent ' + (sessions.size || 1) : 'Agent'),
       chat:sessionChat(live, session.session_id), blocks:[], events:[], eventIds:new Set(), approvals:new Map(), tools:new Map()};
   }
@@ -1307,15 +1341,23 @@ async function start() {
   }
 
   let locations;
-  async function openLiveTask(id) {
+  function taskRoute(id, historyMode) {
+    const url = new URL(location.href);
+    url.searchParams.set('task',id);
+    if (hosted) url.searchParams.set('space',hosted.space);
+    const leavingOverlay = historyMode && url.hash;
+    if (leavingOverlay) url.hash = '';
+    if (url.href === location.href) return;
+    if (historyMode === 'push') history.pushState(null,'',url);
+    else history.replaceState(historyMode ? null : history.state,'',url);
+    if (leavingOverlay) pageRoute(false);
+  }
+  async function openLiveTask(id, historyMode) {
     const version = ++switchingTask;
+    let source = location.href;
     locations?.abort();
     if (root?.session.session_id === id) {
-      const url = new URL(window.location.href);
-      if (url.searchParams.get('task') !== id) {
-        url.searchParams.set('task',id);
-        history.replaceState(null,'',url);
-      }
+      taskRoute(id, historyMode);
       if (selected !== root) select(id);
       if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
       return;
@@ -1325,26 +1367,29 @@ async function start() {
     const {signal} = controller;
     try {
       if (tasks.get(id)?.directoryOnly) {
-        const listing = await live.listChats();
-        if (version !== switchingTask) return;
+        const listing = await live.listChats(true);
+        if (version !== switchingTask || source !== location.href) return;
         for (const chat of listing.sessions) tasks.set(chat.session_id,chat);
         if (tasks.get(id)?.directoryOnly) return unavailableConversation();
         void loadConnections().catch(error => setStatus(error.message));
       }
       const record = tasks.get(id);
-      const location = record || sessions.has(id) ? null : await live.json('/sessions/'+encodeURIComponent(id)+'/location', undefined, signal);
-      if (version !== switchingTask) return;
-      const taskId = location?.root_session_id ?? (sessions.has(id) ? activeChat : id);
+      const taskLocation = record || sessions.has(id) ? null : await live.json('/sessions/'+encodeURIComponent(id)+'/location', undefined, signal);
+      if (version !== switchingTask || source !== location.href) return;
+      const taskId = taskLocation?.root_session_id ?? (sessions.has(id) ? activeChat : id);
       if (taskId === root?.session.session_id) {
         if (sessions.has(id)) select(id);
         else {
-          sessions.set(id, chatView({session_id:id}, location.active_branch_id));
+          sessions.set(id, chatView({session_id:id}, taskLocation.active_branch_id));
           renderSessionButtons();
           select(id);
           void refreshWorkflow(root);
         }
         return;
       }
+      saveFileTabs();
+      taskRoute(taskId, historyMode);
+      source = location.href;
       root?.audienceWatch?.abort();
       readers = hosted ? [] : null;
       childStream?.abort();
@@ -1355,27 +1400,23 @@ async function start() {
       sessions.clear();
       sessionPositions.clear();
       activeChat = taskId;
-      root = chatView(tasks.get(taskId) || {session_id:taskId}, id === taskId ? location?.active_branch_id : undefined);
+      root = chatView(tasks.get(taskId) || {session_id:taskId}, id === taskId ? taskLocation?.active_branch_id : undefined);
       sessions.set(taskId, root);
-      if (id !== taskId) sessions.set(id, chatView({session_id:id}, location.active_branch_id));
+      if (id !== taskId) sessions.set(id, chatView({session_id:id}, taskLocation.active_branch_id));
       selected = sessions.get(id);
       terminals.reset();
       browserFocused = false;
       resetFileListing();
-      const directory = fileScope(root.session);
-      if (directory && directory === lastDirectoryRoot) {
-        closeFile();
+      const previousDirectory = lastDirectoryRoot;
+      lastDirectoryRoot = fileScope(root.session);
+      closeFile();
+      if (!hosted && lastDirectoryRoot && lastDirectoryRoot === previousDirectory) {
         if (browser.page()?.kind === 'terminal') browser.navigate({kind:'home'});
         else browser.refresh();
-      } else resetBrowserFolder();
-      lastDirectoryRoot = directory;
+      } else resetBrowserFolder(root);
       endRename();
       jumpTurn = null;
       setStatus(selected.reply.error || '');
-      const link = new URL(window.location.href);
-      link.searchParams.set('task', activeChat);
-      if (hosted) link.searchParams.set('space',hosted.space);
-      history.replaceState(history.state, '', link);
       input.value = selected.reply.text;
       setSearch(false);
 
@@ -1388,7 +1429,7 @@ async function start() {
       else renderTrays();
       await watchTask();
     } catch (error) {
-      if (version === switchingTask) {
+      if (version === switchingTask && source === location.href) {
         if (draft && [403,404].includes(error.status)) unavailableConversation();
         else setStatus(error.message);
       }
@@ -1413,7 +1454,8 @@ async function start() {
       task.workspaceReady = true;
       void refreshWorkflow(task);
       refreshUsage(task);
-      void loadFiles();
+      if (browsingContext === 'chat' && browser.page()?.kind === 'files') browser.refresh();
+      else void loadFiles();
       if (hosted) void loadAudience(task);
     }, 0));
   }
@@ -1964,7 +2006,7 @@ async function start() {
             connection_id, model_id, approval_mode:'prompt', budget
           });
           tasks.set(created.session_id, created);
-          await openLiveTask(created.session_id);
+          await openLiveTask(created.session_id,'push');
         }
         dialog.close();
       } catch (error) {
@@ -2145,10 +2187,13 @@ async function start() {
   };
   $('profile-account').onclick = () => { $('profile-dialog').close(); openSettings('account',$('my-profile')); };
   function clearReplyDrafts() {
-    clearStoredReplyDrafts();
+    clearedWorkspaceDrafts = true;
+    clearStoredWorkspaceDrafts();
     for (const reply of replies.values()) {
       reply.text = '';
       delete reply.attachment;
+      delete reply.checking;
+      delete reply.missingImage;
       delete reply.pendingPost;
     }
     input.value = '';
@@ -2192,11 +2237,10 @@ async function start() {
     if (guest) { location.replace(workspacePath); return; }
     const url = new URL(location.href);
     url.searchParams.delete('task'); url.hash = 'new-chat';
-    history.replaceState(null,'',url); showWorkspacePage();
+    history.replaceState(null,'',url); showWorkspacePage(false);
     $('draft-status').textContent = 'This conversation is no longer available on this host.';
   }
-  function showWorkspacePage() {
-    if (!inbox && !draft && !guest) return;
+  function showWorkspacePage(restoreTask) {
     let id;
     if (location.hash.startsWith('#dm/')) { try { id = decodeURIComponent(location.hash.slice(4)); } catch {} }
     if (location.hash.startsWith('#dm/') && (!inbox || !roster().includes(id))) return unavailableConversation();
@@ -2229,7 +2273,7 @@ async function start() {
     $('browser-home').querySelector('[data-page=graph]').hidden = !selected || browsingContext !== 'chat';
     renderChats(); renderTrays();
     markVisible();
-    if (live && !location.hash) {
+    if (restoreTask && live && !location.hash) {
       const requested = new URL(location.href).searchParams.get('task');
       if (requested && (!root || requested !== activeChat)) void openLiveTask(requested);
     }
@@ -2506,7 +2550,10 @@ async function start() {
       }
       row.slot = 'chat-'+id;
       if (tasks.get(id)?.people_only) row.dataset.peopleOnly = 'true';
-      const item = button(name, () => { leaveConversationOverlay(); if (live) void openLiveTask(id); else openChat(id); renderChats(); }, 'sidebar-item chat-item');
+      const item = button(name, () => {
+        if (live) void openLiveTask(id,'push');
+        else { leaveConversationOverlay(); openChat(id); }
+      }, 'sidebar-item chat-item');
       markUnread(item, notices?.isUnread('chat/'+id));
       if (id === activeChat && !directContact && location.hash !== '#new-chat') item.setAttribute('aria-current','page');
       const more = button(null,event => showChatMenu(id,event.currentTarget),'icon-control chat-more');
@@ -2663,9 +2710,10 @@ async function start() {
   $('show-search').onclick = async () => {
     if (chatMenu.visible()) {
       const id = menuId;
-      chatMenu.close(); leaveConversationOverlay();
-      if (activeChat !== id) {
-        if (live) await openLiveTask(id); else openChat(id);
+      chatMenu.close();
+      if (activeChat !== id || location.hash) {
+        if (live) await openLiveTask(id,'push');
+        else { leaveConversationOverlay(); openChat(id); }
         if (activeChat !== id) return;
       }
       setSearch(true); return;
@@ -2713,10 +2761,20 @@ async function start() {
   }
 
   function updateComposer() {
-    const attachment = selected?.reply?.attachment;
+    const reply = selected?.reply;
+    const {attachment,checking,missingImage,sending} = reply || {};
+    const remove = $('remove-image');
     $('attach-image').hidden = !live || !selected?.branch;
-    attachmentPreview($('remove-image'),attachment);
-    $('send-message').disabled = (!input.value.trim() && !attachment) || (live && (!selected?.branch || selected.reply.sending));
+    attachmentPreview(remove, checking || missingImage ? null : attachment);
+    if (checking || missingImage) {
+      const label = checking ? 'Preparing ' + checking.name : 'Reattach ' + missingImage.name;
+      remove.hidden = false;
+      remove.title = 'Remove ' + (checking || missingImage).name;
+      remove.setAttribute('aria-label',remove.title);
+      remove.replaceChildren(element('span',label),element('span','×'));
+    }
+    $('send-message').disabled = (!input.value.trim() && !attachment) ||
+      (live && (!selected?.branch || sending || Boolean(checking || missingImage)));
   }
   $('reply-enable-search').onclick = async event => {
     const control = event.currentTarget;
@@ -2727,25 +2785,51 @@ async function start() {
     finally { control.disabled = false; }
   };
   $('image-file').onchange = async event => {
-    const file = event.target.files[0], reply = selected?.reply;
+    const file = event.target.files[0], view = selected;
     event.target.value = '';
-    if (!file || !reply) return;
+    if (!file || !view?.reply) return;
+    const {reply,session} = view;
+    const checking = reply.checking = {name:file.name};
+    // Retain the previous digest when reattaching after a reload.
+    const missing = reply.missingImage;
+    storeReplyDraft(session.session_id, reply);
+    updateComposer();
     try {
-      reply.attachment = {name:file.name,image:await imageInput(file)};
-      if (reply === selected?.reply) updateComposer();
+      const image = await imageInput(file);
+      if (reply.checking !== checking) return;
+      if (missing?.hash && missing.hash !== image.hash)
+        throw new Error('Choose the original image or remove it from this draft.');
+      reply.attachment = {name:file.name,image};
+      delete reply.missingImage;
+      reply.error = '';
     } catch (error) {
-      if (reply === selected?.reply) setStatus(error.message);
+      if (reply.checking !== checking) return;
+      reply.error = error.message;
+      if (!reply.attachment) reply.missingImage = missing || checking;
+    } finally {
+      if (reply.checking === checking) {
+        delete reply.checking;
+        storeReplyDraft(session.session_id, reply);
+        if (reply === selected?.reply) { setStatus(reply.error); updateComposer(); }
+      }
     }
   };
   $('remove-image').onclick = () => {
-    if (selected?.reply) delete selected.reply.attachment;
+    if (!selected?.reply) return;
+    const {reply,session} = selected;
+    delete reply.attachment;
+    delete reply.checking;
+    delete reply.missingImage;
+    reply.error = '';
+    storeReplyDraft(session.session_id, reply);
+    setStatus('');
     updateComposer(); input.focus();
   };
   function editReply() {
     if (live && selected) {
       const {reply,session} = selected;
       reply.text = input.value;
-      storeReplyDraft(session.session_id, reply.submittedText === reply.text.trim() ? '' : reply.text);
+      storeReplyDraft(session.session_id, reply);
     }
     updateComposer();
   }
@@ -2806,7 +2890,7 @@ async function start() {
     if (!text && !attachment) return;
     if (live) {
       const view = selected;
-      if (!view?.branch || view.reply.sending) return;
+      if (!view?.branch || view.reply.sending || view.reply.checking || view.reply.missingImage) return;
       const {reply} = view, submitted = input.value, id = view.session.session_id;
       reply.sending = true;
       reply.error = '';
@@ -2819,23 +2903,26 @@ async function start() {
           audienceRoot,
           beforeDispatch() {
             reply.submittedText = text;
-            // A lost acknowledgment must not turn submitted text into a fresh draft on reload.
-            storeReplyDraft(id,'');
+            reply.submittedImage = attachment;
+            // A lost acknowledgment must not turn a submitted message into a fresh draft on reload.
+            storeReplyDraft(id,reply);
           },
         });
         delete reply.submittedText;
+        delete reply.submittedImage;
         if (reply.attachment === attachment) delete reply.attachment;
         if (reply.text === submitted) reply.text = '';
         if (selected?.reply === reply && input.value === submitted) input.value = '';
       } catch (error) {
         if (error.code === 'message_dropped') {
           delete reply.submittedText;
-          if (reply.text === submitted) storeReplyDraft(id,submitted);
+          delete reply.submittedImage;
         }
         reply.error = error.message;
         if (selected?.reply === reply) setStatus(reply.error);
       } finally {
         reply.sending = false;
+        storeReplyDraft(id,reply);
         if (selected?.reply === reply) updateComposer();
       }
       return;

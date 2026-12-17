@@ -197,7 +197,7 @@ export function fileBrowser(show, {dispose, allowWorkspaceTools, base, directory
     }
   };
 
-  function redraw(focusTab = false) {
+  function redraw(focusTab = false, focusContent = true) {
     const active = page();
     const tabList = $('file-tabs');
     tabList.replaceChildren(...tabs.map(tab => {
@@ -235,7 +235,7 @@ export function fileBrowser(show, {dispose, allowWorkspaceTools, base, directory
     $('file-forward').disabled = current.index === current.history.length - 1;
     showLocation();
     show(active);
-    if (!focusTab && active.kind === 'files' && !$('details').hidden) {
+    if (focusContent && !focusTab && active.kind === 'files' && !$('details').hidden) {
       if (!$('file-preview').hidden) $('file-body').focus({preventScroll:true});
       else if (!$('details-body').hidden) focusList($('workspace-scope').hidden ? $('files') : $('project-files'));
     }
@@ -421,10 +421,56 @@ export function fileBrowser(show, {dispose, allowWorkspaceTools, base, directory
     event.preventDefault();
     items[Math.max(0,Math.min(next,items.length-1))].focus();
   });
+  // Persist file routes only. A restored view must reopen each path through the
+  // chat's current permissions, and must never start a terminal from history.
+  function portablePage(page) {
+    if (page?.kind === 'home') return {kind:'home'};
+    if (page?.kind !== 'files' || typeof page.path !== 'string' || page.path.length > 4096) return null;
+    try {
+      if (workspacePath(page.path) === page.path) return {kind:'files',path:page.path};
+    } catch {}
+    return null;
+  }
+  function snapshot(state = {tabs,current,recent}) {
+    const saved = [];
+    let active = 0;
+    for (const tab of state.tabs.slice(0,16)) {
+      const start = Math.max(0,tab.index-15);
+      const history = tab.history.slice(start,tab.index+16).map(portablePage);
+      const index = history.slice(0,tab.index-start+1).filter(Boolean).length - 1;
+      if (tab === state.current) active = saved.length;
+      const routes = history.filter(Boolean);
+      if (routes.length) saved.push({history:routes,index:Math.max(0,index)});
+    }
+    return {tabs:saved,active,recent:state.recent.slice(0,6)};
+  }
+  function restoreSnapshot(state) {
+    if (!Array.isArray(state?.tabs) || !Array.isArray(state.recent)) return false;
+    const restored = [];
+    let active;
+    for (const [position,tab] of state.tabs.slice(0,16).entries()) {
+      if (!Array.isArray(tab?.history) || !Number.isInteger(tab.index)) continue;
+      const history = tab.history.slice(0,31).map(portablePage);
+      if (!history.length || history.some(entry => !entry) || !history[tab.index]) continue;
+      const entry = {history,index:tab.index};
+      restored.push(entry);
+      if (position === state.active) active = entry;
+    }
+    if (!restored.length) return false;
+    const recent = state.recent.slice(0,6)
+      .map(path => portablePage({kind:'files',path})?.path).filter(Boolean);
+    restore({tabs:restored,current:active || restored[0],recent},false);
+    return true;
+  }
+  function restore(state, focusContent = true) {
+    for (const tab of tabs) for (const entry of tab.history) dispose(entry);
+    ({tabs,current,recent} = state);
+    redraw(false,focusContent);
+  }
   return {open, up, link, listFiles, openGraph, page:() => current && page(), navigate,
     recordOpened(path) { recent = [path,...recent.filter(previous => previous !== path)].slice(0,6); },
     detach() { const state = {tabs,current,recent}; tabs = []; recent = []; current = null; return state; },
-    restore(state) { for (const tab of tabs) for (const entry of tab.history) dispose(entry); ({tabs,current,recent} = state); redraw(); },
+    restore, snapshot, restoreSnapshot,
     reset() { for (const tab of tabs) for (const entry of tab.history) dispose(entry); tabs = []; recent = []; newTab({kind:'home'}, false); },
     refresh() { if (current) show(page()); }};
 }
