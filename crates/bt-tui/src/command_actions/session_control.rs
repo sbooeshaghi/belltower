@@ -111,6 +111,18 @@ impl ChatApp {
     }
 
     pub(crate) fn cancel_active_turn(&mut self, raw_input: Option<&str>) {
+        // An acknowledged submission may still be waiting for TurnStarted.
+        // A branch-only cancel here could target another participant's turn.
+        if self.active_turn.pending_user_message_id.is_some() && self.active_turn.turn_id.is_none()
+        {
+            self.request_queue_refresh_now();
+            self.enqueue_command_feedback(
+                raw_input,
+                "Waiting for the turn to start. Press Esc again to cancel once it starts.",
+                false,
+            );
+            return;
+        }
         if self.pending_send.is_none() && !self.runtime_busy_for_controls() {
             if !self.pending_approvals.is_empty() {
                 self.enqueue_command_feedback(

@@ -669,6 +669,11 @@ impl ChatApp {
                 let matched_optimistic_user =
                     self.active_turn.pending_user_message_id == Some(message.message_id);
                 if matched_optimistic_user {
+                    // Admission commits the message before TurnStarted. The
+                    // stream can disconnect between those two events.
+                    if let Some(turn_id) = event.turn_id {
+                        self.active_turn.turn_id = Some(turn_id);
+                    }
                     self.messages.push(message);
                     self.message_seq_ids.push(event_seq_id);
                     if let Some(message) = self.messages.last().cloned() {
