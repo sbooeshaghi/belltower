@@ -68,12 +68,8 @@ pub(super) async fn run_chat(
     draw_chat_frame(&mut terminal, &mut app)?;
     trace.mark("first_paint.done");
 
-    trace.mark("post_paint.metadata_refresh.start");
-    app.load_initial_transcript().await?;
-    trace.mark("post_paint.metadata_refresh.done");
-    trace.mark("post_paint.sse_connect.start");
-    app.ensure_event_stream();
-    trace.mark("post_paint.sse_connect.done");
+    app.load_initial_transcript();
+    trace.mark("post_paint.transcript_requested");
 
     loop {
         if let Err(error) = app.poll_background().await {
@@ -110,7 +106,7 @@ pub(super) async fn run_chat(
         } else {
             app.flush_pending_escape_prefix_if_expired(Instant::now());
             if !app.should_quit {
-                handle_idle_refresh(&mut app).await?;
+                app.start_idle_refresh();
             }
         }
     }
@@ -170,6 +166,10 @@ async fn handle_terminal_event(app: &mut ChatApp, event: TerminalEvent) {
 }
 
 async fn dispatch_chat_action(app: &mut ChatApp, action: ChatAction) {
+    if app.opening_chat() && !matches!(action, ChatAction::Send) {
+        app.show_notice("Loading chat. Draft kept.");
+        return;
+    }
     match action {
         ChatAction::Send => {
             if let Err(error) = app.send_input().await {
@@ -217,38 +217,4 @@ async fn dispatch_chat_action(app: &mut ChatApp, action: ChatAction) {
         ChatAction::NewSession => app.create_session(None),
         ChatAction::CreateBranch => app.create_branch(None),
     }
-}
-
-async fn handle_idle_refresh(app: &mut ChatApp) -> Result<(), Box<dyn Error>> {
-    if app.pending_session_load.is_none()
-        && !app.has_pending_request()
-        && app.last_metadata_refresh.elapsed() >= METADATA_REFRESH_INTERVAL
-    {
-        if let Err(error) = app.refresh_metadata().await {
-            app.last_metadata_refresh = Instant::now();
-            app.show_error(format!("refresh failed: {error}"));
-        }
-    } else if app.pending_session_load.is_none()
-        && !app.has_pending_request()
-        && app.event_stream.is_none()
-        && app.last_refresh.elapsed() >= FALLBACK_REFRESH_INTERVAL
-    {
-        // A transcript page's session head can skip undelivered chunks and turn
-        // boundaries. Poll the same committed events the stream would deliver.
-        match app
-            .client
-            .session_events(app.session_id, app.last_event_id)
-            .await
-        {
-            Ok(page) => {
-                for event in page.events {
-                    app.apply_stream_event(event);
-                }
-            }
-            Err(error) => app.show_error(format!("refresh failed: {error}")),
-        }
-        app.last_refresh = Instant::now();
-    }
-
-    Ok(())
 }

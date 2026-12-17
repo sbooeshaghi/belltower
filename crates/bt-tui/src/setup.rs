@@ -9,6 +9,21 @@ pub(super) struct ChatSetup {
     pub active: bool,
     pub requested: Option<&'static str>,
     checked: Option<(ConnectionId, Option<String>)>,
+    checking: Option<ModelCheck>,
+}
+
+struct ModelCheck {
+    selection: (ConnectionId, Option<String>),
+    draft: String,
+    task: JoinHandle<Result<Vec<ConnectionModelInventory>, String>>,
+}
+
+impl ChatSetup {
+    pub(super) fn cancel_check(&mut self) {
+        if let Some(check) = self.checking.take() {
+            check.task.abort();
+        }
+    }
 }
 
 pub(super) fn run(
@@ -54,6 +69,7 @@ pub(super) fn run(
 
 impl ChatApp {
     pub(super) fn request_setup(&mut self, section: &'static str) {
+        self.setup.cancel_check();
         if self.setup.local {
             self.setup.requested = Some(section);
         } else {
@@ -63,17 +79,52 @@ impl ChatApp {
         }
     }
 
-    pub(super) async fn model_ready_to_send(&mut self) -> bool {
+    pub(super) fn model_ready_to_send(&mut self) -> bool {
         let selection = (self.connection_id.clone(), self.connection_model.clone());
         if !self.setup.active || self.setup.checked.as_ref() == Some(&selection) {
             return true;
         }
-        let response = self
-            .client
-            .connection_model_inventory(&self.connection_id)
-            .await;
-        let inventories = match response {
-            Ok(response) => response.connections,
+        if self.setup.checking.is_none() {
+            let (client, id) = (self.client.clone(), self.connection_id.clone());
+            self.setup.checking = Some(ModelCheck {
+                selection,
+                draft: self.composer.input.clone(),
+                task: tokio::spawn(async move {
+                    client
+                        .connection_model_inventory(&id)
+                        .await
+                        .map(|r| r.connections)
+                        .map_err(|e| e.to_string())
+                }),
+            });
+            self.show_notice("Checking model… Edit your draft to cancel.");
+        }
+        false
+    }
+
+    /// A successful read can resume only the exact send the operator requested.
+    pub(super) async fn poll_model_check(&mut self) -> bool {
+        let Some(check) = &self.setup.checking else {
+            return false;
+        };
+        if check.draft != self.composer.input
+            || check.selection.0 != self.connection_id
+            || check.selection.1 != self.connection_model
+            || self.pending_session_load.is_some()
+            || self.prompt_seq().is_some()
+            || self.bottom_shell.menu_draft.is_some()
+        {
+            self.setup.cancel_check();
+            return false;
+        }
+        if !check.task.is_finished() {
+            return false;
+        }
+        let ModelCheck {
+            selection, task, ..
+        } = self.setup.checking.take().expect("checked task");
+        let inventories = match task.await.map_err(|e| e.to_string()).and_then(|r| r) {
+            Ok(inventories) => inventories,
             Err(error) => {
                 self.show_notice(format!("Could not reach the model provider settings: {error}. Your message is still here."));
                 return false;
@@ -114,6 +165,7 @@ impl ChatApp {
         });
         self.merge_connection_model_inventories(inventories);
         if ready {
+            self.clear_notice();
             self.setup.checked = Some(selection);
             return true;
         }

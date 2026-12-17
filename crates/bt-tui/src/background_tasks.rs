@@ -3,16 +3,25 @@ use tokio::sync::mpsc::error::TryRecvError;
 
 impl ChatApp {
     pub(super) async fn poll_background(&mut self) -> Result<(), Box<dyn Error>> {
+        if self.opening_chat() {
+            self.poll_initial_transcript().await?;
+            if self.opening_chat() {
+                return Ok(());
+            }
+        }
         self.poll_event_stream_background().await;
         self.poll_send_completion().await?;
         self.poll_message_submission_completion().await?;
         // A failed queue read must not strand a draft on disconnect.
         if self.pending_session_load.is_none() {
-            self.refresh_queue_cache(false).await?;
+            self.poll_refreshes().await;
         }
         self.poll_session_load_completion().await?;
         self.poll_command_completion().await?;
         self.poll_approval_completion().await?;
+        if self.poll_model_check().await {
+            self.send_input().await?;
+        }
         Ok(())
     }
 
@@ -116,7 +125,7 @@ impl ChatApp {
             Ok(()) => {
                 self.status = format!("Ready. {} messages loaded.", self.messages.len());
                 if self.last_metadata_refresh.elapsed() >= METADATA_REFRESH_INTERVAL {
-                    self.refresh_metadata().await?;
+                    self.refresh_metadata();
                 }
                 if was_shell_command {
                     self.active_turn.live = false;
@@ -206,7 +215,7 @@ impl ChatApp {
         }
         self.status = format!("Ready. {} messages loaded.", self.messages.len());
         if self.last_metadata_refresh.elapsed() >= METADATA_REFRESH_INTERVAL {
-            self.refresh_metadata().await?;
+            self.refresh_metadata();
         }
 
         match response.outcome {
@@ -254,7 +263,7 @@ impl ChatApp {
             Ok(Ok(())) => {
                 self.request_queue_refresh();
                 if self.last_metadata_refresh.elapsed() >= METADATA_REFRESH_INTERVAL {
-                    self.refresh_metadata().await?;
+                    self.refresh_metadata();
                 }
             }
             Ok(Err(error)) => {
