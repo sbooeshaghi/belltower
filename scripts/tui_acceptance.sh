@@ -280,6 +280,8 @@ EOF
   send_line "$tmux_session" "approval please"
   wait_for_pane_text "$tmux_session" "approval: shell"
   tmux send-keys -t "$tmux_session" Enter
+  wait_for_pane_text "$tmux_session" "Use ↑/↓"
+  tmux send-keys -t "$tmux_session" Down Enter
   wait_for_pane_text "$tmux_session" "Tool result recorded in history."
 
   send_line "$tmux_session" "/inspect session"

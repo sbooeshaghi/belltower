@@ -121,11 +121,10 @@ impl ChatApp {
         self.queue_inspection = Some(inspection);
         let prompt = self.prompt_seq();
         if previous_prompt != prompt {
-            // Enter intended for a previous prompt or a draft must not grant approval.
-            let approval_over_draft =
-                !self.pending_approvals.is_empty() && !self.composer.input.is_empty();
+            // Only an initial question can preselect a choice. Enter alone
+            // must never approve a tool or answer a replacement question.
             self.bottom_shell.prompt_selection =
-                (previous_prompt.is_none() && !approval_over_draft).then_some(0);
+                (previous_prompt.is_none() && self.pending_approvals.is_empty()).then_some(0);
         }
         if question != self.pending_inputs.first().map(|p| p.request_seq) {
             self.change_question_draft(!self.pending_inputs.is_empty());
