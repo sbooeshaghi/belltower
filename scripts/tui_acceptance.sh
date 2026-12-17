@@ -132,7 +132,9 @@ run_signed_tmux() {
   unset TMUX
   local turns="${BELLTOWER_TUI_ACCEPTANCE_TURNS:-12}"
   local temp_dir
-  temp_dir="$(mktemp -d "${TMPDIR:-/tmp}/belltower-tui-acceptance.XXXXXX")"
+  # tmux appends /tmux-<uid>/default. A macOS TMPDIR can exhaust the
+  # Unix socket path limit before the first terminal has even opened.
+  temp_dir="$(mktemp -d /tmp/bt-tui.XXXXXXXX)"
   local config_dir="$temp_dir/config"
   local mock_port_file="$temp_dir/mock-provider.port"
   local mock_log="$temp_dir/mock-provider.log"

@@ -751,6 +751,7 @@ impl ChatApp {
     }
 
     pub(super) fn clear_live_turn_boundary(&mut self) {
+        self.active_turn.turn_id = None;
         self.clear_turn_work_activity();
         self.active_turn.final_separator_emitted = false;
         self.clear_task_status();

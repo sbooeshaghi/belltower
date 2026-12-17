@@ -3910,7 +3910,7 @@ fn exhausted_budget_blocks_resumed_approval_without_resolving_pending_work() {
 }
 
 #[test]
-fn pending_cancellation_blocks_resumed_input_without_clearing_control_state() {
+fn exact_input_resume_recovers_a_stop_committed_before_restart() {
     let config = BelltowerConfig::from_embedded().expect("config");
     let file = NamedTempFile::new().expect("tempfile");
     let runtime = BelltowerRuntime::open(config, file.path()).expect("runtime");
@@ -3965,54 +3965,71 @@ fn pending_cancellation_blocks_resumed_input_without_clearing_control_state() {
             .expect("paused turn finished"),
         BudgetEnforcementOutcome::NotConfigured
     );
-    runtime
-        .cancel_session(
+    // Reproduce a database with an old pending stop and an unanswered ask.
+    drop(runtime);
+    SqliteSessionStore::open(file.path())
+        .unwrap()
+        .append_event(&EventEnvelope::new(
             session.session_id,
             branch.branch_id,
-            "operator cancelled before answering",
-        )
-        .expect("cancel session");
-
+            SpanKind::Agent,
+            EventPayload::SessionCancelled {
+                reason: "late operator stop".into(),
+            },
+        ))
+        .unwrap();
+    let runtime =
+        BelltowerRuntime::open(BelltowerConfig::from_embedded().unwrap(), file.path()).unwrap();
+    assert!(
+        runtime
+            .inspect_queue(session.session_id)
+            .unwrap()
+            .unwrap()
+            .cancel_requested
+    );
     let resumable = runtime
         .resumable_input_call(session.session_id, call_id.clone())
         .expect("resumable input lookup")
         .expect("resumable input");
-    let event_count = runtime
-        .all_events(session.session_id)
-        .expect("events before rejected resume")
-        .len();
-    let error = runtime
-        .bootstrap_resumed_input_turn(
-            &resumable,
-            ToolResultEnvelope {
-                images: Vec::new(),
-                call_id,
-                tool_name: "ask".to_owned(),
-                is_error: false,
-                output: json!({ "response": "yes" }),
-                duration_ms: Some(1),
-            },
-        )
-        .expect_err("pending cancellation must reject input resume");
+    let mut stale = resumable.clone();
+    stale.requested_seq_id -= 1;
+    let answer = ToolResultEnvelope {
+        images: Vec::new(),
+        call_id,
+        tool_name: "ask".to_owned(),
+        is_error: false,
+        output: json!({ "response": "yes" }),
+        duration_ms: Some(1),
+    };
     assert!(
-        error
-            .to_string()
-            .contains("session cancellation is pending")
-    );
-
-    let queue = runtime
-        .inspect_queue(session.session_id)
-        .expect("queue inspection")
-        .expect("queue exists");
-    assert_eq!(queue.pending_inputs.len(), 1);
-    assert!(queue.cancel_requested);
-    assert_eq!(
         runtime
-            .all_events(session.session_id)
-            .expect("events after rejected resume")
-            .len(),
-        event_count
+            .bootstrap_resumed_input_turn(&stale, answer.clone())
+            .is_err()
     );
+    assert!(
+        runtime
+            .inspect_queue(session.session_id)
+            .unwrap()
+            .unwrap()
+            .cancel_requested
+    );
+    runtime
+        .bootstrap_resumed_input_turn(&resumable, answer)
+        .expect("explicit resume");
+    let queue = runtime.inspect_queue(session.session_id).unwrap().unwrap();
+    assert!(queue.pending_inputs.is_empty());
+    assert!(!queue.cancel_requested);
+    let events = runtime.all_events(session.session_id).unwrap();
+    assert!(events.windows(2).any(|pair| matches!(
+        pair[0].payload,
+        EventPayload::SessionCancelCleared { .. }
+    ) && matches!(
+        pair[1].payload,
+        EventPayload::TurnStarted {
+            source: TurnStartSource::InputResume,
+            ..
+        }
+    )));
 }
 
 #[test]

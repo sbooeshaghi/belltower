@@ -27,14 +27,14 @@ async def identity(root, env):
         )
         async with client(cookie_jar=DummyCookieJar()) as http:
 
-            async def authorize(code, person="first"):
+            async def authorize(code, person="first", *, expected_status=200):
                 browser = await login(http, origin, person)
                 reply = await http.post(
                     origin + "/connect/device/confirm",
                     headers=browser,
                     json={"code": code, "approve": True, "subject": PEOPLE[person][0]},
                 )
-                assert reply.status == 200
+                assert reply.status == expected_status, reply.status
                 return browser
 
             yield authorize
@@ -154,24 +154,35 @@ class NativeAccount(unittest.IsolatedAsyncioTestCase):
     async def test_tui_login_cancel_retry_and_logout(self):
         binary = Path(os.environ["BT_SERVER_BIN"]).resolve().with_name("belltower")
         with first_chat_fixture() as (root, config, env, provider, port):
-            env.update(SSH_CONNECTION="fixture", OPENAI_API_KEY="fixture-model-key")
+            # The login test must never provision a container engine on the
+            # developer's machine. PrivateSandbox tests that separate flow.
+            env.update(SSH_CONNECTION="fixture", OPENAI_API_KEY="fixture-model-key",
+                       BELLTOWER_TRUSTED_NATIVE="1")
             async with identity(root, env) as approve:
                 term = Terminal(binary, env, root)
 
                 async def expect(text):
                     return await asyncio.to_thread(term.expect, text, 16)
 
+                async def device_code():
+                    term.send(b"\r")
+                    screen = await expect(b"Press Esc to go back.")
+                    self.assertIn(env["BELLTOWER_ACCOUNT_ORIGIN"].encode() + b"/connect/device", screen)
+                    match = re.search(rb"([A-Z2-9]{4})-([A-Z2-9]{4})", screen)
+                    self.assertIsNotNone(match)
+                    return b"".join(match.groups()).decode()
+
                 try:
                     await expect(b"Welcome to Belltower")
-                    term.send(b"\r")
-                    await expect(b"Press Esc to go back.")
+                    abandoned = await device_code()
                     term.send(b"\x1b")
                     await expect(b"Welcome to Belltower")
-                    term.send(b"\r")
-                    before = await expect(b"Expires in")
-                    code = re.search(rb"([A-Z2-9]{4})-([A-Z2-9]{4})", before)
-                    self.assertIsNotNone(code)
-                    await approve(b"".join(code.groups()).decode())
+                    await approve(abandoned, expected_status=410)
+                    status = await run(await command(
+                        binary.with_name("bt-server"), env, root, "--desktop-account", "status"
+                    ))
+                    self.assertEqual(json.loads(status), {"signedOut": True})
+                    await approve(await device_code())
                     await expect(b"Ask a question")
                     term.send(b"/logout\r")
                     await expect(b"Signed out of OpenSci")

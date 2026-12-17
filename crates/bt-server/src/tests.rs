@@ -8335,7 +8335,7 @@ async fn control_persistence_survives_restart_via_protocol_path() {
         .send()
         .await
         .expect("stale stop response");
-    assert!(!stale_cancel.status().is_success());
+    assert_eq!(stale_cancel.status(), StatusCode::CONFLICT);
 
     assert!(
         !first_server
@@ -8615,6 +8615,84 @@ async fn built_system_prompt_includes_runtime_context_instructions_and_plan() {
     assert!(!resumed.prompt.contains("- `plan`"));
     assert!(!resumed.prompt.contains("Active plan:"));
     assert!(!resumed.prompt.contains("Read Cargo.toml"));
+}
+
+async fn assert_paused_stop_conflicts(
+    server: &TestServer,
+    id: SessionId,
+    branch_id: bt_core::BranchId,
+    paused: TurnId,
+) {
+    let client = Client::new();
+    for turn_id in [Some(paused), None] {
+        let stop = server
+            .request(&client, Method::POST, &format!("sessions/{id}/cancel"))
+            .json(&CancelSessionRequest {
+                branch_id,
+                turn_id,
+                reason: None,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stop.status(), StatusCode::CONFLICT);
+    }
+    assert!(
+        !server
+            .runtime
+            .inspect_queue(id)
+            .unwrap()
+            .unwrap()
+            .cancel_requested
+    );
+}
+
+#[tokio::test]
+async fn manual_dispatch_cannot_skip_an_approval() {
+    let provider = spawn_mock_approval_provider().await;
+    let server = spawn_server(config_for_mock_provider(&provider.base_url)).await;
+    let api = api_client(&server);
+    let chat = api
+        .create_session(&CreateSessionRequest {
+            execution: None,
+            approval_mode: Some("prompt".into()),
+            project_root: server.project_root.clone(),
+            connection_id: ConnectionId::new("local"),
+            model_id: None,
+            tool_mode: None,
+            display_name: None,
+            objective: None,
+            budget: None,
+        })
+        .await
+        .unwrap();
+    let id = chat.session.session_id;
+    let send = |text| SendMessageRequest {
+        branch_id: chat.branch.branch_id,
+        message: Message::text(Role::User, text),
+    };
+    api.send_message(id, &send("run a command")).await.unwrap();
+    assert_eq!(
+        settle(&api, id).await,
+        SessionRuntimeState::WaitingOnApproval
+    );
+    let follow_up = send("after approval");
+    api.send_message(id, &follow_up).await.unwrap();
+    let head = follow_up.message.message_id;
+    let response = server
+        .request(
+            &Client::new(),
+            Method::POST,
+            &format!("sessions/{id}/queue/{head}/dispatch"),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let queue = server.runtime.inspect_queue(id).unwrap().unwrap();
+    assert_eq!(queue.pending_approvals.len(), 1);
+    assert_eq!(queue.queued_messages.len(), 1);
+    assert_eq!(queue.queued_messages[0].message.message_id, head);
 }
 
 #[tokio::test]
@@ -10574,6 +10652,7 @@ async fn answer_round_trip_starts_resumed_turn_before_result_events() {
         .expect("finish paused turn");
 
     let id = created.session.session_id;
+    assert_paused_stop_conflicts(&server, id, created.branch.branch_id, paused_turn_id).await;
     let pending = server.runtime.pending_inputs(id).unwrap();
     let path = format!("sessions/{id}/answer");
     let mut request = AnswerToolRequest {

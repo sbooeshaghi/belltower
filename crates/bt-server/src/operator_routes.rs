@@ -10,6 +10,7 @@ use super::{
 };
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use bt_core::traits::ToolExecutor;
 use bt_core::{SessionId, ToolCall, ToolOperationContext, ToolOperationInitiator};
 use bt_protocol::{
@@ -21,16 +22,25 @@ pub(super) async fn cancel_session(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
     ApiJson(request): ApiJson<CancelSessionRequest>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Response, ApiError> {
     let session = require_session(&state, session_id)?;
     let branch = require_branch(&state, session_id, request.branch_id, "branch")?;
-    state.runtime.cancel_expected_turn(
+    let stopped = state.runtime.cancel_expected_turn(
         session.session_id,
         branch.branch_id,
         request.turn_id,
         request.reason.unwrap_or_else(|| "cancelled".to_owned()),
     )?;
-    Ok(StatusCode::ACCEPTED)
+    if stopped.is_none() {
+        let error = bt_core::BelltowerError::InvalidState(
+            "This turn has ended or is waiting for a decision.".into(),
+        );
+        return Ok(super::error_response(
+            StatusCode::CONFLICT,
+            bt_protocol::ErrorEnvelope::from_core(&error),
+        ));
+    }
+    Ok(StatusCode::ACCEPTED.into_response())
 }
 
 pub(super) async fn steer_session(

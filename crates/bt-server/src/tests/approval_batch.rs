@@ -132,6 +132,8 @@ async fn two_clients_resume_weather_batch_after_restart_and_export_both_results(
     assert_eq!(proposals, ["fetch", "search"]);
     let original = first_server.runtime.task_pending_approvals(id).unwrap();
     assert_eq!(original.len(), 1);
+    let paused = original[0].turn_id.expect("approval belongs to a turn");
+    assert_paused_stop_conflicts(&first_server, id, chat.branch.branch_id, paused).await;
     drop(first_server);
     let server = spawn_server_with_database_path(config.clone(), &db).await;
     let (sina, fil) = (Client::new(), Client::new());

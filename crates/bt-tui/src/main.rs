@@ -558,6 +558,7 @@ impl Default for BottomShellState {
 
 #[derive(Default)]
 struct ActiveTurnState {
+    turn_id: Option<bt_core::TurnId>,
     live: bool,
     started_at: Option<Instant>,
     needs_final_separator: bool,
