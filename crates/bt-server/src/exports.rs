@@ -437,9 +437,9 @@ fn apply_configured_otlp_headers(
         .filter(|pair| !pair.is_empty())
     {
         let Some((key, value)) = pair.split_once('=') else {
-            return Err(bt_core::BelltowerError::InvalidState(format!(
-                "invalid PHOENIX_CLIENT_HEADERS entry; expected key=value"
-            ))
+            return Err(bt_core::BelltowerError::InvalidState(
+                "Invalid PHOENIX_CLIENT_HEADERS entry. Expected key=value".to_owned(),
+            )
             .into());
         };
         insert_reqwest_header(headers, key.trim(), value.trim())?;
