@@ -61,10 +61,22 @@ pub(super) fn gateway(headers: &HeaderMap) -> bool {
     GATEWAY.get().is_some_and(|secret| bearer(headers, secret))
 }
 
-pub(super) fn actor(headers: &HeaderMap) -> Option<&'static str> {
-    active()
-        .filter(|_| !gateway(headers))
-        .map(|i| i.subject.as_str())
+/// Shared attribution for JSON operations and raw file uploads.
+pub(super) fn verified_actor(headers: &HeaderMap) -> Result<ParticipantName, super::ApiError> {
+    let subject = if gateway(headers) {
+        headers
+            .get("x-belltower-actor")
+            .and_then(|value| value.to_str().ok())
+    } else {
+        let subject = active().map(|identity| identity.subject.as_str());
+        #[cfg(test)]
+        let subject = subject.or(Some("operator"));
+        subject
+    };
+    let subject = subject
+        .ok_or_else(|| bt_core::BelltowerError::Protocol("Missing verified actor".into()))?;
+    Ok(ParticipantName::try_from(subject.to_owned())
+        .map_err(|message| bt_core::BelltowerError::Protocol(message.to_owned()))?)
 }
 
 /// Operations carrying author or decision fields must obtain them from the
@@ -86,27 +98,52 @@ impl<S: Send + Sync, T: serde::de::DeserializeOwned + Attribute> FromRequest<S> 
     async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
         let headers = request.headers();
         let hosted = gateway(headers);
-        let subject = if hosted {
-            headers
-                .get("x-belltower-actor")
-                .and_then(|value| value.to_str().ok())
-        } else {
-            actor(headers)
-        };
         // Only in-process tests can start the API without an installation.
         #[cfg(test)]
-        if !hosted && subject.is_none() {
+        if !hosted && active().is_none() {
             return super::ApiJson::<T>::from_request(request, state)
                 .await
                 .map(|request| Self(request.0));
         }
-        let subject = subject
-            .ok_or_else(|| bt_core::BelltowerError::Protocol("Missing verified actor".into()))?;
-        let subject = ParticipantName::try_from(subject.to_owned())
-            .map_err(|message| bt_core::BelltowerError::Protocol(message.to_owned()))?;
+        let subject = verified_actor(headers)?;
         let super::ApiJson(mut body) = super::ApiJson::<T>::from_request(request, state).await?;
         body.attribute(Actor { subject, hosted });
         Ok(Self(body))
+    }
+}
+
+/// Only an authenticated gateway can supply a chat's display labels.
+/// Private clients submit the ordinary protocol DTO directly.
+pub(super) struct PostJson<T>(pub T, pub Option<bt_core::ParticipantDirectory>);
+
+#[derive(serde::Deserialize)]
+struct HostedPost<T> {
+    request: T,
+    participants: bt_core::ParticipantDirectory,
+}
+
+impl<S: Send + Sync, T: serde::de::DeserializeOwned + Attribute> FromRequest<S> for PostJson<T> {
+    type Rejection = super::ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        if !gateway(request.headers()) {
+            let ActorJson(post) = ActorJson::<T>::from_request(request, state).await?;
+            return Ok(Self(post, None));
+        }
+        let subject = verified_actor(request.headers())?;
+        let super::ApiJson(mut post) =
+            super::ApiJson::<HostedPost<T>>::from_request(request, state).await?;
+        if !post.participants.contains_key(&subject.to_string()) {
+            return Err(bt_core::BelltowerError::Protocol(
+                "Missing actor in chat directory".into(),
+            )
+            .into());
+        }
+        post.request.attribute(Actor {
+            subject,
+            hosted: true,
+        });
+        Ok(Self(post.request, Some(post.participants)))
     }
 }
 
@@ -136,6 +173,14 @@ impl Attribute for bt_protocol::SpawnSessionRequest {
 impl Attribute for bt_protocol::SendMessageRequest {
     fn attribute(&mut self, actor: Actor) {
         self.message.participant = Some(actor.subject);
+    }
+}
+
+impl Attribute for bt_protocol::CancelSessionRequest {
+    fn attribute(&mut self, actor: Actor) {
+        if actor.hosted {
+            self.reason = Some(format!("Stopped by {}", actor.subject));
+        }
     }
 }
 
@@ -233,10 +278,49 @@ pub(super) async fn desktop(
 mod tests {
     use super::*;
 
+    fn gateway_token() -> &'static str {
+        GATEWAY.get_or_init(|| uuid::Uuid::new_v4().to_string())
+    }
+
+    #[tokio::test]
+    async fn only_gateway_posts_can_bind_labels_to_the_verified_author() {
+        let mut message = bt_core::Message::text(bt_core::Role::User, "test");
+        message.participant = Some("fake".to_owned().try_into().unwrap());
+        let post = bt_protocol::SendMessageRequest {
+            branch_id: bt_core::BranchId::new(),
+            message,
+        };
+        let request = |token: &str, labels| {
+            let body = json!({"request":post, "participants":labels});
+            Request::builder()
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header("x-belltower-actor", "Mira")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        type Post = PostJson<bt_protocol::SendMessageRequest>;
+        let labels = json!({"Mira":"Míra"});
+        assert!(
+            Post::from_request(request("private", labels.clone()), &())
+                .await
+                .is_err()
+        );
+        assert!(
+            Post::from_request(request(gateway_token(), json!({"other":"Other"})), &())
+                .await
+                .is_err()
+        );
+        let PostJson(post, names) = Post::from_request(request(gateway_token(), labels), &())
+            .await
+            .unwrap();
+        assert_eq!(post.message.participant.unwrap().to_string(), "Mira");
+        assert_eq!(names.unwrap()["Mira"], "Míra");
+    }
+
     #[tokio::test]
     async fn hosted_decisions_require_a_verified_actor_and_only_grant_once() {
-        let token = uuid::Uuid::new_v4().to_string();
-        register_gateway(token.clone());
+        let token = gateway_token();
         let request = || {
             let decision = bt_core::ApprovalDecision::Approved {
                 decided_at: time::OffsetDateTime::now_utc(),

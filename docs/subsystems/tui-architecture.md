@@ -246,6 +246,10 @@ window. A single snapshot orders messages and operator commands, restores
 the in-progress reply and sets the session-wide stream cursor. The queue
 inspection supplies actionable prompts with their exact request sequences.
 Use `/history older` to prepend an earlier page to terminal scrollback.
+Large [branch window](core-protocol-and-server.md) rows show a preview
+and source event ID. Use `/export jsonl <path>` to inspect the complete
+event. Input recall skips shortened prompts. The display limit leaves the
+journal, model input and live stream intact.
 Manual refresh, recovery after a failed send
 and fallback polling read committed events after the last consumed sequence.
 A page's session head may be ahead of the returned events and never advances

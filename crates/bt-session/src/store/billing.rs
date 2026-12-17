@@ -474,6 +474,7 @@ impl SqliteSessionStore {
                 .ok_or_else(|| bt_core::BelltowerError::NotFound(parent.to_string()))?;
         }
         let mut task = TaskUsage {
+            title_usage: None,
             root_session_id: root.session_id,
             total: Default::default(),
             sessions: Vec::new(),

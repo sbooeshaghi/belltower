@@ -57,7 +57,25 @@ async fn terminal_preserves_shell_state_and_records_the_display_on_the_owners_br
             .status(),
         StatusCode::ACCEPTED
     );
+    // Synchronize through a file instead of the PTY so the readiness marker
+    // cannot be confused with the shell echoing the command itself.
+    let hidden = "stty -echo && touch ready && read -r private && unset private && stty echo\n";
+    assert_eq!(
+        post("Ada", json!({"action":"input","text":hidden}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !work.path().join("ready").exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     for line in [
+        "non-echoed-terminal-fixture",
         "cd notes && export LABEL=working",
         "test -t 0 && printf '%s:%s\\n' \"$LABEL\" \"$(stty size)\" > result; cat result; exit",
     ] {
@@ -121,6 +139,22 @@ async fn terminal_preserves_shell_state_and_records_the_display_on_the_owners_br
         .filter_map(|(k, v)| (*k == "terminal.output").then_some(*v))
         .collect();
     assert_eq!(screen, evidence);
+    // Frames are independently encoded. Hidden input must stay absent even
+    // when its bytes would straddle two reads from the PTY.
+    let mut decoded = Vec::new();
+    for chunk in screen {
+        base64::engine::general_purpose::STANDARD
+            .decode_vec(chunk, &mut decoded)
+            .unwrap();
+    }
+    let text = String::from_utf8_lossy(&decoded);
+    assert!(text.contains("working:31 89"));
+    assert!(!text.contains("non-echoed-terminal-fixture"));
+    assert!(
+        !serde_json::to_string(&events)
+            .unwrap()
+            .contains("non-echoed-terminal-fixture")
+    );
     assert_eq!(
         post("Ada", json!({"action":"close"}))
             .await

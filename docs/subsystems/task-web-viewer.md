@@ -175,15 +175,12 @@ connection. Other people can open its task link and work in the same session.
 Messages between people become part of the chat history. Mention `@agent`
 to ask the agent to respond. Its model input includes earlier messages on
 this branch with their speaker labels and the original tagged request.
-An identity-aware host can set `BELLTOWER_PARTICIPANT_DIR` to a controller-side
-directory. Each `<root-session-id>.json` maps the stable participant IDs visible
-in that chat to display names. The runtime supplies this data to the model
-on a copy of the conversation, including in child sessions. The host owns the
-names and audience. Local sessions work without a directory.
+The gateway supplies the names visible in this chat with each post or
+turn submission. The runtime records a changed list with the accepted
+input and includes the recorded labels on a copy of the conversation
+for the model. Local sessions work without a directory.
 
-For example, a local controller can write `{"p1":"Sina","p2":"Fil"}` to the
-chat's directory file. The next human chat post or turn submission records
-a changed list. An export carries the latest recorded list for each session.
+For example, the gateway can supply `{"p1":"Sina","p2":"Fil"}`. An export carries the latest recorded list for each session.
 The offline viewer displays a post from `p1` containing `@p2` as a post
 from Sina mentioning @Fil. Earlier traces can supply names through their
 recorded model context. Unmapped IDs appear as written. Messages

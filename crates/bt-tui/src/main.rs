@@ -73,8 +73,7 @@ use commands::{
 };
 use crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event as TerminalEvent, KeyCode, KeyEvent,
-    KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-    PushKeyboardEnhancementFlags,
+    KeyEventKind, KeyModifiers,
 };
 use crossterm::execute;
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
@@ -369,6 +368,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     resolve_new_session_model(&client, connection, colocated).await?;
                 let response = client
                     .create_session(&CreateSessionRequest {
+                        request_id: None,
                         execution: None,
                         project_root: client
                             .resolve_project_root(Some(&project_root), colocated)

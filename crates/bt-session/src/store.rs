@@ -373,6 +373,32 @@ impl SqliteSessionStore {
         Self::from_connection(connection, None)
     }
 
+    /// Claim a host-generated root before allocating its folder. An existing
+    /// claim with a different creator or input never discloses the root.
+    pub fn reserve_private_chat(
+        &self,
+        request_id: &str,
+        input: &[u8],
+    ) -> Result<Option<SessionId>> {
+        use sha2::{Digest, Sha256};
+        let fingerprint = Sha256::digest(input);
+        self.connection
+            .execute(
+                "INSERT INTO private_chat_requests(request_id, fingerprint, session_id)
+                 VALUES (?1, ?2, ?3) ON CONFLICT(request_id) DO NOTHING",
+                params![request_id, &fingerprint[..], SessionId::new().to_string()],
+            )
+            .map_err(storage_error)?;
+        self.connection
+            .query_row(
+                "SELECT session_id FROM private_chat_requests WHERE request_id=?1 AND fingerprint=?2",
+                params![request_id, &fingerprint[..]],
+                |row| row.get::<_, String>(0)?.parse().map_err(to_sql_conversion),
+            )
+            .optional()
+            .map_err(storage_error)
+    }
+
     pub fn create_session(&mut self, session: &SessionRecord, branch: &BranchRecord) -> Result<()> {
         self.create_session_with_events(session, branch, &[])?;
         Ok(())
@@ -1198,6 +1224,47 @@ impl SqliteSessionStore {
         Ok(committed)
     }
 
+    fn latest_participants(
+        db: &Connection,
+        session: SessionId,
+    ) -> Result<Option<bt_core::ParticipantDirectory>> {
+        let previous: Option<String> = db.query_row(
+            "SELECT event_json FROM events WHERE session_id=?1 AND event_kind='session.participants.recorded' ORDER BY seq_id DESC LIMIT 1",
+            [session.to_string()], |row| row.get(0)
+        ).optional().map_err(storage_error)?;
+        let Some(previous) = previous else {
+            return Ok(None);
+        };
+        let EventPayload::SessionParticipantsRecorded { participants } =
+            serde_json::from_str::<EventEnvelope>(&previous)?.payload
+        else {
+            return Err(BelltowerError::InvalidState(
+                "invalid participant record".into(),
+            ));
+        };
+        Ok(Some(participants))
+    }
+
+    /// A child without a recorded directory sees the labels of its root chat.
+    pub fn participant_directory(
+        &self,
+        session: SessionId,
+    ) -> Result<Option<bt_core::ParticipantDirectory>> {
+        let tx = self
+            .connection
+            .unchecked_transaction()
+            .map_err(storage_error)?;
+        let mut labels = Self::latest_participants(&tx, session)?;
+        if labels.is_none() {
+            let root = Self::lineage_root_in_tx(&tx, session)?;
+            if root != session {
+                labels = Self::latest_participants(&tx, root)?;
+            }
+        }
+        tx.commit().map_err(storage_error)?;
+        Ok(labels)
+    }
+
     /// Compare and record under one writer transaction, including across controllers.
     pub fn record_participants(
         &mut self,
@@ -1220,21 +1287,15 @@ impl SqliteSessionStore {
         branch: BranchId,
         participants: bt_core::ParticipantDirectory,
     ) -> Result<Option<(EventEnvelope, i64)>> {
+        if Self::latest_participants(tx, session)?.as_ref() == Some(&participants) {
+            return Ok(None);
+        }
         let event = EventEnvelope::new(
             session,
             branch,
             bt_core::SpanKind::Session,
             EventPayload::SessionParticipantsRecorded { participants },
         );
-        let previous: Option<String> = tx.query_row(
-            "SELECT event_json FROM events WHERE session_id = ?1 AND event_kind = ?2 ORDER BY seq_id DESC LIMIT 1",
-            params![session.to_string(), event.payload.kind()], |row| row.get(0)
-        ).optional().map_err(storage_error)?;
-        if let Some(previous) = previous
-            && serde_json::from_str::<EventEnvelope>(&previous)?.payload == event.payload
-        {
-            return Ok(None);
-        }
         let seq = Self::append_event_in_tx(tx, &event)?;
         Ok(Some((event, seq)))
     }
@@ -2928,6 +2989,7 @@ impl SqliteSessionStore {
              SELECT session_id FROM sessions
              WHERE session_id=?1 AND parent_session_id IS NULL
                AND (display_name IS NULL OR display_name IN ('New chat',?2))
+               AND NOT EXISTS (SELECT 1 FROM chat_title_usage WHERE session_id=?1)
                AND ?3=(
                     SELECT json_extract(event_json,'$.payload.MessageAppended.message.message_id')
                     FROM events INDEXED BY idx_events_chat_role
@@ -2940,6 +3002,34 @@ impl SqliteSessionStore {
             )
             .map(|count| count == 1)
             .map_err(storage_error)
+    }
+
+    pub fn record_title_usage(
+        &self,
+        session: SessionId,
+        usage: &bt_core::TitleUsage,
+    ) -> Result<()> {
+        self.connection
+            .execute(
+                "INSERT INTO chat_title_usage(session_id,usage_json) VALUES(?1,?2)
+             ON CONFLICT(session_id) DO UPDATE SET usage_json=excluded.usage_json",
+                params![session.to_string(), serde_json::to_string(usage)?],
+            )
+            .map_err(storage_error)?;
+        Ok(())
+    }
+
+    pub fn title_usage(&self, session: SessionId) -> Result<Option<bt_core::TitleUsage>> {
+        let value = self
+            .connection
+            .query_row(
+                "SELECT usage_json FROM chat_title_usage WHERE session_id=?1",
+                [session.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        Ok(value.as_deref().map(serde_json::from_str).transpose()?)
     }
 
     pub fn finish_chat_title(&self, session: SessionId, title: &str) -> Result<()> {
@@ -3256,6 +3346,34 @@ impl SqliteSessionStore {
             .map_err(storage_error)
     }
 
+    fn journal_head(&self, session_id: SessionId) -> Result<Option<i64>> {
+        optional_i64_query(
+            &self.connection,
+            "SELECT MAX(seq_id) FROM events WHERE session_id = ?1",
+            session_id,
+        )
+    }
+
+    /// Read the page and its high-water mark from one SQLite snapshot. A commit
+    /// between separate reads could otherwise advertise a missing next page.
+    pub fn event_page(
+        &self,
+        session_id: SessionId,
+        after_seq_id: Option<i64>,
+        limit: usize,
+    ) -> Result<(Vec<EventEnvelope>, Option<i64>)> {
+        let snapshot = self
+            .connection
+            .unchecked_transaction()
+            .map_err(storage_error)?;
+        let head = self.journal_head(session_id)?;
+        let events = self.load_events_after(session_id, after_seq_id, limit)?;
+        snapshot.commit().map_err(storage_error)?;
+        Ok((events, head))
+    }
+
+    /// A short page need not be the last. Advance by the last returned sequence
+    /// until the head or an empty page. Never truncate or split a journal event.
     pub fn load_events_after(
         &self,
         session_id: SessionId,
@@ -3273,21 +3391,30 @@ impl SqliteSessionStore {
              LIMIT ?3",
             )
             .map_err(storage_error)?;
-        let rows = statement
-            .query_map(
-                params![session_id.to_string(), after, limit as i64],
-                |row| {
-                    let raw: String = row.get(0)?;
-                    let seq_id: i64 = row.get(1)?;
-                    let mut event: EventEnvelope =
-                        serde_json::from_str(&raw).map_err(to_sql_conversion)?;
-                    event.seq_id = Some(seq_id);
-                    Ok(event)
-                },
-            )
+        let mut rows = statement
+            .query(params![session_id.to_string(), after, limit as i64])
             .map_err(storage_error)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(storage_error)
+        let mut page = Vec::new();
+        let mut remaining = 4 * 1024 * 1024;
+        while let Some(row) = rows.next().map_err(storage_error)? {
+            let raw = row
+                .get_ref(0)
+                .map_err(storage_error)?
+                .as_bytes()
+                .map_err(|e| storage_error(to_sql_conversion(e)))?;
+            if !page.is_empty() && raw.len() > remaining {
+                break;
+            }
+            let mut event: EventEnvelope =
+                serde_json::from_slice(raw).map_err(|e| storage_error(to_sql_conversion(e)))?;
+            event.seq_id = Some(row.get(1).map_err(storage_error)?);
+            page.push(event);
+            remaining = remaining.saturating_sub(raw.len());
+            if remaining == 0 {
+                break;
+            }
+        }
+        Ok(page)
     }
 
     /// Read one window of chat activity, in journal order. Page only between
@@ -4829,11 +4956,7 @@ impl SqliteSessionStore {
             "SELECT COUNT(*) FROM events WHERE session_id = ?1 AND event_kind = 'turn.started'",
             session_id,
         )?;
-        let last_seq_id = optional_i64_query(
-            &self.connection,
-            "SELECT MAX(seq_id) FROM events WHERE session_id = ?1",
-            session_id,
-        )?;
+        let last_seq_id = self.journal_head(session_id)?;
         let latest_turn_status = self.connection.query_row(
             "SELECT status FROM turn_projection WHERE session_id = ?1 ORDER BY event_seq_start DESC LIMIT 1",
             [session_id.to_string()],

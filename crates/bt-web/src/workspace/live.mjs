@@ -340,6 +340,12 @@ export function durationText(seconds) {
   return time.join(' ') || '0s';
 }
 
+export function titleUsage(receipt) {
+  if (!receipt) return '';
+  const tokens = receipt.tokens == null ? '' : counted(receipt.tokens, 'token') + ' · ';
+  return 'Auto-title (separate) · ' + tokens + usagePrice({calls:1, cost:receipt.cost});
+}
+
 export function usagePrice(usage) {
   if (!usage.calls) return 'No model calls';
   const {usd, settled_calls, estimated_usd, estimated_calls, pending_calls} = usage.cost;

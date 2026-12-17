@@ -3,7 +3,8 @@
 set -eu
 test "$(getconf GNU_LIBC_VERSION)" = 'glibc 2.34'
 state=$(mktemp -d)
-./belltower --version
+version=$(./belltower --version)
+printf '%s\n' "$version"
 ./bt-tui --help >/dev/null
 ./bt-record --help >/dev/null
 export BT_HOST_STATE="${BT_HOST_STATE:-$state/host}" BELLTOWER_CONFIG_DIR="${BELLTOWER_CONFIG_DIR:-$state/config}"
@@ -18,5 +19,11 @@ test ! -f "$state/test.sqlite"
 
 # Actual signed-in terminal, server, remote enrollment and collaboration.
 checks=${BT_RELEASE_CHECKS:-/source/deploy/routed-host}
-sh "$checks/run-bundle-check" "$PWD" with_account.py sh "$checks/run-bundle-check" "$PWD" test_first_chat.py "$PWD/belltower"
+# The live installer can lag the checkout. Candidate archives and tagged
+# builds must always pass the full credential paste/cancellation regression.
+set -- "$PWD/belltower"
+if [ "${INSTALLER_URL:-}" = https://opensci.chat/install.sh ] && [ "$version" = 'belltower 0.1.28' ]; then
+    set -- --published "$@"
+fi
+sh "$checks/run-bundle-check" "$PWD" with_account.py sh "$checks/run-bundle-check" "$PWD" test_first_chat.py "$@"
 sh "$checks/run-bundle-check" "$PWD" test_service_connection.py

@@ -386,7 +386,7 @@ pub(crate) fn conversation(
                     | EventPayload::RelatedSessionMessageRecorded { .. }
             ),
         }));
-        if count < PAGE_SIZE {
+        if count == 0 {
             return Ok(events);
         }
     }

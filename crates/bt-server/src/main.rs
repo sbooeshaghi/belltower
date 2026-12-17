@@ -735,15 +735,13 @@ fn require_branch(
 async fn create_session(
     State(state): State<AppState>,
     desktop: Option<axum::Extension<camino::Utf8PathBuf>>,
+    headers: HeaderMap,
     ApiJson(request): ApiJson<CreateSessionRequest>,
-) -> Result<Json<CreateSessionResponse>, ApiError> {
-    create_root(
-        &state,
-        SessionId::new(),
-        desktop.map(|base| base.0),
-        request,
-    )
-    .await
+) -> Result<Response, ApiError> {
+    if identity::gateway(&headers) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    create_root(&state, None, desktop.map(|base| base.0), request).await
 }
 
 /// Only the gateway can reserve an ID. It binds the ID to the authenticated
@@ -754,34 +752,77 @@ async fn create_reserved_session(
     headers: HeaderMap,
     ApiJson(request): ApiJson<CreateSessionRequest>,
 ) -> Result<Response, ApiError> {
-    if !identity::gateway(&headers) || request.approval_mode.as_deref() != Some("prompt") {
+    if !identity::gateway(&headers)
+        || request.approval_mode.as_deref() != Some("prompt")
+        || request.request_id.is_some()
+    {
         return Ok(StatusCode::FORBIDDEN.into_response());
     }
-    if let Some(session) = state.runtime.load_session(id)? {
-        if session.parent_session_id.is_some() {
-            return Ok(StatusCode::CONFLICT.into_response());
-        }
-        let branch = state
-            .runtime
-            .default_branch(id)?
-            .ok_or_else(|| not_found_error("branch"))?;
-        return Ok(Json(CreateSessionResponse { session, branch }).into_response());
+    create_root(&state, Some(id), None, request).await
+}
+
+fn existing_root(state: &AppState, id: SessionId) -> Result<Option<Response>, ApiError> {
+    let Some(session) = state.runtime.load_session(id)? else {
+        return Ok(None);
+    };
+    if session.parent_session_id.is_some() {
+        return Ok(Some(StatusCode::CONFLICT.into_response()));
     }
-    Ok(create_root(&state, id, None, request)
-        .await?
-        .into_response())
+    // A later branch switch must not redirect a retried first message.
+    let branch = state
+        .runtime
+        .load_branches(id)?
+        .into_iter()
+        .find(|branch| branch.parent_branch_id.is_none())
+        .ok_or_else(|| not_found_error("branch"))?;
+    Ok(Some(
+        Json(CreateSessionResponse { session, branch }).into_response(),
+    ))
 }
 
 async fn create_root(
     state: &AppState,
-    id: SessionId,
+    gateway_root: Option<SessionId>,
     desktop: Option<camino::Utf8PathBuf>,
     request: CreateSessionRequest,
-) -> Result<Json<CreateSessionResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     let approval_mode = parse_approval_mode(request.approval_mode.as_deref())?;
     let workspace = state.runtime.workspace();
+    let base =
+        if request.project_root.is_empty() && matches!(workspace, bt_workspace::Workspace::Local) {
+            desktop.or_else(|| std::env::var("BELLTOWER_PROJECT_BASE").ok().map(Into::into))
+        } else {
+            None
+        };
+    let reserved = if let Some(request_id) = request.request_id {
+        let owner = bt_auth::account::active().map(|id| &id.owner);
+        let input = serde_json::to_vec(&(owner, workspace.binding(), &base, &request))?;
+        let Some(id) = state
+            .runtime
+            .reserve_private_chat(&request_id.to_string(), &input)?
+        else {
+            return Ok(error_response(
+                StatusCode::CONFLICT,
+                ErrorEnvelope::new(
+                    ErrorClass::Protocol,
+                    "chat_request_conflict",
+                    "This request ID was already used for a different chat.",
+                    false,
+                ),
+            ));
+        };
+        Some(id)
+    } else {
+        gateway_root
+    };
+    if let Some(id) = reserved
+        && let Some(response) = existing_root(state, id)?
+    {
+        return Ok(response);
+    }
+    let id = reserved.unwrap_or_default();
     let project_root = if request.project_root.is_empty() {
-        workspace.create_chat_folder(desktop, id).await
+        workspace.create_chat_folder(base, id).await
     } else {
         workspace
             .resolve_project(camino::Utf8Path::new(&request.project_root))
@@ -801,7 +842,7 @@ async fn create_root(
         } else {
             request.model_id
         };
-    let (session, branch) = state.runtime.create_session_configured(
+    let (session, branch) = match state.runtime.create_session_configured(
         id,
         project_root,
         request.connection_id,
@@ -811,11 +852,18 @@ async fn create_root(
         request.objective,
         request.execution,
         request.budget,
-    )?;
+    ) {
+        Ok(created) => created,
+        // Another copy of this request may have committed while we opened the folder.
+        Err(error @ bt_core::BelltowerError::Storage(_)) if reserved.is_some() => {
+            return existing_root(state, id)?.ok_or_else(|| error.into());
+        }
+        Err(error) => return Err(error.into()),
+    };
     if approval_mode == ApprovalMode::Auto {
         apply_auto_approval_mode(state, &session, branch.branch_id)?;
     }
-    Ok(Json(CreateSessionResponse { session, branch }))
+    Ok(Json(CreateSessionResponse { session, branch }).into_response())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1156,16 +1204,17 @@ async fn session_image(
 async fn post_chat(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
-    identity::ActorJson(request): identity::ActorJson<bt_protocol::PostChatRequest>,
+    identity::PostJson(request, participants): identity::PostJson<bt_protocol::PostChatRequest>,
 ) -> Result<Json<bt_protocol::PostChatResponse>, ApiError> {
     require_branch(&state, session_id, request.branch_id, "branch")?;
-    let event_id = state.runtime.post_chat_with_images(
+    let event_id = state.runtime.post_chat(
         session_id,
         request.branch_id,
         request.message_id,
         request.participant,
         request.text,
         request.images,
+        participants,
     )?;
     Ok(Json(bt_protocol::PostChatResponse { event_id }))
 }
@@ -1174,7 +1223,7 @@ async fn send_message(
     State(state): State<AppState>,
     Path(session_id): Path<SessionId>,
     Query(options): Query<chat_title::MessageOptions>,
-    identity::ActorJson(request): identity::ActorJson<SendMessageRequest>,
+    identity::PostJson(request, participants): identity::PostJson<SendMessageRequest>,
 ) -> Result<Response, ApiError> {
     if request.message.role != bt_core::Role::User {
         return Err(bt_core::BelltowerError::Protocol(
@@ -1185,10 +1234,12 @@ async fn send_message(
     let session = require_session(&state, session_id)?;
     let branch = require_branch(&state, session_id, request.branch_id, "branch")?;
     let opening = options.opening(&request.message);
-    let outcome = match state
-        .runtime
-        .admit_user_message(&session, &branch, request.message)?
-    {
+    let outcome = match state.runtime.admit_user_message_with_participants(
+        &session,
+        &branch,
+        request.message,
+        participants,
+    )? {
         UserMessageAdmission::Started(started) => {
             let revision = started.settings_revision_id();
             state.runtime.detach_turn(
@@ -1498,13 +1549,7 @@ async fn session_events(
 ) -> Result<Json<SessionEventsResponse>, ApiError> {
     let _ = require_session(&state, session_id)?;
     let last_event_id = parse_last_event_id(&headers);
-    let events = state
-        .runtime
-        .replay_events_after(session_id, last_event_id, 500)?;
-    let last_seq_id = state
-        .runtime
-        .inspect_session(session_id)?
-        .and_then(|inspection| inspection.last_seq_id);
+    let (events, last_seq_id) = state.runtime.event_page(session_id, last_event_id, 500)?;
     Ok(Json(SessionEventsResponse {
         session_id,
         events,
@@ -1576,7 +1621,7 @@ fn stream_events(state: AppState, mut cursors: HashMap<SessionId, i64>) -> impl 
                             if let Some(seq) = event.seq_id { *last_seen = seq; }
                             yield Ok::<Event, Infallible>(sse_event_for(event));
                         }
-                        if replay_len < 500 {
+                        if replay_len == 0 {
                             break;
                         }
                     }

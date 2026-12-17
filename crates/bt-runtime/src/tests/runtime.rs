@@ -118,13 +118,14 @@ fn chat_image_survives_restart_and_bundle_import_and_stays_scoped_to_its_session
     let image = bt_core::ImageInput::from_bytes(bytes).unwrap();
     let id = bt_core::MessageId::new();
     let post = || {
-        runtime.post_chat_with_images(
+        runtime.post_chat(
             one.session_id,
             branch.branch_id,
             id,
             "Ada".to_owned().try_into().unwrap(),
             String::new(),
             vec![image.clone()],
+            Some([("Ada".into(), "Ada Lovelace".into())].into()),
         )
     };
     let mut events = runtime.subscribe();
@@ -141,13 +142,14 @@ fn chat_image_survives_restart_and_bundle_import_and_stays_scoped_to_its_session
     other_pixels[13] = 127; // Change the first palette entry in the valid one-pixel fixture.
     let other_image = bt_core::ImageInput::from_bytes(&other_pixels).unwrap();
     let attempt = |message_id, images| {
-        runtime.post_chat_with_images(
+        runtime.post_chat(
             one.session_id,
             branch.branch_id,
             message_id,
             "Ada".to_owned().try_into().unwrap(),
             String::new(),
             images,
+            Some([("Ada".into(), "Rejected".into())].into()),
         )
     };
     assert!(attempt(id, vec![other_image.clone()]).is_err());
@@ -203,6 +205,19 @@ fn chat_image_survives_restart_and_bundle_import_and_stays_scoped_to_its_session
             .image_bytes(one.session_id, &recorded.hash)
             .unwrap(),
         bytes
+    );
+    assert_eq!(
+        reopened
+            .participant_directory(one.session_id)
+            .unwrap()
+            .unwrap()["Ada"],
+        "Ada Lovelace"
+    );
+    assert!(
+        reopened
+            .participant_directory(two.session_id)
+            .unwrap()
+            .is_none()
     );
     drop(reopened);
     let source = SqliteSessionStore::open(&path).unwrap();

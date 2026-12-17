@@ -63,9 +63,12 @@ request to its human operators and record the decision against that child.
 
 ## Portable participant names
 
-A controller can supply a chat-scoped ID-to-display-name map through
-`BELLTOWER_PARTICIPANT_DIR/<root-session-id>.json`. On a human chat post or
-turn submission, the runtime journals the observed list when it changes.
+The gateway supplies a chat-scoped ID-to-display-name map with each human
+post or turn submission, after rechecking access. The controller binds
+the author to the authenticated subject. The runtime commits a changed
+directory in the same transaction as the accepted post or queued input.
+Model context reads the committed directory, including after restart.
+A child session without a directory inherits its root's labels.
 IDs and message text remain the source for authors and mentions. The list is
 display metadata and confers no access. A native task with recorded lists
 exports task document v2 with an optional `sessions[].participants` map,

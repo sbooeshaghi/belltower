@@ -1008,7 +1008,10 @@ impl ChatApp {
             .map_err(|error| error.to_string())?;
             let output = render_usage_output(&task, &response.inspection, limit);
             record_slash_command(&client, session_id, branch_id, &raw, output, true).await?;
-            Ok(CommandOutcome::Quiet)
+            Ok(match &task.title_usage {
+                Some(title) => CommandOutcome::Notice(command_render::title_notice(title)),
+                None => CommandOutcome::Quiet,
+            })
         });
     }
 
@@ -1206,10 +1209,9 @@ impl ChatApp {
         let label = raw_input.map_or_else(|| "refresh".to_owned(), command_label);
         self.enqueue_pending_command(label, raw.clone(), async move {
             let events = client
-                .session_events(session_id, last_event_id)
+                .collect_session_events(session_id, last_event_id, |_| true)
                 .await
-                .map_err(|error| error.to_string())?
-                .events;
+                .map_err(|error| error.to_string())?;
             let notice = if let Some(raw) = raw.as_deref() {
                 let message = "Refreshed session state.".to_owned();
                 record_slash_command(&client, session_id, branch_id, raw, message.clone(), true)

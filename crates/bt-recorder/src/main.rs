@@ -373,6 +373,7 @@ mod tests {
     fn a_settled_zero_remains_a_price() {
         let root = SessionId::new();
         let mut task = bt_core::TaskUsage {
+            title_usage: None,
             root_session_id: root,
             total: Default::default(),
             sessions: vec![bt_core::TaskSessionUsage {

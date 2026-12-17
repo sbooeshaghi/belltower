@@ -1,5 +1,5 @@
 import {composerCommands} from './composer.mjs';
-import {budgetScopes, budgetValues, limitNotice, promptSize, durationText, formatUsd, imageInput, sessionUsage, taskUsage, workspaceFetch, workspacePath, workspaceStorageScope} from './live.mjs';
+import {budgetScopes, budgetValues, limitNotice, promptSize, durationText, formatUsd, imageInput, sessionUsage, taskUsage, titleUsage, workspaceFetch, workspacePath, workspaceStorageScope} from './live.mjs';
 import {renderProse, renderStreamingProse} from './prose.mjs';
 import {addressesPerson, bindMentions, mentionOptions, mentionParts} from './mentions.mjs';
 import {previewSpaces, bindSpaces, chooseAudience} from './preview.mjs';
@@ -1029,8 +1029,8 @@ async function start() {
     async create(display_name, audience, request_id, project, model, budget, native, peopleOnly) {
       const destination = personal
         ? {project_root:native ? project : mode.model_only || project == null ? '' : mode.sandbox ? mode.project_root+(project ? '/'+project : '') : project, connection_id:model?.connection_id || draftConnection().id, approval_mode:'prompt'}
-        : {audience, request_id, ...(peopleOnly ? {people_only:true} : {}), ...(project != null ? {project} : {})};
-      const {session, branch} = await live.json(native && desktopFolders ? '/native/sessions' : '/sessions', {display_name, ...destination,
+        : {audience, ...(peopleOnly ? {people_only:true} : {}), ...(project != null ? {project} : {})};
+      const {session, branch} = await live.json(native && desktopFolders ? '/native/sessions' : '/sessions', {request_id, display_name, ...destination,
         ...(Object.keys(budget).length ? {budget} : {}), ...(model ? {model_id:model.model_id} : {}),
         ...(hosted && model?.connection_id ? {connection_id:model.connection_id} : {})});
       session.empty = true;
@@ -1173,6 +1173,9 @@ async function start() {
     $('usage-price').textContent = '(' + fields.compactPrice + ')';
     panel.title = panel.getAttribute('aria-label');
     $('usage-cost').textContent = fields.tokens+' · '+fields.price;
+    const title = $('usage-title');
+    title.textContent = wholeTask ? titleUsage(snapshot.title_usage) : '';
+    title.hidden = !title.textContent;
     const selectedRow = snapshot.sessions.find(row => row.session_id === id);
     const limit = limitNotice(snapshot,id);
     $('usage-limit').textContent = limit;
@@ -1968,6 +1971,7 @@ async function start() {
     document.querySelector('label[for="setup-connection"]').hidden = single || agent;
     connections.required = !agent;
     connections.replaceChildren(...options);
+    let creation;
     form.onsubmit = async event => {
       event.preventDefault();
       const display_name = $('setup-name').value.trim();
@@ -1991,10 +1995,13 @@ async function start() {
           if (root === parent && sessions.has(child.session_id)) select(child.session_id);
           if (compactTrays.matches && sidebarOpen) toggleSidebar(false);
         } else {
-          const {session:created} = await live.json('/sessions', {
+          const request = {
             project_root:$('setup-directory').value.trim(), display_name:display_name || 'New chat', objective:objective || null,
             connection_id, model_id, approval_mode:'prompt', budget
-          });
+          };
+          const signature = JSON.stringify(request);
+          if (creation?.signature !== signature) creation = {id:messageId(), signature};
+          const {session:created} = await live.json('/sessions', {request_id:creation.id, ...request});
           tasks.set(created.session_id, created);
           await openLiveTask(created.session_id,'push');
         }

@@ -19,7 +19,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar, w
 from identity import AuthorLink, Orcid, clean_name
 from site_config import CALLBACK, ORCID_ID, ORCID_SITES, https_origin, load_site, provider_environment
 from store import Store, digest
-from workers import MESSAGES, REPO, Workers, WorkspaceStartError
+from workers import REPO, Workers, WorkspaceStartError
 
 COOKIE = "__Host-bt-user"
 FLOW = "__Host-bt-login"
@@ -1029,9 +1029,13 @@ async def proxy_workspace(request):
             raise PermissionError()
         authorize_operation(root, authorized_root=True)
         if "json" in args:
-            request.app["workers"].set_participants(
-                MESSAGES if messaging else space, root, workspace_members if readers is None else readers
-            )
+            if action in ("chat", "message"):
+                body.pop("participants", None)
+                audience = workspace_members if readers is None else readers
+                args["json"] = {
+                    "request": body,
+                    "participants": {member["subject"]: member["name"] for member in audience},
+                }
             for field in ("branch_id", "parent_branch_id"):
                 if field in body and body[field] != location["active_branch_id"]:
                     raise PermissionError()
@@ -1040,8 +1044,6 @@ async def proxy_workspace(request):
             body.pop("participant", None)
             if action in ("chat", "approval-mode", "answer", "terminal") or action.startswith("terminal/"):
                 body["participant"] = subject
-            if action == "cancel":
-                body["reason"] = "Stopped by " + subject
             if action == "message":
                 msg = body.get("message")
                 if (

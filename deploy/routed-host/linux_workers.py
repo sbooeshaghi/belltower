@@ -73,11 +73,6 @@ class LinuxWorkspaces(Workers):
         except FileNotFoundError:
             return self.connection
 
-    def participant_folder(self, space):
-        if space in (self.personal, self.host_folders):
-            return self.config / "chat-participants"
-        return super().participant_folder(space)
-
     def check_containers(self):
         # Only the first shared folder needs an image check. This runs off the
         # event loop, never as part of a presence poll or a private chat read.

@@ -50,6 +50,7 @@ pub(super) async fn open_chat_session(
         resolve_new_session_model(client, args.connection.clone(), colocated).await?;
     let created = client
         .create_session(&CreateSessionRequest {
+            request_id: None,
             execution: None,
             project_root,
             connection_id,
@@ -194,25 +195,50 @@ pub(super) async fn load_transcript_window(
     }
     let mut previous = page.older.unwrap_or(0);
     for event in page.events {
-        if event.session_id != session_id
-            || event.seq_id <= previous
-            || event.seq_id > page.cursor
-            || event.deferred
+        if event.session_id != session_id || event.seq_id <= previous || event.seq_id > page.cursor
         {
             return Err("Invalid branch transcript window.".into());
         }
         previous = event.seq_id;
+        let preview = event.deferred.then(|| {
+            format!(
+                "Preview · full event {} in /export jsonl <path>",
+                event.event_id
+            )
+        });
         match serde_json::from_value(event.payload).map_err(|error| error.to_string())? {
-            EventPayload::MessageAppended { message } => {
+            EventPayload::MessageAppended { mut message } => {
+                if let Some(note) = preview {
+                    // A partial prompt must never enter editable Up-arrow history.
+                    if message.role == Role::User {
+                        let name = message
+                            .participant
+                            .as_ref()
+                            .map_or_else(|| "User".into(), ToString::to_string);
+                        message.role = Role::System;
+                        message.parts.insert(
+                            0,
+                            MessagePart::Text {
+                                text: format!("{name} ›"),
+                            },
+                        );
+                    }
+                    message.parts.push(MessagePart::Text { text: note });
+                }
                 transcript.messages.push(message);
                 transcript.message_seq_ids.push(Some(event.seq_id));
             }
             EventPayload::OperatorCommandRecorded {
-                command_type,
+                mut command_type,
                 raw_input,
-                output,
+                mut output,
                 success,
             } => {
+                if let Some(note) = preview {
+                    // Always show the note, including commands with custom rendering.
+                    command_type = "preview".into();
+                    output.push_str(&format!("\n{note}"));
+                }
                 transcript.operator_commands.push(RecordedOperatorCommand {
                     seq_id: Some(event.seq_id),
                     occurred_at: event.occurred_at,

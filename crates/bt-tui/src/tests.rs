@@ -4690,6 +4690,7 @@ fn usage_distinguishes_task_charges_from_a_single_session() {
         ..Default::default()
     };
     let mut task = bt_core::TaskUsage {
+        title_usage: None,
         root_session_id: root,
         total: usage.clone(),
         sessions: vec![bt_core::TaskSessionUsage {
@@ -4726,6 +4727,14 @@ fn usage_distinguishes_task_charges_from_a_single_session() {
         turns: vec![],
     };
     let output = super::render_usage_output(&task, &execution, 5);
+    let title = bt_core::TitleUsage {
+        model: "title-only-model".into(),
+        tokens: Some(5),
+        cost: Default::default(),
+    };
+    assert!(super::command_render::title_notice(&title).contains("title-only-model"));
+    task.title_usage = Some(Box::new(title));
+    assert_eq!(super::render_usage_output(&task, &execution, 5), output);
     let mut lines = output.lines();
     let summary = lines.next().unwrap();
     assert!(summary.contains("48+ tokens"));
@@ -4838,6 +4847,7 @@ fn usage_separates_charges_for_turns_with_multiple_models_and_missing_usage() {
         reasoning_usd: None,
     });
     let task = bt_core::TaskUsage {
+        title_usage: None,
         root_session_id: execution.session_id,
         total: bt_core::SessionUsageSummary {
             calls: 2,
@@ -6000,6 +6010,55 @@ async fn local_branch_selection_replaces_history_and_discards_a_late_refresh() {
 }
 
 #[tokio::test]
+async fn shortened_branch_rows_show_sources_without_recalling_a_partial_prompt() {
+    let mut app = test_app();
+    let host = stalled_host(&mut app).await;
+    let sid = app.session_id;
+    let mut prompt = event(
+        1,
+        EventPayload::MessageAppended {
+            message: Message::text(Role::User, "beginning of prompt"),
+        },
+    );
+    let mut command = event(
+        2,
+        EventPayload::OperatorCommandRecorded {
+            command_type: "slash_command".into(),
+            raw_input: "/new".into(),
+            output: "partial command output".into(),
+            success: true,
+        },
+    );
+    prompt.session_id = sid;
+    command.session_id = sid;
+    let sources = [prompt.event_id, command.event_id];
+    let server = tokio::spawn(async move {
+        let (_, mut socket) = accept_read(&host).await;
+        let mut rows = json!([prompt, command]);
+        for row in rows.as_array_mut().unwrap() {
+            row["deferred"] = json!(true);
+        }
+        respond_json(&mut socket, &json!({"events":rows,"context":[],"cursor":2})).await;
+    });
+    let page = super::load_transcript_window(app.client.clone(), sid, app.branch_id, None)
+        .await
+        .unwrap();
+    server.await.unwrap();
+    app.apply_loaded_transcript(page);
+    let history = lines_to_text(&app.compose_scrollback_reset_lines());
+    assert!(history.contains("beginning of prompt"));
+    assert!(history.contains("partial command output"));
+    assert!(history.contains("/export jsonl"));
+    for id in sources {
+        assert!(history.contains(&id.to_string()), "{history}");
+    }
+    app.handle_paste("draft");
+    app.browse_input_history(-1);
+    assert_eq!(app.composer.input, "draft");
+    assert_eq!(app.last_event_id, Some(2));
+}
+
+#[tokio::test]
 async fn branch_window_opens_once_then_backfills_sparse_commands_without_rewinding_live_work() {
     tokio::time::timeout(Duration::from_secs(5), backfill_sparse_history())
         .await
@@ -6238,38 +6297,9 @@ async fn refresh_and_failed_send_replay_cannot_skip_buffered_chunks_or_terminal_
         } else {
             app.request_transcript_refresh(None);
         }
-        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
-            .await
-            .unwrap()
-            .unwrap();
-        let mut lines = BufReader::new(&mut socket).lines();
-        let path = format!("GET /sessions/{}/events ", app.session_id);
-        assert!(lines.next_line().await.unwrap().unwrap().starts_with(&path));
-        let mut saw_cursor = false;
-        while let Some(line) = lines.next_line().await.unwrap() {
-            if line.is_empty() {
-                break;
-            }
-            saw_cursor |= line.eq_ignore_ascii_case("last-event-id: 10");
-        }
-        assert!(saw_cursor);
-        let next = chunk(11, "output.\n");
-        // The server's session head can already include turn.finished even
-        // though this page ends at the preceding chunk.
-        respond_json(
-            &mut socket,
-            &bt_protocol::SessionEventsResponse {
-                session_id: app.session_id,
-                events: vec![chunk(10, "Recovered "), next.clone()],
-                last_seq_id: Some(12),
-            },
-        )
-        .await;
-        wait_for_front_command(&app).await;
-        app.poll_command_completion().await.unwrap();
-        assert_eq!(app.last_event_id, Some(11));
-        app.apply_stream_event(next);
-        app.apply_stream_event(event(
+        let mut next = chunk(11, "output.\n");
+        next.session_id = app.session_id;
+        let mut finished = event(
             12,
             EventPayload::TurnFinished {
                 turn_id: bt_core::TurnId::new(),
@@ -6279,7 +6309,42 @@ async fn refresh_and_failed_send_replay_cannot_skip_buffered_chunks_or_terminal_
                 finish_reason: Some("stop".into()),
                 latency_ms: 20,
             },
-        ));
+        );
+        finished.session_id = app.session_id;
+        // The first page stops before the terminal event. Both can also arrive
+        // over SSE while refresh is completing, and must render only once.
+        for (cursor, envelope) in [(10, next.clone()), (11, finished.clone())] {
+            let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut lines = BufReader::new(&mut socket).lines();
+            let path = format!("GET /sessions/{}/events ", app.session_id);
+            assert!(lines.next_line().await.unwrap().unwrap().starts_with(&path));
+            let mut saw_cursor = false;
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if line.is_empty() {
+                    break;
+                }
+                saw_cursor |= line.eq_ignore_ascii_case(&format!("last-event-id: {cursor}"));
+            }
+            assert!(saw_cursor);
+            respond_json(
+                &mut socket,
+                &bt_protocol::SessionEventsResponse {
+                    session_id: app.session_id,
+                    events: vec![envelope],
+                    last_seq_id: Some(12),
+                },
+            )
+            .await;
+        }
+        wait_for_front_command(&app).await;
+        app.apply_stream_event(next);
+        assert_eq!(app.last_event_id, Some(11));
+        app.poll_command_completion().await.unwrap();
+        assert_eq!(app.last_event_id, Some(12));
+        app.apply_stream_event(finished);
         assert!(!app.active_turn.live);
         assert_eq!(app.last_event_id, Some(12));
         let printed = lines_to_text(&app.take_new_history_lines().expect("flushed reply"));

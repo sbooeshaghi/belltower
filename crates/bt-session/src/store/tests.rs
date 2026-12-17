@@ -28,6 +28,8 @@ use std::fs;
 use tempfile::{NamedTempFile, tempdir};
 use time::OffsetDateTime;
 
+mod history;
+
 fn sample_session() -> (SessionRecord, BranchRecord) {
     let session = SessionRecord {
         provider_endpoint: None,
@@ -73,6 +75,66 @@ fn chat_list_follows_last_activity() {
     event.occurred_at = newer.updated_at + time::Duration::seconds(2);
     store.append_event(&event).unwrap();
     assert_eq!(store.list_chats().unwrap()[0].session_id, older.session_id);
+}
+
+#[test]
+fn dormant_host_views_report_committed_roots_and_human_activity() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("journal.sqlite");
+    let mut store = SqliteSessionStore::open(&path).unwrap();
+    let (root, branch) = sample_session();
+    store.create_session(&root, &branch).unwrap();
+    let (mut child, sub) = sample_session();
+    child.parent_session_id = Some(root.session_id);
+    child.parent_branch_id = Some(branch.branch_id);
+    store.create_session(&child, &sub).unwrap();
+    let names = [("ada".into(), "Ada".into())].into();
+    store
+        .record_participants(root.session_id, branch.branch_id, names)
+        .unwrap();
+    assert_eq!(
+        store
+            .participant_directory(child.session_id)
+            .unwrap()
+            .unwrap()["ada"],
+        "Ada"
+    );
+    let mut user = Message::text(Role::User, "An observation");
+    user.participant = Some("ada".to_owned().try_into().unwrap());
+    let seq = store
+        .append_event(&EventEnvelope::new(
+            root.session_id,
+            branch.branch_id,
+            SpanKind::Session,
+            EventPayload::MessageAppended { message: user },
+        ))
+        .unwrap();
+    store
+        .append_event(&EventEnvelope::new(
+            root.session_id,
+            branch.branch_id,
+            SpanKind::Session,
+            EventPayload::MessageAppended {
+                message: Message::text(Role::Assistant, "Thanks"),
+            },
+        ))
+        .unwrap();
+    drop(store);
+    let db =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let roots: i64 = db
+        .query_row("SELECT count(*) FROM host_chat_directory", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(roots, 1);
+    let activity: i64 = db.query_row(
+        "SELECT max(m.seq_id) FROM host_message_activity m JOIN host_chat_directory s USING(session_id)
+         WHERE s.session_id=?1 AND s.display_name='demo' AND NOT s.empty AND m.participant='ada'",
+        [root.session_id.to_string()], |row| row.get(0)
+    ).unwrap();
+    assert_eq!(activity, seq);
 }
 
 #[test]
@@ -505,6 +567,35 @@ fn migrations_and_session_creation_work() {
         !store
             .session_has_events(session.session_id)
             .expect("event presence")
+    );
+}
+
+#[test]
+fn private_chat_reservation_survives_restart_before_the_first_session_commit() {
+    let file = NamedTempFile::new().unwrap();
+    let open = || SqliteSessionStore::open(file.path()).unwrap();
+    let store = open();
+    // Simulate a journal that predates private creation receipts.
+    store
+        .connection
+        .execute_batch("DROP TABLE private_chat_requests; DROP TABLE chat_title_usage;")
+        .unwrap();
+    drop(store);
+    let store = open();
+    let id = store
+        .reserve_private_chat("key", b"owner, draft")
+        .unwrap()
+        .unwrap();
+    drop(store);
+    let store = open();
+    assert!(store.load_session(id).unwrap().is_none());
+    assert_eq!(
+        store.reserve_private_chat("key", b"other, draft").unwrap(),
+        None
+    );
+    assert_eq!(
+        store.reserve_private_chat("key", b"owner, draft").unwrap(),
+        Some(id)
     );
 }
 

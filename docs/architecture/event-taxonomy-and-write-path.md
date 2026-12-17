@@ -80,7 +80,15 @@ events, and captured source bytes. Together they are authoritative for the
 recorded work. Task views and telemetry exporters project that evidence.
 Workspace files, access control, and later human judgments have their own
 owners. A trace can identify the bytes a tool read and the person who approved
-its use. File ownership or upload attribution requires evidence of that action.
+its use. A manual upload is a human tool operation. The controller commits the
+verified participant, project-relative path, byte length and SHA-256 before
+attempting creation. Its terminal result and operator receipt commit together.
+A restart leaves an unfinished write explicitly uncertain and never repeats it.
+The receipt identifies the submitted bytes. Capturing a copy is a separate action.
+
+A suggested title is directory metadata. Keep its separate model cost next to
+that metadata, outside the journal, task budget, telemetry and exported trace.
+Title edits cannot erase an incurred charge. A missing quote is not a zero.
 
 Today the canonical families are:
 

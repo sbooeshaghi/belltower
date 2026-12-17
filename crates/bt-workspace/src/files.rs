@@ -214,11 +214,17 @@ impl Workspace {
         }
     }
 
-    pub async fn create_file(&self, root: &Utf8Path, name: &str, bytes: Vec<u8>) -> io::Result<()> {
+    /// Reject invalid or unbounded input before recording an upload intent.
+    pub fn validate_upload(name: &str, size: usize) -> io::Result<()> {
         validate(name, true)?;
-        if bytes.len() > FILE_LIMIT {
+        if size > FILE_LIMIT {
             return Err(invalid());
         }
+        Ok(())
+    }
+
+    pub async fn create_file(&self, root: &Utf8Path, name: &str, bytes: Vec<u8>) -> io::Result<()> {
+        Self::validate_upload(name, bytes.len())?;
         match self {
             Self::ModelOnly => Err(Self::unavailable()),
             Self::Local => {

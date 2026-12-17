@@ -2364,6 +2364,14 @@
             "description": "An absolute directory, or empty to allocate a new chat folder on a host with a managed base.",
             "type": "string"
           },
+          "request_id": {
+            "description": "Reuse the same UUID and creation inputs to recover a lost response.\nThe host chooses the session ID independently.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "tool_mode": {
             "anyOf": [
               {
@@ -6841,6 +6849,17 @@
             },
             "type": "array"
           },
+          "title_usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TitleUsage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Directory metadata only. Never included in the task total or offline evidence."
+          },
           "total": {
             "$ref": "#/components/schemas/SessionUsageSummary"
           }
@@ -6898,6 +6917,29 @@
           "max"
         ],
         "type": "string"
+      },
+      "TitleUsage": {
+        "properties": {
+          "cost": {
+            "$ref": "#/components/schemas/ModelCost"
+          },
+          "model": {
+            "type": "string"
+          },
+          "tokens": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "model",
+          "cost"
+        ],
+        "type": "object"
       },
       "TokenUsage": {
         "additionalProperties": false,
@@ -8543,7 +8585,7 @@
             "BearerAuth": []
           }
         ],
-        "summary": "Read the private branch window with full messages and operator commands.",
+        "summary": "Read bounded private branch messages and operator commands.",
         "tags": [
           "transcript"
         ]

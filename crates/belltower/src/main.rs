@@ -1113,6 +1113,7 @@ async fn run_headless_turn(args: &RunArgs, prompt: &str, launch: &PreparedLaunch
     let client = headless_client(&launch.server_url, args.token_file.as_deref())?;
     let create_response = client
         .create_session(&CreateSessionRequest {
+            request_id: None,
             execution: args
                 .reasoning_effort
                 .map(|effort| bt_core::SessionExecutionConfig {
@@ -1250,11 +1251,15 @@ async fn collect_session_error_lines(
     client: &BelltowerClient,
     session_id: bt_core::SessionId,
 ) -> Vec<String> {
-    let Ok(events) = client.session_events(session_id, None).await else {
+    let Ok(events) = client
+        .collect_session_events(session_id, None, |event| {
+            matches!(event.payload, bt_core::EventPayload::SessionError { .. })
+        })
+        .await
+    else {
         return Vec::new();
     };
     events
-        .events
         .iter()
         .filter_map(|envelope| match &envelope.payload {
             bt_core::EventPayload::SessionError {

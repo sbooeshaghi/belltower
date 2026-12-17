@@ -2,11 +2,11 @@
 import argparse
 from contextlib import contextmanager
 import errno
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import select
 import signal
 import socket
 import subprocess
@@ -40,11 +40,22 @@ class Provider(BaseHTTPRequestHandler):
         response = {"id": "fixture", "object": "chat.completion.chunk", "created": 1, "model": "gpt-5.4",
                     "choices": [{"index": 0, "delta": {"role": "assistant", "content": "Fixture reply"},
                                  "finish_reason": "stop"}]}
+        if getattr(self.server, "shell", None):
+            call = {"index": 0, "id": "fixture-shell", "type": "function",
+                    "function": {"name": "shell", "arguments": json.dumps({"command": self.server.shell})}}
+            response["choices"] = [{"index": 0, "delta": {"role": "assistant", "tool_calls": [call]},
+                                    "finish_reason": "tool_calls"}]
         self.reply("text/event-stream", ("data: " + json.dumps(response) + "\n\ndata: [DONE]\n\n").encode())
 
 
 class Terminal:
-    def __init__(self, executable, env, cwd):
+    def __init__(self, executable, env, cwd, *args):
+        self.pending = b""
+        if os.name == "nt":
+            from winpty import PtyProcess
+            self.fd = PtyProcess.spawn([str(executable), *args], cwd=str(cwd), env=env, dimensions=(36, 120))
+            return
+
         import fcntl
         import pty
         import struct
@@ -54,20 +65,35 @@ class Terminal:
         if self.pid == 0:
             os.chdir(cwd)
             fcntl.ioctl(1, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 120, 0, 0))
-            os.execve(executable, [str(executable)], env)
-        self.pending = b""
+            os.execve(executable, [str(executable), *args], env)
 
     def send(self, data):
-        os.write(self.fd, data)
+        if os.name == "nt":
+            self.fd.write(data.decode())
+        else:
+            os.write(self.fd, data)
+
+    def read(self, timeout):
+        if timeout <= 0:
+            raise TimeoutError
+        if os.name == "nt":
+            # PyWinpty 3.0.2 forwards ConPTY output through a socket. Receive
+            # bytes with a deadline, including when a UTF-8 code point is split.
+            stream = self.fd.fileobj
+            stream.settimeout(timeout)
+            return stream.recv(65536)
+        import select
+        if not select.select([self.fd], [], [], timeout)[0]:
+            raise TimeoutError
+        return os.read(self.fd, 65536)
 
     def expect(self, text, timeout=30):
         until = time.monotonic() + timeout
         while text not in self.pending:
-            remaining = until - time.monotonic()
-            if remaining <= 0 or not select.select([self.fd], [], [], remaining)[0]:
-                raise AssertionError(f"Terminal did not show {text!r}: {self.pending[:1800]!r}")
             try:
-                chunk = os.read(self.fd, 65536)
+                chunk = self.read(until - time.monotonic())
+            except TimeoutError as exc:
+                raise AssertionError(f"Terminal did not show {text!r}: {self.pending[-1800:]!r}") from exc
             except OSError as exc:
                 if exc.errno != errno.EIO:
                     raise
@@ -81,6 +107,11 @@ class Terminal:
         return before
 
     def close(self):
+        if os.name == "nt":
+            if self.fd.isalive():
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.fd.pid)], capture_output=True, timeout=10)
+            self.fd.close()
+            return
         try:
             os.killpg(self.pid, signal.SIGTERM)
         except ProcessLookupError:
@@ -113,6 +144,9 @@ def first_chat_fixture():
                    BELLTOWER_AUTH_STORE="file", XDG_CONFIG_HOME=str(root / "xdg-config"),
                    XDG_RUNTIME_DIR=str(runtime),
                    DBUS_SESSION_BUS_ADDRESS=f"unix:path={root}/no-test-bus")
+        if os.name == "nt":
+            env.update(USERPROFILE=str(root), APPDATA=str(root / "appdata"),
+                       LOCALAPPDATA=str(root / "local-appdata"), TEMP=str(root), TMP=str(root))
         env.pop("EXA_API_KEY", None)
         env.pop("OPENAI_API_KEY", None)
         for name in ("PYTHONHOME", "BELLTOWER_SERVICE_LAUNCHER"):
@@ -123,7 +157,23 @@ def first_chat_fixture():
             provider.shutdown()
 
 
-def check(executable):
+def private_api(config, port=None):
+    if port is None:
+        # A standalone --native controller chooses a free loopback port.
+        token_file, = (config / "server-auth").glob("http_127_0_0_1_*.token")
+        port = int(token_file.stem.split("_")[-1])
+    else:
+        token_file = config / "server-auth" / f"http_127_0_0_1_{port}.token"
+    token = token_file.read_text().strip()
+
+    def get(path):
+        request = Request(f"http://127.0.0.1:{port}" + path, headers={"Authorization": "Bearer " + token})
+        with urlopen(request, timeout=2) as response:
+            return json.load(response)
+    return get
+
+
+def check(executable, *, published=False):
     import tomllib
 
     # Preserve the user's entry point. On macOS the installed command can be
@@ -188,30 +238,36 @@ def check(executable):
                     # A loopback provider cannot receive an OpenSci account key.
                     term.expect(b"Paste an API key")
                     term.send(b"\r")
-                    term.expect(b"Enter API key for")
+                    before = term.expect(b"Enter API key for")
+                    if published and b"\x1b[?2004h" not in before:
+                        # The public 0.1.28 reader enables masking after printing
+                        # the prompt and treats a pasted newline as submission.
+                        print("::warning::Published CLI lacks bracketed key paste. "
+                              "Testing masked entry only. Escape cannot undo a pasted newline.", flush=True)
+                        until = time.monotonic() + 2
+                        while termios.tcgetattr(term.fd)[3] & termios.ECHO and time.monotonic() < until:
+                            time.sleep(.01)
+                        assert not termios.tcgetattr(term.fd)[3] & termios.ECHO
+                        return False
                     # A password manager can paste as soon as the prompt appears.
                     assert not termios.tcgetattr(term.fd)[3] & termios.ECHO
+                    return True
 
-                open_key_prompt()
-                term.send(b"\x1b[200~cancelled-fixture-key\r\n\x1b[201~")
-                term.send(b"\x1b")
-                assert b"cancelled-fixture-key" not in term.expect(draft)
-                assert not provider.requests
-                term.send(b"\r")
-                term.expect(b"Choose a model provider")
-                open_key_prompt()
+                if open_key_prompt():
+                    term.send(b"\x1b[200~cancelled-fixture-key\r\n\x1b[201~")
+                    term.send(b"\x1b")
+                    assert b"cancelled-fixture-key" not in term.expect(draft)
+                    assert not provider.requests
+                    term.send(b"\r")
+                    term.expect(b"Choose a model provider")
+                    open_key_prompt()
                 term.send(b"fixture-model-key\r")
                 assert b"fixture-model-key" not in term.expect(b"Choose a model")
                 term.send(b"\r")
                 term.expect(b"\x1b[?2004h")
                 term.expect(draft)
                 term.send(b"\r")
-                token_file = config / "server-auth" / f"http_127_0_0_1_{port}.token"
-                token = token_file.read_text().strip()
-                def get(path):
-                    request = Request(f"http://127.0.0.1:{port}" + path, headers={"Authorization": "Bearer " + token})
-                    with urlopen(request, timeout=2) as response:
-                        return json.load(response)
+                get = private_api(config, port)
                 chat = get("/chats")["sessions"][0]
                 scope = get("/server/info").get("workspace_root")
                 if scope:
@@ -258,9 +314,6 @@ def check_headless(executable):
     with first_chat_fixture() as (root, _, env, provider, _):
         project = root / "Research project Ω"
         project.mkdir()
-        if os.name == "nt":
-            env.update(USERPROFILE=str(root), APPDATA=str(root / "appdata"),
-                       LOCALAPPDATA=str(root / "local-appdata"), TEMP=str(root), TMP=str(root))
         env.update(OPENAI_API_KEY="fixture-model-key", NO_PROXY="127.0.0.1,localhost")
         prompt = "Compare the fixture observations"
         result = subprocess.run(
@@ -283,9 +336,71 @@ def check_headless(executable):
     print("Headless task passed in a project path containing spaces and Unicode.")
 
 
+def check_cancellation(executable):
+    with first_chat_fixture() as (root, config, env, provider, _):
+        project = root / "Research project Ω"
+        project.mkdir()
+        env.update(OPENAI_API_KEY="fixture-model-key", NO_PROXY="127.0.0.1,localhost")
+        # The shell must start a real descendant in the selected folder.
+        (project / "probe.py").write_text(
+            'import time\nfrom pathlib import Path\nPath("started").touch()\n'
+            'time.sleep(5)\nPath("lingered").touch()\n', encoding="utf-8")
+        provider.shell = "python probe.py" if os.name == "nt" else "python3 probe.py"
+        term = Terminal(Path(executable).resolve(), env, project, "chat", "--native", "--no-setup",
+                        "--connection", "openai")
+        try:
+            term.expect(b"question")
+            term.send(b"Run the probe\r")
+            term.expect(b"approval:")
+            term.expect(b"shell")
+            get = private_api(config)
+            chat, = get("/sessions")["sessions"]
+            assert Path(chat["project_root"]).samefile(project)
+            term.send(b"\x1b[B\r")  # Down, Enter selects Approve once.
+            term.expect(b"interrupt", timeout=5)
+            deadline = time.monotonic() + 15
+            while not (project / "started").is_file():
+                if time.monotonic() >= deadline:
+                    raise AssertionError("Approved shell did not start its child in the selected folder")
+                time.sleep(.05)
+            term.send(b"\x1b")
+            deadline = time.monotonic() + 5
+            term.expect(b"cancel", timeout=5)
+            while time.monotonic() < deadline:
+                events = get(f"/sessions/{chat['session_id']}/events")["events"]
+                if any(e["payload"].get("TurnFinished", {}).get("status") == "cancelled" for e in events):
+                    break
+                time.sleep(.1)
+            else:
+                raise AssertionError(f"Missing cancellation: {[list(e['payload']) for e in events]}")
+            cancel, = [e for e in events if "SessionCancelled" in e["payload"]]
+            assert cancel["payload"]["SessionCancelled"]["reason"] == "cancelled from bt-tui"
+            tool, = [e for e in events if "ToolExecutionFinished" in e["payload"]]
+            assert tool["turn_id"] == cancel["turn_id"]
+            assert tool["payload"]["ToolExecutionFinished"]["result"]["output"]["cancelled"] is True
+            # Keep the controller alive past the child's deadline. Exiting the
+            # launcher first could mask a broken process-tree cancellation.
+            time.sleep(max(0, deadline + 1 - time.monotonic()))
+            assert not (project / "lingered").exists(), "Cancelled child kept running"
+            term.send(b"/quit\r")
+            if os.name == "nt":
+                deadline = time.monotonic() + 10
+                while term.fd.isalive() and time.monotonic() < deadline:
+                    time.sleep(.1)
+                assert term.fd.exitstatus == 0, "Packaged launcher failed on exit"
+        finally:
+            term.close()
+    print("Interactive shell approval, Escape cancellation, descendant cleanup and journal passed.")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--headless", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--headless", action="store_const", const=check_headless, dest="check")
+    mode.add_argument("--cancel", action="store_const", const=check_cancellation, dest="check")
+    mode.add_argument("--published", action="store_const", const=partial(check, published=True), dest="check",
+                      help="Test the installed public release's key prompt")
+    parser.set_defaults(check=check)
     parser.add_argument("executable")
     args = parser.parse_args()
-    (check_headless if args.headless else check)(args.executable)
+    args.check(args.executable)

@@ -43,7 +43,9 @@ Owns the canonical wire contract:
 - typed error envelopes
 - SSE envelope shape
 - protocol version negotiation
-- replay semantics via `Last-Event-ID`
+- replay semantics via `Last-Event-ID`. Catch-up reads stop at 500 rows or
+  4 MiB of journal JSON. A single larger event travels intact. Continue from
+  the last received sequence through the reported head or an empty page.
 
 Design rule:
 
@@ -147,6 +149,11 @@ catalog estimates and pending requests. On a file-backed journal the runtime
 reads a consistent snapshot for each usage report. Chat reads and writes can
 continue during receipt replay. When the report finishes, the runtime caches
 the derived amounts with the event and raw-chunk sequences they cover.
+The live response may also include `title_usage` for the single background
+title request. Its model, reported token count and separate USD charge are
+directory metadata. A provider charge or configured rate takes precedence over
+an estimate. Without either kind of evidence the charge is unknown. Renaming
+a chat does not erase the receipt. Task totals and exported traces exclude it.
 
 ## 3. Local API Security
 
@@ -218,16 +225,37 @@ and `response`. The hosted gateway supplies the verified identity.
 On the authenticated gateway channel, `X-Belltower-Actor` carries the
 verified subject for actor-bearing operations. The controller requires it
 and assigns one-time scope to hosted approval decisions. A private bearer
-cannot override its signed-in subject with this header.
+cannot override its signed-in subject with this header. For `chat` and
+`message`, the gateway wraps the native request in
+`{"request": …, "participants": {"subject": "display name", …}}`. The
+controller accepts this envelope only on the gateway channel.
+
+A host can read a dormant journal in SQLite read-only mode through two
+`bt-session` views. `host_chat_directory` exposes root IDs, display titles,
+activity times, project paths and empty flags. `host_message_activity`
+exposes human message sequences and subjects for direct-message read
+heads. The gateway filters by authorized roots and rechecks access before
+returning results. Neither operation requires a running worker. A journal
+created before these views existed must be opened by its controller once
+before its chats appear in dormant discovery.
 
 The internal gateway operation `PUT /sessions/{session_id}` creates or
 recovers the root reserved by the host access database. Only the gateway
 may choose an ID, with prompted approval. A retry uses the same reservation
-and never allocates another automatic folder. Individual clients continue
-to use `POST /sessions`. Hosted clients send the same `request_id` for
-retries, including after a lost response. Changing the effective request
-under that ID conflicts. After deletion, the same ID returns HTTP 410.
-Without an ID, separate submissions are distinct.
+and never allocates another automatic folder. After hosted deletion, the
+same request ID returns HTTP 410.
+
+Private and hosted clients retry `POST /sessions` with the same `request_id`
+(UUID) and creation inputs after a lost response. Changing the request
+under that ID returns HTTP 409. Without an ID, separate submissions are
+distinct. The desktop and browser save the ID with the draft before sending.
+
+For private requests the journal binds the UUID to the controller owner,
+workspace, managed folder base and typed request before allocating a folder.
+Recovery returns the committed root and original branch, including after a
+restart. It never restores process-local auto-approval or overwrites later
+settings. Hosted reservations stay in the access database, where the gateway
+can check the current audience before replaying an acknowledgement.
 
 Session inspection's `approval_count` sums committed decisions and current
 pending requests. `pending_approval_count` identifies the pending subset.
@@ -267,9 +295,12 @@ tool result or inspects evidence. Each read is scoped to the same session.
 
 The private terminal reads the same window contract at
 `GET /sessions/{id}/branches/{branch_id}/chat/window`. This route projects up to
-48 full message and operator command records in branch lineage order, including
-tool-only messages. It preserves fork boundaries and the handoff summary. Keep
-these richer rows off the hosted chat allowlist. Both reads capture the partial
+48 messages and operator commands in branch lineage order, including tool-only
+messages. SQLite returns a preview for each journal envelope over 64 KiB.
+These rows set `deferred` and retain the original event ID. The private JSONL
+export contains the full records. The last page includes up to 16 KiB of the
+branch handoff with a visible marker if shortened. The page follows fork
+boundaries. Keep this route off the hosted chat allowlist. Both reads capture the partial
 reply and the session-wide stream cursor in the same SQLite snapshot. Backfill
 uses the inclusive `older` boundary and never changes the stream cursor.
 
@@ -403,7 +434,14 @@ The authenticated workspace browser resolves a session to its project root.
 `GET /sessions/{id}/directory` lists a directory with optional relative `path`
 and exclusive `after` cursor. Names ending in a slash are directories.
 `POST /sessions/{id}/file?path=…` creates a file from raw request bytes.
-Publication is atomic and an existing name returns 409. The upload limit is
+The controller records an attributed `upload_file` operation on the active
+branch before publishing the file. The receipt includes the project-relative
+path, size and hash. Publication is atomic and an existing name returns 409.
+A worker may lose its acknowledgment after publishing. A 500 with
+`outcome: unknown` means to check the folder before retrying. If the write
+finished but recording its receipt encountered an error, the 500 preserves
+the worker’s known outcome (`created` or `rejected`). A created file must
+not be uploaded again. The upload limit is
 8 MiB. `GET` on the same URL returns up to 8 MiB of the original bytes and
 the full size in `X-Workspace-File-Size`. Open previews use the response ETag with
 `If-None-Match`. An unchanged file returns 304 without reading or sending its contents.

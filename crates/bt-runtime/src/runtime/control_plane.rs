@@ -616,6 +616,16 @@ impl BelltowerRuntime {
         branch: &BranchRecord,
         message: Message,
     ) -> Result<UserMessageAdmission> {
+        self.admit_user_message_with_participants(session, branch, message, None)
+    }
+
+    pub fn admit_user_message_with_participants(
+        &self,
+        session: &SessionRecord,
+        branch: &BranchRecord,
+        message: Message,
+        participants: Option<bt_core::ParticipantDirectory>,
+    ) -> Result<UserMessageAdmission> {
         if let Some(receipt) = self
             .store
             .lock()
@@ -677,6 +687,7 @@ impl BelltowerRuntime {
                 cancel_clear_event,
                 vec![message_event, turn_started_event],
                 queued_audit_event,
+                participants.clone(),
             )? {
                 SessionTurnAdmission::Existing(receipt) => return Ok(receipt.into()),
                 SessionTurnAdmission::Started { .. } => {

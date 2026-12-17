@@ -58,6 +58,50 @@ const VISIBLE_PART: &str =
        OR (length(json_extract(p.value,'$.Reasoning.text'))>0 AND
            COALESCE(json_extract(p.value,'$.Reasoning.redacted'),0)=0))";
 
+// The agent writes each tool call and result in a separate message. Keep
+// their identities so a completed tool cannot reappear as pending. A page
+// has at most PAGE rows, including when every row needs a preview.
+const MAX_BRANCH_ROW_BYTES: usize = 64 * 1024;
+const BRANCH_WINDOW_SQL: &str = "
+    SELECT e.seq_id,
+        CASE WHEN octet_length(e.event_json) <= {max_bytes} THEN e.event_json
+        WHEN e.event_kind='operator.command.recorded' THEN
+            json_replace(e.event_json, '$.attributes', json('{}'),
+                '$.payload.OperatorCommandRecorded.command_type', substr(json_extract(e.event_json,'$.payload.OperatorCommandRecorded.command_type'),1,64),
+                '$.payload.OperatorCommandRecorded.raw_input', substr(json_extract(e.event_json,'$.payload.OperatorCommandRecorded.raw_input'),1,256),
+                '$.payload.OperatorCommandRecorded.output', substr(json_extract(e.event_json,'$.payload.OperatorCommandRecorded.output'),1,2048))
+        ELSE json_replace(e.event_json, '$.attributes', json('{}'),
+            '$.payload.MessageAppended.message.parts', json_array(json(
+                COALESCE((
+                    SELECT CASE
+                        WHEN json_type(p.value,'$.Text')='object' THEN
+                            json_object('Text',json_object('text',substr(json_extract(p.value,'$.Text.text'),1,2048)))
+                        ELSE json_replace(json_remove(p.value,'$.ToolResult.result.images'),
+                            '$.ToolResult.result.output', json_object(
+                                'path',substr(json_extract(p.value,'$.ToolResult.result.output.path'),1,256),
+                                'status',CASE WHEN json_type(p.value,'$.ToolResult.result.output.status')='integer'
+                                    THEN json_extract(p.value,'$.ToolResult.result.output.status') END),
+                            '$.ToolCall.call.arguments',json_object(
+                                'path',substr(json_extract(p.value,'$.ToolCall.call.arguments.path'),1,256),
+                                'command',substr(json_extract(p.value,'$.ToolCall.call.arguments.command'),1,256)))
+                    END
+                    FROM json_each(e.event_json,'$.payload.MessageAppended.message.parts') p
+                    WHERE json_type(p.value,'$.Text')='object'
+                        OR (octet_length(json_extract(p.value,'$.ToolResult.result.call_id'))<=512
+                            AND octet_length(json_extract(p.value,'$.ToolResult.result.tool_name'))<=512)
+                        OR (octet_length(json_extract(p.value,'$.ToolCall.call.call_id'))<=512
+                            AND octet_length(json_extract(p.value,'$.ToolCall.call.tool_name'))<=512)
+                    LIMIT 1
+                ), json_object('Text',json_object('text','')))
+            )))
+        END,
+        octet_length(e.event_json) > {max_bytes}
+    FROM events e
+    WHERE e.session_id = ?1 AND {lineage_filter}
+      AND e.event_kind IN ('message.appended','operator.command.recorded')
+      AND e.seq_id <= ?{before_idx}
+    ORDER BY e.seq_id DESC LIMIT ?{limit_idx}";
+
 impl SqliteSessionStore {
     pub fn chat_display_source(
         &self,
@@ -133,15 +177,10 @@ impl SqliteSessionStore {
             pending_queue_event_id: None,
         };
         if let Some(branch) = branch {
-            // The private client renders canonical messages (including tool-only
-            // parts) and commands. Both share one page and the same fork cutoffs.
+            // Messages and commands share one page and the same fork cutoffs.
             let bounds = self.branch_lineage_bounds(session, branch)?;
             let (events, first, _, more) = self.load_page_rows(
-                "SELECT e.seq_id, e.event_json FROM events e
-                 WHERE e.session_id = ?1 AND {lineage_filter}
-                   AND e.event_kind IN ('message.appended','operator.command.recorded')
-                   AND e.seq_id <= ?{before_idx}
-                 ORDER BY e.seq_id DESC LIMIT ?{limit_idx}",
+                &BRANCH_WINDOW_SQL.replace("{max_bytes}", &MAX_BRANCH_ROW_BYTES.to_string()),
                 session,
                 &bounds,
                 Some(cursor),
@@ -161,7 +200,7 @@ impl SqliteSessionStore {
                         payload: serde_json::to_value(e.payload)
                             .map_err(super::to_sql_conversion)?,
                         attributes: BTreeMap::new(),
-                        deferred: false,
+                        deferred: row.get(2)?,
                     })
                 },
             )?;
@@ -169,7 +208,17 @@ impl SqliteSessionStore {
             if more {
                 window.older = first.map(|seq| seq - 1);
             } else {
-                window.branch_summary = self.load_branch(session, branch)?.and_then(|b| b.summary);
+                window.branch_summary = self
+                    .load_branch(session, branch)?
+                    .and_then(|b| b.summary)
+                    .map(|summary| {
+                        let visible = prefix(&summary, MAX_PARTIAL_BYTES);
+                        if visible.len() == summary.len() {
+                            summary
+                        } else {
+                            format!("{visible}… [handoff shortened]")
+                        }
+                    });
             }
         } else {
             workspace_window(&tx, &id, latest, &mut context, &mut window)?;
