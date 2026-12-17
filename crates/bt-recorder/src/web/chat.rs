@@ -15,8 +15,19 @@ struct ChatImage {
     requests: Vec<String>,
 }
 
+// A missing label cannot be paired. A result without a request ID permits
+// only the conservative branch-local match for older records.
+#[derive(Serialize)]
+struct ToolLabel {
+    branch: BranchId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request: Option<String>,
+}
+
 #[derive(Default, Serialize)]
 pub(super) struct ChatLabels {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    tools: BTreeMap<SessionId, BTreeMap<EventId, ToolLabel>>,
     participants: BTreeMap<SessionId, BTreeMap<String, String>>,
     peers: BTreeMap<EventId, SessionId>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -131,7 +142,45 @@ impl ChatLabels {
                 self.user_parts
                     .insert((session, message.message_id.to_string()), count);
             }
-            P::ToolExecutionFinished { result, .. } if !result.images.is_empty() => {
+            P::ToolCallRequested { .. } => {
+                self.tools.entry(session).or_default().insert(
+                    event.event_id,
+                    ToolLabel {
+                        branch: event.branch_id,
+                        request: None,
+                    },
+                );
+            }
+            P::ToolExecutionFinished {
+                call_id,
+                tool_name,
+                result,
+            } => {
+                let link = event.attributes.get(bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE);
+                // Compare the original spelling to the canonical event ID in the viewer.
+                // Never downgrade an invalid or skipped link to a provider-ID match.
+                let legacy_skip = link.is_none()
+                    && result.is_error
+                    && result.output["error"]["code"] == "tool_not_started";
+                if !legacy_skip
+                    && link.is_none_or(Value::is_string)
+                    && !event
+                        .attributes
+                        .contains_key(bt_core::TOOL_NOT_STARTED_ATTRIBUTE)
+                    && result.call_id == *call_id
+                    && result.tool_name == *tool_name
+                {
+                    self.tools.entry(session).or_default().insert(
+                        event.event_id,
+                        ToolLabel {
+                            branch: event.branch_id,
+                            request: link.and_then(Value::as_str).map(str::to_owned),
+                        },
+                    );
+                }
+                if result.images.is_empty() {
+                    return;
+                }
                 let entry = event.event_id.to_string();
                 self.tool_entries.insert(
                     (
@@ -257,6 +306,65 @@ fn appended_directory(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn skipped_or_invalid_results_cannot_fall_back_to_a_legacy_match() {
+        let mut labels = ChatLabels::default();
+        let call_id = ToolCallId::new("reused");
+        let mut event = PortableEventEnvelope {
+            session_id: SessionId::new(),
+            branch_id: BranchId::new(),
+            turn_id: None,
+            event_id: EventId::new(),
+            span_id: bt_core::SpanId::new(),
+            parent_span_id: None,
+            span_kind: bt_core::SpanKind::Tool,
+            occurred_at: time::OffsetDateTime::now_utc(),
+            attributes: Default::default(),
+            payload: P::ToolExecutionFinished {
+                call_id: call_id.clone(),
+                tool_name: "read".into(),
+                result: bt_core::ToolResultEnvelope {
+                    call_id,
+                    tool_name: "read".into(),
+                    images: vec![],
+                    is_error: false,
+                    duration_ms: None,
+                    output: Value::Null,
+                },
+            },
+        };
+        let legacy = event.event_id;
+        labels.observe(&event);
+        let request = EventId::new();
+        event.attributes.insert(
+            bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE.into(),
+            serde_json::json!(request),
+        );
+        event.event_id = EventId::new();
+        let linked = event.event_id;
+        labels.observe(&event);
+        for key in [
+            bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE,
+            bt_core::TOOL_NOT_STARTED_ATTRIBUTE,
+        ] {
+            event.attributes.clear();
+            event.attributes.insert(key.into(), true.into());
+            event.event_id = EventId::new();
+            labels.observe(&event);
+        }
+        event.attributes.clear();
+        if let P::ToolExecutionFinished { result, .. } = &mut event.payload {
+            result.is_error = true;
+            result.output = serde_json::json!({"error":{"code":"tool_not_started"}});
+        }
+        event.event_id = EventId::new();
+        labels.observe(&event);
+        let tools = &labels.tools[&event.session_id];
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[&linked].request, Some(request.to_string()));
+        assert_eq!(tools[&legacy].request, None);
+    }
+
     #[test]
     fn replies_keep_their_answer_route_across_a_late_finish_and_a_summary_call() {
         let session = SessionId::new();

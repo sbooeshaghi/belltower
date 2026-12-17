@@ -97,6 +97,44 @@ test('tool pairs require a unique forward match in the same session and origin',
   assert.equal(pairs.get(conversation([call])[0].events[0].key),result);
 });
 
+test('native review follows exact request evidence and preserves archived health', () => {
+  const data = fixture();
+  const root = data.sessions[1];
+  root.harness = 'belltower';
+  root.health = {pending_tools:0};
+  const tools = {root:{}};
+  function add(id, kind, branch, request) {
+    root.events.push({origin:'source_record',entry:{id,kind,title:'read',call_id:'same',text:'{}'}});
+    if (branch) tools.root[id] = {branch,request};
+  }
+  const first = 'b3a49ada-877e-47cf-80f2-8455fb196750';
+  add(first,'tool_call','main');
+  add('one','tool_result','main',first);
+  add('second','tool_call','main');
+  add('two','tool_result','main','second');
+  add('skipped','tool_result');
+  add('old','tool_call','other');
+  add('legacy','tool_result','other');
+  const read = () => model(data,tools);
+  const {events,pairs} = read();
+  assert.equal(pairs.get('root/one').entry.id,first);
+  assert.equal(pairs.get('root/second').entry.id,'two');
+  assert.equal(pairs.get('root/old').entry.id,'legacy');
+  assert.equal(pairs.has('root/skipped'),false);
+  assert.equal(activityIssues(events.filter(e => e.session.session_id === 'root'),pairs).unmatched,0);
+  for (const request of [first.toUpperCase(),'invalid','old','']) {
+    tools.root.one.request = request;
+    const view = read();
+    assert.equal(view.pairs.has('root/one'),false);
+    assert.equal(view.sessions[0].health.pending_tools,1);
+    assert.equal(root.health.pending_tools,0);
+  }
+  tools.root.one.request = first;
+  add('duplicate','tool_result','main',first);
+  assert.equal(read().pairs.has('root/one'),false);
+  assert.equal(read().pairs.has('root/duplicate'),false);
+});
+
 test('timeline destinations reveal paired results, untimed rows and later chat pages', () => {
   const event = (id,kind,n,call_id=null) => ({key:id,order:[0,n],origin:'source_record',session:{session_id:'root'},entry:{id,kind,call_id}});
   const events = Array.from({length:40},(_,i) => event(`message-${i}`,'assistant',i));
