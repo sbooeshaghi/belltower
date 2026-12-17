@@ -1007,6 +1007,9 @@ async fn prepare_run_connection(
         trace.mark("config.reload_after_readiness_setup.start");
         config = BelltowerConfig::load(None)?;
         trace.mark("config.reload_after_readiness_setup.done");
+        if !explicit_connection {
+            connection_id = config.defaults.default_connection.clone();
+        }
         trace.mark("readiness.selected_after_setup.start");
         readiness = inspect_connection_model_status(&config, &connection_id, model, None).await?;
         trace.mark(format!(
@@ -1025,8 +1028,14 @@ async fn prepare_run_connection(
         .await?;
     }
 
-    if !readiness.is_ready() {
+    if !readiness.readiness_state.allows_configured_model() {
         return Err(connection_not_ready_error(&connection_id, &readiness));
+    }
+    if !readiness.is_ready() {
+        notice_target.emit(format!(
+            "Connection `{connection_id}`: {}.",
+            readiness.probe_status
+        ));
     }
 
     Ok((config, connection_id))
@@ -1415,7 +1424,11 @@ async fn run_setup(args: SetupArgs) -> Result<()> {
             inspect_connection_model_status(&config, &selected, Some(&model), None).await?;
         (model, inspection)
     };
-    if setup_menu::in_chat() && !selected_connection.is_ready() {
+    if setup_menu::in_chat()
+        && !selected_connection
+            .readiness_state
+            .allows_configured_model()
+    {
         return Err(BelltowerError::Config(format!(
             "Cannot use {model} on {selected} ({}). Check the connection or choose a different model with /setup. Your defaults are unchanged.",
             selected_connection.readiness_label()
@@ -2023,7 +2036,9 @@ fn should_fallback_to_local_connection(
     connection_id: &ConnectionId,
     readiness: &ConnectionReadinessInspection,
 ) -> bool {
-    !explicit_connection && connection_id != &ConnectionId::new("local") && !readiness.is_ready()
+    !explicit_connection
+        && connection_id != &ConnectionId::new("local")
+        && !readiness.readiness_state.allows_configured_model()
 }
 
 async fn apply_local_fallback(

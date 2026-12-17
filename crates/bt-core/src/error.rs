@@ -79,6 +79,10 @@ pub enum BelltowerError {
     ProviderTimeout(&'static str),
     #[error("{1}")]
     ProviderLimit(ProviderLimit, String),
+    #[error("model discovery failed with HTTP {0}")]
+    ProviderCatalogHttp(u16),
+    #[error("could not reach the model catalog")]
+    ProviderCatalogUnreachable,
     #[error("provider error: {0}")]
     Provider(String),
     #[error("tool error: {0}")]
@@ -117,9 +121,11 @@ impl BelltowerError {
                 ErrorClass::Config
             }
             Self::Auth(_) => ErrorClass::Auth,
-            Self::ProviderTimeout(_) | Self::ProviderLimit(..) | Self::Provider(_) => {
-                ErrorClass::Provider
-            }
+            Self::ProviderTimeout(_)
+            | Self::ProviderLimit(..)
+            | Self::ProviderCatalogHttp(_)
+            | Self::ProviderCatalogUnreachable
+            | Self::Provider(_) => ErrorClass::Provider,
             Self::Tool(_) => ErrorClass::Tool,
             Self::Protocol(_) | Self::Json(_) => ErrorClass::Protocol,
             Self::Storage(_) => ErrorClass::Storage,
@@ -138,7 +144,9 @@ impl BelltowerError {
         match self {
             Self::Config(_) => "config_error",
             Self::Auth(_) => "auth_error",
-            Self::Provider(_) => "provider_error",
+            Self::Provider(_) | Self::ProviderCatalogHttp(_) | Self::ProviderCatalogUnreachable => {
+                "provider_error"
+            }
             Self::ProviderLimit(limit, _) => limit.code(),
             Self::ProviderTimeout(_) => "provider_timeout",
             Self::Tool(_) => "tool_error",
@@ -165,6 +173,8 @@ impl BelltowerError {
             | Self::Protocol(_)
             | Self::Storage(_)
             | Self::Runtime(_) => true,
+            Self::ProviderCatalogHttp(status) => *status >= 500 || *status == 429,
+            Self::ProviderCatalogUnreachable => true,
             Self::NotFound(_) | Self::ProviderLimit(ProviderLimit::Billing, _) => false,
             Self::Io(_) | Self::InvalidState(_) | Self::JournalInUse(_) => true,
             Self::Config(_)

@@ -62,13 +62,15 @@ fn strings(value: &Value) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn parse_model_options(payload: Value, openrouter: bool) -> Vec<ConnectionModelOption> {
-    payload["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
+pub(super) fn parse_model_options(
+    payload: Value,
+    openrouter: bool,
+) -> Result<Vec<ConnectionModelOption>> {
+    let options = crate::catalog_rows(&payload)?
+        .iter()
         .filter_map(|model| {
-            let mut option = ConnectionModelOption::discovered(model["id"].as_str()?.to_owned());
+            let mut option =
+                ConnectionModelOption::discovered(crate::catalog_model_id(model)?.to_owned());
             if openrouter {
                 let input_modalities = strings(&model["architecture"]["input_modalities"]);
                 let output_modalities = strings(&model["architecture"]["output_modalities"]);
@@ -100,7 +102,8 @@ pub(super) fn parse_model_options(payload: Value, openrouter: bool) -> Vec<Conne
             }
             Some(option)
         })
-        .collect()
+        .collect();
+    Ok(options)
 }
 
 #[cfg(test)]
@@ -115,7 +118,7 @@ mod tests {
             {"id":"~lab/unresolved","canonical_slug":"lab/unrelated"},
             {"id":"lab/release"}
         ]});
-        let options = parse_model_options(models.clone(), true);
+        let options = parse_model_options(models.clone(), true).unwrap();
         assert_eq!(options[0].model_id, "~lab/latest");
         assert_eq!(
             options[0].details.as_ref().unwrap().alias_target.as_deref(),
@@ -128,6 +131,7 @@ mod tests {
         );
         assert!(
             parse_model_options(models, false)
+                .unwrap()
                 .iter()
                 .all(|m| m.details.is_none())
         );

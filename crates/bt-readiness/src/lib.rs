@@ -40,7 +40,8 @@ pub struct StatusWithModels {
     pub local_backends: Vec<ModelBackendDescriptor>,
 }
 
-/// Inspect all three diagnostic views, sharing a single local backend discovery pass.
+/// Inspect all diagnostic views from one catalog observation per remote connection
+/// and one discovery pass across local backends.
 pub async fn inspect_status_with_models(config: &BelltowerConfig) -> Result<StatusWithModels> {
     let resolver = CredentialResolver::new()?;
     let local_backends = LocalModelManager::from_config(config)?.backends().await;
@@ -64,10 +65,10 @@ pub async fn inspect_status_with_models(config: &BelltowerConfig) -> Result<Stat
             ));
             connections.push(inspection);
         } else {
-            connections.push(inspect_connection(config, connection, &resolver).await?);
-            connection_models.push(
-                inspect_connection_model_inventory_inner(config, connection, &resolver).await?,
-            );
+            let (inspection, inventory) =
+                inspect_remote_connection(config, connection, &resolver).await?;
+            connections.push(inspection);
+            connection_models.push(inventory);
         }
     }
     Ok(StatusWithModels {
@@ -190,22 +191,13 @@ async fn inspect_connection_model_inventory_inner(
     connection: &ConnectionDescriptor,
     resolver: &CredentialResolver,
 ) -> Result<ConnectionModelInventory> {
-    let credential = resolve_credential_for_readiness(resolver, connection).await;
     if connection.id == bt_core::ConnectionId::new("local") {
+        let credential = resolve_credential_for_readiness(resolver, connection).await;
         return inspect_local_connection_model_inventory(config, connection, credential).await;
     }
-    if should_probe_remote_models_once(connection, &credential) {
-        return inspect_remote_connection_model_inventory_once(config, connection, credential)
-            .await;
-    }
-
-    let inspection = inspect_connection_with_credential(config, connection, credential).await?;
-    Ok(build_connection_model_inventory(
-        connection,
-        inspection,
-        None,
-        Vec::new(),
-    ))
+    Ok(inspect_remote_connection(config, connection, resolver)
+        .await?
+        .1)
 }
 
 async fn inspect_local_connection_model_inventory(
@@ -274,73 +266,82 @@ fn build_local_model_inventory(
     build_connection_model_inventory(connection, inspection, discovered_source, discovered_models)
 }
 
-fn should_probe_remote_models_once(
-    connection: &ConnectionDescriptor,
-    credential: &ReadinessCredential,
-) -> bool {
-    connection_supported(connection)
-        && credential.error.is_none()
-        && (connection.auth_sources.is_empty() || credential.credential.is_some())
-        && credential
-            .credential
-            .as_ref()
-            .is_none_or(|credential| credential_supported_by_connection(connection, credential))
-}
-
-async fn inspect_remote_connection_model_inventory_once(
+async fn inspect_remote_connection(
     config: &BelltowerConfig,
     connection: &ConnectionDescriptor,
-    credential: ReadinessCredential,
-) -> Result<ConnectionModelInventory> {
+    resolver: &CredentialResolver,
+) -> Result<(ConnectionReadinessInspection, ConnectionModelInventory)> {
+    let credential = resolve_credential_for_readiness(resolver, connection).await;
+    let (probe, source, models) = match preflight_connection(connection, &credential) {
+        Some(probe) => (probe, None, Vec::new()),
+        None => observe_remote_catalog(config, connection, credential.credential.as_ref()).await?,
+    };
+    let inspection = connection_inspection_from_probe(connection, &credential, probe);
+    let inventory =
+        build_connection_model_inventory(connection, inspection.clone(), source, models);
+    Ok((inspection, inventory))
+}
+
+async fn observe_remote_catalog(
+    config: &BelltowerConfig,
+    connection: &ConnectionDescriptor,
+    credential: Option<&ResolvedCredential>,
+) -> Result<(ConnectionProbe, Option<String>, Vec<ConnectionModelOption>)> {
     let timeout = Duration::from_millis(config.models.request_timeout_ms.max(1_000));
     let source_suffix = credential
-        .credential
-        .as_ref()
         .map(|credential| format!(" via {}", credential_summary(credential)))
         .unwrap_or_default();
+    let provider = provider_for_connection(
+        connection,
+        credential.map(ResolvedCredential::runtime_credential),
+    )?;
 
-    let discovery = tokio::time::timeout(
-        timeout,
-        try_discover_connection_models(connection, credential.credential.as_ref()),
-    )
-    .await;
-
-    let (probe, discovered_source, discovered_models) = match discovery {
-        Ok(Ok((source, models))) => {
+    let (state, status) = match tokio::time::timeout(timeout, provider.model_options()).await {
+        Ok(Ok(models)) => {
+            let source = (!models.is_empty()).then_some(connection.provider.clone());
             let probe =
                 remote_model_discovery_probe(connection, source.as_deref(), &models, source_suffix);
-            (probe, source, models)
+            return Ok((probe, source, models));
         }
+        Ok(Err(BelltowerError::ProviderCatalogHttp(status)))
+            if matches!(status, 403 | 404 | 405 | 501)
+                && !connection.default_model.trim().is_empty()
+                && matches!(
+                    connection.provider_profile(),
+                    "openai-compatible" | "anthropic"
+                )
+                && connection.base_url.host_str() != Some("api.anthropic.com") =>
+        {
+            (
+                ConnectionReadinessState::CatalogUnavailable,
+                format!(
+                    "model catalog returned HTTP {status}; send a message to check the configured model"
+                ),
+            )
+        }
+        Ok(Err(BelltowerError::ProviderCatalogHttp(status @ (401 | 403)))) => (
+            ConnectionReadinessState::Degraded,
+            format!("model catalog returned HTTP {status}"),
+        ),
+        Ok(Err(BelltowerError::ProviderCatalogUnreachable)) => (
+            ConnectionReadinessState::Unreachable,
+            "could not reach the model catalog".into(),
+        ),
         Ok(Err(error)) => (
-            ConnectionProbe {
-                state: ConnectionReadinessState::ValidationFailed,
-                ready: false,
-                status: format!("validation failed: {error}{source_suffix}"),
-            },
-            None,
-            Vec::new(),
+            ConnectionReadinessState::ValidationFailed,
+            format!("validation failed: {error}"),
         ),
         Err(_) => (
-            ConnectionProbe {
-                state: ConnectionReadinessState::Unreachable,
-                ready: false,
-                status: format!(
-                    "unreachable: timed out after {} ms{source_suffix}",
-                    timeout.as_millis()
-                ),
-            },
-            None,
-            Vec::new(),
+            ConnectionReadinessState::Unreachable,
+            format!("model catalog timed out after {} ms", timeout.as_millis()),
         ),
     };
-
-    let inspection = connection_inspection_from_probe(connection, &credential, probe);
-    Ok(build_connection_model_inventory(
-        connection,
-        inspection,
-        discovered_source,
-        discovered_models,
-    ))
+    let probe = ConnectionProbe {
+        state,
+        ready: false,
+        status: format!("{status}{source_suffix}"),
+    };
+    Ok((probe, None, Vec::new()))
 }
 
 fn remote_model_discovery_probe(
@@ -383,29 +384,26 @@ async fn inspect_connection(
     connection: &ConnectionDescriptor,
     resolver: &CredentialResolver,
 ) -> Result<ConnectionReadinessInspection> {
+    if connection.id != bt_core::ConnectionId::new("local") {
+        return Ok(inspect_remote_connection(config, connection, resolver)
+            .await?
+            .0);
+    }
     let credential = resolve_credential_for_readiness(resolver, connection).await;
-    inspect_connection_with_credential(config, connection, credential).await
-}
-
-async fn inspect_connection_with_credential(
-    config: &BelltowerConfig,
-    connection: &ConnectionDescriptor,
-    credential: ReadinessCredential,
-) -> Result<ConnectionReadinessInspection> {
     let base_probe = connection_base_probe(config, connection, &credential).await?;
-    let probe = if !base_probe.ready {
-        base_probe
-    } else if connection.id == bt_core::ConnectionId::new("local") {
-        let backend = discover_local_backend(config, &connection.base_url).await?;
-        augment_local_probe(connection, base_probe, backend.as_ref())
-    } else {
-        augment_remote_probe(connection, credential.credential.as_ref(), base_probe).await?
-    };
-
-    Ok(connection_inspection_from_probe(
+    if !base_probe.ready {
+        return Ok(connection_inspection_from_probe(
+            connection,
+            &credential,
+            base_probe,
+        ));
+    }
+    let backend = discover_local_backend(config, &connection.base_url).await?;
+    Ok(local_connection_inspection(
         connection,
         &credential,
-        probe,
+        base_probe,
+        backend.as_ref(),
     ))
 }
 
@@ -414,10 +412,15 @@ async fn connection_base_probe(
     connection: &ConnectionDescriptor,
     credential: &ReadinessCredential,
 ) -> Result<ConnectionProbe> {
-    if let Some(error) = credential.error.as_deref() {
-        return Ok(credential_resolution_failure_probe(error));
+    if let Some(probe) = preflight_connection(connection, credential) {
+        return Ok(probe);
     }
-    probe_connection_readiness(config, connection, credential.credential.as_ref()).await
+    validate_connection(
+        connection,
+        credential.credential.as_ref(),
+        Duration::from_millis(config.models.request_timeout_ms.max(1_000)),
+    )
+    .await
 }
 
 fn connection_inspection_from_probe(
@@ -640,31 +643,37 @@ struct ConnectionProbe {
     status: String,
 }
 
-async fn probe_connection_readiness(
-    config: &BelltowerConfig,
+fn preflight_connection(
     connection: &ConnectionDescriptor,
-    credential: Option<&ResolvedCredential>,
-) -> Result<ConnectionProbe> {
+    credential: &ReadinessCredential,
+) -> Option<ConnectionProbe> {
+    if let Some(error) = credential.error.as_deref() {
+        return Some(credential_resolution_failure_probe(error));
+    }
+
     if !connection_supported(connection) {
-        return Ok(ConnectionProbe {
+        return Some(ConnectionProbe {
             state: ConnectionReadinessState::RuntimeUnsupported,
             ready: false,
             status: "planned; provider not implemented yet".to_owned(),
         });
     }
 
-    if !connection.auth_sources.is_empty() && credential.is_none() {
-        return Ok(ConnectionProbe {
+    if !connection.auth_sources.is_empty() && credential.credential.is_none() {
+        return Some(ConnectionProbe {
             state: ConnectionReadinessState::MissingAuth,
             ready: false,
-            status: format!("missing auth; run `belltower login {}`", connection.id),
+            status: format!(
+                "missing auth; run `belltower provider connect {}`",
+                connection.id
+            ),
         });
     }
 
-    if let Some(credential) = credential
+    if let Some(credential) = credential.credential.as_ref()
         && !credential_supported_by_connection(connection, credential)
     {
-        return Ok(ConnectionProbe {
+        return Some(ConnectionProbe {
             state: ConnectionReadinessState::UnsupportedAuthMethod,
             ready: false,
             status: format!(
@@ -676,48 +685,7 @@ async fn probe_connection_readiness(
         });
     }
 
-    validate_connection(
-        connection,
-        credential,
-        Duration::from_millis(config.models.request_timeout_ms.max(1_000)),
-    )
-    .await
-}
-
-async fn discover_connection_models(
-    connection: &ConnectionDescriptor,
-    credential: Option<&ResolvedCredential>,
-) -> Result<(Option<String>, Vec<ConnectionModelOption>)> {
-    match try_discover_connection_models(connection, credential).await {
-        Ok(discovery) => Ok(discovery),
-        Err(_) => Ok((None, Vec::new())),
-    }
-}
-
-async fn try_discover_connection_models(
-    connection: &ConnectionDescriptor,
-    credential: Option<&ResolvedCredential>,
-) -> Result<(Option<String>, Vec<ConnectionModelOption>)> {
-    if !connection_supported(connection) {
-        return Ok((None, Vec::new()));
-    }
-
-    if !connection.auth_sources.is_empty() && credential.is_none() {
-        return Ok((None, Vec::new()));
-    }
-
-    if let Some(credential) = credential
-        && !credential_supported_by_connection(connection, credential)
-    {
-        return Ok((None, Vec::new()));
-    }
-
-    let provider = provider_for_connection(
-        connection,
-        credential.map(ResolvedCredential::runtime_credential),
-    )?;
-    let models = provider.model_options().await?;
-    Ok((Some(connection.provider.clone()), models))
+    None
 }
 
 async fn validate_connection(
@@ -870,34 +838,6 @@ fn augment_local_probe(
             connection.default_model
         ),
     }
-}
-
-async fn augment_remote_probe(
-    connection: &ConnectionDescriptor,
-    credential: Option<&ResolvedCredential>,
-    base_probe: ConnectionProbe,
-) -> Result<ConnectionProbe> {
-    let (discovered_source, raw_discovered_models) =
-        discover_connection_models(connection, credential).await?;
-    if raw_discovered_models.is_empty() {
-        return Ok(base_probe);
-    }
-
-    let discovered_models = curated_connection_models(connection, raw_discovered_models);
-    if model_is_available_for_connection(connection, &discovered_models, &connection.default_model)
-    {
-        return Ok(base_probe);
-    }
-
-    let discovered_source = discovered_source.unwrap_or_else(|| connection.provider.clone());
-    Ok(ConnectionProbe {
-        state: ConnectionReadinessState::ConfiguredModelUnavailable,
-        ready: false,
-        status: format!(
-            "{}, but configured model `{}` is not available on {}",
-            base_probe.status, connection.default_model, discovered_source
-        ),
-    })
 }
 
 async fn discover_local_backend(
@@ -1066,8 +1006,79 @@ mod tests {
             .await
             .expect("inspection");
         assert_eq!(inspection.connection_id, ConnectionId::new("selected"));
-        assert!(selected_hits.load(Ordering::SeqCst) > 0);
+        assert_eq!(selected_hits.load(Ordering::SeqCst), 1);
         assert_eq!(skipped_hits.load(Ordering::SeqCst), 0);
+
+        let combined = super::inspect_status_with_models(&config).await.unwrap();
+        for (status, inventory) in combined
+            .status
+            .connections
+            .iter()
+            .zip(combined.connection_models.iter())
+        {
+            assert_eq!(status.readiness_state, inventory.readiness_state);
+            assert_eq!(status.probe_status, inventory.probe_status);
+        }
+        assert_eq!(selected_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(skipped_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_gateway_can_keep_a_configured_model_when_only_catalog_access_is_denied() {
+        use axum::http::StatusCode;
+
+        let outcome = Arc::new(AtomicUsize::new(403));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let provider_outcome = Arc::clone(&outcome);
+        let provider = tokio::spawn(async move {
+            let catalog = get(move || {
+                let status = provider_outcome.load(Ordering::SeqCst);
+                async move {
+                    (
+                        StatusCode::from_u16(status as u16).unwrap(),
+                        Json(json!({"unexpected": true})),
+                    )
+                }
+            });
+            serve(listener, Router::new().route("/v1/models", catalog))
+                .await
+                .unwrap();
+        });
+        let mut config = BelltowerConfig::from_embedded().unwrap();
+        let mut connection = test_connection("openai-compatible");
+        connection.base_url = format!("http://{addr}/v1").parse().unwrap();
+        let id = connection.id.clone();
+        config.connections = vec![connection];
+        let inspection =
+            super::inspect_connection_model_status(&config, &id, Some("lab-model"), None)
+                .await
+                .unwrap();
+        assert_eq!(inspection.default_model, "lab-model");
+        assert_eq!(
+            inspection.readiness_state,
+            ConnectionReadinessState::CatalogUnavailable
+        );
+        assert!(inspection.readiness_state.allows_configured_model());
+        assert!(!inspection.probe_ready);
+
+        outcome.store(401, Ordering::SeqCst);
+        assert_eq!(
+            inspect_connection_status(&config, &id)
+                .await
+                .unwrap()
+                .readiness_state,
+            ConnectionReadinessState::Degraded,
+        );
+        outcome.store(200, Ordering::SeqCst);
+        assert_eq!(
+            inspect_connection_status(&config, &id)
+                .await
+                .unwrap()
+                .readiness_state,
+            ConnectionReadinessState::ValidationFailed,
+        );
+        provider.abort();
     }
 
     #[tokio::test]

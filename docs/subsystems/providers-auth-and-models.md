@@ -204,6 +204,14 @@ creating a session or writing a settings revision. Dynamic readiness and model
 availability remain provider/readiness concerns, but the configured connection
 catalog is runtime truth for session state.
 
+Remote status and model inventory use the same bounded catalog request. A
+successful non-empty list can verify that a model is listed. For compatible
+gateways that deny access to the list or do not serve a catalog route, a
+configured model remains selectable with the catalog unavailable state. The
+first user-initiated completion determines whether the gateway accepts it.
+Authentication rejection, invalid catalog responses and connectivity failures
+stay distinct. Readiness never sends a completion.
+
 Important rule:
 
 - readiness detail may stay human-readable, but the blocked/ready reason class must stay structured and centralized in `bt-readiness`
