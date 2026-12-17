@@ -1,5 +1,6 @@
 """Run a packaged native service through enrollment, account discovery and a second client."""
 import asyncio
+import hashlib
 import io
 import json
 import os
@@ -21,6 +22,7 @@ from test_native_account import approve_process, command as cli_command, run as 
 
 
 PROMPT = "Plot the mean signal from observations.txt."
+OBSERVATIONS = b"2\n8\n"
 FIGURE = b'<svg xmlns="http://www.w3.org/2000/svg"><rect width="5" height="2"/></svg>\n'
 PLOT = """awk '{s+=$1} END {printf "<svg xmlns=\\"http://www.w3.org/2000/svg\\"><rect width=\\"%g\\" height=\\"2\\"/></svg>\\n",s/NR}' observations.txt >> figure.svg"""
 REPLY = "The mean signal is 5. The plot is in figure.svg."
@@ -96,6 +98,10 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                 response = await http.post(origin+"/connect/device/confirm",headers=owner,
                     json={"code":code,"approve":True,"subject":PEOPLE["first"][0]})
                 self.assertEqual(response.status,200)
+        self.published_without_receipts = (
+            os.getenv("INSTALLER_URL") == "https://opensci.chat/install.sh"
+            and (await checked(await cli_command(bundle/"belltower", env, root, "--version"))).strip() == b"belltower 0.1.28"
+        )
         await approve_process(await cli_command(bundle/"belltower",env,root,"login","--device-auth"),authorize)
         async def logout():
             await checked(await cli_command(bundle/"belltower",env,root,"logout"))
@@ -126,7 +132,7 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(client_token.read_bytes(), (state/"server.token").read_bytes())
         project = root / "Terminal project"
         project.mkdir()
-        (project / "observations.txt").write_bytes(b"2\n8\n")
+        (project / "observations.txt").write_bytes(OBSERVATIONS)
         run = await asyncio.create_subprocess_exec(
             bundle / "belltower", "run", "--server", base,
             "--connection", "handoff", "--no-setup", "--prompt", PROMPT, "--json", cwd=project,
@@ -139,7 +145,7 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
         private = terminal["session_id"]
         native_folder = root / "Native research Ω"
         native_folder.mkdir()
-        (native_folder / "observations.txt").write_bytes(b"2\n8\n")
+        (native_folder / "observations.txt").write_bytes(OBSERVATIONS)
         local = await asyncio.create_subprocess_exec(
             bundle / "belltower", "run", "--native", "--connection", "handoff", "--no-setup",
             "--prompt", PROMPT, "--json", cwd=native_folder, env=env,
@@ -208,9 +214,10 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await mine("GET", cli_path+"/file?path=observations.txt")).status,403)
                 else:
                     self.assertEqual(terminal["turn_status"],"awaiting_approval")
-                    uploaded = await mine("POST",cli_path+"/file?path=observations.txt",data=b"2\n8\n")
+                    uploaded = await mine("POST",cli_path+"/file?path=observations.txt",data=OBSERVATIONS)
                     self.assertEqual(uploaded.status,201)
-                    await self.approve_plot(mine, mine, cli_path, PEOPLE["first"][0])
+                    await self.approve_plot(mine, mine, cli_path, PEOPLE["first"][0],
+                                            uploads=[("observations.txt", OBSERVATIONS)])
                 self.assertFalse((project / "figure.svg").exists())
                 remote = await (await mine("POST", path + "/sessions", json={"audience": []})).json()
                 self.assertTrue(remote["session"]["project_root"].startswith(opened["project_root"]))
@@ -247,7 +254,7 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((await hosts(owner))[0]["online"])
             self.assertTrue(await healthy(base, state / "server.token"))
 
-    async def approve_plot(self, reader, approver, path, subject, *, requester=None):
+    async def approve_plot(self, reader, approver, path, subject, *, requester=None, uploads=()):
         async def window():
             response = await reader("GET", path + "/chat/window")
             self.assertEqual(response.status, 200, await response.text())
@@ -287,13 +294,11 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
         decisions = [e["payload"]["ToolApprovalResolved"] for e in events if "ToolApprovalResolved" in e["payload"]]
         self.assertEqual([d["decision"]["Approved"]["decided_by"] for d in decisions], [subject])
         self.assertEqual([d["call_id"] for d in decisions], [request["call_id"]])
-        result, = [row["payload"]["ToolExecutionFinished"] for row in events if "ToolExecutionFinished" in row["payload"]]
-        self.assertEqual((result["call_id"], result["tool_name"]), (request["call_id"], "shell"))
-        self.assertFalse(result["result"]["is_error"])
+        self.check_plot_tools(events, request["call_id"], uploads)
         # Match portable fields shared by the live journal and the frozen archive.
         proof = {
             row["event_id"]: row for row in events
-            if any(key in row["payload"] for key in ("ToolApprovalRequested", "ToolApprovalResolved", "ToolExecutionFinished"))
+            if any(key in row["payload"] for key in ("ToolCallRequested", "ToolApprovalRequested", "ToolApprovalResolved", "ToolExecutionFinished"))
             or row["payload"].get("MessageAppended", {}).get("message") == question
         }
         for client in (reader, approver):
@@ -310,6 +315,27 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
             for event_id, live in proof.items():
                 for field in ("session_id", "branch_id", "turn_id", "payload"):
                     self.assertEqual(by_id[event_id][field], live[field], (event_id, field))
+
+    def check_plot_tools(self, events, approved_id, uploads):
+        # The published installer predates upload journaling. Always require
+        # receipts from candidates, including builds with the same version.
+        calls = [e["payload"]["ToolCallRequested"] for e in events if "ToolCallRequested" in e["payload"]]
+        results = [e["payload"]["ToolExecutionFinished"] for e in events if "ToolExecutionFinished" in e["payload"]]
+        if self.published_without_receipts:
+            uploads = ()
+        recorded = [c for c in calls if c["tool_name"] == "upload_file"]
+        self.assertEqual([c["arguments"] for c in recorded], [
+            {"participant": PEOPLE["first"][0], "path": path, "size_bytes": len(data),
+             "sha256": hashlib.sha256(data).hexdigest()} for path, data in uploads
+        ])
+        expected = [("upload_file", c["call_id"]) for c in recorded] + [("shell", approved_id)]
+        self.assertEqual(len(set(expected)), len(expected))
+        self.assertCountEqual([(c["tool_name"], c["call_id"]) for c in calls], expected)
+        self.assertEqual([(r["tool_name"], r["call_id"]) for r in results], expected)
+        for result in results:
+            self.assertFalse(result["result"]["is_error"])
+        for result, (path, _) in zip(results[:-1], uploads, strict=True):
+            self.assertEqual(result["result"]["output"], {"status": 201, "path": path})
 
     async def check_owner_folder(self, mine, theirs, space, project):
         from time import monotonic
@@ -355,14 +381,15 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await theirs("POST", "/join/" + token)).status, 303)
             self.assertEqual(await (await theirs("GET", file)).read(), b"Observation 1")
             path = f"/w/{space}/sessions/{chat}"
-            uploaded = await mine("POST", path + "/file?path=observations.txt", data=b"2\n8\n")
+            uploaded = await mine("POST", path + "/file?path=observations.txt", data=OBSERVATIONS)
             self.assertEqual(uploaded.status, 201)
             location = await (await mine("GET", path + "/location")).json()
             message = {"role": "User", "parts": [{"Text": {"text": PROMPT}}], "message_id": str(uuid.uuid4()),
                        "created_at": [2026, 1, 0, 0, 0, 0, 0, 0, 0]}
             sent = await mine("POST", path + "/message", json={"branch_id": location["active_branch_id"], "message": message})
             self.assertEqual(sent.status, 202, await sent.text())
-            await self.approve_plot(mine, theirs, path, PEOPLE["second"][0], requester=PEOPLE["first"][0])
+            await self.approve_plot(mine, theirs, path, PEOPLE["second"][0], requester=PEOPLE["first"][0],
+                                    uploads=[("notes.txt", b"Observation 1"), ("observations.txt", OBSERVATIONS)])
         finally:
             removed = await mine("POST", f"/api/spaces/{space}/delete", json={})
             self.assertEqual(removed.status, 200, await removed.text())
