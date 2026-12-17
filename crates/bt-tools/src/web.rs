@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use std::env;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 type BackendFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
@@ -57,7 +58,7 @@ trait WebFetchBackend: Send + Sync {
 #[derive(Clone)]
 pub struct WebSearchTool {
     config: WebRetrievalConfig,
-    credentials: Vec<WebSearchCredential>,
+    credentials: Arc<dyn WebCredentials>,
 }
 
 /// Resolved in-memory credential data for a configured web backend.
@@ -71,6 +72,25 @@ pub struct WebSearchCredential {
     pub api_key: String,
 }
 
+/// Resolve only at dispatch. A long-lived registry must not pin a host secret.
+pub trait WebCredentials: Send + Sync {
+    fn resolve<'a>(
+        &'a self,
+        config: &'a WebRetrievalConfig,
+        backend: Option<&'a str>,
+    ) -> bt_core::traits::BoxFuture<'a, Result<Vec<WebSearchCredential>>>;
+}
+
+impl WebCredentials for Vec<WebSearchCredential> {
+    fn resolve<'a>(
+        &'a self,
+        _: &'a WebRetrievalConfig,
+        _: Option<&'a str>,
+    ) -> bt_core::traits::BoxFuture<'a, Result<Vec<WebSearchCredential>>> {
+        Box::pin(async { Ok(self.clone()) })
+    }
+}
+
 impl WebSearchTool {
     #[must_use]
     pub fn new(config: WebRetrievalConfig) -> Self {
@@ -80,11 +100,11 @@ impl WebSearchTool {
     #[must_use]
     pub fn new_with_credentials(
         config: WebRetrievalConfig,
-        credentials: Vec<WebSearchCredential>,
+        credentials: impl WebCredentials + 'static,
     ) -> Self {
         Self {
             config,
-            credentials,
+            credentials: Arc::new(credentials),
         }
     }
 }
@@ -181,8 +201,12 @@ impl ToolExecutor for WebSearchTool {
                 site,
                 backend: backend.clone(),
             };
-            let backend =
-                select_search_backend(backend.as_deref(), &self.config, &self.credentials)?;
+            let selected = requested_backend(backend.as_deref(), &self.config);
+            let keys = self
+                .credentials
+                .resolve(&self.config, selected.as_deref())
+                .await?;
+            let backend = select_search_backend(selected.as_deref(), &self.config, &keys)?;
             let response = match backend.search(request, context.session_id).await {
                 Ok(response) => response,
                 Err(error) => {
@@ -203,18 +227,18 @@ impl ToolExecutor for WebSearchTool {
 
 pub struct WebFetchTool {
     config: WebRetrievalConfig,
-    credentials: Vec<WebSearchCredential>,
+    credentials: Arc<dyn WebCredentials>,
 }
 
 impl WebFetchTool {
     #[must_use]
     pub fn new_with_credentials(
         config: WebRetrievalConfig,
-        credentials: Vec<WebSearchCredential>,
+        credentials: impl WebCredentials + 'static,
     ) -> Self {
         Self {
             config,
-            credentials,
+            credentials: Arc::new(credentials),
         }
     }
 }
@@ -306,10 +330,18 @@ impl ToolExecutor for WebFetchTool {
             let backend: Box<dyn WebFetchBackend> = match self.config.selected_fetch_backend()? {
                 WebFetchBackendConfig::DirectHttp => Box::new(DirectHttpFetchBackend::new()),
                 WebFetchBackendConfig::Exa(config) => {
-                    Box::new(ExaBackend::from_config(config, &self.credentials)?)
+                    let keys = self
+                        .credentials
+                        .resolve(&self.config, Some(&config.id))
+                        .await?;
+                    Box::new(ExaBackend::from_config(config, &keys)?)
                 }
                 WebFetchBackendConfig::OpenAiAlpha(config) => {
-                    Box::new(OpenAiAlphaBackend::from_config(config, &self.credentials)?)
+                    let keys = self
+                        .credentials
+                        .resolve(&self.config, Some(&config.id))
+                        .await?;
+                    Box::new(OpenAiAlphaBackend::from_config(config, &keys)?)
                 }
             };
             let line = match &arguments["line"] {
@@ -386,12 +418,8 @@ fn select_search_backend(
     })
 }
 
-fn choose_backend<T>(
-    requested: Option<&str>,
-    config: &WebRetrievalConfig,
-    select: impl Fn(&WebBackendConfig) -> Result<T>,
-) -> Result<T> {
-    let requested = requested
+fn requested_backend(requested: Option<&str>, config: &WebRetrievalConfig) -> Option<String> {
+    requested
         .map(str::to_ascii_lowercase)
         .or_else(|| {
             env::var("BELLTOWER_WEB_SEARCH_BACKEND")
@@ -403,8 +431,15 @@ fn choose_backend<T>(
                 .search_backend
                 .as_ref()
                 .map(|value| value.to_ascii_lowercase())
-        });
+        })
+}
 
+fn choose_backend<T>(
+    requested: Option<&str>,
+    config: &WebRetrievalConfig,
+    select: impl Fn(&WebBackendConfig) -> Result<T>,
+) -> Result<T> {
+    let requested = requested_backend(requested, config);
     if let Some(backend_id) = requested.as_deref() {
         let backend = config
             .backends

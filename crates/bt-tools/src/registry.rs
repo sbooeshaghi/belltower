@@ -1,4 +1,4 @@
-use crate::web::WebSearchCredential;
+use crate::web::WebCredentials;
 use crate::{
     EditTool, ListTool, ReadTool, SearchTool, ShellTool, WebFetchTool, WebSearchTool, WriteTool,
 };
@@ -57,7 +57,7 @@ impl BuiltInToolRegistry {
     pub fn new_with_config_and_web_credentials(
         mode: SessionToolMode,
         config: &BelltowerConfig,
-        web_credentials: Vec<WebSearchCredential>,
+        web_credentials: impl WebCredentials + Clone + 'static,
     ) -> Self {
         let mut registry = Self::default();
         registry.register(ReadTool);

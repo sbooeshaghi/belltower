@@ -372,15 +372,10 @@ pub(super) async fn build_tool_registry(
     } else {
         std::borrow::Cow::Borrowed(state.runtime.config())
     };
-    let web_credentials = if session.tool_mode.is_extended() {
-        web_search_credentials(&config).await
-    } else {
-        Vec::new()
-    };
     let mut tools = BuiltInToolRegistry::new_with_config_and_web_credentials(
         session.tool_mode,
         &config,
-        web_credentials,
+        state.clone(),
     );
     state.runtime.workspace().route_tools(
         &mut tools,
@@ -418,24 +413,39 @@ pub(super) async fn build_tool_registry(
     Ok(tools)
 }
 
-async fn web_search_credentials(config: &bt_core::BelltowerConfig) -> Vec<WebSearchCredential> {
-    let Ok(resolver) = CredentialResolver::new() else {
-        return Vec::new();
-    };
-    let mut keys = Vec::new();
-    for backend in config.web.backends.iter().filter(|b| b.enabled) {
-        if let Ok(Some(credential)) = resolver
-            .resolve_fresh(&backend.credential_descriptor())
-            .await
-            && credential.kind == bt_core::CredentialKind::ApiKey
-        {
-            keys.push(WebSearchCredential {
-                backend_id: backend.id.clone(),
-                api_key: credential.secret,
-            });
-        }
+impl bt_tools::WebCredentials for AppState {
+    fn resolve<'a>(
+        &'a self,
+        config: &'a bt_core::WebRetrievalConfig,
+        selected: Option<&'a str>,
+    ) -> bt_core::traits::BoxFuture<'a, bt_core::Result<Vec<WebSearchCredential>>> {
+        Box::pin(async move {
+            crate::identity::check_dispatch()?;
+            if &self.provider_settings().map_err(|e| e.0)?.web != config {
+                return Err(bt_core::BelltowerError::Tool(
+                    "Web provider settings changed. Retry with the current settings.".into(),
+                ));
+            }
+            let resolver = CredentialResolver::new()?;
+            let mut keys = Vec::new();
+            for backend in config.backends.iter().filter(|backend| {
+                backend.enabled && selected.is_none_or(|key| key.eq_ignore_ascii_case(&backend.id))
+            }) {
+                if let Some(credential) = resolver
+                    .resolve_fresh(&backend.credential_descriptor())
+                    .await?
+                    && credential.kind == bt_core::CredentialKind::ApiKey
+                {
+                    keys.push(WebSearchCredential {
+                        backend_id: backend.id.clone(),
+                        api_key: credential.secret,
+                    });
+                }
+            }
+            crate::identity::check_dispatch()?;
+            Ok(keys)
+        })
     }
-    keys
 }
 
 async fn install_validation_preflight_tools(
@@ -480,6 +490,49 @@ async fn install_validation_preflight_tools(
     Ok(())
 }
 
+/// Keep the admitted route stable but never keep its secret across tool calls.
+struct TurnProvider {
+    routes: bt_providers::ProviderRoutes,
+    connection: ConnectionDescriptor,
+}
+
+impl TurnProvider {
+    async fn current(&self) -> bt_core::Result<Arc<dyn bt_core::traits::Provider>> {
+        crate::identity::check_dispatch()?;
+        let credential =
+            require_runtime_credential_fresh(&CredentialResolver::new()?, &self.connection).await?;
+        crate::identity::check_dispatch()?;
+        self.routes
+            .provider_for_connection(&self.connection, credential)
+    }
+}
+
+impl bt_core::traits::Provider for TurnProvider {
+    fn provider_id(&self) -> &str {
+        self.connection.provider_profile()
+    }
+
+    fn reasoning_replay_sizer(&self) -> Option<bt_core::ReplaySizer> {
+        bt_providers::reasoning_replay_sizer(self.provider_id())
+    }
+
+    fn validate(
+        &self,
+    ) -> bt_core::traits::BoxFuture<'_, bt_core::Result<bt_core::ConnectionStatus>> {
+        Box::pin(async move { self.current().await?.validate().await })
+    }
+
+    fn stream_completion(
+        &self,
+        request: bt_core::CompletionRequest,
+    ) -> bt_core::traits::BoxFuture<
+        '_,
+        bt_core::Result<bt_core::traits::BoxStream<bt_core::Result<bt_core::CompletionChunk>>>,
+    > {
+        Box::pin(async move { self.current().await?.stream_completion(request).await })
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct ServerTurnAdapters {
     pub(super) state: AppState,
@@ -508,11 +561,10 @@ impl TurnExecutionAdapters for ServerTurnAdapters {
     ) -> TurnAdapterFuture<'a, Arc<dyn bt_core::traits::Provider>> {
         Box::pin(async move {
             self.check_dispatch()?;
-            let credential =
-                require_runtime_credential_fresh(&CredentialResolver::new()?, connection).await?;
-            self.state
-                .routes
-                .provider_for_connection(connection, credential)
+            Ok(Arc::new(TurnProvider {
+                routes: self.state.routes.clone(),
+                connection: connection.clone(),
+            }) as Arc<dyn bt_core::traits::Provider>)
         })
     }
 }

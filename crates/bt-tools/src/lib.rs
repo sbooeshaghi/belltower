@@ -17,6 +17,6 @@ pub use registry::{BuiltInToolRegistry, cancelled_tool_result, wait_for_cancella
 pub use shell::ShellTool;
 pub use text::{MAX_TOOL_RESULT_BYTES, MAX_TOOL_RESULT_LINES, truncate_text};
 pub use web::{
-    DownloadedFile, WebFetchTool, WebSearchCredential, WebSearchTool, download_https,
-    effective_web_search_backend, is_blocked_ip, test_search_credential,
+    DownloadedFile, WebCredentials, WebFetchTool, WebSearchCredential, WebSearchTool,
+    download_https, effective_web_search_backend, is_blocked_ip, test_search_credential,
 };

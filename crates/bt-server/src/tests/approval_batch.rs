@@ -66,6 +66,99 @@ async fn fixture_search(State(weather): State<Weather>, Json(body): Json<Value>)
 }
 
 #[tokio::test]
+async fn each_completion_and_web_dispatch_uses_the_current_key() {
+    let dir = TempDir::new().unwrap();
+    let key = dir.path().join("fixture.key");
+    std::fs::write(&key, "first").unwrap();
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let calls = observed.clone();
+    let rotating_key = key.clone();
+    let router = Router::new()
+        .route("/v1/chat/completions", post(weather_model))
+        .route("/v1/contents", post(fixture_fetch))
+        .route("/v1/responses", post(fixture_search))
+        .with_state(Weather::default())
+        .layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let calls = calls.clone();
+                let key = rotating_key.clone();
+                async move {
+                    let token = request
+                        .headers()
+                        .get("authorization")
+                        .or_else(|| request.headers().get("x-api-key"))
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .trim_start_matches("Bearer ")
+                        .to_owned();
+                    {
+                        let mut calls = calls.lock().unwrap();
+                        calls.push(token);
+                        std::fs::write(
+                            key,
+                            ["second", "third", "fourth", "retired"][calls.len() - 1],
+                        )
+                        .unwrap();
+                    }
+                    next.run(request).await
+                }
+            },
+        ));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1/", listener.local_addr().unwrap());
+    let service = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut config = config_for_mock_provider(&url);
+    let source = vec![format!("file:{}", key.display())];
+    let local = config
+        .connections
+        .iter_mut()
+        .find(|c| c.id == ConnectionId::new("local"))
+        .unwrap();
+    local.auth_sources = source.clone();
+    for backend in &mut config.web.backends {
+        backend.id = format!("rotate-{}", backend.id);
+        backend.base_url = url.parse().unwrap();
+        backend.auth_sources = source.clone();
+        backend.enabled = true;
+    }
+    config.web.search_backend = Some("rotate-openai".into());
+    config.web.fetch_backend = "rotate-exa".into();
+    let server = spawn_server(config).await;
+    let api = api_client(&server);
+    let chat = api
+        .create_session(&CreateSessionRequest {
+            project_root: server.project_root.clone(),
+            connection_id: ConnectionId::new("local"),
+            execution: None,
+            approval_mode: Some("auto".into()),
+            model_id: None,
+            tool_mode: Some(bt_core::SessionToolMode::Extended),
+            display_name: None,
+            objective: None,
+            budget: None,
+        })
+        .await
+        .unwrap();
+    let id = chat.session.session_id;
+    api.send_message(
+        id,
+        &SendMessageRequest {
+            branch_id: chat.branch.branch_id,
+            message: Message::text(Role::User, "Check the weather."),
+        },
+    )
+    .await
+    .unwrap();
+    settle(&api, id).await;
+    service.abort();
+    assert_eq!(
+        *observed.lock().unwrap(),
+        ["first", "second", "third", "fourth"]
+    );
+}
+
+#[tokio::test]
 async fn two_clients_resume_weather_batch_after_restart_and_export_both_results() {
     let weather = Weather::default();
     let router = Router::new()
