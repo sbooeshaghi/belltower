@@ -137,7 +137,10 @@ hostname on every hop and rejects a downgrade to HTTP. It creates the file
 only after receiving a complete successful response within the workspace
 transfer limit (8 MiB). The tool receipt records the relative path, byte
 count, SHA-256 and each HTTPS origin's status and leaf certificate fingerprint.
-The journal stores the receipt. The document stays in the workspace. The
+The journal stores the receipt. The document stays in the workspace.
+Cancellation stops an excerpt or download in transit. Once file creation
+begins, the controller waits for the write result and records it even if
+the turn was cancelled. The
 workspace advertises an explicit destination choice to the model: a path saves
 the file and `null` reads an excerpt. Existing clients can omit the destination.
 For a download, pass `url` and `save_to` alone and choose a visible workspace
