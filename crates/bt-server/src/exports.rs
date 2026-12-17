@@ -24,7 +24,10 @@ use reqwest::header::{
     HeaderMap as ReqwestHeaderMap, HeaderName as ReqwestHeaderName,
     HeaderValue as ReqwestHeaderValue,
 };
+use std::time::Duration;
 use url::Url;
+
+const MAX_COLLECTOR_RESPONSE_BYTES: usize = 64 * 1024;
 
 pub(super) fn file_body(file: std::fs::File) -> axum::body::Body {
     use tokio::io::AsyncReadExt;
@@ -131,8 +134,22 @@ pub(super) async fn push_otlp_export(
     ApiJson(request): ApiJson<PushOtlpExportRequest>,
 ) -> Result<Json<PushOtlpExportResponse>, ApiError> {
     let _ = require_session(&state, session_id)?;
-    let request_url = normalize_otlp_endpoint(request.endpoint.as_deref())?;
-    let mut headers = resolved_otlp_headers(&request)?;
+    let configured_endpoint = std::env::var("PHOENIX_COLLECTOR_ENDPOINT").ok();
+    let (request_url, use_configured_headers) =
+        resolve_otlp_endpoint(request.endpoint.as_deref(), configured_endpoint.as_deref())?;
+    let (configured_headers, configured_api_key) = if use_configured_headers {
+        (
+            std::env::var("PHOENIX_CLIENT_HEADERS").ok(),
+            std::env::var("PHOENIX_API_KEY").ok(),
+        )
+    } else {
+        (None, None)
+    };
+    let mut headers = resolved_otlp_headers(
+        &request,
+        configured_headers.as_deref(),
+        configured_api_key.as_deref(),
+    )?;
     let payload = tokio::task::spawn_blocking(move || {
         let snapshot = state.runtime.session_telemetry(session_id)?;
         export_otlp_protobuf_with_charges(
@@ -149,7 +166,11 @@ pub(super) async fn push_otlp_export(
         ReqwestHeaderValue::from_static("application/x-protobuf"),
     );
     let bytes_sent = payload.len();
-    let response = reqwest::Client::new()
+    let mut response = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|error| bt_core::BelltowerError::Protocol(error.to_string()))?
         .post(request_url.clone())
         .headers(headers)
         .body(payload)
@@ -164,26 +185,43 @@ pub(super) async fn push_otlp_export(
         .get(REQWEST_CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let response_body = response.bytes().await.map_err(|error| {
-        bt_core::BelltowerError::Protocol(format!(
-            "failed reading otlp collector response: {error}"
-        ))
-    })?;
     if !status.is_success() {
-        let response_text = String::from_utf8_lossy(&response_body);
-        let preview = response_text.trim();
         return Err(bt_core::BelltowerError::Protocol(format!(
-            "otlp collector push failed with status {status}: {}",
-            if preview.is_empty() {
-                "<empty body>"
-            } else {
-                preview
-            }
+            "otlp collector push failed with status {status}"
         ))
         .into());
     }
-    let outcome =
-        parse_otlp_success_response(response_content_type.as_deref(), response_body.as_ref());
+    let mut response_body = Vec::new();
+    let outcome = loop {
+        match response.chunk().await {
+            Ok(Some(chunk))
+                if chunk.len() <= MAX_COLLECTOR_RESPONSE_BYTES - response_body.len() =>
+            {
+                response_body.extend_from_slice(&chunk);
+            }
+            Ok(Some(_)) => {
+                break OtlpPushOutcome {
+                    rejected_spans: None,
+                    warning: Some(
+                        "collector response exceeded 64 KiB; acceptance details unavailable"
+                            .to_owned(),
+                    ),
+                };
+            }
+            Ok(None) => {
+                break parse_otlp_success_response(
+                    response_content_type.as_deref(),
+                    &response_body,
+                );
+            }
+            Err(error) => {
+                break OtlpPushOutcome {
+                    rejected_spans: None,
+                    warning: Some(format!("failed reading otlp collector response: {error}")),
+                };
+            }
+        }
+    };
 
     Ok(Json(PushOtlpExportResponse {
         session_id,
@@ -308,19 +346,32 @@ fn unreadable_otlp_success_warning(content_type: Option<&str>, body: &[u8], erro
     }
 }
 
-fn normalize_otlp_endpoint(endpoint: Option<&str>) -> Result<Url, ApiError> {
-    let raw = endpoint
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .or_else(|| std::env::var("PHOENIX_COLLECTOR_ENDPOINT").ok())
-        .ok_or_else(|| {
-            bt_core::BelltowerError::InvalidState(
-                "missing OTLP collector endpoint; pass one explicitly or set PHOENIX_COLLECTOR_ENDPOINT"
-                    .to_owned(),
-            )
-        })?;
-    let mut url = Url::parse(&raw)?;
+fn resolve_otlp_endpoint(
+    endpoint: Option<&str>,
+    configured: Option<&str>,
+) -> Result<(Url, bool), ApiError> {
+    let endpoint = endpoint.map(str::trim).filter(|value| !value.is_empty());
+    let configured = configured.map(str::trim).filter(|value| !value.is_empty());
+    let raw = endpoint.or(configured).ok_or_else(|| {
+        bt_core::BelltowerError::InvalidState(
+            "missing OTLP collector endpoint; pass one explicitly or set PHOENIX_COLLECTOR_ENDPOINT"
+                .to_owned(),
+        )
+    })?;
+    let mut url = Url::parse(raw)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(bt_core::BelltowerError::InvalidState(
+            "OTLP collector endpoint must be an HTTP(S) URL without user info".to_owned(),
+        )
+        .into());
+    }
+    let use_configured_headers = configured
+        .and_then(|value| Url::parse(value).ok())
+        .is_some_and(|configured| url.origin() == configured.origin());
     let path = url.path().trim_end_matches('/');
     if !path.ends_with("/v1/traces") {
         let next_path = if path.is_empty() {
@@ -330,20 +381,33 @@ fn normalize_otlp_endpoint(endpoint: Option<&str>) -> Result<Url, ApiError> {
         };
         url.set_path(&next_path);
     }
-    Ok(url)
+    Ok((url, use_configured_headers))
 }
 
-fn resolved_otlp_headers(request: &PushOtlpExportRequest) -> Result<ReqwestHeaderMap, ApiError> {
+fn resolved_otlp_headers(
+    request: &PushOtlpExportRequest,
+    configured_headers: Option<&str>,
+    configured_api_key: Option<&str>,
+) -> Result<ReqwestHeaderMap, ApiError> {
     let mut headers = ReqwestHeaderMap::new();
-    apply_env_otlp_headers(&mut headers)?;
+    if let Some(configured_headers) = configured_headers {
+        apply_configured_otlp_headers(&mut headers, configured_headers)?;
+    }
+    let request_api_key = request
+        .api_key
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+    if request_api_key.is_some() {
+        headers.remove(REQWEST_AUTHORIZATION);
+        headers.remove("api_key");
+    }
     for (key, value) in &request.headers {
         insert_reqwest_header(&mut headers, key, value)?;
     }
-    if let Some(api_key) = request
-        .api_key
-        .clone()
-        .or_else(|| std::env::var("PHOENIX_API_KEY").ok())
-        .filter(|value| !value.trim().is_empty())
+    if let Some(api_key) = request_api_key
+        .or(configured_api_key)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
     {
         if !headers.contains_key(REQWEST_AUTHORIZATION) {
             let bearer = format!("Bearer {api_key}");
@@ -357,25 +421,25 @@ fn resolved_otlp_headers(request: &PushOtlpExportRequest) -> Result<ReqwestHeade
             );
         }
         if !headers.contains_key("api_key") {
-            insert_reqwest_header(&mut headers, "api_key", &api_key)?;
+            insert_reqwest_header(&mut headers, "api_key", api_key)?;
         }
     }
     Ok(headers)
 }
 
-fn apply_env_otlp_headers(headers: &mut ReqwestHeaderMap) -> Result<(), ApiError> {
-    let Some(raw) = std::env::var("PHOENIX_CLIENT_HEADERS").ok() else {
-        return Ok(());
-    };
+fn apply_configured_otlp_headers(
+    headers: &mut ReqwestHeaderMap,
+    raw: &str,
+) -> Result<(), ApiError> {
     for pair in raw
         .split(',')
         .map(str::trim)
         .filter(|pair| !pair.is_empty())
     {
         let Some((key, value)) = pair.split_once('=') else {
-            return Err(bt_core::BelltowerError::InvalidState(format!(
-                "invalid PHOENIX_CLIENT_HEADERS entry `{pair}`; expected key=value"
-            ))
+            return Err(bt_core::BelltowerError::InvalidState(
+                "Invalid PHOENIX_CLIENT_HEADERS entry. Expected key=value".to_owned(),
+            )
             .into());
         };
         insert_reqwest_header(headers, key.trim(), value.trim())?;
@@ -391,6 +455,12 @@ fn insert_reqwest_header(
     let name = ReqwestHeaderName::from_bytes(key.trim().as_bytes()).map_err(|error| {
         bt_core::BelltowerError::InvalidState(format!("invalid OTLP header name `{key}`: {error}"))
     })?;
+    if name == reqwest::header::HOST {
+        return Err(bt_core::BelltowerError::InvalidState(
+            "OTLP Host header is determined by the collector URL".to_owned(),
+        )
+        .into());
+    }
     let value = ReqwestHeaderValue::from_str(value.trim()).map_err(|error| {
         bt_core::BelltowerError::InvalidState(format!(
             "invalid OTLP header value for `{key}`: {error}"
@@ -398,4 +468,74 @@ fn insert_reqwest_header(
     })?;
     headers.insert(name, value);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configured_collector_headers_require_the_configured_origin() {
+        let configured = "https://collector.example/phoenix";
+        for (endpoint, trusted) in [
+            (None, true),
+            (Some("https://collector.example:443/project"), true),
+            (Some("http://collector.example/project"), false),
+            (Some("https://collector.example:4318/project"), false),
+            (Some("https://other.example/project"), false),
+        ] {
+            let (url, use_config) = resolve_otlp_endpoint(endpoint, Some(configured)).unwrap();
+            assert_eq!(use_config, trusted, "{url}");
+            assert!(url.path().ends_with("/v1/traces"));
+            let request = PushOtlpExportRequest {
+                endpoint: endpoint.map(str::to_owned),
+                project_name: None,
+                api_key: None,
+                headers: Default::default(),
+            };
+            let headers = resolved_otlp_headers(
+                &request,
+                use_config.then_some("x-collector-token=header"),
+                use_config.then_some("configured"),
+            )
+            .unwrap();
+            assert_eq!(
+                headers.get("authorization").map(|v| v.to_str().unwrap()),
+                trusted.then_some("Bearer configured")
+            );
+            assert_eq!(headers.contains_key("api_key"), trusted);
+            assert_eq!(headers.contains_key("x-collector-token"), trusted);
+        }
+        assert!(!resolve_otlp_endpoint(Some(configured), None).unwrap().1);
+        assert!(
+            resolve_otlp_endpoint(
+                Some("https://user:pass@collector.example"),
+                Some(configured)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn explicit_key_replaces_configured_auth_headers() {
+        let mut request = PushOtlpExportRequest {
+            endpoint: None,
+            project_name: None,
+            api_key: Some("caller".into()),
+            headers: Default::default(),
+        };
+        let headers = resolved_otlp_headers(
+            &request,
+            Some("authorization=Bearer configured,api_key=configured,x-project=default"),
+            Some("configured"),
+        )
+        .unwrap();
+        assert_eq!(headers["authorization"], "Bearer caller");
+        assert_eq!(headers["api_key"], "caller");
+        assert_eq!(headers["x-project"], "default");
+        request
+            .headers
+            .insert("Host".into(), "other.example".into());
+        assert!(resolved_otlp_headers(&request, None, None).is_err());
+    }
 }

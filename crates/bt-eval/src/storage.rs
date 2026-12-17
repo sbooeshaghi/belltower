@@ -31,7 +31,14 @@ fn write<T: Serialize>(path: &Path, value: &T, replace: bool) -> Result<()> {
     } else {
         file.persist_noclobber(path)?;
     }
-    File::open(parent)?.sync_all()?;
+    sync_directory(parent)
+}
+
+fn sync_directory(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path; // Windows does not support opening directories with File::open.
     Ok(())
 }
 pub(crate) fn lock(dir: &Path) -> Result<File> {
@@ -93,7 +100,7 @@ pub(crate) fn freeze(dir: &Path, database: &Path, evidence: &Evidence) -> Result
         return Err("trial is already frozen".into());
     }
     fs::rename(stage.path(), frozen)?;
-    File::open(dir)?.sync_all()?;
+    sync_directory(dir)?;
     Ok(snapshot)
 }
 pub(crate) fn load_frozen(dir: &Path) -> Result<(Snapshot, Evidence)> {
@@ -168,6 +175,6 @@ pub(crate) fn freeze_trace(
     let manifest =
         SqliteSessionStore::open(database)?.export_session_bundle_directory(session, &staged)?;
     fs::rename(staged, destination)?;
-    File::open(parent)?.sync_all()?;
+    sync_directory(parent)?;
     Ok(manifest)
 }

@@ -6505,6 +6505,116 @@ async fn operator_shell_commands_record_tool_and_command_events() {
             && output.contains("stdout:\nok")
             && *success
     )));
+    let session_path = format!("sessions/{}", created.session.session_id);
+    let expected_ids = [operation_index, request_index, terminal_index]
+        .map(|index| events.events[index].event_id.to_string());
+
+    let jsonl: SessionExportResponse = server
+        .request(
+            &client,
+            Method::GET,
+            &format!("{session_path}/export/jsonl"),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let exported = jsonl
+        .content
+        .lines()
+        .map(|line| serde_json::from_str::<EventEnvelope>(line).unwrap())
+        .collect::<Vec<_>>();
+    for id in &expected_ids {
+        assert!(
+            exported
+                .iter()
+                .any(|event| event.event_id.to_string() == *id)
+        );
+    }
+
+    let otlp: SessionExportResponse = server
+        .request(&client, Method::GET, &format!("{session_path}/export/otlp"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let json: Value = serde_json::from_str(&otlp.content).unwrap();
+    let spans = &json["resourceSpans"][0]["scopeSpans"][0]["spans"];
+    let span = spans
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|span| span["name"] == "tool_execution")
+        .unwrap();
+    assert!(span.get("parentSpanId").is_none());
+    let attributes = |list: &Value, key: &str| {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|attribute| attribute["key"] == key)
+            .and_then(|attribute| attribute["value"]["stringValue"].as_str())
+            .unwrap()
+            .to_owned()
+    };
+    let events = span["events"].as_array().unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| attributes(&event["attributes"], "belltower.event.id"))
+            .collect::<Vec<_>>(),
+        expected_ids
+    );
+    assert_eq!(
+        attributes(&events[0]["attributes"], "belltower.status"),
+        "Human"
+    );
+    assert_eq!(
+        attributes(&span["attributes"], "belltower.branch_id"),
+        child.branch_id.to_string()
+    );
+    assert!(attributes(&span["attributes"], "input.value").contains("printf ok"));
+    assert!(attributes(&span["attributes"], "output.value").contains(r#""stdout":"ok""#));
+
+    let collector = spawn_mock_otlp_collector().await;
+    server
+        .request(
+            &client,
+            Method::POST,
+            &format!("{session_path}/export/otlp/push"),
+        )
+        .json(&PushOtlpExportRequest {
+            endpoint: Some(collector.base_url.clone()),
+            project_name: None,
+            api_key: None,
+            headers: Default::default(),
+        })
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let captured = collector.captured.lock().unwrap().clone().unwrap();
+    let protobuf = ExportTraceServiceRequest::decode(captured.body.as_slice()).unwrap();
+    let protobuf_json = serde_json::to_value(protobuf).unwrap();
+    let pushed = &protobuf_json["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+    assert_eq!(pushed["spanId"], span["spanId"]);
+    assert_eq!(pushed["attributes"], span["attributes"]);
+    // Protobuf materializes the omitted zero-valued OTLP counter.
+    let pushed_events = pushed["events"].as_array().unwrap();
+    assert_eq!(pushed_events.len(), events.len());
+    for (sent, recorded) in pushed_events.iter().zip(events) {
+        let mut expected = recorded.clone();
+        expected
+            .as_object_mut()
+            .unwrap()
+            .entry("droppedAttributesCount")
+            .or_insert(json!(0));
+        assert_eq!(sent, &expected);
+    }
 }
 
 #[tokio::test]

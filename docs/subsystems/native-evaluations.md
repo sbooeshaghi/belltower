@@ -54,10 +54,13 @@ A task's version-1 JSON contains:
   runner-modified tests are used for verification.
 
 Command checks run through the native server's operator shell API after the
-self-assessment, without inference. The frozen evidence includes stdout/stderr,
-exit status, truncation/timeout flags and the canonical terminal event ID. A
-controller interruption retains completed checks and marks unfinished checks
-inconclusive without replaying them. Commands and submitted code execute locally;
+self-assessment, without inference. The native shell opens the reconstructed check
+directory before running the rubric command. Use syntax for the host shell,
+POSIX sh on Unix or cmd.exe on Windows. The frozen evidence includes
+stdout/stderr, exit status, truncation/timeout flags and the canonical terminal
+event ID. A controller interruption recovers the committed result with its
+original disposition and marks checks without terminal evidence inconclusive.
+Recovery never reruns an interrupted check. Commands and submitted code execute locally;
 task definitions must be trusted. This reconstruction is not an OS sandbox.
 
 The coding examples in `examples/evals/coding/` repair interval normalization and

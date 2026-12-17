@@ -162,8 +162,8 @@ That means tool-using turns may contain multiple `llm_call` spans:
 The current `bt-otel` export now maps the canonical store into richer OpenInference-style spans:
 
 - each session export may contain many OTLP traces, one per turn in the session,
-  plus a deterministic session-scoped trace when it contains turnless
-  related-session mailbox events
+  plus a deterministic session-scoped trace for mailbox events and tool
+  operations outside a model turn
 - each turn-scoped exported trace uses the turn as the root `AGENT` span
 - every exported span carries `session.id = <belltower session_id>` for cross-trace correlation
 - `llm_call` exports as an `LLM` span with:
@@ -178,6 +178,9 @@ The current `bt-otel` export now maps the canonical store into richer OpenInfere
   - JSON input/output payloads
   - approval and error metadata
   - operation metadata and artifact refs when present in canonical events
+- session-scoped tool spans correlate operation, request and terminal events by
+  branch and call ID, with the recorded initiator and canonical event IDs available
+  on the span events
 - OTLP span events include payload previews and mirrored event attributes so the event stream is useful inside Phoenix instead of only showing bare event names
 - related-session mailbox events mirror message direction, peer session,
   source/destination branch, delivery mode, kind, status, terminal settlement,
@@ -337,8 +340,12 @@ Current implemented state:
 - every exported span carries the Belltower `session.id` correlation attribute
 - the collector upload path uses the same canonical stored events; it does not build a separate telemetry model
 - if `PHOENIX_COLLECTOR_ENDPOINT` is set, the push path can omit the endpoint argument
-- if `PHOENIX_API_KEY` is set, the push path uses it for `Authorization: Bearer ...`
-- if `PHOENIX_CLIENT_HEADERS` is set, those extra OTLP headers are merged into the upload request
+- the push path uses `PHOENIX_API_KEY` and `PHOENIX_CLIENT_HEADERS` only for
+  the configured collector origin, including its scheme and port
+- an explicit different collector uses credentials from the request. The push
+  path does not follow collector redirects
+- collector response details are bounded to 64 KiB and the request has a
+  30-second deadline
 - the TUI push command should prefer environment-backed auth rather than raw inline secrets, so API keys do not end up in the canonical session log
 - when the collector returns OTLP `partial_success`, Belltower surfaces:
   - rejected span counts when the collector reports them

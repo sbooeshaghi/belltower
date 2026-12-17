@@ -440,7 +440,7 @@ impl Recorder {
     pub fn pack(&self, root: SessionId, out: &Path) -> Result<Verification> {
         if self.source(root)?.is_none() {
             return pack_native_task(root, out, |directory| {
-                self.store.freeze_task_evidence(root, directory)
+                self.store.repack_task_evidence(root, directory)
             });
         }
         let stage = tempfile::tempdir_in(package::parent(out)?)?;
