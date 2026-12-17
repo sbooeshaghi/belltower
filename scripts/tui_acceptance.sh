@@ -202,12 +202,24 @@ EOF
   fi
 
   tmux new-session -d -s "$tmux_session" -x 100 -y 30
+  send_line "$tmux_session" "printf 'pre-chat-%s\n' sentinel; seq 1 40"
   tmux send-keys -t "$tmux_session" \
     "cd \"$root\" && BELLTOWER_CONFIG_DIR=\"$config_dir\" \"$temp_dir/bt-tui\" --server \"http://127.0.0.1:${server_port}/\" chat --project-root \"$temp_dir\" --connection local" \
     Enter
 
   wait_for_pane_text "$tmux_session" "/ menu"
   wait_for_pane_text "$tmux_session" "Ask a question"
+
+  tmux resize-window -t "$tmux_session" -y 12
+  tmux send-keys -t "$tmux_session" -l "resize-draft"
+  wait_for_pane_text "$tmux_session" "› resize-draft"
+  tmux resize-window -t "$tmux_session" -x 58
+  tmux send-keys -t "$tmux_session" -l " kept"
+  wait_for_pane_text "$tmux_session" "› resize-draft kept"
+  tmux resize-window -t "$tmux_session" -x 100 -y 30
+  tmux send-keys -t "$tmux_session" C-u
+  wait_for_pane_text "$tmux_session" "Ask a question"
+  wait_for_pane_text "$tmux_session" "pre-chat-sentinel"
 
   tmux send-keys -t "$tmux_session" -l "?"
   wait_for_pane_text "$tmux_session" "Keyboard shortcuts"

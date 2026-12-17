@@ -104,7 +104,8 @@ The current operator direction is intentionally compact and shell-first, and sho
 
 ### Transcript Model
 
-- Committed transcript history is append-only.
+- Committed transcript history is append-only. Resizing redraws the live
+  region and leaves shell history and committed chat rows in terminal scrollback.
 - Once transcript output is committed, it is not rerendered or mutated in place.
 - Historical detail is recovered through inspection, not through replay-based verbosity toggles.
 - Explicit transcript replay is reserved for session bootstrap, resume, reconnect catch-up after reset, or similar state recovery paths.

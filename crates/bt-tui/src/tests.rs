@@ -2003,12 +2003,12 @@ fn resize_during_stream_keeps_flushed_and_pending_lines_once() {
     app.run_stream_commit_tick();
 
     for width in [35, 100] {
-        app.prepare_scrollback_reflow_for_resize(width);
-        let reset = lines_to_text(&app.pending_scrollback_reset_lines.take().unwrap());
-        assert_eq!(reset.matches("First α").count(), 1);
-        assert_eq!(reset.matches("Next β").count(), 1);
-        assert!(app.take_new_history_lines().is_none());
+        app.set_terminal_width(width);
+        assert!(app.pending_scrollback_reset_lines.is_none());
     }
+    let pending = lines_to_text(&app.take_new_history_lines().unwrap());
+    assert_eq!(pending.trim(), "Next β");
+    assert!(app.take_new_history_lines().is_none());
 
     app.apply_stream_event(chunk(3, "Last γ\n"));
     app.run_stream_commit_tick();
@@ -2023,7 +2023,7 @@ fn resize_during_stream_keeps_flushed_and_pending_lines_once() {
 }
 
 #[test]
-fn terminal_resize_reflow_schedules_hard_clear_and_source_backed_repaint() {
+fn terminal_resize_updates_geometry_without_replaying_committed_text() {
     let mut app = test_app();
     app.apply_stream_event(event(
         1,
@@ -2036,9 +2036,9 @@ fn terminal_resize_reflow_schedules_hard_clear_and_source_backed_repaint() {
         "the original append should be pending before resize"
     );
 
-    app.prepare_scrollback_reflow_for_resize(40);
+    app.set_terminal_width(40);
 
-    assert!(app.pending_hard_clear);
+    assert!(!app.pending_hard_clear);
     assert!(!app.pending_visible_clear);
     assert_eq!(app.transcript_output_width, 40);
     assert_eq!(
@@ -2046,17 +2046,8 @@ fn terminal_resize_reflow_schedules_hard_clear_and_source_backed_repaint() {
         composer_wrap_width(40).saturating_sub(2)
     );
     assert_eq!(app.bottom_panel_view_width(), 40);
-    let reset = lines_to_text(
-        app.pending_scrollback_reset_lines
-            .as_ref()
-            .expect("resize should schedule source-backed repaint"),
-    );
-    assert!(reset.contains("Belltower  v"));
-    assert!(reset.contains("hello"));
-    assert!(
-        app.take_new_history_lines().is_none(),
-        "resize repaint must not also append stale old-width history"
-    );
+    assert!(app.pending_scrollback_reset_lines.is_none());
+    assert!(app.take_new_history_lines().is_none());
 }
 
 #[test]

@@ -803,19 +803,10 @@ impl ChatApp {
         self.bottom_shell.bottom_panel_view_width
     }
 
-    pub(super) fn prepare_scrollback_reflow_for_resize(&mut self, width: u16) {
+    pub(super) fn set_terminal_width(&mut self, width: u16) {
         self.set_transcript_output_width(width);
         self.set_input_view_width(composer_wrap_width(width));
         self.set_bottom_panel_view_width(width);
-        // Until the turn finishes, the message list can lag behind lines
-        // already emitted by the stream. Repaint those cells in their original
-        // order, including pending appends, without resetting the stream cursor.
-        if self.active_turn.message_start.is_some() {
-            self.pending_history_entries.clear();
-        } else {
-            self.rebuild_committed_history_for_scrollback_reset();
-        }
-        self.request_scrollback_reset(true);
     }
 
     pub(super) fn set_message_view_size(&mut self, width: u16, height: u16) {
