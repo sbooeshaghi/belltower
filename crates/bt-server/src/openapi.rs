@@ -338,6 +338,15 @@ const ROUTES: &[RouteSpec] = &[
     },
     RouteSpec {
         method: HttpMethod::Get,
+        path: "/sessions/{session_id}/branches/{branch_id}/chat/window",
+        tag: "transcript",
+        summary: "Read the private branch window with full messages and operator commands.",
+        request: None,
+        response: Some("ChatWindowResponse"),
+        auth_required: true,
+    },
+    RouteSpec {
+        method: HttpMethod::Get,
         path: "/sessions/{session_id}/chat/window",
         tag: "sessions",
         summary: "Read a bounded display window with continuation context.",

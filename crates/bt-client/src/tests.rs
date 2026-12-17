@@ -496,6 +496,7 @@ fn public_belltower_client_methods_have_consumer_mode_annotations() {
         "session_messages",
         "branch_messages",
         "branch_operator_commands",
+        "branch_chat_window",
         "branch_messages_page",
         "branch_operator_commands_page",
         "branches",

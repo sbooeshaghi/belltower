@@ -495,6 +495,10 @@ fn message_routes() -> Router<AppState> {
         )
         .route("/sessions/{session_id}/chat/window", get(chat_read::window))
         .route(
+            "/sessions/{session_id}/branches/{branch_id}/chat/window",
+            get(chat_read::window),
+        )
+        .route(
             "/sessions/{session_id}/chat/events/{event_id}",
             get(chat_read::source),
         )

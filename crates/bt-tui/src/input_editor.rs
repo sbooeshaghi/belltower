@@ -680,6 +680,13 @@ impl ChatApp {
 
     pub(super) fn browse_input_history(&mut self, direction: i32) {
         let history = self.sent_user_input_history();
+        if direction < 0
+            && self.reads.older.is_some()
+            && self.composer.history_browse_index.map_or(0, |i| i + 1) >= history.len()
+        {
+            self.load_older_history(true);
+            return;
+        }
         if history.is_empty() {
             return;
         }

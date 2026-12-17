@@ -202,7 +202,9 @@ This behavior should explicitly match Codex-style interaction.
   If only the default is unavailable, the chat can use a model that the
   host discovered on that provider. A fallback name alone is insufficient.
 - `/history [limit]` lists recent turns across the session, labeling each
-  turn with its branch.
+  turn with its branch. Use `/history older` to redraw scrollback with
+  an earlier page from the selected branch. Up recalls older user messages
+  as needed without redrawing the terminal.
 - The terminal offers remote access setup on Linux. On macOS, use Sharing
   in the desktop app.
 - Creating a fresh chat session should take the narrow creation path and avoid

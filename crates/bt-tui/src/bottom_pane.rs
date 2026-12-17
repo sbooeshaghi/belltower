@@ -639,7 +639,9 @@ fn render_footer_lines_from_props(props: &FooterProps, width: u16) -> Vec<Line<'
 }
 
 pub(super) fn startup_lines(app: &ChatApp) -> Vec<Line<'static>> {
-    let hint = if app.transcript_output_width < 32 {
+    let hint = if app.reads.older.is_some() {
+        "/history older   / menu   ? shortcuts"
+    } else if app.transcript_output_width < 32 {
         "/ menu   ? shortcuts"
     } else if app.transcript_output_width < 51 {
         if app.setup.local {

@@ -38,16 +38,30 @@ pub(super) struct ChatHistoryQuery {
     through: Option<i64>,
 }
 
+#[derive(Deserialize)]
+pub(super) struct ChatTarget {
+    session_id: SessionId,
+    branch_id: Option<bt_core::BranchId>,
+}
+
 pub(super) async fn window(
     State(state): State<AppState>,
-    Path(session_id): Path<SessionId>,
+    Path(ChatTarget {
+        session_id,
+        branch_id,
+    }): Path<ChatTarget>,
     Query(query): Query<ChatHistoryQuery>,
 ) -> Result<Json<bt_protocol::ChatWindowResponse>, ApiError> {
     require_session(&state, session_id)?;
+    if let Some(branch) = branch_id {
+        super::require_branch(&state, session_id, branch, "branch")?;
+    }
     let runtime = state.runtime.clone();
-    let page = tokio::task::spawn_blocking(move || runtime.chat_window(session_id, query.through))
-        .await
-        .map_err(|e| bt_core::BelltowerError::Runtime(format!("could not read chat: {e}")))??;
+    let page = tokio::task::spawn_blocking(move || {
+        runtime.chat_window(session_id, branch_id, query.through)
+    })
+    .await
+    .map_err(|e| bt_core::BelltowerError::Runtime(format!("could not read chat: {e}")))??;
     Ok(Json(page))
 }
 

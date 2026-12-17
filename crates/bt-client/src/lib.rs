@@ -892,6 +892,24 @@ impl BelltowerClient {
     }
 
     /// # Remote client-safe
+    pub async fn branch_chat_window(
+        &self,
+        session_id: SessionId,
+        branch_id: BranchId,
+        through: Option<i64>,
+    ) -> Result<bt_protocol::ChatWindowResponse> {
+        let mut path = format!("sessions/{session_id}/branches/{branch_id}/chat/window");
+        if let Some(seq) = through {
+            path.push_str(&format!("?through={seq}"));
+        }
+        Ok(self
+            .send_checked(self.interactive_get(&path)?)
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// # Remote client-safe
     pub async fn branch_messages_page(
         &self,
         session_id: SessionId,

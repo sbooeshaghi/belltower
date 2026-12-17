@@ -4,8 +4,8 @@ mod display;
 use self::display::{display_at, display_event, prefix};
 use super::{SqliteSessionStore, storage_error};
 use bt_core::{
-    ChatDisplayEvent, ChatPartialReply, ChatWindowResponse, EventEnvelope, EventId, EventPayload,
-    Result, SessionId, TurnId,
+    BranchId, ChatDisplayEvent, ChatPartialReply, ChatWindowResponse, EventEnvelope, EventId,
+    EventPayload, Result, SessionId, TurnId,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -98,6 +98,7 @@ impl SqliteSessionStore {
     pub fn chat_window(
         &self,
         session: SessionId,
+        branch: Option<BranchId>,
         through: Option<i64>,
     ) -> Result<ChatWindowResponse> {
         // Readers in other processes can append. Keep projections and the stream
@@ -114,7 +115,85 @@ impl SqliteSessionStore {
                 |r| r.get(0),
             )
             .map_err(storage_error)?;
-        let query = format!(
+        let mut context = BTreeSet::new();
+        let latest = through.is_none();
+        let partial = if latest {
+            active_partial(&tx, &id, cursor, &mut context)?
+                .filter(|p| branch.is_none_or(|b| p.event.branch_id == b))
+        } else {
+            None
+        };
+        let mut window = ChatWindowResponse {
+            events: Vec::new(),
+            context: Vec::new(),
+            cursor,
+            older: None,
+            partial,
+            branch_summary: None,
+            pending_queue_event_id: None,
+        };
+        if let Some(branch) = branch {
+            // The private client renders canonical messages (including tool-only
+            // parts) and commands. Both share one page and the same fork cutoffs.
+            let bounds = self.branch_lineage_bounds(session, branch)?;
+            let (events, first, _, more) = self.load_page_rows(
+                "SELECT e.seq_id, e.event_json FROM events e
+                 WHERE e.session_id = ?1 AND {lineage_filter}
+                   AND e.event_kind IN ('message.appended','operator.command.recorded')
+                   AND e.seq_id <= ?{before_idx}
+                 ORDER BY e.seq_id DESC LIMIT ?{limit_idx}",
+                session,
+                &bounds,
+                Some(cursor),
+                PAGE,
+                |row| {
+                    let e: EventEnvelope = serde_json::from_str(
+                        row.get_ref(1)?.as_str().map_err(super::to_sql_conversion)?,
+                    )
+                    .map_err(super::to_sql_conversion)?;
+                    Ok(ChatDisplayEvent {
+                        seq_id: row.get(0)?,
+                        event_id: e.event_id,
+                        session_id: e.session_id,
+                        branch_id: e.branch_id,
+                        turn_id: e.turn_id,
+                        occurred_at: e.occurred_at,
+                        payload: serde_json::to_value(e.payload)
+                            .map_err(super::to_sql_conversion)?,
+                        attributes: BTreeMap::new(),
+                        deferred: false,
+                    })
+                },
+            )?;
+            window.events = events;
+            if more {
+                window.older = first.map(|seq| seq - 1);
+            } else {
+                window.branch_summary = self.load_branch(session, branch)?.and_then(|b| b.summary);
+            }
+        } else {
+            workspace_window(&tx, &id, latest, &mut context, &mut window)?;
+        }
+        tx.commit().map_err(storage_error)?;
+        Ok(window)
+    }
+}
+
+impl super::paging::SequencedRow for ChatDisplayEvent {
+    fn seq_id(&self) -> Option<i64> {
+        Some(self.seq_id)
+    }
+}
+
+fn workspace_window(
+    conn: &Connection,
+    id: &str,
+    latest: bool,
+    context: &mut BTreeSet<i64>,
+    window: &mut ChatWindowResponse,
+) -> Result<()> {
+    let cursor = window.cursor;
+    let query = format!(
             "SELECT seq_id FROM events e INDEXED BY idx_events_chat_seq_v2
             WHERE session_id=?1 AND seq_id<=?2 AND {CHAT_INDEX_FILTER}
             AND (event_kind!='message.appended' OR {VISIBLE_PART}) AND (event_kind!='completion.chunk' OR {TOOL_DELTA})
@@ -122,41 +201,30 @@ impl SqliteSessionStore {
             WHERE session_id=?1 AND seq_id<=?2 AND {CHILD_FAILURE}
             ORDER BY seq_id DESC LIMIT ?3"
         );
-        let mut seqs = read_seqs(&tx, &query, params![id, cursor, (PAGE + 1) as i64])?;
-        let older = (seqs.len() > PAGE).then(|| seqs.pop().unwrap());
-        seqs.reverse();
-        let events: Vec<_> = seqs
-            .iter()
-            .map(|&seq| display_at(&tx, &id, seq))
-            .collect::<Result<_>>()?;
-        let mut context = BTreeSet::new();
-        let pending_queue_event_id = if through.is_none() {
-            latest_context(&tx, &id, cursor, &mut context)?
-        } else {
-            None
-        };
-        paired_tool_requests(&tx, &id, &events, &mut context)?;
-        model_context(&tx, &id, &events, &mut context)?;
-        let partial = if through.is_none() {
-            active_partial(&tx, &id, cursor, &mut context)?
-        } else {
-            None
-        };
-        let context = context
-            .into_iter()
-            .filter(|seq| seqs.binary_search(seq).is_err())
-            .map(|seq| display_at(&tx, &id, seq))
-            .collect::<Result<_>>()?;
-        tx.commit().map_err(storage_error)?;
-        Ok(ChatWindowResponse {
-            events,
-            context,
-            cursor,
-            older,
-            partial,
-            pending_queue_event_id,
-        })
-    }
+    let mut seqs = read_seqs(conn, &query, params![id, cursor, (PAGE + 1) as i64])?;
+    let older = (seqs.len() > PAGE).then(|| seqs.pop().unwrap());
+    seqs.reverse();
+    let events: Vec<_> = seqs
+        .iter()
+        .map(|&seq| display_at(conn, id, seq))
+        .collect::<Result<_>>()?;
+    let pending_queue_event_id = if latest {
+        latest_context(conn, id, cursor, context)?
+    } else {
+        None
+    };
+    paired_tool_requests(conn, id, &events, context)?;
+    model_context(conn, id, &events, context)?;
+    window.context = context
+        .iter()
+        .copied()
+        .filter(|seq| seqs.binary_search(seq).is_err())
+        .map(|seq| display_at(conn, id, seq))
+        .collect::<Result<_>>()?;
+    window.pending_queue_event_id = pending_queue_event_id;
+    window.events = events;
+    window.older = older;
+    Ok(())
 }
 
 fn latest_context(
