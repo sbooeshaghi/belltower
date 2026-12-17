@@ -126,7 +126,11 @@ where
             if next_area != current_area {
                 self.set_viewport_area(next_area);
             }
+            // The terminal reflows its own scrollback. Rows above the relocated
+            // viewport can include shell output, even when the screen grew.
+            self.visible_history_rows = next_area.top();
             self.last_known_screen_size = size;
+            self.clear()?;
         }
         Ok(())
     }
@@ -194,8 +198,7 @@ where
         if self.viewport_area.is_empty() {
             return Ok(());
         }
-        self.backend
-            .set_cursor_position(self.viewport_area.as_position())?;
+        self.set_cursor_position(self.viewport_area.as_position())?;
         self.backend.clear_region(ClearType::AfterCursor)?;
         self.previous_buffer_mut().reset();
         Ok(())

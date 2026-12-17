@@ -744,24 +744,23 @@ mod tests {
         app.handle_paste(&format!("{}DRAFT-END", "sample αβ 研究 🧬\n".repeat(20)));
         let backend = TestWriteBackend::new(100, 24);
         let mut terminal = custom_terminal::Terminal::with_inline_viewport(backend, 13).unwrap();
-        for (width, height) in [(80, 10), (35, 8), (19, 5), (100, 30)] {
+        crate::insert_history::insert_history_lines(&mut terminal, vec![Line::from("prior reply")])
+            .unwrap();
+        for (width, height) in [(100, 10), (35, 8), (19, 5), (100, 30)] {
             if width == 19 {
                 app.mark_live_turn_start();
                 app.active_turn.live = true;
             }
-            app.prepare_scrollback_reflow_for_resize(width);
+            app.set_terminal_width(width);
             terminal.backend_mut().inner.resize(width, height);
             terminal.backend_mut().writes.clear();
-            app.pending_scrollback_reset_lines = Some(vec![Line::from("prior reply")]);
             let viewport = desired_inline_viewport_height(&mut app, width, height);
             terminal.prepare_viewport(viewport).unwrap();
             process_terminal_actions(&mut terminal, &mut app).unwrap();
             terminal.draw(|frame| draw_chat(frame, &mut app)).unwrap();
             let backend = terminal.backend_mut();
-            assert!(
-                backend.ansi_output().contains("prior reply"),
-                "{width}x{height}"
-            );
+            assert!(!backend.ansi_output().contains("prior reply"));
+            assert!(!backend.ansi_output().contains("\x1b[3J"));
             assert!(
                 backend.ansi_output().contains("DRAFT-END"),
                 "{width}x{height}"

@@ -1,4 +1,5 @@
 use super::*;
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoundKeyAction {
@@ -240,18 +241,14 @@ fn line_end_for_cursor(text: &str, cursor: usize) -> usize {
 }
 
 fn byte_offset_for_display_column(line: &str, target_column: usize) -> usize {
-    let mut offset = 0;
-    for (index, ch) in line.char_indices() {
-        let next = index + ch.len_utf8();
-        if display_width(&line[..next]) > target_column {
-            break;
-        }
-        offset = next;
-        if display_width(&line[..next]) == target_column {
-            break;
+    let mut column = 0;
+    for (index, grapheme) in line.grapheme_indices(true) {
+        column += crate::text_utils::grapheme_width(grapheme, column);
+        if column > target_column {
+            return index;
         }
     }
-    offset
+    line.len()
 }
 
 fn composer_row_text_end(row: &WrappedTextRow) -> usize {
@@ -704,11 +701,11 @@ impl ChatApp {
                 self.composer.cursor = self.composer.input.len();
                 self.clear_composer_preferred_column();
                 self.composer.history_browse_index = Some(index);
-                self.reset_menu_after_edit();
+                self.finish_input_edit();
             }
             None => {
                 self.restore_input_history_draft();
-                self.reset_menu_after_edit();
+                self.finish_input_edit();
             }
         }
     }
@@ -727,7 +724,7 @@ impl ChatApp {
         self.composer.input.insert_str(self.composer.cursor, text);
         self.composer.cursor += text.len();
         self.clear_composer_preferred_column();
-        self.reset_menu_after_edit();
+        self.finish_input_edit();
     }
 
     pub(super) fn insert_input_char(&mut self, ch: char) {
@@ -754,7 +751,7 @@ impl ChatApp {
             .replace_range(start..self.composer.cursor, "");
         self.composer.cursor = start;
         self.clear_composer_preferred_column();
-        self.reset_menu_after_edit();
+        self.finish_input_edit();
     }
 
     pub(super) fn delete_input_char(&mut self) {
@@ -767,7 +764,7 @@ impl ChatApp {
             .input
             .replace_range(self.composer.cursor..end, "");
         self.clear_composer_preferred_column();
-        self.reset_menu_after_edit();
+        self.finish_input_edit();
     }
 
     pub(super) fn delete_input_word_left(&mut self) {
@@ -781,7 +778,7 @@ impl ChatApp {
             .replace_range(start..self.composer.cursor, "");
         self.composer.cursor = start;
         self.clear_composer_preferred_column();
-        self.reset_menu_after_edit();
+        self.finish_input_edit();
     }
 
     pub(super) fn kill_input_word_left(&mut self) {
@@ -793,7 +790,7 @@ impl ChatApp {
         self.kill_input_range(start..self.composer.cursor);
         self.composer.cursor = start;
         self.clear_composer_preferred_column();
-        self.reset_menu_after_edit();
+        self.finish_input_edit();
     }
 
     pub(super) fn delete_input_word_right(&mut self) {
@@ -806,7 +803,7 @@ impl ChatApp {
             .input
             .replace_range(self.composer.cursor..end, "");
         self.clear_composer_preferred_column();
-        self.reset_menu_after_edit();
+        self.finish_input_edit();
     }
 
     pub(super) fn kill_input_after_cursor(&mut self) {
@@ -826,7 +823,7 @@ impl ChatApp {
             self.kill_input_range(range);
         }
         self.clear_composer_preferred_column();
-        self.reset_menu_after_edit();
+        self.finish_input_edit();
     }
 
     pub(super) fn kill_input_before_cursor(&mut self) {
@@ -855,7 +852,7 @@ impl ChatApp {
         }
         self.composer.cursor = new_cursor;
         self.clear_composer_preferred_column();
-        self.reset_menu_after_edit();
+        self.finish_input_edit();
     }
 
     fn kill_input_range(&mut self, range: std::ops::Range<usize>) {
@@ -949,7 +946,14 @@ impl ChatApp {
         items.iter().any(|item| item.insert_text != current_prefix)
     }
 
-    fn reset_menu_after_edit(&mut self) {
+    fn finish_input_edit(&mut self) {
+        // Inserting a joiner or removing a separator can merge the two
+        // graphemes around the caret. Never leave it inside that cluster.
+        let input = &self.composer.input;
+        if self.composer.cursor > 0 && self.composer.cursor < input.len() {
+            let start = previous_char_boundary(input, self.composer.cursor);
+            self.composer.cursor = next_char_boundary(input, start);
+        }
         if self.approval_menu_is_active() {
             self.bottom_shell.prompt_selection = None;
         }

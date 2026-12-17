@@ -1,5 +1,6 @@
 use super::*;
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WrappedTextRow {
@@ -46,25 +47,14 @@ pub(crate) fn display_project_root(path: &str) -> String {
 }
 
 pub(crate) fn previous_char_boundary(input: &str, index: usize) -> usize {
-    if index == 0 {
-        return 0;
-    }
-    let mut boundary = index.saturating_sub(1);
-    while boundary > 0 && !input.is_char_boundary(boundary) {
-        boundary -= 1;
-    }
-    boundary
+    input[..index]
+        .grapheme_indices(true)
+        .next_back()
+        .map_or(0, |(start, _)| start)
 }
 
 pub(crate) fn next_char_boundary(input: &str, index: usize) -> usize {
-    if index >= input.len() {
-        return input.len();
-    }
-    let mut boundary = (index + 1).min(input.len());
-    while boundary < input.len() && !input.is_char_boundary(boundary) {
-        boundary += 1;
-    }
-    boundary
+    index + input[index..].graphemes(true).next().map_or(0, str::len)
 }
 
 pub(crate) fn previous_word_boundary(input: &str, index: usize) -> usize {
@@ -109,51 +99,34 @@ pub(crate) fn next_word_boundary(input: &str, index: usize) -> usize {
     boundary
 }
 
-fn char_display_width(ch: char, column: usize) -> usize {
-    match ch {
-        '\t' => 4usize.saturating_sub(column % 4).max(1),
-        _ => UnicodeWidthChar::width(ch).unwrap_or(0),
+pub(crate) fn grapheme_width(grapheme: &str, column: usize) -> usize {
+    match grapheme {
+        "\t" => 4 - column % 4,
+        _ => grapheme.width(),
     }
 }
 
 pub(crate) fn display_width(raw: &str) -> usize {
-    let mut max_width = 0usize;
-    let mut line_width = 0usize;
-
-    for ch in raw.chars() {
-        if ch == '\n' {
-            max_width = max_width.max(line_width);
-            line_width = 0;
-            continue;
-        }
-        line_width += char_display_width(ch, line_width);
-    }
-
-    max_width.max(line_width)
+    raw.split('\n')
+        .map(|line| {
+            line.graphemes(true)
+                .fold(0, |width, g| width + grapheme_width(g, width))
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 pub(crate) fn take_prefix_by_display_width(raw: &str, limit: usize) -> String {
-    if limit == 0 {
-        return String::new();
-    }
-
-    let mut prefix = String::new();
-    let mut width = 0usize;
-
-    for ch in raw.chars() {
-        if ch == '\n' {
+    let mut end = 0;
+    let mut width = 0;
+    for grapheme in raw.graphemes(true) {
+        width += grapheme_width(grapheme, width);
+        if limit == 0 || width > limit || grapheme.contains('\n') {
             break;
         }
-
-        let ch_width = char_display_width(ch, width);
-        if ch_width > 0 && width + ch_width > limit {
-            break;
-        }
-        prefix.push(ch);
-        width += ch_width;
+        end += grapheme.len();
     }
-
-    prefix
+    raw[..end].to_owned()
 }
 
 pub(crate) fn pad_to_display_width(raw: &str, width: usize) -> String {
@@ -285,33 +258,30 @@ fn wrap_logical_line(
 
     let mut row_start = line_start;
     while row_start < line_end {
-        let row_start_before_trim = row_start;
-        if row_start_before_trim > line_start {
+        if row_start > line_start {
             while row_start < line_end {
-                let Some(ch) = raw[row_start..line_end].chars().next() else {
-                    break;
-                };
-                if !ch.is_whitespace() {
+                let next = next_char_boundary(raw, row_start);
+                if !raw[row_start..next].starts_with(char::is_whitespace) {
                     break;
                 }
-                row_start += ch.len_utf8();
+                row_start = next;
             }
         }
         if row_start >= line_end {
             break;
         }
 
-        let mut cursor = row_start;
         let mut row_width = 0usize;
         let mut last_space_break: Option<(usize, usize)> = None;
         let mut emitted = false;
 
-        while cursor < line_end {
-            let ch = raw[cursor..line_end].chars().next().unwrap_or_default();
-            let next = cursor + ch.len_utf8();
-            let ch_width = char_display_width(ch, row_width);
+        for (offset, grapheme) in raw[row_start..line_end].grapheme_indices(true) {
+            let cursor = row_start + offset;
+            let next = cursor + grapheme.len();
+            let ch_width = grapheme_width(grapheme, row_width);
+            let whitespace = grapheme.starts_with(char::is_whitespace);
             if ch_width > 0 && row_width > 0 && row_width + ch_width > width {
-                let break_at = if ch.is_whitespace() {
+                let break_at = if whitespace {
                     Some((next, cursor))
                 } else {
                     last_space_break
@@ -338,10 +308,9 @@ fn wrap_logical_line(
             }
 
             row_width += ch_width;
-            if ch.is_whitespace() {
+            if whitespace {
                 last_space_break = Some((next, cursor));
             }
-            cursor = next;
         }
 
         if !emitted {

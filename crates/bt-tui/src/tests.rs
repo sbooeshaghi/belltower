@@ -2006,12 +2006,12 @@ fn resize_during_stream_keeps_flushed_and_pending_lines_once() {
     app.run_stream_commit_tick();
 
     for width in [35, 100] {
-        app.prepare_scrollback_reflow_for_resize(width);
-        let reset = lines_to_text(&app.pending_scrollback_reset_lines.take().unwrap());
-        assert_eq!(reset.matches("First α").count(), 1);
-        assert_eq!(reset.matches("Next β").count(), 1);
-        assert!(app.take_new_history_lines().is_none());
+        app.set_terminal_width(width);
+        assert!(app.pending_scrollback_reset_lines.is_none());
     }
+    let pending = lines_to_text(&app.take_new_history_lines().unwrap());
+    assert_eq!(pending.trim(), "Next β");
+    assert!(app.take_new_history_lines().is_none());
 
     app.apply_stream_event(chunk(3, "Last γ\n"));
     app.run_stream_commit_tick();
@@ -2026,7 +2026,7 @@ fn resize_during_stream_keeps_flushed_and_pending_lines_once() {
 }
 
 #[test]
-fn terminal_resize_reflow_schedules_hard_clear_and_source_backed_repaint() {
+fn terminal_resize_updates_geometry_without_replaying_committed_text() {
     let mut app = test_app();
     app.apply_stream_event(event(
         1,
@@ -2039,9 +2039,9 @@ fn terminal_resize_reflow_schedules_hard_clear_and_source_backed_repaint() {
         "the original append should be pending before resize"
     );
 
-    app.prepare_scrollback_reflow_for_resize(40);
+    app.set_terminal_width(40);
 
-    assert!(app.pending_hard_clear);
+    assert!(!app.pending_hard_clear);
     assert!(!app.pending_visible_clear);
     assert_eq!(app.transcript_output_width, 40);
     assert_eq!(
@@ -2049,17 +2049,8 @@ fn terminal_resize_reflow_schedules_hard_clear_and_source_backed_repaint() {
         composer_wrap_width(40).saturating_sub(2)
     );
     assert_eq!(app.bottom_panel_view_width(), 40);
-    let reset = lines_to_text(
-        app.pending_scrollback_reset_lines
-            .as_ref()
-            .expect("resize should schedule source-backed repaint"),
-    );
-    assert!(reset.contains("Belltower  v"));
-    assert!(reset.contains("hello"));
-    assert!(
-        app.take_new_history_lines().is_none(),
-        "resize repaint must not also append stale old-width history"
-    );
+    assert!(app.pending_scrollback_reset_lines.is_none());
+    assert!(app.take_new_history_lines().is_none());
 }
 
 #[test]
@@ -3666,6 +3657,51 @@ fn command_menu_scroll_advances_without_recentering() {
 }
 
 #[test]
+fn composer_moves_deletes_and_wraps_whole_graphemes() {
+    let mut app = test_app();
+    let accent = "e\u{301}";
+    let scientist = "👩🏽‍🔬";
+    let draft = format!("{accent}{scientist}x");
+    app.handle_paste(&draft);
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(app.composer.cursor, draft.len() - 1);
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(app.composer.cursor, accent.len());
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(app.composer.cursor, 0);
+    app.handle_key(key(KeyCode::Right));
+    assert_eq!(app.composer.cursor, accent.len());
+    app.handle_key(key(KeyCode::Delete));
+    assert_eq!(app.composer.input, format!("{accent}x"));
+    app.handle_key(key(KeyCode::Backspace));
+    assert_eq!(app.composer.input, "x");
+    assert_eq!(crate::display_width(&draft), 4);
+    assert_eq!(
+        crate::text_utils::wrap_composer_input(&draft, 2),
+        [accent, scientist, "x"]
+    );
+}
+
+#[test]
+fn vertical_motion_and_joiner_insertion_never_leave_a_partial_emoji() {
+    let mut app = test_app();
+    app.handle_paste("a\ne\u{301}👩🔬");
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    app.handle_paste("\u{200d}");
+    assert_eq!(app.composer.cursor, app.composer.input.len());
+    app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(app.composer.cursor, 1);
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(app.composer.cursor, "a\ne\u{301}".len());
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+    app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+    assert_eq!(app.composer.input, "a\ne\u{301}");
+}
+
+#[test]
 fn alt_left_and_right_move_by_word() {
     let mut app = test_app();
     app.handle_paste("alpha beta gamma");
@@ -4794,10 +4830,13 @@ fn operator_surface_approval_prompt_matches_fixture() {
 
     let surface = render_bottom_panel(&app);
     assert_eq!(surface.kind, BottomSurfaceKind::Approval);
-    assert!(surface.lines.len() <= 5);
-
     let actual = lines_to_text(&surface.lines);
     assert_operator_fixture("approval-prompt.txt", &actual);
+    assert!(!actual.contains("› Approve"));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    let selected = lines_to_text(&render_bottom_panel(&app).lines);
+    assert!(selected.contains("› Approve once"));
+    assert!(!selected.contains("Use ↑/↓"));
 }
 
 #[test]
