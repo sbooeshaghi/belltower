@@ -6002,6 +6002,55 @@ async fn local_branch_selection_replaces_history_and_discards_a_late_refresh() {
 }
 
 #[tokio::test]
+async fn shortened_branch_rows_show_sources_without_recalling_a_partial_prompt() {
+    let mut app = test_app();
+    let host = stalled_host(&mut app).await;
+    let sid = app.session_id;
+    let mut prompt = event(
+        1,
+        EventPayload::MessageAppended {
+            message: Message::text(Role::User, "beginning of prompt"),
+        },
+    );
+    let mut command = event(
+        2,
+        EventPayload::OperatorCommandRecorded {
+            command_type: "slash_command".into(),
+            raw_input: "/new".into(),
+            output: "partial command output".into(),
+            success: true,
+        },
+    );
+    prompt.session_id = sid;
+    command.session_id = sid;
+    let sources = [prompt.event_id, command.event_id];
+    let server = tokio::spawn(async move {
+        let (_, mut socket) = accept_read(&host).await;
+        let mut rows = json!([prompt, command]);
+        for row in rows.as_array_mut().unwrap() {
+            row["deferred"] = json!(true);
+        }
+        respond_json(&mut socket, &json!({"events":rows,"context":[],"cursor":2})).await;
+    });
+    let page = super::load_transcript_window(app.client.clone(), sid, app.branch_id, None)
+        .await
+        .unwrap();
+    server.await.unwrap();
+    app.apply_loaded_transcript(page);
+    let history = lines_to_text(&app.compose_scrollback_reset_lines());
+    assert!(history.contains("beginning of prompt"));
+    assert!(history.contains("partial command output"));
+    assert!(history.contains("/export jsonl"));
+    for id in sources {
+        assert!(history.contains(&id.to_string()), "{history}");
+    }
+    app.handle_paste("draft");
+    app.browse_input_history(-1);
+    assert_eq!(app.composer.input, "draft");
+    assert_eq!(app.last_event_id, Some(2));
+}
+
+#[tokio::test]
 async fn branch_window_opens_once_then_backfills_sparse_commands_without_rewinding_live_work() {
     tokio::time::timeout(Duration::from_secs(5), backfill_sparse_history())
         .await

@@ -576,6 +576,9 @@ Goal: the harness remains responsive on sessions with very large histories.
 - Create or script a session with thousands of messages/tool events/raw chunks.
 - Resume the session from the TUI.
   - Expected: the TUI loads a latest transcript window quickly instead of replaying the entire session.
+    Bound both row count and record bytes before decoding large tool bodies.
+    Show the source event ID for shortened records and preserve full evidence
+    in the private journal export. Previews must never become editable input.
 - Scroll upward near the top of the transcript.
   - Expected: older history is backfilled lazily without blocking the live operator loop.
 - Open a browser chat whose latest turn contains thousands of events. The first
