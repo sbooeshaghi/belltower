@@ -72,7 +72,7 @@ and transcript into one content-height block.
 
 - Covered by
   - `slash_surface_collapses_when_slash_is_deleted`
-  - `slash_surface_takes_precedence_over_pending_question_prompt`
+  - `question_accepts_literal_paths_and_ctrl_o_preserves_the_answer`
 
 These keep the transient command surface coherent with the compact default shell.
 

@@ -341,10 +341,10 @@ impl ChatApp {
         }
         match action {
             BoundKeyAction::Menu => {
-                if self.approval_menu_is_active() || self.question_panel_is_active() {
+                if self.approval_menu_is_active() {
                     return None;
                 }
-                if self.composer.input.starts_with('/') {
+                if self.composer.input.starts_with('/') && !self.composing_answer() {
                     self.close_menu();
                 } else {
                     self.open_menu("/");
@@ -370,7 +370,7 @@ impl ChatApp {
                 if self.turn_is_busy() {
                     Some(ChatAction::Cancel)
                 } else {
-                    if self.composer.input.starts_with('/') {
+                    if self.composer.input.starts_with('/') && !self.composing_answer() {
                         self.close_menu();
                     } else if self.composer.input.is_empty() {
                         self.should_quit = true;
@@ -926,7 +926,7 @@ impl ChatApp {
     }
 
     pub(super) fn should_show_command_menu(&self) -> bool {
-        if !self.composer.input.trim_start().starts_with('/') {
+        if self.composing_answer() || !self.composer.input.trim_start().starts_with('/') {
             return false;
         }
 
@@ -950,6 +950,9 @@ impl ChatApp {
     }
 
     fn reset_menu_after_edit(&mut self) {
+        if self.approval_menu_is_active() {
+            self.bottom_shell.prompt_selection = None;
+        }
         self.bottom_shell.command_menu_selection = 0;
         self.bottom_shell.command_menu_scroll_top = 0;
         if self.bottom_shell.menu_draft.is_some() && !self.composer.input.starts_with('/') {
@@ -1033,6 +1036,9 @@ impl ChatApp {
     }
 
     pub(super) fn apply_input_completion(&mut self) {
+        if self.composing_answer() || self.approval_menu_is_active() {
+            return;
+        }
         if self.apply_selected_command_menu_item() {
             return;
         }
@@ -1097,7 +1103,10 @@ impl ChatApp {
     fn handle_escape(&mut self) {
         if self.bottom_shell.shortcuts_open {
             self.bottom_shell.shortcuts_open = false;
-        } else if self.composer.input.starts_with('/') && !self.approval_menu_is_active() {
+        } else if self.composer.input.starts_with('/')
+            && !self.approval_menu_is_active()
+            && !self.composing_answer()
+        {
             self.close_menu();
         } else if self.turn_is_busy() {
             if !self.approval_menu_is_active() && !self.question_panel_is_active() {
@@ -1113,7 +1122,7 @@ impl ChatApp {
             ApprovalMenuChoice::all()
                 .get(self.bottom_shell.prompt_selection?)
                 .map(|choice| choice.to_chat_action())
-        } else if self.composer.input.trim_start().starts_with('/') {
+        } else if !self.composing_answer() && self.composer.input.trim_start().starts_with('/') {
             if let Some(query) = self.composer.input.strip_prefix("/resume ")
                 && self.current_command_menu_items().is_empty()
                 && query.trim().parse::<usize>().is_err()
@@ -1200,7 +1209,7 @@ impl ChatApp {
             return Ok(());
         }
 
-        if text.trim_start().starts_with('/') {
+        if !self.composing_answer() && text.trim_start().starts_with('/') {
             let command_head = text
                 .trim_start()
                 .trim_start_matches('/')
