@@ -6,6 +6,13 @@ export function workspaceLink(value, origin) {
   return url.href;
 }
 
+// This public cookie identifies a browser view. Authorization comes from the router.
+export function sameBrowserSession(connection) {
+  if (!connection) return false;
+  try { return document.cookie.split(/;\s*/).includes('__Host-opensci-view=' + connection); }
+  catch { return false; }
+}
+
 // A navigation POST under no-referrer can omit its origin. Keep the router’s
 // same-origin check and use the same authenticated fetch as other account actions.
 export function bindBrowserLogout(form) {
@@ -29,26 +36,40 @@ export function bindBrowserLogout(form) {
 if (typeof document !== 'undefined' && document.getElementById('account-tools')) {
   const $ = id => document.getElementById(id);
   bindBrowserLogout($('logout'));
-  window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
   const tools = $('account-tools');
   const showKeys = location.pathname === '/connect/keys';
   const showAccount = location.pathname === '/connect/account';
+  let account, keyEditor, directoryRequest = 0, scheduled = false;
   if (showKeys) $('signin').href = '/connect/login/keys';
-  tools.ontoggle = () => {
-    if (!tools.open) {
+  tools.ontoggle = async () => {
+    if (!tools.open || !account) {
       $('secret').value = '';
-      $('settings').hidden = $('devices').hidden = true;
+      keyEditor?.clearAccountKeys();
       return;
     }
-    import('./account-keys.mjs').then(keys => keys.showAccountKeys(tools.dataset.subject)).catch(() => {
-      $('keys-error').textContent = 'Could not load the key editor. Reload to try again.';
-    });
+    const opened = account;
+    const current = () => tools.open && account === opened && sameBrowserSession(opened.connection);
+    try {
+      keyEditor ??= await import('./account-keys.mjs');
+      if (current()) await keyEditor.showAccountKeys(opened.subject, current);
+    } catch {
+      if (current()) $('keys-error').textContent = 'Could not load the key editor. Reload to try again.';
+    }
   };
 
-  function signedOut() {
-    $('directory').hidden = $('logout').hidden = tools.hidden = $('install').hidden = true;
+  function conceal() {
+    account = null;
+    $('directory').hidden = $('logout').hidden = tools.hidden = true;
+    tools.open = false;
     $('hosts').replaceChildren();
     $('name').textContent = $('secret').value = '';
+    keyEditor?.clearAccountKeys();
+  }
+
+  function signedOut() {
+    ++directoryRequest;
+    conceal();
+    $('loading').hidden = $('install').hidden = true;
     $('login').hidden = $('welcome').hidden = false;
     if (showKeys || showAccount) {
       const title = showKeys ? 'API keys and devices' : 'Your hosts';
@@ -62,16 +83,20 @@ if (typeof document !== 'undefined' && document.getElementById('account-tools'))
       $('install').hidden = false;
     }
   }
-  $('logout').addEventListener('signedout', signedOut);
-  $('loading').hidden = false;
-  fetch('/connect/desktop/account',{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)}).then(async response => {
-    if (response.status === 401) return signedOut();
-    if (!response.ok) throw Error();
-    const {hosts = [], subject, name} = await response.json();
-    tools.dataset.subject = subject;
+
+  function showDirectory(next) {
+    const {hosts = [], subject, name} = next;
+    const changed = account?.connection !== next.connection;
+    if (changed) {
+      conceal();
+      account = next;
+    }
+    $('login').hidden = $('welcome').hidden = true;
     $('name').textContent = name || subject;
     document.title = (showKeys ? 'API keys and devices' : 'Your hosts')+' · OpenSci';
     const list = $('hosts');
+    list.replaceChildren();
+    $('offline').hidden = true;
     for (const host of hosts.sort((a,b) => Number(b.online) - Number(a.online))) {
       if (!/^[a-f0-9]{64}$/.test(host.pin)) continue;
       const row = list.insertRow();
@@ -86,18 +111,58 @@ if (typeof document !== 'undefined' && document.getElementById('account-tools'))
     $('host-table').hidden = !list.rows.length;
     $('empty-hosts').hidden = !!list.rows.length;
     $('directory').hidden = $('logout').hidden = tools.hidden = $('install').hidden = false;
-    if (showKeys) {
+    if (showKeys && changed) {
       $('directory').before(tools);
       tools.open = true;
     }
-  }).catch(() => {
-    signedOut();
-    $('host-error').hidden = false;
-  }).finally(() => {
-    $('loading').hidden = true;
-    $('shortcuts').hidden = false;
-    if (location.hash === '#join') $('join').open = true;
+  }
+
+  async function refreshAccount() {
+    const current = ++directoryRequest;
+    if (!account) $('loading').hidden = false;
+    $('host-error').hidden = true;
+    try {
+      const response = await fetch('/connect/desktop/account',{
+        cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)
+      });
+      if (current !== directoryRequest) return;
+      if (response.status === 401) return signedOut();
+      if (!response.ok) throw Error();
+      const next = await response.json();
+      if (current !== directoryRequest) return;
+      if (!sameBrowserSession(next.connection)) throw Error();
+      showDirectory(next);
+    } catch {
+      if (current !== directoryRequest) return;
+      if (!sameBrowserSession(account?.connection)) signedOut();
+      $('host-error').hidden = false;
+    } finally {
+      if (current === directoryRequest) $('loading').hidden = true;
+      $('shortcuts').hidden = false;
+    }
+  }
+
+  function resume() {
+    if (document.hidden) return;
+    if (!sameBrowserSession(account?.connection)) conceal();
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(() => {
+      scheduled = false;
+      if (!document.hidden) void refreshAccount();
+    });
+  }
+  $('logout').addEventListener('signedout', signedOut);
+  window.addEventListener('focus', resume);
+  document.addEventListener('visibilitychange', resume);
+  window.addEventListener('pagehide', event => {
+    if (event.persisted) {
+      ++directoryRequest;
+      conceal();
+    }
   });
+  window.addEventListener('pageshow', event => { if (event.persisted) resume(); });
+  void refreshAccount().then(() => { if (location.hash === '#join') $('join').open = true; });
   const input = $('link');
   const error = $('error');
   $('join').ontoggle = () => {

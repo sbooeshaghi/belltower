@@ -118,6 +118,7 @@ def enroll_routes(origin, registry, relay, account, same_origin, approvals):
         known = request.query.get("known", "").split(",")[:64]
         online = {pin: pin in relay.hosts for pin in known if re.fullmatch(PIN, pin)}
         return web.json_response({"subject": user["sub"], "name": user["name"],
+                                  "connection": user["connection"],
                                   **({"online": online} if online else {}),
                                   "hosts": registry.owned(user["sub"], relay.hosts)},
                                  headers={"Cache-Control": "no-store"})
@@ -125,13 +126,15 @@ def enroll_routes(origin, registry, relay, account, same_origin, approvals):
     async def approve(request):
         enabled()
         same_origin(request)
-        user = account(request)
         fields = await request.post()
+        user = account(request)
         pin, challenge = fields.get("pin"), fields.get("challenge")
         if not all(
             isinstance(s, str) and re.fullmatch(PIN, s) for s in (pin, challenge)
         ):
             raise web.HTTPBadRequest()
+        if fields.get("subject") != user["sub"]:
+            raise web.HTTPConflict(text="The signed-in account changed. Review the approval again.")
         approvals.put({"pin": pin, "sub": user["sub"]}, 600, token=challenge)
         return web.json_response({"approved": True})
 

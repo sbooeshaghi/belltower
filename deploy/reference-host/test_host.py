@@ -215,6 +215,80 @@ class HostedTests(HostedCase):
                 self.assertEqual({a["subject"] for a in audience["readers"]}, {"Owner", "Guest"})
 
 
+    async def test_personal_chat_invitation_keeps_its_scope_across_workspace_join(self):
+        space = self.store.personal_workspace(OWNER)
+        invited, human, shared, branch = (str(uuid.uuid4()) for _ in range(4))
+        self.store.register_chat(space, invited, OWNER, [])
+        self.store.register_chat(space, human, OWNER, [], people_only=True)
+        self.store.register_chat(space, shared, OWNER, None)
+        workers = self.app["workers"]
+
+        async def location(request):
+            return web.json_response({"root_session_id":invited, "active_branch_id":branch})
+
+        async def directory(request):
+            return web.json_response({"entries":["sample.csv"]})
+
+        async def message(request):
+            return web.json_response(await request.json())
+
+        async def listing(request):
+            return web.json_response({"sessions": [{"session_id":root} for root in (invited, human, shared)]})
+
+        self.provider_routes.update({
+            ("GET", "/chats"): listing,
+            ("GET", f"/sessions/{invited}/location"): location,
+            ("POST", f"/sessions/{invited}/message"): message,
+            **{("GET", f"/sessions/{root}/directory"): directory for root in (invited, human)},
+        })
+        path = f"/w/{space}"
+
+        async def check(headers, joined):
+            result = await self.client.get(f"/api/workspace?space={space}", headers=headers)
+            hosted = (await result.json())["hosted"]
+            self.assertEqual(hosted["chat_only"], not joined)
+            self.assertTrue(hosted["text_only"])
+            rows = await (await self.client.get(path+"/chats", headers=headers)).json()
+            rows = {row["session_id"]: row for row in rows["sessions"]}
+            self.assertEqual(set(rows), {invited, human, shared} if joined else {invited, human})
+            self.assertTrue(rows[invited]["guest_files"] and rows[invited]["guest_agent"])
+            self.assertTrue(rows[human]["guest_files"])
+            self.assertFalse(rows[human]["guest_agent"])
+            if joined:
+                self.assertFalse(rows[shared].get("guest_files"))
+                self.assertFalse(rows[shared].get("guest_agent"))
+            for root, expected in ((invited, 200), (human, 200), (shared, 403 if joined else 404)):
+                response = await self.client.get(f"{path}/sessions/{root}/directory", headers=headers)
+                self.assertEqual(response.status, expected)
+            for root, text, expected in ((invited, "@agent count rows", 200),
+                                         (invited, "Count rows", 403), (human, "@agent count rows", 403),
+                                         (shared, "@agent count rows", 403 if joined else 404)):
+                response = await self.client.post(f"{path}/sessions/{root}/message", headers=headers,
+                    json={"branch_id":branch,"message":{"role":"User","parts":[{"Text":{"text":text}}]}})
+                self.assertEqual(response.status, expected, await response.text())
+                if expected == 200:
+                    self.assertEqual((await response.json())["message"]["participant"], headers["X-Belltower-Participant"])
+            self.assertEqual((await self.client.get(path+"/projects", headers=headers)).status, 403)
+
+        with (patch.object(self.app["signin"], "refresh_names"),
+              patch.object(workers, "personal", space, create=True),
+              patch.object(workers, "project", return_value="/workspace", create=True),
+              patch.object(workers, "catalog_lock", asyncio.Lock(), create=True),
+              patch.object(workers, "get", return_value=(self.issuer, "fixture")),
+              patch.object(workers, "set_participants")):
+            for actor, member_first in (("Guest", False), ("Member", True)):
+                cookie = self.store.login(actor, actor)
+                headers = {"Cookie": COOKIE+"="+cookie, "Origin": ORIGIN, "X-Belltower-Workspace":"1",
+                           "X-Belltower-Participant": actor}
+                if member_first:
+                    self.store.join(self.store.invite(space, OWNER), actor)
+                for root in (invited, human):
+                    self.store.join(self.store.invite(space, OWNER, root=root), actor)
+                await check(headers, member_first)
+                if not member_first:
+                    self.store.join(self.store.invite(space, OWNER), actor)
+                    await check(headers, True)
+
     async def test_first_message_creation_retry_keeps_one_private_root(self):
         cookie = self.store.login("owner", "Owner")
         space = self.store.create("owner", "Drafts")

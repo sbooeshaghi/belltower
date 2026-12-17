@@ -192,6 +192,17 @@ def isolated(workers, space):
     return space != getattr(workers, "personal", None) or workers.project(space) == "/workspace"
 
 
+def chat_invitation_access(workers, space, people_only):
+    files = isolated(workers, space)
+    return {"guest_files": files, "guest_agent": files and not people_only}
+
+
+def restricted_workspace(workers, space, subject, owner, chat_only):
+    return chat_only or (
+        space is not None and space == getattr(workers, "personal", None) and subject != owner
+    )
+
+
 async def invitation_details(request, token):
     info = request.app["store"].invitation(token, identity(request)["subject"])
     info["accepted"] = info.pop("recipient") is not None
@@ -213,8 +224,7 @@ async def invitation_details(request, token):
         else:
             sessions = await asyncio.to_thread(workers.conversation_rows, space)
         info["people_only"] = root in request.app["store"].human_chats(space)
-        info["guest_files"] = isolated(workers, space)
-        info["guest_agent"] = info["guest_files"] and not info["people_only"]
+        info.update(chat_invitation_access(workers, space, info["people_only"]))
         info["title"] = next((s.get("display_name") for s in sessions if s["session_id"] == root), None)
     return info
 
@@ -298,7 +308,7 @@ async def workspace(request):
             row["name"] = os.environ.get("BELLTOWER_HOST_NAME") or "Connected host"
     personal = space and space == native
     chat_only = any(row["id"] == space and row["chat_only"] for row in spaces)
-    text_only = chat_only or bool(personal and account["subject"] != request.app["initial_owner"])
+    text_only = restricted_workspace(workers, space, account["subject"], request.app["initial_owner"], chat_only)
     model_only = bool(personal and workers.project(space) == "/no-files")
     return web.json_response(
         {
@@ -316,7 +326,6 @@ async def workspace(request):
                 "can_create": local or request.app["store"].can_create(account["subject"]),
                 "text_only": text_only,
                 "chat_only": chat_only,
-                "guest_agent": isolated(workers, space),
                 "reasoning_levels": True,
                 **({"device": True, "public_route": device.route} if local else {}),
                 "account": {
@@ -635,8 +644,19 @@ async def chat_listing(request, space, sessions, *, activity, incoming=None):
     roots = store.visible(space, subject)
     humans = store.human_chats(space)
     counts = store.chat_sizes(space)
-    result = {"sessions": [dict(s, people_only=s["session_id"] in humans, human_count=counts[s["session_id"]])
-                           for s in sessions if s["session_id"] in roots]}
+    workers = request.app["workers"]
+    restricted = restricted_workspace(workers, space, subject, request.app["initial_owner"], not members)
+    invited = store.invited_chats(space, subject) if restricted else set()
+    rows = []
+    for session in sessions:
+        root = session["session_id"]
+        if root not in roots:
+            continue
+        row = dict(session, people_only=root in humans, human_count=counts[root])
+        if root in invited:
+            row.update(chat_invitation_access(workers, space, row["people_only"]))
+        rows.append(row)
+    result = {"sessions": rows}
     if not members:
         for row in result["sessions"]:
             row.pop("folder", None)
@@ -711,7 +731,7 @@ async def proxy_workspace(request):
     if path == "storage" and (method not in ("GET", "POST") or chat_only
                               or subject != request.app["initial_owner"] or not isolated(workers, space)):
         raise web.HTTPForbidden()
-    text_only = chat_only or (personal and subject != request.app["initial_owner"])
+    text_only = restricted_workspace(workers, space, subject, request.app["initial_owner"], chat_only)
     if text_only:
         session = target if target and target[2] else None
         if chat_only and session and not visible:
@@ -720,10 +740,11 @@ async def proxy_workspace(request):
                                 or re.fullmatch(CHAT_READ, session[2]))
         # A chat link permits reads relative to the invited root, never the
         # project picker, native folders, file uploads or a terminal.
-        shared_folder = chat_only and session and isolated(workers, space)
-        if shared_folder and session[2] in ("directory", "file"):
-            readable = True
-        ask_agent = shared_folder and session[2] == "message"
+        ask_agent = False
+        if visible and session and session[2] in ("directory", "file", "message") and store.invited_chats(space, subject, session[1]):
+            access = chat_invitation_access(workers, space, session[1] in store.human_chats(space))
+            readable = readable or (access["guest_files"] and session[2] in ("directory", "file"))
+            ask_agent = access["guest_agent"] and session[2] == "message"
         if not ((method == "GET" and (path == "chats" or readable))
                 or (method == "POST" and (ask_agent or not chat_only and path in ("sessions", "direct") or session and session[2] == "chat"))):
             raise web.HTTPForbidden(text="This invitation does not grant that access.")
@@ -972,7 +993,7 @@ async def proxy_workspace(request):
                     )
                 ):
                     raise web.HTTPBadRequest()
-                if chat_only:
+                if text_only:
                     # Match the ordinary composer's explicit mention in this branch.
                     text = " ".join(part["Text"]["text"] for part in msg["parts"] if "Text" in part)
                     prose = re.sub(r"(`+)[\s\S]*?\1", " ", text)

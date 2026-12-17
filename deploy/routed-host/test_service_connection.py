@@ -169,7 +169,7 @@ class ServiceConnectionTest(unittest.IsolatedAsyncioTestCase):
                 fields = {key:value[0] for key,value in parse_qs(urlsplit(line.decode().split()[1]).fragment).items()}
                 fields.pop("client")
                 self.assertIn(fields["challenge"][:8].upper().encode(), await connect.stdout.readline())
-                approved = await http.post(origin + "/connect/desktop/approve", headers=owner, data=fields)
+                approved = await http.post(origin + "/connect/desktop/approve", headers=owner, data=fields | {"subject": PEOPLE["first"][0]})
                 self.assertEqual(approved.status, 200)
                 out, err = await connect.communicate()
                 self.assertEqual(connect.returncode, 0, err)

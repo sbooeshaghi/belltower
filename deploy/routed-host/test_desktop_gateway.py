@@ -286,7 +286,7 @@ class DesktopGatewayTests(unittest.IsolatedAsyncioTestCase):
                                     await http.post(
                                         origin + "/connect/desktop/approve",
                                         headers=owner,
-                                        data=fields,
+                                        data=fields | {"subject": PEOPLE["first"][0]},
                                     )
                                 ).status,
                                 200,

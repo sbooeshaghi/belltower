@@ -41,6 +41,10 @@ CREATE TABLE IF NOT EXISTS members (
 CREATE TABLE IF NOT EXISTS invites (
     digest TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspaces, expires INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS workspace_invite_receipts (
+    digest TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspaces ON DELETE CASCADE,
+    expires INTEGER NOT NULL, recipient TEXT NOT NULL REFERENCES accounts
+);
 CREATE TABLE IF NOT EXISTS chats (
     root TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspaces,
     creator TEXT NOT NULL REFERENCES accounts, shared INTEGER NOT NULL CHECK(shared IN (0,1))
@@ -321,6 +325,7 @@ class Store:
                 raise PermissionError()
             db.execute("INSERT OR IGNORE INTO local_workspaces VALUES (?)", (space,))
             db.execute("DELETE FROM invites WHERE workspace=?", (space,))
+            db.execute("DELETE FROM workspace_invite_receipts WHERE workspace=?", (space,))
             db.execute("DELETE FROM chat_invites WHERE root IN (SELECT root FROM chats WHERE workspace=?)", (space,))
 
     def members(self, workspace, subject):
@@ -374,6 +379,7 @@ class Store:
                 db.execute("INSERT INTO chat_invites VALUES (?,?,?,NULL)", (digest(token), root, now + 86400))
                 return token
             db.execute("DELETE FROM invites WHERE expires<=?", (now,))
+            db.execute("DELETE FROM workspace_invite_receipts WHERE expires<=?", (now,))
             db.execute(
                 "INSERT INTO invites VALUES (?,?,?)",
                 (digest(token), workspace, now + 86400),
@@ -385,7 +391,8 @@ class Store:
             row = db.execute(
                 """SELECT w.id AS space,w.name,a.name AS owner,i.root AS task,i.recipient
                 FROM (SELECT digest,expires,workspace,root,recipient FROM chat_invites JOIN chats USING(root)
-                      UNION ALL SELECT digest,expires,workspace,NULL,NULL FROM invites) i
+                      UNION ALL SELECT digest,expires,workspace,NULL,NULL FROM invites
+                      UNION ALL SELECT digest,expires,workspace,NULL,recipient FROM workspace_invite_receipts) i
                 JOIN workspaces w ON w.id=i.workspace JOIN accounts a ON a.subject=w.owner
                 WHERE i.digest=? AND i.expires>? AND (i.recipient IS NULL OR i.recipient=?)""",
                 (digest(token), int(time.time()), subject),
@@ -399,24 +406,28 @@ class Store:
 
     def join(self, token, subject):
         with self.connect() as db:
-            # A lost acknowledgement can be retried by the accepting account only.
+            retained = digest(token)
+            now = int(time.time())
+            # A chat acceptance can be repeated by its original recipient.
             chat = db.execute(
                 """UPDATE chat_invites SET recipient=? WHERE digest=? AND expires>?
                    AND (recipient IS NULL OR recipient=?) RETURNING root""",
-                (subject, digest(token), int(time.time()), subject),
+                (subject, retained, now, subject),
             ).fetchone()
             if chat:
                 root = chat[0]
                 db.execute("INSERT OR IGNORE INTO chat_guests VALUES (?,?)", (root, subject))
                 return db.execute("SELECT workspace FROM chats WHERE root=?", (root,)).fetchone()[0], root
             row = db.execute(
-                "DELETE FROM invites WHERE digest=? AND expires>? RETURNING workspace",
-                (digest(token), int(time.time())),
+                "DELETE FROM invites WHERE digest=? AND expires>? RETURNING workspace,expires",
+                (retained, now),
             ).fetchone()
             if not row:
                 raise ValueError("Invitation expired or already used.")
-            db.execute("INSERT OR IGNORE INTO members VALUES (?,?)", (row[0], subject))
-            return row[0], None
+            space, expires = row
+            db.execute("INSERT OR IGNORE INTO members VALUES (?,?)", (space, subject))
+            db.execute("INSERT INTO workspace_invite_receipts VALUES (?,?,?,?)", (retained, space, expires, subject))
+            return space, None
 
     def creation_receipt(self, workspace, subject, request_id):
         with self.connect() as db:
@@ -436,6 +447,14 @@ class Store:
                     UNION SELECT root,subject FROM chat_guests JOIN chats USING(root) WHERE workspace=?
                 ) GROUP BY root
             """, (workspace,) * 3))
+
+    def invited_chats(self, workspace, subject, root=None):
+        with self.connect() as db:
+            return {row[0] for row in db.execute(
+                """SELECT g.root FROM chat_guests g JOIN chats c USING(root)
+                   WHERE c.workspace=? AND g.subject=? AND (? IS NULL OR g.root=?)""",
+                (workspace, subject, root, root),
+            )}
 
     def human_chats(self, workspace):
         with self.connect() as db:

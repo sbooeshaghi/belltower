@@ -2,7 +2,7 @@
 
 Install once on a Linux machine. People sign in directly with ORCID and join workspaces by invitation. Each workspace has a private native controller, SQLite journal, and Docker volume for files shared across its chats.
 
-The host keeps a separate message journal for direct conversations. Two people who share full membership can message each other from any folder they share. A chat invitation alone gives access only to the invited chat. The host starts a message controller on demand without Docker, model credentials, tools or project files. Earlier folder histories remain read-only through the original folder controller, subject to its access rules.
+The host keeps a separate message journal for direct conversations. Two people who share full membership can message each other from any folder they share. A chat invitation alone gives access only to the invited chat. A chat invitation in an isolated workspace also allows reading and downloading files in that chat’s folder. If the chat has an agent, the invitee can explicitly request it with `@agent`. Joining a personal workspace keeps any capabilities already granted by a chat invitation. The host starts a message controller on demand without Docker, model credentials, tools or project files. Earlier folder histories remain read-only through the original folder controller, subject to its access rules.
 
 To run the workspace on a collaborator’s computer and let people join through a shared HTTPS address, see [Routed workspaces](../routed-host/README.md).
 
