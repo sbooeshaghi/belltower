@@ -3,6 +3,7 @@
 mod approval_batch;
 mod terminal;
 mod turn_watchdog;
+mod upload;
 
 use super::{
     AppState, build_app, build_tool_registry, queue_message_input, raw_sse_payload,

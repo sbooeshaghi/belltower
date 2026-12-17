@@ -130,21 +130,73 @@ pub(super) async fn upload(
     State(state): State<AppState>,
     Path(id): Path<SessionId>,
     Query(query): Query<FileQuery>,
+    headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    let session = match require_session(&state, id) {
-        Ok(s) => s,
-        Err(e) => return e.into_response(),
-    };
-    match state
+) -> Result<Response, super::ApiError> {
+    use bt_core::{ToolCallId, ToolOperationContext, ToolOperationInitiator, ToolResultEnvelope};
+    use sha2::{Digest, Sha256};
+    let actor = super::identity::verified_actor(&headers)?;
+    let session = require_session(&state, id)?;
+    let branch = state
         .runtime
-        .workspace()
-        .create_file(&session.project_root, &query.path, body.to_vec())
-        .await
-    {
-        Ok(()) => StatusCode::CREATED.into_response(),
-        Err(e) => file_error(e),
+        .default_branch(id)?
+        .ok_or_else(|| super::not_found_error("branch"))?
+        .branch_id;
+    if let Err(error) = bt_workspace::Workspace::validate_upload(&query.path, body.len()) {
+        return Ok(file_error(error));
     }
+    let call = ToolCallId::new(format!("operator-{}", uuid::Uuid::new_v4()));
+    let name = "upload_file";
+    let metadata = serde_json::json!({
+        "participant":actor, "path":query.path, "size_bytes":body.len(),
+        "sha256":format!("{:x}", Sha256::digest(&body)),
+    });
+    state.runtime.record_tool_operation_request_transition(
+        id,
+        branch,
+        call.clone(),
+        name.into(),
+        metadata,
+        ToolOperationContext {
+            initiator: ToolOperationInitiator::Human,
+            is_read_only: Some(false),
+            ..Default::default()
+        },
+        None,
+    )?;
+    // The HTTP client may disappear while the worker is publishing the file.
+    tokio::spawn(async move {
+        let response = match state
+            .runtime
+            .workspace()
+            .create_file(&session.project_root, &query.path, body.to_vec())
+            .await
+        {
+            Ok(()) => StatusCode::CREATED.into_response(),
+            Err(error) => file_error(error),
+        };
+        let status = response.status();
+        let result = ToolResultEnvelope {
+            call_id: call,
+            tool_name: name.into(),
+            is_error: !status.is_success(),
+            output: serde_json::json!({"status":status.as_u16(), "path":query.path}),
+            images: Vec::new(),
+            duration_ms: None,
+        };
+        super::operator_routes::finish_operator_tool(
+            &state,
+            id,
+            branch,
+            result,
+            name,
+            query.path,
+            status.to_string(),
+        )?;
+        Ok(response)
+    })
+    .await
+    .map_err(|error| bt_core::BelltowerError::Runtime(format!("upload task failed: {error}")))?
 }
 
 #[derive(Deserialize)]

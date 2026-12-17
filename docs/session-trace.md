@@ -84,7 +84,13 @@ The runtime appends events to SQLite. The browser and terminal replay the commit
 
 The JSON Schema lists the required and optional fields of every payload. Each variant and its dotted kind are declared together. [Payload schemas](../schema/belltower-event-v3.schema.json) · [Event declarations](../crates/bt-core/src/events/payload.rs)
 
-A human workspace terminal uses `operator.command.recorded` on the chat branch. Group events by the terminal UUID in `raw_input` and read them in sequence order. The `output` of `terminal.open` contains JSON with the participant, columns and rows. Each `terminal.output` contains a Base64 chunk of the exact display bytes, including terminal control sequences. Decode each chunk separately before joining the bytes. The `output` of `terminal.close` gives the reason the stream ended.
+A human file upload uses `tool.call.requested` with tool name `upload_file`
+and arguments `participant`, `path`, `size_bytes` and `sha256`. The human
+operation context and linked tool result distinguish submitted bytes from a
+successful creation, rejection or unknown outcome. No file content is included
+by the upload itself. The digest is lowercase hexadecimal SHA-256.
+
+A human workspace terminal uses `operator.command.recorded` on the chat branch. Group events by the terminal UUID in `raw_input` and read them in sequence order. The `output` of `terminal.open` contains JSON with the participant, columns and rows. Each `terminal.output` contains a Base64 chunk of the exact display bytes, including terminal control sequences. Decode each chunk separately before joining the bytes. The `output` of `terminal.close` gives the reason the stream ended. Input frames are never journaled. A shell can echo commands or print credentials, so treat terminal output and exports as sensitive.
 
 The controller commits `terminal.open` before launching the shell. A launch failure records `terminal.close` with the reason `Shell failed to start`. A client receives the terminal’s final `closed` frame only after the close record commits. A stream ending without that frame indicates a disconnect or an unconfirmed closure. The journal captures what appeared on the terminal, including commands echoed by the shell.
 

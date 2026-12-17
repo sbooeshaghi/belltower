@@ -140,28 +140,15 @@ pub(super) async fn run_shell_command(
             ),
         };
         let output = format_shell_command_output(&tool_result);
-        let success = !tool_result.is_error;
-        if let Err(persistence_error) = state.runtime.record_operator_tool_terminal_transition(
+        finish_operator_tool(
+            &state,
             session.session_id,
             branch.branch_id,
-            tool_result.clone(),
-            "shell_command".to_owned(),
-            request.raw_input.clone(),
-            output.clone(),
-            success,
-        ) {
-            state.runtime.recover_operator_tool_terminal_transition(
-                session.session_id,
-                branch.branch_id,
-                tool_result,
-                "shell_command".to_owned(),
-                request.raw_input,
-                output,
-                success,
-                &persistence_error,
-            )?;
-            return Err(ApiError(persistence_error));
-        }
+            tool_result,
+            "shell_command",
+            request.raw_input,
+            output,
+        )?;
         response
     })
     .await
@@ -170,4 +157,40 @@ pub(super) async fn run_shell_command(
             "operator shell task failed: {error}"
         )))
     })?
+}
+
+/// Persist the outcome and operator receipt atomically. On failure retry
+/// only persistence, never the operation itself.
+pub(super) fn finish_operator_tool(
+    state: &AppState,
+    session: SessionId,
+    branch: bt_core::BranchId,
+    result: bt_core::ToolResultEnvelope,
+    command: &str,
+    input: String,
+    output: String,
+) -> Result<(), ApiError> {
+    let success = !result.is_error;
+    if let Err(error) = state.runtime.record_operator_tool_terminal_transition(
+        session,
+        branch,
+        result.clone(),
+        command.to_owned(),
+        input.clone(),
+        output.clone(),
+        success,
+    ) {
+        state.runtime.recover_operator_tool_terminal_transition(
+            session,
+            branch,
+            result,
+            command.to_owned(),
+            input,
+            output,
+            success,
+            &error,
+        )?;
+        return Err(ApiError(error));
+    }
+    Ok(())
 }
