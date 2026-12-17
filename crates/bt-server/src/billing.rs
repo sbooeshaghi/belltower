@@ -127,6 +127,7 @@ async fn reconcile(
 }
 
 async fn reconcile_one(runtime: &BelltowerRuntime, request: &PendingReceipt) -> Result<bool> {
+    crate::identity::check_dispatch()?;
     let connection = runtime.connection(&request.connection_id).ok_or_else(|| {
         BelltowerError::Config("original billing connection is unavailable".into())
     })?;

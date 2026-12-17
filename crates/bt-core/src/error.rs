@@ -75,6 +75,12 @@ pub enum BelltowerError {
     Config(String),
     #[error("authentication error: {0}")]
     Auth(String),
+    #[error("login_required. Run belltower login to sign in with ORCID.")]
+    LoginRequired,
+    #[error("OpenSci is temporarily unavailable. Check your connection and retry.")]
+    AccountUnavailable,
+    #[error("Sign-in expired or was cancelled. Run belltower login for a new code.")]
+    SignInExpired,
     #[error("provider timed out {0}")]
     ProviderTimeout(&'static str),
     #[error("{1}")]
@@ -116,7 +122,10 @@ impl BelltowerError {
             Self::Config(_) | Self::TomlDeserialize(_) | Self::TomlSerialize(_) => {
                 ErrorClass::Config
             }
-            Self::Auth(_) => ErrorClass::Auth,
+            Self::Auth(_)
+            | Self::LoginRequired
+            | Self::AccountUnavailable
+            | Self::SignInExpired => ErrorClass::Auth,
             Self::ProviderTimeout(_) | Self::ProviderLimit(..) | Self::Provider(_) => {
                 ErrorClass::Provider
             }
@@ -138,6 +147,9 @@ impl BelltowerError {
         match self {
             Self::Config(_) => "config_error",
             Self::Auth(_) => "auth_error",
+            Self::LoginRequired => "login_required",
+            Self::AccountUnavailable => "account_unavailable",
+            Self::SignInExpired => "sign_in_expired",
             Self::Provider(_) => "provider_error",
             Self::ProviderLimit(limit, _) => limit.code(),
             Self::ProviderTimeout(_) => "provider_timeout",
@@ -159,7 +171,8 @@ impl BelltowerError {
     #[must_use]
     pub const fn retryable(&self) -> bool {
         match self {
-            Self::Provider(_)
+            Self::AccountUnavailable
+            | Self::Provider(_)
             | Self::ProviderTimeout(_)
             | Self::ProviderLimit(ProviderLimit::Busy | ProviderLimit::CreditWait, _)
             | Self::Protocol(_)
@@ -169,6 +182,8 @@ impl BelltowerError {
             Self::Io(_) | Self::InvalidState(_) | Self::JournalInUse(_) => true,
             Self::Config(_)
             | Self::Auth(_)
+            | Self::LoginRequired
+            | Self::SignInExpired
             | Self::Tool(_)
             | Self::Unsupported(_)
             | Self::Json(_)

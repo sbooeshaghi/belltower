@@ -406,6 +406,7 @@ pub(super) async fn build_tool_registry(
     session: &SessionRecord,
     branch_id: bt_core::BranchId,
 ) -> Result<BuiltInToolRegistry, ApiError> {
+    crate::identity::check_dispatch()?;
     const CATALOGUE_THRESHOLD: usize = 10;
     if state.runtime.workspace().model_only() {
         return Ok(BuiltInToolRegistry::default());
@@ -530,6 +531,10 @@ pub(super) struct ServerTurnAdapters {
 }
 
 impl TurnExecutionAdapters for ServerTurnAdapters {
+    fn check_dispatch(&self) -> bt_core::Result<()> {
+        crate::identity::check_dispatch()
+    }
+
     fn build_tool_registry<'a>(
         &'a self,
         session: &'a SessionRecord,
@@ -547,6 +552,7 @@ impl TurnExecutionAdapters for ServerTurnAdapters {
         connection: &'a ConnectionDescriptor,
     ) -> TurnAdapterFuture<'a, Arc<dyn bt_core::traits::Provider>> {
         Box::pin(async move {
+            self.check_dispatch()?;
             let credential =
                 require_runtime_credential_fresh(&CredentialResolver::new()?, connection).await?;
             self.state
