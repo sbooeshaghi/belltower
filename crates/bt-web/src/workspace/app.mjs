@@ -739,7 +739,7 @@ async function start() {
     $('file-status').textContent = ''; $('file-pages').hidden = true;
   }
   function fileTabsKey(task) {
-    if (!hosted || clearedWorkspaceDrafts || !task || !hasFiles || chatOnly()) return null;
+    if (!hosted || clearedWorkspaceDrafts || !task || !hasFiles() || chatOnly()) return null;
     const id = task.session.session_id;
     return fileTabsPrefix+JSON.stringify([hostedScope,accountId,id]);
   }
