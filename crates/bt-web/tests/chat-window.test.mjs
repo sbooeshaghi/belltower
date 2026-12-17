@@ -381,5 +381,8 @@ test('a provider refusal remains visible after reload without displaying interna
   assert.deepEqual(reply([refusal]), ['The model declined the request.']);
   assert.deepEqual(reply([{Refusal:{text:'Unavailable.'}}]), ['Unavailable.']);
   assert.deepEqual(reply([{Text:{text:'Explanation'}},refusal]), ['Explanation']);
+  const reason = {Refusal:{text:'Unavailable.'}};
+  assert.deepEqual(reply([{Text:{text:' '}}, reason]), ['Unavailable.']);
+  assert.deepEqual(reply([reason, {Text:{text:'Try again later.'}}]), ['Unavailable.\n\nTry again later.']);
   assert.deepEqual(reply([{Reasoning:{text:'Analysis'}}]), []);
 });

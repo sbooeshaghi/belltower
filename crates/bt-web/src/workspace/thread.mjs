@@ -34,15 +34,15 @@ export function timestamp(value) {
   return new Date(Date.UTC(year, 0, day, hours - tzHours, minutes - tzMinutes, seconds - tzSeconds, nanoseconds / 1e6));
 }
 
-function parts(message, name, summary = false) {
+function parts(message, select, summary = false) {
   return (message.parts || []).flatMap(part => {
-    const value = part[name];
-    return value?.text && !value.redacted && Boolean(value.summary) === summary ? [value.text] : [];
+    const value = select(part);
+    return value?.text?.trim() && !value.redacted && Boolean(value.summary) === summary ? [value.text] : [];
   }).join('\n\n');
 }
 
 function messageContent(message) {
-  const content = parts(message, 'Text') || parts(message, 'Refusal');
+  const content = parts(message, part => part.Text || part.Refusal);
   const declined = message.role === 'Assistant' && message.parts?.some(part => part.Refusal);
   const text = declined && !content.trim() ? 'The model declined the request.' : content;
   const images = (message.parts || []).flatMap(part => part.Image ? [part.Image.image] : []);
@@ -162,7 +162,7 @@ export function conversation(events, display = id => id, reportSources, queueHea
       const message = data.message;
       if (message.role !== 'User' && message.role !== 'Assistant') continue;
       for (const summary of [false, true]) {
-        const text = parts(message, 'Reasoning', summary);
+        const text = parts(message, part => part.Reasoning, summary);
         if (text) add({type:'reasoning', event, text, summary, ordinal:ordinals.get(event.turn_id)});
       }
       const content = messageContent(message);
