@@ -14,7 +14,7 @@ from test_first_chat import first_chat_fixture
 from test_native_account import approve_process, command, identity, run
 
 
-async def check(user, bundle, published):
+async def check(user, bundle):
     home = Path("/home") / user
     cli = home / "bin/belltower"
     uid = subprocess.check_output(["id", "-u", user], text=True).strip()
@@ -33,13 +33,6 @@ async def check(user, bundle, published):
             ]
             # Keep both the user manager and the detached fallback on local fixtures.
             fixture = ["OPENAI_API_KEY=fixture-key", f"DOCKER_HOST=unix://{home}/no-engine"]
-            manager_env = fixture.copy()
-            # Only the public v0.1.28 unit predates passing the test account origin
-            # and CA through systemd. The candidate must supply these itself.
-            if published and subprocess.check_output([bundle / "belltower", "--version"],
-                                                      text=True).strip() == "belltower 0.1.28":
-                manager_env.extend(v for v in settings if v.startswith((
-                    "BELLTOWER_ACCOUNT_ORIGIN=", "BELLTOWER_ACCOUNT_CA_FILE=", "BELLTOWER_AUTH_STORE=")))
             base = ["-Hu", user, "env", "-C", str(home), *settings, *fixture]
             detached = [f"XDG_RUNTIME_DIR={home}/no-runtime", "DBUS_SESSION_BUS_ADDRESS=unix:path=/no-test-bus"]
 
@@ -67,7 +60,7 @@ async def check(user, bundle, published):
                     "/usr/bin/env", *settings, "/bin/bash", "-ec",
                     f"""
                     loginctl show-session self -p Id --value >&2
-                    systemctl --user set-environment {' '.join(manager_env)}
+                    systemctl --user set-environment {' '.join(fixture)}
                     {cli} service start >&2 || {{
                         journalctl --user -u 'belltower-*.service' -n 20 --no-pager >&2
                         exit 1
@@ -104,12 +97,11 @@ if __name__ == "__main__":
         sys.exit("Run only on a disposable GitHub-hosted Linux runner.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
-    parser.add_argument("--published", action="store_true")
     args = parser.parse_args()
     user = "btcheck" + uuid4().hex[:10]
     subprocess.run(["sudo", "useradd", "--create-home", user], check=True)
     try:
-        asyncio.run(check(user, args.bundle.resolve(), args.published))
+        asyncio.run(check(user, args.bundle.resolve()))
     finally:
         subprocess.run(["sudo", "loginctl", "disable-linger", user])
         subprocess.run(["sudo", "loginctl", "terminate-user", user])

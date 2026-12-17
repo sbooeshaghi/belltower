@@ -278,6 +278,14 @@ belltower run --server http://127.0.0.1:7400 --token-file ./private-client.token
   --project-root /workspace --prompt "Summarize the shared CSV"
 ```
 
+## Upgrading an existing installation
+
+Finish active turns and close the clients. Stop the host service before taking a backup. Keep the old application and a matching copy of its data, including account profiles, journals, ownership files and project volumes. If a journal uses SQLite write-ahead logging, keep its sidecar files with it or use SQLite’s backup API.
+
+For v0.1.29, chats last opened with v0.1.28 can upgrade directly. If a folder or profile has been dormant since before v0.1.23, open it once with [v0.1.28](https://github.com/sbooeshaghi/belltower/releases/tag/v0.1.28) under the original account first. That version adds the chat title table when it opens each journal. Installing it alone leaves dormant journals unchanged. If ownership is unknown or the journal still reports an unsupported layout, keep the original intact. Never create an ownership file by hand.
+
+Install the new version, restart the service and reopen a chat. Check its history, folder and host. The first open updates how the journal tracks tool requests and approvals. An older server cannot safely write to the upgraded journal. Keep any new work before considering a [rollback](development/releasing.md#deploy-the-router-and-clients).
+
 ## Troubleshooting
 
 - If the launcher cannot find a helper, install it with the source commands
