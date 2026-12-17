@@ -6603,7 +6603,18 @@ async fn operator_shell_commands_record_tool_and_command_events() {
     let pushed = &protobuf_json["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
     assert_eq!(pushed["spanId"], span["spanId"]);
     assert_eq!(pushed["attributes"], span["attributes"]);
-    assert_eq!(pushed["events"], span["events"]);
+    // Protobuf materializes the omitted zero-valued OTLP counter.
+    let pushed_events = pushed["events"].as_array().unwrap();
+    assert_eq!(pushed_events.len(), events.len());
+    for (sent, recorded) in pushed_events.iter().zip(events) {
+        let mut expected = recorded.clone();
+        expected
+            .as_object_mut()
+            .unwrap()
+            .entry("droppedAttributesCount")
+            .or_insert(json!(0));
+        assert_eq!(sent, &expected);
+    }
 }
 
 #[tokio::test]
