@@ -808,7 +808,17 @@ async fn unnamed_chats_share_project_files_and_rename_without_changing_identity(
 async fn suggested_chat_title_is_once_only_and_stays_out_of_the_journal() {
     let answers = ["First title", "Second title"];
     let provider = spawn_mock_interrupt_provider(0, &answers).await;
-    let server = spawn_server(config_for_mock_provider(&provider.base_url)).await;
+    let mut config = config_for_mock_provider(&provider.base_url);
+    config.billing_rates.push(bt_core::BillingRate {
+        connection: ConnectionId::new("local"),
+        model: "chosen-model".into(),
+        input: 1.into(),
+        output: 2.into(),
+        cache_read: None,
+        cache_write: None,
+        reasoning: None,
+    });
+    let server = spawn_server(config).await;
     let api = api_client(&server);
     let project = TempDir::new().unwrap();
     let text = "Can you compare the two counts?";
@@ -873,6 +883,14 @@ async fn suggested_chat_title_is_once_only_and_stays_out_of_the_journal() {
         assert_eq!(req["messages"][1]["content"], text);
         assert!(req.get("tools").is_none_or(|tools| tools == &json!([])));
     }
+    let usage = api.task_usage(id).await.unwrap();
+    let receipt = usage.title_usage.unwrap();
+    assert_eq!(receipt.model, "chosen-model");
+    assert_eq!(receipt.tokens, Some(15));
+    assert_eq!(receipt.cost.usd.to_string(), "0.00002");
+    assert_eq!(receipt.cost.settled_calls, 1);
+    assert_eq!(usage.total.calls, 1);
+    assert_eq!(usage.total.tokens, 0);
     let events = api.session_events(id, None).await.unwrap().events;
     let serialized = serde_json::to_string(&events).unwrap();
     assert!(!serialized.contains(&title) && !serialized.contains("short chat title"));
@@ -924,6 +942,7 @@ async fn suggested_chat_title_is_once_only_and_stays_out_of_the_journal() {
     .await
     .unwrap();
     server.runtime.finish_chat_title(id, "Late answer").unwrap();
+    assert_eq!(api.task_usage(id).await.unwrap().title_usage, Some(receipt));
     assert_eq!(
         api.list_chats().await.unwrap().sessions[0]
             .display_name
@@ -13380,7 +13399,11 @@ async fn interrupt_provider(delay_ms: u64, responses: &[&str], overload: bool) -
         axum::extract::State(state): axum::extract::State<MockInterruptProviderState>,
         Json(payload): Json<Value>,
     ) -> axum::response::Response {
-        state.requests.lock().expect("requests lock").push(payload);
+        state
+            .requests
+            .lock()
+            .expect("requests lock")
+            .push(payload.clone());
         let request_index = state.counter.fetch_add(1, Ordering::SeqCst);
         if request_index == 0 && state.delay_ms > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(state.delay_ms)).await;
@@ -13399,13 +13422,20 @@ async fn interrupt_provider(delay_ms: u64, responses: &[&str], overload: bool) -
             .get(request_index)
             .cloned()
             .unwrap_or_else(|| format!("response-{request_index}"));
-        let events = vec![
+        let mut events = vec![
             Event::default().data(format!(
                 "{{\"choices\":[{{\"delta\":{{\"reasoning\":\"fixture reasoning\",\"content\":\"{text}\"}},\"finish_reason\":\"stop\"}}]}}"
             )),
-            Event::default().data("[DONE]"),
+
         ];
 
+        if payload["messages"][0]["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("short chat title"))
+        {
+            events.push(Event::default().data(r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}"#));
+        }
+        events.push(Event::default().data("[DONE]"));
         Sse::new(futures_util::stream::iter(
             events.into_iter().map(Ok::<_, Infallible>),
         ))

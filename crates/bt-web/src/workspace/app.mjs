@@ -1,5 +1,5 @@
 import {composerCommands} from './composer.mjs';
-import {budgetScopes, budgetValues, limitNotice, promptSize, durationText, formatUsd, imageInput, sessionUsage, taskUsage, workspaceFetch, workspacePath, workspaceStorageScope} from './live.mjs';
+import {budgetScopes, budgetValues, limitNotice, promptSize, durationText, formatUsd, imageInput, sessionUsage, taskUsage, titleUsage, workspaceFetch, workspacePath, workspaceStorageScope} from './live.mjs';
 import {renderProse, renderStreamingProse} from './prose.mjs';
 import {addressesPerson, bindMentions, mentionOptions, mentionParts} from './mentions.mjs';
 import {previewSpaces, bindSpaces, chooseAudience} from './preview.mjs';
@@ -1173,6 +1173,9 @@ async function start() {
     $('usage-price').textContent = '(' + fields.compactPrice + ')';
     panel.title = panel.getAttribute('aria-label');
     $('usage-cost').textContent = fields.tokens+' · '+fields.price;
+    const title = $('usage-title');
+    title.textContent = wholeTask ? titleUsage(snapshot.title_usage) : '';
+    title.hidden = !title.textContent;
     const selectedRow = snapshot.sessions.find(row => row.session_id === id);
     const limit = limitNotice(snapshot,id);
     $('usage-limit').textContent = limit;

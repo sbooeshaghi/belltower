@@ -54,6 +54,17 @@ pub(crate) fn render_usage_output(
     limit: usize,
 ) -> String {
     let mut lines = vec![format!("Task · {}", usage_summary(&task.total))];
+    if let Some(title) = &task.title_usage {
+        let cost = &title.cost;
+        let price = if cost.settled_calls > 0 {
+            format!("${}", cost.usd)
+        } else if cost.estimated_calls > 0 {
+            format!("${} estimated", cost.estimated_usd)
+        } else {
+            "Charge unavailable".to_owned()
+        };
+        lines.push(format!("Auto-title (separate) · {} · {price}", title.model));
+    }
     if task.sessions.len() > 1 {
         for session in &task.sessions {
             let label = if session.session_id == execution.session_id {

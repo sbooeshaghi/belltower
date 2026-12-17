@@ -147,6 +147,11 @@ catalog estimates and pending requests. On a file-backed journal the runtime
 reads a consistent snapshot for each usage report. Chat reads and writes can
 continue during receipt replay. When the report finishes, the runtime caches
 the derived amounts with the event and raw-chunk sequences they cover.
+The live response may also include `title_usage` for the single background
+title request. Its model, reported token count and separate USD charge are
+directory metadata. A provider charge or configured rate takes precedence over
+an estimate. Without either kind of evidence the charge is unknown. Renaming
+a chat does not erase the receipt. Task totals and exported traces exclude it.
 
 ## 3. Local API Security
 
@@ -412,7 +417,9 @@ The authenticated workspace browser resolves a session to its project root.
 `GET /sessions/{id}/directory` lists a directory with optional relative `path`
 and exclusive `after` cursor. Names ending in a slash are directories.
 `POST /sessions/{id}/file?path=…` creates a file from raw request bytes.
-Publication is atomic and an existing name returns 409. The upload limit is
+The controller records an attributed `upload_file` operation on the active
+branch before publishing the file. The receipt includes the project-relative
+path, size and hash. Publication is atomic and an existing name returns 409. The upload limit is
 8 MiB. `GET` on the same URL returns up to 8 MiB of the original bytes and
 the full size in `X-Workspace-File-Size`. Open previews use the response ETag with
 `If-None-Match`. An unchanged file returns 304 without reading or sending its contents.

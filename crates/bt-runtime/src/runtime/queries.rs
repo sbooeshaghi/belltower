@@ -27,6 +27,58 @@ impl BelltowerRuntime {
             .claim_chat_title(session, message, text)
     }
 
+    pub fn record_title_usage(
+        &self,
+        session: SessionId,
+        usage: &bt_core::TitleUsage,
+    ) -> Result<()> {
+        self.store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .record_title_usage(session, usage)
+    }
+
+    /// Apply the same priority as a turn without creating a synthetic turn.
+    pub fn title_cost(
+        &self,
+        connection: &bt_core::ConnectionDescriptor,
+        model: &str,
+        usage: &TokenUsage,
+        reported: Option<f64>,
+    ) -> bt_core::ModelCost {
+        let decimal = |usd: f64| {
+            (usd.is_finite() && usd >= 0.0)
+                .then(|| bt_core::Decimal::from_str_exact(&usd.to_string()).ok())
+                .flatten()
+        };
+        let configured = || {
+            self.config
+                .billing_rates
+                .iter()
+                .find(|rate| rate.connection == connection.id && rate.model == model)
+                .and_then(|rate| rate.charge(usage))
+        };
+        if let Some(usd) = reported.and_then(decimal).or_else(configured) {
+            return bt_core::ModelCost {
+                usd,
+                settled_calls: 1,
+                ..Default::default()
+            };
+        }
+        if let Some(estimated_usd) = completion_cost_breakdown(&connection.provider, model, usage)
+            .ok()
+            .flatten()
+            .and_then(|estimate| decimal(estimate.total_usd))
+        {
+            return bt_core::ModelCost {
+                estimated_usd,
+                estimated_calls: 1,
+                ..Default::default()
+            };
+        }
+        bt_core::ModelCost::default()
+    }
+
     pub fn finish_chat_title(&self, session: SessionId, title: &str) -> Result<()> {
         self.store
             .lock()
@@ -73,7 +125,11 @@ impl BelltowerRuntime {
     }
 
     pub fn task_usage(&self, session_id: SessionId) -> Result<bt_core::TaskUsage> {
-        self.usage_report(|reader| reader.task_usage_snapshot(session_id))
+        self.usage_report(|reader| {
+            let (mut task, updates) = reader.task_usage_snapshot(session_id)?;
+            task.title_usage = reader.title_usage(task.root_session_id)?;
+            Ok((task, updates))
+        })
     }
 
     fn usage_report<T>(

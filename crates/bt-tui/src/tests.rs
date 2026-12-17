@@ -4690,6 +4690,7 @@ fn usage_distinguishes_task_charges_from_a_single_session() {
         ..Default::default()
     };
     let mut task = bt_core::TaskUsage {
+        title_usage: None,
         root_session_id: root,
         total: usage.clone(),
         sessions: vec![bt_core::TaskSessionUsage {
@@ -4838,6 +4839,7 @@ fn usage_separates_charges_for_turns_with_multiple_models_and_missing_usage() {
         reasoning_usd: None,
     });
     let task = bt_core::TaskUsage {
+        title_usage: None,
         root_session_id: execution.session_id,
         total: bt_core::SessionUsageSummary {
             calls: 2,

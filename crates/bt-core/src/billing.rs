@@ -62,7 +62,17 @@ pub enum BudgetLimit {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct TitleUsage {
+    pub model: String,
+    pub tokens: Option<u64>,
+    pub cost: ModelCost,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TaskUsage {
+    /// Directory metadata only. Never included in the task total or offline evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_usage: Option<TitleUsage>,
     pub root_session_id: SessionId,
     pub total: SessionUsageSummary,
     pub sessions: Vec<TaskSessionUsage>,

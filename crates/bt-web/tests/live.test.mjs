@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
-import {limitNotice, promptSize, imageInput, agentActivity, providerWait, recoveryEvent, budgetScopes, budgetValues, fixedRate, routeRange, formatRange, tokenPrice, reasoningCoverage, modelRawReasoning, providerReasoning, usagePrice, taskUsage, sortedRows, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
+import {limitNotice, promptSize, imageInput, agentActivity, providerWait, recoveryEvent, budgetScopes, budgetValues, fixedRate, routeRange, formatRange, tokenPrice, reasoningCoverage, modelRawReasoning, providerReasoning, usagePrice, titleUsage, taskUsage, sortedRows, modelFeatures, modelLatency, modelModality, modelRate, liveClient, mentionsAgent, wireTime} from '../src/workspace/live.mjs';
 
 test('the event stream resumes from the last applied event after disconnect', async t => {
   const requests = [];
@@ -443,4 +443,11 @@ test('last prompt size stays per agent, and only spend and time reach children',
   assert.deepEqual(budgetValues('','',null,{tokens:'0',turns:''}),{max_tokens:0});
   assert.throws(() => budgetValues('','',{}, {tokens:'2.1'}),/whole number/);
   assert.throws(() => budgetValues('','',{}, {turns:'4294967296'}),/whole number/);
+});
+
+test('title pricing is separate, with an honest unknown and a reported zero', () => {
+  assert.equal(titleUsage(null), '');
+  assert.match(titleUsage({tokens:null,cost:{}}), /Charges unavailable/);
+  assert.match(titleUsage({tokens:15,cost:{settled_calls:1,usd:'0'}}), /15 tokens.*\$0/);
+  assert.match(titleUsage({tokens:2,cost:{estimated_calls:1,estimated_usd:'0.000012'}}), /separate.*estimated/);
 });

@@ -2954,6 +2954,7 @@ impl SqliteSessionStore {
              SELECT session_id FROM sessions
              WHERE session_id=?1 AND parent_session_id IS NULL
                AND (display_name IS NULL OR display_name IN ('New chat',?2))
+               AND NOT EXISTS (SELECT 1 FROM chat_title_usage WHERE session_id=?1)
                AND ?3=(
                     SELECT json_extract(event_json,'$.payload.MessageAppended.message.message_id')
                     FROM events INDEXED BY idx_events_chat_role
@@ -2966,6 +2967,34 @@ impl SqliteSessionStore {
             )
             .map(|count| count == 1)
             .map_err(storage_error)
+    }
+
+    pub fn record_title_usage(
+        &self,
+        session: SessionId,
+        usage: &bt_core::TitleUsage,
+    ) -> Result<()> {
+        self.connection
+            .execute(
+                "INSERT INTO chat_title_usage(session_id,usage_json) VALUES(?1,?2)
+             ON CONFLICT(session_id) DO UPDATE SET usage_json=excluded.usage_json",
+                params![session.to_string(), serde_json::to_string(usage)?],
+            )
+            .map_err(storage_error)?;
+        Ok(())
+    }
+
+    pub fn title_usage(&self, session: SessionId) -> Result<Option<bt_core::TitleUsage>> {
+        let value = self
+            .connection
+            .query_row(
+                "SELECT usage_json FROM chat_title_usage WHERE session_id=?1",
+                [session.to_string()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        Ok(value.as_deref().map(serde_json::from_str).transpose()?)
     }
 
     pub fn finish_chat_title(&self, session: SessionId, title: &str) -> Result<()> {
