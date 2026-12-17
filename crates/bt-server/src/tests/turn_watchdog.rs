@@ -152,21 +152,9 @@ async fn detached_worker_recovers_the_failed_queued_turn_without_replaying_its_t
         provider: provider.clone(),
         side_effects: side_effects.clone(),
     };
-    let state = AppState {
-        routes: Default::default(),
-        runtime: runtime.clone(),
-        token: Arc::new("fixture".into()),
-    };
     let mut subscription = runtime.subscribe();
-    let worker_runtime = runtime.clone();
     let request = TurnRunRequest::new(session.clone(), branch.clone(), first).unwrap();
-    crate::detach_turn_work(&state, id, branch_id, first_id, |claims| async move {
-        worker_runtime
-            .turn_orchestrator()
-            .run_session_turns(&adapters, request.with_claim_updates(claims))
-            .await?;
-        Ok(())
-    });
+    runtime.detach_turn(adapters, request);
     let second_id = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let event = subscription.recv().await.unwrap();
@@ -247,7 +235,6 @@ async fn detached_worker_recovers_the_failed_queued_turn_without_replaying_its_t
             0,
         )
         .unwrap();
-    drop(state);
     drop(runtime);
     check(&BelltowerRuntime::open(config, &path).unwrap());
 }

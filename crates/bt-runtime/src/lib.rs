@@ -7,6 +7,7 @@ mod endpoint_cache;
 mod instructions;
 mod runtime;
 mod turn_orchestrator;
+mod workers;
 
 pub use approval::*;
 pub use connections::*;

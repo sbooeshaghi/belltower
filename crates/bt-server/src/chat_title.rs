@@ -1,5 +1,5 @@
 //! Optional chat-list metadata. Never start a turn, run tools, or append events.
-use crate::{AppState, tool_execution::ServerTurnAdapters};
+use crate::AppState;
 use bt_core::{
     CompletionDelta, CompletionRequest, FinishReason, Message, MessageId, Role, SessionRecord,
 };
@@ -53,12 +53,7 @@ async fn generate(
         .session_for_settings_revision(session, revision)
         .ok()?;
     let connection = state.runtime.connection(&session.connection_id)?;
-    let provider = ServerTurnAdapters {
-        state: state.clone(),
-    }
-    .provider_for_connection(&connection)
-    .await
-    .ok()?;
+    let provider = state.provider_for_connection(&connection).await.ok()?;
     let mut stream = provider.stream_completion(CompletionRequest {
         connection_id: session.connection_id,
         provider_endpoint: session.provider_endpoint,

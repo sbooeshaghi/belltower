@@ -97,12 +97,25 @@ impl BuiltInToolRegistry {
 
     /// Dispatch an admitted call. Only immediate tools can be dropped mid-call.
     /// Writers and process owners must return their own terminal evidence.
+    #[tracing::instrument(name="tool_execution", skip_all, fields(
+        %session_id, tool_name=%call.tool_name, call_id=%call.call_id, %project_root
+    ))]
     pub async fn invoke(
         &self,
-        name: &str,
-        arguments: serde_json::Value,
-        context: ToolContext,
+        call: &bt_core::ToolCall,
+        session_id: bt_core::SessionId,
+        project_root: &camino::Utf8Path,
+        expected_file_hash: Option<bt_core::PortableHash>,
+        cancellation: Option<CancellationSignal>,
     ) -> bt_core::Result<ToolResultEnvelope> {
+        let name = call.tool_name.as_str();
+        let context = ToolContext {
+            call_id: ToolCallId::new(&call.call_id),
+            session_id: Some(session_id),
+            project_root: project_root.to_owned(),
+            expected_file_hash,
+            cancellation,
+        };
         let tool = self
             .tools
             .get(name)
@@ -115,7 +128,7 @@ impl BuiltInToolRegistry {
             return Ok(cancelled_tool_result(name, context.call_id));
         }
         let call_id = context.call_id.clone();
-        let execution = tool.execute(arguments, context);
+        let execution = tool.execute(call.arguments.clone(), context);
         let result = if let Some(signal) = signal.as_ref()
             && matches!(
                 tool.spec().metadata.interrupt_behavior,
@@ -287,17 +300,26 @@ mod tests {
     async fn admitted_invocation_checks_ownership_and_keeps_cancellation_identity() {
         let mut registry = BuiltInToolRegistry::default();
         registry.register(DeferredTool); // Fixture always returns call-1.
-        let call = || ToolContext::new(".".into(), bt_core::ToolCallId::new("call-2"));
         let name = "external_lookup";
-        let error = registry.invoke(name, json!({}), call()).await.unwrap_err();
+        let call = bt_core::ToolCall {
+            call_id: "call-2".into(),
+            tool_name: name.into(),
+            arguments: json!({}),
+        };
+        let session = bt_core::SessionId::new();
+        let root = camino::Utf8Path::new(".");
+        let error = registry
+            .invoke(&call, session, root, None, None)
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("different invocation"));
         let signal = bt_core::CancellationSignal::new();
         signal.cancel();
         let result = registry
-            .invoke(name, json!({}), call().with_cancellation(signal))
+            .invoke(&call, session, root, None, Some(signal))
             .await
             .unwrap();
-        assert_eq!(result.call_id, call().call_id);
+        assert_eq!(result.call_id.0, call.call_id);
         assert_eq!(result.tool_name, name);
         assert_eq!(result.output["cancelled"], true);
     }

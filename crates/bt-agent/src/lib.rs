@@ -6,8 +6,8 @@ pub use image_capabilities::ImageCapabilities;
 use bt_core::{
     ApprovalDecision, ApprovalRequest, ApprovalRequirement, CompletionChunk, CompletionDelta,
     CompletionRequest, CompletionSummary, FinishReason, Message, MessagePart, Result, Role,
-    SessionId, TokenUsage, ToolCall, ToolCallId, ToolContext, ToolExecutionMode,
-    ToolResultEnvelope, push_message_part,
+    SessionId, TokenUsage, ToolCall, ToolCallId, ToolExecutionMode, ToolResultEnvelope,
+    push_message_part,
     traits::{ApprovalEvaluator, Provider},
 };
 use bt_tools::{BuiltInToolRegistry, FileVersions};
@@ -40,12 +40,6 @@ struct StreamingToolCallAccumulator {
     tool_name: String,
     initial_arguments: Option<Value>,
     partial_json: String,
-}
-
-enum ToolExecutionOutcome {
-    Finished(ToolResultEnvelope),
-    Cancelled(ToolResultEnvelope),
-    Failed(bt_core::BelltowerError),
 }
 
 #[derive(Clone, Debug)]
@@ -680,26 +674,21 @@ impl TurnLoop {
             let call = message.tool_call().ok_or_else(|| {
                 bt_core::BelltowerError::InvalidState("tool proposal is missing its call".into())
             })?;
-            let parsed = ParsedToolCall {
-                session_id: turn.session_id,
-                call_id: ToolCallId::new(&call.call_id),
-                tool_name: call.tool_name.clone(),
-                arguments: call.arguments.clone(),
-            };
-            let tool = self.tools.get(&parsed.tool_name).ok_or_else(|| {
-                bt_core::BelltowerError::Unsupported(format!("unknown tool `{}`", parsed.tool_name))
+            let call_id = ToolCallId::new(&call.call_id);
+            let tool = self.tools.get(&call.tool_name).ok_or_else(|| {
+                bt_core::BelltowerError::Unsupported(format!("unknown tool `{}`", call.tool_name))
             })?;
             let spec = tool.spec();
-            let requirement = tool.approval_requirement(&parsed.arguments);
+            let requirement = tool.approval_requirement(&call.arguments);
             let input_request =
                 matches!(spec.metadata.execution_mode, ToolExecutionMode::UserInput)
-                    .then(|| parse_input_request(&parsed))
+                    .then(|| parse_input_request(call))
                     .transpose()?;
             let request_disposition = tool_lifecycle.tool_call_requested(
                 &TurnToolCallRequest {
-                    call_id: parsed.call_id.clone(),
-                    tool_name: parsed.tool_name.clone(),
-                    arguments: parsed.arguments.clone(),
+                    call_id: call_id.clone(),
+                    tool_name: call.tool_name.clone(),
+                    arguments: call.arguments.clone(),
                     metadata: spec.metadata.clone(),
                     batch_span,
                     new_proposals: if fresh && index == 0 { messages } else { &[] },
@@ -718,8 +707,7 @@ impl TurnLoop {
                 .as_ref()
                 .is_some_and(bt_core::CancellationSignal::is_cancelled)
             {
-                let mut result =
-                    bt_tools::cancelled_tool_result(&parsed.tool_name, parsed.call_id.clone());
+                let mut result = bt_tools::cancelled_tool_result(&call.tool_name, call_id.clone());
                 let mut message = tool_result_message(result.clone());
                 tool_lifecycle.tool_execution_finished(&mut result, &mut message)?;
                 outcome.messages.push(message);
@@ -733,71 +721,47 @@ impl TurnLoop {
             }
 
             let approval_outcome = match self.approval_outcome(
-                &parsed,
+                turn.session_id,
+                call,
                 requirement,
                 spec.metadata,
                 tool.registry_schema_hash(),
             ) {
                 Ok(outcome) => outcome,
                 Err(error) => {
-                    observe_tool_lifecycle_failure(tool_lifecycle, &parsed, &error)?;
+                    observe_tool_lifecycle_failure(tool_lifecycle, call, &error)?;
                     return Err(error);
                 }
             };
-            let result = match approval_outcome {
-                ApprovalOutcome::NotNeeded => {
-                    self.execute_tool_call(
-                        &parsed,
-                        &turn.project_root,
-                        file_versions,
-                        cancellation.clone(),
-                    )
-                    .await
-                }
-                ApprovalOutcome::Approved(request, decision) => {
+            let mut cancelled = false;
+            let terminal = match approval_outcome {
+                ApprovalOutcome::NotNeeded => None,
+                ApprovalOutcome::Resolved(request, decision) => {
                     let approval = TurnApproval {
-                        call_id: parsed.call_id.clone(),
-                        tool_name: parsed.tool_name.clone(),
+                        call_id: call_id.clone(),
+                        tool_name: call.tool_name.clone(),
                         request,
                         decision,
                     };
                     if let Err(error) = tool_lifecycle.tool_approval_resolved(&approval) {
-                        observe_tool_lifecycle_failure(tool_lifecycle, &parsed, &error)?;
+                        observe_tool_lifecycle_failure(tool_lifecycle, call, &error)?;
                         return Err(error);
                     }
-                    outcome.approvals.push(approval);
-                    self.execute_tool_call(
-                        &parsed,
-                        &turn.project_root,
-                        file_versions,
-                        cancellation.clone(),
-                    )
-                    .await
-                }
-                ApprovalOutcome::Denied(request, decision) => {
-                    let approval = TurnApproval {
-                        call_id: parsed.call_id.clone(),
-                        tool_name: parsed.tool_name.clone(),
-                        request,
-                        decision: decision.clone(),
-                    };
-                    if let Err(error) = tool_lifecycle.tool_approval_resolved(&approval) {
-                        observe_tool_lifecycle_failure(tool_lifecycle, &parsed, &error)?;
-                        return Err(error);
-                    }
-                    outcome.approvals.push(approval);
-                    ToolExecutionOutcome::Finished(tool_error_result(
-                        &parsed,
-                        bt_core::BelltowerError::InvalidState(format!(
-                            "tool `{}` was denied",
-                            parsed.tool_name
+                    let refused = match &approval.decision {
+                        ApprovalDecision::Approved { .. } => None,
+                        ApprovalDecision::Denied { reason, .. } => Some(denied_tool_result(
+                            call_id.clone(),
+                            call.tool_name.clone(),
+                            reason.as_deref(),
                         )),
-                    ))
+                    };
+                    outcome.approvals.push(approval);
+                    refused
                 }
                 ApprovalOutcome::Pending(request) => {
                     let approval_request = TurnApprovalRequest {
-                        call_id: parsed.call_id.clone(),
-                        tool_name: parsed.tool_name.clone(),
+                        call_id: call_id.clone(),
+                        tool_name: call.tool_name.clone(),
                         request,
                     };
                     match tool_lifecycle.tool_approval_requested(&approval_request) {
@@ -806,22 +770,38 @@ impl TurnLoop {
                             return Ok(Some(FinishReason::ToolUse));
                         }
                         Ok(ToolCallRequestDisposition::Cancelled) => {
-                            ToolExecutionOutcome::Cancelled(bt_tools::cancelled_tool_result(
-                                &parsed.tool_name,
-                                parsed.call_id.clone(),
+                            cancelled = true;
+                            Some(bt_tools::cancelled_tool_result(
+                                &call.tool_name,
+                                call_id.clone(),
                             ))
                         }
                         Err(error) => {
-                            observe_tool_lifecycle_failure(tool_lifecycle, &parsed, &error)?;
+                            observe_tool_lifecycle_failure(tool_lifecycle, call, &error)?;
                             return Err(error);
                         }
                     }
                 }
             };
-            let (mut result, cancelled_during_tool) = match result {
-                ToolExecutionOutcome::Finished(result) => (result, false),
-                ToolExecutionOutcome::Cancelled(result) => (result, true),
-                ToolExecutionOutcome::Failed(error) => (tool_error_result(&parsed, error), false),
+            let mut result = match terminal {
+                Some(result) => result,
+                None => {
+                    let expected = if call.tool_name == "write" {
+                        file_versions.for_write(&turn.project_root, &call.arguments)
+                    } else {
+                        None
+                    };
+                    self.tools
+                        .invoke(
+                            call,
+                            turn.session_id,
+                            &turn.project_root,
+                            expected,
+                            cancellation.clone(),
+                        )
+                        .await
+                        .unwrap_or_else(|error| tool_failure_result(call, &error))
+                }
             };
             let mut message = tool_result_message(result.clone());
             tool_lifecycle.tool_execution_finished(&mut result, &mut message)?;
@@ -832,7 +812,7 @@ impl TurnLoop {
                 .push(tool_lifecycle.model_message(message.clone()));
             outcome.messages.push(message);
             outcome.tool_results.push(result);
-            if cancelled_during_tool
+            if cancelled
                 || cancellation
                     .as_ref()
                     .is_some_and(bt_core::CancellationSignal::is_cancelled)
@@ -962,52 +942,10 @@ impl TurnLoop {
         })
     }
 
-    async fn execute_tool_call(
-        &self,
-        tool_call: &ParsedToolCall,
-        project_root: &Utf8PathBuf,
-        file_versions: &FileVersions,
-        cancellation: Option<bt_core::CancellationSignal>,
-    ) -> ToolExecutionOutcome {
-        let tool_span = info_span!(
-            "tool_execution",
-            session_id = %tool_call.session_id,
-            tool_name = %tool_call.tool_name,
-            call_id = %tool_call.call_id,
-            project_root = %project_root,
-        );
-        let context = ToolContext {
-            call_id: tool_call.call_id.clone(),
-            project_root: project_root.clone(),
-            session_id: Some(tool_call.session_id),
-            cancellation: cancellation.clone(),
-            expected_file_hash: if tool_call.tool_name == "write" {
-                file_versions.for_write(project_root, &tool_call.arguments)
-            } else {
-                None
-            },
-        };
-        match self
-            .tools
-            .invoke(&tool_call.tool_name, tool_call.arguments.clone(), context)
-            .instrument(tool_span)
-            .await
-        {
-            Ok(result)
-                if cancellation
-                    .as_ref()
-                    .is_some_and(bt_core::CancellationSignal::is_cancelled) =>
-            {
-                ToolExecutionOutcome::Cancelled(result)
-            }
-            Ok(result) => ToolExecutionOutcome::Finished(result),
-            Err(error) => ToolExecutionOutcome::Failed(error),
-        }
-    }
-
     fn approval_outcome(
         &self,
-        tool_call: &ParsedToolCall,
+        session_id: SessionId,
+        tool_call: &ToolCall,
         requirement: ApprovalRequirement,
         tool_metadata: bt_core::ToolMetadata,
         registry_schema_hash: Option<String>,
@@ -1018,8 +956,8 @@ impl TurnLoop {
 
         let request = ApprovalRequest {
             registry_schema_hash,
-            session_id: tool_call.session_id,
-            call_id: tool_call.call_id.clone(),
+            session_id,
+            call_id: ToolCallId::new(&tool_call.call_id),
             tool_name: tool_call.tool_name.clone(),
             arguments: tool_call.arguments.clone(),
             requirement,
@@ -1028,12 +966,7 @@ impl TurnLoop {
         };
 
         match self.approvals.evaluate(&request)? {
-            Some(decision @ ApprovalDecision::Approved { .. }) => {
-                Ok(ApprovalOutcome::Approved(request, decision))
-            }
-            Some(decision @ ApprovalDecision::Denied { .. }) => {
-                Ok(ApprovalOutcome::Denied(request, decision))
-            }
+            Some(decision) => Ok(ApprovalOutcome::Resolved(request, decision)),
             None => Ok(ApprovalOutcome::Pending(request)),
         }
     }
@@ -1048,12 +981,11 @@ struct CollectedResponse {
 
 enum ApprovalOutcome {
     NotNeeded,
-    Approved(ApprovalRequest, ApprovalDecision),
-    Denied(ApprovalRequest, ApprovalDecision),
+    Resolved(ApprovalRequest, ApprovalDecision),
     Pending(ApprovalRequest),
 }
 
-fn parse_input_request(tool_call: &ParsedToolCall) -> Result<TurnInputRequest> {
+fn parse_input_request(tool_call: &ToolCall) -> Result<TurnInputRequest> {
     let prompt = tool_call
         .arguments
         .get("question")
@@ -1077,7 +1009,7 @@ fn parse_input_request(tool_call: &ParsedToolCall) -> Result<TurnInputRequest> {
         })
         .unwrap_or_default();
     Ok(TurnInputRequest {
-        call_id: tool_call.call_id.clone(),
+        call_id: ToolCallId::new(&tool_call.call_id),
         tool_name: tool_call.tool_name.clone(),
         prompt,
         choices,
@@ -1131,38 +1063,44 @@ fn zero_token_usage() -> TokenUsage {
     }
 }
 
-struct ParsedToolCall {
-    session_id: SessionId,
+pub fn denied_tool_result(
     call_id: ToolCallId,
     tool_name: String,
-    arguments: Value,
-}
-
-fn tool_error_result(
-    tool_call: &ParsedToolCall,
-    error: bt_core::BelltowerError,
+    reason: Option<&str>,
 ) -> ToolResultEnvelope {
     ToolResultEnvelope {
         images: Vec::new(),
-        call_id: tool_call.call_id.clone(),
-        tool_name: tool_call.tool_name.clone(),
+        call_id,
         is_error: true,
-        output: serde_json::json!({ "error": error.to_string() }),
+        output: serde_json::json!({
+            "error": format!("tool `{tool_name}` was denied"),
+            "reason": reason,
+        }),
+        tool_name,
         duration_ms: None,
     }
 }
 
 fn observe_tool_lifecycle_failure<O>(
     observer: &mut O,
-    tool_call: &ParsedToolCall,
+    tool_call: &ToolCall,
     error: &bt_core::BelltowerError,
 ) -> Result<()>
 where
     O: ToolLifecycleObserver + ?Sized,
 {
-    let mut result = ToolResultEnvelope {
+    let mut result = tool_failure_result(tool_call, error);
+    let mut message = tool_result_message(result.clone());
+    observer.tool_execution_finished(&mut result, &mut message)
+}
+
+pub fn tool_failure_result(
+    tool_call: &ToolCall,
+    error: &bt_core::BelltowerError,
+) -> ToolResultEnvelope {
+    ToolResultEnvelope {
         images: Vec::new(),
-        call_id: tool_call.call_id.clone(),
+        call_id: ToolCallId::new(&tool_call.call_id),
         tool_name: tool_call.tool_name.clone(),
         is_error: true,
         output: serde_json::json!({
@@ -1174,19 +1112,11 @@ where
             }
         }),
         duration_ms: None,
-    };
-    let mut message = tool_result_message(result.clone());
-    observer.tool_execution_finished(&mut result, &mut message)
+    }
 }
 
-fn tool_result_message(result: ToolResultEnvelope) -> Message {
-    Message {
-        participant: None,
-        message_id: bt_core::MessageId::new(),
-        role: Role::Tool,
-        parts: vec![MessagePart::ToolResult { result }],
-        created_at: time::OffsetDateTime::now_utc(),
-    }
+pub fn tool_result_message(result: ToolResultEnvelope) -> Message {
+    Message::from_part(Role::Tool, MessagePart::ToolResult { result })
 }
 
 fn open_tool_call(

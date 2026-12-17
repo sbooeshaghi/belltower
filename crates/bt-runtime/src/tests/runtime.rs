@@ -3715,6 +3715,193 @@ fn reopened_runtime_dispatches_queued_message_once() {
     assert_eq!(messages.len(), 1);
 }
 
+fn pending_shell(
+    runtime: &BelltowerRuntime,
+    root: &std::path::Path,
+) -> (crate::ResumableToolCall, ApprovalRequest) {
+    let (session, branch) = runtime
+        .create_session(
+            root.to_str().unwrap().into(),
+            ConnectionId::new("openai"),
+            Some("o4-mini".into()),
+            SessionToolMode::Extended,
+            None,
+            None,
+        )
+        .unwrap();
+    let id = session.session_id;
+    let bid = branch.branch_id;
+    let UserMessageAdmission::Started(turn) = runtime
+        .admit_user_message(
+            &session,
+            &branch,
+            Message::text(Role::User, "propose a change"),
+        )
+        .unwrap()
+    else {
+        panic!("missing turn")
+    };
+    let request = approval_request(
+        id,
+        "proposal",
+        "shell",
+        json!({"command":"echo dispatched > marker"}),
+    );
+    runtime
+        .record_tool_call_requested(
+            id,
+            bid,
+            request.call_id.clone(),
+            "shell".into(),
+            request.arguments.clone(),
+            Some(turn.turn_id()),
+        )
+        .unwrap();
+    runtime
+        .record_approval_requested_for_request(id, bid, &request, Some(turn.turn_id()), None)
+        .unwrap();
+    runtime
+        .record_active_turn_finished(
+            id,
+            bid,
+            turn.turn_id(),
+            "openai-compatible".into(),
+            "o4-mini".into(),
+            "awaiting_approval".into(),
+            Some("ToolCalls".into()),
+            1,
+        )
+        .unwrap();
+    let pending = runtime
+        .resumable_approval_call(id, request.call_id.clone(), "shell")
+        .unwrap()
+        .unwrap();
+    (pending, request)
+}
+
+#[tokio::test]
+async fn denied_call_is_journalled_even_when_the_connection_was_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("session.sqlite");
+    let mut config = BelltowerConfig::from_embedded().unwrap();
+    let runtime = BelltowerRuntime::open(config.clone(), &db).unwrap();
+    let (pending, request) = pending_shell(&runtime, dir.path());
+    drop(runtime);
+    config
+        .connections
+        .retain(|c| c.id != pending.session.connection_id);
+    let runtime = BelltowerRuntime::open(config, &db).unwrap();
+    let turn = runtime
+        .resume_approval(
+            &pending,
+            &request,
+            ApprovalDecision::Denied {
+                decided_by: "tester".into(),
+                decided_at: OffsetDateTime::now_utc(),
+                reason: Some("keep original".into()),
+                scope: ApprovalScope::Once,
+                source: ApprovalDecisionSource::Human,
+            },
+            false,
+        )
+        .unwrap();
+    let id = pending.session.session_id;
+    runtime
+        .turn_orchestrator()
+        .run_session_turns(
+            &FailingProviderPreflightAdapters,
+            TurnRunRequest::new(pending.session, pending.branch, turn).unwrap(),
+        )
+        .await
+        .expect_err("model continuation should fail");
+    assert!(!dir.path().join("marker").exists());
+    let events = runtime.all_events(id).unwrap();
+    let results: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.payload {
+            EventPayload::ToolExecutionFinished { result, .. } => Some(result),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].output["reason"], "keep original");
+    assert!(runtime.pending_approvals(id).unwrap().is_empty());
+    assert_eq!(runtime.active_turn_claim(id).unwrap(), None);
+}
+
+#[tokio::test]
+async fn approval_rechecks_authority_after_discovery_before_dispatch() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Revoked(AtomicBool);
+
+    impl TurnExecutionAdapters for Revoked {
+        fn check_dispatch(&self) -> bt_core::Result<()> {
+            if self.0.load(Ordering::SeqCst) {
+                Err(BelltowerError::AccountUnavailable)
+            } else {
+                Ok(())
+            }
+        }
+
+        fn build_tool_registry<'a>(
+            &'a self,
+            _: &'a bt_core::SessionRecord,
+            _: bt_core::BranchId,
+        ) -> TurnAdapterFuture<'a, BuiltInToolRegistry> {
+            Box::pin(async {
+                self.check_dispatch()?;
+                tokio::task::yield_now().await;
+                self.0.store(true, Ordering::SeqCst);
+                Ok(BuiltInToolRegistry::new())
+            })
+        }
+
+        fn provider_for_connection<'a>(
+            &'a self,
+            _: &'a ConnectionDescriptor,
+        ) -> TurnAdapterFuture<'a, Arc<dyn Provider>> {
+            panic!("a failed dispatch must stop before any model call")
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = BelltowerRuntime::open(
+        BelltowerConfig::from_embedded().unwrap(),
+        dir.path().join("session.sqlite"),
+    )
+    .unwrap();
+    let (pending, request) = pending_shell(&runtime, dir.path());
+    let id = pending.session.session_id;
+    let turn = runtime
+        .resume_approval(
+            &pending,
+            &request,
+            ApprovalDecision::Approved {
+                decided_by: "tester".into(),
+                decided_at: OffsetDateTime::now_utc(),
+                scope: ApprovalScope::Once,
+                source: ApprovalDecisionSource::Human,
+            },
+            false,
+        )
+        .unwrap();
+    let error = runtime
+        .turn_orchestrator()
+        .run_session_turns(
+            &Revoked(AtomicBool::new(false)),
+            TurnRunRequest::new(pending.session, pending.branch, turn).unwrap(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, BelltowerError::AccountUnavailable));
+    assert!(!dir.path().join("marker").exists());
+    let events = runtime.all_events(id).unwrap();
+    assert_eq!(events.iter().filter(|e| matches!(&e.payload,
+        EventPayload::ToolExecutionFinished{result,..} if result.output["error"]["code"]=="account_unavailable"
+    )).count(),1);
+    assert_eq!(runtime.active_turn_claim(id).unwrap(), None);
+}
+
 #[test]
 fn resumed_approval_turn_keeps_paused_settings_revision_after_later_change() {
     let config = BelltowerConfig::from_embedded().expect("config");

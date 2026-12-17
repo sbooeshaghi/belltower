@@ -151,9 +151,18 @@ impl BelltowerRuntime {
             ));
         }
         let turn_id = TurnId::new();
-        let (connection, model_id) = self.resolve_model(
-            &resumable.session.connection_id,
-            resumable.session.model_id.as_deref(),
+        // The decision belongs to the paused turn. Recording a denial must
+        // not depend on a currently available connection or model.
+        if matches!(decision, ApprovalDecision::Approved { .. }) {
+            self.resolve_model(
+                &resumable.session.connection_id,
+                resumable.session.model_id.as_deref(),
+            )?;
+        }
+        let (_, provider, model_id) = self.admitted_turn_settings(
+            resumable.session.session_id,
+            resumable.branch.branch_id,
+            resumable.turn_id,
         )?;
         let current_message_count = self
             .messages(
@@ -198,7 +207,7 @@ impl BelltowerRuntime {
                 resumable.session.session_id,
                 resumable.branch.branch_id,
                 turn_id,
-                connection.provider.clone(),
+                provider,
                 model_id,
                 message_count,
                 resumable.settings_revision_id,
@@ -229,7 +238,7 @@ impl BelltowerRuntime {
         self.approvals.seed_reusable_decision(
             approval_request.session_id,
             fingerprint,
-            decision,
+            decision.clone(),
         )?;
         let mut admitted = AdmittedTurn::new(
             resumable.session.session_id,
@@ -237,6 +246,12 @@ impl BelltowerRuntime {
             turn_id,
             resumable.settings_revision_id,
         );
+        admitted.resolved_tool = Some(Box::new(ResolvedTool {
+            call: resumable.tool_call.clone(),
+            expected_file_hash: resumable.expected_file_hash.clone(),
+            registry_schema_hash: approval_request.registry_schema_hash.clone(),
+            decision,
+        }));
         admitted.pending_batch = resumable.pending_batch.clone();
         Ok(admitted)
     }
@@ -500,45 +515,6 @@ impl BelltowerRuntime {
             ),
         );
         self.commit_active_turn_terminal_events(session_id, branch_id, turn_id, terminal_at, events)
-    }
-
-    /// Records the terminal outcome when an approved, resumed tool call cannot execute.
-    pub fn record_resumed_tool_failure(
-        &self,
-        session: &SessionRecord,
-        branch: &BranchRecord,
-        connection: &ConnectionDescriptor,
-        model_id: &str,
-        turn_id: TurnId,
-        tool_call: &bt_core::ToolCall,
-        error: &bt_core::BelltowerError,
-        latency_ms: u64,
-    ) -> Result<ActiveTurnFinishOutcome> {
-        let result = ToolResultEnvelope {
-            images: Vec::new(),
-            call_id: ToolCallId::new(tool_call.call_id.clone()),
-            tool_name: tool_call.tool_name.clone(),
-            is_error: true,
-            output: serde_json::json!({
-                "error": {
-                    "class": error.class().to_string(),
-                    "code": error.code(),
-                    "message": error.to_string(),
-                    "retryable": error.retryable(),
-                }
-            }),
-            duration_ms: Some(latency_ms),
-        };
-        self.record_turn_failure_transition_with_outcome(
-            session.session_id,
-            branch.branch_id,
-            &connection.provider,
-            model_id,
-            turn_id,
-            vec![result],
-            error,
-            latency_ms,
-        )
     }
 
     pub fn bootstrap_resumed_input_turn(
@@ -990,7 +966,7 @@ impl BelltowerRuntime {
         }
     }
 
-    pub(super) fn drop_cancelled_queue(
+    pub(crate) fn drop_cancelled_queue(
         &self,
         session_id: SessionId,
         branch_id: BranchId,

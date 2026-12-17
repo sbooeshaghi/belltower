@@ -121,25 +121,6 @@ impl BelltowerRuntime {
         })
     }
 
-    pub fn active_turn_cancellation_signal(
-        &self,
-        session_id: SessionId,
-        branch_id: bt_core::BranchId,
-        turn_id: TurnId,
-    ) -> Result<Option<bt_core::CancellationSignal>> {
-        Ok(self
-            .active_cancellations
-            .lock()
-            .map_err(|_| {
-                bt_core::BelltowerError::InvalidState(
-                    "active cancellation lock poisoned".to_owned(),
-                )
-            })?
-            .get(&session_id)
-            .filter(|entry| entry.branch_id == branch_id && entry.turn_id == turn_id)
-            .map(|entry| entry.signal.clone()))
-    }
-
     /// Atomically admits a model-requested tool call only while canonical
     /// session control has no pending cancellation.
     pub fn record_tool_request_transition(

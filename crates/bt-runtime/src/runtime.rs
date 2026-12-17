@@ -65,7 +65,9 @@ pub use types::{
     ChildSessionOptions, ContextCompactionReport, PostTurnControlAction, PreparedTurnContext,
     QueuedDispatch, ResumableToolCall, SpawnActor, UserMessageAdmission,
 };
-pub(super) use types::{PendingToolCallContext, ResumableToolCallKind, TurnBudgetWindow};
+pub(super) use types::{
+    PendingToolCallContext, ResolvedTool, ResumableToolCallKind, TurnBudgetWindow,
+};
 
 pub struct BelltowerRuntime {
     workspace: bt_workspace::Workspace,

@@ -195,7 +195,7 @@ This removes the main `401 Unauthorized` failure mode that came from rotating on
 5. reconnect using `Last-Event-ID` if interrupted
 
 Dispatch is asynchronous: send/approve/answer acknowledge durable admission
-(202) and the turn runs on a detached server task, so a client disconnect can
+(202) and the runtime runs the turn on a detached task, so a client disconnect can
 never abort an admitted turn. Turn outcomes are observed through the event
 stream or the turns/queue inspection routes, not the dispatching POST's
 status; a watchdog force-fails a turn whose task panics, and startup recovery
