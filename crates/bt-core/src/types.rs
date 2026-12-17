@@ -1237,6 +1237,19 @@ pub struct ConnectionDescriptor {
 }
 
 impl ConnectionDescriptor {
+    /// A remote selector can name a family (e.g. a dated model's alias).
+    /// Local backends require the exact installed ID.
+    #[must_use]
+    pub fn matches_discovered_model(&self, selected: &str, discovered: &str) -> bool {
+        selected == discovered
+            || (self.id.0 != "local"
+                && self.discoverable_model_selectors.iter().any(|selector| {
+                    let (ConnectionModelSelector::Exact { value }
+                    | ConnectionModelSelector::Prefix { value }) = selector;
+                    value == selected && selector.matches(discovered)
+                }))
+    }
+
     /// A gateway registered through OpenSci must never inherit local secrets by name.
     pub fn account_only(&self) -> bool {
         self.auth_sources == ["special:opensci"]
@@ -2086,6 +2099,25 @@ mod tests {
     use super::*;
     use crate::{ConnectionId, Message, Role, TurnId};
     use serde_json::json;
+
+    #[test]
+    fn remote_aliases_require_a_matching_host_selector_and_a_discovered_member() {
+        let mut connection: ConnectionDescriptor = serde_json::from_value(json!({
+            "id":"lab", "provider":"anthropic", "base_url":"https://lab.example.test",
+            "default_model":"sonnet", "discoverable_model_selectors":[
+                {"kind":"prefix", "value":"opus-4"}, {"kind":"exact", "value":"sonnet"}
+            ]
+        }))
+        .unwrap();
+        let member = "opus-4-20260410";
+        assert!(connection.matches_discovered_model("opus-4", member));
+        assert!(!connection.matches_discovered_model("opus", member));
+        assert!(!connection.matches_discovered_model("opus-4", "sonnet"));
+        assert!(!connection.matches_discovered_model("sonnet", "sonnet-20260410"));
+        connection.id = ConnectionId::new("local");
+        assert!(!connection.matches_discovered_model("opus-4", member));
+        assert!(connection.matches_discovered_model(member, member));
+    }
 
     fn test_tool_spec() -> ToolSpec {
         ToolSpec {

@@ -83,8 +83,8 @@ impl ChatApp {
             if inventory.connection_id != self.connection_id {
                 return false;
             }
-            // Only the host can certify a default alias. For an override,
-            // a successful probe of another model is insufficient.
+            // The host probed its default. Validate an override against the
+            // same connection's catalog and host-provided selectors.
             let Some(selected) = self
                 .connection_model
                 .as_deref()
@@ -101,9 +101,12 @@ impl ChatApp {
                     true
                 }
                 Readiness::Ready | Readiness::ConfiguredModelUnavailable => {
-                    inventory.models.iter().any(|model| {
-                        model.source == ConnectionModelSource::Discovered
-                            && model.model_id == selected
+                    let connection = self.connections.iter().find(|c| {
+                        c.id == inventory.connection_id && c.provider == inventory.provider
+                    });
+                    inventory.discoverable_models().into_iter().any(|id| {
+                        connection
+                            .map_or(id == selected, |c| c.matches_discovered_model(selected, id))
                     })
                 }
                 _ => false,
