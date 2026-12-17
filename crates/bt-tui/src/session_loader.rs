@@ -133,7 +133,7 @@ pub(super) async fn load_session_state(
         .unwrap_or(inspection.session.clone());
     let branch_id = active_or_default_branch(&inspection).map_err(|err| err.to_string())?;
     let transcript =
-        load_full_transcript(client.clone(), current_session.session_id, branch_id).await?;
+        load_transcript_window(client.clone(), current_session.session_id, branch_id, None).await?;
     let queue_inspection = client
         .session_queue(current_session.session_id)
         .await
@@ -166,83 +166,66 @@ pub(super) async fn load_session_state(
     })
 }
 
-pub(super) async fn load_full_transcript(
+pub(super) async fn load_transcript_window(
     client: BelltowerClient,
     session_id: SessionId,
     branch_id: BranchId,
-) -> std::result::Result<LoadedTranscript, String> {
-    // These are independent projections. A sparse command history says
-    // nothing about how far back the message page reached, and vice versa.
-    let (mut messages, mut commands) = tokio::try_join!(
-        client.branch_messages_page(session_id, branch_id, None, TRANSCRIPT_PAGE_LIMIT),
-        client.branch_operator_commands_page(session_id, branch_id, None, TRANSCRIPT_PAGE_LIMIT),
-    )
-    .map_err(|error| error.to_string())?;
-    // One first page can observe a later commit than the other. Resume SSE
-    // from their common snapshot and let it supply anything newer in order.
-    let last_event_id = messages.last_seq_id.min(commands.last_seq_id);
-    let head = last_event_id.unwrap_or_default();
-    let mut rows = BTreeMap::new();
-    let mut before = None;
-    loop {
-        for entry in messages.messages {
-            if entry.seq_id <= head {
-                rows.insert(entry.seq_id, entry.message);
-            }
-        }
-        if !messages.has_more_before {
-            break;
-        }
-        before = Some(older_cursor(before, messages.oldest_seq_id)?);
-        messages = client
-            .branch_messages_page(session_id, branch_id, before, TRANSCRIPT_PAGE_LIMIT)
-            .await
-            .map_err(|error| error.to_string())?;
+    through: Option<i64>,
+) -> Result<LoadedTranscript, String> {
+    let page = client
+        .branch_chat_window(session_id, branch_id, through)
+        .await
+        .map_err(|error| error.to_string())?;
+    if through.is_some_and(|end| page.cursor > end || page.older.is_some_and(|n| n >= end)) {
+        return Err("Transcript page did not advance to older history.".into());
     }
-    let (message_seq_ids, messages) = rows
-        .into_iter()
-        .map(|(seq, message)| (Some(seq), message))
-        .unzip();
-
-    let mut rows = BTreeMap::new();
-    let mut before = None;
-    loop {
-        for command in commands.commands {
-            if command.seq_id <= head {
-                rows.insert(
-                    command.seq_id,
-                    RecordedOperatorCommand {
-                        seq_id: Some(command.seq_id),
-                        occurred_at: command.occurred_at,
-                        command_type: command.command_type,
-                        raw_input: command.raw_input,
-                        output: command.output,
-                        success: command.success,
-                    },
-                );
-            }
-        }
-        if !commands.has_more_before {
-            break;
-        }
-        before = Some(older_cursor(before, commands.oldest_seq_id)?);
-        commands = client
-            .branch_operator_commands_page(session_id, branch_id, before, TRANSCRIPT_PAGE_LIMIT)
-            .await
-            .map_err(|error| error.to_string())?;
+    let mut transcript = LoadedTranscript {
+        last_event_id: (page.cursor > 0).then_some(page.cursor),
+        older: page.older,
+        partial: page.partial,
+        ..Default::default()
+    };
+    if let Some(summary) = page.branch_summary.filter(|s| !s.trim().is_empty()) {
+        transcript.messages.push(Message::text(
+            Role::System,
+            format!("Branch handoff summary:\n{summary}"),
+        ));
+        transcript.message_seq_ids.push(Some(0));
     }
-    Ok(LoadedTranscript {
-        messages,
-        message_seq_ids,
-        operator_commands: rows.into_values().collect(),
-        last_event_id,
-    })
-}
-
-fn older_cursor(before: Option<i64>, oldest: Option<i64>) -> Result<i64, String> {
-    oldest
-        .filter(|seq| before.is_none_or(|previous| *seq < previous))
-        .ok_or_else(|| "Transcript page did not advance to older history.".to_owned())
+    let mut previous = page.older.unwrap_or(0);
+    for event in page.events {
+        if event.session_id != session_id
+            || event.seq_id <= previous
+            || event.seq_id > page.cursor
+            || event.deferred
+        {
+            return Err("Invalid branch transcript window.".into());
+        }
+        previous = event.seq_id;
+        match serde_json::from_value(event.payload).map_err(|error| error.to_string())? {
+            EventPayload::MessageAppended { message } => {
+                transcript.messages.push(message);
+                transcript.message_seq_ids.push(Some(event.seq_id));
+            }
+            EventPayload::OperatorCommandRecorded {
+                command_type,
+                raw_input,
+                output,
+                success,
+            } => {
+                transcript.operator_commands.push(RecordedOperatorCommand {
+                    seq_id: Some(event.seq_id),
+                    occurred_at: event.occurred_at,
+                    command_type,
+                    raw_input,
+                    output,
+                    success,
+                });
+            }
+            _ => return Err("Unexpected branch transcript record.".into()),
+        }
+    }
+    Ok(transcript)
 }
 
 pub(super) fn same_project_folder(recorded: &str, requested: &str) -> bool {

@@ -209,7 +209,7 @@ fn render_labeled_transcript_entry(label: &str, body: &str, view_width: u16) -> 
     render_wrapped_prefixed_entry(label, &continuation, body, view_width)
 }
 
-fn render_ask_question_entry(detail: Option<String>, view_width: u16) -> String {
+pub(super) fn render_ask_question_entry(detail: Option<String>, view_width: u16) -> String {
     let question = detail.unwrap_or_else(|| "Agent is waiting for input.".to_owned());
     render_labeled_transcript_entry("Question: ", &question, view_width)
 }
@@ -545,7 +545,7 @@ pub(super) fn render_compact_operator_entry(header: &str, body: &str) -> String 
     )
 }
 
-fn thinking_label(summary: bool) -> &'static str {
+pub(super) fn thinking_label(summary: bool) -> &'static str {
     if summary {
         "[Reasoning summary]"
     } else {

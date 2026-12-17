@@ -257,13 +257,21 @@ each delivered page's final sequence through the initially observed head; it
 rejects incomplete or non-advancing pages. This is the bounded read used for
 evaluation evidence lookup on long coding traces.
 
-The browser opens `GET /sessions/{id}/chat/window`. The response contains a
+Desktop and browser open `GET /sessions/{id}/chat/window`. The response contains a
 bounded page of display events and the context needed to read it mid-turn.
 The browser merges both by event ID, orders them by journal sequence and resumes
 the event stream after `cursor`. To read earlier activity it passes `older`
 as the next window's inclusive `through` value. It can request the original
 chat event at `/sessions/{id}/chat/events/{event_id}` when a reader opens a
 tool result or inspects evidence. Each read is scoped to the same session.
+
+The private terminal reads the same window contract at
+`GET /sessions/{id}/branches/{branch_id}/chat/window`. This route projects up to
+48 full message and operator command records in branch lineage order, including
+tool-only messages. It preserves fork boundaries and the handoff summary. Keep
+these richer rows off the hosted chat allowlist. Both reads capture the partial
+reply and the session-wide stream cursor in the same SQLite snapshot. Backfill
+uses the inclusive `older` boundary and never changes the stream cursor.
 
 `GET /sessions/{id}/chat/search?q=…` returns literal matches in messages,
 handoffs and tool activity. Each match carries its source event ID, sequence

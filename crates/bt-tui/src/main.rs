@@ -104,7 +104,7 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Paragraph, Wrap};
 use runtime_loop::{ChatExit, ChatOpenMode, run_chat};
 use session_loader::{
-    load_full_transcript, load_session_state, matching_sessions, open_chat_session,
+    load_session_state, load_transcript_window, matching_sessions, open_chat_session,
     resolve_new_session_model, resume_candidates, session_title, sorted_sessions,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -138,7 +138,6 @@ const DETACH_EXIT_CODE: i32 = 75;
 const BOTTOM_PANEL_ACTIVE_HEIGHT: u16 = 7;
 const MIN_INLINE_VIEWPORT_HEIGHT: u16 = 1;
 const MIN_SCROLLBACK_HISTORY_HEIGHT: u16 = 6;
-const TRANSCRIPT_PAGE_LIMIT: usize = 200;
 const DEFAULT_RAW_CHUNK_LIMIT: usize = 40;
 const RAW_CHUNK_PREVIEW_LIMIT: usize = 160;
 const INPUT_PANEL_MIN_HEIGHT: u16 = 1;
@@ -508,12 +507,14 @@ struct RecordedOperatorCommand {
     success: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct LoadedTranscript {
     messages: Vec<Message>,
     message_seq_ids: Vec<Option<i64>>,
     operator_commands: Vec<RecordedOperatorCommand>,
     last_event_id: Option<i64>,
+    older: Option<i64>,
+    partial: Option<bt_protocol::ChatPartialReply>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -575,6 +576,7 @@ struct ActiveTurnState {
     streaming_tool_arguments: BTreeMap<ToolCallId, String>,
     committed_tool_result_call_ids: BTreeSet<ToolCallId>,
     completion_text: String,
+    truncated_partial: bool,
     deferred_streaming_assistant_text: String,
     deferred_canonical_assistant_text: Option<String>,
     pending_user_message_id: Option<bt_core::MessageId>,
@@ -672,7 +674,6 @@ struct ChatApp {
     pending_history_entries: VecDeque<HistoryEntry>,
     committed_history_entries: Vec<HistoryEntry>,
     printed_message_ids: BTreeSet<String>,
-    printed_tool_call_ids: BTreeSet<String>,
     printed_operator_command_keys: BTreeSet<String>,
     last_refresh: Instant,
     last_metadata_refresh: Instant,
@@ -751,13 +752,6 @@ impl ActiveCell {
         match self {
             Self::Tool(_) => true,
             Self::Exploration(_) => true,
-        }
-    }
-
-    fn call_ids(&self) -> Vec<String> {
-        match self {
-            Self::Tool(cell) => vec![cell.call_id.clone()],
-            Self::Exploration(cell) => cell.call_ids(),
         }
     }
 }

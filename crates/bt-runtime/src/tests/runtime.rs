@@ -9646,7 +9646,7 @@ fn provider_limits_recover_wait_and_settle_once_without_a_same_scope_wake() {
         .unwrap();
         let waiting = || {
             runtime
-                .chat_window(child.session_id, None)
+                .chat_window(child.session_id, None, None)
                 .unwrap()
                 .context
                 .into_iter()
@@ -9717,7 +9717,7 @@ fn provider_limits_recover_wait_and_settle_once_without_a_same_scope_wake() {
         );
         assert!(
             runtime
-                .chat_window(parent.session_id, None)
+                .chat_window(parent.session_id, None, None)
                 .unwrap()
                 .events
                 .iter()

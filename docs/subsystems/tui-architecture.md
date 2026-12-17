@@ -241,10 +241,12 @@ It should not be:
 
 ### Loading and refreshing history
 
-On startup or a local selection, the TUI pages backward through messages and
-operator commands independently. It orders and deduplicates each by journal
-sequence. The earlier of the two initial session heads is their common snapshot.
-Newer events arrive through replay. Manual refresh, recovery after a failed send
+On startup or local selection, the terminal opens the latest branch chat
+window. A single snapshot orders messages and operator commands, restores
+the in-progress reply and sets the session-wide stream cursor. The queue
+inspection supplies actionable prompts with their exact request sequences.
+Use `/history older` to prepend an earlier page to terminal scrollback.
+Manual refresh, recovery after a failed send
 and fallback polling read committed events after the last consumed sequence.
 A page's session head may be ahead of the returned events and never advances
 the live cursor on its own.

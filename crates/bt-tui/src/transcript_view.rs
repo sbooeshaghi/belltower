@@ -13,7 +13,6 @@ fn ask_question_for_call_id(messages: &[Message], call_id: &str) -> Option<Strin
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RenderedTranscriptEntry {
     pub(super) key: Option<String>,
-    pub(super) tool_call_id: Option<String>,
     pub(super) kind: TranscriptEntryKind,
     pub(super) rendered: String,
     pub(super) assistant_markdown_source: Option<String>,
@@ -34,17 +33,6 @@ pub(super) fn message_print_key(message: &Message) -> String {
     format!("message:{}", message.message_id)
 }
 
-pub(super) fn message_tool_call_id(message: &Message) -> Option<String> {
-    message
-        .tool_call()
-        .map(|call| call.call_id.clone())
-        .or_else(|| {
-            message
-                .tool_result()
-                .map(|result| result.call_id.to_string())
-        })
-}
-
 pub(super) fn merged_rendered_transcript_entries(
     messages: &[Message],
     message_seq_ids: &[Option<i64>],
@@ -52,6 +40,7 @@ pub(super) fn merged_rendered_transcript_entries(
     show_reasoning: bool,
     transcript_density: TranscriptDensity,
     view_width: u16,
+    backfill: bool,
 ) -> Vec<RenderedTranscriptEntry> {
     let mut entries = Vec::new();
     let mut message_index = 0usize;
@@ -76,10 +65,10 @@ pub(super) fn merged_rendered_transcript_entries(
                     show_reasoning,
                     transcript_density,
                     view_width,
+                    backfill,
                 ) {
                     entries.push(RenderedTranscriptEntry {
                         key: Some(message_print_key(message)),
-                        tool_call_id: message_tool_call_id(message),
                         kind: transcript_entry_kind_for_message(message),
                         line_count: rendered_entry_line_count(&rendered, view_width),
                         assistant_markdown_source: assistant_markdown_source(message),
@@ -96,7 +85,6 @@ pub(super) fn merged_rendered_transcript_entries(
                 let rendered = render_operator_command(command, view_width);
                 entries.push(RenderedTranscriptEntry {
                     key: Some(operator_command_print_key(command)),
-                    tool_call_id: None,
                     kind: if command.command_type == "local_error" {
                         TranscriptEntryKind::LocalError
                     } else {
@@ -120,10 +108,10 @@ pub(super) fn merged_rendered_transcript_entries(
                     show_reasoning,
                     transcript_density,
                     view_width,
+                    backfill,
                 ) {
                     entries.push(RenderedTranscriptEntry {
                         key: Some(message_print_key(message)),
-                        tool_call_id: message_tool_call_id(message),
                         kind: transcript_entry_kind_for_message(message),
                         line_count: rendered_entry_line_count(&rendered, view_width),
                         assistant_markdown_source: assistant_markdown_source(message),
@@ -140,7 +128,6 @@ pub(super) fn merged_rendered_transcript_entries(
                 let rendered = render_operator_command(command, view_width);
                 entries.push(RenderedTranscriptEntry {
                     key: Some(operator_command_print_key(command)),
-                    tool_call_id: None,
                     kind: if command.command_type == "local_error" {
                         TranscriptEntryKind::LocalError
                     } else {
@@ -170,6 +157,7 @@ fn rendered_scrollback_message(
     show_reasoning: bool,
     transcript_density: TranscriptDensity,
     view_width: u16,
+    backfill: bool,
 ) -> Option<String> {
     if message_is_ask_exchange_only(message) {
         if let Some(result) = message
@@ -183,6 +171,18 @@ fn rendered_scrollback_message(
                 ask_answer_from_result(result).as_deref(),
                 view_width,
             ));
+        }
+        // An answer printed on a newer page cannot include a question
+        // from this page. Keep the original question in its journal order.
+        if backfill
+            && let Some(call) = message.tool_call()
+            && !messages[message_index + 1..].iter().any(|m| {
+                m.tool_result()
+                    .is_some_and(|r| r.tool_name == "ask" && r.call_id.to_string() == call.call_id)
+            })
+        {
+            return ask_question_from_call(call)
+                .map(|q| message_render::render_ask_question_entry(Some(q), view_width));
         }
         return None;
     }

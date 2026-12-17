@@ -1,4 +1,4 @@
-//! Read-only browser projections of the session journal.
+//! Read-only client projections of the session journal.
 use crate::{BranchId, EventId, SessionId, TurnId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,9 @@ pub struct ChatPartialReply {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ChatWindowResponse {
     pub events: Vec<ChatDisplayEvent>,
+    /// Handoff at the beginning of a branch transcript, outside the journal rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_summary: Option<String>,
     /// Out-of-window records. Merge by event_id in journal order.
     pub context: Vec<ChatDisplayEvent>,
     pub partial: Option<ChatPartialReply>,

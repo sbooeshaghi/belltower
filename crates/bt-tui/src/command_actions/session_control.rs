@@ -56,7 +56,7 @@ async fn load_branch_selection(
     branch_id: BranchId,
     notice: String,
 ) -> Result<CommandOutcome, String> {
-    let transcript = load_full_transcript(client, session_id, branch_id).await?;
+    let transcript = load_transcript_window(client, session_id, branch_id, None).await?;
     Ok(CommandOutcome::BranchSelected {
         branch_id,
         transcript,
@@ -765,15 +765,20 @@ impl ChatApp {
         self.message_seq_ids = transcript.message_seq_ids;
         self.operator_commands = transcript.operator_commands;
         self.last_event_id = transcript.last_event_id;
+        self.reads.older = transcript.older;
         self.status = format!("Ready. {} messages loaded.", self.messages.len());
         self.last_refresh = Instant::now();
         self.refresh_tool_views();
         self.on_messages_changed();
+        self.rebuild_committed_history_from_transcript();
+        if let Some(partial) = transcript.partial {
+            self.restore_partial(partial);
+        }
     }
 
     pub(crate) fn apply_loaded_transcript(&mut self, transcript: LoadedTranscript) {
         self.install_transcript(transcript);
-        self.rebuild_committed_history_for_scrollback_reset();
+        self.pending_history_entries.clear();
         self.request_scrollback_reset(true);
         self.resume_follow_lock = true;
         self.post_resume_layout_sync_pending = true;
@@ -851,7 +856,6 @@ impl ChatApp {
         self.bottom_shell.command_menu_scroll_top = 0;
         self.committed_history_entries.clear();
         self.printed_message_ids.clear();
-        self.printed_tool_call_ids.clear();
         self.printed_operator_command_keys.clear();
         self.transient_status = None;
         self.transient_status_until = None;
