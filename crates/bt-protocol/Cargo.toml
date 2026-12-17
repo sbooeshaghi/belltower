@@ -15,8 +15,8 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 time.workspace = true
-uuid.workspace = true
 
 [dev-dependencies]
 camino.workspace = true
 url.workspace = true
+uuid.workspace = true

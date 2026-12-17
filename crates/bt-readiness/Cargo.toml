@@ -14,8 +14,6 @@ bt-core = { version = "0.1.0", path = "../bt-core" }
 bt-models = { version = "0.1.0", path = "../bt-models" }
 bt-providers = { version = "0.1.0", path = "../bt-providers" }
 bt-tools = { version = "0.1.0", path = "../bt-tools" }
-reqwest.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
