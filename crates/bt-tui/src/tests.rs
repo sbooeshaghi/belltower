@@ -1315,17 +1315,39 @@ async fn first_send_checks_the_selected_model_against_the_host_inventory() {
         (Ready, "gpt-5.4", Discovered, true),
         (Ready, alternative, Discovered, true),
         (Ready, "missing", Discovered, false),
+        (Ready, "lab-model", Discovered, true),
+        (ConfiguredModelUnavailable, "lab-model", Discovered, true),
+        (Ready, "lab-mod", Discovered, false),
+        (Ready, "lab-model", Fallback, false),
+        (MissingAuth, "lab-model", Discovered, false),
         (CatalogUnavailable, "private-model", Fallback, true),
     ] {
         let mut inventory = inventory.clone();
         inventory.readiness_state = state;
         inventory.probe_ready = state.is_ready();
-        inventory.models[0].source = source;
+        inventory.models[0].source = source.clone();
+        inventory.models.push(ConnectionModelOption {
+            model_id: "lab-model-20260410".into(),
+            source,
+            details: None,
+        });
         if state == MissingAuth {
             inventory.auth_state = ConnectionAuthState::Missing;
         }
         let mut app = test_app();
         app.connection_id = inventory.connection_id.clone();
+        app.connections.push(ConnectionDescriptor {
+            id: inventory.connection_id.clone(),
+            provider: inventory.provider.clone(),
+            base_url: "https://lab.example.test/".parse().unwrap(),
+            default_model: inventory.default_model.clone(),
+            auth_methods: vec![],
+            auth_sources: vec![],
+            model_fallbacks: vec![],
+            discoverable_model_selectors: vec![bt_core::ConnectionModelSelector::Prefix {
+                value: "lab-model".into(),
+            }],
+        });
         app.connection_model = Some(selected.into());
         app.setup.local = true;
         app.setup.active = true;

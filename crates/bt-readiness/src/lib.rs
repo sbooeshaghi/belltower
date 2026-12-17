@@ -362,8 +362,9 @@ fn remote_model_discovery_probe(
     }
 
     let discovered_models = curated_connection_models(connection, raw_discovered_models.to_vec());
-    if model_is_available_for_connection(connection, &discovered_models, &connection.default_model)
-    {
+    if discovered_models.iter().any(|model| {
+        connection.matches_discovered_model(&connection.default_model, &model.model_id)
+    }) {
         return ConnectionProbe {
             state: ConnectionReadinessState::Ready,
             ready: true,
@@ -611,32 +612,6 @@ fn curated_connection_models(
         }
     }
     curated
-}
-
-fn model_is_available_for_connection(
-    connection: &ConnectionDescriptor,
-    discovered_models: &[ConnectionModelOption],
-    model_id: &str,
-) -> bool {
-    if discovered_models
-        .iter()
-        .any(|model| model.model_id == model_id)
-    {
-        return true;
-    }
-
-    connection
-        .discoverable_model_selectors
-        .iter()
-        .filter(|selector| match selector {
-            bt_core::ConnectionModelSelector::Exact { value }
-            | bt_core::ConnectionModelSelector::Prefix { value } => value == model_id,
-        })
-        .any(|selector| {
-            discovered_models
-                .iter()
-                .any(|model| selector.matches(&model.model_id))
-        })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
