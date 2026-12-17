@@ -2638,10 +2638,12 @@ async fn approval_menu_resolves_while_send_is_in_flight() {
         .await
         .expect("approval should dispatch while a send is in flight");
     assert!(app.pending_approval.is_some());
-
-    if let Some(handle) = app.pending_approval.take() {
-        handle.abort();
-    }
+    app.handle_paste(" again");
+    app.pending_approval.take().unwrap().abort();
+    // Before the queue refreshes the previous prompt is visible again.
+    assert!(app.approval_menu_is_active());
+    assert_eq!(app.handle_key(enter), None);
+    assert_eq!(app.composer.input, "draft prompt edited again");
     if let Some(handle) = app.pending_send.take() {
         handle.abort();
     }
