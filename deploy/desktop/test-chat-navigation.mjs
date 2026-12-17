@@ -1166,6 +1166,30 @@ try {
   await acknowledged.fulfill({json:{outcome:'dispatched'}});
   await page.waitForFunction(() => document.getElementById('message-input').value === '');
 
+  // A rejected first POST leaves an editable draft, including its attachment.
+  const rejectedText = 'Review the chart';
+  await reply.fill(rejectedText);
+  await page.locator('#image-file').setInputFiles(wellImage);
+  await page.locator('#remove-image img').waitFor();
+  const oversized = await sendReply();
+  await oversized.fulfill({status:413,json:{message:'The reply exceeds the host limit.'}});
+  await page.locator('#compose-status').getByText('The reply exceeds the host limit.',{exact:false}).waitFor();
+  assert.equal(await reply.inputValue(),rejectedText);
+  assert.ok(await page.locator('#remove-image img').isVisible());
+  await page.getByRole('button',{name:'Send message',exact:true}).waitFor();
+  await page.reload();
+  await page.locator('#attach-image').waitFor();
+  assert.equal(await reply.inputValue(),rejectedText);
+  await page.getByText('Reattach '+wellImage.name).waitFor();
+  await page.locator('#remove-image').click();
+  await reply.fill('Review the summary instead');
+  const corrected = await sendReply();
+  const rejectedBody = oversized.request().postDataJSON(), correctedBody = corrected.request().postDataJSON();
+  assert.notEqual(correctedBody.message.message_id,rejectedBody.message.message_id);
+  assert.deepEqual(correctedBody.message.parts,[{Text:{text:'Review the summary instead'}}]);
+  await corrected.fulfill({json:{outcome:'dispatched'}});
+  await page.waitForFunction(() => document.getElementById('message-input').value === '');
+
   // A delayed directory refresh must not turn an addressed note into an agent request.
   const sharedId = roots[0].root.session_id;
   await openRoot(sharedId);
@@ -1571,11 +1595,11 @@ try {
   assert.equal(recovered.request().url(),lostReply.request().url());
   assert.deepEqual(recovered.request().postDataJSON(),original);
 
-  // A second lost acknowledgment follows admission. The committed journal
-  // record resolves delivery on reload and leaves a newer edit alone.
+  // Denial of a retry does not settle earlier delivery. A committed journal
+  // record resolves it on reload and leaves a newer edit alone.
   const nextDraft = 'Next analysis after the image';
   await reply.fill(nextDraft);
-  await recovered.abort();
+  await recovered.fulfill({status:403,json:{message:'Access changed before retry.'}});
   await page.locator('#compose-status').getByText('Restore the original text',{exact:false}).waitFor();
   subject = lior;
   await open(host,first,labChat);

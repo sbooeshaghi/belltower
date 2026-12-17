@@ -3003,6 +3003,9 @@ async function start() {
       } catch (error) {
         // A committed message or queue entry may arrive before the failed HTTP reply.
         if (!dispatched || reply.pendingPost === dispatched || error.code === 'message_dropped') {
+          // A validation, permission or size rejection of the first POST leaves
+          // an editable draft. Rejection of a retry cannot resolve the first POST.
+          if (dispatched && !pending && [400,403,413].includes(error.status)) reply.pendingPost = null;
           reply.error = error.message;
           if (selected?.reply === reply) setStatus(reply.error);
         }
