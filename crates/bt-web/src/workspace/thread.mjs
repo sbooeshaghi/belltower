@@ -52,6 +52,7 @@ export function conversation(events, display = id => id, reportSources, queueHea
   const blocks = [];
   const reports = new Map();
   const calls = new Map();
+  const requests = new Map();
   const pending = new Map();
   const completions = new Map();
   const models = new Map();
@@ -83,6 +84,8 @@ export function conversation(events, display = id => id, reportSources, queueHea
   for (const event of events) {
     const tag = kind(event);
     const data = event.payload[tag];
+    const request = event.attributes?.['tool.request_event_id'];
+    const invocation = request ? requests.get(request) : calls.get(data.call_id);
     const maintenance = isContextMaintenance(data.llm_call_ordinal);
     if (data.llm_call_ordinal != null && !maintenance) ordinals.set(event.turn_id, data.llm_call_ordinal);
     if (event.turn_id && data.model && !maintenance && ['CompletionRequested','CompletionFinished','TurnStarted'].includes(tag)) {
@@ -136,18 +139,19 @@ export function conversation(events, display = id => id, reportSources, queueHea
       if (content.text || content.images) add({type:'message', event, ...content, role:message.role, author:message.participant, model:message.role === 'Assistant' ? models.get(event.turn_id) : null});
     } else if (tag === 'ToolCallRequested') {
       const call = {type:'tool', event, data};
+      requests.set(event.event_id, call);
       calls.set(data.call_id, calls.has(data.call_id) ? null : call);
       work(call);
     } else if (tag === 'ToolExecutionFinished') {
-      const call = calls.get(data.call_id);
+      const call = invocation;
       if (call && !call.result) {
         call.result = event;
       } else {
         work({type:'result', event, data});
       }
       calls.delete(data.call_id);
-    } else if (tag === 'ToolApprovalResolved' && data.decision.Approved?.source?.kind === 'policy' && calls.get(data.call_id)) {
-      calls.get(data.call_id).policyApproval = event;
+    } else if (tag === 'ToolApprovalResolved' && data.decision.Approved?.source?.kind === 'policy' && invocation) {
+      invocation.policyApproval = event;
     } else if (tag === 'ToolApprovalRequested' || tag === 'ToolApprovalResolved') {
       const decision = data.decision?.Approved || data.decision?.Denied;
       const actor = decision?.source?.kind === 'human' && decision.decided_by ? ` by ${display(decision.decided_by)}` : '';

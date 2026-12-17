@@ -187,7 +187,7 @@ fn latest_context(
         "SELECT a.requested_seq_id FROM controller_approvals a WHERE a.session_id=?1 AND a.status='pending'",
         "SELECT a.requested_seq_id FROM controller_tools a WHERE a.session_id=?1 AND a.status='requested' AND a.tool_name='ask'",
         "SELECT a.requested_seq_id FROM controller_approvals p CROSS JOIN controller_tools a
-            ON a.session_id=p.session_id AND a.call_id=p.call_id WHERE p.session_id=?1 AND p.status='pending' AND a.status='requested'"
+            ON a.request_event_id=p.request_event_id WHERE p.session_id=?1 AND p.status='pending' AND a.status='requested'"
     ] {
         let sql=format!("{select} AND a.requested_seq_id IS NOT NULL AND NOT EXISTS
             (SELECT 1 FROM turn_projection t WHERE t.session_id=a.session_id AND t.turn_id=a.turn_id
@@ -238,21 +238,14 @@ fn paired_tool_requests(
     events: &[ChatDisplayEvent],
     context: &mut BTreeSet<i64>,
 ) -> Result<()> {
-    // A human answer/approval starts a fresh turn. Its durable start
-    // explicitly points to the original call. Disallow unrelated turns and
-    // overwritten call IDs, even when the tool names happen to match.
     for e in events {
-        if let Some(call) = e.payload["ToolExecutionFinished"]["call_id"].as_str() {
-            context.extend(read_seqs(conn,"SELECT r.requested_seq_id FROM tool_run_projection r
-                WHERE r.session_id=?1 AND r.call_id=?2 AND r.branch_id=?5 AND r.requested_seq_id<?4
-                AND (r.turn_id IS ?3 OR EXISTS (
-                    SELECT 1 FROM turn_projection t JOIN events s ON s.seq_id=t.event_seq_start
-                    WHERE t.session_id=r.session_id AND t.turn_id=?3 AND s.session_id=r.session_id
-                      AND s.branch_id=r.branch_id AND s.seq_id BETWEEN r.requested_seq_id AND ?4
-                      AND s.event_kind='turn.started'
-                      AND json_extract(s.event_json,'$.payload.TurnStarted.source') IN ('InputResume','ApprovalResume')
-                      AND json_extract(s.event_json,'$.payload.TurnStarted.resumed_from_call_id')=r.call_id))",
-                params![id,call,e.turn_id.map(|v|v.to_string()),e.seq_id,e.branch_id.to_string()])?);
+        if e.payload.get("ToolExecutionFinished").is_some() {
+            context.extend(read_seqs(
+                conn,
+                "SELECT requested_seq_id FROM tool_run_projection
+                WHERE session_id=?1 AND finished_seq_id=?2 AND requested_seq_id IS NOT NULL",
+                params![id, e.seq_id],
+            )?);
         }
     }
     Ok(())

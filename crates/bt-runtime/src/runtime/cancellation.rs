@@ -262,7 +262,7 @@ impl BelltowerRuntime {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn tool_operation_request_events(
+pub(super) fn tool_operation_request_events(
     session_id: SessionId,
     branch_id: bt_core::BranchId,
     call_id: ToolCallId,
@@ -271,32 +271,35 @@ fn tool_operation_request_events(
     operation: bt_core::ToolOperationContext,
     turn_id: Option<TurnId>,
 ) -> Vec<EventEnvelope> {
-    vec![
-        apply_turn_id(
-            EventEnvelope::new(
-                session_id,
-                branch_id,
-                SpanKind::Tool,
-                EventPayload::ToolOperationRecorded {
-                    call_id: call_id.clone(),
-                    tool_name: tool_name.clone(),
-                    operation,
-                },
-            ),
-            turn_id,
+    let request = apply_turn_id(
+        EventEnvelope::new(
+            session_id,
+            branch_id,
+            SpanKind::Tool,
+            EventPayload::ToolCallRequested {
+                call_id: call_id.clone(),
+                tool_name: tool_name.clone(),
+                arguments,
+            },
         ),
-        apply_turn_id(
-            EventEnvelope::new(
-                session_id,
-                branch_id,
-                SpanKind::Tool,
-                EventPayload::ToolCallRequested {
-                    call_id,
-                    tool_name,
-                    arguments,
-                },
-            ),
-            turn_id,
+        turn_id,
+    );
+    let context = apply_turn_id(
+        EventEnvelope::new(
+            session_id,
+            branch_id,
+            SpanKind::Tool,
+            EventPayload::ToolOperationRecorded {
+                call_id,
+                tool_name,
+                operation,
+            },
         ),
-    ]
+        turn_id,
+    )
+    .with_attribute(
+        bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE,
+        serde_json::json!(request.event_id),
+    );
+    vec![context, request]
 }

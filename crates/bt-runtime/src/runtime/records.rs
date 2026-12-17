@@ -372,34 +372,9 @@ impl BelltowerRuntime {
         operation: bt_core::ToolOperationContext,
         turn_id: Option<TurnId>,
     ) -> Result<i64> {
-        let events = vec![
-            apply_turn_id(
-                EventEnvelope::new(
-                    session_id,
-                    branch_id,
-                    SpanKind::Tool,
-                    EventPayload::ToolOperationRecorded {
-                        call_id: call_id.clone(),
-                        tool_name: tool_name.clone(),
-                        operation,
-                    },
-                ),
-                turn_id,
-            ),
-            apply_turn_id(
-                EventEnvelope::new(
-                    session_id,
-                    branch_id,
-                    SpanKind::Tool,
-                    EventPayload::ToolCallRequested {
-                        call_id,
-                        tool_name,
-                        arguments,
-                    },
-                ),
-                turn_id,
-            ),
-        ];
+        let events = super::cancellation::tool_operation_request_events(
+            session_id, branch_id, call_id, tool_name, arguments, operation, turn_id,
+        );
         self.append_optional_active_turn_events(session_id, branch_id, turn_id, events)
             .map(|seq_ids| {
                 *seq_ids

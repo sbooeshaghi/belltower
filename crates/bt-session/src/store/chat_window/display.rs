@@ -13,7 +13,7 @@ pub(super) fn display_at(conn: &Connection, id: &str, seq: i64) -> Result<ChatDi
     // the path, call ID and exit status in a collapsed tool row.
     let sql = "SELECT CASE WHEN large AND event_kind='tool.execution.finished' THEN
         json_set(json_remove(event_json,'$.attributes','$.payload.ToolExecutionFinished.result.images'),
-          '$.attributes',json('{}'),'$.payload.ToolExecutionFinished.result.output',
+          '$.attributes',json_object('tool.request_event_id',json_extract(event_json,'$.attributes.\"tool.request_event_id\"')),'$.payload.ToolExecutionFinished.result.output',
           json_object('path',substr(json_extract(event_json,'$.payload.ToolExecutionFinished.result.output.path'),1,160),
           'command',substr(json_extract(event_json,'$.payload.ToolExecutionFinished.result.output.command'),1,160),
           'exit_code', CASE WHEN json_type(event_json,'$.payload.ToolExecutionFinished.result.output.exit_code')='integer'
@@ -119,8 +119,7 @@ pub(super) fn display_event(
     {
         attributes.insert(FINAL_REPORT_ATTRIBUTE.to_owned(), json!(source));
     }
-    if payload.get("ToolApprovalRequested").is_some()
-        && let Some(id) = event.attributes.get(bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE)
+    if let Some(id) = event.attributes.get(bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE)
         && let Ok(id) = serde_json::from_value::<bt_core::EventId>(id.clone())
     {
         attributes.insert(bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE.to_owned(), json!(id));

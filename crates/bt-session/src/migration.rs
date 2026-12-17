@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS approval_projection (
     decision_json   TEXT,
     resolution_json TEXT,
     updated_at      TEXT NOT NULL,
-    PRIMARY KEY (session_id, call_id)
+    request_event_id TEXT PRIMARY KEY NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS tool_run_projection (
@@ -30,10 +30,12 @@ CREATE TABLE IF NOT EXISTS tool_run_projection (
     branch_id       TEXT,
     turn_id         TEXT,
     requested_seq_id INTEGER,
+    owner_turn_id TEXT,
+    finished_seq_id INTEGER,
     arguments_json  TEXT,
     result_json     TEXT,
     updated_at      TEXT NOT NULL,
-    PRIMARY KEY (session_id, call_id)
+    request_event_id TEXT PRIMARY KEY NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -359,13 +361,19 @@ CREATE INDEX IF NOT EXISTS idx_related_resolution_id
 CREATE INDEX IF NOT EXISTS idx_events_session_kind ON events(session_id, event_kind, seq_id);
 CREATE INDEX IF NOT EXISTS idx_raw_chunks_session_branch_turn ON raw_chunks(session_id, branch_id, turn_id, chunk_id);
 CREATE INDEX IF NOT EXISTS idx_raw_chunks_session_branch_turn_call ON raw_chunks(session_id, branch_id, turn_id, llm_call_ordinal, chunk_id);
+CREATE INDEX IF NOT EXISTS idx_tool_open ON tool_run_projection(session_id,branch_id,call_id)
+    WHERE status='requested';
+CREATE INDEX IF NOT EXISTS idx_tool_recovery ON tool_run_projection(owner_turn_id,session_id,branch_id)
+    WHERE status='requested';
+CREATE INDEX IF NOT EXISTS idx_tool_finish ON tool_run_projection(session_id,finished_seq_id);
+CREATE INDEX IF NOT EXISTS idx_tool_visible ON tool_run_projection(session_id,call_id,requested_seq_id);
 CREATE INDEX IF NOT EXISTS idx_chat_pending_approval
     ON approval_projection(session_id,requested_seq_id) WHERE status='pending';
 CREATE INDEX IF NOT EXISTS idx_chat_pending_ask ON tool_run_projection(session_id,requested_seq_id)
     WHERE status='requested' AND tool_name='ask';
 "#];
 
-// v0.1.28 and current journals have the same tables. Compare declared columns
+// Compare declared columns
 // and keys rather than SQL spelling or column order (some columns were appended).
 // A foreign journal must be rejected before changing even its journal mode.
 fn journal_layout(db: &Connection) -> rusqlite::Result<HashMap<String, String>> {
@@ -380,7 +388,7 @@ fn journal_layout(db: &Connection) -> rusqlite::Result<HashMap<String, String>> 
     .collect()
 }
 
-fn validate_journal(db: &Connection) -> rusqlite::Result<()> {
+fn validate_journal(db: &Connection) -> rusqlite::Result<bool> {
     let unsupported = |what: &str| {
         rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_SCHEMA),
@@ -400,7 +408,7 @@ fn validate_journal(db: &Connection) -> rusqlite::Result<()> {
         .prepare("SELECT 1 FROM sqlite_schema LIMIT 1")?
         .exists([])?
     {
-        return Ok(());
+        return Ok(false);
     }
 
     // Ask SQLite for the expected layout from the same declarations used at creation.
@@ -408,8 +416,32 @@ fn validate_journal(db: &Connection) -> rusqlite::Result<()> {
     create_schema(&reference)?;
     let mut expected = journal_layout(&reference)?;
     let actual = journal_layout(db)?;
+    // Only the published pair of derived tables may be replaced. Match the
+    // entire old layout before rebuilding either one, including its key order.
+    let rebuild = actual.get("tool_run_projection") != expected.get("tool_run_projection");
     for table in ["approval_projection", "tool_run_projection"] {
-        if actual.contains_key(table) && actual.get(table) != expected.get(table) {
+        if rebuild {
+            let mut columns: Vec<serde_json::Value> =
+                serde_json::from_str(&expected[table]).expect("SQLite layout");
+            columns.retain(|c| {
+                !matches!(
+                    c[0].as_str(),
+                    Some("request_event_id" | "owner_turn_id" | "finished_seq_id")
+                )
+            });
+            for c in &mut columns {
+                match c[0].as_str() {
+                    Some("session_id") => c[4] = 1.into(),
+                    Some("call_id") => c[4] = 2.into(),
+                    _ => {}
+                }
+            }
+            expected.insert(
+                table.to_owned(),
+                serde_json::to_string(&columns).expect("layout"),
+            );
+        }
+        if actual.get(table) != expected.get(table) {
             return Err(unsupported("tool/approval journal"));
         }
     }
@@ -423,7 +455,7 @@ fn validate_journal(db: &Connection) -> rusqlite::Result<()> {
     if actual != expected {
         return Err(unsupported("journal"));
     }
-    Ok(())
+    Ok(rebuild)
 }
 
 fn create_schema(connection: &Connection) -> rusqlite::Result<()> {
@@ -443,7 +475,7 @@ fn create_schema(connection: &Connection) -> rusqlite::Result<()> {
 }
 
 pub fn apply_migrations(connection: &Connection) -> rusqlite::Result<()> {
-    validate_journal(connection)?;
+    let rebuild = validate_journal(connection)?;
     // WAL + synchronous=NORMAL: with WAL, NORMAL fsyncs at checkpoints
     // instead of every commit while remaining crash-consistent (a power loss
     // can lose the tail of the WAL but never corrupts the database). The
@@ -454,8 +486,16 @@ pub fn apply_migrations(connection: &Connection) -> rusqlite::Result<()> {
         "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
     )?;
     // An interrupted first open must never leave a partial layout.
-    let tx = connection.unchecked_transaction()?;
+    let tx =
+        rusqlite::Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+    let replace = rebuild && validate_journal(&tx)?;
+    if replace {
+        tx.execute_batch("DROP TABLE approval_projection; DROP TABLE tool_run_projection;")?;
+    }
     create_schema(&tx)?;
+    if replace {
+        crate::store::rebuild_tool_projections(&tx)?;
+    }
     tx.commit()?;
     backfill_workspace_fork_boundaries(connection)?;
     if !migration_marker_exists(connection, ACTIVE_TURN_REBUILD_MARKER)? {

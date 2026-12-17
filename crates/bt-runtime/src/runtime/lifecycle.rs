@@ -95,14 +95,7 @@ impl BelltowerRuntime {
                 ),
             };
             let error = bt_core::BelltowerError::Runtime(message.to_owned());
-            let events = self
-                .store
-                .lock()
-                .map_err(|_| {
-                    bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned())
-                })?
-                .load_all_events(turn.session_id)?;
-            let terminal_results = interrupted_tool_results(&events, &turn, true);
+            let terminal_results = self.interrupted_tool_results(&turn, true)?;
             self.record_turn_failure_transition_with_reason(
                 turn.session_id,
                 turn.branch_id,
@@ -130,43 +123,18 @@ impl BelltowerRuntime {
         turn_id: TurnId,
         failure: &str,
     ) -> Result<()> {
-        let events = {
+        let turn = {
             let store = self
                 .store
                 .lock()
                 .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?;
-            if store.active_turn_claim(session_id)? != Some((branch_id, turn_id)) {
+            let Some(turn) = store.load_unfinished_turns()?.into_iter().find(|t| {
+                t.session_id == session_id && t.branch_id == branch_id && t.turn_id == turn_id
+            }) else {
                 return Ok(());
-            }
-            store.load_all_events(session_id)?
+            };
+            turn
         };
-        let turn = events
-            .iter()
-            .find_map(|event| match &event.payload {
-                EventPayload::TurnStarted {
-                    turn_id: started_turn,
-                    provider,
-                    model,
-                    source,
-                    resumed_from_call_id,
-                    ..
-                } if event.branch_id == branch_id && *started_turn == turn_id => {
-                    Some(bt_session::TurnRecoveryRecord {
-                        session_id,
-                        branch_id,
-                        turn_id,
-                        provider: provider.clone(),
-                        model: model.clone(),
-                        source: source.clone(),
-                        resumed_from_call_id: resumed_from_call_id.clone(),
-                        started_seq_id: event.seq_id?,
-                    })
-                }
-                _ => None,
-            })
-            .ok_or_else(|| {
-                bt_core::BelltowerError::InvalidState("abandoned turn has no start event".into())
-            })?;
         let error = bt_core::BelltowerError::Runtime(failure.to_owned());
         let finish = self.record_turn_failure_transition_with_reason(
             session_id,
@@ -174,7 +142,7 @@ impl BelltowerRuntime {
             &turn.provider,
             &turn.model,
             turn_id,
-            interrupted_tool_results(&events, &turn, false),
+            self.interrupted_tool_results(&turn, false)?,
             &error,
             "interrupted_worker",
             0,
@@ -316,146 +284,34 @@ impl BelltowerRuntime {
 
         Ok(())
     }
-}
-
-fn interrupted_tool_results(
-    events: &[EventEnvelope],
-    turn: &bt_session::TurnRecoveryRecord,
-    restarted: bool,
-) -> Vec<ToolResultEnvelope> {
-    #[derive(Clone)]
-    struct Candidate {
-        call_id: ToolCallId,
-        tool_name: String,
-        request_seq_id: i64,
-        request_turn_id: Option<TurnId>,
-    }
-
-    let mut candidates = events
-        .iter()
-        .filter_map(|event| match &event.payload {
-            EventPayload::ToolCallRequested {
-                call_id, tool_name, ..
-            } if event.turn_id == Some(turn.turn_id) => Some(Candidate {
-                call_id: call_id.clone(),
-                tool_name: tool_name.clone(),
-                request_seq_id: event.seq_id?,
-                request_turn_id: event.turn_id,
-            }),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-
-    if let Some(resumed_call_id) = &turn.resumed_from_call_id {
-        let resumed_request = events
-            .iter()
-            .filter_map(|event| match &event.payload {
-                EventPayload::ToolCallRequested {
-                    call_id, tool_name, ..
-                } if call_id == resumed_call_id
-                    && event
-                        .seq_id
-                        .is_some_and(|seq_id| seq_id < turn.started_seq_id) =>
-                {
-                    Some(Candidate {
-                        call_id: call_id.clone(),
-                        tool_name: tool_name.clone(),
-                        request_seq_id: event.seq_id?,
-                        request_turn_id: event.turn_id,
-                    })
-                }
-                _ => None,
-            })
-            .max_by_key(|candidate| candidate.request_seq_id);
-        if let Some(candidate) = resumed_request
-            && !candidates
-                .iter()
-                .any(|existing| existing.request_seq_id == candidate.request_seq_id)
-        {
-            candidates.push(candidate);
-        }
-    }
-
-    candidates.sort_by_key(|candidate| candidate.request_seq_id);
-    candidates
-        .into_iter()
-        .filter_map(|candidate| {
-            let mut terminal_recorded = false;
-            let mut latest_approval_request = None;
-            let mut latest_approval_resolution = None;
-
-            for event in events.iter().filter(|event| {
-                event
-                    .seq_id
-                    .is_some_and(|seq_id| seq_id > candidate.request_seq_id)
-            }) {
-                match &event.payload {
-                    EventPayload::ToolExecutionFinished { call_id, .. }
-                        if *call_id == candidate.call_id
-                            && event.turn_id == Some(turn.turn_id) =>
-                    {
-                        terminal_recorded = true;
-                    }
-                    EventPayload::ToolApprovalRequested { call_id, .. }
-                        if *call_id == candidate.call_id
-                            && matches!(
-                                event.turn_id,
-                                Some(event_turn_id)
-                                    if Some(event_turn_id) == candidate.request_turn_id
-                                        || event_turn_id == turn.turn_id
-                            ) =>
-                    {
-                        latest_approval_request = event.seq_id;
-                    }
-                    EventPayload::ToolApprovalResolved {
-                        call_id, decision, ..
-                    }
-                        if *call_id == candidate.call_id
-                            && matches!(
-                                event.turn_id,
-                                Some(event_turn_id)
-                                    if Some(event_turn_id) == candidate.request_turn_id
-                                        || event_turn_id == turn.turn_id
-                            ) =>
-                    {
-                        latest_approval_resolution = event
-                            .seq_id
-                            .map(|seq_id| (seq_id, decision.clone()));
-                    }
-                    _ => {}
-                }
-            }
-
-            let approval_pending = latest_approval_request
-                .is_some_and(|requested| {
-                    latest_approval_resolution
-                        .as_ref()
-                        .is_none_or(|(resolved, _)| requested > *resolved)
-                });
-            if terminal_recorded || approval_pending || candidate.tool_name == "ask" {
-                return None;
-            }
-            if latest_approval_resolution
-                .as_ref()
-                .is_some_and(|(_, decision)| {
-                    matches!(decision, bt_core::ApprovalDecision::Denied { .. })
-                })
-            {
-                return Some(ToolResultEnvelope {
+    fn interrupted_tool_results(
+        &self,
+        turn: &bt_session::TurnRecoveryRecord,
+        restarted: bool,
+    ) -> Result<Vec<ToolResultEnvelope>> {
+        let tools = self
+            .store
+            .lock()
+            .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
+            .interrupted_tools(turn)?;
+        Ok(tools.into_iter().map(|(call_id, tool_name, decision)| {
+            if let Some(bt_core::ApprovalDecision::Denied { reason, .. }) = decision {
+                return ToolResultEnvelope {
                     images: Vec::new(),
-                    call_id: candidate.call_id,
-                    tool_name: candidate.tool_name.clone(),
+                    call_id,
+                    tool_name: tool_name.clone(),
                     is_error: true,
                     output: serde_json::json!({
-                        "error": format!("invalid state: tool `{}` was denied", candidate.tool_name),
+                        "error": format!("invalid state: tool `{}` was denied", tool_name),
+                        "reason": reason,
                     }),
                     duration_ms: None,
-                });
+                };
             }
-            Some(ToolResultEnvelope {
+            ToolResultEnvelope {
                 images: Vec::new(),
-                call_id: candidate.call_id,
-                tool_name: candidate.tool_name,
+                call_id,
+                tool_name,
                 is_error: true,
                 output: serde_json::json!({
                     "error": {
@@ -470,7 +326,7 @@ fn interrupted_tool_results(
                     }
                 }),
                 duration_ms: None,
-            })
-        })
-        .collect()
+            }
+        }).collect())
+    }
 }

@@ -331,3 +331,15 @@ test('marked report deliveries merge across windows and keep each original assig
   ]);
   assert.equal(blocks[1].deliveries, undefined);
 });
+
+test('a resumed result names the original request despite a reused provider ID', () => {
+  const call = {call_id:'duplicate', tool_name:'shell'};
+  const first = event(1, {ToolCallRequested:call});
+  const second = {...event(2, {ToolCallRequested:call}), branch_id:'second'};
+  const finished = {...event(3, {ToolExecutionFinished:{...call,result:{output:'alpha'}}}),
+    turn_id:'resume', attributes:{'tool.request_event_id':first.event_id}};
+  const rows = conversation([first, second, finished]).flatMap(b => b.items || []);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].result, finished);
+  assert.equal(rows[1].result, undefined);
+});

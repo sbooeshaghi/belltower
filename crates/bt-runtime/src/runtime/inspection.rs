@@ -182,81 +182,33 @@ impl BelltowerRuntime {
             return Ok(None);
         }
 
-        let tool_run = store
-            .load_tool_runs(session_id)?
-            .into_iter()
-            .find(|run| run.call_id == call_id);
-        let approval = store
-            .load_approvals(session_id)?
-            .into_iter()
-            .find(|decision| decision.call_id == call_id);
-        drop(store);
-
-        let mut branch_id = None;
-        let mut turn_id = None;
-        let mut requested_seq_id = None;
-        let mut completed_seq_id = None;
-        let mut requested_at = None;
-        let mut completed_at = None;
-        let mut event_tool_name = None;
-
-        for event in self.all_events(session_id)? {
-            match &event.payload {
-                EventPayload::ToolCallRequested {
-                    call_id: event_call_id,
-                    tool_name,
-                    ..
-                } if *event_call_id == call_id => {
-                    branch_id = Some(event.branch_id);
-                    turn_id = event.turn_id;
-                    requested_seq_id = event.seq_id;
-                    completed_seq_id = None;
-                    requested_at = Some(event.occurred_at);
-                    completed_at = None;
-                    event_tool_name = Some(tool_name.clone());
-                }
-                EventPayload::ToolApprovalRequested {
-                    call_id: event_call_id,
-                    tool_name,
-                    ..
-                }
-                | EventPayload::ToolApprovalResolved {
-                    call_id: event_call_id,
-                    tool_name,
-                    ..
-                } if *event_call_id == call_id => {
-                    branch_id.get_or_insert(event.branch_id);
-                    if turn_id.is_none() {
-                        turn_id = event.turn_id;
-                    }
-                    event_tool_name.get_or_insert_with(|| tool_name.clone());
-                }
-                EventPayload::ToolExecutionFinished {
-                    call_id: event_call_id,
-                    tool_name,
-                    ..
-                } if *event_call_id == call_id => {
-                    if requested_seq_id.is_none_or(|requested| {
-                        event.seq_id.is_some_and(|completed| completed > requested)
-                    }) {
-                        branch_id.get_or_insert(event.branch_id);
-                        if turn_id.is_none() {
-                            turn_id = event.turn_id;
-                        }
-                        completed_seq_id = event.seq_id;
-                        completed_at = Some(event.occurred_at);
-                        event_tool_name.get_or_insert_with(|| tool_name.clone());
-                    }
-                }
-                _ => {}
-            }
-        }
-
+        let (tool_run, approval) = store.latest_tool_invocation(session_id, &call_id)?;
+        let branch_id = tool_run
+            .as_ref()
+            .and_then(|r| r.branch_id)
+            .or_else(|| approval.as_ref().and_then(|a| a.branch_id));
+        let turn_id = tool_run
+            .as_ref()
+            .and_then(|r| r.turn_id)
+            .or_else(|| approval.as_ref().and_then(|a| a.turn_id));
+        let requested_seq_id = tool_run.as_ref().and_then(|r| r.requested_seq_id);
+        let completed_seq_id = tool_run.as_ref().and_then(|r| r.finished_seq_id);
+        let requested_at =
+            if let Some(run) = tool_run.as_ref().filter(|r| r.requested_seq_id.is_some()) {
+                store
+                    .load_event(session_id, run.request_event_id)?
+                    .map(|e| e.occurred_at)
+            } else {
+                None
+            };
+        let completed_at = tool_run
+            .as_ref()
+            .filter(|r| r.finished_seq_id.is_some())
+            .map(|r| r.updated_at);
         let tool_name = tool_run
             .as_ref()
             .map(|run| run.tool_name.clone())
-            .or_else(|| approval.as_ref().map(|approval| approval.tool_name.clone()))
-            .or(event_tool_name);
+            .or_else(|| approval.as_ref().map(|approval| approval.tool_name.clone()));
 
         let Some(tool_name) = tool_name else {
             return Ok(None);
@@ -302,12 +254,13 @@ impl BelltowerRuntime {
         })
     }
 
-    pub(super) fn resumable_tool_call(
+    fn resumable_tool_call(
         &self,
         session_id: SessionId,
         call_id: ToolCallId,
         tool_name: &str,
         kind: ResumableToolCallKind,
+        seq: Option<i64>,
     ) -> Result<Option<ResumableToolCall>> {
         let Some(session) = self.load_session(session_id)? else {
             return Ok(None);
@@ -328,7 +281,7 @@ impl BelltowerRuntime {
                         .find(|approval| {
                             approval.call_id == call_id
                                 && approval.tool_name == tool_name
-                                && approval.status == "pending"
+                                && seq.is_none_or(|s| approval.requested_seq_id == Some(s))
                         })
                     else {
                         return Ok(None);
@@ -343,7 +296,10 @@ impl BelltowerRuntime {
                 .find(|run| {
                     run.call_id == call_id
                         && run.tool_name == tool_name
-                        && run.status == "requested"
+                        && match &approval {
+                            Some(a) => a.request_event_id == run.request_event_id,
+                            None => seq.is_none_or(|s| run.requested_seq_id == Some(s)),
+                        }
                 })
             else {
                 return Ok(None);
@@ -389,7 +345,13 @@ impl BelltowerRuntime {
             .store
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
-        let proposals = store.tool_batch_proposals(session_id, branch_id, &call_id)?;
+        let proposals = store.tool_batch_proposals(
+            session_id,
+            branch_id,
+            run.requested_seq_id.ok_or_else(|| {
+                bt_core::BelltowerError::InvalidState("missing tool request".into())
+            })?,
+        )?;
         let (mut source_turn, mut source_seq) = (turn_id, requested_seq_id);
         let mut pending_batch = None;
         if let Some(first) = proposals.first() {
@@ -496,6 +458,20 @@ impl BelltowerRuntime {
         })
     }
 
+    pub fn pending_tool_at(
+        &self,
+        session: SessionId,
+        call: ToolCallId,
+        approval_tool: Option<&str>,
+        seq: i64,
+    ) -> Result<Option<ResumableToolCall>> {
+        let (name, kind) = match approval_tool {
+            Some(name) => (name, ResumableToolCallKind::Approval),
+            None => ("ask", ResumableToolCallKind::Input),
+        };
+        self.resumable_tool_call(session, call, name, kind, Some(seq))
+    }
+
     pub fn resumable_approval_call(
         &self,
         session_id: SessionId,
@@ -507,6 +483,7 @@ impl BelltowerRuntime {
             call_id,
             tool_name,
             ResumableToolCallKind::Approval,
+            None,
         )
     }
 
@@ -515,7 +492,13 @@ impl BelltowerRuntime {
         session_id: SessionId,
         call_id: ToolCallId,
     ) -> Result<Option<ResumableToolCall>> {
-        self.resumable_tool_call(session_id, call_id, "ask", ResumableToolCallKind::Input)
+        self.resumable_tool_call(
+            session_id,
+            call_id,
+            "ask",
+            ResumableToolCallKind::Input,
+            None,
+        )
     }
 
     pub fn current_plan(

@@ -4,8 +4,8 @@
 //! query projections after events are durably appended or replayed.
 
 use super::{
-    SqliteSessionStore, approval_status, format_time, queued_message_resolution_status,
-    steer_resolution_status, storage_error,
+    SqliteSessionStore, format_time, queued_message_resolution_status, steer_resolution_status,
+    storage_error,
 };
 use crate::turn_projection::{
     apply_turn_projection_event, load_turn_projection, new_turn_projection, projected_turn_id,
@@ -217,6 +217,7 @@ impl SqliteSessionStore {
             .map_err(storage_error)?;
 
         Self::refresh_turn_projection(tx, event, seq_id)?;
+        super::tools::project(tx, event, seq_id)?;
 
         if matches!(event.payload, EventPayload::BranchCreated { .. })
             && event
@@ -452,109 +453,6 @@ impl SqliteSessionStore {
                         event.event_id.to_string(),
                         seq_id,
                         format_time(event.occurred_at)?,
-                    ],
-                )
-                .map_err(storage_error)?;
-            }
-            EventPayload::ToolApprovalRequested {
-                call_id,
-                tool_name,
-                snapshot,
-            } => {
-                let request_fingerprint = snapshot
-                    .as_ref()
-                    .map(|snapshot| snapshot.request_fingerprint.as_str());
-                let request_snapshot_json =
-                    snapshot.as_ref().map(serde_json::to_string).transpose()?;
-                tx.execute(
-                    "INSERT INTO approval_projection (session_id, call_id, tool_name, status, branch_id, turn_id, requested_seq_id, request_fingerprint, request_snapshot_json, decision_json, resolution_json, updated_at)
-                     VALUES (?1, ?2, ?3, 'pending', ?4, ?5, ?6, ?7, ?8, NULL, NULL, ?9)
-                     ON CONFLICT(session_id, call_id) DO UPDATE SET status = 'pending', tool_name = excluded.tool_name, branch_id = excluded.branch_id, turn_id = excluded.turn_id, requested_seq_id = excluded.requested_seq_id, request_fingerprint = excluded.request_fingerprint, request_snapshot_json = excluded.request_snapshot_json, decision_json = NULL, resolution_json = NULL, updated_at = excluded.updated_at",
-                    params![
-                        event.session_id.to_string(),
-                        call_id.to_string(),
-                        tool_name,
-                        event.branch_id.to_string(),
-                        event.turn_id.map(|turn_id| turn_id.to_string()),
-                        seq_id,
-                        request_fingerprint,
-                        request_snapshot_json,
-                        format_time(event.occurred_at)?
-                    ],
-                )
-                .map_err(storage_error)?;
-            }
-            EventPayload::ToolApprovalResolved {
-                call_id,
-                tool_name,
-                request_fingerprint,
-                resolution,
-                decision,
-            } => {
-                let resolved_fingerprint = resolution
-                    .as_ref()
-                    .map(|resolution| resolution.request_fingerprint.as_str())
-                    .or(request_fingerprint.as_deref());
-                let resolution_json = resolution.as_ref().map(serde_json::to_string).transpose()?;
-                tx.execute(
-                    "INSERT INTO approval_projection (session_id, call_id, tool_name, status, request_fingerprint, decision_json, resolution_json, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                     ON CONFLICT(session_id, call_id) DO UPDATE SET status = excluded.status, request_fingerprint = excluded.request_fingerprint, decision_json = excluded.decision_json, resolution_json = excluded.resolution_json, updated_at = excluded.updated_at",
-                    params![
-                        event.session_id.to_string(),
-                        call_id.to_string(),
-                        tool_name,
-                        approval_status(decision),
-                        resolved_fingerprint,
-                        serde_json::to_string(decision)?,
-                        resolution_json,
-                        format_time(event.occurred_at)?
-                    ],
-                )
-                .map_err(storage_error)?;
-            }
-            EventPayload::ToolCallRequested {
-                call_id,
-                tool_name,
-                arguments,
-            } => {
-                tx.execute(
-                    "DELETE FROM approval_projection WHERE session_id = ?1 AND call_id = ?2",
-                    params![event.session_id.to_string(), call_id.to_string()],
-                )
-                .map_err(storage_error)?;
-                tx.execute(
-                    "INSERT INTO tool_run_projection (session_id, call_id, tool_name, status, branch_id, turn_id, requested_seq_id, arguments_json, result_json, updated_at)
-                     VALUES (?1, ?2, ?3, 'requested', ?4, ?5, ?6, ?7, NULL, ?8)
-                     ON CONFLICT(session_id, call_id) DO UPDATE SET tool_name = excluded.tool_name, status = 'requested', branch_id = excluded.branch_id, turn_id = excluded.turn_id, requested_seq_id = excluded.requested_seq_id, arguments_json = excluded.arguments_json, result_json = NULL, updated_at = excluded.updated_at",
-                    params![
-                        event.session_id.to_string(),
-                        call_id.to_string(),
-                        tool_name,
-                        event.branch_id.to_string(),
-                        event.turn_id.map(|turn_id| turn_id.to_string()),
-                        seq_id,
-                        serde_json::to_string(arguments)?,
-                        format_time(event.occurred_at)?
-                    ],
-                )
-                .map_err(storage_error)?;
-            }
-            EventPayload::ToolExecutionFinished {
-                call_id,
-                tool_name,
-                result,
-            } => {
-                tx.execute(
-                    "INSERT INTO tool_run_projection (session_id, call_id, tool_name, status, arguments_json, result_json, updated_at)
-                     VALUES (?1, ?2, ?3, 'completed', NULL, ?4, ?5)
-                     ON CONFLICT(session_id, call_id) DO UPDATE SET status = 'completed', result_json = excluded.result_json, updated_at = excluded.updated_at",
-                    params![
-                        event.session_id.to_string(),
-                        call_id.to_string(),
-                        tool_name,
-                        serde_json::to_string(result)?,
-                        format_time(event.occurred_at)?
                     ],
                 )
                 .map_err(storage_error)?;

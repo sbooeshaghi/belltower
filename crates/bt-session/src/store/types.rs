@@ -40,6 +40,7 @@ pub struct RawChunkInsert {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ApprovalProjection {
+    pub request_event_id: EventId,
     pub call_id: ToolCallId,
     pub session_id: SessionId,
     pub tool_name: String,
@@ -109,6 +110,8 @@ pub type RelatedMessageProjection = RelatedSessionMessageRecord;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolRunProjection {
+    pub request_event_id: EventId,
+    pub finished_seq_id: Option<i64>,
     pub call_id: ToolCallId,
     pub session_id: SessionId,
     pub tool_name: String,
@@ -213,16 +216,6 @@ pub struct TurnRecoveryRecord {
     pub model: String,
     pub source: TurnStartSource,
     pub resumed_from_call_id: Option<bt_core::ToolCallId>,
-    pub started_seq_id: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ResumedTurnRecoveryRecord {
-    pub session_id: SessionId,
-    pub branch_id: BranchId,
-    pub turn_id: TurnId,
-    pub provider: String,
-    pub model: String,
     pub started_seq_id: i64,
 }
 

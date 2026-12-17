@@ -1285,8 +1285,12 @@ async fn approve_tool(
     let decision = request.decision.clone();
     let resumable = state
         .runtime
-        .resumable_approval_call(session.session_id, call_id.clone(), &tool_name)?
-        .filter(|pending| pending.requested_seq_id == request.request_seq)
+        .pending_tool_at(
+            session.session_id,
+            call_id.clone(),
+            Some(&tool_name),
+            request.request_seq,
+        )?
         .ok_or_else(|| not_found_error("pending approval"))?;
     let branch = resumable.branch.clone();
 
@@ -1549,8 +1553,12 @@ async fn answer_tool(
     let session = require_session(&state, session_id)?;
     let resumable = state
         .runtime
-        .resumable_input_call(session.session_id, request.call_id)?
-        .filter(|pending| pending.requested_seq_id == request.request_seq)
+        .pending_tool_at(
+            session.session_id,
+            request.call_id,
+            None,
+            request.request_seq,
+        )?
         .ok_or_else(|| not_found_error("pending ask tool call"))?;
     let branch = resumable.branch.clone();
 

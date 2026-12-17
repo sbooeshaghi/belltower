@@ -10,7 +10,7 @@ use bt_core::{
     TurnInspection, TurnStartSource,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs::File;
 use std::path::Path;
 use std::time::Duration;
@@ -158,6 +158,8 @@ mod delegation;
 pub use attachments::JournalCommit;
 pub use budget::CompletionAdmission;
 mod projections;
+mod tools;
+pub(crate) use tools::rebuild_tool_projections;
 mod reports;
 mod search;
 use admission::{
@@ -170,11 +172,11 @@ pub use types::{
     CommittedSessionSettingsUpdate, ContextManifestProjection, ContextMessageRecord,
     ContinuationClaim, CostSummaryProjection, PlanProjection, QueuedMessageProjection,
     RawChunkInsert, RawChunkRecord, RecordedOperatorCommandRecord, RelatedMessageProjection,
-    ResumedContinuationKind, ResumedTurnRecoveryRecord, ReusableApprovalProjection,
-    SequencedMessageRecord, SessionBudgetProjection, SessionControlProjection,
-    SessionInspectionMetrics, SessionSettingsRevisionProjection, SessionTurnAdmission,
-    SteerProjection, ToolOperationRecoveryRecord, ToolRunProjection, TranscriptPage,
-    TurnRecoveryRecord, UserMessageReceipt, VisibleRelatedMessage,
+    ResumedContinuationKind, ReusableApprovalProjection, SequencedMessageRecord,
+    SessionBudgetProjection, SessionControlProjection, SessionInspectionMetrics,
+    SessionSettingsRevisionProjection, SessionTurnAdmission, SteerProjection,
+    ToolOperationRecoveryRecord, ToolRunProjection, TranscriptPage, TurnRecoveryRecord,
+    UserMessageReceipt, VisibleRelatedMessage,
 };
 
 impl SqliteSessionStore {
@@ -2176,30 +2178,45 @@ impl SqliteSessionStore {
         if Self::active_turn_exists_in_tx(&tx, session_id)? {
             return Ok(ContinuationClaim::Busy);
         }
-        let pending = match kind {
-            ResumedContinuationKind::Approval | ResumedContinuationKind::ApprovalForChat => tx.query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM controller_approvals
-                    WHERE session_id = ?1 AND call_id = ?2 AND tool_name = ?3 AND status = 'pending'
-                      AND branch_id = ?4 AND turn_id = ?5 AND requested_seq_id = ?6
-                )",
-                params![session_id.to_string(), call_id.to_string(), tool_name, branch_id.to_string(), expected_turn_id.to_string(), expected_request_seq_id],
-                |row| row.get::<_, i64>(0),
-            ),
-            ResumedContinuationKind::Input => tx.query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM controller_tools
-                    WHERE session_id = ?1 AND call_id = ?2 AND tool_name = ?3 AND status = 'requested'
-                      AND branch_id = ?4 AND turn_id = ?5 AND requested_seq_id = ?6
-                )",
-                params![session_id.to_string(), call_id.to_string(), tool_name, branch_id.to_string(), expected_turn_id.to_string(), expected_request_seq_id],
-                |row| row.get::<_, i64>(0),
-            ),
-        }
-        .map_err(storage_error)?
-            != 0;
-        if !pending {
+        let source = match kind {
+            ResumedContinuationKind::Approval | ResumedContinuationKind::ApprovalForChat =>
+                "SELECT a.request_event_id FROM controller_approvals a JOIN controller_tools t USING(request_event_id)
+                 WHERE a.status='pending' AND t.status='requested' AND a.session_id=?1 AND a.call_id=?2 AND a.tool_name=?3
+                 AND a.branch_id=?4 AND a.turn_id=?5 AND a.requested_seq_id=?6",
+            ResumedContinuationKind::Input =>
+                "SELECT request_event_id FROM controller_tools WHERE status='requested' AND session_id=?1 AND call_id=?2 AND tool_name=?3
+                 AND branch_id=?4 AND turn_id=?5 AND requested_seq_id=?6",
+        };
+        let Some(request_id) = tx
+            .query_row(
+                source,
+                params![
+                    session_id.to_string(),
+                    call_id.to_string(),
+                    tool_name,
+                    branch_id.to_string(),
+                    expected_turn_id.to_string(),
+                    expected_request_seq_id
+                ],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(storage_error)?
+        else {
             return Ok(ContinuationClaim::Stale);
+        };
+        for event in events.iter_mut() {
+            if matches!(
+                event.payload,
+                EventPayload::TurnStarted { .. }
+                    | EventPayload::ToolApprovalResolved { .. }
+                    | EventPayload::ToolExecutionFinished { .. }
+            ) {
+                event.attributes.insert(
+                    bt_core::TOOL_REQUEST_EVENT_ATTRIBUTE.into(),
+                    request_id.clone().into(),
+                );
+            }
         }
         validate_resumed_continuation_events(
             session_id,
@@ -3455,86 +3472,41 @@ impl SqliteSessionStore {
         rows.next().transpose().map_err(storage_error)
     }
 
-    pub fn load_unfinished_resumed_turns(&self) -> Result<Vec<ResumedTurnRecoveryRecord>> {
-        let mut records = self
-            .load_unfinished_turns()?
-            .into_iter()
-            .filter(|record| {
-                matches!(
-                    record.source,
-                    TurnStartSource::ApprovalResume | TurnStartSource::InputResume
-                )
-            })
-            .map(|record| ResumedTurnRecoveryRecord {
-                session_id: record.session_id,
-                branch_id: record.branch_id,
-                turn_id: record.turn_id,
-                provider: record.provider,
-                model: record.model,
-                started_seq_id: record.started_seq_id,
-            })
-            .collect::<Vec<_>>();
-        records.sort_by_key(|record| record.started_seq_id);
-        Ok(records)
-    }
-
     pub fn load_unfinished_turns(&self) -> Result<Vec<TurnRecoveryRecord>> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT event_json, seq_id
-                 FROM controller_events
-                 WHERE event_kind IN ('turn.started', 'turn.finished')
-                 ORDER BY seq_id ASC",
-            )
-            .map_err(storage_error)?;
-        let rows = statement
-            .query_map([], |row| {
-                let raw: String = row.get(0)?;
-                let seq_id: i64 = row.get(1)?;
-                let mut event: EventEnvelope =
-                    serde_json::from_str(&raw).map_err(to_sql_conversion)?;
-                event.seq_id = Some(seq_id);
-                Ok((event, seq_id))
-            })
-            .map_err(storage_error)?;
-
-        let mut unfinished = HashMap::new();
-        for row in rows {
-            let (event, seq_id) = row.map_err(storage_error)?;
-            match event.payload {
-                EventPayload::TurnStarted {
-                    turn_id,
-                    provider,
-                    model,
-                    source,
-                    resumed_from_call_id,
-                    ..
-                } => {
-                    unfinished.insert(
-                        turn_id,
-                        TurnRecoveryRecord {
-                            session_id: event.session_id,
-                            branch_id: event.branch_id,
-                            turn_id,
-                            provider,
-                            model,
-                            source,
-                            resumed_from_call_id,
-                            started_seq_id: seq_id,
-                        },
-                    );
-                }
-                EventPayload::TurnFinished { turn_id, .. } => {
-                    unfinished.remove(&turn_id);
-                }
-                _ => {}
-            }
+        let mut stmt = self.connection.prepare(
+           "SELECT e.event_json,e.seq_id FROM active_turn_projection a JOIN controller_events e
+            ON e.seq_id=a.started_seq_id AND e.session_id=a.session_id AND e.branch_id=a.branch_id
+            ORDER BY a.started_seq_id").map_err(storage_error)?;
+        let mut rows = stmt.query([]).map_err(storage_error)?;
+        let mut turns = Vec::new();
+        while let Some(row) = rows.next().map_err(storage_error)? {
+            let event: EventEnvelope =
+                serde_json::from_str(&row.get::<_, String>(0).map_err(storage_error)?)?;
+            let EventPayload::TurnStarted {
+                turn_id,
+                provider,
+                model,
+                source,
+                resumed_from_call_id,
+                ..
+            } = event.payload
+            else {
+                return Err(BelltowerError::Storage(
+                    "active turn missing its start".into(),
+                ));
+            };
+            turns.push(TurnRecoveryRecord {
+                session_id: event.session_id,
+                branch_id: event.branch_id,
+                turn_id,
+                provider,
+                model,
+                source,
+                resumed_from_call_id,
+                started_seq_id: row.get(1).map_err(storage_error)?,
+            });
         }
-
-        let mut records = unfinished.into_values().collect::<Vec<_>>();
-        records.sort_by_key(|record| record.started_seq_id);
-        Ok(records)
+        Ok(turns)
     }
 
     pub fn load_messages(
@@ -3588,7 +3560,7 @@ impl SqliteSessionStore {
         &self,
         session_id: SessionId,
         branch_id: BranchId,
-        call_id: &ToolCallId,
+        request_seq: i64,
     ) -> Result<Vec<EventEnvelope>> {
         let mut statement = self
             .connection
@@ -3597,17 +3569,13 @@ impl SqliteSessionStore {
              JOIN events request ON request.seq_id = r.requested_seq_id
              JOIN events m ON m.session_id = r.session_id AND m.branch_id = r.branch_id
                AND m.span_id = request.parent_span_id AND m.event_kind = 'message.appended'
-             WHERE r.session_id = ?1 AND r.branch_id = ?2 AND r.call_id = ?3
+             WHERE r.session_id = ?1 AND r.branch_id = ?2 AND r.requested_seq_id = ?3
              ORDER BY m.seq_id",
             )
             .map_err(storage_error)?;
         let rows = statement
             .query_map(
-                params![
-                    session_id.to_string(),
-                    branch_id.to_string(),
-                    call_id.to_string()
-                ],
+                params![session_id.to_string(), branch_id.to_string(), request_seq],
                 |row| {
                     let raw: String = row.get(0)?;
                     let mut event: EventEnvelope =
@@ -3631,24 +3599,19 @@ impl SqliteSessionStore {
     ) -> Result<Vec<bt_core::ToolCall>> {
         let last = self.connection.query_row(
             "SELECT r.call_id, COALESCE(a.status = 'pending', 0)
-                               OR (r.tool_name = 'ask' AND r.status = 'requested')
-             FROM turn_projection t
-             JOIN events start ON start.seq_id = t.event_seq_start
-             JOIN tool_run_projection r ON r.session_id = t.session_id AND r.branch_id = t.branch_id
-             LEFT JOIN approval_projection a ON a.session_id = r.session_id AND a.call_id = r.call_id
-             WHERE t.session_id = ?1 AND t.branch_id = ?2 AND t.turn_id = ?3
-               AND (r.turn_id = t.turn_id OR
-                    (r.requested_seq_id < start.seq_id AND r.call_id =
-                     json_extract(start.event_json, '$.payload.TurnStarted.resumed_from_call_id')))
+                               OR (r.tool_name = 'ask' AND r.status = 'requested'), r.requested_seq_id
+             FROM controller_tools r
+             LEFT JOIN controller_approvals a USING(request_event_id)
+             WHERE r.session_id = ?1 AND r.branch_id = ?2 AND r.owner_turn_id = ?3
              ORDER BY r.requested_seq_id DESC LIMIT 1",
             params![session_id.to_string(), branch_id.to_string(), turn_id.to_string()],
-            |row| Ok((ToolCallId::new(row.get::<_, String>(0)?), row.get::<_, bool>(1)?)),
+            |row| Ok((ToolCallId::new(row.get::<_, String>(0)?), row.get::<_, bool>(1)?,row.get::<_,i64>(2)?)),
         ).optional().map_err(storage_error)?;
-        let Some((call_id, false)) = last else {
+        let Some((call_id, false, request_seq)) = last else {
             return Ok(Vec::new());
         };
         let mut proposals = self
-            .tool_batch_proposals(session_id, branch_id, &call_id)?
+            .tool_batch_proposals(session_id, branch_id, request_seq)?
             .into_iter()
             .filter_map(|event| match event.payload {
                 EventPayload::MessageAppended { message } => message.tool_call().cloned(),
@@ -4054,79 +4017,93 @@ impl SqliteSessionStore {
     }
 
     pub fn load_approvals(&self, session_id: SessionId) -> Result<Vec<ApprovalProjection>> {
-        self.load_approvals_with_scope(session_id, false)
+        self.load_approvals_with_scope(session_id, false, None)
     }
 
     pub fn load_controller_approvals(
         &self,
         session_id: SessionId,
     ) -> Result<Vec<ApprovalProjection>> {
-        self.load_approvals_with_scope(session_id, true)
+        self.load_approvals_with_scope(session_id, true, None)
     }
 
     fn load_approvals_with_scope(
         &self,
         session_id: SessionId,
         local_only: bool,
+        key: Option<bt_core::EventId>,
     ) -> Result<Vec<ApprovalProjection>> {
         let table = if local_only {
             "controller_approvals"
         } else {
             "approval_projection"
         };
+        let filter = if local_only {
+            "AND status='pending'"
+        } else {
+            ""
+        };
         let mut statement = self
             .connection
             .prepare(&format!(
-                "SELECT call_id, session_id, tool_name, status, branch_id, turn_id, requested_seq_id, request_fingerprint, request_snapshot_json, decision_json, resolution_json, updated_at
+                "SELECT call_id, session_id, tool_name, status, branch_id, turn_id, requested_seq_id, request_fingerprint, request_snapshot_json, decision_json, resolution_json, updated_at, request_event_id
              FROM {table}
-             WHERE session_id = ?1
-             ORDER BY updated_at ASC",
+             WHERE session_id = ?1 {filter} AND (?2 IS NULL OR request_event_id=?2)
+             ORDER BY requested_seq_id ASC",
             ))
             .map_err(storage_error)?;
         let rows = statement
-            .query_map(params![session_id.to_string()], |row| {
-                let request_snapshot_json: Option<String> = row.get(8)?;
-                let decision_json: Option<String> = row.get(9)?;
-                let resolution_json: Option<String> = row.get(10)?;
-                Ok(ApprovalProjection {
-                    call_id: ToolCallId::new(row.get::<_, String>(0)?),
-                    session_id: SessionId(
-                        row.get::<_, String>(1)?
-                            .parse()
+            .query_map(
+                params![session_id.to_string(), key.map(|k| k.to_string())],
+                |row| {
+                    let request_snapshot_json: Option<String> = row.get(8)?;
+                    let decision_json: Option<String> = row.get(9)?;
+                    let resolution_json: Option<String> = row.get(10)?;
+                    Ok(ApprovalProjection {
+                        request_event_id: bt_core::EventId(
+                            row.get::<_, String>(12)?
+                                .parse()
+                                .map_err(to_sql_conversion)?,
+                        ),
+                        call_id: ToolCallId::new(row.get::<_, String>(0)?),
+                        session_id: SessionId(
+                            row.get::<_, String>(1)?
+                                .parse()
+                                .map_err(to_sql_conversion)?,
+                        ),
+                        tool_name: row.get(2)?,
+                        status: row.get(3)?,
+                        branch_id: row
+                            .get::<_, Option<String>>(4)?
+                            .map(|value| value.parse().map(BranchId))
+                            .transpose()
                             .map_err(to_sql_conversion)?,
-                    ),
-                    tool_name: row.get(2)?,
-                    status: row.get(3)?,
-                    branch_id: row
-                        .get::<_, Option<String>>(4)?
-                        .map(|value| value.parse().map(BranchId))
-                        .transpose()
-                        .map_err(to_sql_conversion)?,
-                    turn_id: row
-                        .get::<_, Option<String>>(5)?
-                        .map(|value| value.parse().map(TurnId))
-                        .transpose()
-                        .map_err(to_sql_conversion)?,
-                    requested_seq_id: row.get(6)?,
-                    request_fingerprint: row.get(7)?,
-                    request_snapshot: request_snapshot_json
-                        .as_deref()
-                        .map(serde_json::from_str)
-                        .transpose()
-                        .map_err(to_sql_conversion)?,
-                    decision: decision_json
-                        .as_deref()
-                        .map(serde_json::from_str)
-                        .transpose()
-                        .map_err(to_sql_conversion)?,
-                    resolution: resolution_json
-                        .as_deref()
-                        .map(serde_json::from_str)
-                        .transpose()
-                        .map_err(to_sql_conversion)?,
-                    updated_at: parse_time(row.get::<_, String>(11)?)?,
-                })
-            })
+                        turn_id: row
+                            .get::<_, Option<String>>(5)?
+                            .map(|value| value.parse().map(TurnId))
+                            .transpose()
+                            .map_err(to_sql_conversion)?,
+                        requested_seq_id: row.get(6)?,
+                        request_fingerprint: row.get(7)?,
+                        request_snapshot: request_snapshot_json
+                            .as_deref()
+                            .map(serde_json::from_str)
+                            .transpose()
+                            .map_err(to_sql_conversion)?,
+                        decision: decision_json
+                            .as_deref()
+                            .map(serde_json::from_str)
+                            .transpose()
+                            .map_err(to_sql_conversion)?,
+                        resolution: resolution_json
+                            .as_deref()
+                            .map(serde_json::from_str)
+                            .transpose()
+                            .map_err(to_sql_conversion)?,
+                        updated_at: parse_time(row.get::<_, String>(11)?)?,
+                    })
+                },
+            )
             .map_err(storage_error)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(storage_error)
@@ -4380,70 +4357,52 @@ impl SqliteSessionStore {
     pub fn load_unfinished_unbound_tool_operations(
         &self,
     ) -> Result<Vec<ToolOperationRecoveryRecord>> {
-        let mut statement = self
+        // Operator context and request are committed together in that order.
+        let mut stmt = self
             .connection
             .prepare(
-                "SELECT event_json, seq_id
-                 FROM controller_events
-                 WHERE event_kind IN (
-                    'tool.operation.recorded',
-                    'tool.call.requested',
-                    'tool.execution.finished'
-                 )
-                 ORDER BY seq_id ASC",
+                "SELECT e.event_json,e.seq_id,c.event_json FROM controller_tools r
+             JOIN controller_events e ON e.seq_id=r.requested_seq_id
+             LEFT JOIN controller_events c ON c.seq_id=e.seq_id-1 AND c.session_id=e.session_id
+               AND c.branch_id=e.branch_id AND c.event_kind='tool.operation.recorded'
+             WHERE r.owner_turn_id IS NULL AND r.status='requested' ORDER BY e.seq_id",
             )
             .map_err(storage_error)?;
-        let rows = statement
+        let rows = stmt
             .query_map([], |row| {
-                let raw: String = row.get(0)?;
-                let seq_id: i64 = row.get(1)?;
-                let mut event: EventEnvelope =
-                    serde_json::from_str(&raw).map_err(to_sql_conversion)?;
-                event.seq_id = Some(seq_id);
-                Ok(event)
+                let event: EventEnvelope =
+                    serde_json::from_str(&row.get::<_, String>(0)?).map_err(to_sql_conversion)?;
+                let EventPayload::ToolCallRequested {
+                    call_id, tool_name, ..
+                } = event.payload
+                else {
+                    return Err(rusqlite::Error::InvalidQuery);
+                };
+                let context = row
+                    .get::<_, Option<String>>(2)?
+                    .map(|s| serde_json::from_str::<EventEnvelope>(&s))
+                    .transpose()
+                    .map_err(to_sql_conversion)?;
+                let operation = match context.map(|e| e.payload) {
+                    Some(EventPayload::ToolOperationRecorded {
+                        call_id: id,
+                        tool_name: name,
+                        operation,
+                    }) if id == call_id && name == tool_name => operation,
+                    _ => ToolOperationContext::default(),
+                };
+                Ok(ToolOperationRecoveryRecord {
+                    session_id: event.session_id,
+                    branch_id: event.branch_id,
+                    call_id,
+                    tool_name,
+                    operation,
+                    requested_seq_id: row.get(1)?,
+                })
             })
             .map_err(storage_error)?;
-
-        let mut operations: HashMap<(SessionId, ToolCallId), ToolOperationRecoveryRecord> =
-            HashMap::new();
-        let mut contexts: HashMap<(SessionId, ToolCallId), ToolOperationContext> = HashMap::new();
-        for row in rows {
-            let event = row.map_err(storage_error)?;
-            if event.turn_id.is_some() {
-                continue;
-            }
-            let key_for = |call_id: &ToolCallId| (event.session_id, call_id.clone());
-            match event.payload {
-                EventPayload::ToolOperationRecorded {
-                    call_id, operation, ..
-                } => {
-                    contexts.insert(key_for(&call_id), operation);
-                }
-                EventPayload::ToolCallRequested {
-                    call_id, tool_name, ..
-                } => {
-                    let key = key_for(&call_id);
-                    operations.insert(
-                        key.clone(),
-                        ToolOperationRecoveryRecord {
-                            session_id: event.session_id,
-                            branch_id: event.branch_id,
-                            call_id,
-                            tool_name,
-                            operation: contexts.get(&key).cloned().unwrap_or_default(),
-                            requested_seq_id: event.seq_id.expect("stored event has seq id"),
-                        },
-                    );
-                }
-                EventPayload::ToolExecutionFinished { call_id, .. } => {
-                    operations.remove(&key_for(&call_id));
-                }
-                _ => {}
-            }
-        }
-        let mut unfinished = operations.into_values().collect::<Vec<_>>();
-        unfinished.sort_by_key(|record| record.requested_seq_id);
-        Ok(unfinished)
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(storage_error)
     }
 
     /// Same question validity as the action form, without loading completed tool
@@ -4471,69 +4430,84 @@ impl SqliteSessionStore {
     }
 
     pub fn load_tool_runs(&self, session_id: SessionId) -> Result<Vec<ToolRunProjection>> {
-        self.load_tool_runs_with_scope(session_id, false)
+        self.load_tool_runs_with_scope(session_id, false, None)
     }
 
     pub fn load_controller_tool_runs(
         &self,
         session_id: SessionId,
     ) -> Result<Vec<ToolRunProjection>> {
-        self.load_tool_runs_with_scope(session_id, true)
+        self.load_tool_runs_with_scope(session_id, true, None)
     }
 
     fn load_tool_runs_with_scope(
         &self,
         session_id: SessionId,
         local_only: bool,
+        key: Option<bt_core::EventId>,
     ) -> Result<Vec<ToolRunProjection>> {
         let table = if local_only {
             "controller_tools"
         } else {
             "tool_run_projection"
         };
+        let filter = if local_only {
+            "AND status='requested'"
+        } else {
+            ""
+        };
         let mut statement = self.connection.prepare(&format!(
-            "SELECT call_id, session_id, tool_name, status, branch_id, turn_id, requested_seq_id, arguments_json, result_json, updated_at
+            "SELECT call_id, session_id, tool_name, status, branch_id, turn_id, requested_seq_id, arguments_json, result_json, updated_at, request_event_id,finished_seq_id
              FROM {table}
-             WHERE session_id = ?1
-             ORDER BY updated_at ASC",
+             WHERE session_id = ?1 {filter} AND (?2 IS NULL OR request_event_id=?2)
+             ORDER BY requested_seq_id ASC",
         )).map_err(storage_error)?;
         let rows = statement
-            .query_map(params![session_id.to_string()], |row| {
-                Ok(ToolRunProjection {
-                    call_id: ToolCallId::new(row.get::<_, String>(0)?),
-                    session_id: SessionId(
-                        row.get::<_, String>(1)?
-                            .parse()
+            .query_map(
+                params![session_id.to_string(), key.map(|k| k.to_string())],
+                |row| {
+                    Ok(ToolRunProjection {
+                        request_event_id: bt_core::EventId(
+                            row.get::<_, String>(10)?
+                                .parse()
+                                .map_err(to_sql_conversion)?,
+                        ),
+                        finished_seq_id: row.get(11)?,
+                        call_id: ToolCallId::new(row.get::<_, String>(0)?),
+                        session_id: SessionId(
+                            row.get::<_, String>(1)?
+                                .parse()
+                                .map_err(to_sql_conversion)?,
+                        ),
+                        tool_name: row.get(2)?,
+                        status: row.get(3)?,
+                        branch_id: row
+                            .get::<_, Option<String>>(4)?
+                            .map(|value| value.parse().map(BranchId))
+                            .transpose()
                             .map_err(to_sql_conversion)?,
-                    ),
-                    tool_name: row.get(2)?,
-                    status: row.get(3)?,
-                    branch_id: row
-                        .get::<_, Option<String>>(4)?
-                        .map(|value| value.parse().map(BranchId))
-                        .transpose()
-                        .map_err(to_sql_conversion)?,
-                    turn_id: row
-                        .get::<_, Option<String>>(5)?
-                        .map(|value| value.parse().map(TurnId))
-                        .transpose()
-                        .map_err(to_sql_conversion)?,
-                    requested_seq_id: row.get(6)?,
-                    arguments: row
-                        .get::<_, Option<String>>(7)?
-                        .as_deref()
-                        .map(serde_json::from_str)
-                        .transpose()
-                        .map_err(to_sql_conversion)?,
-                    result: row
-                        .get::<_, Option<String>>(8)?
-                        .as_deref()
-                        .map(serde_json::from_str)
-                        .transpose()
-                        .map_err(to_sql_conversion)?,
-                    updated_at: parse_time(row.get::<_, String>(9)?)?,
-                })
-            })
+                        turn_id: row
+                            .get::<_, Option<String>>(5)?
+                            .map(|value| value.parse().map(TurnId))
+                            .transpose()
+                            .map_err(to_sql_conversion)?,
+                        requested_seq_id: row.get(6)?,
+                        arguments: row
+                            .get::<_, Option<String>>(7)?
+                            .as_deref()
+                            .map(serde_json::from_str)
+                            .transpose()
+                            .map_err(to_sql_conversion)?,
+                        result: row
+                            .get::<_, Option<String>>(8)?
+                            .as_deref()
+                            .map(serde_json::from_str)
+                            .transpose()
+                            .map_err(to_sql_conversion)?,
+                        updated_at: parse_time(row.get::<_, String>(9)?)?,
+                    })
+                },
+            )
             .map_err(storage_error)?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(storage_error)
