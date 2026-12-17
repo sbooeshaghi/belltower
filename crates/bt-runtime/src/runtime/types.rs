@@ -80,7 +80,16 @@ pub enum SpawnActor {
 }
 
 #[derive(Debug, PartialEq)]
+pub(crate) struct ResolvedTool {
+    pub call: ToolCall,
+    pub expected_file_hash: Option<bt_core::PortableHash>,
+    pub registry_schema_hash: Option<String>,
+    pub decision: ApprovalDecision,
+}
+
+#[derive(Debug, PartialEq)]
 pub struct AdmittedTurn {
+    pub(crate) resolved_tool: Option<Box<ResolvedTool>>,
     pub(crate) pending_batch: Option<bt_agent::PendingToolBatch>,
     pub(crate) session_id: SessionId,
     pub(crate) branch_id: bt_core::BranchId,
@@ -96,6 +105,7 @@ impl AdmittedTurn {
         settings_revision_id: u64,
     ) -> Self {
         Self {
+            resolved_tool: None,
             pending_batch: None,
             session_id,
             branch_id,

@@ -6,7 +6,7 @@ mod turn_watchdog;
 
 use super::{
     AppState, build_app, build_tool_registry, queue_message_input, raw_sse_payload,
-    run_resumed_approval_turn, status_for_error, write_auth_token,
+    status_for_error, write_auth_token,
 };
 use axum::response::sse::{Event, Sse};
 use axum::routing::{get, post};
@@ -6526,7 +6526,7 @@ async fn operator_shell_commands_record_tool_and_command_events() {
         &event.payload,
         EventPayload::ToolCallRequested { tool_name, arguments, .. }
             if tool_name == "shell"
-                && arguments["command"] == "printf ok"
+                && arguments["command"] == "printf ok" && arguments.get("call_id").is_none()
     )));
     assert!(events.events.iter().any(|event| matches!(
         &event.payload,
@@ -10686,18 +10686,6 @@ async fn cancellation_before_approval_worker_start_never_executes_the_side_effec
         .bootstrap_resumed_approval_turn(&resumable, &approval_request, decision.clone())
         .expect("bootstrap resumed turn");
     let resumed_turn_id = resumed.turn_id();
-    let turn_session = server
-        .runtime
-        .session_for_settings_revision(&resumable.session, resumed.settings_revision_id())
-        .expect("resumed settings");
-    let connection = server
-        .runtime
-        .connection(&turn_session.connection_id)
-        .expect("connection");
-    let model_id = turn_session
-        .model_id
-        .clone()
-        .unwrap_or_else(|| connection.default_model.clone());
     server
         .runtime
         .cancel_session(
@@ -10707,23 +10695,19 @@ async fn cancellation_before_approval_worker_start_never_executes_the_side_effec
         )
         .expect("canonical cancellation");
 
-    run_resumed_approval_turn(
-        AppState {
-            routes: Default::default(),
-            runtime: Arc::clone(&server.runtime),
-            token: Arc::new(server.token.clone()),
-        },
-        turn_session,
-        branch.clone(),
-        connection,
-        model_id,
-        resumed,
-        resumable,
-        decision,
-        None,
-    )
-    .await
-    .expect("cancelled resumed work settles truthfully");
+    server
+        .runtime
+        .turn_orchestrator()
+        .run_session_turns(
+            &AppState {
+                routes: Default::default(),
+                runtime: Arc::clone(&server.runtime),
+                token: Arc::new(server.token.clone()),
+            },
+            bt_runtime::TurnRunRequest::new(resumable.session, branch.clone(), resumed).unwrap(),
+        )
+        .await
+        .expect("cancelled resumed work settles truthfully");
 
     assert!(!marker.exists(), "cancelled side effect must never start");
     let events = server
@@ -12485,7 +12469,7 @@ async fn start_test_server(
     };
     // Mirror production startup: the wake pump dispatches wake-mode
     // related-session messages to idle destinations.
-    crate::agent_tools::spawn_wake_pump(state.clone());
+    state.runtime.start_wake_pump(state.clone()).unwrap();
     let app = build_app(state);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");

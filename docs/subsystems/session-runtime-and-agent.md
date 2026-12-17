@@ -287,9 +287,18 @@ assistant requests tool
 -> approval request persisted
 -> turn.finished records awaiting_approval and releases active ownership
 -> human approves or denies
--> approval event persisted
--> runtime atomically starts a resumed turn or terminates the request accordingly
+-> runtime commits the resumed turn and decision together
+-> the admitted turn carries the resolved call ahead of unissued siblings
+-> runtime records the result and its message before the next model request
 ```
+
+The runtime runs a resolved approval under the same cancellation guard as
+the rest of that turn. A denial needs no tool registry or live model to record
+its result. For approval the runtime checks the pinned binding and dispatch
+authority after discovery. Immediate and approved calls pass the original
+arguments, cancellation signal and expected file hash to the same registry
+invocation. The HTTP server supplies the adapters and acknowledges admission.
+The runtime owns the worker, tracks its latest claim and wakes related sessions.
 
 Pending user input follows the same boundary with `awaiting_input`. A paused
 turn is historical, not secretly active: continuation creates a new

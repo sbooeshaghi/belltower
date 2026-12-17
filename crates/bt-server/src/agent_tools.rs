@@ -11,7 +11,7 @@ use bt_core::{
     ToolExecutionMode, ToolExecutor, ToolInterruptBehavior, ToolMetadata, ToolResultEnvelope,
     ToolRiskClass, ToolSpec,
 };
-use bt_runtime::{AdmittedTurn, BelltowerRuntime, ChildSessionOptions};
+use bt_runtime::{BelltowerRuntime, ChildSessionOptions};
 use bt_tools::BuiltInToolRegistry;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -182,12 +182,11 @@ impl ToolExecutor for SpawnAgentTool {
                     },
                 )?;
             let receipt = receipt.expect("dispatched objective has a receipt");
-            let status = if let Some(admitted) = self
+            let status = if self
                 .state
                 .runtime
-                .claim_next_related_session_message(child.session_id)?
+                .dispatch_wake(&self.state, child.session_id)?
             {
-                dispatch_agent_turn(self.state.clone(), admitted)?;
                 "running"
             } else {
                 // The objective is durable. The wake dispatcher can claim it first.
@@ -307,16 +306,11 @@ impl ToolExecutor for SendAgentMessageTool {
                 required_string(&arguments, "text")?,
                 Vec::new(),
             )?;
-            let mut dispatched = false;
-            if receipt.status == RelatedSessionMessageStatus::Pending
-                && let Some(admitted) = self
+            let dispatched = receipt.status == RelatedSessionMessageStatus::Pending
+                && self
                     .state
                     .runtime
-                    .claim_next_related_session_message(target_session_id)?
-            {
-                dispatch_agent_turn(self.state.clone(), admitted)?;
-                dispatched = true;
-            }
+                    .dispatch_wake(&self.state, target_session_id)?;
             Ok(ToolResultEnvelope {
                 images: Vec::new(),
                 call_id,
@@ -510,132 +504,6 @@ impl ToolExecutor for WaitAgentTool {
             }
         })
     }
-}
-
-fn dispatch_agent_turn(state: AppState, admitted: AdmittedTurn) -> Result<()> {
-    let session = match state.runtime.load_session(admitted.session_id()) {
-        Ok(Some(session)) => session,
-        Ok(None) => {
-            let error = BelltowerError::NotFound("agent session".to_owned());
-            state
-                .runtime
-                .fail_admitted_related_turn(&admitted, &error)?;
-            return Err(error);
-        }
-        Err(error) => {
-            state
-                .runtime
-                .fail_admitted_related_turn(&admitted, &error)?;
-            return Err(error);
-        }
-    };
-    let branch = match state
-        .runtime
-        .load_branch(admitted.session_id(), admitted.branch_id())
-    {
-        Ok(Some(branch)) => branch,
-        Ok(None) => {
-            let error = BelltowerError::NotFound("agent branch".to_owned());
-            state
-                .runtime
-                .fail_admitted_related_turn(&admitted, &error)?;
-            return Err(error);
-        }
-        Err(error) => {
-            state
-                .runtime
-                .fail_admitted_related_turn(&admitted, &error)?;
-            return Err(error);
-        }
-    };
-    crate::detach_session_turn(&state, session, branch, admitted);
-    Ok(())
-}
-
-/// Background pump that dispatches Wake-mode related-session messages to
-/// idle destinations. Tools claim eagerly at the send site; this pump is the
-/// single mechanism that catches everything else (settled child results,
-/// wakes raced against a busy destination whose turn ended before post-turn
-/// controls saw the message, recovery gaps). Claiming is atomic, so a
-/// duplicate trigger resolves to `None` instead of a double dispatch.
-pub(super) fn spawn_wake_pump(state: AppState) {
-    let mut events = state.runtime.subscribe();
-    tokio::spawn(async move {
-        loop {
-            match events.recv().await {
-                Ok(event) => {
-                    let should_dispatch = match &event.payload {
-                        EventPayload::RelatedSessionMessageRecorded {
-                            direction, message, ..
-                        } => {
-                            *direction == RelatedSessionMessageDirection::Received
-                                && message.delivery_mode == RelatedSessionDeliveryMode::Wake
-                        }
-                        EventPayload::TurnFinished { .. }
-                        | EventPayload::SessionSettingsUpdated { .. }
-                        | EventPayload::SessionCancelCleared { .. } => true,
-                        _ => false,
-                    };
-                    if should_dispatch {
-                        dispatch_pending_wakes(&state, event.session_id);
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                    tracing::warn!(skipped, "wake pump lagged; sweeping pending agent turns");
-                    if let Err(error) = recover_pending_agent_turns(state.clone()) {
-                        tracing::warn!(error = %error, "wake pump sweep failed");
-                    }
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    });
-}
-
-fn dispatch_pending_wakes(state: &AppState, destination_session_id: SessionId) {
-    match state
-        .runtime
-        .claim_next_related_session_message(destination_session_id)
-    {
-        Ok(Some(admitted)) => {
-            if let Err(error) = dispatch_agent_turn(state.clone(), admitted) {
-                tracing::warn!(
-                    session_id = %destination_session_id,
-                    error = %error,
-                    "failed to dispatch woken agent turn"
-                );
-            }
-        }
-        Ok(None) => {}
-        Err(error) => {
-            tracing::warn!(
-                session_id = %destination_session_id,
-                error = %error,
-                "failed to claim wake message"
-            );
-        }
-    }
-}
-
-pub(super) fn recover_pending_agent_turns(state: AppState) -> Result<usize> {
-    let pending = state.runtime.all_pending_related_session_messages()?;
-    let mut visited_sessions = HashSet::new();
-    let mut dispatched = 0usize;
-    for record in pending {
-        let destination_session_id = record.message.destination_session_id;
-        if !visited_sessions.insert(destination_session_id) {
-            continue;
-        }
-        let Some(admitted) = state
-            .runtime
-            .claim_next_related_session_message(destination_session_id)?
-        else {
-            continue;
-        };
-        dispatch_agent_turn(state.clone(), admitted)?;
-        dispatched = dispatched.saturating_add(1);
-    }
-    Ok(dispatched)
 }
 
 fn matching_received_messages(

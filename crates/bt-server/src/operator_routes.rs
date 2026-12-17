@@ -5,7 +5,7 @@
 //! internals stay in `main.rs`.
 
 use super::{
-    ApiError, ApiJson, AppState, execute_tool_call, format_shell_command_output, require_branch,
+    ApiError, ApiJson, AppState, build_tool_registry, format_shell_command_output, require_branch,
     require_session, tool_execution_error_result,
 };
 use axum::extract::{Path, State};
@@ -99,7 +99,6 @@ pub(super) async fn run_shell_command(
     }
     let arguments = serde_json::json!({
         "command": request.command,
-        "call_id": call_id,
         "timeout_seconds": timeout_seconds,
     });
     let tool_call = ToolCall {
@@ -120,74 +119,50 @@ pub(super) async fn run_shell_command(
     // Admission is durable. Keep bounded execution and its terminal write alive
     // even when the requesting HTTP connection is dropped.
     tokio::spawn(async move {
-        match execute_tool_call(
-            &state,
-            &session,
+        let result = match build_tool_registry(&state, &session, branch.branch_id).await {
+            Ok(tools) => tools
+                .invoke(
+                    &tool_call,
+                    session.session_id,
+                    &session.project_root,
+                    None,
+                    None,
+                )
+                .await
+                .map_err(ApiError),
+            Err(error) => Err(error),
+        };
+        let (tool_result, response) = match result {
+            Ok(result) => (result, Ok(StatusCode::ACCEPTED)),
+            Err(error) => (
+                tool_execution_error_result(&tool_call, &error.0),
+                Err(error),
+            ),
+        };
+        let output = format_shell_command_output(&tool_result);
+        let success = !tool_result.is_error;
+        if let Err(persistence_error) = state.runtime.record_operator_tool_terminal_transition(
+            session.session_id,
             branch.branch_id,
-            None,
-            &tool_call,
-            None,
-            None,
-        )
-        .await
-        {
-            Ok(tool_result) => {
-                let output = format_shell_command_output(&tool_result);
-                let success = !tool_result.is_error;
-                if let Err(persistence_error) =
-                    state.runtime.record_operator_tool_terminal_transition(
-                        session.session_id,
-                        branch.branch_id,
-                        tool_result.clone(),
-                        "shell_command".to_owned(),
-                        request.raw_input.clone(),
-                        output.clone(),
-                        success,
-                    )
-                {
-                    state.runtime.recover_operator_tool_terminal_transition(
-                        session.session_id,
-                        branch.branch_id,
-                        tool_result,
-                        "shell_command".to_owned(),
-                        request.raw_input,
-                        output,
-                        success,
-                        &persistence_error,
-                    )?;
-                    return Err(ApiError(persistence_error));
-                }
-                Ok(StatusCode::ACCEPTED)
-            }
-            Err(error) => {
-                let tool_result = tool_execution_error_result(&tool_call, &error.0);
-                let output = format_shell_command_output(&tool_result);
-                if let Err(persistence_error) =
-                    state.runtime.record_operator_tool_terminal_transition(
-                        session.session_id,
-                        branch.branch_id,
-                        tool_result.clone(),
-                        "shell_command".to_owned(),
-                        request.raw_input.clone(),
-                        output.clone(),
-                        false,
-                    )
-                {
-                    state.runtime.recover_operator_tool_terminal_transition(
-                        session.session_id,
-                        branch.branch_id,
-                        tool_result,
-                        "shell_command".to_owned(),
-                        request.raw_input,
-                        output,
-                        false,
-                        &persistence_error,
-                    )?;
-                    return Err(ApiError(persistence_error));
-                }
-                Err(error)
-            }
+            tool_result.clone(),
+            "shell_command".to_owned(),
+            request.raw_input.clone(),
+            output.clone(),
+            success,
+        ) {
+            state.runtime.recover_operator_tool_terminal_transition(
+                session.session_id,
+                branch.branch_id,
+                tool_result,
+                "shell_command".to_owned(),
+                request.raw_input,
+                output,
+                success,
+                &persistence_error,
+            )?;
+            return Err(ApiError(persistence_error));
         }
+        response
     })
     .await
     .map_err(|error| {
