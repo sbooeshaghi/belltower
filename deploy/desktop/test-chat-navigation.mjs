@@ -101,7 +101,7 @@ try {
     if (path === '/api/workspace') {
       const space = url.searchParams.get('space') || first;
       if (space === first && route === host) members.push({subject:'alice',name:'Alice'});
-      return json({live:true,sandbox:chatGuest || personalMember,project_root:'/workspace',hosted:{
+      return json({live:true,host_folders:spaces.find(s => s.id === space)?.host_folders,sandbox:chatGuest || personalMember,project_root:'/workspace',hosted:{
         manage_storage:subject===owner && !chatGuest && !textOnly,
         space, host_name:chatGuest ? 'Atlas' : undefined, host_owner:chatGuest ? {subject:owner,name:'Sina'} : undefined, chat_only:chatGuest, text_only:textOnly || chatGuest || personalMember, project_folders:!textOnly && !chatGuest && !personalMember, reasoning_levels:true, connection_id:"openrouter", spaces:spaces.filter(s => sessions[route][s.id] && (!chatGuest || s.id === first)).map(s => ({...s,chat_only:chatGuest,owner_name:chatGuest ? 'Folder creator' : 'Sina'})), account:{subject,name:subject === owner ? 'Sina Test' : 'Lior Test',can_manage_provider_keys:subject===owner}, members:chatGuest ? [] : members,
       }});
@@ -1739,6 +1739,20 @@ try {
   assert.equal(await reply.getAttribute('placeholder'),'Message this chat…');
   sessions[host][first].pop();
   personalMember = false; subject = owner; peer = null;
+
+  // A private folder on a remote host has no DM inbox to switch the chat back on.
+  spaces[0].host_folders = true;
+  await open(host,first,labChat);
+  await waitForReply(host,first,labChat);
+  await page.locator('#new-chat').click();
+  await page.locator('#draft-input').fill('Plot the mean signal');
+  assert.ok(await page.locator('#workspace').isHidden());
+  await page.locator('#draft-send').click();
+  await page.waitForURL('**/*task=*');
+  assert.equal(posts.at(-1).id,roots.at(-1).root.session_id);
+  await waitForReply(host,first,roots.at(-1).root.session_id);
+  delete spaces[0].host_folders;
+
   await open(host,second,otherChat);
   await waitForReply(host,second,otherChat);
 

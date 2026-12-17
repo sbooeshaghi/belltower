@@ -136,7 +136,7 @@ export function directMessages({live, storageKey, roster, own, name, avatar, ent
     view?.controller.abort(); view = null;
     history.hidden = !archive;
     input.hidden = $('direct-send').hidden = Boolean(archive);
-    $('direct-view').hidden = !peer; $('workspace').hidden = Boolean(peer);
+    $('direct-view').hidden = !peer;
     thread.replaceChildren(); status.textContent = ''; input.value = '';
     if (peer) {
       const v = view = {peer, archive, archives, rows:new Map(), ready:!live, controller:new AbortController()};
