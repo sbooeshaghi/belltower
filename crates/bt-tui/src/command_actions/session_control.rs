@@ -476,6 +476,8 @@ impl ChatApp {
             automatic_for_chat: false,
             decision,
         };
+        // A failed POST or a stale queue must not reuse this choice on Enter.
+        self.bottom_shell.prompt_selection = None;
         self.pending_approval = Some(tokio::spawn(async move {
             client
                 .approve_tool(session_id, &request)

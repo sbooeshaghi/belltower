@@ -2414,33 +2414,45 @@ async fn export_with_path_clears_the_path_prompt_notice() {
     assert!(app.active_notice().is_none());
 }
 
-#[test]
-fn slash_surface_takes_precedence_over_pending_question_prompt() {
-    let mut app = test_app();
-    app.apply_queue_inspection(SessionQueueInspection {
-        session_id: app.session_id,
-        runtime_state: SessionRuntimeState::Working,
-        cancel_requested: false,
-        pending_steer_count: 0,
-        queued_messages: Vec::new(),
-        pending_approvals: Vec::new(),
-        pending_inputs: vec![PendingInputInspection {
-            request_seq: 10,
-            call_id: ToolCallId::new("call_ask"),
-            prompt: "Pick a mode".to_owned(),
-            choices: vec!["fast".to_owned(), "safe".to_owned()],
-            branch_id: app.branch_id,
-            turn_id: bt_core::TurnId::new(),
-            settings_revision_id: default_settings_revision_id(),
-            requested_at: OffsetDateTime::UNIX_EPOCH,
-        }],
-    });
+#[tokio::test]
+async fn question_accepts_literal_paths_and_ctrl_o_preserves_the_answer() {
+    for answer in ["/workspace/sample.csv", "/status", "/res", "  /help"] {
+        let (mut app, listener) = submission_fixture().await;
+        let queue = question_queue(&app);
+        let pending = queue.pending_inputs[0].clone();
+        app.apply_queue_inspection(queue);
+        app.handle_paste(answer);
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(render_bottom_panel(&app).kind, BottomSurfaceKind::Question);
+        assert_eq!(app.composer.input, answer);
 
-    app.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
-
-    let surface = render_bottom_panel(&app);
-    assert_eq!(surface.kind, BottomSurfaceKind::CommandMenu);
-    assert_eq!(surface.title, "Commands");
+        app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+        let surface = render_bottom_panel(&app);
+        assert_eq!(surface.kind, BottomSurfaceKind::CommandMenu);
+        assert_eq!(surface.title, "Commands");
+        app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.flush_pending_escape_prefix_if_expired(
+            Instant::now() + ESCAPE_PREFIX_TIMEOUT + Duration::from_millis(1),
+        );
+        assert_eq!(app.composer.input, answer);
+        assert_eq!(render_bottom_panel(&app).kind, BottomSurfaceKind::Question);
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Some(ChatAction::Send)
+        );
+        app.send_input().await.unwrap();
+        let request: bt_protocol::AnswerToolRequest =
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                capture_request_body(&mut socket).await
+            })
+            .await
+            .unwrap();
+        assert_eq!(request.call_id, pending.call_id);
+        assert_eq!(request.request_seq, pending.request_seq);
+        assert_eq!(request.response, json!(answer));
+        app.pending_send.take().unwrap().abort();
+    }
 }
 
 #[test]
@@ -2555,7 +2567,15 @@ fn approval_menu_surfaces_over_draft_input_and_slash_menu() {
     assert_eq!(panel.kind, BottomSurfaceKind::Approval);
     assert!(lines_to_text(&panel.lines).contains("approval: shell"));
 
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    let down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(app.handle_key(enter), None);
+    app.handle_key(down);
+    assert_eq!(
+        app.handle_key(enter),
+        Some(ChatAction::ApproveLastPendingOnce)
+    );
+    app.handle_key(down);
     assert_eq!(app.bottom_shell.prompt_selection, Some(1));
     assert_eq!(
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
@@ -2601,18 +2621,29 @@ async fn approval_menu_resolves_while_send_is_in_flight() {
     assert!(app.has_pending_request());
     assert!(app.approval_menu_is_active());
     assert_eq!(render_bottom_panel(&app).kind, BottomSurfaceKind::Approval);
-
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.handle_key(enter), None);
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    assert_eq!(app.bottom_shell.prompt_selection, Some(1));
+    assert_eq!(app.bottom_shell.prompt_selection, Some(0));
+    app.handle_paste(" edited");
+    assert_eq!(app.handle_key(enter), None);
+    assert_eq!(app.composer.input, "draft prompt edited");
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(
+        app.handle_key(enter),
+        Some(ChatAction::ApproveLastPendingOnce)
+    );
 
     app.start_resolve_last_pending(true, bt_core::ApprovalScope::Once, None)
         .await
         .expect("approval should dispatch while a send is in flight");
     assert!(app.pending_approval.is_some());
-
-    if let Some(handle) = app.pending_approval.take() {
-        handle.abort();
-    }
+    app.handle_paste(" again");
+    app.pending_approval.take().unwrap().abort();
+    // Before the queue refreshes the previous prompt is visible again.
+    assert!(app.approval_menu_is_active());
+    assert_eq!(app.handle_key(enter), None);
+    assert_eq!(app.composer.input, "draft prompt edited again");
     if let Some(handle) = app.pending_send.take() {
         handle.abort();
     }

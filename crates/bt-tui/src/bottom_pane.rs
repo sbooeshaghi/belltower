@@ -200,7 +200,7 @@ fn render_bottom_surface_content(app: &ChatApp) -> BottomSurfaceView {
         .unwrap_or_default();
         let mut lines = Vec::new();
         if app.bottom_shell.prompt_selection.is_none() {
-            lines.push(Line::from("Request changed. Use ↑/↓ to choose."));
+            lines.push(Line::from("Use ↑/↓ to choose, then Enter."));
         }
         lines.push(Line::from(format!(
             "approval: {} {}{}",
@@ -520,7 +520,7 @@ fn question_hint_line(has_options: bool) -> Line<'static> {
         ),
         Span::raw(" | "),
         Span::styled(
-            "esc to interrupt",
+            "ctrl+o for commands",
             Style::default().add_modifier(Modifier::DIM),
         ),
     ]);

@@ -133,6 +133,9 @@ impl ChatApp {
         let restore = if draft.input.is_empty() {
             draft.input = text;
             draft.cursor = draft.input.len();
+            if !self.pending_approvals.is_empty() {
+                self.bottom_shell.prompt_selection = None;
+            }
             "Draft restored."
         } else {
             draft.kill_buffer = text;
