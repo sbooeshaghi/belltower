@@ -3821,7 +3821,7 @@ fn chat_window_pages_inside_a_turn_without_losing_the_exchange_or_exact_sources(
     });
     let end = store.append_event(&result).unwrap();
     expected.push(end);
-    let mut page = store.chat_window(sid, None).unwrap();
+    let mut page = store.chat_window(sid, None, None).unwrap();
     assert_eq!(page.cursor, end);
     assert!(serde_json::to_vec(&page).unwrap().len() < 64 * 1024);
     assert_eq!(page.events.len(), 48);
@@ -3865,7 +3865,7 @@ fn chat_window_pages_inside_a_turn_without_losing_the_exchange_or_exact_sources(
     loop {
         actual.extend(page.events.iter().map(|e| e.seq_id));
         let Some(older) = page.older else { break };
-        page = store.chat_window(sid, Some(older)).unwrap();
+        page = store.chat_window(sid, None, Some(older)).unwrap();
         assert_eq!(page.events.last().unwrap().seq_id, older);
     }
     actual.sort_unstable();
@@ -3945,7 +3945,7 @@ fn chat_window_pairs_across_turns_only_with_a_recorded_resume_of_that_call() {
             ))
             .unwrap();
     }
-    let page = store.chat_window(sid, None).unwrap();
+    let page = store.chat_window(sid, None, None).unwrap();
     assert!(!page.events.iter().any(|e| e.event_id == good.event_id));
     assert!(page.context.iter().any(|e| e.event_id == good.event_id));
     assert!(
@@ -4011,7 +4011,7 @@ fn chat_window_preserves_reply_and_call_identity_when_previewing_large_records()
         arguments: serde_json::json!({"question":"Which sample?","choices":nested}),
     });
     store.append_event(&call).unwrap();
-    let page = store.chat_window(sid, None).unwrap();
+    let page = store.chat_window(sid, None, None).unwrap();
     let view = page
         .context
         .iter()
@@ -4117,8 +4117,13 @@ fn chat_window_recovers_partial_model_and_pending_actions_before_the_page() {
             .unwrap();
     }
     let end = store.append_event(&fragment("after")).unwrap();
-    let page = store.chat_window(sid, None).unwrap();
+    let page = store.chat_window(sid, None, None).unwrap();
     assert_eq!(page.cursor, end);
+    let terminal = store
+        .chat_window(sid, Some(branch.branch_id), None)
+        .unwrap();
+    assert_eq!(terminal.cursor, page.cursor);
+    assert_eq!(terminal.partial, page.partial);
     for id in [ask.event_id, approval.event_id, request.event_id] {
         assert!(page.context.iter().any(|e| e.event_id == id));
     }
@@ -4134,7 +4139,7 @@ fn chat_window_recovers_partial_model_and_pending_actions_before_the_page() {
     );
     assert!(
         store
-            .chat_window(sid, page.older)
+            .chat_window(sid, None, page.older)
             .unwrap()
             .partial
             .is_none()
@@ -4144,7 +4149,13 @@ fn chat_window_recovers_partial_model_and_pending_actions_before_the_page() {
             message: Message::text(Role::Assistant, "saved"),
         }))
         .unwrap();
-    assert!(store.chat_window(sid, None).unwrap().partial.is_none());
+    assert!(
+        store
+            .chat_window(sid, None, None)
+            .unwrap()
+            .partial
+            .is_none()
+    );
 }
 
 #[test]
@@ -4180,7 +4191,7 @@ fn reconnecting_during_compaction_restores_the_activity_and_then_its_checkpoint(
             }))
             .unwrap();
     }
-    let page = store.chat_window(sid, None).unwrap();
+    let page = store.chat_window(sid, None, None).unwrap();
     assert!(page.partial.is_none());
     assert!(
         page.context
@@ -4204,7 +4215,7 @@ fn reconnecting_during_compaction_restores_the_activity_and_then_its_checkpoint(
         .unwrap();
     drop(store);
     let store = SqliteSessionStore::open(db.path()).unwrap();
-    let page = store.chat_window(sid, None).unwrap();
+    let page = store.chat_window(sid, None, None).unwrap();
     let shown = page
         .events
         .iter()
@@ -4273,7 +4284,7 @@ fn latest_chat_window_recovers_only_the_pending_fifo_head_after_a_long_failed_tu
             .map(|e| e.event_id)
             .collect::<Vec<_>>()
     };
-    let recent = store.chat_window(sid, None).unwrap();
+    let recent = store.chat_window(sid, None, None).unwrap();
     assert_eq!(recent.cursor, failed);
     assert_eq!(recent.events.len(), 48);
     assert!(
@@ -4284,7 +4295,7 @@ fn latest_chat_window_recovers_only_the_pending_fifo_head_after_a_long_failed_tu
     );
     assert_eq!(recent.pending_queue_event_id, Some(first.event_id));
     assert_eq!(queue_anchors(recent), [first.event_id]);
-    let historical = store.chat_window(sid, Some(failed)).unwrap();
+    let historical = store.chat_window(sid, None, Some(failed)).unwrap();
     assert_eq!(historical.pending_queue_event_id, None);
     assert!(queue_anchors(historical).is_empty());
 
@@ -4296,7 +4307,7 @@ fn latest_chat_window_recovers_only_the_pending_fifo_head_after_a_long_failed_tu
             reason: None,
         },
     );
-    let recent = store.chat_window(sid, None).unwrap();
+    let recent = store.chat_window(sid, None, None).unwrap();
     assert_eq!(recent.pending_queue_event_id, Some(next.event_id));
     assert_eq!(queue_anchors(recent), [next.event_id]);
 }
@@ -7905,6 +7916,59 @@ fn branch_message_and_command_pages_load_latest_window_then_backfill_older_histo
         .map(|command| command.raw_input)
         .collect::<Vec<_>>();
     assert_eq!(older_inputs, vec!["/one", "/two"]);
+
+    // A sibling commit advances SSE for the whole session without entering
+    // the selected lineage. History remains frozen at the original cursor.
+    let append = |branch_id, text: &str| {
+        EventEnvelope::new(
+            session.session_id,
+            branch_id,
+            SpanKind::Agent,
+            EventPayload::MessageAppended {
+                message: Message::text(Role::User, text),
+            },
+        )
+    };
+    for _ in 0..45 {
+        store
+            .append_event(&append(child.branch_id, "recent"))
+            .unwrap();
+    }
+    let head = store
+        .append_event(&append(parent.branch_id, "outside fork"))
+        .unwrap();
+    let page = store
+        .chat_window(session.session_id, Some(child.branch_id), None)
+        .unwrap();
+    assert_eq!(head, page.cursor);
+    assert_eq!(page.events.len(), 48);
+    assert!(page.branch_summary.is_none());
+    assert_eq!(
+        page.events[0].payload["OperatorCommandRecorded"]["raw_input"],
+        "/three"
+    );
+    assert_eq!(
+        page.events[1].payload["MessageAppended"]["message"]["role"],
+        "Assistant"
+    );
+    assert_eq!(
+        page.events[2].payload["OperatorCommandRecorded"]["raw_input"],
+        "/child"
+    );
+    store
+        .append_event(&append(child.branch_id, "newer"))
+        .unwrap();
+    let older = store
+        .chat_window(session.session_id, Some(child.branch_id), page.older)
+        .unwrap();
+    assert_eq!(older.events.len(), 5);
+    assert_eq!(older.branch_summary.as_deref(), Some("handoff"));
+    assert!(older.older.is_none());
+    assert!(older.cursor < page.events[0].seq_id);
+    assert_eq!(
+        older.events[4].payload["OperatorCommandRecorded"]["raw_input"],
+        "/two"
+    );
 }
 
 #[test]

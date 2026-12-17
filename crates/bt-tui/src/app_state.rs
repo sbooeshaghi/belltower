@@ -538,15 +538,23 @@ impl ChatApp {
     }
 
     pub(super) fn queue_unprinted_scrollback_entries(&mut self) -> bool {
-        let mut queued = false;
-        for entry in merged_rendered_transcript_entries(
+        let entries = merged_rendered_transcript_entries(
             &self.messages,
             &self.message_seq_ids,
             &self.operator_commands,
             self.show_reasoning,
             self.transcript_density(),
             self.transcript_output_width.max(1),
-        ) {
+        );
+        self.queue_transcript_entries(entries)
+    }
+
+    pub(super) fn queue_transcript_entries(
+        &mut self,
+        entries: Vec<transcript_view::RenderedTranscriptEntry>,
+    ) -> bool {
+        let mut queued = false;
+        for entry in entries {
             if !entry.printable_in_scrollback {
                 continue;
             }
@@ -638,6 +646,7 @@ impl ChatApp {
         self.active_turn.stream_controller = None;
         self.active_turn.streaming_tool_arguments.clear();
         self.active_turn.completion_text.clear();
+        self.active_turn.truncated_partial = false;
         self.active_turn.deferred_streaming_assistant_text.clear();
         self.active_turn.deferred_canonical_assistant_text = None;
         self.active_turn.committed_tool_result_call_ids.clear();
@@ -700,6 +709,7 @@ impl ChatApp {
             self.active_turn.message_start.is_none() && self.active_turn.command_start.is_none();
         if new_turn_boundary {
             self.active_turn.completion_text.clear();
+            self.active_turn.truncated_partial = false;
             self.active_turn.deferred_streaming_assistant_text.clear();
             self.active_turn.deferred_canonical_assistant_text = None;
             self.active_turn.committed_tool_result_call_ids.clear();

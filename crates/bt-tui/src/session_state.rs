@@ -27,6 +27,9 @@ async fn load_metadata(client: &BelltowerClient, session: SessionId) -> Result<M
 #[derive(Default)]
 pub(super) struct PendingReads {
     initial: Read<(LoadedTranscript, SessionQueueInspection, Metadata)>,
+    pub(super) older: Option<i64>,
+    backfill: Read<(LoadedTranscript, Option<ComposerState>)>,
+    earlier_rows_hidden: bool,
     retry_at: Option<Instant>,
     pub(super) submitted_draft: Option<String>,
     metadata: Read<Metadata>,
@@ -44,6 +47,7 @@ fn cancel<T>(slot: &mut Read<T>) {
 impl Drop for PendingReads {
     fn drop(&mut self) {
         cancel(&mut self.initial);
+        cancel(&mut self.backfill);
         cancel(&mut self.metadata);
         cancel(&mut self.queue);
         cancel(&mut self.fallback);
@@ -72,7 +76,7 @@ impl ChatApp {
         self.reads.retry_at = None;
         self.reads.initial = Some(tokio::spawn(async move {
             let (transcript, metadata) = tokio::try_join!(
-                load_full_transcript(client.clone(), session, branch),
+                load_transcript_window(client.clone(), session, branch, None),
                 load_metadata(&client, session),
             )?;
             let queue = client
@@ -94,7 +98,6 @@ impl ChatApp {
         match result {
             Ok((transcript, queue, metadata)) => {
                 self.install_transcript(transcript);
-                self.rebuild_committed_history_from_transcript();
                 self.apply_queue_inspection(queue);
                 self.queue_refresh_requested = false;
                 self.last_queue_refresh = Instant::now();
@@ -252,7 +255,59 @@ impl ChatApp {
         }
     }
 
+    pub(super) fn load_older_history(&mut self, browse: bool) {
+        if !browse && self.reads.earlier_rows_hidden {
+            self.reveal_earlier_rows();
+            return;
+        }
+        let Some(through) = self.reads.older else {
+            self.show_notice("Beginning of chat.");
+            return;
+        };
+        if self.reads.backfill.is_some() {
+            return;
+        }
+        let (client, session, branch) = (self.client.clone(), self.session_id, self.branch_id);
+        let draft = browse.then(|| self.composer.clone());
+        self.reads.backfill = Some(tokio::spawn(async move {
+            let page = load_transcript_window(client, session, branch, Some(through)).await?;
+            Ok((page, draft))
+        }));
+    }
+
+    fn reveal_earlier_rows(&mut self) {
+        self.reads.earlier_rows_hidden = false;
+        self.pending_history_entries.clear();
+        self.request_scrollback_reset(true);
+    }
+
+    pub(super) async fn poll_older_history(&mut self) {
+        if let Some(result) = finished(&mut self.reads.backfill).await {
+            match result {
+                Ok((page, draft)) => {
+                    self.prepend_history(page);
+                    // Up recalls input without clearing the terminal. Only an
+                    // explicit /history older asks to repaint scrollback.
+                    let Some(draft) = draft else {
+                        self.reveal_earlier_rows();
+                        return;
+                    };
+                    self.reads.earlier_rows_hidden = true;
+                    if draft.input == self.composer.input
+                        && draft.cursor == self.composer.cursor
+                        && draft.history_browse_index == self.composer.history_browse_index
+                        && self.prompt_seq().is_none()
+                    {
+                        self.browse_input_history(-1);
+                    }
+                }
+                Err(error) => self.show_error(format!("Could not load earlier history: {error}")),
+            }
+        }
+    }
+
     pub(super) async fn poll_refreshes(&mut self) {
+        self.poll_older_history().await;
         if let Some(result) = finished(&mut self.reads.fallback).await {
             self.last_refresh = Instant::now();
             match result {

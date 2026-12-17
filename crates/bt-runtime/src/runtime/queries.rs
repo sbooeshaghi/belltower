@@ -37,12 +37,13 @@ impl BelltowerRuntime {
     pub fn chat_window(
         &self,
         session_id: SessionId,
+        branch: Option<BranchId>,
         through: Option<i64>,
     ) -> Result<bt_core::ChatWindowResponse> {
         self.store
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".into()))?
-            .chat_window(session_id, through)
+            .chat_window(session_id, branch, through)
     }
 
     pub fn chat_display_source(
@@ -478,7 +479,7 @@ mod tests {
             )
             .unwrap();
         let sid = session.session_id;
-        let before = runtime.chat_window(sid, None).unwrap().cursor;
+        let before = runtime.chat_window(sid, None, None).unwrap().cursor;
         runtime
             .usage_report(|reader| {
                 let snapshot = reader.task_usage_snapshot(sid)?;
@@ -495,6 +496,6 @@ mod tests {
                 Ok(snapshot)
             })
             .unwrap();
-        assert!(runtime.chat_window(sid, None).unwrap().cursor > before);
+        assert!(runtime.chat_window(sid, None, None).unwrap().cursor > before);
     }
 }

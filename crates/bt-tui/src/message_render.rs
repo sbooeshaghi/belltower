@@ -545,7 +545,7 @@ pub(super) fn render_compact_operator_entry(header: &str, body: &str) -> String 
     )
 }
 
-fn thinking_label(summary: bool) -> &'static str {
+pub(super) fn thinking_label(summary: bool) -> &'static str {
     if summary {
         "[Reasoning summary]"
     } else {

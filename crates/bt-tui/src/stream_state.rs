@@ -515,6 +515,9 @@ impl ChatApp {
     pub(super) fn rebuild_committed_history_from_transcript(&mut self) {
         self.committed_history_entries.clear();
         self.pending_history_entries.clear();
+        if self.reads.older.is_some() {
+            self.show_notice("Earlier messages available · /history older");
+        }
         self.printed_message_ids.clear();
         self.printed_tool_call_ids.clear();
         self.printed_operator_command_keys.clear();
@@ -523,9 +526,61 @@ impl ChatApp {
         self.queue_unprinted_scrollback_entries();
     }
 
-    pub(super) fn rebuild_committed_history_for_scrollback_reset(&mut self) {
-        self.rebuild_committed_history_from_transcript();
-        self.pending_history_entries.clear();
+    pub(super) fn restore_partial(&mut self, partial: bt_protocol::ChatPartialReply) {
+        self.mark_live_turn_start();
+        self.active_turn.live = true;
+        self.active_turn.turn_id = partial.event.turn_id;
+        self.active_turn.truncated_partial = partial.truncated;
+        let mut visible = String::new();
+        if self.show_reasoning {
+            for (summary, text) in [(false, partial.reasoning), (true, partial.summary)] {
+                if !text.is_empty() {
+                    visible.push_str(&format!(
+                        "{} {text}\n",
+                        message_render::thinking_label(summary)
+                    ));
+                }
+            }
+        }
+        visible.push_str(&partial.text);
+        self.active_turn.completion_text = partial.text;
+        self.push_streaming_assistant_text_now(
+            &visible,
+            self.show_reasoning,
+            self.transcript_density(),
+        );
+        if partial.truncated {
+            self.show_notice("Showing the start of a long reply until it finishes.");
+        }
+    }
+
+    pub(super) fn prepend_history(&mut self, page: LoadedTranscript) {
+        // Render just the new rows. Retain the live tail, printed IDs and
+        // stream cursor even if SSE delivered more work during this read.
+        let tail = std::mem::take(&mut self.committed_history_entries);
+        let entries = merged_rendered_transcript_entries(
+            &page.messages,
+            &page.message_seq_ids,
+            &page.operator_commands,
+            self.show_reasoning,
+            self.transcript_density(),
+            self.transcript_output_width.max(1),
+        );
+        let pending = self.pending_history_entries.len();
+        self.queue_transcript_entries(entries);
+        self.committed_history_entries.extend(tail);
+        self.pending_history_entries.truncate(pending);
+        if let Some(start) = &mut self.active_turn.message_start {
+            *start += page.messages.len();
+        }
+        if let Some(start) = &mut self.active_turn.command_start {
+            *start += page.operator_commands.len();
+        }
+        self.messages.splice(..0, page.messages);
+        self.message_seq_ids.splice(..0, page.message_seq_ids);
+        self.operator_commands.splice(..0, page.operator_commands);
+        self.reads.older = page.older;
+        self.refresh_tool_views();
     }
 
     pub(super) fn ensure_event_stream(&mut self) {
@@ -686,6 +741,7 @@ impl ChatApp {
                     // Each provider call produces its own canonical assistant message.
                     // The preceding call's prose stays in history on the other side of its tools.
                     self.active_turn.completion_text.clear();
+                    self.active_turn.truncated_partial = false;
                     self.start_stream_controller_if_needed();
                     self.set_task_status("Working", Some(format!("{provider} ({model})")));
                 }
@@ -735,6 +791,18 @@ impl ChatApp {
                 let mut live_output_changed = false;
 
                 for delta in &deltas {
+                    // A clipped prefix cannot be concatenated with later text.
+                    // Wait for the full assistant message to fill that gap.
+                    if self.active_turn.truncated_partial
+                        && matches!(
+                            delta,
+                            CompletionDelta::AppendText { .. }
+                                | CompletionDelta::AppendRefusal { .. }
+                                | CompletionDelta::AppendReasoning { .. }
+                        )
+                    {
+                        continue;
+                    }
                     if let Some(delta_text) = visible_streaming_delta_text(
                         delta,
                         self.show_reasoning,

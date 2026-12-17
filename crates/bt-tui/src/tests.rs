@@ -1326,12 +1326,12 @@ async fn editing_during_initial_load_cannot_answer_an_unseen_question() {
         let host = stalled_host(&mut app).await;
         let sid = app.session_id;
         app.load_initial_transcript();
-        // Hold both transcript pages open until after editing.
-        let mut pages = vec![];
-        for _ in 0..5 {
+        // Hold the chat window open until after editing.
+        let mut window = None;
+        for _ in 0..4 {
             let (path, mut socket) = accept_read(&host).await;
-            if path.contains("/page?") {
-                pages.push(socket);
+            if path.ends_with("/chat/window") {
+                assert!(window.replace(socket).is_none());
             } else {
                 respond_json(
                     &mut socket,
@@ -1348,14 +1348,11 @@ async fn editing_during_initial_load_cannot_answer_an_unseen_question() {
         app.poll_background().await.unwrap();
         assert_eq!(app.composer.input, "keep my draft");
         assert!(app.event_stream.is_none());
-        for mut socket in pages {
-            respond_json(
-                &mut socket,
-                &json!({"session_id":sid,"branch_id":app.branch_id,
-                "last_seq_id":12,"messages":[],"commands":[],"has_more_before":false}),
-            )
-            .await;
-        }
+        respond_json(
+            &mut window.expect("single window"),
+            &json!({"events":[],"context":[],"partial":null,"cursor":12,"older":null}),
+        )
+        .await;
         let (path, mut socket) = accept_read(&host).await;
         assert!(path.ends_with("/queue"));
         app.send_input().await.unwrap();
@@ -2254,14 +2251,15 @@ fn compose_scrollback_reset_lines_includes_banner_and_committed_history() {
 #[test]
 fn session_resume_reset_repaints_loaded_transcript_without_duplicate_append() {
     let mut app = test_app();
-    app.messages
-        .push(Message::text(Role::User, "summarize this project"));
-    app.message_seq_ids.push(Some(10));
-    app.messages
-        .push(assistant_message("Belltower is an agent harness."));
-    app.message_seq_ids.push(Some(11));
-
-    app.rebuild_committed_history_for_scrollback_reset();
+    app.apply_loaded_transcript(LoadedTranscript {
+        messages: vec![
+            Message::text(Role::User, "summarize this project"),
+            assistant_message("Belltower is an agent harness."),
+        ],
+        message_seq_ids: vec![Some(10), Some(11)],
+        last_event_id: Some(11),
+        ..Default::default()
+    });
 
     let reset = lines_to_text(&app.compose_scrollback_reset_lines());
     assert!(reset.contains("summarize this project"));
@@ -5789,8 +5787,8 @@ async fn local_branch_selection_replaces_history_and_discards_a_late_refresh() {
     let page = |seq, text: &str| LoadedTranscript {
         messages: vec![Message::text(Role::User, text)],
         message_seq_ids: vec![Some(seq)],
-        operator_commands: vec![],
         last_event_id: Some(seq),
+        ..Default::default()
     };
     app.apply_loaded_transcript(page(9, "Original branch"));
     app.pending_message_submissions
@@ -5839,94 +5837,159 @@ async fn local_branch_selection_replaces_history_and_discards_a_late_refresh() {
 }
 
 #[tokio::test]
-async fn sparse_commands_do_not_truncate_a_multi_page_transcript() {
-    use tokio::io::{AsyncBufReadExt, BufReader};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+async fn branch_window_opens_once_then_backfills_sparse_commands_without_rewinding_live_work() {
+    tokio::time::timeout(Duration::from_secs(5), backfill_sparse_history())
+        .await
+        .unwrap();
+}
+
+async fn backfill_sparse_history() {
     let mut app = test_app();
-    app.client = BelltowerClient::new_with_auth_token(
-        format!("http://{}/", listener.local_addr().unwrap())
-            .parse()
-            .unwrap(),
-        "fixture-token",
-    )
-    .unwrap();
-    let session_id = app.session_id;
-    let branch_id = app.branch_id;
+    let host = stalled_host(&mut app).await;
+    let sid = app.session_id;
+    let branch = app.branch_id;
     let server = tokio::spawn(async move {
-        loop {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut lines = BufReader::new(&mut socket).lines();
-            let request = lines.next_line().await.unwrap().unwrap();
-            while !lines.next_line().await.unwrap().unwrap().is_empty() {}
-            let path = request.split_whitespace().nth(1).unwrap();
-            let url = url::Url::parse(&format!("http://localhost{path}")).unwrap();
-            let param = |key| {
-                url.query_pairs()
-                    .find(|(name, _)| name == key)
-                    .map(|(_, v)| v.parse::<i64>().unwrap())
-            };
-            let before = param("before_seq").unwrap_or(252);
-            let start = (before - param("limit").unwrap()).max(2);
-            if url.path().ends_with("/messages/page") {
-                let messages = (start..before)
-                    .map(|seq_id| bt_protocol::SequencedMessageDto {
-                        seq_id,
-                        message: Message::text(Role::User, format!("Sample {seq_id}.")),
-                    })
-                    .collect();
-                respond_json(
-                    &mut socket,
-                    &bt_protocol::BranchMessagesPageResponse {
-                        session_id,
-                        branch_id,
-                        messages,
-                        oldest_seq_id: Some(start),
-                        newest_seq_id: Some(before - 1),
-                        has_more_before: start > 2,
-                        last_seq_id: Some(251),
-                    },
-                )
-                .await;
-            } else {
-                assert!(url.path().ends_with("/commands/page"));
-                let commands = vec![bt_protocol::RecordedOperatorCommandDto {
-                    seq_id: 1,
-                    occurred_at: OffsetDateTime::UNIX_EPOCH,
-                    command_type: "slash_command".into(),
-                    raw_input: "/help".into(),
-                    output: "Commands available.".into(),
-                    success: true,
-                }];
-                respond_json(
-                    &mut socket,
-                    &bt_protocol::BranchOperatorCommandsPageResponse {
-                        session_id,
-                        branch_id,
-                        commands,
-                        oldest_seq_id: Some(1),
-                        newest_seq_id: Some(1),
-                        has_more_before: false,
-                        last_seq_id: Some(251),
-                    },
-                )
-                .await;
+        let path = format!("/sessions/{sid}/branches/{branch}/chat/window");
+        for end in (1..=251).rev().step_by(48) {
+            let (request, mut socket) = accept_read(&host).await;
+            assert_eq!(
+                request,
+                if end == 251 {
+                    path.clone()
+                } else {
+                    format!("{path}?through={end}")
+                }
+            );
+            let start = (end - 47).max(1);
+            let mut events = Vec::new();
+            for seq in start..=end {
+                let payload = if seq == 1 {
+                    EventPayload::OperatorCommandRecorded {
+                        command_type: "slash_command".into(),
+                        raw_input: "/help".into(),
+                        output: "Commands available.".into(),
+                        success: true,
+                    }
+                } else {
+                    EventPayload::MessageAppended {
+                        message: Message::text(Role::User, format!("Sample {seq}.")),
+                    }
+                };
+                let mut row = json!(event(seq, payload));
+                row["session_id"] = json!(sid);
+                row["deferred"] = json!(false);
+                events.push(row);
             }
+            let older = (start > 1).then_some(start - 1);
+            let page = json!({"events":events,"context":[],"cursor":end,"older":older});
+            respond_json(&mut socket, &page).await;
         }
     });
-    let transcript = tokio::time::timeout(
-        Duration::from_secs(5),
-        super::load_full_transcript(app.client.clone(), session_id, branch_id),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    server.abort();
+    let transcript = super::load_transcript_window(app.client.clone(), sid, branch, None)
+        .await
+        .unwrap();
     app.apply_loaded_transcript(transcript);
-    assert_eq!(app.messages.len(), 250);
+    assert_eq!(app.messages.len(), 48);
+    app.pending_hard_clear = false;
+    app.handle_paste("unsent");
+    for _ in 0..48 {
+        app.browse_input_history(-1);
+    }
+    assert_eq!(app.composer.input, "Sample 204.");
+    app.browse_input_history(-1);
+    while app.messages.len() == 48 {
+        app.poll_older_history().await;
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(app.composer.input, "Sample 203.");
+    assert!(!app.pending_hard_clear);
+    for _ in 0..49 {
+        app.browse_input_history(1);
+    }
+    assert_eq!(app.composer.input, "unsent");
+    app.apply_stream_event(event(
+        263,
+        EventPayload::MessageAppended {
+            message: assistant_message("Live reply"),
+        },
+    ));
+    while app.reads.older.is_some() {
+        app.load_older_history(false);
+        app.poll_older_history().await;
+        tokio::task::yield_now().await;
+    }
+    server.await.unwrap();
+    assert_eq!(app.last_event_id, Some(263));
     assert_eq!(app.operator_commands.len(), 1);
     let printed = lines_to_text(&app.compose_scrollback_reset_lines());
     assert_eq!(printed.matches("Sample ").count(), 250);
+    assert_eq!(printed.matches("Live reply").count(), 1);
+    assert!(printed.find("Commands available.").unwrap() < printed.find("Sample 2.").unwrap());
     assert!(printed.find("Sample 2.").unwrap() < printed.find("Sample 251.").unwrap());
+}
+
+#[test]
+fn partial_window_merges_replay_once_even_when_the_snapshot_was_truncated() {
+    for truncated in [false, true] {
+        let mut app = test_app();
+        let chunk = |seq, text: &str| {
+            event(
+                seq,
+                EventPayload::CompletionChunk {
+                    llm_call_ordinal: Some(1),
+                    raw_chunk_index: None,
+                    deltas: vec![CompletionDelta::AppendText { text: text.into() }],
+                },
+            )
+        };
+        let mut source = json!(chunk(7, "Start "));
+        source["deferred"] = json!(false);
+        source["session_id"] = json!(app.session_id);
+        app.apply_loaded_transcript(LoadedTranscript {
+            last_event_id: Some(10),
+            partial: Some(bt_protocol::ChatPartialReply {
+                event: serde_json::from_value(source).unwrap(),
+                llm_call_ordinal: 1,
+                text: "Start ".into(),
+                reasoning: String::new(),
+                summary: String::new(),
+                truncated,
+            }),
+            ..Default::default()
+        });
+        assert_eq!(app.active_turn.completion_text, "Start ");
+        app.apply_stream_event(chunk(9, "ignored"));
+        app.apply_stream_event(chunk(12, "end."));
+        let canonical = if truncated {
+            "Start missing end."
+        } else {
+            "Start end."
+        };
+        app.apply_stream_event(event(
+            13,
+            EventPayload::CompletionFinished {
+                llm_call_ordinal: 1,
+                provider: "test".into(),
+                model: "local".into(),
+                serving_provider: None,
+                finish_reason: "Stop".into(),
+                usage: TokenUsage::unavailable(),
+                cost: None,
+                latency_ms: 1,
+            },
+        ));
+        app.apply_stream_event(event(
+            14,
+            EventPayload::MessageAppended {
+                message: assistant_message(canonical),
+            },
+        ));
+        let printed = lines_to_text(&app.compose_scrollback_reset_lines());
+        assert_eq!(printed.matches("Start").count(), 1, "{printed}");
+        assert_eq!(printed.matches("end.").count(), 1, "{printed}");
+        assert_eq!(printed.contains("missing"), truncated);
+        assert!(!printed.contains("ignored"));
+    }
 }
 
 #[tokio::test]

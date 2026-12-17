@@ -176,8 +176,8 @@ pub(super) const COMMAND_REGISTRY: &[CommandDef] = &[
     CommandDef {
         canonical: "history",
         aliases: &[],
-        args_hint: "[limit]",
-        description: "Show recent turns across all branches",
+        args_hint: "[limit|older]",
+        description: "Show recent turns or load older branch scrollback",
         surface: CommandSurface::SlashPrimary,
         allow_during_request: true,
     },

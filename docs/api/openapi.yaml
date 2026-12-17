@@ -1108,6 +1108,13 @@
       },
       "ChatWindowResponse": {
         "properties": {
+          "branch_summary": {
+            "description": "Handoff at the beginning of a branch transcript, outside the journal rows.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "context": {
             "description": "Out-of-window records. Merge by event_id in journal order.",
             "items": {
@@ -8477,6 +8484,68 @@
         "summary": "Activate a branch.",
         "tags": [
           "branches"
+        ]
+      }
+    },
+    "/sessions/{session_id}/branches/{branch_id}/chat/window": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "branch_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive upper journal sequence for backfill",
+            "in": "query",
+            "name": "through",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatWindowResponse"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Belltower error response"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Read the private branch window with full messages and operator commands.",
+        "tags": [
+          "transcript"
         ]
       }
     },

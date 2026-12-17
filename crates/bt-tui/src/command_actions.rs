@@ -209,6 +209,14 @@ impl ChatApp {
             },
             "history" => {
                 let limit = match parts.next() {
+                    Some("older") => {
+                        self.load_older_history(false);
+                        self.enqueue_recorded_command_output(
+                            trimmed,
+                            "Requested earlier chat history.".into(),
+                        );
+                        return Ok(());
+                    }
                     Some(value) => match value.parse::<usize>() {
                         Ok(limit) => limit,
                         Err(error) => {

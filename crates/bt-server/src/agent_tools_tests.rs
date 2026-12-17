@@ -769,7 +769,7 @@ async fn forked_task_recovers_only_recipient_work_after_reopening_and_repacking(
         .unwrap();
     let source_queue = sender
         .runtime
-        .chat_window(root, None)
+        .chat_window(root, None, None)
         .unwrap()
         .pending_queue_event_id
         .expect("the sender has a pending queue head");
@@ -833,7 +833,7 @@ async fn forked_task_recovers_only_recipient_work_after_reopening_and_repacking(
         token: Arc::new("test-token".into()),
     };
     let receiver = open(&fork.database);
-    let window = receiver.runtime.chat_window(root, None).unwrap();
+    let window = receiver.runtime.chat_window(root, None, None).unwrap();
     assert!(window.pending_queue_event_id.is_none());
     assert!(
         receiver

@@ -8183,6 +8183,22 @@ async fn inspect_resumed_mcp(change_destination: bool) {
                 && message.text_parts().collect::<String>() == "inspection contract complete")
     );
 
+    let window = client
+        .branch_chat_window(created.session.session_id, created.branch.branch_id, None)
+        .await
+        .expect("private transcript");
+    assert!(
+        window
+            .events
+            .iter()
+            .any(|e| e.payload["OperatorCommandRecorded"]["output"] == "status output")
+    );
+    assert!(window.events.iter().any(|event| {
+        event
+            .payload
+            .pointer("/MessageAppended/message/parts/0/ToolResult/result/output/stdout")
+            == Some(&serde_json::json!("approved"))
+    }));
     let commands = client
         .branch_operator_commands_page(
             created.session.session_id,
