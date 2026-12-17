@@ -549,22 +549,25 @@ impl BelltowerRuntime {
                 EventPayload::TurnStarted {
                     turn_id,
                     settings_revision_id,
+                    model,
                     ..
-                } => Some((turn_id, settings_revision_id)),
+                } => Some((turn_id, settings_revision_id, model)),
                 _ => None,
             });
         let origin = match parent_turn_id {
-            Some(id) => Some(turns.find(|(turn, _)| *turn == id).ok_or_else(|| {
+            Some(id) => Some(turns.find(|(turn, ..)| *turn == id).ok_or_else(|| {
                 bt_core::BelltowerError::InvalidState(
                     "parent turn does not belong to the selected branch".to_owned(),
                 )
             })?),
             None => turns.next_back(),
         };
-        let origin_turn_id = origin.map(|(id, _)| id);
+        let origin_turn_id = origin.as_ref().map(|(id, ..)| *id);
         let parent_session = match (&actor, origin) {
-            (SpawnActor::AgentTool { .. }, Some((_, revision))) => {
-                self.session_for_settings_revision(&parent_session, revision)?
+            (SpawnActor::AgentTool { .. }, Some((_, revision, model))) => {
+                let mut admitted = self.session_for_settings_revision(&parent_session, revision)?;
+                admitted.model_id.get_or_insert(model);
+                admitted
             }
             _ => parent_session,
         };

@@ -867,9 +867,13 @@ impl TurnOrchestrator<'_> {
                 let summarizing = std::sync::atomic::AtomicBool::new(false);
                 let summary_thinking = tokio::sync::OnceCell::new();
                 let preflight_future = async {
-                    let turn_session = self
+                    let mut turn_session = self
                         .runtime
                         .session_for_settings_revision(&request.session, settings_revision_id)?;
+                    if turn_session.model_id.is_none() {
+                        let (_,model) = self.runtime.admitted_turn_settings(turn_session.session_id, current_branch.branch_id, turn_id)?;
+                        turn_session.model_id = Some(model);
+                    }
                     let execution = self.runtime.execution_for_settings(&turn_session)?;
                     let tools = if !execution.tools_enabled { BuiltInToolRegistry::default() } else { tokio::select! {
                         tools = adapters.build_tool_registry(&turn_session, current_branch.branch_id) => tools?,

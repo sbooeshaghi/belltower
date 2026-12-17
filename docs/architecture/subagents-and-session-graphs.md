@@ -53,8 +53,10 @@ remain empty. Other chats and raw provider replay data are out of scope.
 
 An agent spawns children using the settings revision admitted for its turn,
 including the connection, model, serving route and tool mode. This also applies
-after an approval pause and restart. An operator spawning a child uses the latest
-settings and can select a different connection or model.
+after an approval pause and restart. If the revision uses a connection default,
+`turn.started` records the actual model. A later change to that default cannot
+redirect a resumed request or its child. An operator spawning a child uses
+the latest settings and can select a different connection or model.
 
 Cross-session communication is a typed mailbox, not transcript reconstruction.
 Each logical message commits one `Sent` event in the source session and one

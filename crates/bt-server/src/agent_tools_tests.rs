@@ -149,7 +149,8 @@ async fn spawn_agent_inherits_the_parent_connection_and_model() {
     assert_eq!(limits.max_cost_usd, Some(2.5));
     assert_eq!(limits.max_wall_clock_seconds, Some(60));
     assert_eq!(child.connection_id, parent.connection_id);
-    assert_eq!(child.model_id, parent.model_id);
+    let connection = state.runtime.connection(&parent.connection_id).unwrap();
+    assert_eq!(child.model_id.as_ref(), Some(&connection.default_model));
     assert_eq!(child.provider_endpoint, parent.provider_endpoint);
     assert_eq!(child.display_name.as_deref(), Some("independent-reviewer"));
     assert_eq!(

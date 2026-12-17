@@ -1727,6 +1727,36 @@ fn a_new_child_uses_the_updated_parent_model_and_route() {
     assert_eq!(child.connection_id, parent.connection_id);
     assert_eq!(child.model_id, parent.model_id);
     assert_eq!(child.provider_endpoint.as_deref(), Some("example/fast"));
+
+    let UserMessageAdmission::Started(turn) = runtime
+        .admit_user_message(&parent, &branch, Message::text(Role::User, "review"))
+        .unwrap()
+    else {
+        panic!("parent turn")
+    };
+    runtime
+        .update_session_settings(
+            root.session_id,
+            branch.branch_id,
+            None,
+            Some(Some("lab/other".into())),
+            None,
+            Some("example/slow".into()),
+        )
+        .unwrap();
+    let (agent_child, _, _) = runtime
+        .spawn_child_session_with_initial_objective(
+            root.session_id,
+            branch.branch_id,
+            Some(turn.turn_id()),
+            "Review on the admitted route".into(),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(agent_child.model_id, parent.model_id);
+    assert_eq!(agent_child.provider_endpoint, parent.provider_endpoint);
 }
 
 #[test]
