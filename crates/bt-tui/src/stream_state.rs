@@ -235,14 +235,13 @@ impl ChatApp {
         self.active_turn.revision = self.active_turn.revision.wrapping_add(1);
     }
 
-    fn complete_tool_active_cell(&mut self, result: ToolResultEnvelope) -> bool {
-        let result_call_id = result.call_id.clone();
-        if self
+    fn complete_tool_active_cell(&mut self, result: &ToolResultEnvelope) {
+        if !self
             .active_turn
             .committed_tool_result_call_ids
-            .contains(&result_call_id)
+            .insert(result.call_id.clone())
         {
-            return false;
+            return;
         }
         self.record_turn_work_activity();
         let call_id = result.call_id.to_string();
@@ -275,18 +274,13 @@ impl ChatApp {
                     result.tool_name.clone(),
                     call_id,
                     None,
-                    Some(result),
+                    Some(result.clone()),
                 )));
-            updated = true;
         }
 
-        self.active_turn
-            .committed_tool_result_call_ids
-            .insert(result_call_id);
         self.active_turn.revision = self.active_turn.revision.wrapping_add(1);
-        let flushed = self.drain_tool_frontier_and_resume_assistant_stream();
-        let deferred = self.flush_deferred_canonical_assistant_text();
-        updated || flushed || deferred
+        self.drain_tool_frontier_and_resume_assistant_stream();
+        self.flush_deferred_canonical_assistant_text();
     }
 
     fn handle_ask_signal(
@@ -317,9 +311,6 @@ impl ChatApp {
             return false;
         }
         let call_id = ToolCallId::new(call.call_id.clone());
-        if self.printed_tool_call_ids.contains(&call_id.to_string()) {
-            return true;
-        }
         if self
             .active_turn
             .committed_tool_result_call_ids
@@ -341,36 +332,19 @@ impl ChatApp {
     }
 
     fn reconcile_canonical_tool_result(&mut self, result: &ToolResultEnvelope) -> bool {
+        self.clear_pending_tool(&result.call_id);
         if is_ask_tool(&result.tool_name) {
             self.request_queue_refresh_now();
-            self.clear_pending_tool(&result.call_id);
             return false;
         }
-        if self
-            .printed_tool_call_ids
-            .contains(&result.call_id.to_string())
-        {
-            return true;
-        }
-        if self
-            .active_turn
-            .committed_tool_result_call_ids
-            .contains(&result.call_id)
-        {
-            return true;
-        }
-        self.clear_pending_tool(&result.call_id);
-        self.active_turn
-            .streaming_tool_arguments
-            .remove(&result.call_id);
-        self.complete_tool_active_cell(result.clone())
+        self.complete_tool_active_cell(result);
+        true
     }
 
     fn active_or_committed_tool_call(&self, call_id: &ToolCallId) -> bool {
         self.active_turn
             .committed_tool_result_call_ids
             .contains(call_id)
-            || self.printed_tool_call_ids.contains(&call_id.to_string())
             || self
                 .active_turn
                 .cells
@@ -519,7 +493,6 @@ impl ChatApp {
             self.show_notice("Earlier messages available · /history older");
         }
         self.printed_message_ids.clear();
-        self.printed_tool_call_ids.clear();
         self.printed_operator_command_keys.clear();
         self.reconcile_loaded_tool_messages_with_live_cells();
         self.flush_complete_tool_cells_before_loaded_assistant();
@@ -739,8 +712,10 @@ impl ChatApp {
                 } else {
                     self.mark_live_turn_start();
                     self.active_turn.live = true;
-                    // Each provider call produces its own canonical assistant message.
-                    // The preceding call's prose stays in history on the other side of its tools.
+                    // Provider tool IDs are local to a completion. Commit any
+                    // grouped exploration before the next call can reuse them.
+                    self.flush_complete_active_cells();
+                    self.active_turn.committed_tool_result_call_ids.clear();
                     self.active_turn.completion_text.clear();
                     self.active_turn.truncated_partial = false;
                     self.start_stream_controller_if_needed();
@@ -1035,7 +1010,7 @@ impl ChatApp {
                 }
                 self.request_queue_refresh();
                 self.clear_pending_tool(&call_id);
-                self.complete_tool_active_cell(result);
+                self.complete_tool_active_cell(&result);
                 self.set_task_status("Working", None);
             }
             EventPayload::SessionCancelled { reason } => {

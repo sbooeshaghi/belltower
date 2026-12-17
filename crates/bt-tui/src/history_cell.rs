@@ -296,13 +296,6 @@ impl ToolExplorationHistoryCell {
         self.entries.iter().any(|entry| entry.call_id == call_id)
     }
 
-    pub(super) fn call_ids(&self) -> Vec<String> {
-        self.entries
-            .iter()
-            .map(|entry| entry.call_id.clone())
-            .collect()
-    }
-
     pub(super) fn append_or_update(
         &mut self,
         tool_name: String,

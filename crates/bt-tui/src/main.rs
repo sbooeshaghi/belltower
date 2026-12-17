@@ -674,7 +674,6 @@ struct ChatApp {
     pending_history_entries: VecDeque<HistoryEntry>,
     committed_history_entries: Vec<HistoryEntry>,
     printed_message_ids: BTreeSet<String>,
-    printed_tool_call_ids: BTreeSet<String>,
     printed_operator_command_keys: BTreeSet<String>,
     last_refresh: Instant,
     last_metadata_refresh: Instant,
@@ -753,13 +752,6 @@ impl ActiveCell {
         match self {
             Self::Tool(_) => true,
             Self::Exploration(_) => true,
-        }
-    }
-
-    fn call_ids(&self) -> Vec<String> {
-        match self {
-            Self::Tool(cell) => vec![cell.call_id.clone()],
-            Self::Exploration(cell) => cell.call_ids(),
         }
     }
 }
