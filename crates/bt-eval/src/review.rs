@@ -136,17 +136,29 @@ pub async fn grade(
         "You are an independent grader subagent. You have no tools and must evaluate only the frozen evidence.\n{}\nFROZEN EVIDENCE:\n{packet}",
         grading_prompt(&evidence.task)?
     );
-    let before = client
-        .session_messages(session.session_id)
-        .await?
-        .messages
-        .len();
     let input = bt_core::Message::text(bt_core::Role::User, prompt);
     let status = runner::dispatch(client, &session, input.clone(), timeout).await?;
-    let messages = client.session_messages(session.session_id).await?.messages;
-    let raw = runner::answer(messages.get(before..).unwrap_or(&[]));
     let events = client.all_session_events(session.session_id).await?;
-    let expected = messages.get(before).and_then(|admitted| {
+    // The child is dedicated to one assessment. Do not let a subsequent
+    // answer borrow the first turn's evidence or completion status.
+    let mut turns = events.iter().filter_map(|event| match event.payload {
+        bt_core::EventPayload::TurnStarted { turn_id, .. } => Some(turn_id),
+        _ => None,
+    });
+    let turn = turns.next().filter(|_| turns.next().is_none());
+    let messages: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.payload {
+            bt_core::EventPayload::MessageAppended { message }
+                if turn.is_some() && event.turn_id == turn =>
+            {
+                Some(message.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    let raw = runner::answer(&messages);
+    let expected = messages.first().and_then(|admitted| {
         // Only the verified participant can differ from what the grader sent.
         let mut expected = input;
         expected.participant.clone_from(&admitted.participant);
@@ -155,7 +167,8 @@ pub async fn grade(
     let evidence_delivered = expected.is_some_and(|expected| {
         events.iter().any(|event| match &event.payload {
             bt_core::EventPayload::TurnContextManifestRecorded { manifest }
-                if !bt_core::is_context_maintenance(manifest.llm_call_ordinal) =>
+                if event.turn_id == turn
+                    && !bt_core::is_context_maintenance(manifest.llm_call_ordinal) =>
             {
                 manifest
                     .request

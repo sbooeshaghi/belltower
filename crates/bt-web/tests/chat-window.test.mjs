@@ -363,3 +363,13 @@ test('a skipped or resumed sibling cannot dismiss another pending approval', () 
   assert.equal(rows[0].result, done);
   assert.equal(rows[1].type, 'result');
 });
+
+test('an unlinked result on a fork never claims the parent branch request', () => {
+  const call = {call_id:'reused', tool_name:'shell'};
+  const request = event(1, {ToolCallRequested:call});
+  const orphan = {...event(2, {ToolExecutionFinished:call}), branch_id:'fork'};
+  const result = event(3, {ToolExecutionFinished:call});
+  const rows = conversation([request, orphan, result]).flatMap(block => block.items || []);
+  assert.equal(rows[0].result, result);
+  assert.equal(rows[1].event, orphan);
+});

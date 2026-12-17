@@ -644,17 +644,15 @@ fn rebuild_active_turn_projection(connection: &Connection) -> rusqlite::Result<(
 fn rebuild_turn_projection(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch("BEGIN IMMEDIATE")?;
     let result = (|| {
-        let events = {
-            let mut statement =
-                connection.prepare("SELECT seq_id, event_json FROM events ORDER BY seq_id ASC")?;
-            let rows = statement.query_map([], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-        };
-
+        // Fold the journal one row at a time. Long histories can contain
+        // substantially more provider evidence than the derived summaries.
+        let mut statement =
+            connection.prepare("SELECT seq_id, event_json FROM events ORDER BY seq_id ASC")?;
+        let mut rows = statement.query([])?;
         let mut turns: HashMap<(String, String), bt_core::TurnInspection> = HashMap::new();
-        for (seq_id, event_json) in events {
+        while let Some(row) = rows.next()? {
+            let seq_id: i64 = row.get(0)?;
+            let event_json: String = row.get(1)?;
             let event: EventEnvelope = serde_json::from_str(&event_json)
                 .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
             let Some(turn_id) = crate::turn_projection::projected_turn_id(&event) else {

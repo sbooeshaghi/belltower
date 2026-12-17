@@ -3229,19 +3229,20 @@ fn assert_recovered_prompt(
         .iter()
         .filter(|e| e.turn_id == Some(turn))
         .collect();
-    assert!(events.iter().any(
-        |e| matches!(&e.payload, EventPayload::TurnFinished { status, .. } if status == expected)
-    ));
-    assert!(events.iter().any(|e| match &e.payload {
-        EventPayload::ToolApprovalRequested { .. } => expected == "awaiting_approval",
-        EventPayload::ToolCallRequested { tool_name, .. } =>
-            expected == "awaiting_input" && tool_name == "ask",
+    assert!(
+        events
+            .iter()
+            .any(|e| e.payload["TurnFinished"]["status"] == expected)
+    );
+    assert!(events.iter().any(|e| match expected {
+        "awaiting_approval" => e.payload.get("ToolApprovalRequested").is_some(),
+        "awaiting_input" => e.payload["ToolCallRequested"]["tool_name"] == "ask",
         _ => false,
     }));
     assert!(
         !events
             .iter()
-            .any(|e| matches!(e.payload, EventPayload::ToolExecutionFinished { .. }))
+            .any(|e| e.payload.get("ToolExecutionFinished").is_some())
     );
 }
 

@@ -111,8 +111,9 @@ export function conversation(events, display = id => id, reportSources, queueHea
     const tag = kind(event);
     const data = event.payload[tag];
     const request = event.attributes?.['tool.request_event_id'];
+    const wireKey = data.call_id == null ? null : JSON.stringify([event.branch_id, data.call_id]);
     const invocation = event.attributes?.['tool.not_started'] ? null
-      : request ? requests.get(request) : calls.get(data.call_id);
+      : request ? requests.get(request) : calls.get(wireKey);
     const maintenance = isContextMaintenance(data.llm_call_ordinal);
     if (data.llm_call_ordinal != null && !maintenance) ordinals.set(event.turn_id, data.llm_call_ordinal);
     if (event.turn_id && data.model && !maintenance && ['CompletionRequested','CompletionFinished','TurnStarted'].includes(tag)) {
@@ -167,7 +168,7 @@ export function conversation(events, display = id => id, reportSources, queueHea
     } else if (tag === 'ToolCallRequested') {
       const call = {type:'tool', event, data};
       requests.set(event.event_id, call);
-      calls.set(data.call_id, calls.has(data.call_id) ? null : call);
+      calls.set(wireKey, calls.has(wireKey) ? null : call);
       work(call);
     } else if (tag === 'ToolExecutionFinished') {
       const call = invocation;
@@ -176,7 +177,7 @@ export function conversation(events, display = id => id, reportSources, queueHea
       } else {
         work({type:'result', event, data});
       }
-      if (call) calls.delete(data.call_id);
+      if (call && calls.get(wireKey) === call) calls.delete(wireKey);
     } else if (tag === 'ToolApprovalResolved' && data.decision.Approved?.source?.kind === 'policy' && invocation) {
       invocation.policyApproval = event;
     } else if (tag === 'ToolApprovalRequested' || tag === 'ToolApprovalResolved') {
