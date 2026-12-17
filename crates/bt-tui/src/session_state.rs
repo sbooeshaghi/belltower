@@ -100,9 +100,7 @@ impl ChatApp {
                 self.last_queue_refresh = Instant::now();
                 self.apply_metadata(metadata);
                 // Never reinterpret an early Enter as an answer or approval.
-                if submitted.is_some() && self.prompt_seq().is_some() {
-                    self.bottom_shell.prompt_selection = None;
-                } else if submitted.as_ref() == Some(&self.composer.input) {
+                if self.prompt_seq().is_none() && submitted.as_ref() == Some(&self.composer.input) {
                     self.send_input().await?;
                 }
             }
@@ -329,10 +327,8 @@ impl ChatApp {
         self.queue_inspection = Some(inspection);
         let prompt = self.prompt_seq();
         if previous_prompt != prompt {
-            // Only an initial question can preselect a choice. Enter alone
-            // must never approve a tool or answer a replacement question.
-            self.bottom_shell.prompt_selection =
-                (previous_prompt.is_none() && self.pending_approvals.is_empty()).then_some(0);
+            // An Enter already in flight must never choose an unseen answer or approval.
+            self.bottom_shell.prompt_selection = None;
         }
         if question != self.pending_inputs.first().map(|p| p.request_seq) {
             self.change_question_draft(!self.pending_inputs.is_empty());

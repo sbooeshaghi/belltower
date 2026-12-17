@@ -2953,8 +2953,11 @@ fn question_panel_uses_canonical_queue_inspection() {
     let panel = render_bottom_panel(&app);
     let text = lines_to_text(&panel.lines);
     assert_eq!(panel.kind, BottomSurfaceKind::Question);
-    assert!(text.contains("Question 1/1"));
+    assert!(text.contains("Use ↑/↓"));
     assert!(text.contains("Pick a mode"));
+    assert!(!text.contains("› 1.  fast"));
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    let text = lines_to_text(&render_bottom_panel(&app).lines);
     assert!(text.contains("› 1.  fast"));
     assert!(text.contains("2.  safe"));
     assert!(text.contains("enter to submit answer"));
@@ -3042,7 +3045,10 @@ fn question_choice_selection_uses_arrow_keys() {
         }],
     });
 
-    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    let down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
+    app.handle_key(down);
+    assert_eq!(app.selected_question_choice().as_deref(), Some("fast"));
+    app.handle_key(down);
 
     let panel = render_bottom_panel(&app);
     let text = lines_to_text(&panel.lines);
@@ -3083,6 +3089,9 @@ async fn question_drafts_stay_with_the_displayed_prompt() {
     app.flush_pending_escape_prefix_if_expired(
         Instant::now() + ESCAPE_PREFIX_TIMEOUT + Duration::from_millis(1),
     );
+    app.send_input().await.unwrap();
+    assert!(app.pending_send.is_none());
+    app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     app.handle_paste("my answer");
     app.apply_queue_inspection(queue.clone());
