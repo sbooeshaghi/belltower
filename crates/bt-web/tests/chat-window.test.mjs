@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {applyQueueWindow, bindChatSearch, materializeOnOpen, mergeChatEvents, queueRetryButton, refreshQueueAnchor, sessionChat, snapshotPartial} from '../src/workspace/chat-window.mjs';
+import {applyQueueWindow, bindChatSearch, materializeOnOpen, mergeChatEvents, queueNeedsRefresh, queueRetryButton, refreshQueueAnchor, sessionChat, snapshotPartial} from '../src/workspace/chat-window.mjs';
 import {appendChunk, conversation} from '../src/workspace/thread.mjs';
 
 function event(seq_id, payload, deferred) {
@@ -134,13 +134,69 @@ test('the pending queue anchor offers retry after failure until its resolution a
   assert.equal(conversation([enqueued, failed, resolved])[0].canDispatch, undefined);
 });
 
-test('a second failure restores the next out-of-window FIFO head without changing navigation or replay', async t => {
+function mockButtonDocument(t) {
   const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
   globalThis.document = {createElement:() => new EventTarget()};
   t.after(() => {
     if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
     else delete globalThis.document;
   });
+}
+
+test('renewing a limit allows one explicit dispatch of the idle FIFO head, including after reopen', async t => {
+  mockButtonDocument(t);
+  const start = event(1, {TurnStarted:{}});
+  const queued = event(2, {SessionQueuedMessageEnqueued:{message:{participant:'Pat'}}});
+  const finished = event(3, {TurnFinished:{status:'completed'}});
+  const view = {events:[start, queued, finished], cursor:3, eventIds:new Set([queued.event_id])};
+  const window = {context:[queued], events:[finished], cursor:3, pending_queue_event_id:queued.event_id};
+  assert.equal(queueNeedsRefresh(view, start), false);
+  assert.equal(queueNeedsRefresh(view, queued), false);
+  assert.equal(queueNeedsRefresh(view, finished), true);
+  applyQueueWindow(view, window);
+  const attempts = [], errors = [];
+  let limited = true;
+  const live = {async json(path) {
+    attempts.push(path);
+    if (limited) throw new Error('Budget exhausted');
+  }};
+  const send = () => queueRetryButton(conversation(view.events, undefined, undefined, view.queueHead)[1],
+    live, view, message => errors.push(message));
+  const button = send();
+  button.dispatchEvent(new Event('click'));
+  await Promise.resolve();
+  assert.deepEqual(errors, ['Budget exhausted']);
+  assert.equal(button.disabled, false);
+  limited = false;
+  assert.equal(attempts.length, 1);
+  button.dispatchEvent(new Event('click'));
+  send().dispatchEvent(new Event('click'));
+  await Promise.resolve();
+  button.dispatchEvent(new Event('click'));
+  assert.deepEqual(attempts, Array(2).fill('/sessions/chat/queue/event-2/dispatch'));
+  assert.equal(queueNeedsRefresh(view, event(4, {SessionQueuedMessageResolved:{queue_event_id:queued.event_id, outcome:'Dispatched'}})), false);
+  queueNeedsRefresh(view, event(5, {TurnStarted:{}}));
+  assert.equal(applyQueueWindow(view, window), false);
+  assert.equal(send(), null);
+  button.dispatchEvent(new Event('click'));
+  assert.equal(attempts.length, 2);
+
+  for (const [terminal, allowed] of [
+    [{status:'completed'}, true],
+    [{status:'cancelled', finish_reason:'BudgetExhausted'}, true],
+    [{status:'cancelled', finish_reason:'Cancelled'}, false],
+    [{status:'awaiting_approval'}, false],
+    [{status:'awaiting_input'}, false]
+  ]) {
+    const reopened = {events:[queued], eventIds:new Set([queued.event_id]), cursor:3};
+    applyQueueWindow(reopened, {...window, events:[event(3, {TurnFinished:terminal})]});
+    assert.equal(reopened.queueHead, allowed ? queued.event_id : null);
+  }
+  assert.equal(attempts.length, 2, 'opening a chat must not send anything');
+});
+
+test('a second failure restores the next out-of-window FIFO head without changing navigation or replay', async t => {
+  mockButtonDocument(t);
   const queued = seq => event(seq, {SessionQueuedMessageEnqueued:{message:{participant:'Pat'}}}, false);
   const first = queued(1), next = queued(2);
   const fail = seq => event(seq, {TurnFinished:{status:'failed'}});

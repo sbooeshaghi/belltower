@@ -214,10 +214,8 @@ export function conversation(events, display = id => id, reportSources, queueHea
     Object.assign(item, messageContent(item.event.payload.SessionQueuedMessageEnqueued.message),
       {type:'message', queued:paused ? 'Queued · waiting after failure' : 'Queued'});
   }
-  if (paused) {
-    const head = queueHead === undefined ? pending.values().next().value : pending.get(queueHead);
-    if (head) head.canDispatch = true;
-  }
+  const head = queueHead === undefined ? paused && pending.values().next().value : pending.get(queueHead);
+  if (head) head.canDispatch = true;
   return blocks;
 }
 
