@@ -72,7 +72,7 @@ pub struct TitleUsage {
 pub struct TaskUsage {
     /// Directory metadata only. Never included in the task total or offline evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title_usage: Option<TitleUsage>,
+    pub title_usage: Option<Box<TitleUsage>>,
     pub root_session_id: SessionId,
     pub total: SessionUsageSummary,
     pub sessions: Vec<TaskSessionUsage>,

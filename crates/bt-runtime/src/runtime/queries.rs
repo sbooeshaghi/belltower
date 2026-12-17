@@ -127,7 +127,7 @@ impl BelltowerRuntime {
     pub fn task_usage(&self, session_id: SessionId) -> Result<bt_core::TaskUsage> {
         self.usage_report(|reader| {
             let (mut task, updates) = reader.task_usage_snapshot(session_id)?;
-            task.title_usage = reader.title_usage(task.root_session_id)?;
+            task.title_usage = reader.title_usage(task.root_session_id)?.map(Box::new);
             Ok((task, updates))
         })
     }

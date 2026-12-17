@@ -8,7 +8,7 @@ mod telemetry;
 
 pub(crate) use telemetry::{
     correlate_raw_diff_events, render_raw_diff_output, render_raw_output, render_usage_output,
-    turn_event_matches,
+    title_notice, turn_event_matches,
 };
 
 use bt_core::{

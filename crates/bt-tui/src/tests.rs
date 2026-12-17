@@ -4727,6 +4727,14 @@ fn usage_distinguishes_task_charges_from_a_single_session() {
         turns: vec![],
     };
     let output = super::render_usage_output(&task, &execution, 5);
+    let title = bt_core::TitleUsage {
+        model: "title-only-model".into(),
+        tokens: Some(5),
+        cost: Default::default(),
+    };
+    assert!(super::command_render::title_notice(&title).contains("title-only-model"));
+    task.title_usage = Some(Box::new(title));
+    assert_eq!(super::render_usage_output(&task, &execution, 5), output);
     let mut lines = output.lines();
     let summary = lines.next().unwrap();
     assert!(summary.contains("48+ tokens"));

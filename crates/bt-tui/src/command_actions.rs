@@ -1008,7 +1008,10 @@ impl ChatApp {
             .map_err(|error| error.to_string())?;
             let output = render_usage_output(&task, &response.inspection, limit);
             record_slash_command(&client, session_id, branch_id, &raw, output, true).await?;
-            Ok(CommandOutcome::Quiet)
+            Ok(match &task.title_usage {
+                Some(title) => CommandOutcome::Notice(command_render::title_notice(title)),
+                None => CommandOutcome::Quiet,
+            })
         });
     }
 

@@ -110,6 +110,8 @@ async fn generate(
     }).await.ok()?;
     let mut title = String::new();
     let mut stopped = false;
+    // A rejected suggestion can still incur a charge in a trailing usage frame.
+    let mut valid = true;
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.ok()?;
         // Drop an error response before the interactive transport can retry it.
@@ -142,12 +144,13 @@ async fn generate(
                 } => {
                     stopped = true;
                 }
-                _ => return None,
+                _ => valid = false,
             }
         }
     }
     let name = title.trim().trim_matches(['"', '“', '”']).trim();
-    (stopped
+    (valid
+        && stopped
         && !name.is_empty()
         && name.chars().count() <= 56
         && !name.chars().any(char::is_control))

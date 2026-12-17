@@ -805,6 +805,62 @@ async fn unnamed_chats_share_project_files_and_rename_without_changing_identity(
 }
 
 #[tokio::test]
+async fn truncated_title_keeps_trailing_usage_but_never_renames_chat() {
+    let provider = spawn_mock_interrupt_provider(0, &["Truncated", "Truncated"]).await;
+    let server = spawn_server(config_for_mock_provider(&provider.base_url)).await;
+    let api = api_client(&server);
+    let text = "My question";
+    let created = api
+        .create_session(
+            &serde_json::from_value(json!({
+                "project_root":server.project_root, "connection_id":"local",
+                "model_id":"limited-title", "display_name":text
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let id = created.session.session_id;
+    server
+        .request(
+            &Client::new(),
+            Method::POST,
+            &format!("sessions/{id}/message?auto_title=true"),
+        )
+        .json(&SendMessageRequest {
+            branch_id: created.branch.branch_id,
+            message: Message::text(Role::User, text),
+        })
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    settle(&api, id).await;
+    tokio::time::timeout(std::time::Duration::from_secs(4), async {
+        while api
+            .task_usage(id)
+            .await
+            .unwrap()
+            .title_usage
+            .and_then(|t| t.tokens)
+            != Some(15)
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        api.list_chats().await.unwrap().sessions[0]
+            .display_name
+            .as_deref(),
+        Some(text)
+    );
+    assert_eq!(provider.requests.as_ref().unwrap().lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn suggested_chat_title_is_once_only_and_stays_out_of_the_journal() {
     let answers = ["First title", "Second title"];
     let provider = spawn_mock_interrupt_provider(0, &answers).await;
@@ -12331,12 +12387,22 @@ async fn steer_during_in_flight_turn_runs_a_follow_up_turn() {
     let second_messages = requests[1]["messages"]
         .as_array()
         .expect("second request messages");
-    assert!(second_messages.iter().any(|message| {
-        message["role"] == "user"
-            && (message["content"] == "answer in one sentence"
-                || (message["content"].is_array()
-                    && message["content"][0]["text"] == "answer in one sentence"))
-    }));
+    let follow_up = second_messages
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "user")
+        .unwrap();
+    let content = &follow_up["content"];
+    let rendered = match content.as_str() {
+        Some(text) => text.to_owned(),
+        None => content
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|part| part["text"].as_str().unwrap())
+            .collect(),
+    };
+    assert_eq!(rendered, "[operator] answer in one sentence");
 }
 
 #[tokio::test]
@@ -13422,17 +13488,20 @@ async fn interrupt_provider(delay_ms: u64, responses: &[&str], overload: bool) -
             .get(request_index)
             .cloned()
             .unwrap_or_else(|| format!("response-{request_index}"));
-        let mut events = vec![
-            Event::default().data(format!(
-                "{{\"choices\":[{{\"delta\":{{\"reasoning\":\"fixture reasoning\",\"content\":\"{text}\"}},\"finish_reason\":\"stop\"}}]}}"
-            )),
-
-        ];
-
-        if payload["messages"][0]["content"]
+        let title = payload["messages"][0]["content"]
             .as_str()
-            .is_some_and(|s| s.contains("short chat title"))
-        {
+            .is_some_and(|s| s.contains("short chat title"));
+        let limited = title && payload["model"] == "limited-title";
+        let mut events = vec![
+            Event::default().data(
+                json!({"choices":[{
+                    "delta":{"reasoning":"fixture reasoning","content":text},
+                    "finish_reason":if limited {"length"} else {"stop"}
+                }]})
+                .to_string(),
+            ),
+        ];
+        if title {
             events.push(Event::default().data(r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}"#));
         }
         events.push(Event::default().data("[DONE]"));
