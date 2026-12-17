@@ -89,8 +89,11 @@ enum CommandSet {
     Session(SessionArgs),
     Eval(eval::EvalArgs),
     Setup(SetupArgs),
-    /// Sign in with ORCID. Use --device-auth over SSH.
+    /// Sign in with ORCID or check the current sign-in with login status.
     Login {
+        #[arg(value_parser = ["status"], conflicts_with = "device_auth")]
+        action: Option<String>,
+        /// Show a code to approve on another device without opening a browser.
         #[arg(long)]
         device_auth: bool,
     },
@@ -393,8 +396,35 @@ struct StatusArgs {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> std::process::ExitCode {
+    use std::process::ExitCode;
     let cli = Cli::parse();
+    let json = matches!(&cli.command, Some(CommandSet::Run(args)) if args.json);
+    let status = matches!(
+        &cli.command,
+        Some(CommandSet::Login {
+            action: Some(_),
+            ..
+        })
+    );
+    match dispatch(cli).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            if json {
+                let envelope = bt_protocol::ErrorEnvelope::from_core(&error);
+                eprintln!("{}", serde_json::json!({"error": envelope}));
+            } else {
+                eprintln!("Error: {error}");
+            }
+            if status && !matches!(error, BelltowerError::LoginRequired) {
+                return ExitCode::from(2);
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn dispatch(cli: Cli) -> Result<()> {
     let mut command = cli.command.unwrap_or(CommandSet::Chat(ChatArgs::default()));
     if cli.native {
         match &mut command {
@@ -691,16 +721,18 @@ fn default_database_path() -> PathBuf {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum LaunchNoticeTarget {
-    Stdout,
-    Stderr,
+enum LaunchMode {
+    Chat,
+    Run,
+    Json,
 }
 
-impl LaunchNoticeTarget {
+impl LaunchMode {
     fn emit(self, message: impl AsRef<str>) {
         match self {
-            Self::Stdout => println!("{}", message.as_ref()),
-            Self::Stderr => eprintln!("{}", message.as_ref()),
+            Self::Chat => println!("{}", message.as_ref()),
+            Self::Run => eprintln!("{}", message.as_ref()),
+            Self::Json => (),
         }
     }
 }
@@ -748,8 +780,7 @@ async fn run_chat_mode(args: ChatArgs, launch_mode: TuiLaunchMode) -> Result<()>
     if !args.native && launcher::service_available() {
         launcher::run_service("ensure", None)?;
     }
-    let mut launch =
-        prepare_runtime(args.clone(), None, "belltower", LaunchNoticeTarget::Stdout).await?;
+    let mut launch = prepare_runtime(args.clone(), None, "belltower", LaunchMode::Chat).await?;
     let args = ChatArgs {
         connection: Some(launch.connection_id.clone()),
         ..args
@@ -781,7 +812,7 @@ async fn prepare_runtime(
     args: ChatArgs,
     model: Option<&str>,
     trace_name: &'static str,
-    notice_target: LaunchNoticeTarget,
+    mode: LaunchMode,
 ) -> Result<PreparedLaunch> {
     let mut trace = StartupTrace::from_env(trace_name);
     trace.mark("launcher.start");
@@ -815,7 +846,7 @@ async fn prepare_runtime(
         .unwrap_or_else(|| config.defaults.default_connection.clone());
     trace.mark(format!("connection.selected.{connection_id}"));
 
-    if matches!(notice_target, LaunchNoticeTarget::Stderr) {
+    if matches!(mode, LaunchMode::Run | LaunchMode::Json) {
         (config, connection_id) = prepare_run_connection(
             config,
             connection_id,
@@ -823,13 +854,12 @@ async fn prepare_runtime(
             args.no_setup,
             model,
             &mut trace,
-            notice_target,
+            mode,
         )
         .await?;
     }
-    let managed_chat = !args.native
-        && matches!(notice_target, LaunchNoticeTarget::Stdout)
-        && launcher::service_available();
+    let managed_chat =
+        !args.native && matches!(mode, LaunchMode::Chat) && launcher::service_available();
     let host = if managed_chat {
         "127.0.0.1"
     } else {
@@ -887,7 +917,7 @@ async fn prepare_runtime(
         } else if workspace_helper_mode == WorkspaceHelperMode::CargoRun {
             let fresh_port = pick_unused_port(&config.server.host)?;
             server_url = format!("http://{}:{}/", config.server.host, fresh_port);
-            notice_target.emit(format!(
+            mode.emit(format!(
                     "Launching a fresh workspace server at {server_url} so current bt-server changes are active. The first build can take a little while."
                 ));
             Some((fresh_port, "fresh_workspace"))
@@ -895,7 +925,7 @@ async fn prepare_runtime(
             trace.mark("server.default_auth.done.incompatible");
             let fresh_port = pick_unused_port(&config.server.host)?;
             server_url = format!("http://{}:{}/", config.server.host, fresh_port);
-            notice_target.emit(format!(
+            mode.emit(format!(
                     "Running server at {default_server_url} is not compatible with the current auth token. Launching a compatible workspace server at {server_url}."
                 ));
             Some((fresh_port, "compatible_workspace"))
@@ -903,11 +933,11 @@ async fn prepare_runtime(
     } else {
         trace.mark("server.default_health.done.unhealthy");
         if workspace_helper_mode == WorkspaceHelperMode::CargoRun {
-            notice_target.emit(format!(
+            mode.emit(format!(
                     "Starting workspace bt-server at {server_url}. The first build can take a little while."
                 ));
         } else if should_prefer_workspace_helpers() {
-            notice_target.emit(format!(
+            mode.emit(format!(
                 "Starting built workspace bt-server at {server_url}."
             ));
         }
@@ -939,14 +969,14 @@ async fn prepare_run_connection(
     no_setup: bool,
     model: Option<&str>,
     trace: &mut StartupTrace,
-    notice_target: LaunchNoticeTarget,
+    mode: LaunchMode,
 ) -> Result<(BelltowerConfig, ConnectionId)> {
     let mut connection = find_connection(&config, &connection_id)?;
     if !connection_supported(connection) {
         if explicit_connection || no_setup {
             return Err(unsupported_connection_belltower_error(connection));
         }
-        notice_target.emit(format!(
+        mode.emit(format!(
             "Default connection `{}` is not runnable yet. Launching setup so you can choose a supported provider.",
             connection_id
         ));
@@ -984,12 +1014,12 @@ async fn prepare_run_connection(
         &mut connection_id,
         &mut readiness,
         trace,
-        notice_target,
+        mode,
     )
     .await?;
 
     if !no_setup && connection_needs_launch_setup(&connection_id, &readiness) {
-        notice_target.emit(format!(
+        mode.emit(format!(
             "Belltower needs setup for `{}` before starting chat.",
             connection_id
         ));
@@ -1023,7 +1053,7 @@ async fn prepare_run_connection(
             &mut connection_id,
             &mut readiness,
             trace,
-            notice_target,
+            mode,
         )
         .await?;
     }
@@ -1057,7 +1087,7 @@ async fn run_headless(args: RunArgs) -> Result<()> {
         server: args.server.clone(),
         token_file: args.token_file.clone(),
         connection: args.connection.clone(),
-        no_setup: args.no_setup,
+        no_setup: args.no_setup || args.json,
         fresh_helpers: args.fresh_helpers,
         ..ChatArgs::default()
     };
@@ -1065,7 +1095,11 @@ async fn run_headless(args: RunArgs) -> Result<()> {
         launch_args,
         args.model.as_deref(),
         "belltower-run",
-        LaunchNoticeTarget::Stderr,
+        if args.json {
+            LaunchMode::Json
+        } else {
+            LaunchMode::Run
+        },
     )
     .await?;
     let result = run_headless_turn(&args, &prompt, &launch).await;
@@ -1197,8 +1231,10 @@ async fn run_headless_turn(args: &RunArgs, prompt: &str, launch: &PreparedLaunch
     }
 
     if turn_failed {
-        for line in &session_errors {
-            eprintln!("session error: {line}");
+        if !args.json {
+            for line in &session_errors {
+                eprintln!("session error: {line}");
+            }
         }
         return Err(BelltowerError::Provider(format!(
             "turn failed with {} recorded session error(s); session {}",
@@ -2051,7 +2087,7 @@ async fn apply_local_fallback(
     connection_id: &mut ConnectionId,
     readiness: &mut ConnectionReadinessInspection,
     trace: &mut StartupTrace,
-    notice_target: LaunchNoticeTarget,
+    mode: LaunchMode,
 ) -> Result<()> {
     if !should_fallback_to_local_connection(explicit_connection, connection_id, readiness) {
         return Ok(());
@@ -2072,7 +2108,7 @@ async fn apply_local_fallback(
         local_readiness.readiness_label()
     ));
     if local_readiness.is_ready() {
-        notice_target.emit(format!(
+        mode.emit(format!(
             "Default connection `{}` is {}: {}. Falling back to `local`.",
             connection_id,
             readiness.readiness_label(),

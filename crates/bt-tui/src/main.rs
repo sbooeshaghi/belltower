@@ -298,7 +298,10 @@ enum ModelCommand {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let cli = Cli::parse();
-    let identity = bt_auth::account::Account::open()?.require().await?;
+    let identity = bt_auth::account::Account::open()?
+        .require()
+        .await
+        .map_err(|error| error.to_string())?;
     let colocated = cli.server.is_none() && cli.token_file.is_none();
     let mut client =
         BelltowerClient::try_from(cli.server.as_deref().unwrap_or("http://127.0.0.1:7400/"))?;
