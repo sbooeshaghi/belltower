@@ -64,6 +64,9 @@ jobs:
           cli="$RUNNER_TEMP/belltower-install/bin/belltower"
           "$cli" service status | grep -F 'Private server: stopped'
           "$cli" host status --state "$RUNNER_TEMP/unused-host" | grep -F 'Remote access: off'
+      - name: Verify private service after logout, restart and detached startup
+        timeout-minutes: 4
+        run: python scripts/systemd_service_acceptance.py "$RUNNER_TEMP/belltower-install/bin"
       - name: Send the retained draft once after first-time CLI setup
         env:
           BT_SERVER_BIN: ${{ runner.temp }}/belltower-install/bin/bt-server
