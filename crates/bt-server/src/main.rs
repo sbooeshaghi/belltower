@@ -297,7 +297,7 @@ fn start_agent_app(state: &AppState) -> Result<Router, Box<dyn std::error::Error
     }
     agent_tools::spawn_wake_pump(state.clone());
     billing::spawn_reconciliation(state.runtime.clone());
-    Ok(build_app(state.clone(), model_catalog(state)))
+    Ok(build_app(state.clone()))
 }
 
 async fn serve(
@@ -490,24 +490,6 @@ async fn serve(
     Ok(())
 }
 
-type ModelCatalog = Arc<
-    std::collections::HashMap<
-        bt_core::ConnectionId,
-        tokio::sync::Mutex<Option<(std::time::Instant, bt_core::ConnectionModelInventory)>>,
-    >,
->;
-
-fn model_catalog(state: &AppState) -> ModelCatalog {
-    Arc::new(
-        state
-            .runtime
-            .connections()
-            .into_iter()
-            .map(|connection| (connection.id, tokio::sync::Mutex::new(None)))
-            .collect(),
-    )
-}
-
 fn message_routes() -> Router<AppState> {
     Router::new()
         .route("/sessions/{session_id}/location", get(session_location))
@@ -533,7 +515,7 @@ fn message_routes() -> Router<AppState> {
         )
 }
 
-fn build_app(state: AppState, catalogs: ModelCatalog) -> Router {
+fn build_app(state: AppState) -> Router {
     let protected = message_routes()
         .route(
             "/sessions/{session_id}/subagents/stream",
@@ -683,7 +665,6 @@ fn build_app(state: AppState, catalogs: ModelCatalog) -> Router {
     Router::new()
         .route("/health", get(health))
         .merge(protected)
-        .layer(axum::Extension(catalogs))
         .with_state(state)
 }
 
@@ -2320,42 +2301,15 @@ async fn connection_models(
 async fn connection_model_inventory(
     State(state): State<AppState>,
     Path(connection_id): Path<bt_core::ConnectionId>,
-    axum::Extension(catalogs): axum::Extension<ModelCatalog>,
 ) -> Result<Json<ConnectionModelsResponse>, ApiError> {
     let config = state.provider_settings()?;
-    let descriptor = config
-        .connections
-        .iter()
-        .find(|c| c.id == connection_id)
-        .ok_or_else(|| {
-            bt_core::BelltowerError::Config(format!("connection `{connection_id}` not found"))
-        })?;
-    // Account connections can appear, be rotated or disappear while this
-    // controller runs. Their inventory is cached only by the live client.
-    let uncached = tokio::sync::Mutex::new(None);
-    let slot = catalogs
-        .get(&connection_id)
-        .filter(|_| !descriptor.account_only())
-        .unwrap_or(&uncached);
-    let mut cache = slot.lock().await;
-    if let Some((stamp, value)) = cache.as_ref()
-        && value.default_model == descriptor.default_model
-        && stamp.elapsed() < std::time::Duration::from_secs(300)
-    {
-        return Ok(Json(ConnectionModelsResponse {
-            connections: vec![value.clone()],
-        }));
-    }
-
-    // Only a successful probe can satisfy the next lookup from cache.
-    *cache = None;
+    // The next inspection must see credentials changed by another process or installation.
     let value = inspect_connection_model_inventory(config.as_ref(), &connection_id).await?;
     if value.probe_ready {
         state
             .runtime
             .image_capabilities()
             .observe(&connection_id, &value.models);
-        *cache = Some((std::time::Instant::now(), value.clone()));
     }
     Ok(Json(ConnectionModelsResponse {
         connections: vec![value],

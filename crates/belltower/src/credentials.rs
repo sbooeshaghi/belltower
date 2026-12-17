@@ -114,6 +114,23 @@ pub(crate) async fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
+pub(super) async fn connect_model(
+    config: &BelltowerConfig,
+    descriptor: &bt_core::ConnectionDescriptor,
+    input: bt_auth::CredentialInput,
+    storage: Option<CredentialStoreMode>,
+) -> Result<String> {
+    if let Some(key) = input.resolve_secret()? {
+        let tested = bt_readiness::installation_keys::check_model_key_for_setup(descriptor, &key)
+            .await
+            .map_err(public_error)?;
+        if !tested {
+            println!("Key verification unavailable. Send a message to check model access.");
+        }
+    }
+    save(config, descriptor.id.0.as_str(), input, storage).await
+}
+
 pub(super) async fn save(
     config: &BelltowerConfig,
     connection: &str,

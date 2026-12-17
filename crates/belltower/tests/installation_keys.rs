@@ -337,3 +337,96 @@ base_url = "http://{addr}"
     }
     server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn model_setup_preserves_working_credentials_and_accepts_a_restricted_catalog() {
+    use axum::{
+        Json, Router,
+        http::{HeaderMap, StatusCode},
+        routing::get,
+    };
+
+    let app = Router::new().route(
+        "/v1/models",
+        get(|headers: HeaderMap| async move {
+            let status = match headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+            {
+                Some("Bearer fixture-model-key") => StatusCode::OK,
+                Some("Bearer restricted-fixture") => StatusCode::FORBIDDEN,
+                _ => StatusCode::UNAUTHORIZED,
+            };
+            (status, Json(serde_json::json!({"data":[{"id":"chosen"}]})))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let provider = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let _account = support::login(home);
+    let config_path = home.join("config.toml");
+    let auth_path = home.join("auth.json");
+    let config = format!(
+        r#"[connections.lab]
+provider = "openai-compatible"
+base_url = "http://{addr}/v1"
+default_model = "chosen"
+auth_sources = ["env:LAB_SETUP_FIXTURE"]
+"#
+    );
+    std::fs::write(&config_path, &config).unwrap();
+
+    let setup = |key: &str| {
+        invoke(
+            cli(
+                home,
+                &[
+                    "setup",
+                    "model",
+                    "--non-interactive",
+                    "--connection",
+                    "lab",
+                    "--model",
+                    "chosen",
+                    "--api-key",
+                    key,
+                ],
+            ),
+            "",
+        )
+    };
+    let first = setup(MODEL_KEY);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let auth_before = std::fs::read(&auth_path).unwrap();
+    let config_before = std::fs::read(&config_path).unwrap();
+
+    let rejected = setup("wrong-fixture");
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("denied access (HTTP 401)"));
+    let reconnect = invoke(
+        cli(
+            home,
+            &["provider", "connect", "lab", "--api-key", "wrong-fixture"],
+        ),
+        "",
+    );
+    assert!(!reconnect.status.success());
+    assert_eq!(std::fs::read(&auth_path).unwrap(), auth_before);
+    assert_eq!(std::fs::read(&config_path).unwrap(), config_before);
+
+    let restricted = setup("restricted-fixture");
+    assert!(
+        restricted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restricted.stderr)
+    );
+    assert!(String::from_utf8_lossy(&restricted.stdout).contains("Key verification unavailable"));
+    assert_ne!(std::fs::read(&auth_path).unwrap(), auth_before);
+    provider.abort();
+}

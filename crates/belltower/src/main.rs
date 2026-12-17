@@ -1037,6 +1037,9 @@ async fn prepare_run_connection(
         trace.mark("config.reload_after_readiness_setup.start");
         config = BelltowerConfig::load(None)?;
         trace.mark("config.reload_after_readiness_setup.done");
+        if !explicit_connection {
+            connection_id = config.defaults.default_connection.clone();
+        }
         trace.mark("readiness.selected_after_setup.start");
         readiness = inspect_connection_model_status(&config, &connection_id, model, None).await?;
         trace.mark(format!(
@@ -1055,8 +1058,14 @@ async fn prepare_run_connection(
         .await?;
     }
 
-    if !readiness.is_ready() {
+    if !readiness.readiness_state.allows_configured_model() {
         return Err(connection_not_ready_error(&connection_id, &readiness));
+    }
+    if !readiness.is_ready() {
+        mode.emit(format!(
+            "Connection `{connection_id}`: {}.",
+            readiness.probe_status
+        ));
     }
 
     Ok((config, connection_id))
@@ -1380,16 +1389,18 @@ async fn run_setup(args: SetupArgs) -> Result<()> {
     let selected_connection = find_connection(&config, &selected)?;
     ensure_connection_supported(selected_connection)?;
     if selected != ConnectionId::new("local") {
-        let readiness = connection_readiness(&config, &selected).await?;
         let secret = resolve_secret_input(args.api_key, args.api_key_env, args.api_key_command)?;
+        let requires_auth = secret.is_none()
+            && connection_needs_auth_setup(&connection_readiness(&config, &selected).await?);
         if let Some(secret) = secret {
             ensure_connection_supports_api_key_login(selected_connection)?;
-            let storage = credentials::save(&config, selected.0.as_str(), secret, None).await?;
+            let storage =
+                credentials::connect_model(&config, selected_connection, secret, None).await?;
             println!("Stored credentials in {storage}");
             println!(
                 "Belltower will resolve them through the configured auth storage on each run."
             );
-        } else if connection_needs_auth_setup(&readiness) {
+        } else if requires_auth {
             if connection_supports_device_code_login(selected_connection) {
                 if args.non_interactive {
                     return Err(BelltowerError::Config(format!(
@@ -1451,9 +1462,12 @@ async fn run_setup(args: SetupArgs) -> Result<()> {
             inspect_connection_model_status(&config, &selected, Some(&model), None).await?;
         (model, inspection)
     };
-    if setup_menu::in_chat() && !selected_connection.is_ready() {
+    if !selected_connection
+        .readiness_state
+        .allows_configured_model()
+    {
         return Err(BelltowerError::Config(format!(
-            "Cannot use {model} on {selected} ({}). Check the connection or choose a different model with /setup. Your defaults are unchanged.",
+            "Cannot use {model} on {selected} ({}). Check the connection with `belltower doctor` or choose a different model in setup.",
             selected_connection.readiness_label()
         )));
     }
@@ -1513,7 +1527,9 @@ async fn run_login(args: LoginArgs) -> Result<()> {
 
     let storage = match resolve_secret_input(args.api_key, args.api_key_env, args.api_key_command)?
     {
-        Some(secret) => credentials::save(&config, &connection.0, secret, explicit_storage).await?,
+        Some(secret) => {
+            credentials::connect_model(&config, descriptor, secret, explicit_storage).await?
+        }
         None => prompt_and_store_key(&config, &connection, explicit_storage).await?,
     };
     println!("Stored credentials for `{}` in {}", connection, storage);
@@ -2059,7 +2075,9 @@ fn should_fallback_to_local_connection(
     connection_id: &ConnectionId,
     readiness: &ConnectionReadinessInspection,
 ) -> bool {
-    !explicit_connection && connection_id != &ConnectionId::new("local") && !readiness.is_ready()
+    !explicit_connection
+        && connection_id != &ConnectionId::new("local")
+        && !readiness.readiness_state.allows_configured_model()
 }
 
 async fn apply_local_fallback(
@@ -2580,7 +2598,19 @@ async fn prompt_and_store_key(
             CredentialInput::CommandReference(command)
         }
     };
-    credentials::save(config, &connection_id.0, input, storage).await
+    match kind {
+        KeyKind::Model => {
+            credentials::connect_model(
+                config,
+                find_connection(config, connection_id)?,
+                input,
+                storage,
+            )
+            .await
+        }
+        KeyKind::Search => credentials::save(config, &connection_id.0, input, storage).await,
+        _ => unreachable!(),
+    }
 }
 
 fn prompt_non_empty(prompt: &str) -> Result<String> {

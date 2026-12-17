@@ -74,6 +74,13 @@ pub enum CredentialInput {
     CommandReference(String),
 }
 
+impl CredentialInput {
+    /// Resolve a candidate for a provider check without writing it to the store.
+    pub fn resolve_secret(&self) -> Result<Option<String>> {
+        StoredCredential::from_input(self.clone()).resolve_secret()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum StoredSecretSource {

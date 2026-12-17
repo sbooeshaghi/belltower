@@ -434,7 +434,8 @@ export function bindModelPicker({live, hosted, sessions, currentView, mainSessio
         const {models, default_model, provider, readiness_state} = inventory.connections[0];
         if (readiness_state && readiness_state !== 'ready' && readiness_state !== 'unknown_state') {
           let action;
-          if (hosted && !hosted.account.can_manage_provider_keys) action = 'Ask the host owner to check the model connection.';
+          if (readiness_state === 'catalog_unavailable') action = 'Send a message to check the configured model.';
+          else if (hosted && !hosted.account.can_manage_provider_keys) action = 'Ask the host owner to check the model connection.';
           else if (readiness_state === 'missing_auth') action = manageKeys ? '' : 'Check the provider key on the host.';
           else if (readiness_state === 'configured_model_unavailable') action = 'Choose an available model or update the default on the host.';
           else action = 'Check the model connection on the host.';

@@ -62,7 +62,6 @@ struct TestServer {
     base_url: String,
     token: String,
     runtime: Arc<BelltowerRuntime>,
-    catalogs: super::ModelCatalog,
     _temp_dir: Option<TempDir>,
     handle: JoinHandle<()>,
     process: Option<(
@@ -12258,16 +12257,32 @@ async fn cancel_during_in_flight_turn_drops_pending_steer_follow_up() {
 }
 
 #[tokio::test]
-async fn model_picker_reports_an_expired_probes_failure_and_recovers() {
+async fn model_picker_rechecks_replaced_and_removed_credentials() {
     use bt_core::ConnectionReadinessState;
 
-    let calls = Arc::new(AtomicUsize::new(0));
-    let probe_calls = calls.clone();
-    let models = get(move || {
-        let count = probe_calls.fetch_add(1, Ordering::SeqCst);
+    let project = TempDir::new().unwrap();
+    let secret_path = project.path().join("provider.json");
+    let write_key = |key| {
+        std::fs::write(
+            &secret_path,
+            serde_json::to_vec(&json!({"api_key": key})).unwrap(),
+        )
+        .unwrap();
+    };
+    write_key("original");
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let provider_requests = Arc::clone(&requests);
+    let models = get(move |headers: axum::http::HeaderMap| {
+        let requests = Arc::clone(&provider_requests);
         async move {
-            let model = if count == 1 { "alternate" } else { "preferred" };
-            Json(json!({"data": [{"id":model}]}))
+            let header = headers[axum::http::header::AUTHORIZATION].to_str().unwrap();
+            requests.lock().unwrap().push(header.to_owned());
+            if header == "Bearer original" || header == "Bearer replacement" {
+                (StatusCode::OK, Json(json!({"data": [{"id": "preferred"}]})))
+            } else {
+                (StatusCode::UNAUTHORIZED, Json(json!({})))
+            }
         }
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -12277,7 +12292,7 @@ async fn model_picker_reports_an_expired_probes_failure_and_recovers() {
             .await
             .unwrap();
     });
-    let id = ConnectionId::new("lab");
+    let id = ConnectionId::new("catalog-rotation-fixture");
     let mut config = BelltowerConfig::from_embedded().unwrap();
     config.connections.push(ConnectionDescriptor {
         id: id.clone(),
@@ -12285,7 +12300,7 @@ async fn model_picker_reports_an_expired_probes_failure_and_recovers() {
         base_url: format!("http://{addr}/v1").parse().unwrap(),
         default_model: "preferred".into(),
         auth_methods: vec![],
-        auth_sources: vec![],
+        auth_sources: vec![format!("file:{}", secret_path.display())],
         model_fallbacks: vec![],
         discoverable_model_selectors: vec![],
     });
@@ -12303,33 +12318,25 @@ async fn model_picker_reports_an_expired_probes_failure_and_recovers() {
         inventory().await.readiness_state,
         ConnectionReadinessState::Ready
     );
+    write_key("rejected");
+    assert_eq!(
+        inventory().await.readiness_state,
+        ConnectionReadinessState::Degraded
+    );
+    write_key("replacement");
     assert_eq!(
         inventory().await.readiness_state,
         ConnectionReadinessState::Ready
     );
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-
-    {
-        let mut slot = server.catalogs[&id].lock().await;
-        slot.as_mut().unwrap().0 -= std::time::Duration::from_secs(301);
-    }
-    let failed = inventory().await;
-    assert_eq!(
-        failed.readiness_state,
-        ConnectionReadinessState::ConfiguredModelUnavailable
-    );
-    assert!(!failed.probe_ready);
-    assert!(
-        failed
-            .models
-            .iter()
-            .all(|model| model.model_id != "preferred")
-    );
+    std::fs::remove_file(&secret_path).unwrap();
     assert_eq!(
         inventory().await.readiness_state,
-        ConnectionReadinessState::Ready
+        ConnectionReadinessState::MissingAuth
     );
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        *requests.lock().unwrap(),
+        ["Bearer original", "Bearer rejected", "Bearer replacement"],
+    );
     provider.abort();
 }
 
@@ -12383,8 +12390,7 @@ async fn start_test_server(
     // Mirror production startup: the wake pump dispatches wake-mode
     // related-session messages to idle destinations.
     crate::agent_tools::spawn_wake_pump(state.clone());
-    let catalogs = super::model_catalog(&state);
-    let app = build_app(state.clone(), catalogs.clone());
+    let app = build_app(state);
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let handle = tokio::spawn(async move {
@@ -12401,7 +12407,6 @@ async fn start_test_server(
         base_url: format!("http://{addr}/"),
         token,
         runtime,
-        catalogs,
         _temp_dir: temp_dir,
         handle,
         process: None,
