@@ -3,7 +3,7 @@
 
 use bt_core::{
     ApprovalRequirement, BelltowerError, CancellationSignal, InstructionDocument, PortableHash,
-    Result, ToolContext, ToolExecutor, ToolSpec,
+    Result, ToolCallId, ToolContext, ToolExecutor, ToolSpec,
 };
 use bt_tools::BuiltInToolRegistry;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -51,6 +51,32 @@ pub fn container_project(root: &Utf8Path) -> std::io::Result<Utf8PathBuf> {
     Ok(root.to_owned())
 }
 
+/// Project volumes can remain bound to a previously installed worker. The
+/// worker protocol reserves arguments.call_id for the host, even though it is
+/// never part of a project tool's input or the provider's approval arguments.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WorkerArguments {
+    call_id: ToolCallId,
+    #[serde(flatten)]
+    input: Value,
+}
+
+impl WorkerArguments {
+    fn new(call_id: ToolCallId, mut input: Value) -> Result<Self> {
+        input
+            .as_object_mut()
+            .ok_or_else(|| {
+                BelltowerError::Tool("expected an object of project tool arguments".into())
+            })?
+            .remove("call_id");
+        Ok(Self { call_id, input })
+    }
+
+    pub fn into_parts(self) -> (ToolCallId, Value) {
+        (self.call_id, self.input)
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum WorkspaceRequest {
@@ -59,14 +85,12 @@ pub enum WorkspaceRequest {
     Instructions,
     Execute {
         name: String,
-        call_id: bt_core::ToolCallId,
-        arguments: Value,
+        arguments: WorkerArguments,
         timeout_seconds: u64,
     },
     /// The worker checks the last hash observed by the branch when one is supplied.
     Write {
-        call_id: bt_core::ToolCallId,
-        arguments: Value,
+        arguments: WorkerArguments,
         expected_hash: Option<PortableHash>,
         timeout_seconds: u64,
     },
@@ -351,7 +375,7 @@ impl Workspace {
 
     /// A bounded preview using the same project root and file visibility as the agent.
     pub async fn project_files(&self, root: &Utf8Path) -> Result<(Vec<String>, bool)> {
-        let call_id = bt_core::ToolCallId::new("workspace-files");
+        let call_id = ToolCallId::new("workspace-files");
         let arguments = serde_json::json!({"path": ".", "max_entries": 201});
         let result: bt_core::ToolResultEnvelope = match self {
             Self::ModelOnly => return Ok((Vec::new(), false)),
@@ -365,8 +389,7 @@ impl Workspace {
                     root,
                     &WorkspaceRequest::Execute {
                         name: "list".into(),
-                        call_id,
-                        arguments,
+                        arguments: WorkerArguments::new(call_id, arguments)?,
                         timeout_seconds: 10,
                     },
                     None,
@@ -473,12 +496,12 @@ impl Container {
         let write = match request {
             WorkspaceRequest::Execute { name, .. } if name == "shell" => Some(WriteAccess::Command),
             WorkspaceRequest::Write { arguments, .. } => Some(WriteAccess::File(
-                arguments["content"].as_str().map_or(0, str::len),
+                arguments.input["content"].as_str().map_or(0, str::len),
             )),
             WorkspaceRequest::Execute {
                 name, arguments, ..
             } if name == "edit" => Some(WriteAccess::File(
-                arguments["replace"].as_str().map_or(0, str::len),
+                arguments.input["replace"].as_str().map_or(0, str::len),
             )),
             WorkspaceRequest::CreateChatFolder => Some(WriteAccess::File(4096)),
             _ => None,
@@ -593,9 +616,9 @@ impl ToolExecutor for ContainerTool {
             {
                 return Err(BelltowerError::Tool("workspace operation cancelled".into()));
             }
+            let arguments = WorkerArguments::new(context.call_id, arguments)?;
             let request = if name == "write" {
                 WorkspaceRequest::Write {
-                    call_id: context.call_id,
                     arguments,
                     expected_hash: context.expected_file_hash,
                     timeout_seconds: self.timeout_seconds,
@@ -603,7 +626,6 @@ impl ToolExecutor for ContainerTool {
             } else {
                 WorkspaceRequest::Execute {
                     name,
-                    call_id: context.call_id,
                     arguments,
                     timeout_seconds: self.timeout_seconds,
                 }
@@ -618,6 +640,38 @@ impl ToolExecutor for ContainerTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_workers_receive_the_host_id_and_tools_receive_only_their_input() {
+        let input = serde_json::json!({"path": "a", "content": "body", "call_id": "spoof"});
+        let arguments = || WorkerArguments::new(ToolCallId::new("host"), input.clone()).unwrap();
+        for request in [
+            WorkspaceRequest::Execute {
+                name: "edit".into(),
+                arguments: arguments(),
+                timeout_seconds: 10,
+            },
+            WorkspaceRequest::Write {
+                arguments: arguments(),
+                expected_hash: None,
+                timeout_seconds: 10,
+            },
+        ] {
+            let bytes = serde_json::to_vec(&request).unwrap();
+            let wire: Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(wire.get("call_id").is_none());
+            assert_eq!(wire["arguments"]["call_id"], "host");
+            let decoded: WorkspaceRequest = serde_json::from_slice(&bytes).unwrap();
+            let args = match decoded {
+                WorkspaceRequest::Execute { arguments, .. }
+                | WorkspaceRequest::Write { arguments, .. } => arguments,
+                _ => unreachable!(),
+            };
+            let (id, input) = args.into_parts();
+            assert_eq!(id, ToolCallId::new("host"));
+            assert_eq!(input, serde_json::json!({"path": "a", "content": "body"}));
+        }
+    }
 
     #[test]
     fn disconnected_workers_advertise_the_shell_network_limit() {
