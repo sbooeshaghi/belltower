@@ -2,7 +2,7 @@ import {renderProse} from './prose.mjs';
 import {agentNavigation,captureLabel} from './agent-graph.mjs';
 import {formatInput,formatOutput,formatFileChange} from './tool-format.mjs';
 import {mentionOptions,mentionParts} from './mentions.mjs';
-import {model,filterEvents,elapsed,conversation,chatLocation,reportAssignment,reportGroupKey,toolPairs,activityRows,activityIssues,childLinks} from './timeline.js';
+import {model,filterEvents,elapsed,conversation,chatLocation,reportAssignment,reportGroupKey,activityRows,activityIssues,childLinks} from './timeline.js';
 import {recordedResponse,textPreview,searchPreview,highlightText} from './submission.js';
 
 const $ = id => document.getElementById(id);
@@ -98,7 +98,7 @@ async function openFile(file, joined = false) {
   finally { busy = false; $('file').value = ''; document.querySelectorAll('.choose').forEach(b => b.disabled = false); }
 }
 function load(data) {
-  task = data; view = model(data.document);
+  task = data; view = model(data.document, data.chat_labels?.tools);
   const labels = data.chat_labels;
   for (const session of view.sessions) {
     const names = new Map(Object.entries(session.participants ?? labels?.participants?.[session.session_id] ?? {}));
@@ -117,7 +117,7 @@ function load(data) {
       part.target && part.text === part.target.token ? '@'+part.target.name : part.text).join('');
     event.entry = {...entry,title,text};
   }
-  pairs = toolPairs(view.events); links = childLinks(view,pairs);
+  pairs = view.pairs; links = childLinks(view,pairs);
   agents = view.sessions.map(session => ({id:session.session_id, parent:session.member.parent,
     name:session.label, status:captureLabel(session)}));
   reading.clear(); openGroups.clear(); openRows.clear(); rowLimits.clear();
