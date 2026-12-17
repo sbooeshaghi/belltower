@@ -843,7 +843,10 @@ async fn forked_task_recovers_only_recipient_work_after_reopening_and_repacking(
             .iter()
             .any(|e| e.event_id == source_queue)
     );
-    assert_eq!(recover_pending_agent_turns(receiver.clone()).unwrap(), 0);
+    assert_eq!(
+        receiver.runtime.start_wake_pump(receiver.clone()).unwrap(),
+        0
+    );
     assert!(
         receiver
             .runtime
@@ -958,7 +961,10 @@ async fn startup_recovery_claims_a_pending_child_wake() {
     );
 
     assert_eq!(
-        recover_pending_agent_turns(state.clone()).expect("recover pending child"),
+        state
+            .runtime
+            .start_wake_pump(state.clone())
+            .expect("recover pending child"),
         1
     );
     let record = state

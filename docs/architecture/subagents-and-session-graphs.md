@@ -308,8 +308,8 @@ matching assignment remains an ordinary message. Repeating an identical
 progress update on the same turn and reply route returns the existing receipt.
 The model’s tool attempts and receipts remain separate events.
 This is the same path for parent, child, sibling, and deeper same-lineage
-communication. Server startup claims pending idle-session wakes through
-ordinary admitted turns. A previously claimed interrupted turn is terminalized
+communication. At startup the runtime subscribes to journal events before
+claiming pending wakes for idle sessions. A previously claimed interrupted turn is terminalized
 rather than retried, because tool side effects may already have occurred;
 runtime reopening repairs a missing completed or failed settlement once.
 The wake pump also rechecks durable pending work after a turn finishes, session
@@ -356,7 +356,7 @@ At the end of a turn, each claimed waking instruction or question still awaiting
 a reply receives one derived from the outcome. This also applies when a human
 resumes a child after granting approval. An answer that settles a question, a
 result, or an error wakes an idle requester. Only instructions and questions
-can require a reply. The server listens for pending wakes and uses an atomic
+can require a reply. The runtime listens for pending wakes and uses an atomic
 claim so concurrent dispatchers start a single turn.
 
 At minimum it should support:

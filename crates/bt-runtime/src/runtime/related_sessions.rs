@@ -401,7 +401,7 @@ impl BelltowerRuntime {
         )
     }
 
-    pub(super) fn settle_interrupted_turn(
+    pub(crate) fn settle_interrupted_turn(
         &self,
         session_id: SessionId,
         branch_id: BranchId,

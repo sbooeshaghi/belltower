@@ -11,99 +11,15 @@ use crate::session_search_tool::register_session_search_tool;
 use crate::session_tools::register_session_tools;
 use bt_auth::{CredentialResolver, require_runtime_credential_fresh};
 use bt_core::{
-    ApprovalDecision, ApprovalRequirement, ConnectionDescriptor, Message, MessagePart,
-    SessionRecord, ToolCall, ToolContext, ToolResultEnvelope, ToolSpec, TurnId,
+    ApprovalRequirement, ConnectionDescriptor, Message, MessagePart, SessionRecord, ToolCall,
+    ToolContext, ToolResultEnvelope, ToolSpec,
 };
 use bt_runtime::{TurnAdapterFuture, TurnExecutionAdapters};
 use bt_tools::{BuiltInToolRegistry, CatalogueTool, WebSearchCredential};
 use camino::{Utf8Path, Utf8PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
-use tracing::{Instrument, info_span};
-
-pub(super) async fn resolve_tool_after_approval(
-    state: &AppState,
-    session: &SessionRecord,
-    branch_id: bt_core::BranchId,
-    turn_id: Option<TurnId>,
-    pending: &bt_runtime::ResumableToolCall,
-    decision: ApprovalDecision,
-) -> Result<ToolResultEnvelope, ApiError> {
-    let tool_call = &pending.tool_call;
-    match decision {
-        ApprovalDecision::Approved { .. } => {
-            execute_tool_call(
-                state,
-                session,
-                branch_id,
-                turn_id,
-                tool_call,
-                pending.expected_file_hash.clone(),
-                pending
-                    .approval_request_snapshot
-                    .as_ref()
-                    .and_then(|s| s.registry_schema_hash.as_deref()),
-            )
-            .await
-        }
-        ApprovalDecision::Denied { reason, .. } => Ok(ToolResultEnvelope {
-            images: Vec::new(),
-            call_id: bt_core::ToolCallId::new(tool_call.call_id.clone()),
-            tool_name: tool_call.tool_name.clone(),
-            is_error: true,
-            output: serde_json::json!({
-                "error": format!("tool `{}` was denied", tool_call.tool_name),
-                "reason": reason,
-            }),
-            duration_ms: None,
-        }),
-    }
-}
-
-pub(super) async fn execute_tool_call(
-    state: &AppState,
-    session: &SessionRecord,
-    branch_id: bt_core::BranchId,
-    turn_id: Option<TurnId>,
-    tool_call: &ToolCall,
-    expected_file_hash: Option<bt_core::PortableHash>,
-    approved_binding: Option<&str>,
-) -> Result<ToolResultEnvelope, ApiError> {
-    let tool_span = tool_scope_span(session, branch_id, turn_id, tool_call);
-    async {
-        let tools = build_tool_registry(state, session, branch_id).await?;
-        // Check the same immutable registry that will dispatch this continuation.
-        let binding = tools.get(&tool_call.tool_name).and_then(|tool| tool.registry_schema_hash());
-        if binding.as_deref() != approved_binding {
-            return Err(bt_core::BelltowerError::Tool(format!(
-                "Tool `{}` changed or disappeared since approval was requested. Request a new call.",
-                tool_call.tool_name
-            )).into());
-        }
-        let cancellation = turn_id
-            .map(|turn_id| {
-                state.runtime.active_turn_cancellation_signal(
-                    session.session_id,
-                    branch_id,
-                    turn_id,
-                )
-            })
-            .transpose()?
-            .flatten();
-        let context = ToolContext {
-            call_id: bt_core::ToolCallId::new(tool_call.call_id.clone()),
-            project_root: session.project_root.clone(),
-            session_id: Some(session.session_id),
-            cancellation,
-            expected_file_hash,
-        };
-        Ok(tools
-            .invoke(&tool_call.tool_name, tool_call.arguments.clone(), context)
-            .await?)
-    }
-    .instrument(tool_span)
-    .await
-}
+use tracing::info_span;
 
 pub(super) fn tool_execution_error_result(
     tool_call: &ToolCall,
@@ -304,23 +220,6 @@ pub(super) fn session_scope_span(
     )
 }
 
-fn tool_scope_span(
-    session: &SessionRecord,
-    branch_id: bt_core::BranchId,
-    turn_id: Option<TurnId>,
-    tool_call: &ToolCall,
-) -> tracing::Span {
-    info_span!(
-        "tool_execution",
-        session_id = %session.session_id,
-        branch_id = %branch_id,
-        turn_id = ?turn_id,
-        tool_name = %tool_call.tool_name,
-        call_id = %tool_call.call_id,
-        project_root = %session.project_root,
-    )
-}
-
 pub(super) fn format_shell_command_output(result: &ToolResultEnvelope) -> String {
     let output = &result.output;
     let command = output
@@ -430,6 +329,7 @@ pub(super) async fn build_tool_registry(
         let descriptors = tools.specs();
         tools.register(CatalogueTool::new(descriptors));
     }
+    crate::identity::check_dispatch()?;
     Ok(tools)
 }
 
@@ -583,12 +483,7 @@ impl bt_core::traits::Provider for TurnProvider {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct ServerTurnAdapters {
-    pub(super) state: AppState,
-}
-
-impl TurnExecutionAdapters for ServerTurnAdapters {
+impl TurnExecutionAdapters for AppState {
     fn check_dispatch(&self) -> bt_core::Result<()> {
         crate::identity::check_dispatch()
     }
@@ -599,7 +494,7 @@ impl TurnExecutionAdapters for ServerTurnAdapters {
         branch_id: bt_core::BranchId,
     ) -> TurnAdapterFuture<'a, BuiltInToolRegistry> {
         Box::pin(async move {
-            build_tool_registry(&self.state, session, branch_id)
+            build_tool_registry(self, session, branch_id)
                 .await
                 .map_err(|error| error.0)
         })
@@ -612,7 +507,7 @@ impl TurnExecutionAdapters for ServerTurnAdapters {
         Box::pin(async move {
             self.check_dispatch()?;
             Ok(Arc::new(TurnProvider {
-                routes: self.state.routes.clone(),
+                routes: self.routes.clone(),
                 connection: connection.clone(),
             }) as Arc<dyn bt_core::traits::Provider>)
         })

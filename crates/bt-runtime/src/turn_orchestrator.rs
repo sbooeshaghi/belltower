@@ -3,7 +3,9 @@
 //! This module owns turn-loop sequencing while callers provide adapters for
 //! provider/auth/tool construction that are not yet runtime-owned.
 
-use crate::runtime::{ObservedContextTokensInput, TurnContextCompactionInputs, TurnContextPlan};
+use crate::runtime::{
+    ObservedContextTokensInput, ResolvedTool, TurnContextCompactionInputs, TurnContextPlan,
+};
 use crate::{AdmittedTurn, BelltowerRuntime, BudgetEnforcementOutcome, PostTurnControlAction};
 use bt_agent::{
     ToolCallRequestDisposition, ToolLifecycleObserver, TurnApproval, TurnApprovalRequest, TurnLoop,
@@ -51,6 +53,17 @@ pub struct TurnRunRequest {
 }
 
 impl TurnRunRequest {
+    pub(crate) fn watch_claim(&mut self) -> tokio::sync::watch::Receiver<(BranchId, TurnId)> {
+        let (updates, claim) =
+            tokio::sync::watch::channel((self.branch.branch_id, self.admitted_turn.turn_id));
+        self.claim_updates = Some(updates);
+        claim
+    }
+
+    pub(crate) fn session_id(&self) -> SessionId {
+        self.session.session_id
+    }
+
     pub fn new(
         session: SessionRecord,
         branch: BranchRecord,
@@ -71,16 +84,6 @@ impl TurnRunRequest {
             claim_updates: None,
         })
     }
-
-    /// Keep a detached worker's watchdog on the exact turn it owns.
-    #[must_use]
-    pub fn with_claim_updates(
-        mut self,
-        updates: tokio::sync::watch::Sender<(BranchId, TurnId)>,
-    ) -> Self {
-        self.claim_updates = Some(updates);
-        self
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,26 +100,6 @@ pub enum TurnRunStopReason {
     AwaitingInput,
     BudgetExhausted,
     Cancelled,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TurnResultPersistenceStatus {
-    Completed,
-    AwaitingApproval,
-    AwaitingInput,
-}
-
-struct PersistedTurnResult {
-    persistence: TurnResultPersistenceStatus,
-    status: String,
-    finish_reason: String,
-}
-
-impl TurnResultPersistenceStatus {
-    #[must_use]
-    pub fn awaits_operator(&self) -> bool {
-        matches!(self, Self::AwaitingApproval | Self::AwaitingInput)
-    }
 }
 
 pub struct TurnOrchestrator<'runtime> {
@@ -431,82 +414,49 @@ impl ToolLifecycleObserver for RuntimeToolLifecycleObserver<'_> {
         result: &mut ToolResultEnvelope,
         message: &mut bt_core::Message,
     ) -> Result<()> {
-        self.pending_terminal = Some(result.clone());
-        self.runtime.record_tool_terminal_transition(
+        self.runtime.commit_tool_evidence(
             self.session_id,
             self.branch_id,
             self.turn_id,
-            result.clone(),
-            message.clone(),
-        )?;
-        // Subsequent requests hydrate these references from the committed journal.
-        for image in result.images.iter_mut().chain(message.images_mut()) {
-            image.data = None;
-        }
-        self.pending_terminal = None;
-        Ok(())
+            result,
+            message,
+            &mut self.pending_terminal,
+        )
     }
 }
 
 impl BelltowerRuntime {
+    /// Keep the original outcome available for the terminal failure batch if
+    /// the append fails. Never ask the tool to produce the evidence again.
+    fn commit_tool_evidence(
+        &self,
+        session_id: SessionId,
+        branch_id: BranchId,
+        turn_id: TurnId,
+        result: &mut ToolResultEnvelope,
+        message: &mut Message,
+        pending: &mut Option<ToolResultEnvelope>,
+    ) -> Result<()> {
+        if let Err(error) = self.record_tool_terminal_transition(
+            session_id,
+            branch_id,
+            turn_id,
+            result.clone(),
+            message.clone(),
+        ) {
+            *pending = Some(result.clone());
+            return Err(error);
+        }
+        // Subsequent requests hydrate these references from the committed journal.
+        for image in result.images.iter_mut().chain(message.images_mut()) {
+            image.data = None;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn turn_orchestrator(&self) -> TurnOrchestrator<'_> {
         TurnOrchestrator { runtime: self }
-    }
-
-    fn record_turn_result(
-        &self,
-        session: &SessionRecord,
-        branch: &BranchRecord,
-        turn_id: TurnId,
-        result: bt_agent::TurnResult,
-    ) -> Result<PersistedTurnResult> {
-        let bt_agent::TurnResult {
-            messages: _,
-            tool_results: _,
-            usage: _,
-            approvals: _,
-            approval_requests,
-            input_requests,
-            finish_reason,
-        } = result;
-        let awaiting_input = !input_requests.is_empty();
-        let awaiting_approval = !approval_requests.is_empty();
-        let finish_reason_label = format!("{finish_reason:?}");
-
-        let cancelled = self.append_turn_result_messages_unless_cancelled(
-            session.session_id,
-            branch.branch_id,
-            turn_id,
-            Vec::new(),
-        )?;
-
-        let persistence = if cancelled {
-            TurnResultPersistenceStatus::Completed
-        } else if awaiting_input {
-            TurnResultPersistenceStatus::AwaitingInput
-        } else if awaiting_approval {
-            TurnResultPersistenceStatus::AwaitingApproval
-        } else {
-            TurnResultPersistenceStatus::Completed
-        };
-        Ok(PersistedTurnResult {
-            persistence,
-            status: if cancelled {
-                "cancelled".to_owned()
-            } else if awaiting_input {
-                "awaiting_input".to_owned()
-            } else if awaiting_approval {
-                "awaiting_approval".to_owned()
-            } else {
-                "completed".to_owned()
-            },
-            finish_reason: if cancelled {
-                "Cancelled".to_owned()
-            } else {
-                finish_reason_label
-            },
-        })
     }
 }
 
@@ -517,54 +467,6 @@ struct CollectedSummarization {
 }
 
 impl TurnOrchestrator<'_> {
-    fn finish_cancelled_turn(
-        &self,
-        session: &SessionRecord,
-        branch: &BranchRecord,
-        turn_id: TurnId,
-        provider: String,
-        model: String,
-        latency_ms: u64,
-    ) -> Result<TurnRunStopReason> {
-        // Interrupted before dispatch (including maintenance). Persist why
-        // so repairing a child's obligation after a crash yields the same reply.
-        let exhausted = self.runtime.active_budget_exhausted(session.session_id)?;
-        let outcome = self
-            .runtime
-            .record_active_turn_finished_with_cancel_precedence(
-                session.session_id,
-                branch.branch_id,
-                turn_id,
-                provider,
-                model,
-                "cancelled".to_owned(),
-                Some(
-                    if exhausted {
-                        "BudgetExhausted"
-                    } else {
-                        "Cancelled"
-                    }
-                    .to_owned(),
-                ),
-                latency_ms,
-            )?;
-        let reason = if exhausted && !outcome.cancelled {
-            TurnRunStopReason::BudgetExhausted
-        } else {
-            TurnRunStopReason::Cancelled
-        };
-        self.runtime.record_related_turn_outcome(
-            session.session_id,
-            branch.branch_id,
-            turn_id,
-            reason,
-        )?;
-        if reason == TurnRunStopReason::Cancelled {
-            self.runtime.consume_post_turn_controls(session, branch)?;
-        }
-        Ok(reason)
-    }
-
     /// Runs the planned compaction summarization (when any) via the normal
     /// provider seam and returns the compaction inputs for the final context
     /// build. Provider failures fall back to the deterministic digest —
@@ -812,40 +714,232 @@ impl TurnOrchestrator<'_> {
         }
     }
 
-    fn record_pre_turn_failure(
+    /// The terminal transaction decides cancellation precedence. A second
+    /// control read here could race a new owner and claim its queued work.
+    fn finish_turn(
         &self,
         session: &SessionRecord,
+        branch: &BranchRecord,
+        turn_id: TurnId,
+        mut reason: TurnRunStopReason,
+        mut finish_reason: String,
+        latency_ms: u64,
+    ) -> Result<(PostTurnControlAction, TurnRunStopReason)> {
+        let id = session.session_id;
+        let bid = branch.branch_id;
+        let (_, provider, model) = self.runtime.admitted_turn_settings(id, bid, turn_id)?;
+        if reason == TurnRunStopReason::Cancelled && self.runtime.active_budget_exhausted(id)? {
+            reason = TurnRunStopReason::BudgetExhausted;
+            finish_reason = "BudgetExhausted".into();
+        }
+        let status = match reason {
+            TurnRunStopReason::AwaitingInput => "awaiting_input",
+            TurnRunStopReason::AwaitingApproval => "awaiting_approval",
+            TurnRunStopReason::Complete => "completed",
+            TurnRunStopReason::Cancelled | TurnRunStopReason::BudgetExhausted => "cancelled",
+        };
+        let outcome = self
+            .runtime
+            .record_active_turn_finished_with_cancel_precedence(
+                id,
+                bid,
+                turn_id,
+                provider,
+                model,
+                status.into(),
+                Some(finish_reason),
+                latency_ms,
+            )?;
+        if outcome.cancelled {
+            reason = TurnRunStopReason::Cancelled;
+        }
+        let settlement = self
+            .runtime
+            .record_related_turn_outcome(id, bid, turn_id, reason);
+        match reason {
+            TurnRunStopReason::AwaitingApproval | TurnRunStopReason::AwaitingInput => {
+                if let Err(error) = settlement {
+                    tracing::warn!(session_id=%id,%turn_id,%error,"failed to record nonterminal related-session progress");
+                }
+            }
+            TurnRunStopReason::Cancelled => {
+                settlement?;
+                self.runtime.drop_cancelled_queue(id, bid)?;
+            }
+            // Preserve a final answer at the limit without starting queued work.
+            TurnRunStopReason::Complete
+                if outcome.budget != BudgetEnforcementOutcome::Exhausted =>
+            {
+                settlement?;
+                return self
+                    .runtime
+                    .consume_post_turn_controls(session, branch)
+                    .map(|action| (action, reason));
+            }
+            _ => {
+                settlement?;
+            }
+        }
+        Ok((PostTurnControlAction::Stop, reason))
+    }
+
+    fn finish_failure(
+        &self,
+        session_id: SessionId,
         branch_id: BranchId,
         turn_id: TurnId,
-        error: &BelltowerError,
-    ) -> Result<crate::ActiveTurnFinishOutcome> {
-        let (_, provider, model) =
-            self.runtime
-                .admitted_turn_settings(session.session_id, branch_id, turn_id)?;
-        self.runtime.record_turn_failure_transition_with_outcome(
-            session.session_id,
+        pending: Option<ToolResultEnvelope>,
+        error: BelltowerError,
+        latency_ms: u64,
+    ) -> Result<TurnRunStopReason> {
+        let (_, provider, model) = self
+            .runtime
+            .admitted_turn_settings(session_id, branch_id, turn_id)?;
+        let finish = self.runtime.record_turn_failure_transition_with_outcome(
+            session_id,
             branch_id,
             &provider,
             &model,
             turn_id,
-            Vec::new(),
-            error,
-            0,
-        )
+            pending.into_iter().collect(),
+            &error,
+            latency_ms,
+        )?;
+        self.runtime
+            .settle_interrupted_turn(session_id, branch_id, turn_id, finish, &error)?;
+        if finish.cancelled {
+            Ok(TurnRunStopReason::Cancelled)
+        } else {
+            Err(error)
+        }
+    }
+
+    async fn resolve_tool(
+        &self,
+        adapters: &dyn TurnExecutionAdapters,
+        session: &SessionRecord,
+        branch_id: BranchId,
+        resolved: &ResolvedTool,
+        cancellation: &bt_core::CancellationSignal,
+    ) -> Result<ToolResultEnvelope> {
+        let call = &resolved.call;
+        if let bt_core::ApprovalDecision::Denied { reason, .. } = &resolved.decision {
+            return Ok(bt_agent::denied_tool_result(
+                bt_core::ToolCallId::new(&call.call_id),
+                call.tool_name.clone(),
+                reason.as_deref(),
+            ));
+        }
+        let cancelled = || {
+            bt_tools::cancelled_tool_result(
+                &call.tool_name,
+                bt_core::ToolCallId::new(&call.call_id),
+            )
+        };
+        let tools = tokio::select! {
+            biased;
+            () = bt_tools::wait_for_cancellation(cancellation) => return Ok(cancelled()),
+            tools = adapters.build_tool_registry(session,branch_id) => tools?,
+        };
+        // Bind to the exact registry used for dispatch. Discovery may have
+        // waited on a remote MCP endpoint while authority changed.
+        let binding = tools
+            .get(&call.tool_name)
+            .and_then(|tool| tool.registry_schema_hash());
+        if binding != resolved.registry_schema_hash {
+            return Err(BelltowerError::Tool(format!(
+                "Tool `{}` changed or disappeared since approval was requested. Request a new call.",
+                call.tool_name
+            )));
+        }
+        adapters.check_dispatch()?;
+        tools
+            .invoke(
+                call,
+                session.session_id,
+                &session.project_root,
+                resolved.expected_file_hash.clone(),
+                Some(cancellation.clone()),
+            )
+            .await
+    }
+
+    async fn resume_tool(
+        &self,
+        adapters: &dyn TurnExecutionAdapters,
+        request: &TurnRunRequest,
+        resolved: ResolvedTool,
+        cancellation: &bt_core::CancellationSignal,
+    ) -> Result<Option<TurnRunStopReason>> {
+        let session = &request.session;
+        let branch = &request.branch;
+        let session_id = session.session_id;
+        let branch_id = branch.branch_id;
+        let turn_id = request.admitted_turn.turn_id;
+        let started = Instant::now();
+        let elapsed = || started.elapsed().as_millis() as u64;
+        let mut pending = None;
+        let outcome = self
+            .resolve_tool(adapters, session, branch_id, &resolved, cancellation)
+            .await;
+        let mut result = match outcome {
+            Ok(result) => result,
+            Err(error) => {
+                let mut result = bt_agent::tool_failure_result(&resolved.call, &error);
+                result.duration_ms = Some(elapsed());
+                return self
+                    .finish_failure(
+                        session_id,
+                        branch_id,
+                        turn_id,
+                        Some(result),
+                        error,
+                        elapsed(),
+                    )
+                    .map(Some);
+            }
+        };
+        let mut message = bt_agent::tool_result_message(result.clone());
+        if let Err(error) = self.runtime.commit_tool_evidence(
+            session_id,
+            branch_id,
+            turn_id,
+            &mut result,
+            &mut message,
+            &mut pending,
+        ) {
+            return self
+                .finish_failure(session_id, branch_id, turn_id, pending, error, elapsed())
+                .map(Some);
+        }
+        let (reason, label) =
+            if cancellation.is_cancelled() || self.runtime.is_cancelled(session_id)? {
+                (TurnRunStopReason::Cancelled, "Cancelled")
+            } else if self
+                .runtime
+                .has_pending_approvals_on_branch(session_id, branch_id)?
+            {
+                (TurnRunStopReason::AwaitingApproval, "tool_calls")
+            } else {
+                return Ok(None);
+            };
+        let (_, reason) =
+            self.finish_turn(session, branch, turn_id, reason, label.into(), elapsed())?;
+        Ok(Some(reason))
     }
 
     pub async fn run_session_turns<A>(
         &self,
         adapters: &A,
-        request: TurnRunRequest,
+        mut request: TurnRunRequest,
     ) -> Result<TurnRunOutcome>
     where
         A: TurnExecutionAdapters,
     {
         let session_span = session_scope_span(&request.session, request.branch.branch_id);
         async {
-            let mut pending_batch = request.admitted_turn.pending_batch;
-            let mut current_branch = request.branch;
+            let mut pending_batch = request.admitted_turn.pending_batch.take();
+            let mut current_branch = request.branch.clone();
             let mut next_turn_id = Some(request.admitted_turn.turn_id);
             let mut next_settings_revision_id = request.admitted_turn.settings_revision_id;
 
@@ -861,6 +955,15 @@ impl TurnOrchestrator<'_> {
                 )?;
                 let cancellation = cancellation_guard.signal();
 
+                if let Some(resolved) = request.admitted_turn.resolved_tool.take()
+                    && let Some(stop_reason) = self.resume_tool(adapters, &request, *resolved, &cancellation).await?
+                {
+                    return Ok(TurnRunOutcome {
+                        session_id: request.session.session_id,
+                        final_branch_id: current_branch.branch_id,
+                        stop_reason,
+                    });
+                }
                 // Once a maintenance request has started, its collection owns
                 // cancellation so it can journal a terminal record and release its spend slot.
                 let summarizing = std::sync::atomic::AtomicBool::new(false);
@@ -1002,16 +1105,9 @@ impl TurnOrchestrator<'_> {
                 ) = match preflight {
                     Ok(Some(preflight)) => preflight,
                     Ok(None) => {
-                        let (_, provider, model_id) = self.runtime.admitted_turn_settings(
-                            request.session.session_id, current_branch.branch_id, turn_id,
-                        )?;
-                        let stop_reason = self.finish_cancelled_turn(
-                            &request.session,
-                            &current_branch,
-                            turn_id,
-                            provider,
-                            model_id,
-                            0,
+                        let (_,stop_reason) = self.finish_turn(
+                            &request.session, &current_branch, turn_id,
+                            TurnRunStopReason::Cancelled, "Cancelled".into(), 0,
                         )?;
                         return Ok(TurnRunOutcome {
                             session_id: request.session.session_id,
@@ -1020,34 +1116,14 @@ impl TurnOrchestrator<'_> {
                         });
                     }
                     Err(error) => {
-                        let finish = self.record_pre_turn_failure(
-                            &request.session,
-                            current_branch.branch_id,
-                            turn_id,
-                            &error,
+                        let stop_reason = self.finish_failure(
+                            request.session.session_id, current_branch.branch_id, turn_id, None, error, 0,
                         )?;
-                        if finish.cancelled {
-                            self.runtime.record_related_turn_outcome(
-                                request.session.session_id,
-                                current_branch.branch_id,
-                                turn_id,
-                                TurnRunStopReason::Cancelled,
-                            )?;
-                            self.runtime
-                                .consume_post_turn_controls(&request.session, &current_branch)?;
-                            return Ok(TurnRunOutcome {
-                                session_id: request.session.session_id,
-                                final_branch_id: current_branch.branch_id,
-                                stop_reason: TurnRunStopReason::Cancelled,
-                            });
-                        }
-                        self.runtime.record_related_turn_failure(
-                            request.session.session_id,
-                            current_branch.branch_id,
-                            turn_id,
-                            &error,
-                        )?;
-                        return Err(error);
+                        return Ok(TurnRunOutcome {
+                            session_id: request.session.session_id,
+                            final_branch_id: current_branch.branch_id,
+                            stop_reason,
+                        });
                     }
                 };
                 let turn_span = turn_scope_span(
@@ -1139,126 +1215,28 @@ impl TurnOrchestrator<'_> {
                         Ok(result) => result,
                         Err(error) => {
                             let latency_ms = started.elapsed().as_millis() as u64;
-                            let finish = self
-                                .runtime
-                                .record_turn_failure_transition_with_outcome(
-                                turn_session.session_id,
-                                current_branch.branch_id,
-                                &connection.provider,
-                                &model_id,
-                                turn_id,
-                                tool_lifecycle.pending_terminal.take().into_iter().collect(),
-                                &error,
-                                latency_ms,
+                            let reason = self.finish_failure(
+                                turn_session.session_id, current_branch.branch_id, turn_id,
+                                tool_lifecycle.pending_terminal.take(), error, latency_ms,
                             )?;
-                            if finish.cancelled {
-                                self.runtime.record_related_turn_outcome(
-                                    turn_session.session_id,
-                                    current_branch.branch_id,
-                                    turn_id,
-                                    TurnRunStopReason::Cancelled,
-                                )?;
-                                self.runtime.consume_post_turn_controls(
-                                    &turn_session,
-                                    &current_branch,
-                                )?;
-                                return Ok((
-                                    PostTurnControlAction::Stop,
-                                    TurnRunStopReason::Cancelled,
-                                ));
-                            }
-                            self.runtime.record_related_turn_failure(
-                                turn_session.session_id,
-                                current_branch.branch_id,
-                                turn_id,
-                                &error,
-                            )?;
-                            return Err(error);
+                            return Ok((PostTurnControlAction::Stop, reason));
                         }
                     };
 
                     let latency_ms = started.elapsed().as_millis() as u64;
-                    if result.finish_reason == FinishReason::Cancelled
-                        && result.approval_requests.is_empty() && result.input_requests.is_empty()
-                    {
-                        let reason = self.finish_cancelled_turn(
-                            &turn_session, &current_branch, turn_id,
-                            connection.provider.clone(), model_id.clone(), latency_ms,
-                        )?;
-                        return Ok((PostTurnControlAction::Stop, reason));
-                    }
-                    let persisted = self.runtime.record_turn_result(
-                        &turn_session,
-                        &current_branch,
-                        turn_id,
-                        result,
-                    )?;
-                    let finish_outcome = self
-                        .runtime
-                        .record_active_turn_finished_with_cancel_precedence(
-                        turn_session.session_id,
-                        current_branch.branch_id,
-                        turn_id,
-                        connection.provider.clone(),
-                        model_id.clone(),
-                        persisted.status,
-                        Some(persisted.finish_reason),
-                        latency_ms,
-                    )?;
-
-                    if finish_outcome.cancelled {
-                        self.runtime.record_related_turn_outcome(
-                            turn_session.session_id,
-                            current_branch.branch_id,
-                            turn_id,
-                            TurnRunStopReason::Cancelled,
-                        )?;
-                        self.runtime.consume_post_turn_controls(
-                            &turn_session,
-                            &current_branch,
-                        )?;
-                        return Ok((PostTurnControlAction::Stop, TurnRunStopReason::Cancelled));
-                    }
-                    if persisted.persistence.awaits_operator() {
-                        let stop_reason = match persisted.persistence {
-                            TurnResultPersistenceStatus::AwaitingApproval => {
-                                TurnRunStopReason::AwaitingApproval
-                            }
-                            TurnResultPersistenceStatus::AwaitingInput => {
-                                TurnRunStopReason::AwaitingInput
-                            }
-                            TurnResultPersistenceStatus::Completed => TurnRunStopReason::Complete,
-                        };
-                        if let Err(error) = self.runtime.record_related_turn_outcome(
-                            turn_session.session_id,
-                            current_branch.branch_id,
-                            turn_id,
-                            stop_reason,
-                        ) {
-                            tracing::warn!(
-                                session_id = %turn_session.session_id,
-                                %turn_id,
-                                %error,
-                                "failed to record nonterminal related-session progress"
-                            );
-                        }
-                        return Ok((PostTurnControlAction::Stop, stop_reason));
-                    }
-                    let stop_reason = TurnRunStopReason::Complete;
-                    self.runtime.record_related_turn_outcome(
-                        turn_session.session_id,
-                        current_branch.branch_id,
-                        turn_id,
-                        stop_reason,
-                    )?;
-                    // Preserve an answer delivered on the final allowed call, but
-                    // do not start queued work after the allowance is exhausted.
-                    if finish_outcome.budget == BudgetEnforcementOutcome::Exhausted {
-                        return Ok((PostTurnControlAction::Stop, stop_reason));
-                    }
-                    self.runtime
-                        .consume_post_turn_controls(&turn_session, &current_branch)
-                        .map(|action| (action, stop_reason))
+                    let reason = if !result.input_requests.is_empty() {
+                        TurnRunStopReason::AwaitingInput
+                    } else if !result.approval_requests.is_empty() {
+                        TurnRunStopReason::AwaitingApproval
+                    } else if result.finish_reason == FinishReason::Cancelled {
+                        TurnRunStopReason::Cancelled
+                    } else {
+                        TurnRunStopReason::Complete
+                    };
+                    self.finish_turn(
+                        &turn_session, &current_branch, turn_id, reason,
+                        format!("{:?}", result.finish_reason), latency_ms,
+                    )
                 }
                 .instrument(turn_span)
                 .await?;

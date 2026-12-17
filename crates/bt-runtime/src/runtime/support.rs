@@ -64,9 +64,7 @@ pub(super) fn combine_steer_messages(messages: impl IntoIterator<Item = String>)
     messages.into_iter().collect::<Vec<_>>().join("\n\n")
 }
 
-pub(super) fn tool_result_message(result: ToolResultEnvelope) -> Message {
-    Message::from_part(Role::Tool, MessagePart::ToolResult { result })
-}
+pub(super) use bt_agent::tool_result_message;
 
 pub(super) fn lineage_root_session(
     runtime: &BelltowerRuntime,
