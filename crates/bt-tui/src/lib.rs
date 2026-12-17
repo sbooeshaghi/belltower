@@ -2,7 +2,10 @@
 //! Keyboard picker shared by the launcher and the terminal chat client.
 use crossterm::{
     cursor::{MoveTo, Show},
-    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    event::{
+        self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind,
+        KeyModifiers,
+    },
     execute,
     terminal::{
         Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
@@ -64,6 +67,87 @@ impl Drop for RawMode {
 fn cancelled(key: &event::KeyEvent) -> bool {
     key.code == KeyCode::Esc
         || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
+}
+
+/// Disable echo before the prompt can trigger a paste. Never read a key
+/// from the pipe used to answer a numbered setup menu.
+pub fn read_secret(prompt: &str) -> io::Result<String> {
+    // Unix can still use /dev/tty when the menu answers come from a pipe.
+    let no_terminal = || {
+        io::Error::new(
+            io::ErrorKind::NotConnected,
+            "Pasting an API key requires a terminal. Choose an environment variable or a command instead.",
+        )
+    };
+    if cfg!(windows) && !io::stdin().is_terminal() {
+        return Err(no_terminal());
+    }
+    // Keep the prompt on the controlling terminal under output redirection.
+    let output = std::fs::OpenOptions::new()
+        .write(true)
+        .open(if cfg!(windows) { "CONOUT$" } else { "/dev/tty" })
+        .map_err(|_| no_terminal())?;
+    struct SecretInput {
+        output: std::fs::File,
+        restore_mode: bool,
+    }
+    impl Drop for SecretInput {
+        fn drop(&mut self) {
+            let _ = execute!(
+                self.output,
+                DisableBracketedPaste,
+                crossterm::style::Print("\r\n")
+            );
+            if self.restore_mode {
+                let _ = disable_raw_mode();
+            }
+        }
+    }
+    let restore_mode = !crossterm::terminal::is_raw_mode_enabled()?;
+    enable_raw_mode()?;
+    let mut input = SecretInput {
+        output,
+        restore_mode,
+    };
+    execute!(
+        input.output,
+        EnableBracketedPaste,
+        crossterm::style::Print(prompt)
+    )?;
+    let mut value = String::new();
+    loop {
+        match event::read()? {
+            Event::Paste(text) => {
+                let text = text.trim_end_matches(['\r', '\n']);
+                if text.chars().any(char::is_control) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Paste a single API key.",
+                    ));
+                }
+                value.push_str(text);
+            }
+            Event::Key(key) if key.kind != KeyEventKind::Release => {
+                // AltGr can be reported as Ctrl+Alt on Windows.
+                let control = key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT);
+                match key.code {
+                    KeyCode::Esc => return Err(io::ErrorKind::Interrupted.into()),
+                    KeyCode::Char('c' | 'd') if control => {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    KeyCode::Enter => return Ok(value),
+                    KeyCode::Backspace => {
+                        value.pop();
+                    }
+                    KeyCode::Char('u' | 'w') if control => value.clear(),
+                    KeyCode::Char(c) if !control && !c.is_control() => value.push(c),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Let a person back out of browser approval without terminating the parent chat.
