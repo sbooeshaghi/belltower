@@ -211,6 +211,13 @@ The control-plane rule is now explicit:
   event log canonical — no client may observe an event that is not in the log
 - queued follow-up input is canonical runtime state, not a server-local queue
 - cancellation is a durable, branch-addressed request that stays pending until runtime clears it
+- a stop targeting a finished turn or a suspended approval or question returns
+  HTTP 409 without writing a cancellation. The TUI binds Stop to the turn it
+  observed. A valid stop records its active owner before signaling it.
+- a suspended decision occupies the session during send, wake, queue dispatch
+  and steer dispatch. Only the matching decision can resume it. If a stop was
+  already recorded before interruption, that explicit decision clears it in
+  the resume transaction after checking the budget and exact prompt identity.
 - steer messages are durable, branch-addressed queued control inputs that runtime later applies or drops
 - when a turn is active, cancel and steer validate that the event branch owns
   the active-turn projection and append under the same serialized store

@@ -997,7 +997,7 @@ impl BelltowerRuntime {
         expected_request_seq_id: i64,
         settings_revision_id: u64,
         kind: bt_session::ResumedContinuationKind,
-        events: Vec<EventEnvelope>,
+        mut events: Vec<EventEnvelope>,
     ) -> Result<ContinuationClaim> {
         self.take_store_append_fault_for_test()?;
         let mut store = self
@@ -1013,7 +1013,7 @@ impl BelltowerRuntime {
             expected_request_seq_id,
             settings_revision_id,
             kind,
-            &events,
+            &mut events,
         )?;
         if let ContinuationClaim::Claimed { seq_ids } = &outcome {
             if kind == bt_session::ResumedContinuationKind::ApprovalForChat {

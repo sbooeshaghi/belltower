@@ -617,6 +617,9 @@ impl ChatApp {
                 }
                 return;
             }
+            EventPayload::TurnStarted { turn_id, .. } => {
+                self.active_turn.turn_id = Some(turn_id);
+            }
             EventPayload::MessageAppended { message } => {
                 if message.role == Role::User
                     || message.tool_call().is_some()

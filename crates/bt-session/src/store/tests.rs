@@ -3287,7 +3287,7 @@ fn stale_resume_cannot_claim_a_newer_request_with_the_same_call_id() {
         .expect("events before stale claim")
         .len();
     let resumed_turn_id = TurnId::new();
-    let resume_events = vec![
+    let mut resume_events = vec![
         EventEnvelope::new(
             session.session_id,
             branch.branch_id,
@@ -3333,7 +3333,7 @@ fn stale_resume_cannot_claim_a_newer_request_with_the_same_call_id() {
             request_sequences[0],
             session.settings_revision_id,
             ResumedContinuationKind::Approval,
-            &resume_events,
+            &mut resume_events,
         )
         .expect("stale claim result");
     assert_eq!(outcome, ContinuationClaim::Stale);

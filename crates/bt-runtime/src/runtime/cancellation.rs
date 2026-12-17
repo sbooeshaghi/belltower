@@ -14,7 +14,10 @@ impl BelltowerRuntime {
         branch_id: bt_core::BranchId,
         reason: impl Into<String>,
     ) -> Result<i64> {
-        self.cancel_expected_turn(session_id, branch_id, None, reason)
+        self.cancel_expected_turn(session_id, branch_id, None, reason)?
+            .ok_or_else(|| {
+                bt_core::BelltowerError::Protocol("Resolve the pending decision first.".into())
+            })
     }
 
     pub fn cancel_expected_turn(
@@ -23,44 +26,24 @@ impl BelltowerRuntime {
         branch_id: bt_core::BranchId,
         expected: Option<TurnId>,
         reason: impl Into<String>,
-    ) -> Result<i64> {
-        let event = EventEnvelope::new(
-            session_id,
-            branch_id,
-            SpanKind::Agent,
-            EventPayload::SessionCancelled {
-                reason: reason.into(),
-            },
-        );
+    ) -> Result<Option<i64>> {
         self.ensure_session_started_for(session_id, branch_id)?;
         self.take_store_append_fault_for_test()?;
-        let mut store = self
+        let store = self
             .store
             .lock()
             .map_err(|_| bt_core::BelltowerError::InvalidState("store lock poisoned".to_owned()))?;
-        let active_claim = store.active_turn_claim(session_id)?;
-        if let Some(turn) = expected
-            && active_claim != Some((branch_id, turn))
-        {
-            return Err(bt_core::BelltowerError::InvalidState(
-                "This turn has already ended.".into(),
-            ));
-        }
-        if let Some((active_branch_id, _)) = active_claim
-            && active_branch_id != branch_id
-        {
-            return Err(bt_core::BelltowerError::Protocol(format!(
-                "branch {branch_id} does not own the active turn on branch {active_branch_id}"
-            )));
-        }
-        let event = apply_turn_id(event, expected);
-        let seq_id = store.append_event(&event)?;
+        let Some((event, seq_id)) =
+            store.request_cancellation(session_id, branch_id, expected, reason.into())?
+        else {
+            return Ok(None);
+        };
 
         // The canonical append happens first. While the store serialization
         // boundary is still held, wake only the exact in-memory owner that
         // was active at that append. A newly admitted turn can never inherit
         // an older signal.
-        if let Some((active_branch_id, active_turn_id)) = active_claim
+        if let Some(active_turn_id) = event.turn_id
             && let Some(entry) = self
                 .active_cancellations
                 .lock()
@@ -70,14 +53,14 @@ impl BelltowerRuntime {
                     )
                 })?
                 .get(&session_id)
-            && entry.branch_id == active_branch_id
+            && entry.branch_id == branch_id
             && entry.turn_id == active_turn_id
         {
             entry.signal.cancel();
         }
         self.publish_committed_event(&store, event, seq_id);
         drop(store);
-        Ok(seq_id)
+        Ok(Some(seq_id))
     }
 
     /// Registers the process-local cancellation capability for one exact

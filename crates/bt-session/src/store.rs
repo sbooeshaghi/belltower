@@ -1190,6 +1190,43 @@ impl SqliteSessionStore {
         Ok(Some((event, seq)))
     }
 
+    /// A stale Stop must never latch onto a paused decision or a successor turn.
+    /// Resolve the target and record the request under one writer transaction.
+    pub fn request_cancellation(
+        &self,
+        session: SessionId,
+        branch: BranchId,
+        expected: Option<TurnId>,
+        reason: String,
+    ) -> Result<Option<(EventEnvelope, i64)>> {
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        let active = self.active_turn_claim(session)?;
+        if expected.is_some_and(|turn| active != Some((branch, turn))) {
+            return Ok(None);
+        }
+        if let Some((owner, _)) = active
+            && owner != branch
+        {
+            return Err(BelltowerError::Protocol(format!(
+                "branch {branch} does not own the active turn on branch {owner}"
+            )));
+        }
+        if Self::awaiting_decision_in_tx(&tx, session)? {
+            return Ok(None);
+        }
+        let mut event = EventEnvelope::new(
+            session,
+            branch,
+            SpanKind::Agent,
+            EventPayload::SessionCancelled { reason },
+        );
+        event.turn_id = active.map(|(_, turn)| turn);
+        let seq = Self::append_event_in_tx(&tx, &event)?;
+        tx.commit().map_err(storage_error)?;
+        Ok(Some((event, seq)))
+    }
+
     pub fn append_event(&mut self, event: &EventEnvelope) -> Result<i64> {
         Ok(self.commit_live_events(vec![event.clone()], None)?.seq_ids[0])
     }
@@ -1782,7 +1819,7 @@ impl SqliteSessionStore {
         if Self::cancel_requested_in_tx(&tx, session_id)? {
             return Ok(ContinuationClaim::CancelPending);
         }
-        if Self::active_turn_exists_in_tx(&tx, session_id)? {
+        if Self::session_occupied_in_tx(&tx, session_id)? {
             return Ok(ContinuationClaim::Busy);
         }
         if Self::session_budget_exhausted_in_tx(&tx, session_id)? {
@@ -1835,7 +1872,7 @@ impl SqliteSessionStore {
         if Self::cancel_requested_in_tx(&tx, session_id)? {
             return Ok(ContinuationClaim::CancelPending);
         }
-        if Self::active_turn_exists_in_tx(&tx, session_id)? {
+        if Self::session_occupied_in_tx(&tx, session_id)? {
             return Ok(ContinuationClaim::Busy);
         }
         if Self::session_budget_exhausted_in_tx(&tx, session_id)? {
@@ -2089,7 +2126,7 @@ impl SqliteSessionStore {
         expected_request_seq_id: i64,
         expected_settings_revision_id: u64,
         kind: ResumedContinuationKind,
-        events: &[EventEnvelope],
+        events: &mut Vec<EventEnvelope>,
     ) -> Result<ContinuationClaim> {
         let tx = self
             .connection
@@ -2097,9 +2134,6 @@ impl SqliteSessionStore {
             .map_err(storage_error)?;
         if Self::session_budget_exhausted_in_tx(&tx, session_id)? {
             return Ok(ContinuationClaim::BudgetExhausted);
-        }
-        if Self::cancel_requested_in_tx(&tx, session_id)? {
-            return Ok(ContinuationClaim::CancelPending);
         }
         if Self::active_turn_exists_in_tx(&tx, session_id)? {
             return Ok(ContinuationClaim::Busy);
@@ -2143,6 +2177,22 @@ impl SqliteSessionStore {
                 params![session_id.to_string()],
             )
             .map_err(storage_error)?;
+        }
+        // A stop can already be latched when a process dies during suspension.
+        // Only an explicit decision matching this exact prompt can release it.
+        // Budget, ownership and request identity have all been checked above.
+        if Self::cancel_requested_in_tx(&tx, session_id)? {
+            events.insert(
+                0,
+                EventEnvelope::new(
+                    session_id,
+                    branch_id,
+                    SpanKind::Agent,
+                    EventPayload::SessionCancelCleared {
+                        reason: "operator resumed pending decision".into(),
+                    },
+                ),
+            );
         }
         let seq_ids = Self::append_events_in_tx(&tx, events)?;
         tx.commit().map_err(storage_error)?;
@@ -2629,15 +2679,29 @@ impl SqliteSessionStore {
                 .any(|scope| scope.exhausted(OffsetDateTime::now_utc())))
     }
 
-    fn session_has_pending_work_in_tx(tx: &Transaction<'_>, session_id: SessionId) -> Result<bool> {
+    fn awaiting_decision_in_tx(tx: &Transaction<'_>, session_id: SessionId) -> Result<bool> {
         tx.query_row(
-            "SELECT
-                EXISTS(SELECT 1 FROM active_turn_projection WHERE session_id = ?1)
-                OR EXISTS(SELECT 1 FROM controller_approvals
+            "SELECT EXISTS(SELECT 1 FROM controller_approvals
                           WHERE session_id = ?1 AND status = 'pending')
                 OR EXISTS(SELECT 1 FROM controller_tools
-                          WHERE session_id = ?1 AND tool_name = 'ask' AND status = 'requested')
-                OR EXISTS(SELECT 1 FROM controller_queue
+                          WHERE session_id = ?1 AND tool_name = 'ask' AND status = 'requested')",
+            [session_id.to_string()],
+            |row| row.get(0),
+        )
+        .map_err(storage_error)
+    }
+
+    fn session_occupied_in_tx(tx: &Transaction<'_>, session: SessionId) -> Result<bool> {
+        Ok(Self::active_turn_exists_in_tx(tx, session)?
+            || Self::awaiting_decision_in_tx(tx, session)?)
+    }
+
+    fn session_has_pending_work_in_tx(tx: &Transaction<'_>, session_id: SessionId) -> Result<bool> {
+        if Self::session_occupied_in_tx(tx, session_id)? {
+            return Ok(true);
+        }
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM controller_queue
                           WHERE session_id = ?1 AND status = 'pending')
                 OR EXISTS(SELECT 1 FROM controller_steers
                           WHERE session_id = ?1 AND status = 'pending')",

@@ -134,13 +134,14 @@ impl ChatApp {
         let session_id = self.session_id;
         let branch_id = self.branch_id;
         let raw = raw_input.map(str::to_owned);
+        let turn_id = self.active_turn.turn_id;
         let label = raw_input.map_or_else(|| "cancel".to_owned(), command_label);
         self.enqueue_pending_command(label, raw.clone(), async move {
             client
                 .cancel_session(
                     session_id,
                     &CancelSessionRequest {
-                        turn_id: None,
+                        turn_id,
                         branch_id,
                         reason: Some("cancelled from bt-tui".to_owned()),
                     },
